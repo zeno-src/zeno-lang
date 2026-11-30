@@ -124,7 +124,17 @@ fn is_strict(source: &str, lexed: &Lexed) -> bool {
         let next = toks.get(at + 1);
         let ends = match next {
             None => true,
-            Some(next) => next.is_op(";") || (next.newline_before && !next.is_op("(") && !next.is_op("[") && !next.is_op(".") && !next.is_op(",")),
+            // A new line ends the text only where what follows cannot
+            // go on with it: `"use strict"` then `+ x` is one sum.
+            Some(next) => {
+                next.is_op(";")
+                    || (next.newline_before
+                        && match &next.kind {
+                            T::Name(..) => !next.is_word("in") && !next.is_word("instanceof"),
+                            T::Number(..) | T::Str(..) => true,
+                            _ => ["++", "--", "{", "!", "~"].iter().any(|op| next.is_op(op)),
+                        })
+            }
         };
         if !ends {
             return false;
@@ -319,6 +329,10 @@ mod tests {
     fn a_strict_file_that_reads_its_words_stays_strict() {
         let converted = convert("\"use strict\";\nconsole.log(process.argv.slice(2))\n", "a.js");
         assert!(converted.zeno.contains("function (convert_words) {\n    \"use strict\";\n    process.argv"), "{}", converted.zeno);
+        let converted = convert("\"use strict\"\n+ \"\";\nconsole.log(process.argv.slice(2))\n", "a.js");
+        assert!(!converted.zeno.contains("    \"use strict\";\n    process"), "{}", converted.zeno);
+        let converted = convert("\"use strict\"\nconsole.log(process.argv.slice(2))\n", "a.js");
+        assert!(converted.zeno.contains("    \"use strict\";\n    process"), "{}", converted.zeno);
         let converted = convert("\"not strict\"\nconsole.log(process.argv.slice(2))\n", "a.js");
         assert!(!converted.zeno.contains("    \"use strict\";"), "{}", converted.zeno);
     }
