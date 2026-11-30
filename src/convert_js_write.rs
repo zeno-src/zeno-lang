@@ -77,7 +77,13 @@ fn main_guards(toks: &[&Tok]) -> Vec<(usize, usize)> {
         T::Number(_) | T::Str(_) => true,
         _ => false,
     };
-    let after_a_statement = |tok: &Tok| matches!(&tok.kind, T::Name(_) | T::Number(_) | T::Str(_)) || tok.is_op(")") || tok.is_op("]");
+    // A word such as `typeof` goes on past the line end.
+    let goes_on = ["typeof", "void", "delete", "await", "yield", "new", "in", "instanceof", "of", "throw", "case", "extends"];
+    let after_a_statement = |tok: &Tok| match &tok.kind {
+        T::Name(word) => !goes_on.contains(&word.as_str()),
+        T::Number(_) | T::Str(_) => true,
+        _ => tok.is_op(")") || tok.is_op("]"),
+    };
     let alone = |at: usize| {
         at == 0 || {
             let before = toks[at - 1];
@@ -336,6 +342,8 @@ mod tests {
             "console.log(\"\" + require.main === module)\n",
             "console.log(!require.main === module)\n",
             "console.log(require.main === module * 1)\n",
+            "console.log(typeof\nrequire.main === module)\n",
+            "async function f() {\n  return await\nrequire.main === module\n}\n",
         ] {
             let converted = convert(source, "a.js");
             assert!(!converted.zeno.contains("true /*"), "{source}: {}", converted.zeno);
