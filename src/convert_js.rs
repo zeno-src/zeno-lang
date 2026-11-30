@@ -141,7 +141,9 @@ impl<'a> Lexer<'a> {
     fn bump(&mut self) -> Option<char> {
         let c = self.peek()?;
         self.at += c.len_utf8();
-        if c == '\n' {
+        // A line ends at `\n`, at `\r` with no `\n` after it, and at the
+        // two line ends of Unicode.
+        if matches!(c, '\n' | '\u{2028}' | '\u{2029}') || (c == '\r' && self.peek() != Some('\n')) {
             self.line += 1;
             self.newline = true;
             self.line_used = false;
@@ -157,13 +159,8 @@ impl<'a> Lexer<'a> {
     fn skip(&mut self) -> Kept<()> {
         loop {
             match self.peek() {
-                Some(c) if c == '\n' || c == '\u{2028}' || c == '\u{2029}' => {
+                Some(c) if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') => {
                     self.bump();
-                    if c != '\n' {
-                        self.line += 1;
-                        self.newline = true;
-                        self.line_used = false;
-                    }
                 }
                 Some(c) if c.is_whitespace() || c == '\u{feff}' => {
                     self.bump();
@@ -345,7 +342,8 @@ impl<'a> Lexer<'a> {
                 char::from_u32(value).unwrap_or('\u{fffd}')
             }
             'u' => {
-                let (digits, length) = if self.peek() == Some('{') {
+                let braced = self.peek() == Some('{');
+                let (digits, length) = if braced {
                     let Some(end) = self.rest().find('}') else { return keep(line, "a `\\u{` with no `}`") };
                     (self.rest()[1..end].to_string(), end + 1)
                 } else {
@@ -353,7 +351,8 @@ impl<'a> Lexer<'a> {
                 };
                 // Four digits, all of them there: a text that ends sooner
                 // is kept, and nothing is read past its end.
-                let complete = length != 4 || (digits.len() == 4 && digits.chars().all(|d| d.is_ascii_hexdigit()));
+                let hex = !digits.is_empty() && digits.chars().all(|d| d.is_ascii_hexdigit());
+                let complete = hex && (braced || digits.len() == 4);
                 let Some(value) = u32::from_str_radix(&digits, 16).ok().filter(|_| complete) else { return keep(line, "a `\\u` with no number after it") };
                 self.at += length;
                 // Half of a pair (a letter past the first 65536 written
@@ -709,6 +708,17 @@ mod tests {
         assert_eq!(lexed.comments.len(), 2);
         assert!(!lexed.comments[0].alone);
         assert_eq!(lexed.comments[1].text, "two\nthree");
+    }
+
+    #[test]
+    fn a_lone_return_ends_a_line_and_a_braced_escape_is_read() {
+        let lexed = lex("a // comment\rb\r\nc").unwrap();
+        let lines: Vec<usize> = lexed.toks.iter().map(|tok| tok.line).collect();
+        assert_eq!(lines, vec![1, 2, 3]);
+        assert!(lexed.toks[1].newline_before);
+        assert!(lex("x = '\\u{41}'").is_ok());
+        assert!(lex("x = '\\u{}'").is_err());
+        assert!(lex("x = '\\u{4g}'").is_err());
     }
 
     #[test]

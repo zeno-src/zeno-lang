@@ -317,6 +317,15 @@ pub fn command(args: &[String]) -> ExitCode {
         "js" | "mjs" | "cjs" => crate::convert_js_write::convert(&source, &name),
         _ => crate::convert_python_write::convert(&source, &name),
     };
+    if Path::new(&to).canonicalize().ok().is_some_and(|to| path.canonicalize().ok().as_ref() == Some(&to)) {
+        eprintln!("zeno: `{to}` is the file being read: give `--to` another name.");
+        return ExitCode::FAILURE;
+    }
+    if converted.report.runs_file && name.contains(['"', '\\', '{', '}']) {
+        eprintln!("zeno: `{file}` is a module the Zeno would run by its name, and a name with `\"`, `\\`, `{{` or `}}` in it");
+        eprintln!("      cannot be written in a Zeno text. Give the file another name, then convert it.");
+        return ExitCode::FAILURE;
+    }
     if converted.report.runs_file && folder_of(Path::new(&to)) != folder_of(path) {
         eprintln!("zeno: `{file}` is a module, and the Zeno runs it with `node.module` from where it stands,");
         eprintln!("      so the `.zeno` file has to be in the same folder. Give `--to` a name in that folder.");

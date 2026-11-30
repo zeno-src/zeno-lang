@@ -68,14 +68,16 @@ fn main_guards(toks: &[&Tok]) -> Vec<(usize, usize)> {
     let is_equal = |at: usize| toks.get(at).is_some_and(|tok| tok.is_op("===") || tok.is_op("=="));
     // `other.require.main === module` is some other object's field.
     let alone = |at: usize| at == 0 || !(toks[at - 1].is_op(".") || toks[at - 1].is_op("?."));
+    // `require.main === module.exports` is a field of `module`.
+    let ends = |at: usize| !toks.get(at).is_some_and(|tok| tok.is_op(".") || tok.is_op("?.") || tok.is_op("[") || tok.is_op("("));
     let mut i = 0;
     while i < toks.len() {
         if !alone(i) {
             i += 1;
-        } else if is_require_main(i) && is_equal(i + 3) && toks.get(i + 4).is_some_and(|tok| tok.is_word("module")) {
+        } else if is_require_main(i) && is_equal(i + 3) && toks.get(i + 4).is_some_and(|tok| tok.is_word("module")) && ends(i + 5) {
             out.push((toks[i].from, toks[i + 4].to));
             i += 5;
-        } else if toks[i].is_word("module") && is_equal(i + 1) && is_require_main(i + 2) {
+        } else if toks[i].is_word("module") && is_equal(i + 1) && is_require_main(i + 2) && ends(i + 5) {
             out.push((toks[i].from, toks[i + 4].to));
             i += 5;
         } else {
@@ -110,7 +112,6 @@ fn quoted_name(file: &str) -> String {
     file.chars().filter(|c| !matches!(c, '"' | '\\' | '{' | '}')).collect()
 }
 
-/// Whether the file reads the words it is given.
 /// Whether the file begins with texts alone on their lines, one of them
 /// `"use strict"`: JavaScript reads such a file as strict.
 fn is_strict(source: &str, lexed: &Lexed) -> bool {
@@ -136,6 +137,7 @@ fn is_strict(source: &str, lexed: &Lexed) -> bool {
     false
 }
 
+/// Whether the file reads the words it is given.
 fn reads_arguments(toks: &[&Tok]) -> bool {
     toks.windows(3).any(|three| three[0].is_word("process") && three[1].is_op(".") && three[2].is_word("argv"))
 }
@@ -144,7 +146,13 @@ fn reads_arguments(toks: &[&Tok]) -> bool {
 /// `export` begins one of its pieces, or it reads `import.meta`.
 fn is_module(lexed: &Lexed) -> bool {
     let toks = all_tokens(&lexed.toks);
-    let meta = toks.windows(3).any(|three| three[0].is_word("import") && three[1].is_op(".") && three[2].is_word("meta"));
+    // `thing.import.meta` is a field, and not `import.meta`.
+    let meta = (0..toks.len()).any(|at| {
+        toks[at].is_word("import")
+            && toks.get(at + 1).is_some_and(|tok| tok.is_op("."))
+            && toks.get(at + 2).is_some_and(|tok| tok.is_word("meta"))
+            && !(at > 0 && (toks[at - 1].is_op(".") || toks[at - 1].is_op("?.")))
+    });
     meta || pieces(lexed).iter().any(|piece| {
         let first = &lexed.toks[piece.from];
         let next = lexed.toks.get(piece.from + 1);
@@ -165,7 +173,7 @@ fn whole(source: &str, file: &str, lexed: Option<&Lexed>, why: String, pieces: u
     // not use, so that it is not declared twice.
     let words = lexed.map_or("convert_words".to_string(), |lexed| {
         let toks = all_tokens(&lexed.toks);
-        ["convert_words", "convert_given_words"].into_iter().find(|name| !toks.iter().any(|tok| tok.is_word(name))).unwrap_or("convert_words_").to_string()
+        (0..).map(|n| if n == 0 { "convert_words".to_string() } else { format!("convert_words_{n}") }).find(|name| !toks.iter().any(|tok| tok.is_word(name))).unwrap()
     });
     let mut lines = vec!["import node".to_string()];
     if arguments {
@@ -294,6 +302,20 @@ mod tests {
     }
 
     #[test]
+    fn what_the_second_review_found_is_mended() {
+        // A field named `import` is not `import.meta`.
+        assert!(!convert("const obj = {import: {meta: 1}}\nconsole.log(obj.import.meta)\n", "a.js").report.runs_file);
+        // `module.exports` on the right is a field, and is left as it is.
+        let converted = convert("console.log(require.main === module.exports)\n", "a.js");
+        assert!(converted.zeno.contains("require.main === module.exports"), "{}", converted.zeno);
+        let converted = convert("console.log(module === require.main.x)\n", "a.js");
+        assert!(converted.zeno.contains("module === require.main.x"), "{}", converted.zeno);
+        // The name for the words is never one the file has.
+        let converted = convert("const convert_words = 1\nconst convert_words_1 = process.argv\nconsole.log(convert_words_1)\n", "a.js");
+        assert!(converted.zeno.contains("function (convert_words_2)"), "{}", converted.zeno);
+    }
+
+    #[test]
     fn a_strict_file_that_reads_its_words_stays_strict() {
         let converted = convert("\"use strict\";\nconsole.log(process.argv.slice(2))\n", "a.js");
         assert!(converted.zeno.contains("function (convert_words) {\n    \"use strict\";\n    process.argv"), "{}", converted.zeno);
@@ -304,7 +326,7 @@ mod tests {
     #[test]
     fn the_name_of_the_words_is_one_the_file_does_not_use() {
         let converted = convert("const convert_words = process.argv.slice(2)\nconsole.log(convert_words)\n", "a.js");
-        assert!(converted.zeno.contains("function (convert_given_words) {"), "{}", converted.zeno);
+        assert!(converted.zeno.contains("function (convert_words_1) {"), "{}", converted.zeno);
     }
 
     #[test]
