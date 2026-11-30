@@ -66,10 +66,25 @@ fn main_guards(toks: &[&Tok]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let is_require_main = |at: usize| toks.get(at).is_some_and(|tok| tok.is_word("require")) && toks.get(at + 1).is_some_and(|tok| tok.is_op(".")) && toks.get(at + 2).is_some_and(|tok| tok.is_word("main"));
     let is_equal = |at: usize| toks.get(at).is_some_and(|tok| tok.is_op("===") || tok.is_op("=="));
-    // `other.require.main === module` is some other object's field.
-    let alone = |at: usize| at == 0 || !(toks[at - 1].is_op(".") || toks[at - 1].is_op("?."));
-    // `require.main === module.exports` is a field of `module`.
-    let ends = |at: usize| !toks.get(at).is_some_and(|tok| tok.is_op(".") || tok.is_op("?.") || tok.is_op("[") || tok.is_op("("));
+    // The test is written `true` only when it stands alone: nothing
+    // next to it binds closer than `===` does. In `other.require.main
+    // === module`, `x + require.main === module` or `require.main ===
+    // module + ""` the comparison is of something else.
+    let looser = |tok: &Tok| ["(", "[", "{", "}", ";", ",", "&&", "||", "??", "?", ":", "=", ")", "]"].iter().any(|op| tok.is_op(op));
+    // A line ends the statement before a name, a number or a text.
+    let a_new_statement = |tok: &Tok| tok.newline_before && match &tok.kind {
+        T::Name(word) => word != "in" && word != "instanceof",
+        T::Number(_) | T::Str(_) => true,
+        _ => false,
+    };
+    let after_a_statement = |tok: &Tok| matches!(&tok.kind, T::Name(_) | T::Number(_) | T::Str(_)) || tok.is_op(")") || tok.is_op("]");
+    let alone = |at: usize| {
+        at == 0 || {
+            let before = toks[at - 1];
+            (looser(before) && !before.is_op(")") && !before.is_op("]")) || before.is_word("return") || (toks[at].newline_before && after_a_statement(before))
+        }
+    };
+    let ends = |at: usize| toks.get(at).is_none_or(|tok| (looser(tok) && !tok.is_op("(") && !tok.is_op("[") && !tok.is_op("{") && !tok.is_op("=")) || a_new_statement(tok));
     let mut i = 0;
     while i < toks.len() {
         if !alone(i) {
@@ -311,6 +326,29 @@ mod tests {
             let converted = convert(&format!("#!/usr/bin/env node{end}console.log(\"ok\")\n"), "a.js");
             assert!(converted.zeno.contains("    console.log(\"ok\")"), "{end:?}: {}", converted.zeno);
             assert!(!converted.zeno.contains("#!"), "{end:?}: {}", converted.zeno);
+        }
+    }
+
+    #[test]
+    fn a_test_with_a_closer_operator_beside_it_is_kept() {
+        for source in [
+            "console.log(require.main === module + \"\")\n",
+            "console.log(\"\" + require.main === module)\n",
+            "console.log(!require.main === module)\n",
+            "console.log(require.main === module * 1)\n",
+        ] {
+            let converted = convert(source, "a.js");
+            assert!(!converted.zeno.contains("true /*"), "{source}: {}", converted.zeno);
+        }
+        for source in [
+            "if (require.main === module) main()\n",
+            "const main = require.main === module\nmain && run()\n",
+            "run(require.main === module, 1)\n",
+            "if (module === require.main && ok) run()\n",
+            "function f() {\n  return require.main === module\n}\n",
+        ] {
+            let converted = convert(source, "a.js");
+            assert!(converted.zeno.contains("true /*"), "{source}: {}", converted.zeno);
         }
     }
 
