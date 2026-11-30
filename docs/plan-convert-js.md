@@ -14,7 +14,8 @@ next languages it is to read." It was written on 2026-11-30, against
 | 1 | The lexer (`src/convert_js.rs`) | **Done**, with its tests |
 | 2 | `pieces`: where a statement ends, with and without `;` | **Done**, with its tests |
 | 3 | The command, and every file kept whole in an `inline node` block | **Done**: `zeno convert x.js` writes a program that runs and prints what `node x.js` prints, and `tools/convert.py` holds it to that for five programs |
-| 4 to 10 | Writing the pieces as Zeno, one kind at a time | To build |
+| 4 | The parser (`src/convert_js_parse.rs`): each piece read into a tree, or kept with its line and reason | **Done**, with its tests; over 4,925 files of JavaScript from `node_modules` the parser and `pieces` never disagree |
+| 5 to 10 | Writing the pieces as Zeno, one kind at a time | To build |
 | 11 | `docs/convert-js.md`, decisions chapter 64, the 0.9.0 notes | To write once a piece is written as Zeno; until then this page is the record |
 
 What was measured for step 3, with `zeno run` and an `inline node` block:
@@ -210,7 +211,8 @@ New files, shaped as the ones for Python:
 
 | File | What it has |
 |---|---|
-| `src/convert_js.rs` | Reading: `lex`, `pieces`, and later the `Parser` and its tree. **Built** |
+| `src/convert_js.rs` | Reading: `lex` and `pieces`. **Built** |
+| `src/convert_js_parse.rs` | `read`: the `Parser` and its tree (`Stmt`, `Expr`, `Pattern`, `Func`, `Class`). **Built** |
 | `src/convert_js_write.rs` | `convert`, the whole-file way, the block; later `Ty`, `join`, `Known`, `Unit`, `spread`, `round`, `Helper`, `assemble`. **Begun** |
 | `src/convert_js_values.rs` | `expr`: an expression as Zeno, with its type |
 | `src/convert_js_lines.rs` | `statement`, `for_loop`, `switch`, `function`, `class`, `record` |
@@ -370,9 +372,13 @@ commit messages as the log has them.
    every `;` written.
 3. **The command and the whole-file way.** **Done**: every file of
    JavaScript is kept whole, and runs.
-4. **The parser.** *Check:* each construct of section 1 reads into the
+4. **The parser.** **Done**: each construct of section 1 reads into the
    tree; each kept construct gives its line and words; a piece not used
-   up keeps the whole file.
+   up keeps the whole file. Building it mended four places where
+   `pieces` cut wrongly: a keyword after a dot (`Symbol.for(k)`) is a
+   field, not a head; an Allman `{` after `function f(a)` belongs to the
+   function; `if (a) b(); else c()` and `do a++; while (a)` are one
+   piece each; and `export { a } from './m.js'` is not a block.
 5. **Units, the block and `spread`**, with nothing yet written as Zeno
    but `console.log` of a literal: the exports, the steps, the names
    read from Zeno, the `return` for a promise. *Check:* `kept_js.js`

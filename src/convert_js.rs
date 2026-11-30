@@ -20,9 +20,11 @@
 //! piece can be edited as it was written, and so that the types of
 //! TypeScript can be taken out of it later.
 
-#[cfg(test)]
-pub use crate::convert_python::Keep;
-pub use crate::convert_python::{keep, Kept};
+pub use crate::convert_python::{keep, Keep, Kept};
+
+#[path = "convert_js_parse.rs"]
+mod parse;
+pub use parse::*;
 
 // ------------------------------------------------------------------ Tokens
 
@@ -103,6 +105,30 @@ const BEFORE_A_VALUE: &[&str] =
 /// Words that open a statement whose `( )` is followed by its body:
 /// after that `)`, a `/` begins a pattern, and a line end goes on.
 const BEFORE_A_BODY: &[&str] = &["if", "for", "while", "with"];
+
+/// Whether the token at `at` comes right after `.` or `?.`: then it is
+/// the name of a field, as `for` in `Symbol.for`, and not a word of the
+/// language.
+fn after_a_dot(toks: &[Tok], at: usize) -> bool {
+    at > 0 && (toks[at - 1].is_op(".") || toks[at - 1].is_op("?."))
+}
+
+/// Whether the `(` after the token at `at` holds the head of what has a
+/// body after it, so that a line end after its `)` goes on: the `( )` of
+/// `if`, `for`, `while`, `with`, `switch` and `catch`, and the parameters
+/// of `function f`, `function`, `function*` and `function* f`.
+fn is_head(toks: &[Tok], at: usize) -> bool {
+    let word = |at: usize, words: &[&str]| matches!(&toks[at].kind, T::Name(word) if words.contains(&word.as_str())) && !after_a_dot(toks, at);
+    if word(at, BEFORE_A_BODY) || word(at, &["switch", "catch", "function"]) {
+        return true;
+    }
+    // `function f(` and `function* f(`, `function* (`.
+    let star = |at: usize| toks[at].is_op("*") && at > 0 && word(at - 1, &["function"]);
+    if star(at) {
+        return true;
+    }
+    matches!(&toks[at].kind, T::Name(_)) && at > 0 && (word(at - 1, &["function"]) || star(at - 1))
+}
 
 fn starts_name(c: char) -> bool {
     c.is_alphabetic() || c == '_' || c == '$'
@@ -200,11 +226,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Whether a `/` here begins a pattern, from the token before it.
-    fn pattern_here(&self, before: Option<&Tok>) -> Kept<bool> {
-        let Some(before) = before else { return Ok(true) };
+    /// Whether a `/` here begins a pattern, from the tokens before it.
+    fn pattern_here(&self, toks: &[Tok]) -> Kept<bool> {
+        let Some(before) = toks.last() else { return Ok(true) };
         Ok(match &before.kind {
-            T::Name(word) => BEFORE_A_VALUE.contains(&word.as_str()),
+            // `x.return / 2`: a word after `.` is the name of a field.
+            T::Name(word) => BEFORE_A_VALUE.contains(&word.as_str()) && !after_a_dot(toks, toks.len() - 1),
             T::Number(_) | T::Str(_) | T::Template(_) | T::Regex(_) => false,
             T::Op(")") => self.closed_a_head,
             T::Op("]") => false,
@@ -250,7 +277,7 @@ impl<'a> Lexer<'a> {
             } else if c == '`' {
                 self.bump();
                 T::Template(self.template()?)
-            } else if c == '/' && self.pattern_here(toks.last())? {
+            } else if c == '/' && self.pattern_here(&toks)? {
                 self.pattern()?
             } else if c == '}' && inside_template && braces == 0 {
                 self.bump();
@@ -265,7 +292,7 @@ impl<'a> Lexer<'a> {
                 self.at += op.len();
                 match op {
                     "(" => {
-                        let head = toks.last().is_some_and(|tok| matches!(&tok.kind, T::Name(word) if BEFORE_A_BODY.contains(&word.as_str())));
+                        let head = !toks.is_empty() && is_head(&toks, toks.len() - 1);
                         self.parens.push(head);
                     }
                     ")" => self.closed_a_head = self.parens.pop().unwrap_or(false),
@@ -509,7 +536,9 @@ fn opening_word(toks: &[Tok], start: usize) -> Option<&str> {
     }
     match &toks.get(at)?.kind {
         T::Name(word) => Some(word.as_str()),
-        T::Op("{") => Some("{"),
+        // `export { a, b } from "m"` and `export default { }` are not a
+        // block.
+        T::Op("{") if at == start => Some("{"),
         _ => None,
     }
 }
@@ -519,8 +548,10 @@ fn opening_word(toks: &[Tok], start: usize) -> Option<&str> {
 fn ends_at_line_end(toks: &[Tok], i: usize, head_closed: bool) -> bool {
     let before = &toks[i];
     let after = &toks[i + 1];
+    // `x.return` and `obj.default` end with the name of a field.
+    let field = after_a_dot(toks, i);
     if let T::Name(word) = &before.kind {
-        if RESTRICTED.contains(&word.as_str()) {
+        if RESTRICTED.contains(&word.as_str()) && !field {
             return true;
         }
     }
@@ -530,7 +561,7 @@ fn ends_at_line_end(toks: &[Tok], i: usize, head_closed: bool) -> bool {
         return true;
     }
     let before_wants_more = match &before.kind {
-        T::Name(word) => WANTS_MORE.contains(&word.as_str()),
+        T::Name(word) => WANTS_MORE.contains(&word.as_str()) && !field,
         T::Op(")") => head_closed,
         T::Op(op) => op_wants_more(op),
         _ => false,
@@ -557,14 +588,21 @@ pub fn pieces(lexed: &Lexed) -> Vec<Piece> {
     // `for`, `while` or `with`.
     let mut heads: Vec<bool> = Vec::new();
     let mut head_closed = false;
+    // The `while` words at the left margin of the piece so far: a `do`
+    // waits for its `while` while there are none.
+    let mut whiles = 0usize;
     let mut i = 0;
     while i < toks.len() {
         let tok = &toks[i];
         let mut end = false;
+        if depth == 0 && tok.is_word("while") {
+            whiles += 1;
+        }
+        let do_waits = whiles == 0 && opening_word(toks, start) == Some("do") && toks.get(i + 1).is_some_and(|next| next.is_word("while"));
         match &tok.kind {
             T::Op("(") | T::Op("[") | T::Op("{") => {
                 if depth == 0 && tok.is_op("(") {
-                    heads.push(i > 0 && matches!(&toks[i - 1].kind, T::Name(word) if BEFORE_A_BODY.contains(&word.as_str())));
+                    heads.push(i > 0 && is_head(toks, i - 1));
                 }
                 depth += 1;
             }
@@ -587,7 +625,8 @@ pub fn pieces(lexed: &Lexed) -> Vec<Piece> {
                     }
                 }
             }
-            T::Op(";") if depth == 0 => end = true,
+            // `if (a) f(); else g()` and `do f(); while (a)` go on.
+            T::Op(";") if depth == 0 => end = !do_waits && !toks.get(i + 1).is_some_and(|next| next.is_word("else")),
             _ => {}
         }
         if !end && depth == 0 && toks.get(i + 1).is_some_and(|next| next.newline_before) {
@@ -595,7 +634,7 @@ pub fn pieces(lexed: &Lexed) -> Vec<Piece> {
             // a `while`.
             let is_do = opening_word(toks, start) == Some("do");
             let do_while_end = tok.is_op(")") && head_closed && is_do;
-            let do_goes_on = tok.is_op("}") && is_do && toks[i + 1].is_word("while");
+            let do_goes_on = do_waits;
             end = !do_goes_on && (do_while_end || ends_at_line_end(toks, i, head_closed && tok.is_op(")")));
         }
         if end || i + 1 == toks.len() {
@@ -603,6 +642,7 @@ pub fn pieces(lexed: &Lexed) -> Vec<Piece> {
             start = i + 1;
             heads.clear();
             head_closed = false;
+            whiles = 0;
         }
         i += 1;
     }
@@ -686,6 +726,9 @@ mod tests {
         // After the `)` of an `if`, a `/` begins a pattern.
         assert_eq!(kinds("if (ok) /a/.exec(s)")[4], T::Regex("/a/".into()));
         assert!(matches!(lex("if (x) {}\n/a/.test(s)"), Err(Keep { line: 1, .. })));
+        // A keyword after a dot is a field name, so a `/` after it divides.
+        assert_eq!(kinds("a.return / 2")[3], T::Op("/"));
+        assert_eq!(kinds("Symbol.for('a') / 2")[6], T::Op("/"));
     }
 
     #[test]
@@ -752,6 +795,14 @@ mod tests {
         assert_eq!(cut("do { a++ } while (a < 3)\nb()"), vec!["do { a++ } while (a < 3)", "b()"]);
         assert_eq!(cut("class A { m() { } }\nnew A()"), vec!["class A { m() { } }", "new A()"]);
         assert_eq!(cut("export async function f() { }\nf()"), vec!["export async function f() { }", "f()"]);
+        // A `;` before `else`, or before the `while` of a `do`, does not
+        // end the statement.
+        assert_eq!(cut("if (a) b(); else c(); d()"), vec!["if (a) b(); else c();", "d()"]);
+        assert_eq!(cut("do a++; while (a < 3); b()"), vec!["do a++; while (a < 3);", "b()"]);
+        assert_eq!(cut("do a++\nwhile (a < 3)\nb()"), vec!["do a++\nwhile (a < 3)", "b()"]);
+        assert_eq!(cut("do { } while (a)\nwhile (b) { }"), vec!["do { } while (a)", "while (b) { }"]);
+        assert_eq!(cut("export {\n  a,\n} from './m.js'\nf()"), vec!["export {\n  a,\n} from './m.js'", "f()"]);
+        assert_eq!(cut("function f(a)\n{\n  return a\n}\nconst k = Symbol.for('k')\nclass A {}"), vec!["function f(a)\n{\n  return a\n}", "const k = Symbol.for('k')", "class A {}"]);
     }
 
     #[test]

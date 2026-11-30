@@ -24,7 +24,7 @@
 //! runs the file itself with `node.module`, and the file stays beside it.
 
 use crate::convert::{Converted, Note, Report};
-use crate::convert_js::{label, lex, pieces, Lexed, Tok, T};
+use crate::convert_js::{label, lex, pieces, read, Lexed, Tok, T};
 
 /// What a kept file does that a block does otherwise, from its tokens.
 fn warnings_of(lexed: &Lexed) -> Vec<String> {
@@ -286,6 +286,14 @@ pub fn convert(source: &str, file: &str) -> Converted {
     }
     if cut.is_empty() {
         return whole(source, file, Some(&lexed), "the file has no statements".to_string(), 0);
+    }
+    // The parser reads each piece by the rules `pieces` cut it by, from
+    // the other side. Where the two do not agree, neither can be trusted
+    // with the file.
+    for piece in &cut {
+        if let Err(keep) = read(&lexed.toks[piece.from..piece.to]) {
+            return whole(source, file, Some(&lexed), format!("line {}: {}", keep.line, keep.why), cut.len());
+        }
     }
     let what: Vec<String> = cut.iter().take(3).map(|piece| label(&lexed.toks[piece.from..piece.to])).collect();
     let count = if cut.len() == 1 { "its 1 piece".to_string() } else { format!("its {} pieces", cut.len()) };
