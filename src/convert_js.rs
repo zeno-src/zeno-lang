@@ -459,7 +459,7 @@ impl<'a> Lexer<'a> {
 pub fn lex(source: &str) -> Kept<Lexed> {
     let mut lexer = Lexer { source, at: 0, line: 1, newline: false, line_used: false, comments: Vec::new(), parens: Vec::new(), closed_a_head: false };
     if source.starts_with("#!") {
-        let end = source.find('\n').unwrap_or(source.len());
+        let end = source.find(['\n', '\r', '\u{2028}', '\u{2029}']).unwrap_or(source.len());
         lexer.comments.push(Comment { line: 1, text: source[..end].to_string(), alone: true });
         lexer.at = end;
     }
@@ -718,6 +718,7 @@ mod tests {
         assert!(lexed.toks[1].newline_before);
         assert!(lex("x = '\\u{41}'").is_ok());
         assert!(lex("x = '\\u{}'").is_err());
+        assert_eq!(lex("#!/usr/bin/env node\rexport const a = 1").unwrap().toks.len(), 5);
         assert!(lex("x = '\\u{4g}'").is_err());
     }
 
