@@ -222,7 +222,7 @@ board remembers what was last written to each register and prints
 every write:
 
 ```
-register 0x40004400 = 0x00000009
+register 0x40004400 = 0x00000008
 ```
 
 A register nobody has written to reads as 0. Every write prints, also

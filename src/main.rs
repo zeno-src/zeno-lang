@@ -113,11 +113,12 @@ fn usage() {
     println!("  zeno format <file.zeno>   lay the file out the way Zeno lays programs");
     println!("                            out. Several files can be named, and a");
     println!("                            folder stands for the files in it");
-    println!("  zeno convert <file.py>    write a program of Python, C or JavaScript again");
+    println!("  zeno convert <file.py|file.c|file.js>");
+    println!("                            write a program of Python, C or JavaScript again");
     println!("                            as Zeno, in a `.zeno` file beside it. What cannot");
     println!("                            be said in Zeno is kept as it was, in an `inline`");
     println!("                            block, and every piece is reported");
-    println!("                            (docs/convert.md)");
+    println!("                            (docs/convert.md, docs/convert-c.md)");
     println!("  zeno lsp                  the language server: an editor starts this to");
     println!("                            show mistakes as you type (docs/lsp.md)");
     println!("  zeno playground           write `playground.html`: a page to write Zeno");
