@@ -206,14 +206,14 @@ fn whole(source: &str, file: &str, lexed: Option<&Lexed>, why: String, pieces: u
         // The `;` keeps a first line that begins with `(` or `[` its own.
         lines.push(format!("    process.argv = [process.argv[0], \"{}\", ...{words}];", quoted_name(file)));
     }
-    let mut first = true;
+    // `#!/usr/bin/env node` says how to run the file of JavaScript.
+    // It ends at the first line end of any kind, as the lexer reads it.
+    let text: &str = match text.strip_prefix("#!") {
+        Some(rest) => rest.find(['\n', '\r', '\u{2028}', '\u{2029}']).map_or("", |end| &rest[end..]),
+        None => &text,
+    };
+    let text = text.strip_prefix("\r\n").or_else(|| text.strip_prefix(['\n', '\r', '\u{2028}', '\u{2029}'])).unwrap_or(text);
     for line in text.lines() {
-        // `#!/usr/bin/env node` says how to run the file of JavaScript.
-        if first && line.starts_with("#!") {
-            first = false;
-            continue;
-        }
-        first = false;
         lines.push(if line.trim().is_empty() { String::new() } else { format!("    {line}") });
     }
     if arguments {
@@ -303,6 +303,15 @@ mod tests {
         assert!(converted.zeno.ends_with("js.convert_main(program.arguments())\n"));
         assert!(!converted.zeno.contains("#!"));
         assert_eq!(converted.report.noted, vec![(Note::ScriptPath, 1)]);
+    }
+
+    #[test]
+    fn the_first_hash_line_ends_at_every_line_end() {
+        for end in ["\r", "\u{2028}", "\u{2029}", "\r\n"] {
+            let converted = convert(&format!("#!/usr/bin/env node{end}console.log(\"ok\")\n"), "a.js");
+            assert!(converted.zeno.contains("    console.log(\"ok\")"), "{end:?}: {}", converted.zeno);
+            assert!(!converted.zeno.contains("#!"), "{end:?}: {}", converted.zeno);
+        }
     }
 
     #[test]
