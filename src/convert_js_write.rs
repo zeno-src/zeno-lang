@@ -111,6 +111,31 @@ fn quoted_name(file: &str) -> String {
 }
 
 /// Whether the file reads the words it is given.
+/// Whether the file begins with texts alone on their lines, one of them
+/// `"use strict"`: JavaScript reads such a file as strict.
+fn is_strict(source: &str, lexed: &Lexed) -> bool {
+    let toks = all_tokens(&lexed.toks);
+    let mut at = 0;
+    while let Some(tok) = toks.get(at) {
+        if !matches!(tok.kind, T::Str(..)) {
+            return false;
+        }
+        let next = toks.get(at + 1);
+        let ends = match next {
+            None => true,
+            Some(next) => next.is_op(";") || (next.newline_before && !next.is_op("(") && !next.is_op("[") && !next.is_op(".") && !next.is_op(",")),
+        };
+        if !ends {
+            return false;
+        }
+        if matches!(&source[tok.from..tok.to], "\"use strict\"" | "'use strict'") {
+            return true;
+        }
+        at += if next.is_some_and(|next| next.is_op(";")) { 2 } else { 1 };
+    }
+    false
+}
+
 fn reads_arguments(toks: &[&Tok]) -> bool {
     toks.windows(3).any(|three| three[0].is_word("process") && three[1].is_op(".") && three[2].is_word("argv"))
 }
@@ -154,6 +179,12 @@ fn whole(source: &str, file: &str, lexed: Option<&Lexed>, why: String, pieces: u
         // Its lines are not put further in: a text between back quotes
         // keeps every space it has.
         lines.push(format!("    exports.convert_main = function ({words}) {{"));
+        // A file that begins with `"use strict"` is strict all through.
+        // Below the line that sets the words it would be only a text,
+        // so the function is made strict above that line.
+        if lexed.is_some_and(|lexed| is_strict(source, lexed)) {
+            lines.push("    \"use strict\";".to_string());
+        }
         // The `;` keeps a first line that begins with `(` or `[` its own.
         lines.push(format!("    process.argv = [process.argv[0], \"{}\", ...{words}];", quoted_name(file)));
     }
@@ -260,6 +291,14 @@ mod tests {
     fn only_the_bare_test_for_the_file_node_started_with_is_written_true() {
         let converted = convert("const other = { require: { main: module } }\nconsole.log(other.require.main === module)\n", "a.js");
         assert!(converted.zeno.contains("other.require.main === module"), "{}", converted.zeno);
+    }
+
+    #[test]
+    fn a_strict_file_that_reads_its_words_stays_strict() {
+        let converted = convert("\"use strict\";\nconsole.log(process.argv.slice(2))\n", "a.js");
+        assert!(converted.zeno.contains("function (convert_words) {\n    \"use strict\";\n    process.argv"), "{}", converted.zeno);
+        let converted = convert("\"not strict\"\nconsole.log(process.argv.slice(2))\n", "a.js");
+        assert!(!converted.zeno.contains("    \"use strict\";"), "{}", converted.zeno);
     }
 
     #[test]
