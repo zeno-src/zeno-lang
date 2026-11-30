@@ -1,0 +1,269 @@
+//! Writing a file of JavaScript as Zeno (docs/plan-convert-js.md).
+//!
+//! This is the first part of the converter for JavaScript. The file is
+//! read and cut into its pieces (`convert_js.rs`), and in this version
+//! every piece is kept: the whole file goes into one `inline node` block,
+//! which the Zeno runs where the file began. That keeps the one promise
+//! of `zeno convert` (decision 62.1) from the first day: what is written
+//! runs, and prints what `node` printed. The parts that follow write the
+//! pieces as Zeno one kind at a time, in the order of the plan.
+//!
+//! Three things a kept file does are done otherwise in a block, and each
+//! is mended or said here:
+//!
+//! - **`require.main === module`** is false in a block, which is not the
+//!   file Node was started with. It is written `true`.
+//! - **`process.argv`** in a block is Node's own. A file that reads it is
+//!   put inside a function that the Zeno calls with the program's words.
+//! - **What is left waiting** (a timer, a promise) does not run once the
+//!   Zeno program has ended, and `process.exit` stops Node and not the
+//!   program. The report says so, as a warning.
+//!
+//! A module of the newer kind, with `import` and `export`, cannot be held
+//! by a block, which reads `require` and `exports` only. The Zeno then
+//! runs the file itself with `node.module`, and the file stays beside it.
+
+use crate::convert::{Converted, Note, Report};
+use crate::convert_js::{label, lex, pieces, Lexed, Tok, T};
+
+/// What a kept file does that a block does otherwise, from its tokens.
+fn warnings_of(lexed: &Lexed) -> Vec<String> {
+    let names: Vec<&str> = all_tokens(&lexed.toks).into_iter().filter_map(|tok| if let T::Name(word) = &tok.kind { Some(word.as_str()) } else { None }).collect();
+    let has = |word: &str| names.contains(&word);
+    let mut out = Vec::new();
+    let waits: Vec<&str> = ["setTimeout", "setInterval", "setImmediate", "then", "await", "async", "Promise"].into_iter().filter(|word| has(word)).collect();
+    if !waits.is_empty() {
+        out.push(format!(
+            "the JavaScript has `{}`. Node stops when the Zeno program ends, so a timer or a promise that is still waiting then does not run.",
+            waits.join("`, `")
+        ));
+    }
+    if has("exit") || has("exitCode") {
+        out.push("the JavaScript uses `process.exit` or `process.exitCode`. In a block they stop Node and not the program: Zeno says that Node stopped, and ends with 1.".to_string());
+    }
+    out
+}
+
+/// Every token of the file, the ones inside `${ }` too.
+fn all_tokens(toks: &[Tok]) -> Vec<&Tok> {
+    let mut out = Vec::new();
+    for tok in toks {
+        out.push(tok);
+        if let T::Template(parts) = &tok.kind {
+            for part in parts {
+                if let crate::convert_js::Part::Code(inner) = part {
+                    out.extend(all_tokens(inner));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The places of `require.main === module` (or `==`, either way round):
+/// in a block, which is not the file Node started with, it is false.
+fn main_guards(toks: &[&Tok]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let is_require_main = |at: usize| toks.get(at).is_some_and(|tok| tok.is_word("require")) && toks.get(at + 1).is_some_and(|tok| tok.is_op(".")) && toks.get(at + 2).is_some_and(|tok| tok.is_word("main"));
+    let is_equal = |at: usize| toks.get(at).is_some_and(|tok| tok.is_op("===") || tok.is_op("=="));
+    let mut i = 0;
+    while i < toks.len() {
+        if is_require_main(i) && is_equal(i + 3) && toks.get(i + 4).is_some_and(|tok| tok.is_word("module")) {
+            out.push((toks[i].from, toks[i + 4].to));
+            i += 5;
+        } else if toks[i].is_word("module") && is_equal(i + 1) && is_require_main(i + 2) {
+            out.push((toks[i].from, toks[i + 4].to));
+            i += 5;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The source with each `require.main === module` written `true`.
+fn without_main_guards(source: &str, lexed: &Lexed) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for (from, to) in main_guards(&all_tokens(&lexed.toks)) {
+        out.push_str(&source[at..from]);
+        out.push_str("true /* convert: this was `require.main === module` */");
+        at = to;
+    }
+    out.push_str(&source[at..]);
+    out
+}
+
+/// A name for the block that the file does not use.
+fn block_name(lexed: &Lexed) -> String {
+    let toks = all_tokens(&lexed.toks);
+    let used = |name: &str| toks.iter().any(|tok| tok.is_word(name));
+    ["js", "kept", "node_part", "kept_node_part"].into_iter().find(|name| !used(name)).unwrap_or("kept_as_javascript").to_string()
+}
+
+/// The file's name as the Zeno writes it between quotes.
+fn quoted_name(file: &str) -> String {
+    file.chars().filter(|c| !matches!(c, '"' | '\\' | '{' | '}')).collect()
+}
+
+/// Whether the file reads the words it is given.
+fn reads_arguments(toks: &[&Tok]) -> bool {
+    toks.windows(3).any(|three| three[0].is_word("process") && three[1].is_op(".") && three[2].is_word("argv"))
+}
+
+/// Whether the file is a module of the newer kind: an `import` or an
+/// `export` begins one of its pieces.
+fn is_module(lexed: &Lexed) -> bool {
+    pieces(lexed).iter().any(|piece| {
+        let first = &lexed.toks[piece.from];
+        let next = lexed.toks.get(piece.from + 1);
+        first.is_word("export") || (first.is_word("import") && !next.is_some_and(|next| next.is_op("(") || next.is_op(".")))
+    })
+}
+
+/// The whole file kept, in one block that the Zeno runs where it is.
+fn whole(source: &str, file: &str, lexed: Option<&Lexed>, why: String, pieces: usize) -> Converted {
+    let warnings = lexed.map(warnings_of).unwrap_or_default();
+    let block = lexed.map(block_name).unwrap_or_else(|| "js".to_string());
+    let text = match lexed {
+        Some(lexed) => without_main_guards(source, lexed),
+        None => source.to_string(),
+    };
+    let arguments = lexed.is_some_and(|lexed| reads_arguments(&all_tokens(&lexed.toks)));
+    let mut lines = vec!["import node".to_string()];
+    if arguments {
+        lines.push("import program".to_string());
+    }
+    lines.push(String::new());
+    lines.push(format!("let {block} = inline node {{"));
+    if arguments {
+        // The file is the body of a function, so that it runs when it
+        // is given the program's words, and not when the block starts.
+        // Its lines are not put further in: a text between back quotes
+        // keeps every space it has.
+        lines.push("    exports.convert_main = function (words) {".to_string());
+        lines.push(format!("    process.argv = [process.argv[0], \"{}\", ...words]", quoted_name(file)));
+    }
+    let mut first = true;
+    for line in text.lines() {
+        // `#!/usr/bin/env node` says how to run the file of JavaScript.
+        if first && line.starts_with("#!") {
+            first = false;
+            continue;
+        }
+        first = false;
+        lines.push(if line.trim().is_empty() { String::new() } else { format!("    {line}") });
+    }
+    if arguments {
+        lines.push("    }".to_string());
+    }
+    lines.push("}".to_string());
+    let mut noted = Vec::new();
+    if arguments {
+        lines.push(String::new());
+        lines.extend(Note::ScriptPath.lines(&quoted_name(file)).iter().map(|line| format!("# {line}")));
+        lines.push(format!("{block}.convert_main(program.arguments())"));
+        noted.push((Note::ScriptPath, 1));
+    }
+    let report = Report { pieces, noted, kept: Vec::new(), whole: Some(why), warnings, language: "JavaScript", runs_file: false };
+    Converted { zeno: format!("{}\n", lines.join("\n")), report }
+}
+
+/// A module with `import` and `export`, kept whole and run where it is.
+fn module_file(file: &str, lexed: &Lexed, pieces: usize) -> Converted {
+    let block = block_name(lexed);
+    let name = quoted_name(file);
+    let lines = [
+        "import node".to_string(),
+        String::new(),
+        format!("# convert: `{name}` is run as it is, and must stay beside this file."),
+        format!("let {block} = node.module(\"./{name}\")"),
+    ];
+    let why = "it is a module with `import` and `export`, which an `inline node` block does not read".to_string();
+    let mut warnings = warnings_of(lexed);
+    warnings.push(format!("`{name}` must stay in the folder of the `.zeno` file, which runs it."));
+    let report = Report { pieces, noted: Vec::new(), kept: Vec::new(), whole: Some(why), warnings, language: "JavaScript", runs_file: true };
+    Converted { zeno: format!("{}\n", lines.join("\n")), report }
+}
+
+/// Write a file of JavaScript as Zeno.
+pub fn convert(source: &str, file: &str) -> Converted {
+    let lexed = match lex(source) {
+        Ok(lexed) => lexed,
+        Err(keep) => return whole(source, file, None, format!("line {}: {}", keep.line, keep.why), 0),
+    };
+    let cut = pieces(&lexed);
+    if file.ends_with(".mjs") || is_module(&lexed) {
+        return module_file(file, &lexed, cut.len());
+    }
+    if cut.is_empty() {
+        return whole(source, file, Some(&lexed), "the file has no statements".to_string(), 0);
+    }
+    let what: Vec<String> = cut.iter().take(3).map(|piece| label(&lexed.toks[piece.from..piece.to])).collect();
+    let count = if cut.len() == 1 { "its 1 piece".to_string() } else { format!("its {} pieces", cut.len()) };
+    let why = format!(
+        "this version of `zeno convert` reads JavaScript and cuts it into {count} ({}{}), and writes none of them as Zeno yet",
+        what.join(", "),
+        if cut.len() > 3 { ", ..." } else { "" }
+    );
+    whole(source, file, Some(&lexed), why, cut.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_kept_whole_in_a_block_of_node() {
+        let converted = convert("const a = 1\nconsole.log(`a is ${a}`)\n", "a.js");
+        assert_eq!(converted.zeno, "import node\n\nlet js = inline node {\n    const a = 1\n    console.log(`a is ${a}`)\n}\n");
+        let report = converted.report.text("a.js", "a.zeno");
+        assert!(report.contains("The whole file is kept as JavaScript, in one `inline node` block"), "{report}");
+        assert!(report.contains("its 2 pieces (const `a`, `console.log`)"), "{report}");
+    }
+
+    #[test]
+    fn the_test_for_the_file_node_started_with_is_written_true() {
+        let converted = convert("function main() {}\nif (require.main === module) {\n  main()\n}\n", "a.js");
+        assert!(converted.zeno.contains("    if (true /* convert: this was `require.main === module` */) {"), "{}", converted.zeno);
+    }
+
+    #[test]
+    fn a_file_that_reads_its_words_is_given_them() {
+        let converted = convert("#!/usr/bin/env node\nconsole.log(process.argv.slice(2))\n", "args.js");
+        assert!(converted.zeno.contains("import program"));
+        assert!(converted.zeno.contains("    exports.convert_main = function (words) {\n    process.argv = [process.argv[0], \"args.js\", ...words]\n    console.log(process.argv.slice(2))\n    }\n}"), "{}", converted.zeno);
+        assert!(converted.zeno.ends_with("js.convert_main(program.arguments())\n"));
+        assert!(!converted.zeno.contains("#!"));
+        assert_eq!(converted.report.noted, vec![(Note::ScriptPath, 1)]);
+    }
+
+    #[test]
+    fn a_module_with_import_is_run_where_it_is() {
+        let converted = convert("import fs from \"node:fs\"\nconsole.log(1)\n", "tool.js");
+        assert!(converted.zeno.ends_with("let js = node.module(\"./tool.js\")\n"), "{}", converted.zeno);
+        let report = converted.report.text("tool.js", "tool.zeno");
+        assert!(report.contains("the Zeno runs it with `node.module`"), "{report}");
+        // `import(...)` is a call, and does not make a module.
+        assert!(convert("import(\"./a.js\").then(m => m.go())\n", "a.js").zeno.contains("inline node"));
+    }
+
+    #[test]
+    fn what_is_left_waiting_is_warned_of() {
+        let report = convert("setTimeout(() => console.log(1), 10)\n", "a.js").report;
+        assert!(report.warnings[0].contains("`setTimeout`"), "{:?}", report.warnings);
+        assert!(convert("console.log(1)\n", "a.js").report.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_name_of_the_file_is_not_taken_for_the_block() {
+        assert!(convert("const js = 1\nconsole.log(js)\n", "a.js").zeno.contains("let kept = inline node {"));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_still_kept_whole() {
+        let converted = convert("let a = 'open\n", "a.js");
+        assert!(converted.zeno.contains("    let a = 'open"));
+        assert!(converted.report.whole.as_deref().is_some_and(|why| why.starts_with("line 1: a text has no end")));
+    }
+}

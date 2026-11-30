@@ -77,7 +77,9 @@ that writes C, firmware included. What it leaves for later is at the
 end of that page. `zeno convert` rewrites a file of Python or of C as Zeno
 and keeps what it cannot read in a block ([`convert.md`](convert.md),
 chapter 62; [`convert-c.md`](convert-c.md), chapter 63). TypeScript and
-JavaScript are the next languages it is to read.
+JavaScript are the next languages it is to read, JavaScript first: its
+plan is [`plan-convert-js.md`](plan-convert-js.md), and the part that
+reads a file and keeps it whole is built.
 
 ## 1. On a board
 

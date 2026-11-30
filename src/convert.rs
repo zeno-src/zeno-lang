@@ -16,7 +16,8 @@
 //! This file is the command and the report. Reading Python is
 //! `convert_python.rs`, and writing Zeno from it `convert_python_write.rs`;
 //! reading C is `convert_c.rs`, and writing Zeno from it
-//! `convert_c_write.rs` and `convert_c_lines.rs`.
+//! `convert_c_write.rs` and `convert_c_lines.rs`; reading JavaScript is
+//! `convert_js.rs`, and writing Zeno from it `convert_js_write.rs`.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -47,6 +48,9 @@ pub enum Note {
     LastLine,
     /// C: `argv[0]` is the name of the file, not the path it was run by.
     ProgramName,
+    /// JavaScript: `process.argv[1]` is the name of the file, not its
+    /// whole path.
+    ScriptPath,
 }
 
 impl Note {
@@ -99,6 +103,10 @@ impl Note {
                 "gives the path the program was started by. The words after it are the ones the".to_string(),
                 "program is given.".to_string(),
             ],
+            Note::ScriptPath => vec![
+                format!("convert: `process.argv[1]` is \"{name}\", the name of the file, where Node"),
+                "gives its whole path. The words after it are the ones the program is given.".to_string(),
+            ],
         }
     }
 
@@ -115,6 +123,7 @@ impl Note {
             Note::Narrow => "a number that does not fit a smaller type stops the program",
             Note::LastLine => "the last line written in parts is ended",
             Note::ProgramName => "`argv[0]` is the name of the file",
+            Note::ScriptPath => "`process.argv[1]` is the name of the file",
         }
     }
 }
@@ -143,8 +152,11 @@ pub struct Report {
     pub whole: Option<String>,
     /// Things the kept pieces do that a block does otherwise.
     pub warnings: Vec<String>,
-    /// The language the file was in: `Python`, `C`.
+    /// The language the file was in: `Python`, `C`, `JavaScript`.
     pub language: &'static str,
+    /// The file was kept whole and is not in the Zeno: the Zeno runs
+    /// it where it is (a module of JavaScript with `import`).
+    pub runs_file: bool,
 }
 
 pub struct Converted {
@@ -157,9 +169,17 @@ impl Report {
     pub fn text(&self, from: &str, to: &str) -> String {
         let mut out = format!("Wrote {to} from {from}.\n");
         let language = if self.language.is_empty() { "Python" } else { self.language };
-        let block = language.to_ascii_lowercase();
+        // The word after `inline`: `python`, `c`, `node`.
+        let block = crate::inline::LANGUAGES.iter().find(|(_, name)| *name == language).map_or_else(|| language.to_ascii_lowercase(), |(word, _)| word.to_string());
         if let Some(why) = &self.whole {
-            out.push_str(&format!("  The whole file is kept as {language}, in one `inline {block}` block: {why}.\n"));
+            if self.runs_file {
+                out.push_str(&format!("  The whole file is kept as {language}, and the Zeno runs it with `{block}.module`: {why}.\n"));
+            } else {
+                out.push_str(&format!("  The whole file is kept as {language}, in one `inline {block}` block: {why}.\n"));
+            }
+            for warning in &self.warnings {
+                out.push_str(&format!("\n  Take care: {warning}\n"));
+            }
             return out;
         }
         let kept = self.kept.len();
@@ -218,7 +238,7 @@ pub fn zeno_text(value: &str, quote: char) -> Option<String> {
 }
 
 fn usage() {
-    eprintln!("zeno: `convert` needs a file of Python or of C, e.g. `zeno convert report.py`");
+    eprintln!("zeno: `convert` needs a file of Python, of C or of JavaScript, e.g. `zeno convert report.py`");
     eprintln!("      It writes `report.zeno` beside it, and says what it did with each piece.");
     eprintln!("        --to <file.zeno>   write this file in place of that one");
     eprintln!("        --replace          write the file though it is there already");
@@ -258,14 +278,15 @@ pub fn command(args: &[String]) -> ExitCode {
     };
     let path = Path::new(&file);
     let kind = path.extension().and_then(|kind| kind.to_str()).unwrap_or("");
-    if kind != "py" && kind != "c" {
+    if !matches!(kind, "py" | "c" | "js" | "mjs" | "cjs") {
         let hint = match kind {
             "h" => " A header has no program in it: convert the `.c` file that includes it",
-            "js" | "ts" | "java" => " Python and C are the languages it reads; this one is to come",
+            "ts" | "java" => " Python, C and JavaScript are the languages it reads; this one is to come",
+            "jsx" | "tsx" => " A file with JSX in it has more than JavaScript",
             "zeno" => " This file is Zeno already",
             _ => "",
         };
-        eprintln!("zeno: `convert` reads a file of Python or of C, whose name ends in `.py` or `.c`, and `{file}` is not one.{hint}");
+        eprintln!("zeno: `convert` reads a file of Python, of C or of JavaScript, whose name ends in `.py`, `.c` or `.js`, and `{file}` is not one.{hint}");
         return ExitCode::FAILURE;
     }
     let source = match std::fs::read_to_string(path) {
@@ -282,7 +303,11 @@ pub fn command(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
-    let converted = if kind == "c" { crate::convert_c_write::convert(&source, &name) } else { crate::convert_python_write::convert(&source, &name) };
+    let converted = match kind {
+        "c" => crate::convert_c_write::convert(&source, &name),
+        "js" | "mjs" | "cjs" => crate::convert_js_write::convert(&source, &name),
+        _ => crate::convert_python_write::convert(&source, &name),
+    };
     if let Err(error) = std::fs::write(&to, &converted.zeno) {
         eprintln!("zeno: cannot write `{to}`: {error}");
         return ExitCode::FAILURE;
@@ -291,6 +316,8 @@ pub fn command(args: &[String]) -> ExitCode {
     println!();
     if kind == "c" {
         println!("  Run it with `zeno run {to}`. It prints what the C program prints,");
+    } else if kind != "py" {
+        println!("  Run it with `zeno run {to}`. It prints what `node {file}` prints,");
     } else {
         println!("  Run it with `zeno run {to}`. It prints what `python3 {file}` prints,");
     }

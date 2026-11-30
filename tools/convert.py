@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Check `zeno convert` on the programs of Python and C in tools/convert.
+"""Check `zeno convert` on the programs of Python, C and JavaScript in
+tools/convert.
 
-Each program is converted, and then both are run: `python3 x.py`, or the
-C built with `cc` and run, and `zeno run x.zeno`. What the two print must
+Each program is converted, and then both are run: `python3 x.py`, the C
+built with `cc` and run, or `node x.js`, and `zeno run x.zeno`. What the two print must
 be the same, and they must end with the same code. A program whose notes
 say that Zeno shows something otherwise has a file `x.expect` beside it
 with what Zeno prints, and that is what is compared.
 
 The first line of each program says how many of its pieces are kept
-(`# kept: 2` in Python, `// kept: 2` in C), so that a rule that stops
-working is seen.
+(`# kept: 2` in Python, `// kept: 2` in C and JavaScript), so that a
+rule that stops working is seen.
 
     python3 tools/convert.py                 every program
-    python3 tools/convert.py lists swap.c    these ones (Python unless `.c` is said)
+    python3 tools/convert.py lists swap.c    these ones (Python unless `.c` or `.js` is said)
     python3 tools/convert.py --write-expect  write the `.expect` files anew
 """
 
@@ -25,6 +26,8 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAMS = os.path.join(HERE, "convert")
 ZENO = os.environ.get("ZENO", os.path.join(HERE, "..", "target", "release", "zeno"))
+NODE = os.environ.get("ZENO_NODE", "node")
+LANGUAGES = {".py": "Python", ".c": "C", ".js": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript"}
 
 
 def run(command, folder):
@@ -34,7 +37,7 @@ def run(command, folder):
 
 def check(file_name, write_expect):
     name, kind = os.path.splitext(file_name)
-    language = "C" if kind == ".c" else "Python"
+    language = LANGUAGES[kind]
     source = os.path.join(PROGRAMS, file_name)
     with open(source, encoding="utf-8") as file:
         text = file.read()
@@ -44,7 +47,8 @@ def check(file_name, write_expect):
         code, report, errors = run([ZENO, "convert", file_name], folder)
         if code != 0:
             return f"`zeno convert` failed:\n{report}{errors}"
-        wanted = re.match(r"(?:#|//) kept: (\d+|all)", text)
+        # After a first line `#!...`, which must stay first.
+        wanted = re.match(r"(?:#![^\n]*\n)?(?:#|//) kept: (\d+|all)", text)
         found = re.search(r"(\d+) kept as " + language, report)
         kept = "all" if "The whole file is kept" in report else (found.group(1) if found else "?")
         if language == "C":
@@ -52,6 +56,8 @@ def check(file_name, write_expect):
             if built != 0:
                 return f"the C does not build:\n{build_err}"
             first_code, python_out, python_err = run([os.path.join(folder, name)], folder)
+        elif language == "JavaScript":
+            first_code, python_out, python_err = run([NODE, file_name], folder)
         else:
             first_code, python_out, python_err = run([sys.executable, file_name], folder)
         code, zeno_out, zeno_err = run([ZENO, "run", name + ".zeno"], folder)
@@ -85,8 +91,15 @@ def check(file_name, write_expect):
 def main():
     args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
     write_expect = "--write-expect" in sys.argv
-    names = [arg if arg.endswith(".c") or arg.endswith(".py") else arg + ".py" for arg in args]
-    names = names or sorted(name for name in os.listdir(PROGRAMS) if name.endswith(".py") or name.endswith(".c"))
+    names = [arg if os.path.splitext(arg)[1] in LANGUAGES else arg + ".py" for arg in args]
+    names = names or sorted(name for name in os.listdir(PROGRAMS) if os.path.splitext(name)[1] in LANGUAGES)
+    # `x.expect` is found by the name before the dot, so two programs
+    # may not share it.
+    stems = [os.path.splitext(name)[0] for name in names]
+    shared = sorted({stem for stem in stems if stems.count(stem) > 1})
+    if shared:
+        print(f"FAILED programs share a name before the dot: {', '.join(shared)}")
+        sys.exit(1)
     failed = 0
     for name in names:
         problem = check(name, write_expect)

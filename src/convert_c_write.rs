@@ -146,7 +146,7 @@ fn whole(source: &str, file: &str, why: String) -> Converted {
         lines.push("    program.exit(exit_status)".to_string());
         lines.push("}".to_string());
     }
-    let report = Report { pieces: 0, noted, kept: Vec::new(), whole: Some(why), warnings: Vec::new(), language: "C" };
+    let report = Report { pieces: 0, noted, kept: Vec::new(), whole: Some(why), warnings: Vec::new(), language: "C", runs_file: false };
     Converted { zeno: format!("{}\n", lines.join("\n")), report }
 }
 
@@ -604,7 +604,7 @@ pub fn convert(source: &str, file: &str) -> Converted {
                 warnings.push("`main` is not called, since the converter could not read how it is declared: the program does nothing until it is called.".to_string());
             }
         }
-        let report = Report { pieces: units.len(), noted, kept, whole: None, warnings, language: "C" };
+        let report = Report { pieces: units.len(), noted, kept, whole: None, warnings, language: "C", runs_file: false };
         return Converted { zeno, report };
     }
 }
