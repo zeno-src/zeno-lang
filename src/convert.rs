@@ -244,6 +244,15 @@ fn usage() {
     eprintln!("        --replace          write the file though it is there already");
 }
 
+/// The folder a file is in, as the system names it, so that `a/x` and `./a/x` are one folder.
+fn folder_of(path: &Path) -> Option<std::path::PathBuf> {
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    folder.canonicalize().ok()
+}
+
 /// `zeno convert file.py [--to out.zeno] [--replace]`.
 pub fn command(args: &[String]) -> ExitCode {
     let mut file = None;
@@ -308,6 +317,11 @@ pub fn command(args: &[String]) -> ExitCode {
         "js" | "mjs" | "cjs" => crate::convert_js_write::convert(&source, &name),
         _ => crate::convert_python_write::convert(&source, &name),
     };
+    if converted.report.runs_file && folder_of(Path::new(&to)) != folder_of(path) {
+        eprintln!("zeno: `{file}` is a module, and the Zeno runs it with `node.module` from where it stands,");
+        eprintln!("      so the `.zeno` file has to be in the same folder. Give `--to` a name in that folder.");
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = std::fs::write(&to, &converted.zeno) {
         eprintln!("zeno: cannot write `{to}`: {error}");
         return ExitCode::FAILURE;

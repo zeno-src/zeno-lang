@@ -173,8 +173,9 @@ impl<'a> Lexer<'a> {
                     let alone = !self.line_used;
                     self.at += 2;
                     let start = self.at;
+                    // A comment ends at every line end JavaScript knows.
                     while let Some(c) = self.peek() {
-                        if c == '\n' {
+                        if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                             break;
                         }
                         self.bump();
@@ -350,7 +351,10 @@ impl<'a> Lexer<'a> {
                 } else {
                     (self.rest().chars().take(4).collect::<String>(), 4)
                 };
-                let Ok(value) = u32::from_str_radix(&digits, 16) else { return keep(line, "a `\\u` with no number after it") };
+                // Four digits, all of them there: a text that ends sooner
+                // is kept, and nothing is read past its end.
+                let complete = length != 4 || (digits.len() == 4 && digits.chars().all(|d| d.is_ascii_hexdigit()));
+                let Some(value) = u32::from_str_radix(&digits, 16).ok().filter(|_| complete) else { return keep(line, "a `\\u` with no number after it") };
                 self.at += length;
                 // Half of a pair (a letter past the first 65536 written
                 // as two) has no character of its own.
@@ -482,7 +486,7 @@ const ENDS_WITH_ITS_BODY: &[&str] = &["function", "class", "if", "for", "while",
 
 /// Words after which a statement cannot end: they want more.
 const WANTS_MORE: &[&str] =
-    &["const", "let", "var", "new", "typeof", "void", "delete", "in", "of", "instanceof", "else", "do", "case", "extends", "yield", "await", "async", "export", "import", "function", "class", "from", "default", "if", "for", "while", "switch", "try", "catch", "finally", "with"];
+    &["const", "let", "var", "new", "typeof", "void", "delete", "in", "of", "instanceof", "else", "do", "case", "extends", "yield", "await", "export", "import", "function", "class", "from", "default", "if", "for", "while", "switch", "try", "catch", "finally", "with"];
 
 /// Words after which a line end ends the statement, always.
 const RESTRICTED: &[&str] = &["return", "throw", "break", "continue"];
@@ -708,7 +712,21 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_ends_at_every_line_end() {
+        let lexed = lex("// one\u{2028}export const a = 1").unwrap();
+        assert!(lexed.toks[0].is_word("export") && lexed.toks[0].newline_before);
+        assert_eq!(lex("// one\r\nb").unwrap().toks[0].line, 2);
+    }
+
+    #[test]
+    fn a_name_async_is_a_name() {
+        // `async` with a line end after it is no `async function`.
+        assert_eq!(cut("const async = 1\nconst result = async\nexport { result }"), vec!["const async = 1", "const result = async", "export { result }"]);
+    }
+
+    #[test]
     fn a_text_with_no_end_keeps_the_file() {
+        assert!(matches!(lex("let a = '\\u1"), Err(Keep { line: 1, .. })));
         assert!(matches!(lex("let a = 1\nlet b = 'open\n"), Err(Keep { line: 2, .. })));
         assert!(matches!(lex("let a = `open"), Err(Keep { line: 1, .. })));
         assert!(matches!(lex("/* open"), Err(Keep { line: 1, .. })));

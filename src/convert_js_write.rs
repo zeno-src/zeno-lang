@@ -66,9 +66,13 @@ fn main_guards(toks: &[&Tok]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let is_require_main = |at: usize| toks.get(at).is_some_and(|tok| tok.is_word("require")) && toks.get(at + 1).is_some_and(|tok| tok.is_op(".")) && toks.get(at + 2).is_some_and(|tok| tok.is_word("main"));
     let is_equal = |at: usize| toks.get(at).is_some_and(|tok| tok.is_op("===") || tok.is_op("=="));
+    // `other.require.main === module` is some other object's field.
+    let alone = |at: usize| at == 0 || !(toks[at - 1].is_op(".") || toks[at - 1].is_op("?."));
     let mut i = 0;
     while i < toks.len() {
-        if is_require_main(i) && is_equal(i + 3) && toks.get(i + 4).is_some_and(|tok| tok.is_word("module")) {
+        if !alone(i) {
+            i += 1;
+        } else if is_require_main(i) && is_equal(i + 3) && toks.get(i + 4).is_some_and(|tok| tok.is_word("module")) {
             out.push((toks[i].from, toks[i + 4].to));
             i += 5;
         } else if toks[i].is_word("module") && is_equal(i + 1) && is_require_main(i + 2) {
@@ -112,9 +116,11 @@ fn reads_arguments(toks: &[&Tok]) -> bool {
 }
 
 /// Whether the file is a module of the newer kind: an `import` or an
-/// `export` begins one of its pieces.
+/// `export` begins one of its pieces, or it reads `import.meta`.
 fn is_module(lexed: &Lexed) -> bool {
-    pieces(lexed).iter().any(|piece| {
+    let toks = all_tokens(&lexed.toks);
+    let meta = toks.windows(3).any(|three| three[0].is_word("import") && three[1].is_op(".") && three[2].is_word("meta"));
+    meta || pieces(lexed).iter().any(|piece| {
         let first = &lexed.toks[piece.from];
         let next = lexed.toks.get(piece.from + 1);
         first.is_word("export") || (first.is_word("import") && !next.is_some_and(|next| next.is_op("(") || next.is_op(".")))
@@ -130,6 +136,12 @@ fn whole(source: &str, file: &str, lexed: Option<&Lexed>, why: String, pieces: u
         None => source.to_string(),
     };
     let arguments = lexed.is_some_and(|lexed| reads_arguments(&all_tokens(&lexed.toks)));
+    // The name the function is given the words by: one the file does
+    // not use, so that it is not declared twice.
+    let words = lexed.map_or("convert_words".to_string(), |lexed| {
+        let toks = all_tokens(&lexed.toks);
+        ["convert_words", "convert_given_words"].into_iter().find(|name| !toks.iter().any(|tok| tok.is_word(name))).unwrap_or("convert_words_").to_string()
+    });
     let mut lines = vec!["import node".to_string()];
     if arguments {
         lines.push("import program".to_string());
@@ -141,8 +153,9 @@ fn whole(source: &str, file: &str, lexed: Option<&Lexed>, why: String, pieces: u
         // is given the program's words, and not when the block starts.
         // Its lines are not put further in: a text between back quotes
         // keeps every space it has.
-        lines.push("    exports.convert_main = function (words) {".to_string());
-        lines.push(format!("    process.argv = [process.argv[0], \"{}\", ...words]", quoted_name(file)));
+        lines.push(format!("    exports.convert_main = function ({words}) {{"));
+        // The `;` keeps a first line that begins with `(` or `[` its own.
+        lines.push(format!("    process.argv = [process.argv[0], \"{}\", ...{words}];", quoted_name(file)));
     }
     let mut first = true;
     for line in text.lines() {
@@ -170,8 +183,8 @@ fn whole(source: &str, file: &str, lexed: Option<&Lexed>, why: String, pieces: u
 }
 
 /// A module with `import` and `export`, kept whole and run where it is.
-fn module_file(file: &str, lexed: &Lexed, pieces: usize) -> Converted {
-    let block = block_name(lexed);
+fn module_file(file: &str, lexed: Option<&Lexed>, pieces: usize) -> Converted {
+    let block = lexed.map_or_else(|| "js".to_string(), block_name);
     let name = quoted_name(file);
     let lines = [
         "import node".to_string(),
@@ -180,8 +193,11 @@ fn module_file(file: &str, lexed: &Lexed, pieces: usize) -> Converted {
         format!("let {block} = node.module(\"./{name}\")"),
     ];
     let why = "it is a module with `import` and `export`, which an `inline node` block does not read".to_string();
-    let mut warnings = warnings_of(lexed);
+    let mut warnings = lexed.map(warnings_of).unwrap_or_default();
     warnings.push(format!("`{name}` must stay in the folder of the `.zeno` file, which runs it."));
+    if lexed.is_some_and(|lexed| reads_arguments(&all_tokens(&lexed.toks))) {
+        warnings.push("the module reads `process.argv`, which is Node's own when the Zeno runs it: it is not given the program's words.".to_string());
+    }
     let report = Report { pieces, noted: Vec::new(), kept: Vec::new(), whole: Some(why), warnings, language: "JavaScript", runs_file: true };
     Converted { zeno: format!("{}\n", lines.join("\n")), report }
 }
@@ -190,11 +206,13 @@ fn module_file(file: &str, lexed: &Lexed, pieces: usize) -> Converted {
 pub fn convert(source: &str, file: &str) -> Converted {
     let lexed = match lex(source) {
         Ok(lexed) => lexed,
+        // A `.mjs` file is a module whether it can be read or not.
+        Err(_) if file.ends_with(".mjs") => return module_file(file, None, 0),
         Err(keep) => return whole(source, file, None, format!("line {}: {}", keep.line, keep.why), 0),
     };
     let cut = pieces(&lexed);
     if file.ends_with(".mjs") || is_module(&lexed) {
-        return module_file(file, &lexed, cut.len());
+        return module_file(file, Some(&lexed), cut.len());
     }
     if cut.is_empty() {
         return whole(source, file, Some(&lexed), "the file has no statements".to_string(), 0);
@@ -232,10 +250,28 @@ mod tests {
     fn a_file_that_reads_its_words_is_given_them() {
         let converted = convert("#!/usr/bin/env node\nconsole.log(process.argv.slice(2))\n", "args.js");
         assert!(converted.zeno.contains("import program"));
-        assert!(converted.zeno.contains("    exports.convert_main = function (words) {\n    process.argv = [process.argv[0], \"args.js\", ...words]\n    console.log(process.argv.slice(2))\n    }\n}"), "{}", converted.zeno);
+        assert!(converted.zeno.contains("    exports.convert_main = function (convert_words) {\n    process.argv = [process.argv[0], \"args.js\", ...convert_words];\n    console.log(process.argv.slice(2))\n    }\n}"), "{}", converted.zeno);
         assert!(converted.zeno.ends_with("js.convert_main(program.arguments())\n"));
         assert!(!converted.zeno.contains("#!"));
         assert_eq!(converted.report.noted, vec![(Note::ScriptPath, 1)]);
+    }
+
+    #[test]
+    fn only_the_bare_test_for_the_file_node_started_with_is_written_true() {
+        let converted = convert("const other = { require: { main: module } }\nconsole.log(other.require.main === module)\n", "a.js");
+        assert!(converted.zeno.contains("other.require.main === module"), "{}", converted.zeno);
+    }
+
+    #[test]
+    fn the_name_of_the_words_is_one_the_file_does_not_use() {
+        let converted = convert("const convert_words = process.argv.slice(2)\nconsole.log(convert_words)\n", "a.js");
+        assert!(converted.zeno.contains("function (convert_given_words) {"), "{}", converted.zeno);
+    }
+
+    #[test]
+    fn a_module_that_reads_import_meta_or_cannot_be_read_is_run_where_it_is() {
+        assert!(convert("console.log(import.meta.url)\n", "a.js").report.runs_file);
+        assert!(convert("export const \\u0061 = 1\n", "a.mjs").report.runs_file);
     }
 
     #[test]
