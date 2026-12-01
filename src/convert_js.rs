@@ -1245,10 +1245,7 @@ impl Parser {
                         return keep(line, format!("the name of a module was expected, and {} is here", describe(self.kind())));
                     }
                     self.at += 1;
-                    if self.is_word("with") || self.is_word("assert") {
-                        self.at += 1;
-                        self.skip_brackets()?;
-                    }
+                    self.attributes()?;
                 }
                 self.semi()?;
                 self.mark(from);
@@ -1266,6 +1263,17 @@ impl Parser {
             return self.import();
         }
         self.statement()
+    }
+
+    /// Past `with { type: "json" }` after the module of an `import` or
+    /// an `export ... from`. It is on the same line and begins with `{`:
+    /// `assert(x)` on the next line is a statement of its own.
+    fn attributes(&mut self) -> Kept<()> {
+        if (self.is_word("with") || self.is_word("assert")) && !self.tok().nl && self.ahead_is(1, "{") {
+            self.at += 1;
+            self.skip_brackets()?;
+        }
+        Ok(())
     }
 
     fn import(&mut self) -> Kept<Stmt> {
@@ -1322,10 +1330,7 @@ impl Parser {
             other => return keep(line, format!("the name of a module was expected, and {} is here", describe(&other))),
         };
         self.at += 1;
-        if self.is_word("with") || self.is_word("assert") {
-            self.at += 1;
-            self.skip_brackets()?;
-        }
+        self.attributes()?;
         self.semi()?;
         Ok(Stmt { kind: S::Import(imports, module), line })
     }
@@ -2525,6 +2530,10 @@ mod tests {
         assert_eq!(parsed.pieces.len(), 5);
         assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
         assert_eq!((parsed.pieces[1].line, parsed.pieces[1].end_line), (2, 5));
+        // Attributes are on the module's line; `assert(x)` below is its own.
+        let parsed = read("export { a } from './m.js'\nassert(a)\nimport b from './b.json' with { type: 'json' }\nimport c from './c.js'\nassert(c)\n", false);
+        assert_eq!(parsed.pieces.len(), 5);
+        assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
     }
 
     #[test]

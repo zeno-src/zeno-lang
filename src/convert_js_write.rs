@@ -147,7 +147,8 @@ fn unread_kind(toks: &[Tok]) -> Kind {
             let name = if toks.get(at + 1).is_some_and(|tok| tok.kind == T::Punct("*")) { word(at + 2) } else { word(at + 1) };
             kind = Kind::Unread { function: name, class: None, var: None };
         }
-        Some("class") => kind = Kind::Unread { function: None, class: word(at + 1), var: None },
+        // `class extends A {}` has no name: `extends` is not one.
+        Some("class") => kind = Kind::Unread { function: None, class: word(at + 1).filter(|name| name != "extends" && name != "implements"), var: None },
         Some("const" | "let" | "var") => kind = Kind::Unread { function: None, class: None, var: word(at + 1) },
         _ => {}
     }
@@ -1478,6 +1479,11 @@ mod tests {
         let done = converted("export default async function go() { return 2 }\nconsole.log(1)\n", false);
         assert!(squeezed(&done.zeno).contains("{ async function go()"), "{}", done.zeno);
         assert!(!done.zeno.contains("default"), "{}", done.zeno);
+        // A class with no name that extends another is a value too, and
+        // `extends` is not taken for its name.
+        let done = converted("console.log(1)\nexport default class extends Array {}\n", false);
+        assert!(squeezed(&done.zeno).contains("0, class extends Array {}"), "{}", done.zeno);
+        assert!(!done.zeno.contains("exports.extends"), "{}", done.zeno);
     }
 
     #[test]
