@@ -168,7 +168,10 @@ impl Lexer<'_> {
                             break;
                         }
                         if self.peek(0) == '\n' {
+                            // A line end inside a comment still ends the line, as it does
+                            // between tokens.
                             self.newline();
+                            nl = true;
                         }
                         text.push(self.peek(0));
                         self.i += 1;
@@ -2536,6 +2539,10 @@ mod tests {
         // `assert(x)` on the next line is its own; `with { }` there is not.
         let parsed = read("export { a } from './m.js'\nassert(a)\nimport b from './b.json' with { type: 'json' }\nimport c from './c.js'\nassert(c)\nimport d from './d.json'\nwith { type: 'json' }\nimport './e.json' with { type: 'json' }\nimport './f.json'\nwith { type: 'json' }\n", false);
         assert_eq!(parsed.pieces.len(), 8);
+        assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
+        // A line end inside a `/* */` comment ends the line too.
+        let parsed = read("export { a } from './m.js' /*\n*/ assert\n{ console.log(a) }\n", false);
+        assert_eq!(parsed.pieces.len(), 3);
         assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
     }
 
