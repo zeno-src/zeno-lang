@@ -2251,7 +2251,7 @@ impl Parser {
             } else if self.is("(") {
                 let args = self.arguments()?;
                 value = Expr { kind: E::Call(Box::new(value), args), line };
-            } else if matches!(self.kind(), T::Template(_)) && !self.tok().nl {
+            } else if matches!(self.kind(), T::Template(_)) {
                 self.at += 1;
                 value = Expr { kind: E::Other("a tagged template".into(), vec![value]), line };
             } else if self.is("!") && self.ts && !self.tok().nl && !self.ahead_is(1, "=") && !self.ahead_is(1, "==") {
@@ -2549,6 +2549,10 @@ mod tests {
         // A line end inside a `/* */` comment ends the line too.
         let parsed = read("export { a } from './m.js' /*\n*/ assert\n{ console.log(a) }\n", false);
         assert_eq!(parsed.pieces.len(), 3);
+        assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
+        // A template after a line end is still the tagged template's.
+        let parsed = read("const v = tag /*\n*/ `x`\nconst w = tag\n`y`\n", false);
+        assert_eq!(parsed.pieces.len(), 2);
         assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
     }
 
