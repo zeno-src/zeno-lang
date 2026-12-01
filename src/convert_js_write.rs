@@ -147,7 +147,8 @@ fn unread_kind(toks: &[Tok]) -> Kind {
             let name = if toks.get(at + 1).is_some_and(|tok| tok.kind == T::Punct("*")) { word(at + 2) } else { word(at + 1) };
             kind = Kind::Unread { function: name, class: None, var: None };
         }
-        Some("class") => kind = Kind::Unread { function: None, class: word(at + 1), var: None },
+        // `class extends A {}` has no name: `extends` is not one.
+        Some("class") => kind = Kind::Unread { function: None, class: word(at + 1).filter(|name| name != "extends" && name != "implements"), var: None },
         Some("const" | "let" | "var") => kind = Kind::Unread { function: None, class: None, var: word(at + 1) },
         _ => {}
     }
@@ -394,7 +395,9 @@ fn line_starts(source: &str) -> Vec<usize> {
 }
 
 /// The text with each span made blanks, lines and places kept.
-fn blanked(source: &str, spans: &[(usize, usize)]) -> String {
+/// At each place in `values`, where the word `export` was, `0,` is
+/// written.
+fn blanked(source: &str, spans: &[(usize, usize)], values: &[usize]) -> String {
     let mut bytes = source.as_bytes().to_vec();
     for (start, end) in spans {
         for at in *start..(*end).min(bytes.len()) {
@@ -403,7 +406,23 @@ fn blanked(source: &str, spans: &[(usize, usize)]) -> String {
             }
         }
     }
+    for &at in values {
+        bytes[at..at + 2].copy_from_slice(b"0,");
+    }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Whether the tokens begin a function or class with a name:
+/// `function f`, `function* f`, `async function f`, `class A`.
+fn names_a_function_or_class(toks: &[Tok]) -> bool {
+    let word = |at: usize, words: &[&str]| matches!(toks.get(at).map(|tok| &tok.kind), Some(T::Name(word)) if words.contains(&word.as_str()));
+    let named = |at: usize| matches!(toks.get(at).map(|tok| &tok.kind), Some(T::Name(word)) if word != "extends" && word != "implements");
+    let at = if word(0, &["async"]) && word(1, &["function"]) { 1 } else { 0 };
+    if word(at, &["function"]) {
+        let at = if matches!(toks.get(at + 1).map(|tok| &tok.kind), Some(T::Punct("*"))) { at + 2 } else { at + 1 };
+        return named(at);
+    }
+    word(at, &["class"]) && named(at + 1)
 }
 
 /// A text as JavaScript writes one, in double quotes.
@@ -433,6 +452,7 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
     // The words `export` and `export default` go: the block is a module
     // of its own, and the Zeno is what uses it.
     let mut spans = parsed.types.clone();
+    let mut values = Vec::new();
     for mut piece in parsed.pieces {
         if let Ok(stmt) = &piece.stmt {
             if let Some(import) = required(stmt) {
@@ -444,8 +464,13 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
             if let Some(first) = toks.first() {
                 spans.push((first.start, first.end));
                 if let Some(second) = toks.get(1).filter(|tok| matches!(&tok.kind, T::Name(word) if word == "default")) {
-                    if toks.get(2).is_some_and(|tok| matches!(&tok.kind, T::Name(word) if word == "function" || word == "class")) {
-                        spans.push((second.start, second.end));
+                    spans.push((second.start, second.end));
+                    if !names_a_function_or_class(&toks[2..]) {
+                        // `export default function () {}`, `export default
+                        // { a: 1 }`: without the words it would read as a
+                        // function with no name, or a block. `0,` before it
+                        // makes it a value, worked out as before.
+                        values.push(first.start);
                     }
                 }
             }
@@ -476,7 +501,7 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
     if units.is_empty() {
         return whole(source, ts, "the file has no statements".to_string());
     }
-    let text = blanked(source, &spans);
+    let text = blanked(source, &spans, &values);
     let starts = line_starts(source);
 
     // Comments: those right above a piece go with it.
@@ -1435,6 +1460,30 @@ mod tests {
 
     fn kept_lines(done: &Converted) -> Vec<usize> {
         done.report.kept.iter().map(|piece| piece.line).collect()
+    }
+
+    /// The text with each run of blanks and line ends made one blank.
+    fn squeezed(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn convert_js_a_default_export_kept_is_still_javascript() {
+        // Without `export default`, a function with no name or an object
+        // in braces would not read as JavaScript: `0,` makes it a value.
+        let done = converted("console.log(1)\nexport default function () {\n  return 1\n}\n", false);
+        assert!(squeezed(&done.zeno).contains("0, function () {"), "{}", done.zeno);
+        let done = converted("console.log(1)\nexport default { one: 1, two: 2 }\n", false);
+        assert!(squeezed(&done.zeno).contains("0, { one: 1, two: 2 }"), "{}", done.zeno);
+        // A function with a name stays a function, with both words gone.
+        let done = converted("export default async function go() { return 2 }\nconsole.log(1)\n", false);
+        assert!(squeezed(&done.zeno).contains("{ async function go()"), "{}", done.zeno);
+        assert!(!done.zeno.contains("default"), "{}", done.zeno);
+        // A class with no name that extends another is a value too, and
+        // `extends` is not taken for its name.
+        let done = converted("console.log(1)\nexport default class extends Array {}\n", false);
+        assert!(squeezed(&done.zeno).contains("0, class extends Array {}"), "{}", done.zeno);
+        assert!(!done.zeno.contains("exports.extends"), "{}", done.zeno);
     }
 
     #[test]

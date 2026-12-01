@@ -168,7 +168,10 @@ impl Lexer<'_> {
                             break;
                         }
                         if self.peek(0) == '\n' {
+                            // A line end inside a comment still ends the line, as it does
+                            // between tokens.
                             self.newline();
+                            nl = true;
                         }
                         text.push(self.peek(0));
                         self.i += 1;
@@ -219,7 +222,7 @@ impl Lexer<'_> {
                     return keep(line, "a name written with `\\u`");
                 }
                 T::Name(self.word())
-            } else if c == '/' && regex_may_follow(toks.last()) {
+            } else if c == '/' && regex_may_follow(&toks) {
                 self.regex(line)?;
                 T::Regex
             } else {
@@ -470,8 +473,15 @@ fn is_name_part(c: char) -> bool {
     c == '_' || c == '$' || c.is_alphanumeric()
 }
 
-fn regex_may_follow(before: Option<&Tok>) -> bool {
-    match before.map(|tok| &tok.kind) {
+fn regex_may_follow(toks: &[Tok]) -> bool {
+    // A keyword after a dot is the name of a field (`o.return / 2`), so a
+    // `/` after it divides.
+    if let [.., Tok { kind: T::Punct(dot), .. }, Tok { kind: T::Name(_), .. }] = toks {
+        if matches!(*dot, "." | "?.") {
+            return false;
+        }
+    }
+    match toks.last().map(|tok| &tok.kind) {
         None => true,
         Some(T::Num(..)) | Some(T::Str(_)) | Some(T::Template(_)) | Some(T::Regex) | Some(T::Private(_)) => false,
         Some(T::Name(word)) => BEFORE_REGEX.contains(&word.as_str()),
@@ -1219,18 +1229,32 @@ impl Parser {
                 return Ok(Stmt { kind: S::Expr(value), line });
             }
             if self.is("{") || self.is("*") {
-                // `export { a, b }`, `export * from "m"`: nothing for Zeno.
-                while !self.is_end() && !self.is(";") && !(self.tok().nl && self.at > from + 1 && !self.is("}")) {
-                    if self.is("}") {
+                // `export { a, b }` is nothing for Zeno; `export * from "m"`
+                // runs the module, as `import "m"` does.
+                // The braces may run over many lines, so the statement ends
+                // at its `}`, not at a line end.
+                if self.is("{") {
+                    while !self.is_end() && !self.is("}") {
                         self.at += 1;
-                        if self.is_word("from") {
-                            self.at += 2;
-                        }
-                        break;
                     }
+                    self.expect("}")?;
+                } else {
                     self.at += 1;
+                    if self.eat_word("as") {
+                        self.property_name()?;
+                    }
                 }
-                self.eat(";");
+                if self.eat_word("from") {
+                    let T::Str(module) = self.kind().clone() else {
+                        return keep(line, format!("the name of a module was expected, and {} is here", describe(self.kind())));
+                    };
+                    self.at += 1;
+                    self.attributes()?;
+                    self.semi()?;
+                    // The module still runs, as it would for `import "m"`.
+                    return Ok(Stmt { kind: S::Import(Vec::new(), module), line });
+                }
+                self.semi()?;
                 self.mark(from);
                 return Ok(Stmt { kind: S::Empty, line });
             }
@@ -1248,6 +1272,19 @@ impl Parser {
         self.statement()
     }
 
+    /// Past `with { type: "json" }` after the module of an `import` or
+    /// an `export ... from`. It begins with `{`. `with` may be on the next
+    /// line, as a module has no `with` statement; the older `assert` must
+    /// be on the module's line, so `assert(x)` below is a statement.
+    fn attributes(&mut self) -> Kept<()> {
+        let with = self.is_word("with") || (self.is_word("assert") && !self.tok().nl);
+        if with && self.ahead_is(1, "{") {
+            self.at += 1;
+            self.skip_brackets()?;
+        }
+        Ok(())
+    }
+
     fn import(&mut self) -> Kept<Stmt> {
         let line = self.line();
         let from = self.at;
@@ -1260,6 +1297,7 @@ impl Parser {
         let mut imports = Vec::new();
         if let T::Str(module) = self.kind().clone() {
             self.at += 1;
+            self.attributes()?;
             self.semi()?;
             return Ok(Stmt { kind: S::Import(imports, module), line });
         }
@@ -1302,10 +1340,7 @@ impl Parser {
             other => return keep(line, format!("the name of a module was expected, and {} is here", describe(&other))),
         };
         self.at += 1;
-        if self.is_word("with") || self.is_word("assert") {
-            self.at += 1;
-            self.skip_brackets()?;
-        }
+        self.attributes()?;
         self.semi()?;
         Ok(Stmt { kind: S::Import(imports, module), line })
     }
@@ -2216,7 +2251,7 @@ impl Parser {
             } else if self.is("(") {
                 let args = self.arguments()?;
                 value = Expr { kind: E::Call(Box::new(value), args), line };
-            } else if matches!(self.kind(), T::Template(_)) && !self.tok().nl {
+            } else if matches!(self.kind(), T::Template(_)) {
                 self.at += 1;
                 value = Expr { kind: E::Other("a tagged template".into(), vec![value]), line };
             } else if self.is("!") && self.ts && !self.tok().nl && !self.ahead_is(1, "=") && !self.ahead_is(1, "==") {
@@ -2493,6 +2528,32 @@ mod tests {
         let lexed = lex("const a = b / c / d\nconst r = /a\\/b/g.test(s)\n").expect("lexes");
         assert!(lexed.toks.iter().any(|tok| tok.kind == T::Regex));
         assert_eq!(lexed.toks.iter().filter(|tok| tok.kind == T::Punct("/")).count(), 2);
+        // A keyword after a dot is a field's name, so the `/` after it divides.
+        let lexed = lex("const o = { for: 6, return: 4 }\nconsole.log(o.for / 2, o?.return / 2)\n").expect("lexes");
+        assert!(!lexed.toks.iter().any(|tok| tok.kind == T::Regex));
+        assert_eq!(lexed.toks.iter().filter(|tok| tok.kind == T::Punct("/")).count(), 2);
+    }
+
+    #[test]
+    fn convert_js_an_export_list_over_many_lines_is_one_piece() {
+        let parsed = read("const a = 1\nexport {\n  a as default,\n  a,\n}\nexport * as m from './m.js'\nexport { a as b } from './n.js'\nconsole.log(a)\n", false);
+        assert_eq!(parsed.pieces.len(), 5);
+        assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
+        assert_eq!((parsed.pieces[1].line, parsed.pieces[1].end_line), (2, 5));
+        let Ok(Stmt { kind: S::Import(items, module), .. }) = &parsed.pieces[2].stmt else { panic!("{:?}", parsed.pieces[2]) };
+        assert!(items.is_empty() && module == "./m.js");
+        // `assert(x)` on the next line is its own; `with { }` there is not.
+        let parsed = read("export { a } from './m.js'\nassert(a)\nimport b from './b.json' with { type: 'json' }\nimport c from './c.js'\nassert(c)\nimport d from './d.json'\nwith { type: 'json' }\nimport './e.json' with { type: 'json' }\nimport './f.json'\nwith { type: 'json' }\n", false);
+        assert_eq!(parsed.pieces.len(), 8);
+        assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
+        // A line end inside a `/* */` comment ends the line too.
+        let parsed = read("export { a } from './m.js' /*\n*/ assert\n{ console.log(a) }\n", false);
+        assert_eq!(parsed.pieces.len(), 3);
+        assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
+        // A template after a line end is still the tagged template's.
+        let parsed = read("const v = tag /*\n*/ `x`\nconst w = tag\n`y`\n", false);
+        assert_eq!(parsed.pieces.len(), 2);
+        assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
     }
 
     #[test]
