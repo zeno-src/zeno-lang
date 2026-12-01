@@ -12608,7 +12608,7 @@ mod tests {
             "an `inline python` block needs `import python` at the top of the file. The import is what asks for the other language, and a file with no such line uses none"
         );
         // A language that has no block is told what it has.
-        assert!(error("import c\nlet a = inline asm {\n    nop\n}\n").starts_with("there is no `inline asm`. A block is `inline c`, `inline python` or `inline node`. Assembly is written inside an `inline c` block"));
+        assert!(error("import c\nlet a = inline asm {\n    nop\n}\n").starts_with("there is no `inline asm`. A block is `inline c`, `inline python`, `inline node` or `inline java`. Assembly is written inside an `inline c` block"));
         assert!(error("import c\nlet a = inline cpp {\n    int x;\n}\n").contains("C++ has no block"));
         assert!(error("import node\nlet a = inline js {\n    exports.x = 1\n}\n").ends_with("JavaScript is `inline node`"));
         // A block with nothing in it for Zeno says so.

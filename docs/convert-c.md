@@ -1,7 +1,8 @@
 # A file of C written again as Zeno: `zeno convert`
 
-`zeno convert` reads C as well as Python ([`convert.md`](convert.md)), and
-JavaScript and TypeScript ([`convert-js.md`](convert-js.md)):
+`zeno convert` reads C as well as Python ([`convert.md`](convert.md)),
+JavaScript and TypeScript ([`convert-js.md`](convert-js.md)), and Java
+([`convert-java.md`](convert-java.md)):
 
 ```sh
 zeno convert meter.c

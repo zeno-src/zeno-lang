@@ -479,6 +479,14 @@ pub fn jar(lang: Lang, path: &str, span: Span) -> Result<()> {
     Ask::new(lang, "jar", span).text("name", path).send().map(|_| ())
 }
 
+/// `inline java { }`: the source made of the block, compiled on the
+/// Java side as the class `name`, which is what it gives.
+#[cold]
+#[inline(never)]
+pub fn compile(lang: Lang, name: &str, text: &str, file: &str, span: Span) -> Result {
+    Ask::new(lang, "compile", span).text("name", name).text("text", text).text("file", file).send()
+}
+
 /// `thing.name`
 #[cold]
 #[inline(never)]

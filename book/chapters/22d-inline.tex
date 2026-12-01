@@ -43,6 +43,8 @@ Written & Holds & Gives \\
   defines \\
 \verb|inline node| & JavaScript & what the block puts in
   \verb|exports| \\
+\verb|inline java| & Java & a class: the methods, fields and classes
+  the block writes \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -79,7 +81,7 @@ one language with one set of rules.
 What the \verb|import| of the language needs, and nothing more: a C
 compiler for \verb|inline c|, as for \verb|import c| and
 \verb|zeno build|; Python 3 for \verb|inline python|; Node for
-\verb|inline node|
+\verb|inline node|; a JDK, with its compiler, for \verb|inline java|
 (\hyperref[ch-other-languages]{Libraries of Other Languages}).
 
 \section{Writing a block}
@@ -394,16 +396,44 @@ the program's folder. It is a module of the older kind, with
 \verb|require| and \verb|exports|; \verb|import| and \verb|export| are
 not read there. Values go across as for \verb|import node|.
 
+\section{A block of Java}
+
+\begin{zeno}[file=parts.zeno, dir=blocks]
+import java
+
+let parts = inline java {
+    int twice(int x) { return 2 * x; }
+
+    class Point {
+        int x, y;
+        Point(int x, int y) { this.x = x; this.y = y; }
+        int sum() { return x + y; }
+    }
+}
+
+print(parts.twice(21))
+let p = parts.Point(3, 4)
+print(p.sum(), p.x)
+\end{zeno}
+
+Java has no code outside a class, so the block is the inside of one:
+a method, a field or a class written at its top is a member of the
+class the block gives, \verb|public static| where it does not say
+otherwise. \verb|import| lines at the top of the block are that
+class's imports. The block is compiled from its text when the program
+gets to it, by the Java that \verb|import java| starts.
+
 \section{What each command does with a block}
 
 \begin{center}
 \begin{tabular}{P{4.2cm}P{4.2cm}P{4.2cm}}
 \toprule
- & \verb|inline c| & \verb|inline python|, \verb|inline node| \\
+ & \verb|inline c| & \verb|inline python|, \verb|inline node|,
+  \verb|inline java| \\
 \midrule
 \verb|zeno run|, \verb|zeno test| & built once, kept, and called
-  through the C helper & given to the Python or the Node that the
-  \verb|import| starts \\
+  through the C helper & given to the Python, the Node or the Java
+  that the \verb|import| starts \\
 \verb|zeno check| & the functions and every call of them are
   checked & checked when the program runs \\
 \verb|zeno build|, and every build that writes C & written into the

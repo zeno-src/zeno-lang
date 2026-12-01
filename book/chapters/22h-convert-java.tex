@@ -1,0 +1,101 @@
+\chapter{A File of Java Written as Zeno}\label{ch-convert-java}
+
+\verb|zeno convert| reads Java too. The promise is the one of the last
+three chapters: what it writes is never silently wrong. What it can say
+in Zeno it says in Zeno, and what it cannot it keeps as Java, in an
+\verb|inline java| block that the Zeno calls.
+
+\section{A first file}
+
+Here is a program of Java that counts words and letters:
+
+\begin{zeno}[file=Words.java, dir=convertjava, src=tools/convert/Words.java, lines=2-66, run=no]
+\end{zeno}
+
+One command writes \verb|Words.zeno| beside it:
+
+\begin{zeno}[file=read.txt, dir=convertjava, show=no, cmd=zeno convert Words.java]
+Words.java
+\end{zeno}
+
+This is the Zeno it wrote:
+
+\begin{zeno}[file=read.txt, dir=convertjava, show=no, cmd=cat Words.zeno]
+Words.zeno
+\end{zeno}
+
+The members of the class are the pieces. \verb|vowels|,
+\verb|capitalized| and \verb|reversed| are functions of Zeno, and the
+field \verb|text| is a variable. A \verb|char| is a text of one letter,
+so \verb|word.charAt(i)| is \verb|word[i]|, and the \verb|for| that
+counts down is a \verb|range| that counts down. \verb|indexOf| and the
+tests of \verb|Character| are helpers of a few lines, written once,
+with a note that they know the letters a to z only. \verb|counts| goes
+through a \verb|HashMap|, whose order is the order of its hashes, which
+Zeno's dict does not keep, so it stays Java.
+
+Both print the same:
+
+\begin{zeno}[file=read.txt, dir=convertjava, show=no, cmd=zeno run Words.zeno ;; java Words.java]
+Words.zeno
+\end{zeno}
+
+\section{Thirty-two bits}
+
+An \verb|int| of Java goes round at 32 bits, and Zeno's \verb|int|
+holds 64. The converter knows of each value whether it is the one Java
+has, or only one with the same low 32 bits, after a \verb|*| or a
+\verb|<<|. Where a value of the second kind is stored, compared,
+divided or printed, it goes through \verb|i32.wrap|, which goes round
+as Java does. So a hash, \verb|h = h * 31 + c|, gives the same number
+in both.
+
+\begin{center}
+\begin{tabular}{lP{7cm}}
+\toprule
+Java & Zeno \\
+\midrule
+\verb|int|, \verb|long| & \verb|int|, cut to 32 bits where it is looked at \\
+\verb|double|, \verb|boolean| & \verb|float|, \verb|bool| \\
+\verb|char|, \verb|String| & \verb|str| \\
+\verb|int[]|, \verb|ArrayList| & a list \\
+\verb|LinkedHashMap|, \verb|HashMap| & a dict \\
+\verb|StringBuilder| & a \verb|str| in a \verb|var| \\
+\verb|-7 / 2|, \verb|-7 % 2| & \verb|java_divide|, \verb|java_remainder|,
+  each written once \\
+\verb|printf("%5.2f", x)| & \verb|f"{x:5.2f}"| \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\verb|/| and \verb|%| of whole numbers take the quotient toward zero in
+Java and down in Zeno, so where either side may be below zero they go
+through a helper. Where neither can, which is most of the time, they
+are \verb|//| and \verb|%|.
+
+\section{What is kept}
+
+The block is the inside of a class, so a kept method or field is copied
+as it was, and the Zeno calls it as \verb|java_part.counts(text)|.
+\verb|try|, a lambda, a stream, an \verb|interface|, an \verb|enum| and
+a class that extends another are kept, and so is what uses them. A file
+that is not one class of \verb|static| members is kept whole, and the
+Zeno is one line that calls its \verb|main|.
+
+\begin{note}
+An \verb|inline java| block needs a JDK, as \verb|import java| does: it
+is compiled from its text by the Java that the import starts.
+\end{note}
+
+\section{What it does not promise}
+
+What a kept piece does is Java's. An \verb|int| that goes past 32 bits
+from a \verb|+| or a \verb|-| goes on in Zeno, and a \verb|long| that
+goes past 64 bits stops the program. The rest is in
+\verb|docs/convert-java.md|.
+
+\section{How it is checked}
+
+The programs of Java in \verb|tools/convert| are each run with
+\verb|java|, converted and run with \verb|zeno run|, and what the two
+print and the status they end with are compared.

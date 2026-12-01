@@ -1,7 +1,8 @@
 # A file of JavaScript or TypeScript written again as Zeno: `zeno convert`
 
 `zeno convert` reads JavaScript and TypeScript as well as Python
-([`convert.md`](convert.md)) and C ([`convert-c.md`](convert-c.md)):
+([`convert.md`](convert.md)), C ([`convert-c.md`](convert-c.md)) and
+Java ([`convert-java.md`](convert-java.md)):
 
 ```sh
 zeno convert tally.js

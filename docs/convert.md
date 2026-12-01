@@ -32,7 +32,8 @@ Python printed, and the work left is to make the block smaller.
 
 The decisions behind it are chapter 62 of [`decisions.md`](decisions.md).
 For a file of C, see [`convert-c.md`](convert-c.md); for JavaScript and
-TypeScript, [`convert-js.md`](convert-js.md).
+TypeScript, [`convert-js.md`](convert-js.md); for Java,
+[`convert-java.md`](convert-java.md).
 
 ## An example
 
@@ -354,4 +355,5 @@ written as Zeno but for its `import json`. The GitHub workflow
 | `tools/convert.py`, `tools/convert/` | The programs and the check |
 
 It reads C too: [`convert-c.md`](convert-c.md) is that walkthrough. And
-JavaScript and TypeScript: [`convert-js.md`](convert-js.md).
+JavaScript and TypeScript: [`convert-js.md`](convert-js.md). And Java:
+[`convert-java.md`](convert-java.md).

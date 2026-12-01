@@ -3447,6 +3447,40 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
     }
 
     #[test]
+    fn a_block_of_java_is_a_class() {
+        // A JDK: the block is compiled by the compiler that comes with it.
+        if !java_is_here() || std::process::Command::new("javac").arg("-version").output().is_err() {
+            return;
+        }
+        assert_eq!(
+            output(
+                "import java\n\
+                 let parts = inline java {\n    \
+                     import java.util.ArrayList;\n\n    \
+                     // a comment of Java, and a brace: }\n    \
+                     int twice(int x) { return 2 * x; }\n    \
+                     private static int count = 0;\n    \
+                     int next() { return ++count; }\n    \
+                     class Point {\n        \
+                         int x, y;\n        \
+                         Point(int x, int y) { this.x = x; this.y = y; }\n        \
+                         int sum() { return x + y; }\n    \
+                     }\n    \
+                     ArrayList<String> names() { ArrayList<String> all = new ArrayList<>(); all.add(\"}\"); return all; }\n\
+                 }\n\
+                 let p = parts.Point(3, 4)\n\
+                 print(parts.twice(21), parts.next(), parts.next(), p.sum(), p.x, len(parts.names()))\n"
+            ),
+            "42 1 2 7 3 1\n"
+        );
+        let said = error("import java\nlet m = inline java {\n    int f() { return nope; }\n}\nprint(m.f())\n");
+        // The name of the file is the one other tests running beside this
+        // one may have given file 0, so only its line is held to.
+        assert!(said.starts_with("this `inline java` block could not be started. Java said: "), "{said}");
+        assert!(said.contains(".zeno, line 3: cannot find symbol"), "{said}");
+    }
+
+    #[test]
     fn a_mistake_with_a_library_of_c_is_an_error_of_zeno() {
         if !cc_is_here() {
             return;

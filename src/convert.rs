@@ -62,11 +62,22 @@ pub enum Note {
     /// JavaScript: a `catch` that catches the errors Zeno raises where
     /// JavaScript raises none.
     JsCatches,
+    /// Java: a `double` that is shown, and a very large or a very small
+    /// one is written otherwise.
+    JavaDouble,
+    /// Java: a list that is shown, with its texts and letters in quotes.
+    JavaShown,
+    /// Java: the tests and changes of letters know a to z only.
+    JavaLetters,
+    /// Java: `%f` and a number exactly halfway.
+    JavaFixed,
+    /// Java: the last line written in parts gets a line end.
+    JavaLastLine,
 }
 
 impl Note {
     /// Every note, in the order of the enum.
-    pub const ALL: [Note; 15] = [
+    pub const ALL: [Note; 20] = [
         Note::Shown,
         Note::Exponent,
         Note::ErrorWords,
@@ -82,6 +93,11 @@ impl Note {
         Note::JsLetters,
         Note::JsFixed,
         Note::JsCatches,
+        Note::JavaDouble,
+        Note::JavaShown,
+        Note::JavaLetters,
+        Note::JavaFixed,
+        Note::JavaLastLine,
     ];
 
     /// What the `# convert:` comment says, one line of it an item.
@@ -156,6 +172,26 @@ impl Note {
                 "none and goes on: an item past the end of an array or a text, a key that is not".to_string(),
                 "in a `Map`, a number divided by zero.".to_string(),
             ],
+            Note::JavaDouble => vec![
+                "convert: a `double` is shown as Java shows it, but for a very large or a very".to_string(),
+                "small one: Java's 1.0E7 is 10000000.0 here, and its 1.0E-4 is 0.0001.".to_string(),
+            ],
+            Note::JavaShown => vec![
+                "convert: Zeno shows a list its own way: a text or a letter inside it is in".to_string(),
+                "double quotes, where Java shows `[a, b]` without them.".to_string(),
+            ],
+            Note::JavaLetters => vec![
+                "convert: the tests and changes of letters know a to z only. Java's know every".to_string(),
+                "letter of Unicode.".to_string(),
+            ],
+            Note::JavaFixed => vec![
+                "convert: a number exactly halfway between two is rounded to the even one here,".to_string(),
+                "where Java's `%.2f` rounds it up: 0.125 is 0.13 there and 0.12 here.".to_string(),
+            ],
+            Note::JavaLastLine => vec![
+                "convert: what the program writes in parts of lines waits in `line_so_far` until".to_string(),
+                "its line ends. A last line the Java left without its end is given one.".to_string(),
+            ],
         }
     }
 
@@ -177,6 +213,11 @@ impl Note {
             Note::JsLetters => "`upper` and `lower` change a to z only",
             Note::JsFixed => "a number halfway is rounded to the even one",
             Note::JsCatches => "a `catch` also catches errors that only Zeno raises",
+            Note::JavaDouble => "a `double` is shown, and a very large or very small one is written otherwise",
+            Note::JavaShown => "a list is shown as Zeno shows it",
+            Note::JavaLetters => "the tests and changes of letters know a to z only",
+            Note::JavaFixed => "a number halfway is rounded to the even one",
+            Note::JavaLastLine => "the last line written in parts is ended",
         }
     }
 }
@@ -283,7 +324,7 @@ pub fn zeno_text(value: &str, quote: char) -> Option<String> {
 }
 
 fn usage() {
-    eprintln!("zeno: `convert` needs a file of Python, C, JavaScript or TypeScript, e.g. `zeno convert report.py`");
+    eprintln!("zeno: `convert` needs a file of Python, C, JavaScript, TypeScript or Java, e.g. `zeno convert report.py`");
     eprintln!("      It writes `report.zeno` beside it, and says what it did with each piece.");
     eprintln!("        --to <file.zeno>   write this file in place of that one");
     eprintln!("        --replace          write the file though it is there already");
@@ -323,16 +364,15 @@ pub fn command(args: &[String]) -> ExitCode {
     };
     let path = Path::new(&file);
     let kind = path.extension().and_then(|kind| kind.to_str()).unwrap_or("");
-    if !matches!(kind, "py" | "c" | "js" | "ts") {
+    if !matches!(kind, "py" | "c" | "js" | "ts" | "java") {
         let hint = match kind {
             "h" => " A header has no program in it: convert the `.c` file that includes it",
             "mjs" | "cjs" => " Give the file a name that ends in `.js`",
             "mts" | "cts" | "tsx" | "jsx" => " A file of JSX, or a module of TypeScript of another kind, is not read; give a plain `.ts` or `.js`",
-            "java" => " Python, C, JavaScript and TypeScript are the languages it reads; this one is to come",
             "zeno" => " This file is Zeno already",
             _ => "",
         };
-        eprintln!("zeno: `convert` reads a file of Python, C, JavaScript or TypeScript, whose name ends in `.py`, `.c`, `.js` or `.ts`, and `{file}` is not one.{hint}");
+        eprintln!("zeno: `convert` reads a file of Python, C, JavaScript, TypeScript or Java, whose name ends in `.py`, `.c`, `.js`, `.ts` or `.java`, and `{file}` is not one.{hint}");
         return ExitCode::FAILURE;
     }
     let source = match std::fs::read_to_string(path) {
@@ -352,6 +392,7 @@ pub fn command(args: &[String]) -> ExitCode {
     let converted = match kind {
         "c" => crate::convert_c_write::convert(&source, &name),
         "js" | "ts" => crate::convert_js_write::convert(&source, &name, kind == "ts"),
+        "java" => crate::convert_java_write::convert(&source, &name),
         _ => crate::convert_python_write::convert(&source, &name),
     };
     if let Err(error) = std::fs::write(&to, &converted.zeno) {
@@ -364,6 +405,8 @@ pub fn command(args: &[String]) -> ExitCode {
         println!("  Run it with `zeno run {to}`. It prints what the C program prints,");
     } else if kind == "js" || kind == "ts" {
         println!("  Run it with `zeno run {to}`. It prints what `node {file}` prints,");
+    } else if kind == "java" {
+        println!("  Run it with `zeno run {to}`. It prints what `java {file}` prints,");
     } else {
         println!("  Run it with `zeno run {to}`. It prints what `python3 {file}` prints,");
     }

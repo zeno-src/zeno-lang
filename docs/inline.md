@@ -32,13 +32,14 @@ What is between the first line and the last `}` is C, and is not read
 as Zeno. `bits` is a library of C, as [`c.library`](c.md) gives one,
 and `ones` is a function of it.
 
-There are three kinds of block:
+There are four kinds of block:
 
 | Written | Holds | Gives |
 |---|---|---|
 | `inline c { }` | C | A library of C: the functions the block writes out |
 | `inline python { }` | Python | A module of Python: what the block defines |
 | `inline node { }` | JavaScript | What the block puts in `exports` |
+| `inline java { }` | Java | A class of Java: the methods, fields and classes the block writes |
 
 Nothing changes for a program that has no block. A block is asked for
 twice: by the word `inline`, and by the `import` of its language at
@@ -71,6 +72,7 @@ What the `import` of the language needs, and nothing more:
 - `inline c`: a C compiler, as for [`import c`](c.md) and `zeno build`.
 - `inline python`: Python 3, as for [`import python`](python.md).
 - `inline node`: Node, as for [`import node`](node.md).
+- `inline java`: a JDK, as for [`import java`](java.md), with its compiler.
 
 ## Writing a block
 
@@ -318,11 +320,64 @@ folder. It is a module of the older kind, with `require` and
 `exports`; `import` and `export` are not read there. Values go across
 as for [`import node`](node.md).
 
+## A block of Java
+
+```zeno
+import java
+
+let parts = inline java {
+    import java.util.ArrayList;
+
+    int twice(int x) { return 2 * x; }
+
+    class Point {
+        int x, y;
+        Point(int x, int y) { this.x = x; this.y = y; }
+        int sum() { return x + y; }
+    }
+
+    ArrayList<String> names() {
+        ArrayList<String> all = new ArrayList<>();
+        all.add("ann");
+        all.add("cy");
+        return all;
+    }
+}
+
+print(parts.twice(21))
+let p = parts.Point(3, 4)
+print(p.sum(), p.x)
+print(parts.names())
+```
+
+```
+42
+7 3
+[ann, cy]
+```
+
+Java has no code outside a class, so the block is the inside of one:
+what it writes at its top, a method, a field or a class, is a member
+of the class the block gives, and is used as `parts.twice(21)` and
+`parts.Point(3, 4)`. Each is `public static` where it does not say
+otherwise: a method is called as a function is, and a class is made
+without an object of the class around it. `private` keeps a member to
+the block. The `import` lines at the top of the block are the imports
+of that class.
+
+The block is compiled when the program gets to it, by the compiler of
+the Java that `import java` starts, so it needs a JDK (a JRE has no
+compiler; `ZENO_JAVA` can name the `java` of a JDK). A mistake in it is
+said with the `.zeno` file and its line. It is compiled at each run,
+which takes about a second. Values go across as for
+[`import java`](java.md), and what the block's classes have is used
+whether it is `public` or not, since they are the program's own.
+
 ## What each command does with a block
 
-| | `inline c` | `inline python`, `inline node` |
+| | `inline c` | `inline python`, `inline node`, `inline java` |
 |---|---|---|
-| `zeno run`, `zeno run --vm`, `zeno test` | Built once, kept, and called through the C helper | Given to the Python or the Node that the `import` starts |
+| `zeno run`, `zeno run --vm`, `zeno test` | Built once, kept, and called through the C helper | Given to the Python, the Node or the Java that the `import` starts |
 | `zeno check` | The functions and every call of them are checked | Checked when the program runs |
 | `zeno build` and every build that writes C | Written into the program's C | Refused |
 | `zeno check --strict` | As `zeno check` | Refused: what it gives is not known before the program runs |

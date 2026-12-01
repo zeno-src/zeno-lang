@@ -75,10 +75,11 @@ c`, `inline python` or `inline node` block ([`inline.md`](inline.md),
 chapter 61). A block of C is part of the program's C in every build
 that writes C, firmware included. What it leaves for later is at the
 end of that page. `zeno convert` rewrites a file of Python, C,
-JavaScript or TypeScript as Zeno and keeps what it cannot read in a
-block ([`convert.md`](convert.md), chapter 62;
+JavaScript, TypeScript or Java as Zeno and keeps what it cannot read in
+a block ([`convert.md`](convert.md), chapter 62;
 [`convert-c.md`](convert-c.md), chapter 63;
-[`convert-js.md`](convert-js.md), chapter 64). Java is the next
+[`convert-js.md`](convert-js.md), chapter 64;
+[`convert-java.md`](convert-java.md), chapter 65). C++ is the next
 language it is to read.
 
 ## 1. On a board

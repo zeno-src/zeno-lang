@@ -1,9 +1,10 @@
 # Holds `zeno convert` to its promise: what it writes prints what the
-# Python, C, JavaScript or TypeScript program printed, but for what the
+# Python, C, JavaScript, TypeScript or Java program printed, but for what the
 # `# convert:` notes say.
 #
 # tools/convert.py converts each program in tools/convert, runs
-# `python3 x.py`, the C built with `cc`, or `node x.js` (`node x.ts`), and
+# `python3 x.py`, the C built with `cc`, `node x.js` (`node x.ts`) or
+# `java X.java`, and
 # `zeno run x.zeno`, and compares what the two print (or what Zeno
 # prints with x.expect, where a note says why it is otherwise). The
 # first line of each program says how many of its pieces are kept, so a
@@ -21,6 +22,7 @@ on:
     paths:
       - "src/convert*.rs"
       - "src/inline.rs"
+      - "src/bridge.java"
       - "tools/convert.py"
       - "tools/convert/**"
       - ".github/workflows/convert.yml"
@@ -43,6 +45,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      # Java 21 runs one file as it is, and has the compiler that an
+      # `inline java` block needs.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
 
       - name: Build
         run: cargo build --release

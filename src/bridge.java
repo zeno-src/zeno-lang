@@ -34,7 +34,9 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -44,6 +46,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeSet;
@@ -675,6 +678,20 @@ public class ZenoBridge {
     static List<Method> methods(Class<?> in, String name, boolean onlyStatic) {
         List<Method> all = new ArrayList<>();
         LinkedHashSet<String> seen = new LinkedHashSet<>();
+        // A class of an `inline java` block is the program's own, and
+        // what it has is used as the block wrote it, `public` or not.
+        for (Class<?> c = in; c != null && ours(c); c = c.getSuperclass()) {
+            for (Method method : c.getDeclaredMethods()) {
+                if (Modifier.isPublic(method.getModifiers()) || method.isSynthetic() || !method.getName().equals(name)
+                    || (onlyStatic && !Modifier.isStatic(method.getModifiers()))) {
+                    continue;
+                }
+                if (seen.add(Arrays.toString(method.getParameterTypes()))) {
+                    method.setAccessible(true);
+                    all.add(method);
+                }
+            }
+        }
         for (Method method : in.getMethods()) {
             if (!method.getName().equals(name) || (onlyStatic && !Modifier.isStatic(method.getModifiers()))) {
                 continue;
@@ -764,7 +781,7 @@ public class ZenoBridge {
         }
         if (!(thing instanceof Bound)) {
             try {
-                Field field = in.getField(name);
+                Field field = field(in, name);
                 if (!isType || Modifier.isStatic(field.getModifiers())) {
                     return out(field.get(isType ? null : thing));
                 }
@@ -784,12 +801,89 @@ public class ZenoBridge {
         throw new Told("Error", described(thing) + " has no " + (isType ? "static " : "") + "field or method `" + name + "`");
     }
 
+    /** A field others may use, or any field of a block's class. */
+    static Field field(Class<?> in, String name) throws NoSuchFieldException {
+        try {
+            return in.getField(name);
+        } catch (NoSuchFieldException notPublic) {
+            for (Class<?> c = in; c != null && ours(c); c = c.getSuperclass()) {
+                try {
+                    Field field = c.getDeclaredField(name);
+                    field.setAccessible(true);
+                    return field;
+                } catch (NoSuchFieldException notHere) {
+                    // Further up.
+                }
+            }
+            throw notPublic;
+        }
+    }
+
+    // ------------------------------------------- `inline java { }`
+
+    /** The classes of `inline java` blocks are named so, and found in
+     * this folder, made when the first block is compiled. */
+    static final String BLOCK = "ZenoInline";
+    static File blocks;
+
+    static boolean ours(Class<?> c) {
+        return c.getName().startsWith(BLOCK);
+    }
+
+    /** A block of Java: the source Zeno made of it, a class named
+     * `name` with what the block wrote inside it, compiled by the
+     * compiler that comes with this Java, as `javac` would. An error is
+     * said with the `.zeno` file and the line in it, since the source
+     * has the block's lines where the file has them. */
+    static Class<?> compiled(String name, String source, String file) throws Throwable {
+        javax.tools.JavaCompiler javac = javax.tools.ToolProvider.getSystemJavaCompiler();
+        if (javac == null) {
+            throw new Told(
+                "FileError",
+                "this Java has no compiler, and an `inline java` block is compiled before it runs. It is a JRE, Java to run "
+                    + "programs; a JDK has the compiler too. `ZENO_JAVA` can name the `java` of a JDK. This Java is "
+                    + System.getProperty("java.home"));
+        }
+        if (blocks == null) {
+            blocks = Files.createTempDirectory("zeno-inline-java").toFile();
+            blocks.deleteOnExit();
+            found.add(blocks);
+        }
+        javax.tools.JavaFileObject unit = new javax.tools.SimpleJavaFileObject(
+            URI.create("string:///" + name + ".java"), javax.tools.JavaFileObject.Kind.SOURCE) {
+            @Override
+            public CharSequence getCharContent(boolean ignoreErrors) {
+                return source;
+            }
+        };
+        List<String> path = new ArrayList<>();
+        for (URL url : found.getURLs()) {
+            path.add(new File(url.toURI()).getPath());
+        }
+        path.add(System.getProperty("java.class.path"));
+        List<String> options = Arrays.asList(
+            "-d", blocks.getPath(), "-classpath", String.join(File.pathSeparator, path), "-proc:none", "-nowarn", "-encoding", "UTF-8");
+        javax.tools.DiagnosticCollector<javax.tools.JavaFileObject> said = new javax.tools.DiagnosticCollector<>();
+        if (!javac.getTask(null, null, said, options, null, List.of(unit)).call()) {
+            for (javax.tools.Diagnostic<? extends javax.tools.JavaFileObject> one : said.getDiagnostics()) {
+                if (one.getKind() == javax.tools.Diagnostic.Kind.ERROR) {
+                    // The class around the block is not one the program
+                    // wrote, so where in it is not said.
+                    String message = one.getMessage(Locale.ROOT).replaceAll("\\n *location: (class|interface) " + name + "(\\$\\w+)?\\s*$", "");
+                    throw new Told("Error", file + ", line " + one.getLineNumber() + ": " + message.replace(name + "$", "").replace(name + ".", ""));
+                }
+            }
+            throw new Told("Error", "the compiler of Java turned down the block of " + file);
+        }
+        return Class.forName(name, true, found);
+    }
+
     static void set(Object thing, String name, Object to) throws Throwable {
         boolean isType = thing instanceof Type;
         Class<?> in = isType ? ((Type) thing).of : thing.getClass();
         Field field;
         try {
-            field = in.getField(name);
+            field = field(in, name);
         } catch (NoSuchFieldException notOne) {
             throw new Told("Error", described(thing) + " has no field `" + name + "` that can be set");
         }
@@ -802,14 +896,22 @@ public class ZenoBridge {
     static Object call(Object thing, List<Object> args) throws Throwable {
         if (thing instanceof Type) {
             Class<?> in = ((Type) thing).of;
+            Constructor<?>[] makers = in.getConstructors();
+            if (ours(in)) {
+                makers = in.getDeclaredConstructors();
+                for (Constructor<?> maker : makers) {
+                    maker.setAccessible(true);
+                }
+            }
             String why = in.isInterface() ? "is an interface"
                 : in.isPrimitive() ? "is not a class"
                 : Modifier.isAbstract(in.getModifiers()) ? "is abstract"
-                : in.getConstructors().length == 0 ? "has no constructor that others may use" : null;
+                : in.isMemberClass() && !Modifier.isStatic(in.getModifiers()) ? "is a class inside a class, made only by an object of the class around it"
+                : makers.length == 0 ? "has no constructor that others may use" : null;
             if (why != null) {
                 throw new Told("Error", "`" + in.getSimpleName() + "` " + why + ", and no object can be made of it by calling it");
             }
-            return called(Arrays.asList(in.getConstructors()), null, args, "new " + in.getSimpleName());
+            return called(Arrays.asList(makers), null, args, "new " + in.getSimpleName());
         }
         if (thing instanceof Bound) {
             Bound bound = (Bound) thing;
@@ -955,6 +1057,9 @@ public class ZenoBridge {
         if (op.equals("jar")) {
             add(placed(name));
             return null;
+        }
+        if (op.equals("compile")) {
+            return keep(new Type(compiled(name, (String) ask.get("text"), (String) ask.get("file"))));
         }
         Object thing = back(ask.get("on"));
         if (op.equals("equal")) {

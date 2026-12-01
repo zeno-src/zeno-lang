@@ -164,41 +164,45 @@ class="number">25</span> Another Language in a Zeno File</a></li>
 class="number">26</span> A File of Python Written as Zeno</a></li>
 <li><a href="convert-c.html" id="toc-ch-convert-c"><span
 class="number">27</span> A File of C Written as Zeno</a></li>
+<li><a href="convert-js.html" id="toc-ch-convert-js"><span
+class="number">28</span> A File of JavaScript Written as Zeno</a></li>
+<li><a href="convert-java.html" id="toc-ch-convert-java"><span
+class="number">29</span> A File of Java Written as Zeno</a></li>
 <li><a href="reading-writing.html" id="toc-ch-reading-writing"><span
-class="number">28</span> Reading and Writing</a></li>
+class="number">30</span> Reading and Writing</a></li>
 <li><a href="math.html" id="toc-ch-math"><span
-class="number">29</span> Mathematics</a></li>
+class="number">31</span> Mathematics</a></li>
 <li><a href="testing.html" id="toc-ch-testing"><span
-class="number">30</span> Testing</a></li>
+class="number">32</span> Testing</a></li>
 <li><a href="tools.html" id="toc-ch-tools"><span
-class="number">31</span> The Tools</a></li>
+class="number">33</span> The Tools</a></li>
 </ul></li>
 <li><a href="zeno-on-a-machine.html" id="toc-zeno-on-a-machine">Zeno on
 a Machine</a>
 <ul>
 <li><a href="board.html" id="toc-ch-board"><span
-class="number">32</span> The Board</a></li>
+class="number">34</span> The Board</a></li>
 <li><a href="compiling.html" id="toc-ch-compiling"><span
-class="number">33</span> Compiling</a></li>
+class="number">35</span> Compiling</a></li>
 <li><a href="memory.html" id="toc-ch-memory"><span
-class="number">34</span> Memory</a></li>
+class="number">36</span> Memory</a></li>
 <li><a href="ownership.html" id="toc-ch-ownership"><span
-class="number">35</span> Ownership</a></li>
+class="number">37</span> Ownership</a></li>
 <li><a href="firmware.html" id="toc-ch-firmware"><span
-class="number">36</span> Firmware</a></li>
+class="number">38</span> Firmware</a></li>
 <li><a href="no-collector.html" id="toc-ch-no-collector"><span
-class="number">37</span> Building with No Collector</a></li>
+class="number">39</span> Building with No Collector</a></li>
 <li><a href="unsafe.html" id="toc-ch-unsafe"><span
-class="number">38</span> Unsafe Code</a></li>
+class="number">40</span> Unsafe Code</a></li>
 <li><a href="web.html" id="toc-ch-web"><span
-class="number">39</span> A Program in a Web Page</a></li>
+class="number">41</span> A Program in a Web Page</a></li>
 </ul></li>
 <li><a href="inside-zeno.html" id="toc-inside-zeno">Inside Zeno</a>
 <ul>
 <li><a href="inside.html" id="toc-ch-inside"><span
-class="number">40</span> Inside Zeno</a></li>
+class="number">42</span> Inside Zeno</a></li>
 <li><a href="design.html" id="toc-ch-design"><span
-class="number">41</span> Why Zeno Is as It Is</a></li>
+class="number">43</span> Why Zeno Is as It Is</a></li>
 <li><a href="keywords.html" id="toc-app-keywords"><span
 class="number">A</span> Keywords</a></li>
 <li><a href="operators.html" id="toc-app-operators"><span
@@ -639,7 +643,7 @@ and where it looked.</p>
 style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> python</span>
 <span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> video = python.module(<span class="st">&quot;no_such_library&quot;</span>)</span></code></pre></div>
-<pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught FileError: Python has no module `no_such_library` (No module named &#39;no_such_library&#39;). Is it installed for this Python? It is /usr/local/bin/python3
+<pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught FileError: Python has no module `no_such_library` (No module named &#39;no_such_library&#39;). Is it installed for this Python? It is /usr/bin/python3
  --&gt; missing.zeno:3:13
   |
 3 | let video = python.module(&quot;no_such_library&quot;)
@@ -1067,7 +1071,11 @@ style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><sp
 <span id="cb42-2"><a href="#cb42-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb42-3"><a href="#cb42-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> string = lua.global(<span class="st">&quot;string&quot;</span>)</span>
 <span id="cb42-4"><a href="#cb42-4" aria-hidden="true" tabindex="-1"></a>print(string.format(<span class="st">&quot;%-6s|%5.2f&quot;</span>, <span class="st">&quot;pi&quot;</span>, <span class="dv">3.14159</span>), string.rep(<span class="st">&quot;ab&quot;</span>, <span class="dv">3</span>), string.upper(<span class="st">&quot;zeno&quot;</span>))</span></code></pre></div>
-<pre class="Output" data-language="Output" style="outputstyle"><code>pi    | 3.14 ababab ZENO</code></pre>
+<pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught FileError: there is no Lua to run. Zeno looked for `lua`, then `lua5.4`, then `luajit`. `ZENO_LUA` can name one that is somewhere else
+ --&gt; format.zeno:3:14
+  |
+3 | let string = lua.global(&quot;string&quot;)
+  |              ^</code></pre>
 <p>A module from LuaRocks is installed for the Lua that Zeno starts
 (<code>luarocks install</code>), and a file <code>shapes.lua</code>
 beside the program is <code>lua.require("shapes")</code>. A table, a
@@ -1121,9 +1129,11 @@ style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><sp
 <span id="cb44-14"><a href="#cb44-14" aria-hidden="true" tabindex="-1"></a>} <span class="kw">except</span> FileError <span class="kw">as</span> error {</span>
 <span id="cb44-15"><a href="#cb44-15" aria-hidden="true" tabindex="-1"></a>    print(error.message)</span>
 <span id="cb44-16"><a href="#cb44-16" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
-<pre class="Output" data-language="Output" style="outputstyle"><code>[3, 3] [&quot;heLLo&quot;, 2] none
-{10, 20, 30} 10 3 true [10, 20, 30] 10
-/no/such/file: No such file or directory</code></pre>
+<pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught FileError: there is no Lua to run. Zeno looked for `lua`, then `lua5.4`, then `luajit`. `ZENO_LUA` can name one that is somewhere else
+ --&gt; values.zeno:3:14
+  |
+3 | let string = lua.global(&quot;string&quot;)
+  |              ^</code></pre>
 <p>A module of your own shows the dot and the options. This file lies
 beside the program:</p>
 <div class="zenofile">
@@ -1170,11 +1180,11 @@ style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><sp
 <span id="cb47-7"><a href="#cb47-7" aria-hidden="true" tabindex="-1"></a><span class="kw">for</span> word <span class="kw">in</span> lua.global(<span class="st">&quot;string&quot;</span>).gmatch(<span class="st">&quot;one two three&quot;</span>, <span class="st">&quot;%a+&quot;</span>) {</span>
 <span id="cb47-8"><a href="#cb47-8" aria-hidden="true" tabindex="-1"></a>    print(word)</span>
 <span id="cb47-9"><a href="#cb47-9" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
-<pre class="Output" data-language="Output" style="outputstyle"><code>Point(3, 4) 5.0 3
-HELLO ANN, HELLO ANN
-one
-two
-three</code></pre>
+<pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught FileError: there is no Lua to run. Zeno looked for `lua`, then `lua5.4`, then `luajit`. `ZENO_LUA` can name one that is somewhere else
+ --&gt; shapes.zeno:3:14
+  |
+3 | let shapes = lua.require(&quot;shapes&quot;)
+  |              ^</code></pre>
 <p><code>p.length()</code> is Lua’s <code>p:length()</code>, and the two
 named arguments of <code>greet</code> arrived as one table,
 <code>{times = 2, loud = true}</code>. A <code>for</code> over a
@@ -1202,7 +1212,11 @@ style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><sp
 <span id="cb49-4"><a href="#cb49-4" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> text = Builder(<span class="st">&quot;Zeno&quot;</span>)</span>
 <span id="cb49-5"><a href="#cb49-5" aria-hidden="true" tabindex="-1"></a>text.Append(<span class="st">&quot; and .NET &quot;</span>).Append(<span class="dv">8</span>)</span>
 <span id="cb49-6"><a href="#cb49-6" aria-hidden="true" tabindex="-1"></a>print(text, text.Length, csharp.type(<span class="st">&quot;System.Math&quot;</span>).Round(<span class="dv">3.14159</span>, <span class="dv">2</span>))</span></code></pre></div>
-<pre class="Output" data-language="Output" style="outputstyle"><code>Zeno and .NET 8 15 3.14</code></pre>
+<pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught FileError: there is no .NET to run. Zeno looked for `dotnet`. `ZENO_DOTNET` can name one that is somewhere else
+ --&gt; builder.zeno:3:15
+  |
+3 | let Builder = csharp.type(&quot;System.Text.StringBuilder&quot;)
+  |               ^</code></pre>
 <p>It is the closest of the seven to Java. A type is named as C# names
 it: with its namespace; without one where a new program of C# needs no
 <code>using</code> (<code>"File"</code>, <code>"Math"</code>,
@@ -1226,8 +1240,11 @@ style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><sp
 <span id="cb51-9"><a href="#cb51-9" aria-hidden="true" tabindex="-1"></a>ages[<span class="st">&quot;ann&quot;</span>] = <span class="dv">31</span></span>
 <span id="cb51-10"><a href="#cb51-10" aria-hidden="true" tabindex="-1"></a>ages[<span class="st">&quot;bob&quot;</span>] = <span class="dv">40</span></span>
 <span id="cb51-11"><a href="#cb51-11" aria-hidden="true" tabindex="-1"></a>print(ages, ages[<span class="st">&quot;ann&quot;</span>], <span class="st">&quot;bob&quot;</span> <span class="kw">in</span> ages, csharp.copy(ages))</span></code></pre></div>
-<pre class="Output" data-language="Output" style="outputstyle"><code>[10, 20, 30] 10 3 true [10, 20, 30]
-{&quot;ann&quot;: 31, &quot;bob&quot;: 40} 31 true [&quot;ann&quot;: 31, &quot;bob&quot;: 40]</code></pre>
+<pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught FileError: there is no .NET to run. Zeno looked for `dotnet`. `ZENO_DOTNET` can name one that is somewhere else
+ --&gt; collections.zeno:3:12
+  |
+3 | let list = csharp.type(&quot;List&lt;int&gt;&quot;)()
+  |            ^</code></pre>
 <p>What is different from Python:</p>
 <ul>
 <li><p><strong>It needs the SDK.</strong> The runtime of .NET alone runs
@@ -1280,11 +1297,11 @@ style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><sp
 <span id="cb53-16"><a href="#cb53-16" aria-hidden="true" tabindex="-1"></a>} <span class="kw">except</span> ValueError <span class="kw">as</span> error {</span>
 <span id="cb53-17"><a href="#cb53-17" aria-hidden="true" tabindex="-1"></a>    print(error.message)</span>
 <span id="cb53-18"><a href="#cb53-18" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
-<pre class="Output" data-language="Output" style="outputstyle"><code>7 3.5 2.6
-a-b x+y+z
-Wednesday 2026-11-28 true
-7 none
-FormatException: The input string &#39;twelve&#39; was not in a correct format.</code></pre>
+<pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught FileError: there is no .NET to run. Zeno looked for `dotnet`. `ZENO_DOTNET` can name one that is somewhere else
+ --&gt; methods.zeno:3:12
+  |
+3 | let math = csharp.type(&quot;System.Math&quot;)
+  |            ^</code></pre>
 <p><code>math.Max(3, 7)</code> and <code>math.Max(2, 3.5)</code> are two
 different methods of .NET, and so are the two <code>Join</code>. An enum
 of .NET, such as the day of the week, stays there and prints as its

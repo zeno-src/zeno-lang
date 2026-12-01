@@ -164,41 +164,45 @@ class="number">25</span> Another Language in a Zeno File</a></li>
 class="number">26</span> A File of Python Written as Zeno</a></li>
 <li><a href="convert-c.html" id="toc-ch-convert-c"><span
 class="number">27</span> A File of C Written as Zeno</a></li>
+<li><a href="convert-js.html" id="toc-ch-convert-js"><span
+class="number">28</span> A File of JavaScript Written as Zeno</a></li>
+<li><a href="convert-java.html" id="toc-ch-convert-java"><span
+class="number">29</span> A File of Java Written as Zeno</a></li>
 <li><a href="reading-writing.html" id="toc-ch-reading-writing"><span
-class="number">28</span> Reading and Writing</a></li>
+class="number">30</span> Reading and Writing</a></li>
 <li><a href="math.html" id="toc-ch-math"><span
-class="number">29</span> Mathematics</a></li>
+class="number">31</span> Mathematics</a></li>
 <li><a href="testing.html" id="toc-ch-testing"><span
-class="number">30</span> Testing</a></li>
+class="number">32</span> Testing</a></li>
 <li><a href="tools.html" id="toc-ch-tools"><span
-class="number">31</span> The Tools</a></li>
+class="number">33</span> The Tools</a></li>
 </ul></li>
 <li><a href="zeno-on-a-machine.html" id="toc-zeno-on-a-machine">Zeno on
 a Machine</a>
 <ul>
 <li><a href="board.html" id="toc-ch-board"><span
-class="number">32</span> The Board</a></li>
+class="number">34</span> The Board</a></li>
 <li><a href="compiling.html" id="toc-ch-compiling"><span
-class="number">33</span> Compiling</a></li>
+class="number">35</span> Compiling</a></li>
 <li><a href="memory.html" id="toc-ch-memory"><span
-class="number">34</span> Memory</a></li>
+class="number">36</span> Memory</a></li>
 <li><a href="ownership.html" id="toc-ch-ownership"><span
-class="number">35</span> Ownership</a></li>
+class="number">37</span> Ownership</a></li>
 <li><a href="firmware.html" id="toc-ch-firmware"><span
-class="number">36</span> Firmware</a></li>
+class="number">38</span> Firmware</a></li>
 <li><a href="no-collector.html" id="toc-ch-no-collector"><span
-class="number">37</span> Building with No Collector</a></li>
+class="number">39</span> Building with No Collector</a></li>
 <li><a href="unsafe.html" id="toc-ch-unsafe"><span
-class="number">38</span> Unsafe Code</a></li>
+class="number">40</span> Unsafe Code</a></li>
 <li><a href="web.html" id="toc-ch-web"><span
-class="number">39</span> A Program in a Web Page</a></li>
+class="number">41</span> A Program in a Web Page</a></li>
 </ul></li>
 <li><a href="inside-zeno.html" id="toc-inside-zeno">Inside Zeno</a>
 <ul>
 <li><a href="inside.html" id="toc-ch-inside"><span
-class="number">40</span> Inside Zeno</a></li>
+class="number">42</span> Inside Zeno</a></li>
 <li><a href="design.html" id="toc-ch-design"><span
-class="number">41</span> Why Zeno Is as It Is</a></li>
+class="number">43</span> Why Zeno Is as It Is</a></li>
 <li><a href="keywords.html" id="toc-app-keywords"><span
 class="number">A</span> Keywords</a></li>
 <li><a href="operators.html" id="toc-app-operators"><span
@@ -284,6 +288,12 @@ defines</td>
 <td style="text-align: left;">what the block puts in
 <code>exports</code></td>
 </tr>
+<tr class="even">
+<td style="text-align: left;"><code>inline java</code></td>
+<td style="text-align: left;">Java</td>
+<td style="text-align: left;">a class: the methods, fields and classes
+the block writes</td>
+</tr>
 </tbody>
 </table>
 </div>
@@ -318,7 +328,8 @@ class="number">25.2</span> What it needs</h3>
 <p>What the <code>import</code> of the language needs, and nothing more:
 a C compiler for <code>inline c</code>, as for <code>import c</code> and
 <code>zeno build</code>; Python 3 for <code>inline python</code>; Node
-for <code>inline node</code> (<a
+for <code>inline node</code>; a JDK, with its compiler, for
+<code>inline java</code> (<a
 href="other-languages.html#ch-other-languages">Libraries of Other
 Languages</a>).</p>
 <h3 class="unnumbered" id="writing-a-block"><span
@@ -657,8 +668,37 @@ what the block gives, and <code>require</code> finds the packages
 the older kind, with <code>require</code> and <code>exports</code>;
 <code>import</code> and <code>export</code> are not read there. Values
 go across as for <code>import node</code>.</p>
+<h3 class="unnumbered" id="a-block-of-java"><span
+class="number">25.9</span> A block of Java</h3>
+<div class="zenofile">
+<p>parts.zeno</p>
+</div>
+<div class="sourceCode" id="cb21" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> java</span>
+<span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> parts = inline java {</span>
+<span id="cb21-4"><a href="#cb21-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> twice(<span class="dt">int</span> x) { <span class="kw">return</span> <span class="dv">2</span> * x; }</span>
+<span id="cb21-5"><a href="#cb21-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-6"><a href="#cb21-6" aria-hidden="true" tabindex="-1"></a>    <span class="kw">class</span> Point {</span>
+<span id="cb21-7"><a href="#cb21-7" aria-hidden="true" tabindex="-1"></a>        <span class="dt">int</span> x, y;</span>
+<span id="cb21-8"><a href="#cb21-8" aria-hidden="true" tabindex="-1"></a>        Point(<span class="dt">int</span> x, <span class="dt">int</span> y) { this.x = x; this.y = y; }</span>
+<span id="cb21-9"><a href="#cb21-9" aria-hidden="true" tabindex="-1"></a>        <span class="dt">int</span> sum() { <span class="kw">return</span> x + y; }</span>
+<span id="cb21-10"><a href="#cb21-10" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb21-11"><a href="#cb21-11" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-12"><a href="#cb21-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-13"><a href="#cb21-13" aria-hidden="true" tabindex="-1"></a>print(parts.twice(<span class="dv">21</span>))</span>
+<span id="cb21-14"><a href="#cb21-14" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> p = parts.Point(<span class="dv">3</span>, <span class="dv">4</span>)</span>
+<span id="cb21-15"><a href="#cb21-15" aria-hidden="true" tabindex="-1"></a>print(p.sum(), p.x)</span></code></pre></div>
+<pre class="Output" data-language="Output" style="outputstyle"><code>42
+7 3</code></pre>
+<p>Java has no code outside a class, so the block is the inside of one:
+a method, a field or a class written at its top is a member of the class
+the block gives, <code>public static</code> where it does not say
+otherwise. <code>import</code> lines at the top of the block are that
+class’s imports. The block is compiled from its text when the program
+gets to it, by the Java that <code>import java</code> starts.</p>
 <h3 class="unnumbered" id="what-each-command-does-with-a-block"><span
-class="number">25.9</span> What each command does with a block</h3>
+class="number">25.10</span> What each command does with a block</h3>
 <div class="center">
 <table>
 <thead>
@@ -666,7 +706,7 @@ class="number">25.9</span> What each command does with a block</h3>
 <th style="text-align: left;"></th>
 <th style="text-align: left;"><code>inline c</code></th>
 <th style="text-align: left;"><code>inline python</code>,
-<code>inline node</code></th>
+<code>inline node</code>, <code>inline java</code></th>
 </tr>
 </thead>
 <tbody>
@@ -675,8 +715,8 @@ class="number">25.9</span> What each command does with a block</h3>
 <code>zeno test</code></td>
 <td style="text-align: left;">built once, kept, and called through the C
 helper</td>
-<td style="text-align: left;">given to the Python or the Node that the
-<code>import</code> starts</td>
+<td style="text-align: left;">given to the Python, the Node or the Java
+that the <code>import</code> starts</td>
 </tr>
 <tr class="even">
 <td style="text-align: left;"><code>zeno check</code></td>
@@ -723,7 +763,7 @@ are, one step in</td>
 <p>A refusal is an error with the line of the block, when the program is
 checked or built. A block is never skipped.</p>
 <h3 class="unnumbered" id="what-zeno-cannot-check"><span
-class="number">25.10</span> What Zeno cannot check</h3>
+class="number">25.11</span> What Zeno cannot check</h3>
 <p>The code in a block is the other language’s, and Zeno checks none of
 it. A pointer that is wrong in a block of C damages memory as it does in
 C: a built program stops or goes wrong, and under <code>zeno run</code>
@@ -733,7 +773,7 @@ of a program are the lines to read then, and
 <code>grep -n unsafe</code> finds the other lines of that kind (<a
 href="unsafe.html#ch-unsafe">Unsafe Code</a>).</p>
 <h3 class="unnumbered" id="what-is-not-there-yet-2"><span
-class="number">25.11</span> What is not there yet</h3>
+class="number">25.12</span> What is not there yet</h3>
 <ul>
 <li><p><strong>A library for a block.</strong> A block of C that needs a
 library other than C’s own (<code>-lz</code>) has nowhere to say so.
@@ -752,7 +792,7 @@ way.</p></li>
 C.</p></li>
 </ul>
 <h3 class="unnumbered" id="how-it-is-built-2"><span
-class="number">25.12</span> How it is built</h3>
+class="number">25.13</span> How it is built</h3>
 <p>The lexer decides: <code>inline</code>, a name, a <code>{</code> and
 the end of the line begin a block, and it is the one place the lexer
 looks further than two characters ahead. It reads the lines to the
@@ -773,7 +813,7 @@ chapter 61 of <code>docs/decisions.md</code>, and
 <code>examples/bits.zeno</code> and <code>examples/report.zeno</code>
 are two whole programs.</p>
 <h3 class="unnumbered" id="things-to-try-2"><span
-class="number">25.13</span> Things to try</h3>
+class="number">25.14</span> Things to try</h3>
 <ol>
 <li><p>Run <code>examples/bits.zeno</code>, then build it and run what
 was built. Open <code>bits.c</code> and find the block. What is on the

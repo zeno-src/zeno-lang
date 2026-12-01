@@ -19958,9 +19958,9 @@ wherever it was written.
 
 ### 61.6 Which languages have a block
 
-**The rule.** `inline c`, `inline python`, `inline node`. Any other
-word is refused with a message that names the three and says what to
-do in its place.
+**The rule.** `inline c`, `inline python`, `inline node`, and since
+chapter 65 `inline java`. Any other word is refused with a message that
+names the four and says what to do in its place.
 
 | Language | Verdict | Why |
 |---|---|---|
@@ -19970,7 +19970,7 @@ do in its place.
 | Assembly | No block of its own: inside a block of C (61.15) | It has no types, and it is a different language on every processor |
 | C++ | No block | A built program is one file of C given to one C compiler (44.12). A block of C++ would need a second compiler in every build, and a way across for classes, templates and exceptions, which C does not have. C++ with `extern "C"` goes to `c.library` |
 | Rust, Go | No block | Neither can be built from ten lines: each wants a project, its own build tool and minutes. Their libraries are used through `import c` (44.6) |
-| Java | No block | A class needs `javac` and a file named after it. `import java` uses a jar |
+| Java | ~~No block~~ **A block**, since 65.1 | Was: a class needs `javac` and a file named after it. 65.1 makes the block the inside of a class, compiled from its text by the Java that `import java` starts, so neither is needed |
 | TypeScript | No block | Node does not run it everywhere yet. Its JavaScript is what `inline node` takes |
 | Ruby, PHP, Lua, C# | Later | Each has its `import` already (chapters 37 to 40), and a block is the same few lines for each. Left until someone asks, since each is a language to test on three systems |
 
@@ -21075,7 +21075,7 @@ sets up Node for them.
 - `?.` and `??` of a value that may be missing, as an optional of Zeno.
 - An array of texts printed with JavaScript's quotes, through a helper.
 - `sort()` of numbers, as texts, through a helper.
-- Java.
+- Java: done in chapter 65.
 
 **How it is built.** `convert_js.rs`: `lex`, `parse`, `Parser` with
 `statement` and `expression`, the types read and marked. `convert_js_lines.rs`:
@@ -21084,3 +21084,231 @@ sets up Node for them.
 `switch`, `function`. `convert_js_write.rs`: `convert` (the rounds),
 `kind_of`, `required`, `mentions`, `class_info`, `spread`, `write_unit`,
 `assemble`, `whole`.
+
+## 65. A file of Java written again as Zeno: `zeno convert`
+
+The fifth language of chapter 62, the next on the list of 64.18.
+[`convert-java.md`](convert-java.md) is the walkthrough.
+
+```sh
+zeno convert Words.java    # writes Words.zeno, and says what it did
+```
+
+Everything in chapters 62 and 64 that is not about one language holds
+here as it is: one promise, never silently wrong (62.1); inside `zeno`,
+read by hand (62.2); one block; Zeno's checker has the last word
+(62.9); notes once for each kind (62.10); a new command that changes
+nothing else (62.20). This chapter is what Java needs besides.
+
+### 65.1 A block of Java: `inline java`
+
+**The rule.** `inline java { ... }`, in a file with `import java`, is
+the inside of a class: a method, a field or a class written at its top
+is a member, `public static` where it does not say otherwise, and is
+used as `parts.twice(21)` or `parts.Point(3, 4)`. `import` lines at the
+top of the block are the class's imports. The block is compiled from
+its text when the program gets to it, by the JDK that `import java`
+starts, and a mistake in it is said with the `.zeno` file and its line.
+[`inline.md`](inline.md) has it.
+
+**Why.** The converter keeps what it cannot write, and needs a place to
+keep it (62.1). 61.6 had said no to a block of Java, as a class needs
+`javac` and a file named after it. The Java that `import java` already
+starts has the compiler in it (`javax.tools`), which takes a text and
+needs no file of the user's, so both reasons went. The block is the
+inside of a class, not a whole file, because that is what a kept method
+is: a member of the main class, copied as it was. `public static` by
+default because a member of a block is called as a function is, with
+no object of the class around it, and a class in it is made without
+one. A block needs a JDK, not only a JRE; `ZENO_JAVA` names one.
+
+**Considered.** A block that is a whole file, with its own class:
+every kept method would need its class written around it, and the Zeno
+would call `parts.Main.f`. Writing the block to a file and calling
+`javac`: a second program to find, and a file left behind.
+
+### 65.2 Pieces are the members of the main class
+
+**The rule.** A program is one class with a `main`. Its members are the
+pieces: each method and each field, and each class, interface, enum or
+record of the file. Each is written as Zeno whole, or kept whole.
+`Main.f(x)`, the class naming its own member, is `f(x)`.
+
+**Why.** As 63.1 and 64.2. A file of Java has nothing outside a class,
+so the members of the main class are what the statements at the top
+are in the other languages.
+
+### 65.3 A file that is not one class of `static` members is kept whole
+
+**The rule.** When the main class extends or implements, has a member
+that is not `static` and is not a class, or the file cannot be read,
+the whole file is kept, in one block, and the Zeno is one line that
+calls its `main` through `convert_main`.
+
+**Why.** A member that is not `static` belongs to an object of the main
+class, which Zeno would need a class of its own for, made in a `main`
+that is `static`. That is a program built around objects, and copying
+it whole is never wrong; picking it apart is where a converter goes
+wrong quietly. It still runs, and still prints what the Java printed.
+
+### 65.4 An `int` carries whether it has gone round
+
+**The rule.** Each value of type `int` is known to be the one Java has
+(exact), or only one with the same low 32 bits, after a `*` or a `<<`.
+Where one of the second kind is stored, compared, divided or printed,
+it is written through `i32.wrap( )`. A `+` or a `-` of two exact
+values is taken as exact.
+
+**Why.** Java's `int` goes round at 32 bits; Zeno's holds 64. `i32.wrap`
+around every sum would make the Zeno unreadable, and nearly all of them
+never come near 2\*\*31. A hash (`h = h * 31 + c`) is where programs go
+round on purpose, and it is a `*`, which is always cut. A `+` past
+2\*\*31 is nearly always a mistake in the Java, and is said in
+"What it does not promise". Cutting where the value is looked at, not
+where it is made, writes one `wrap` for a chain of sums.
+
+**Considered.** A `+` cut as `*` is: right, and a `wrap` on most lines
+of most programs. A `+` of an `int` kept: most programs kept.
+
+### 65.5 A `long` is Zeno's `int`
+
+**The rule.** `long` is `int`, with no cutting.
+
+**Why.** Zeno's `int` is 64 bits, and stops the program where it would
+go round, so a `long` that goes round stops instead of going on wrong.
+Loud is allowed (62.1); quiet and wrong is not.
+
+### 65.6 `/` and `%` toward zero
+
+**The rule.** `/` and `%` of whole numbers are `//` and `%` when
+neither side can be below zero (a number written out, a `.length`, a
+`size()`, and `+` and `*` of them); otherwise the
+helpers `java_divide` and `java_remainder`, which round toward zero as
+Java does.
+
+**Why.** Java rounds toward zero, Zeno down: `-7 / 2` is -3 and -4. The
+helper is right always, and `//` is right when nothing is below zero,
+which is most code. Knowing it is cheap, and keeps the helper to where
+it is needed.
+
+### 65.7 A `char` is a text of one letter
+
+**The rule.** A `char` is a `str` of one letter. Where Java does a sum
+with it, it is `c.code()`, and a number cast to `char` is `char(n)`.
+A `char` that is half of a letter of UTF-16 is kept.
+
+**Why.** Zeno has no type of one letter; its `str` is indexed by
+letter, so `word[i]` is what `word.charAt(i)` is. Most `char`s are
+compared and printed, which a text does as a `char` does.
+
+### 65.8 A `StringBuilder` is a text in a `var`
+
+**The rule.** A `StringBuilder` held in a local variable is a `var` of
+`str`: `append` is `+=`, `toString()` is the text, `setLength(0)` is
+`""`. One given to a method, given back, kept in a field, or given
+another builder is kept.
+
+**Why.** A builder is a text that changes, and Zeno's texts are values.
+While only one name holds it, the two are the same. Given to a method,
+the method changes the caller's builder, which a value of Zeno would
+not, so that is kept.
+
+### 65.9 A class is a Zeno class, made with its fields named
+
+**The rule.** A class beside the main class, with fields and a
+constructor that only gives them values, is a Zeno class. `new K(1, 2)`
+is `K(x=1, y=2)`, the names taken from the constructor. A method whose
+name is a word of Zeno gets a `_` at its end.
+
+**Why.** Zeno makes an object by naming its fields; the
+constructor says which value goes to which field. A class with
+anything else in its constructor, or that extends or implements, is
+kept: its meaning is Java's.
+
+### 65.10 `HashMap` and `TreeMap` gone through are kept
+
+**The rule.** A map of Java is a `dict`. Going through a `HashMap` or
+`TreeMap` (`keySet`, `entrySet`, `values`) is kept; a `LinkedHashMap`'s
+is written.
+
+**Why.** A `HashMap` gives its keys in the order of their hashes, and a
+`TreeMap` in their order; Zeno's dict, as a `LinkedHashMap`, in the
+order they were put in. The same counts in another order is a program
+that prints otherwise. Asking for a key, putting one and the size do
+not show the order, so they are written.
+
+### 65.11 What is printed, as Java prints it
+
+**The rule.** `println` is `print`. `printf` and `String.format` are
+f-strings, for the conversions Zeno shows the same way (`%d`, `%s`,
+`%x`, `%c`, `%b`, `%n`, `%f` with a precision, widths and `-`). A
+format with other conversions or numbered values is kept. `print`
+without a line end goes through `write_text`, which holds a line until
+it ends, and `finish_text()` at the end gives a last line its end.
+
+**Why.** Zeno's `print` writes a line. A program that writes a line in
+parts needs the parts held. A last line with no end is the one place
+the two differ, and it has a note. Java that is kept and writes in
+parts too would cut into a line the Zeno holds, so a program with both
+is kept whole.
+
+### 65.12 A ternary that calls a method is kept
+
+**The rule.** `c ? a : b` is written as `if` and `else` around its
+statement when `a`, `b` and `c` read only local variables. When one
+calls a method, it is kept.
+
+**Why.** Zeno has no `?:`, so the statement is written
+twice, once in each branch. A part that calls a method would then be
+written where it was not called, before what was before it; a method
+that prints or changes a field would do so out of order.
+
+### 65.13 Methods of one name are kept
+
+**The rule.** Two methods of one name (overloads) are both kept.
+
+**Why.** Which of the two Java calls is chosen by the types at each
+call. Writing them as two functions of two names would mean doing
+Java's choosing at every call, which is where a converter goes wrong
+quietly.
+
+### 65.14 What is not promised
+
+An `int` past 32 bits from a `+` or `-` (65.4); a `long` past 64 bits,
+which stops; `Integer.MIN_VALUE / -1`; `Integer.parseInt` of a text
+with spaces, which Zeno's `int` takes; `trim`, which is Zeno's `strip`;
+the tests of `Character` on letters past a to z (a note says so); a
+number divided by zero, a key not in a map, an item past the end,
+`new int[-1]`, which stop in both, with other messages. Each is in
+`convert-java.md`.
+
+### 65.15 How it is checked
+
+As 62.19, with each program run by `java` 21 or later, which runs one
+file as it is: what it prints and the status it ends with must be what
+`zeno run` gives. The first line of each program, `// kept: N`, is how
+many pieces are to be kept. The programs are in `tools/convert/*.java`:
+sums, a hash, `switch`, `printf` and letters; a class, a list and a
+`LinkedHashMap`; a word count with a `HashMap` kept; `try`, a stream
+and a kept field; output in parts; a file kept whole; arrays of arrays,
+`do`, and a kept interface with its classes. The workflow `convert.yml`
+sets up Java for them.
+
+### 65.16 Left for later
+
+- `try`, `catch` and `throw`, as Zeno's `try`, `except` and `raise`
+  with Java's exceptions named.
+- A lambda and a reference to a method, as Zeno gets functions as
+  values (62.21).
+- An `interface`, an `enum` and a `record`, which Zeno has (chapters
+  10 and 35) but the converter does not yet write.
+- `String.repeat`, `Math.random`, `byte` and `short`.
+- C++, the next language.
+
+**How it is built.** `convert_java.rs`: `lex`, the pieces (`items`),
+`Parser` with `statement` and `expression`, the types. `convert_java_lines.rs`:
+`Val` (with `exact`, `bits`, `nonneg`), `World`, `Helper`, and `W` with
+`expr`, `arith`, `shift`, `cast`, `call`, `method`, `format`,
+`statements`, `for_loop`, `switch`, `method_decl`, `class`.
+`convert_java_write.rs`: `convert` (the rounds), `names_of`, `spread`,
+`write_unit`, `assemble`, `whole`.

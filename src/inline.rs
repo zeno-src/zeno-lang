@@ -1,4 +1,5 @@
-//! `inline c { }`, `inline python { }`, `inline node { }`: code of
+//! `inline c { }`, `inline python { }`, `inline node { }`, `inline java
+//! { }`: code of
 //! another language, written in a `.zeno` file as that language writes
 //! it (docs/inline.md, decisions chapter 61).
 //!
@@ -14,7 +15,8 @@
 //! A block gives one value. For C it is a library, as `c.library`
 //! gives, whose functions are the ones the block writes out. For Python
 //! and JavaScript it is a module, as `python.module` and `node.module`
-//! give. Nothing new runs a block: each goes through the bridge its
+//! give. For Java it is a class, as `java.type` gives, that holds what
+//! the block writes (`java_source`). Nothing new runs a block: each goes through the bridge its
 //! language already has (`bridge_c.rs`, `bridge.rs`), which is why a
 //! block needs that language's `import`.
 //!
@@ -33,7 +35,7 @@ use crate::value::*;
 /// The languages a block can be written in: the word after `inline`,
 /// which is also the module the file imports, and what the language is
 /// called in a message.
-pub const LANGUAGES: &[(&str, &str)] = &[("c", "C"), ("python", "Python"), ("node", "JavaScript")];
+pub const LANGUAGES: &[(&str, &str)] = &[("c", "C"), ("python", "Python"), ("node", "JavaScript"), ("java", "Java")];
 
 /// What to say of a word after `inline` that is no language of a block.
 pub fn unknown(language: &str) -> String {
@@ -48,12 +50,12 @@ pub fn unknown(language: &str) -> String {
         }
         "js" | "javascript" | "ts" | "typescript" => " JavaScript is `inline node`",
         "py" | "python3" => " Python is `inline python`",
-        "rust" | "go" | "java" | "csharp" | "ruby" | "php" | "lua" => {
+        "rust" | "go" | "csharp" | "ruby" | "php" | "lua" => {
             " The libraries of this language are used through its `import`, or through `import c`"
         }
         _ => "",
     };
-    format!("there is no `inline {language}`. A block is `inline c`, `inline python` or `inline node`.{why}")
+    format!("there is no `inline {language}`. A block is `inline c`, `inline python`, `inline node` or `inline java`.{why}")
 }
 
 /// The files of the program that was last read, by their numbers
@@ -94,6 +96,7 @@ pub fn run(language: &str, text: &str, span: Span) -> Result<Value, Control> {
         "c" => crate::bridge_c::block(&c_block(text, span), span),
         "python" => python(text, span),
         "node" => node(text, span),
+        "java" => java(text, span),
         _ => return fatal(unknown(language), span),
     };
     match started {
@@ -170,4 +173,166 @@ fn node(text: &str, span: Span) -> Result<Value, Control> {
     let source = format!("{}{text}", "\n".repeat(line));
     bridge::call(&compile, &[Value::str(source), Value::str(&path)], &[], span)?;
     bridge::field(&module, "exports", span)
+}
+
+/// The blocks of Java compiled so far, which numbers the class of the
+/// next.
+static JAVA_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `inline java { }`: a class of Java made from the block's text
+/// (`java_source`), compiled by the Java that `import java` starts.
+fn java(text: &str, span: Span) -> Result<Value, Control> {
+    let (file, line) = place(span);
+    let number = JAVA_BLOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let name = format!("ZenoInline{number}");
+    let source = java_source(text, &name, line);
+    bridge::compile(Lang::Java, &name, &source, &file, span)
+}
+
+/// The source of Java a block is: its `import` lines, then a class
+/// named `name` around the rest, so that what the block writes at its
+/// top (a method, a field, a class) is a member of that class.
+///
+/// Each of those is made `public static` where it does not say so, in
+/// the words it begins with: a method is then called as a function is,
+/// and a class is made without an object of the class around it, which
+/// is how a block of C or Python is used (decision 61). Nothing moves to
+/// another line, and the source begins with as many empty lines as come
+/// before the block, so the compiler names the lines of the `.zeno` file.
+pub fn java_source(text: &str, name: &str, line: usize) -> String {
+    let toks = java_tokens(text);
+    let mut inserts: Vec<(usize, String)> = Vec::new();
+    // Past `package` and `import` lines, the class begins.
+    let mut at = 0;
+    while at < toks.len() && matches!(toks[at].1.as_str(), "import" | "package") {
+        while at < toks.len() && toks[at].1 != ";" {
+            at += 1;
+        }
+        at += 1;
+    }
+    let opened = toks.get(at).map_or(text.len(), |tok| tok.0);
+    inserts.push((opened, format!("public class {name} {{ ")));
+    let (mut depth, mut round, mut starts) = (0usize, 0usize, true);
+    while at < toks.len() {
+        let word = toks[at].1.as_str();
+        if starts && depth == 0 && round == 0 && word != ";" {
+            starts = false;
+            // The words before what the member is: its modifiers, its
+            // type and its name, with annotations passed over.
+            let mut words = Vec::new();
+            let mut j = at;
+            while j < toks.len() && !matches!(toks[j].1.as_str(), "(" | "=" | "{" | ";") {
+                if toks[j].1 == "@" {
+                    j += 2;
+                    if toks.get(j).is_some_and(|tok| tok.1 == "(") {
+                        let mut inside = 0;
+                        while j < toks.len() {
+                            inside += match toks[j].1.as_str() {
+                                "(" => 1,
+                                ")" => -1,
+                                _ => 0,
+                            };
+                            j += 1;
+                            if inside == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                words.push(toks[j].1.as_str());
+                j += 1;
+            }
+            let initializer = toks.get(j).is_some_and(|tok| tok.1 == "{") && words.iter().all(|word| *word == "static");
+            let mut said = String::new();
+            if !initializer && !words.iter().any(|word| matches!(*word, "public" | "private" | "protected")) {
+                said.push_str("public ");
+            }
+            if !words.contains(&"static") {
+                said.push_str("static ");
+            }
+            if !said.is_empty() {
+                inserts.push((toks[at].0, said));
+            }
+        }
+        match word {
+            "{" => depth += 1,
+            "}" => {
+                depth = depth.saturating_sub(1);
+                starts = depth == 0 && round == 0;
+            }
+            "(" => round += 1,
+            ")" => round = round.saturating_sub(1),
+            ";" => starts = depth == 0 && round == 0,
+            _ => {}
+        }
+        at += 1;
+    }
+    let mut out = "\n".repeat(line);
+    let mut from = 0;
+    for (at, said) in inserts {
+        out.push_str(&text[from..at]);
+        out.push_str(&said);
+        from = at;
+    }
+    out.push_str(&text[from..]);
+    out.push_str("\n}\n");
+    out
+}
+
+/// The tokens of a text of Java that matter to `java_source`, each with
+/// where it begins: words, and each mark alone. Comments, texts and
+/// characters are passed over.
+fn java_tokens(text: &str) -> Vec<(usize, String)> {
+    let bytes = text.as_bytes();
+    let mut toks = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let c = bytes[at];
+        if c.is_ascii_whitespace() {
+            at += 1;
+        } else if text[at..].starts_with("//") {
+            while at < bytes.len() && bytes[at] != b'\n' {
+                at += 1;
+            }
+        } else if text[at..].starts_with("/*") {
+            at = text[at + 2..].find("*/").map_or(bytes.len(), |end| at + 2 + end + 2);
+        } else if text[at..].starts_with("\"\"\"") {
+            at = text[at + 3..].find("\"\"\"").map_or(bytes.len(), |end| at + 3 + end + 3);
+            toks.push((at, "\"\"".to_string()));
+        } else if c == b'"' || c == b'\'' {
+            let start = at;
+            at += 1;
+            while at < bytes.len() && bytes[at] != c && bytes[at] != b'\n' {
+                at += if bytes[at] == b'\\' { 2 } else { 1 };
+            }
+            at += 1;
+            toks.push((start, "\"\"".to_string()));
+        } else if c == b'_' || c == b'$' || c.is_ascii_alphanumeric() || c >= 0x80 {
+            let start = at;
+            while at < bytes.len() && (bytes[at] == b'_' || bytes[at] == b'$' || bytes[at].is_ascii_alphanumeric() || bytes[at] >= 0x80) {
+                at += 1;
+            }
+            toks.push((start, text[start..at].to_string()));
+        } else {
+            toks.push((at, (c as char).to_string()));
+            at += 1;
+        }
+    }
+    toks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::java_source;
+
+    #[test]
+    fn a_block_of_java_is_a_class_with_its_lines_where_they_were() {
+        let text = "import java.util.List;\n\nint twice(int x) { return 2 * x; }\nprivate static int count = 0;\nclass Point {\n    int x;\n    Point(int x) { this.x = x; }\n}\nstatic { count = 1; }\nint[] all = {1, 2};\n@Deprecated String said(String s) { return \"}\" + s; }\n";
+        let source = java_source(text, "ZenoInline1", 2);
+        assert_eq!(
+            source,
+            "\n\nimport java.util.List;\n\npublic class ZenoInline1 { public static int twice(int x) { return 2 * x; }\nprivate static int count = 0;\npublic static class Point {\n    int x;\n    Point(int x) { this.x = x; }\n}\nstatic { count = 1; }\npublic static int[] all = {1, 2};\npublic static @Deprecated String said(String s) { return \"}\" + s; }\n\n}\n"
+        );
+    }
 }
