@@ -1290,6 +1290,7 @@ impl Parser {
         let mut imports = Vec::new();
         if let T::Str(module) = self.kind().clone() {
             self.at += 1;
+            self.attributes()?;
             self.semi()?;
             return Ok(Stmt { kind: S::Import(imports, module), line });
         }
@@ -2533,8 +2534,8 @@ mod tests {
         assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
         assert_eq!((parsed.pieces[1].line, parsed.pieces[1].end_line), (2, 5));
         // `assert(x)` on the next line is its own; `with { }` there is not.
-        let parsed = read("export { a } from './m.js'\nassert(a)\nimport b from './b.json' with { type: 'json' }\nimport c from './c.js'\nassert(c)\nimport d from './d.json'\nwith { type: 'json' }\n", false);
-        assert_eq!(parsed.pieces.len(), 6);
+        let parsed = read("export { a } from './m.js'\nassert(a)\nimport b from './b.json' with { type: 'json' }\nimport c from './c.js'\nassert(c)\nimport d from './d.json'\nwith { type: 'json' }\nimport './e.json' with { type: 'json' }\nimport './f.json'\nwith { type: 'json' }\n", false);
+        assert_eq!(parsed.pieces.len(), 8);
         assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
     }
 
