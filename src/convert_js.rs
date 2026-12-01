@@ -219,7 +219,7 @@ impl Lexer<'_> {
                     return keep(line, "a name written with `\\u`");
                 }
                 T::Name(self.word())
-            } else if c == '/' && regex_may_follow(toks.last()) {
+            } else if c == '/' && regex_may_follow(&toks) {
                 self.regex(line)?;
                 T::Regex
             } else {
@@ -470,8 +470,15 @@ fn is_name_part(c: char) -> bool {
     c == '_' || c == '$' || c.is_alphanumeric()
 }
 
-fn regex_may_follow(before: Option<&Tok>) -> bool {
-    match before.map(|tok| &tok.kind) {
+fn regex_may_follow(toks: &[Tok]) -> bool {
+    // A keyword after a dot is the name of a field (`o.return / 2`), so a
+    // `/` after it divides.
+    if let [.., Tok { kind: T::Punct(dot), .. }, Tok { kind: T::Name(_), .. }] = toks {
+        if matches!(*dot, "." | "?.") {
+            return false;
+        }
+    }
+    match toks.last().map(|tok| &tok.kind) {
         None => true,
         Some(T::Num(..)) | Some(T::Str(_)) | Some(T::Template(_)) | Some(T::Regex) | Some(T::Private(_)) => false,
         Some(T::Name(word)) => BEFORE_REGEX.contains(&word.as_str()),
@@ -1220,17 +1227,30 @@ impl Parser {
             }
             if self.is("{") || self.is("*") {
                 // `export { a, b }`, `export * from "m"`: nothing for Zeno.
-                while !self.is_end() && !self.is(";") && !(self.tok().nl && self.at > from + 1 && !self.is("}")) {
-                    if self.is("}") {
+                // The braces may run over many lines, so the statement ends
+                // at its `}`, not at a line end.
+                if self.is("{") {
+                    while !self.is_end() && !self.is("}") {
                         self.at += 1;
-                        if self.is_word("from") {
-                            self.at += 2;
-                        }
-                        break;
+                    }
+                    self.expect("}")?;
+                } else {
+                    self.at += 1;
+                    if self.eat_word("as") {
+                        self.property_name()?;
+                    }
+                }
+                if self.eat_word("from") {
+                    if !matches!(self.kind(), T::Str(_)) {
+                        return keep(line, format!("the name of a module was expected, and {} is here", describe(self.kind())));
                     }
                     self.at += 1;
+                    if self.is_word("with") || self.is_word("assert") {
+                        self.at += 1;
+                        self.skip_brackets()?;
+                    }
                 }
-                self.eat(";");
+                self.semi()?;
                 self.mark(from);
                 return Ok(Stmt { kind: S::Empty, line });
             }
@@ -2493,6 +2513,18 @@ mod tests {
         let lexed = lex("const a = b / c / d\nconst r = /a\\/b/g.test(s)\n").expect("lexes");
         assert!(lexed.toks.iter().any(|tok| tok.kind == T::Regex));
         assert_eq!(lexed.toks.iter().filter(|tok| tok.kind == T::Punct("/")).count(), 2);
+        // A keyword after a dot is a field's name, so the `/` after it divides.
+        let lexed = lex("const o = { for: 6, return: 4 }\nconsole.log(o.for / 2, o?.return / 2)\n").expect("lexes");
+        assert!(!lexed.toks.iter().any(|tok| tok.kind == T::Regex));
+        assert_eq!(lexed.toks.iter().filter(|tok| tok.kind == T::Punct("/")).count(), 2);
+    }
+
+    #[test]
+    fn convert_js_an_export_list_over_many_lines_is_one_piece() {
+        let parsed = read("const a = 1\nexport {\n  a as default,\n  a,\n}\nexport * as m from './m.js'\nexport { a as b } from './n.js'\nconsole.log(a)\n", false);
+        assert_eq!(parsed.pieces.len(), 5);
+        assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
+        assert_eq!((parsed.pieces[1].line, parsed.pieces[1].end_line), (2, 5));
     }
 
     #[test]
