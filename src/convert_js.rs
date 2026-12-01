@@ -1229,7 +1229,8 @@ impl Parser {
                 return Ok(Stmt { kind: S::Expr(value), line });
             }
             if self.is("{") || self.is("*") {
-                // `export { a, b }`, `export * from "m"`: nothing for Zeno.
+                // `export { a, b }` is nothing for Zeno; `export * from "m"`
+                // runs the module, as `import "m"` does.
                 // The braces may run over many lines, so the statement ends
                 // at its `}`, not at a line end.
                 if self.is("{") {
@@ -1244,11 +1245,14 @@ impl Parser {
                     }
                 }
                 if self.eat_word("from") {
-                    if !matches!(self.kind(), T::Str(_)) {
+                    let T::Str(module) = self.kind().clone() else {
                         return keep(line, format!("the name of a module was expected, and {} is here", describe(self.kind())));
-                    }
+                    };
                     self.at += 1;
                     self.attributes()?;
+                    self.semi()?;
+                    // The module still runs, as it would for `import "m"`.
+                    return Ok(Stmt { kind: S::Import(Vec::new(), module), line });
                 }
                 self.semi()?;
                 self.mark(from);
@@ -2536,6 +2540,8 @@ mod tests {
         assert_eq!(parsed.pieces.len(), 5);
         assert!(parsed.pieces.iter().all(|piece| piece.stmt.is_ok()));
         assert_eq!((parsed.pieces[1].line, parsed.pieces[1].end_line), (2, 5));
+        let Ok(Stmt { kind: S::Import(items, module), .. }) = &parsed.pieces[2].stmt else { panic!("{:?}", parsed.pieces[2]) };
+        assert!(items.is_empty() && module == "./m.js");
         // `assert(x)` on the next line is its own; `with { }` there is not.
         let parsed = read("export { a } from './m.js'\nassert(a)\nimport b from './b.json' with { type: 'json' }\nimport c from './c.js'\nassert(c)\nimport d from './d.json'\nwith { type: 'json' }\nimport './e.json' with { type: 'json' }\nimport './f.json'\nwith { type: 'json' }\n", false);
         assert_eq!(parsed.pieces.len(), 8);
