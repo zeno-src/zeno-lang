@@ -31,7 +31,8 @@ lines of Zeno call. So what it writes always runs, prints what the
 Python printed, and the work left is to make the block smaller.
 
 The decisions behind it are chapter 62 of [`decisions.md`](decisions.md).
-For a file of C, see [`convert-c.md`](convert-c.md).
+For a file of C, see [`convert-c.md`](convert-c.md); for JavaScript and
+TypeScript, [`convert-js.md`](convert-js.md).
 
 ## An example
 
@@ -352,4 +353,5 @@ written as Zeno but for its `import json`. The GitHub workflow
 | `src/convert_python_lines.rs` | Writing a statement, a function and a class |
 | `tools/convert.py`, `tools/convert/` | The programs and the check |
 
-It reads C too: [`convert-c.md`](convert-c.md) is that walkthrough.
+It reads C too: [`convert-c.md`](convert-c.md) is that walkthrough. And
+JavaScript and TypeScript: [`convert-js.md`](convert-js.md).

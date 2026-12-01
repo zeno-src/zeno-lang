@@ -1,8 +1,9 @@
 # Holds `zeno convert` to its promise: what it writes prints what the
-# Python or C program printed, but for what the `# convert:` notes say.
+# Python, C, JavaScript or TypeScript program printed, but for what the
+# `# convert:` notes say.
 #
-# tools/convert.py converts each program of Python and of C in
-# tools/convert, runs `python3 x.py` (or the C built with `cc`) and
+# tools/convert.py converts each program in tools/convert, runs
+# `python3 x.py`, the C built with `cc`, or `node x.js` (`node x.ts`), and
 # `zeno run x.zeno`, and compares what the two print (or what Zeno
 # prints with x.expect, where a note says why it is otherwise). The
 # first line of each program says how many of its pieces are kept, so a
@@ -38,11 +39,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Node 22.18 and later run TypeScript as it is, by taking out its types.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Build
         run: cargo build --release
 
       - name: The tests of the converter
         run: cargo test --release convert
 
-      - name: Each program converted prints what the Python or C printed
+      - name: Each program converted prints what the original printed
         run: python3 tools/convert.py

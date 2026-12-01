@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Check `zeno convert` on the programs of Python and C in tools/convert.
+"""Check `zeno convert` on the programs of Python, C, JavaScript and
+TypeScript in tools/convert.
 
-Each program is converted, and then both are run: `python3 x.py`, or the
-C built with `cc` and run, and `zeno run x.zeno`. What the two print must
+Each program is converted, and then both are run: `python3 x.py`, the C
+built with `cc` and run, or `node x.js` (`node x.ts`), and `zeno run
+x.zeno`. What the two print must
 be the same, and they must end with the same code. A program whose notes
 say that Zeno shows something otherwise has a file `x.expect` beside it
 with what Zeno prints, and that is what is compared.
 
 The first line of each program says how many of its pieces are kept
-(`# kept: 2` in Python, `// kept: 2` in C), so that a rule that stops
-working is seen.
+(`# kept: 2` in Python, `// kept: 2` in C, JavaScript and TypeScript), so
+that a rule that stops working is seen. The programs of each language
+have names of their own, as a `.expect` file goes by the name.
 
     python3 tools/convert.py                 every program
-    python3 tools/convert.py lists swap.c    these ones (Python unless `.c` is said)
+    python3 tools/convert.py lists swap.c    these ones (Python unless `.c`, `.js` or `.ts` is said)
     python3 tools/convert.py --write-expect  write the `.expect` files anew
 """
 
@@ -34,7 +37,7 @@ def run(command, folder):
 
 def check(file_name, write_expect):
     name, kind = os.path.splitext(file_name)
-    language = "C" if kind == ".c" else "Python"
+    language = {".c": "C", ".js": "JavaScript", ".ts": "TypeScript"}.get(kind, "Python")
     source = os.path.join(PROGRAMS, file_name)
     with open(source, encoding="utf-8") as file:
         text = file.read()
@@ -52,6 +55,8 @@ def check(file_name, write_expect):
             if built != 0:
                 return f"the C does not build:\n{build_err}"
             first_code, python_out, python_err = run([os.path.join(folder, name)], folder)
+        elif language in ("JavaScript", "TypeScript"):
+            first_code, python_out, python_err = run(["node", "--no-warnings", file_name], folder)
         else:
             first_code, python_out, python_err = run([sys.executable, file_name], folder)
         code, zeno_out, zeno_err = run([ZENO, "run", name + ".zeno"], folder)
@@ -85,8 +90,9 @@ def check(file_name, write_expect):
 def main():
     args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
     write_expect = "--write-expect" in sys.argv
-    names = [arg if arg.endswith(".c") or arg.endswith(".py") else arg + ".py" for arg in args]
-    names = names or sorted(name for name in os.listdir(PROGRAMS) if name.endswith(".py") or name.endswith(".c"))
+    kinds = (".py", ".c", ".js", ".ts")
+    names = [arg if arg.endswith(kinds) else arg + ".py" for arg in args]
+    names = names or sorted(name for name in os.listdir(PROGRAMS) if name.endswith(kinds))
     failed = 0
     for name in names:
         problem = check(name, write_expect)

@@ -20567,7 +20567,7 @@ unless it is told `--replace` or given `--to`.
   never uses it again after the call, which would be safe.
 - **`lambda`, functions inside functions, tuples as values**, as Zeno
   gets them.
-- **TypeScript and JavaScript**, then Java.
+- ~~**TypeScript and JavaScript**~~: **done**, chapter 64. Then Java.
 
 **How it is built.** `convert.rs`: the command, `Note`, `Report`.
 `convert_python.rs`: `lex`, `pieces`, `Parser`. `convert_python_write.rs`:
@@ -20802,7 +20802,7 @@ and two random generators, a sieve, unsigned sums at each size, structs, pointer
   an index.
 - `%e` and `%g`, as Zeno gets a way to show them.
 - `long` as 32 bits, with a flag, for C written for Windows.
-- TypeScript and JavaScript, then Java.
+- ~~TypeScript and JavaScript~~: **done**, chapter 64. Then Java.
 
 **How it is built.** `convert_c.rs`: `lex`, `pieces`, `Parser` with
 `item`, `Names`, `IntTy`, `CTy`, `signature`. `convert_c_lines.rs`:
@@ -20810,3 +20810,277 @@ and two random generators, a sieve, unsigned sums at each size, structs, pointer
 `binary`, `arith`, `call`, `output`, `format`, `statement`, `for_loop`,
 `switch`, `function`. `convert_c_write.rs`: `convert`, `spread`,
 `write_unit`, `assemble`, `takes_arguments`, `whole`.
+
+## 64. A file of JavaScript or TypeScript written again as Zeno: `zeno convert`
+
+The third and fourth languages of chapter 62, as Partha asked: after
+Python and C, TypeScript and JavaScript.
+[`convert-js.md`](convert-js.md) is the walkthrough.
+
+```sh
+zeno convert tally.js      # writes tally.zeno, and says what it did
+zeno convert shapes.ts
+```
+
+Everything in chapters 62 and 63 that is not about one language holds
+here as it is: one promise, never silently wrong (62.1); inside `zeno`,
+read by hand (62.2); one block; Zeno's checker has the last word
+(62.9); notes once for each kind (62.10); a new command that changes
+nothing else (62.20). This chapter is what JavaScript needs besides.
+
+### 64.1 One reader for both, and TypeScript is JavaScript with types
+
+**The rule.** `convert_js.rs` reads JavaScript, and TypeScript as
+JavaScript with types: each type is read where Zeno can use it (a
+parameter, a variable, an interface) and its letters are marked, so
+they can be taken out of what is kept.
+
+**Why.** Every line of TypeScript that runs is a line of JavaScript
+once its types are taken out, which is what Node 22.18 and later do
+themselves. One reader means one set of rules, and a `.ts` file
+converts as well as the same `.js` file, and better where its types
+say what the calls do not.
+
+### 64.2 Pieces are statements at the top, and a function is Zeno or JavaScript
+
+**The rule.** The file is cut at each statement at the top: a function,
+a class, a `const`, an `import`, a loop, a call. A function or a class
+is written as Zeno whole, or kept whole. `const f = (x) => ...` at the
+top is a function.
+
+**Why.** As 63.1: half a function in each language would need the two
+to share its variables, which they cannot. `const f = () => ...` is how
+much of today's JavaScript writes a function, and treating it as a
+value would keep it for nothing.
+
+### 64.3 A number is an int when it is whole for certain
+
+**The rule.** A value is an `int` when it is whole for certain: a whole
+number written out, `+`, `-`, `*` and `%` of whole numbers,
+`Math.floor` and its kind, `.length`, `parseInt`, `|` and the other bit
+operators. Anything else is a `float`: `/`, a number with a point,
+`Math.sqrt`. A variable is an `int` when every value it is given is
+one. `number` of TypeScript is learned the same way: it is an `int`
+when it only ever holds whole numbers.
+
+**Why.** As 28.3: nearly every number a program counts with is a count,
+an index or a size, and Zeno needs those whole (`items[i]`). Writing
+every number as a float would put `int( )` around every index and turn
+`for` loops over a range into `while` loops. A float would also print
+`3.0` where JavaScript prints `3`. `number` says only that it is a
+number, which both of Zeno's are; what the program puts in it says
+which.
+
+| | The way | Verdict |
+|---|---|---|
+| A | Every number a `float`, as JavaScript holds it | Turned down: every index needs `int( )`, and every whole number prints with `.0` |
+| B | `number` of TypeScript always a `float`, a guess only in JavaScript | Turned down: the same file would give other Zeno as `.js` and `.ts` |
+| C | An `int` when it is whole for certain, from the whole file, in both | **Chosen** |
+
+### 64.4 Types are learned from the whole file, and the Zeno is written from all of it
+
+**The rule.** The converter goes round the file until nothing new is
+learned (at most 12 times), then once more with what is still not
+known kept. What a parameter is, is what the calls give it; what a
+function gives back, what its `return`s give; what an empty array or
+`Map` holds, what is put in it later. A line is written only in a
+round that learned nothing new, so every line is written from all
+that is known.
+
+**Why.** JavaScript says no types, and a call further down the file can
+be the only place that says what a parameter is. A line written before
+the last thing was learned can be wrong: a parameter written as a
+`float` that the last round found to be an `int`. Writing again when
+anything changed costs a round, and a round is a few milliseconds.
+
+### 64.5 A number is shown as JavaScript shows it
+
+**The rule.** A `float` that is printed, or put in a text, goes through
+a helper `number_text`, written once, which writes a whole float
+without `.0` (`3` for 3.0) and any other as Zeno does. The few that
+still differ (`1e+21`, `0.000001`) have a note.
+
+**Why.** `console.log(10 / 4)` and `console.log(10 / 2)` print `2.5` and
+`5`; Zeno's `print` would give `5.0` for the second. The helper is
+three lines, and it makes nearly every number of a program print as it
+did. Printing past 1e21 the same would need JavaScript's whole
+algorithm for numbers; a note says so instead.
+
+### 64.6 The sums are JavaScript's
+
+**The rule.** `%` of numbers that may be below zero goes through a
+helper `remainder`, which gives the sign of the number divided.
+`&`, `|`, `^`, `~`, `<<`, `>>` cut their answer to 32 bits with a helper
+`int32`, and `>>>` with `uint32`; `Math.imul` is the same. `/` gives a
+float, as it does in JavaScript.
+
+**Why.** Zeno's `%` takes the sign of the divisor, as Python's does, and
+its bit operators work on 64 bits. `-7 % 3` is -1 in JavaScript and 2
+in Zeno, and `1 << 31` is negative in one and not the other. A helper
+written only where it is needed keeps every sum exact; where both
+sides are never below zero, `%` is written as it is.
+
+### 64.7 An object in braces is an object of a class
+
+**The rule.** `{ x: 1, y: 2 }` is an object of a class written for it,
+with a field for each key, made with its names: `Point(x=1, y=2)`. The
+class is named, in this order, by the interface or class the value is
+given as (a parameter of type `Point`, `const p: Point`), or by the
+variable it is put in (`const point = {...}` gives `Point`; `points`
+gives `Point` too). One with no name to go by, an empty one, or one
+with methods in it, is kept.
+
+**Why.** Zeno has no objects without a class, and a `dict` would lose
+what type each field is, so every read would need a type the dict
+does not hold. A class with the fields' own names reads as the
+JavaScript did, and the checker holds every use of it. Naming it from
+what the program already says gives a name a reader expects.
+
+### 64.8 A `Map` is a dict, and a missing key is said
+
+**The rule.** `new Map()` is a `dict`, of keys that are texts, whole
+numbers or bools. `m.get(k) || d` and `m.get(k) ?? d` are
+`m.get(k, d)`, when `d` is a value JavaScript counts as false (`0`,
+`""`) or the values are objects. Any other `m.get(k)` is `m[k]`, and a
+`try` around it says it catches a missing key too (64.13).
+
+**Why.** `m.get(k) || 0` is how JavaScript counts, and it means "or 0
+when it is not there": `get(k, 0)` says that exactly. When the fallback
+is not false, `||` would also replace a value that is there and false
+(a 0 in the map), which `get(k, d)` would not, so it is not written so.
+
+### 64.9 What is kept is one block of CommonJS, run where it was
+
+**The rule.** The kept pieces go into one `inline node` block, in the
+order of the file. A kept function or class is copied as it is, with
+`exports.f = f;` under it. A kept `const` or statement becomes a
+function of its own, `exports.convert_line_12 = () => {...}`, which the
+Zeno calls where the piece was; its variables are declared at the top
+of the block and read by the Zeno as `js.x`, through a getter. An
+`import`, and `const x = require("m")`, is a `require` in the block.
+The block is called `js`, or `kept` or `kept_js` when the file has a
+`js`.
+
+**Why.** A block is a module that Node runs when the Zeno reaches it
+(61): written as it was, every kept statement would run before any
+Zeno, and what the program prints would come out of order. A function
+for each, called in its place, keeps the order. A getter, not a copy,
+is how the Zeno reads a variable that the block gives a new value
+later. `require` is what a CommonJS module has, and the block is one.
+
+### 64.10 TypeScript in the block has its types taken out, letter for letter
+
+**The rule.** In a kept piece of TypeScript, the letters of each type are
+made spaces, and `export` is taken off. TypeScript Node cannot run that
+way (an `enum`, a `namespace`, a parameter that is also a field) is
+kept as it was, and the report warns that it must be written as
+JavaScript.
+
+**Why.** Node runs a block as JavaScript. Spaces in place of the types
+keep every line and column where it was, so an error in the block
+names the line of the `.ts` file. An `enum` cannot be erased: it makes
+a value, and writing it as JavaScript is a choice the converter would
+make for the reader. A warning, not a silent guess.
+
+### 64.11 What crosses between Zeno and the block
+
+**The rule.** A function, class or variable that kept code uses is kept
+too, and so is a Zeno line that gives a kept variable a value. The Zeno
+gives a kept function numbers, texts, bools and arrays of them; what it
+gets back is a value of the block, which it can print, call, ask a
+field of, or give back. A variable that holds a function the block gave
+can be called (`next()`). A name a piece declares inside itself (a
+parameter, a loop variable) is its own, not the file's.
+
+**Why.** JavaScript can use only JavaScript, and a variable lives on one
+side (62.12, 63.7). What crosses is what the bridge of chapter 28
+carries as a value. A parameter called `scores` is not the variable
+`scores` of the file, and treating it as one would keep pieces for
+nothing.
+
+### 64.12 A parameter given a new value is copied
+
+**The rule.** A function that gives a parameter a new value gets it
+under another name, `x_given`, and copies it into a variable `x` at its
+top.
+
+**Why.** As 63 for C: a parameter of Zeno cannot be given a new value,
+and one of JavaScript is a variable of the function. The copy is one
+line, and the body reads as it did.
+
+### 64.13 Statements
+
+**The rule.** A `for` that counts over a range with a variable and an
+end that do not change in it is `for i in range(...)`. The end does not
+change when no line of the loop gives it a value and, for
+`xs.length`, no line of the file changes the length of `xs` where the
+loop could reach it. Any other `for` with no variable of its own is a
+`while`, with the step at the end and before each `continue`; one with
+a variable of its own is kept. `switch` is `if` and `else if`, and a
+`case` that goes on to the next is kept. `throw new Error(m)` is
+`raise Error(m)`, and `catch (e)` is `except Error as e`, with a note:
+Zeno raises errors where JavaScript gives `undefined` and goes on.
+`toFixed(n)` is `:.nf` in an f-string, with a note on halves.
+`n.toString(16)` and `n.toString(2)` are `{n:x}` and `{n:b}`.
+
+**Why.** A range loop is what Zeno writes for counting, and the reader
+of the Zeno expects one. A `while` keeps the variable after the loop,
+which a `for (let i ...)` does not have; so it is written only when the
+variable was declared outside. The `except` catches more than the
+`catch` did, and the program prints otherwise only where the
+JavaScript was reading past an end, which is a note, not a silence.
+
+### 64.14 Names, and the words of Zeno
+
+**The rule.** A name of JavaScript that is a word or a builtin of Zeno
+(`list`, `sum`, `match`, `print`) is written with a `_` after it in the
+Zeno only, as in 63.11. A name with a `$` keeps its piece.
+
+**Why.** As 63.11. Zeno's names have no `$`, and a name made up for one
+would be a guess.
+
+### 64.15 Notes
+
+Five kinds: an array, an object or a `Map` shown as Zeno shows it;
+a very large or small number written otherwise (64.5); `upper` and
+`lower` change a to z only; a number halfway is rounded to the even
+one by `:.nf` (64.13); a `catch` also catches what only Zeno raises
+(64.13).
+
+### 64.16 What is not promised
+
+What a kept piece does with what it shares; a whole number past 2\*\*53,
+which JavaScript does not hold exactly and Zeno does; the `.length` of
+a text with a letter past the first 65536, such as an emoji, which
+JavaScript counts as two; code that reads `arguments`, `eval`, or
+changes a built-in. Each is in `convert-js.md`.
+
+### 64.17 How it is checked
+
+As 62.19, with each program run by `node` 22.18 or later (which runs
+TypeScript by taking out its types): what it prints and the status it
+ends with must be what `zeno run` gives. The first line of each
+program, `// kept: N`, is how many pieces are to be kept. The programs
+are in `tools/convert/*.js` and `*.ts`: grades and averages, a shop with
+a class and a `Map`, `switch`, `do` and errors, bits and hex, a closure
+and a regular expression kept, a word count, interfaces and typed
+classes, and a class that extends another. The workflow `convert.yml`
+sets up Node for them.
+
+### 64.18 Left for later
+
+- A regular expression, as Zeno gets one.
+- A closure and a function as a value, as Zeno gets them (62.21).
+- A class that `extends` another, as Zeno classes get a base.
+- `?.` and `??` of a value that may be missing, as an optional of Zeno.
+- An array of texts printed with JavaScript's quotes, through a helper.
+- `sort()` of numbers, as texts, through a helper.
+- Java.
+
+**How it is built.** `convert_js.rs`: `lex`, `parse`, `Parser` with
+`statement` and `expression`, the types read and marked. `convert_js_lines.rs`:
+`Ty`, `Learn`, `World`, `Helper`, `Val`, and `W` with `expr`, `cond`,
+`template`, `call`, `method`, `stmt`, `for_loop`, `range_loop`,
+`switch`, `function`. `convert_js_write.rs`: `convert` (the rounds),
+`kind_of`, `required`, `mentions`, `class_info`, `spread`, `write_unit`,
+`assemble`, `whole`.

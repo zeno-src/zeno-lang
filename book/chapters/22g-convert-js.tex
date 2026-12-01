@@ -1,0 +1,118 @@
+\chapter{A File of JavaScript Written as Zeno}\label{ch-convert-js}
+
+\verb|zeno convert| reads JavaScript and TypeScript too. The promise is
+the one of the last two chapters: what it writes is never silently
+wrong. What it can say in Zeno it says in Zeno, and what it cannot it
+keeps as JavaScript, in an \verb|inline node| block that the Zeno
+calls.
+
+\section{A first file}
+
+Here is a count of the words in a text, in JavaScript:
+
+\begin{zeno}[file=tally.js, dir=convertjs, src=tools/convert/tally.js, lines=2-25, run=no]
+\end{zeno}
+
+One command writes \verb|tally.zeno| beside it:
+
+\begin{zeno}[file=read.txt, dir=convertjs, show=no, cmd=zeno convert tally.js]
+tally.js
+\end{zeno}
+
+This is the Zeno it wrote:
+
+\begin{zeno}[file=read.txt, dir=convertjs, show=no, cmd=cat tally.zeno]
+tally.zeno
+\end{zeno}
+
+\verb|count| gives back a \verb|Map| of texts to whole numbers, so it
+is a \verb|dict[str, int]|, and \verb+counts.get(word) || 0+ is
+\verb|counts.get(word, 0)|, which says the same thing: the count, or
+0 when the word is not there yet. The loop over the \verb|Map| goes
+over its keys in the order they were put in, as JavaScript's does.
+\verb|padEnd| is a helper of a few lines, written once, and
+\verb|toFixed(1)| is \verb|:.1f| in the f-string, with a note on the
+one place the two can differ. A regular expression has no Zeno, so
+\verb|vowels| stays JavaScript, and the Zeno calls it with a text.
+
+Both print the same:
+
+\begin{zeno}[file=read.txt, dir=convertjs, show=no, cmd=zeno run tally.zeno ;; node tally.js]
+tally.zeno
+\end{zeno}
+
+\section{Which numbers are whole}
+
+JavaScript has one kind of number, and Zeno has two. The converter
+makes a value an \verb|int| when it is whole for certain: a whole
+number written out, a sum or product of whole numbers,
+\verb|Math.floor|, \verb|.length|. Anything else is a \verb|float|:
+\verb|/|, a number with a point, \verb|Math.sqrt|. It learns this from
+the whole file, going round it until nothing new is learned: what a
+parameter is, is what the calls give it.
+
+A float that is printed goes through a helper, \verb|number_text|, so
+\verb|10 / 2| prints \verb|5| as it does in JavaScript, and not
+\verb|5.0|. \verb|%| of numbers that may be below zero goes through
+\verb|remainder|, which gives JavaScript's sign, and the bit operators
+are cut to 32 bits as JavaScript cuts them:
+
+\begin{center}
+\begin{tabular}{lP{7cm}}
+\toprule
+JavaScript & Zeno \\
+\midrule
+a number whole for certain & \verb|int| \\
+any other number & \verb|float|, shown as JavaScript shows it \\
+\verb|number| of TypeScript & \verb|int| when it only holds whole
+  numbers, \verb|float| otherwise \\
+an array, a \verb|Map| & a list, a dict \\
+\verb|{ x: 1, y: 2 }| & an object of a class written for it \\
+\verb|-7 % 3|, \verb|a & b|, \verb|x >>> 1| & \verb|remainder|,
+  \verb|int32|, \verb|uint32|, each written once \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+An object in braces becomes an object of a class, named from what the
+program already says: the interface it is given as, the type of the
+parameter it is passed to, or the variable it is put in. In
+TypeScript, \verb|interface Point| gives the class \verb|Point|, and
+\verb|far(home, { x: 4, y: 3 })| gives it \verb|Point(x=4, y=3)|.
+
+\section{What is kept, and what crosses}
+
+The kept pieces go into one block, in the order of the file. A kept
+function or class is copied as it was. A kept statement becomes a
+function of its own in the block, which the Zeno calls where the
+statement was, so what the program prints comes out in the same order.
+An \verb|import| or a \verb|require| is loaded in the block, and the
+Zeno reaches it there, as \verb|js.path.basename(...)|. In TypeScript
+the types of the kept lines are taken out, letter for letter, since
+the block is JavaScript.
+
+JavaScript can use only JavaScript, so a function or variable that kept
+code uses is kept too. The Zeno gives the block numbers, texts, bools
+and arrays of them, and what comes back is a value of JavaScript,
+which the Zeno can print, call or give back.
+
+\begin{note}
+Most of what is kept is what Zeno does not have yet: a regular
+expression, a closure, a class that \verb|extends| another,
+\verb|async|. Each is kept whole, so it does what it did.
+\end{note}
+
+\section{What it does not promise}
+
+What a kept piece does is JavaScript's. A whole number past $2^{53}$,
+which JavaScript does not hold exactly, is exact in Zeno. A text with
+an emoji in it is one letter longer in JavaScript, which counts two for
+it. The rest is in \verb|docs/convert-js.md|.
+
+\section{How it is checked}
+
+The programs of JavaScript and TypeScript in \verb|tools/convert| are
+each run with \verb|node|, converted and run with \verb|zeno run|, and
+what the two print and the status they end with are compared. As for
+Python and C, the converter reads what it wrote with Zeno's own
+checker before it writes the file.

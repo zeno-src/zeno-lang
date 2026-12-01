@@ -16,7 +16,9 @@
 //! This file is the command and the report. Reading Python is
 //! `convert_python.rs`, and writing Zeno from it `convert_python_write.rs`;
 //! reading C is `convert_c.rs`, and writing Zeno from it
-//! `convert_c_write.rs` and `convert_c_lines.rs`.
+//! `convert_c_write.rs` and `convert_c_lines.rs`; reading JavaScript and
+//! TypeScript is `convert_js.rs`, and writing Zeno from it
+//! `convert_js_write.rs` and `convert_js_lines.rs`.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -47,9 +49,41 @@ pub enum Note {
     LastLine,
     /// C: `argv[0]` is the name of the file, not the path it was run by.
     ProgramName,
+    /// JavaScript: an array, an object or a `Map` that `console.log`
+    /// shows, which Zeno shows its own way.
+    JsShown,
+    /// JavaScript: a number that is shown, and a very large or a very
+    /// small one is written otherwise.
+    JsNumber,
+    /// JavaScript: `toUpperCase` and `toLowerCase` know a to z only.
+    JsLetters,
+    /// JavaScript: `toFixed` and a number exactly halfway.
+    JsFixed,
+    /// JavaScript: a `catch` that catches the errors Zeno raises where
+    /// JavaScript raises none.
+    JsCatches,
 }
 
 impl Note {
+    /// Every note, in the order of the enum.
+    pub const ALL: [Note; 15] = [
+        Note::Shown,
+        Note::Exponent,
+        Note::ErrorWords,
+        Note::Catches,
+        Note::Letters,
+        Note::Half,
+        Note::FloatStart,
+        Note::Narrow,
+        Note::LastLine,
+        Note::ProgramName,
+        Note::JsShown,
+        Note::JsNumber,
+        Note::JsLetters,
+        Note::JsFixed,
+        Note::JsCatches,
+    ];
+
     /// What the `# convert:` comment says, one line of it an item.
     pub fn lines(self, name: &str) -> Vec<String> {
         match self {
@@ -99,6 +133,29 @@ impl Note {
                 "gives the path the program was started by. The words after it are the ones the".to_string(),
                 "program is given.".to_string(),
             ],
+            Note::JsShown => vec![
+                "convert: Zeno shows an array, an object or a `Map` its own way: `[1, 2]` where".to_string(),
+                "`console.log` shows `[ 1, 2 ]`, a text inside it in double quotes, and a `Map`".to_string(),
+                "between `[` and `]`.".to_string(),
+            ],
+            Note::JsNumber => vec![
+                "convert: a number is shown as JavaScript shows it, but for a very large or a very".to_string(),
+                "small one: JavaScript's 1e+21 is 1e21 here, its 0.000001 is 1e-6, and a whole".to_string(),
+                "number from 1e15 up is written with `.0`.".to_string(),
+            ],
+            Note::JsLetters => vec![
+                "convert: `upper` and `lower` change a to z only. JavaScript changes every letter".to_string(),
+                "that has a capital.".to_string(),
+            ],
+            Note::JsFixed => vec![
+                "convert: a number exactly halfway between two is rounded to the even one here,".to_string(),
+                "where `toFixed` rounds it up: (0.125).toFixed(2) is 0.13 there and 0.12 here.".to_string(),
+            ],
+            Note::JsCatches => vec![
+                "convert: this `except` catches the errors Zeno raises where JavaScript raises".to_string(),
+                "none and goes on: an item past the end of an array or a text, a key that is not".to_string(),
+                "in a `Map`, a number divided by zero.".to_string(),
+            ],
         }
     }
 
@@ -115,6 +172,11 @@ impl Note {
             Note::Narrow => "a number that does not fit a smaller type stops the program",
             Note::LastLine => "the last line written in parts is ended",
             Note::ProgramName => "`argv[0]` is the name of the file",
+            Note::JsShown => "an array, an object or a `Map` is shown as Zeno shows it",
+            Note::JsNumber => "a number is shown, and a very large or very small one is written otherwise",
+            Note::JsLetters => "`upper` and `lower` change a to z only",
+            Note::JsFixed => "a number halfway is rounded to the even one",
+            Note::JsCatches => "a `catch` also catches errors that only Zeno raises",
         }
     }
 }
@@ -157,7 +219,10 @@ impl Report {
     pub fn text(&self, from: &str, to: &str) -> String {
         let mut out = format!("Wrote {to} from {from}.\n");
         let language = if self.language.is_empty() { "Python" } else { self.language };
-        let block = language.to_ascii_lowercase();
+        let block = match language {
+            "JavaScript" | "TypeScript" => "node".to_string(),
+            other => other.to_ascii_lowercase(),
+        };
         if let Some(why) = &self.whole {
             out.push_str(&format!("  The whole file is kept as {language}, in one `inline {block}` block: {why}.\n"));
             return out;
@@ -218,7 +283,7 @@ pub fn zeno_text(value: &str, quote: char) -> Option<String> {
 }
 
 fn usage() {
-    eprintln!("zeno: `convert` needs a file of Python or of C, e.g. `zeno convert report.py`");
+    eprintln!("zeno: `convert` needs a file of Python, C, JavaScript or TypeScript, e.g. `zeno convert report.py`");
     eprintln!("      It writes `report.zeno` beside it, and says what it did with each piece.");
     eprintln!("        --to <file.zeno>   write this file in place of that one");
     eprintln!("        --replace          write the file though it is there already");
@@ -258,14 +323,16 @@ pub fn command(args: &[String]) -> ExitCode {
     };
     let path = Path::new(&file);
     let kind = path.extension().and_then(|kind| kind.to_str()).unwrap_or("");
-    if kind != "py" && kind != "c" {
+    if !matches!(kind, "py" | "c" | "js" | "ts") {
         let hint = match kind {
             "h" => " A header has no program in it: convert the `.c` file that includes it",
-            "js" | "ts" | "java" => " Python and C are the languages it reads; this one is to come",
+            "mjs" | "cjs" => " Give the file a name that ends in `.js`",
+            "mts" | "cts" | "tsx" | "jsx" => " A file of JSX, or a module of TypeScript of another kind, is not read; give a plain `.ts` or `.js`",
+            "java" => " Python, C, JavaScript and TypeScript are the languages it reads; this one is to come",
             "zeno" => " This file is Zeno already",
             _ => "",
         };
-        eprintln!("zeno: `convert` reads a file of Python or of C, whose name ends in `.py` or `.c`, and `{file}` is not one.{hint}");
+        eprintln!("zeno: `convert` reads a file of Python, C, JavaScript or TypeScript, whose name ends in `.py`, `.c`, `.js` or `.ts`, and `{file}` is not one.{hint}");
         return ExitCode::FAILURE;
     }
     let source = match std::fs::read_to_string(path) {
@@ -282,7 +349,11 @@ pub fn command(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
-    let converted = if kind == "c" { crate::convert_c_write::convert(&source, &name) } else { crate::convert_python_write::convert(&source, &name) };
+    let converted = match kind {
+        "c" => crate::convert_c_write::convert(&source, &name),
+        "js" | "ts" => crate::convert_js_write::convert(&source, &name, kind == "ts"),
+        _ => crate::convert_python_write::convert(&source, &name),
+    };
     if let Err(error) = std::fs::write(&to, &converted.zeno) {
         eprintln!("zeno: cannot write `{to}`: {error}");
         return ExitCode::FAILURE;
@@ -291,6 +362,8 @@ pub fn command(args: &[String]) -> ExitCode {
     println!();
     if kind == "c" {
         println!("  Run it with `zeno run {to}`. It prints what the C program prints,");
+    } else if kind == "js" || kind == "ts" {
+        println!("  Run it with `zeno run {to}`. It prints what `node {file}` prints,");
     } else {
         println!("  Run it with `zeno run {to}`. It prints what `python3 {file}` prints,");
     }
