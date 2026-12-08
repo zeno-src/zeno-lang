@@ -22319,3 +22319,45 @@ inside lists, dicts and `or none`. A mistake that does not depend on
 `T`, such as `largest(5)`, is still found. Found by typing
 `tools/targets/edge-bounds.zeno` into `zeno repl` (67.31); the REPL's
 test no longer passes that program by name.
+
+## 69. The cases of an enum
+
+### 69.1 `Reply.cases` is the list of an enum's cases
+
+**The rule.** After the name of an enum whose cases carry nothing,
+`.cases` is a `list` of every case, in the order they are written:
+`for reply in Reply.cases { ... }`. Each use makes a new list, so a
+change to one does not reach the next. An enum with no cases gives an
+empty `list[Reply]`. It is refused for an enum one of whose cases
+carries values ("the case `Data` carries values"; with one case, "its
+one case, `Data`, carries values"), and for a generic enum ("`Maybe`
+is a generic enum, and has no `cases`: its cases are made with a type
+for `T`, and there is no list of them without one"). It is read only
+after the enum's name, never after a value. A case called `cases` is
+that case, as it always was.
+
+**Why.** Firmware walks every state of a machine, every mode of a
+board or every kind of message: to print a table, to test each one, to
+fill a menu. Without this the list was written by hand and went wrong
+quietly when a case was added. It reads as `u8.max` does: a fact about
+a type, named after the type, so it is no method and takes no
+brackets. A new word was not taken: `cases` means something only after
+an enum's name, and an enum that already had a case of that name keeps
+it. It is made by a function the checker writes after the enum,
+`Reply..cases()` (a name no program can spell), that returns the
+literal list; the use becomes a call of it. So every engine, build and
+target runs it with what it already has, and with no collector it is a
+new list each time, as any list literal is. `tools/same.py` against
+0.8.0 shows that a program with no `.cases` is unchanged.
+
+### 69.2 `Reply.Ack` is a use of the case for the editor
+
+**The rule.** In `zeno lsp`, the name of a case after its enum's name
+is a use of that case: hover, go to definition, references and rename
+reach it, and renaming a case renames `Reply.Ack` everywhere. `.cases`
+is a use of the enum and of no case.
+
+**Why.** Found by 69.1's test: renaming a case was refused, because
+the case written after its enum (`Reply.Ack`) had no place recorded and
+would have been left with the old name. The checker now keeps where
+each case is declared, and the editor finds it as it finds a field.

@@ -91,6 +91,38 @@ function describe(code: int) -> str {
 }
 ```
 
+## Every case, as a list
+
+`Reply.cases` is every case of the enum, in the order they are
+written, as a `list[Reply]`:
+
+```zeno
+enum Speed {
+    Slow
+    Fast
+}
+
+var number = 1
+for speed in Speed.cases {
+    print(f"{number}. {speed}")
+    number += 1
+}
+```
+
+It reads as `u8.max` does: a name after a type's name, with no
+brackets. Each use is a new list, so a program may change it. The
+order is the order written, also when the numbers say another. A case
+called `cases` is the case: such an enum has no list. An enum whose
+cases carry values has none either, since such a case is not a value
+until it is given them; nor has a generic enum, whose cases need a
+type for `T`. Only the enum's name has it, not a value of the enum.
+
+It is written as a call of a function beside the enum,
+`Speed..cases()`, that makes the list `[Speed.Slow, Speed.Fast]`, so
+every engine and target meets a list of cases it knows already, and
+an enum with no cases gives an empty list of its own type
+(decision 69.1).
+
 ## How it is built
 
 Nothing in the interpreter, the VM, C, LLVM or the fifteen target
@@ -156,6 +188,9 @@ numbers only to document them changes nothing in what is built.
 6. Run `zeno build --target py` on a program that uses `Reply(6)`, and
    find the function `Reply..case` in the Python. What is it called
    there?
-7. An enum whose cases are flags (`Read = 1`, `Write = 2`, `Run = 4`)
+7. Print a menu of every case of an enum with `cases`, read a number
+   with `input()`, and print the case chosen. What does `Shape.cases`
+   say when a case of `Shape` carries a radius?
+8. An enum whose cases are flags (`Read = 1`, `Write = 2`, `Run = 4`)
    is not one number per value: `Read | Write` is 3, which is no case.
    How would you keep a set of flags in a program today?

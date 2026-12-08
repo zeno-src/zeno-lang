@@ -1,0 +1,44 @@
+# Every case of an enum, as a list: `Reply.cases` (decision 69.1).
+
+enum Reply {
+    Ack = 6
+    Nak = 21
+    Busy = 4
+}
+
+# The order is the order written, whatever the numbers say.
+for reply in Reply.cases {
+    print(reply, int(reply))
+}
+print(len(Reply.cases), Reply.Nak in Reply.cases, Reply.cases)
+
+# Each use is a new list: changing one changes no other.
+let first = Reply.cases
+var second = Reply.cases
+second.pop()
+second.append(Reply.Ack)
+print(first, second, Reply.cases)
+
+# A list of cases goes where a list of the enum goes.
+function codes(replies: list[Reply]) -> list[int] {
+    return [int(reply) for reply in replies]
+}
+print(codes(Reply.cases))
+
+# A menu, numbered from 1.
+enum Speed {
+    Slow
+    Fast
+}
+var number = 1
+for speed in Speed.cases {
+    print(f"{number}. {speed}")
+    number += 1
+}
+
+# An enum with a case called `cases` keeps its case.
+enum Odd {
+    cases
+    other
+}
+print(Odd.cases, Odd.other)

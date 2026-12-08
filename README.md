@@ -993,6 +993,11 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
     returns, in every build and on a board. See
     [`docs/tasks.md`](docs/tasks.md) and chapter 68 of
     [`docs/decisions.md`](docs/decisions.md))
+76. Every case of an enum, as a list (done, for 0.11.0:
+    `for reply in Reply.cases { }` walks the cases in the order they
+    are written, for an enum whose cases carry nothing. See
+    [`docs/enum-numbers.md`](docs/enum-numbers.md) and chapter 69 of
+    [`docs/decisions.md`](docs/decisions.md))
 
 What Zeno still does not have, in the order it will be built, with
 the reason for each: [`docs/missing.md`](docs/missing.md).
