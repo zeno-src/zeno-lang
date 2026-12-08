@@ -855,6 +855,7 @@ impl Compiler {
                     self.emit(Op::Return, span);
                 }
             }
+            StmtKind::Wait { .. } => unreachable!("the checker makes every task function into steps (decision 71.4)"),
             StmtKind::Raise(value) => {
                 self.expr(value);
                 self.emit(Op::Raise, span);
@@ -1490,7 +1491,7 @@ impl Names {
                 }
                 self.expr(value);
             }
-            StmtKind::Expr(expr) | StmtKind::Raise(expr) => self.expr(expr),
+            StmtKind::Expr(expr) | StmtKind::Raise(expr) | StmtKind::Wait { value: expr, .. } => self.expr(expr),
             StmtKind::Function(decl) => self.function(decl),
             StmtKind::Class(class) => {
                 // The defaults of the fields are worked out by the code

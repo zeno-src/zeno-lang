@@ -244,14 +244,23 @@ private class Edges is Waiting {
 # What a `task function` is made into (decision 71): an object the
 # compiler writes, with the function's variables as fields, behind one
 # function that runs it to its next `wait`. `step(now, true)` goes on
-# and answers how long the `wait` it reached is, or ASKS for a
-# `wait until`, or OVER when the function has returned.
+# and answers how long the `wait` it reached is, or `asks()` for a
+# `wait until`, or `over()` when the function has returned.
 # `step(now, false)` only works out the condition of the `wait until`
-# it stands at: HOLDS or ASKS. The numbers below zero are named here
-# and nowhere else.
-private let HOLDS = 0 ms
-private let ASKS = -1 ms
-private let OVER = -2 ms
+# it stands at: `holds()` or `asks()`. The numbers below zero are named
+# here and nowhere else. They are functions, not `let`s, so that a
+# program with no task function has nothing of them.
+private function holds() -> ms {
+    return 0 ms
+}
+
+private function asks() -> ms {
+    return -1 ms
+}
+
+private function over() -> ms {
+    return -2 ms
+}
 
 private class Steps is Waiting {
     private step: function(ms, bool) -> ms
@@ -267,7 +276,7 @@ private class Steps is Waiting {
             return false
         }
         if self.asks {
-            return self.step(now, false) == HOLDS
+            return self.step(now, false) == holds()
         }
         return now >= self.next
     }
@@ -276,9 +285,9 @@ private class Steps is Waiting {
     # not from when the pass began (as in 68.5).
     function call(self, now: ms) {
         let answer = self.step(now, true)
-        if answer == OVER {
+        if answer == over() {
             self.over = true
-        } else if answer == ASKS {
+        } else if answer == asks() {
             self.asks = true
         } else {
             self.asks = false

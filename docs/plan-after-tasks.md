@@ -240,8 +240,9 @@ The builder's five answers, ruled yes (decisions 71.2 to 71.4):
    `library/tasks.zeno`, reached by the join when the program has a
    task function. One closure owns the object; `going = false` only
    works out a `wait until`'s condition, in `Steps.due`, so a condition
-   that does not hold is not a turn. The numbers below zero (`ASKS`,
-   `OVER`) and `HOLDS` are named in one place, at the top of the part.
+   that does not hold is not a turn. The numbers below zero (`asks()`,
+   `over()`) and `holds()` are named in one place, at the top of the
+   part, as functions, so a program with no task function has none.
 3. **Steps without a jump:** one dispatcher loop over `self.at`; only a
    statement that holds a `wait` is cut.
 4. `zeno fmt`, the REPL and completion learn nothing but the printing

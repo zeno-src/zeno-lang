@@ -4033,6 +4033,7 @@ impl Emitter<'_> {
                     }
                 }
             }
+            StmtKind::Wait { .. } => unreachable!("the checker makes every task function into steps (decision 71.4)"),
             StmtKind::Break | StmtKind::Continue => {
                 let Some(&opened_before) = self.loops.last() else {
                     return Err(cannot("`break` or `continue` outside a loop", span));
@@ -9418,7 +9419,7 @@ pub fn names_in_functions(statement: &Stmt, inside: bool, names: &mut HashSet<St
             }
             names_in_expr(value, inside, names);
         }
-        StmtKind::Expr(expr) | StmtKind::Raise(expr) | StmtKind::Return(Some(expr)) => names_in_expr(expr, inside, names),
+        StmtKind::Expr(expr) | StmtKind::Raise(expr) | StmtKind::Return(Some(expr)) | StmtKind::Wait { value: expr, .. } => names_in_expr(expr, inside, names),
         StmtKind::Function(decl) => block(&decl.body, true, names),
         StmtKind::Class(class) => class.methods.iter().for_each(|method| block(&method.body, true, names)),
         StmtKind::If { condition, then_block, else_block } => {
@@ -9721,7 +9722,7 @@ fn declared_in(statements: &[Stmt], names: &mut HashSet<String>) {
                 }
             }
             StmtKind::Assign { target, value, .. } => exprs.extend([target, value]),
-            StmtKind::Expr(expr) | StmtKind::Raise(expr) | StmtKind::Return(Some(expr)) | StmtKind::Assert(expr, None) => exprs.push(expr),
+            StmtKind::Expr(expr) | StmtKind::Raise(expr) | StmtKind::Return(Some(expr)) | StmtKind::Assert(expr, None) | StmtKind::Wait { value: expr, .. } => exprs.push(expr),
             StmtKind::Assert(expr, Some(message)) => exprs.extend([expr, message]),
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
         }

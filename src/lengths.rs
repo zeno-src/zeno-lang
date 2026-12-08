@@ -115,7 +115,7 @@ impl Reader<'_> {
                 }
             }
             StmtKind::Return(Some(value)) => self.kept(value, "returns"),
-            StmtKind::Raise(value) => self.expr(value),
+            StmtKind::Raise(value) | StmtKind::Wait { value, .. } => self.expr(value),
             StmtKind::Function(function) => self.block(&function.body),
             StmtKind::If { condition, then_block, else_block } => {
                 self.look(condition);

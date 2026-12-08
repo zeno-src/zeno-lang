@@ -3173,6 +3173,7 @@ impl Emitter<'_> {
 
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, span),
             StmtKind::Try { body, handlers } => self.try_statement(body, handlers, span),
+            StmtKind::Wait { .. } => unreachable!("the checker makes every task function into steps (decision 71.4)"),
             StmtKind::Raise(value) => self.raise(value, span),
 
             StmtKind::Return(value) => {

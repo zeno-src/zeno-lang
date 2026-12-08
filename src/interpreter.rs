@@ -974,6 +974,7 @@ impl Interpreter {
                 };
                 Err(Control::Return(value, span))
             }
+            StmtKind::Wait { .. } => unreachable!("the checker makes every task function into steps (decision 71.4)"),
             StmtKind::Raise(value) => {
                 let error = self.eval(value, env)?;
                 Err(ops::raised(error, span))

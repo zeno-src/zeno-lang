@@ -344,6 +344,47 @@ impl Parser {
                 StmtKind::Continue
             }
 
+            // `task function blink(period: ms) { ... }`. `task` is no
+            // word of the language: it means this only straight before
+            // `function` and a name, where today's Zeno finds a mistake,
+            // so no program changes (decision 71.1).
+            TokenKind::Ident(word)
+                if word == "task"
+                    && *self.peek_at(1) == TokenKind::Function
+                    && matches!(self.peek_at(2), TokenKind::Ident(_)) =>
+            {
+                if self.depth > 0 {
+                    return self.error(
+                        "a task function is declared at the top of a file, where the loop of `tasks` can make \
+                         its task from any call of it. Move it out of this block",
+                    );
+                }
+                self.advance(); // task
+                let mut function = self.function()?;
+                function.task = true;
+                StmtKind::Function(Arc::new(function))
+            }
+            // `wait 500 ms` and `wait until ready`. `wait` is no word
+            // either: it is read so only at the start of a statement with
+            // a number, a name or a text after it, which today is a
+            // mistake. `wait(x)`, `wait = 3` and `wait.x` are what they
+            // were. Where it may stand is the checker's to say (71.1).
+            TokenKind::Ident(word)
+                if word == "wait"
+                    && matches!(
+                        self.peek_at(1),
+                        TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str { .. } | TokenKind::Ident(_)
+                    ) =>
+            {
+                self.advance(); // wait
+                let until = matches!(self.peek(), TokenKind::Ident(word) if word == "until")
+                    && !matches!(self.peek_at(1), TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof);
+                if until {
+                    self.advance(); // until
+                }
+                StmtKind::Wait { until, value: self.expression()? }
+            }
+
             // A hint for habits from other languages: `def name` / `fn name`.
             TokenKind::Ident(word)
                 if matches!(word.as_str(), "def" | "fn" | "func" | "fun")
@@ -870,7 +911,7 @@ impl Parser {
 
         // A function of an interface ends here: it has no body.
         let body = if in_interface { Vec::new() } else { self.block()? };
-        Ok(Function { span, name, type_params, params, return_type, raises, body, at: At::default() })
+        Ok(Function { span, name, type_params, params, return_type, raises, body, at: At::default(), task: false })
     }
 
     /// `interface Name { function ... }`: the functions a class must have
