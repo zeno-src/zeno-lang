@@ -509,3 +509,67 @@ of the stores, and the website deployed. The first commit of 13.3 sets
 
 The approval is for 0.9.0 as part 0 describes it, and for nothing
 after it. 0.10.0 and 0.11.0 are each asked for when they are ready.
+
+### 2. 13.3, 2026-12-08: six things the code asked
+
+The builder read 13.3 against the code and sent six points. Each is
+taken as sent, three with something added.
+
+1. **The mark of a function stands between its first line of C and
+   its `{`**, and not in front of the first line. `minimal.rs` cuts
+   the top of the C into items, and a line that begins with `#` at the
+   top is an item of its own, so a mark in front of a function would
+   be parted from it in a `--minimal` build. What point 1 of 13.3 asks
+   for is unchanged and is what the test holds: `break` on a function
+   stops on a line of the `.zeno` file, with gdb on the computer and
+   on the emulated chip. The function is still said to be declared in
+   the C file, so `break twice` finds it and `break blink.zeno:twice`
+   does not; the page says so beside the table of names.
+2. **The marks back to the C file are written by the last pass**, the
+   one that places a block's marks today, after the `}` at the start
+   of a line that ends a function made of statements. It runs after a
+   `--minimal` build is put together. **Added:** inside a block of C
+   the pass writes nothing. A block is the programmer's own C and has
+   a `}` at the start of a line after each of its functions; a mark
+   back to the C file there would give the rest of the block to the
+   wrong file. A block's two marks are its own, and a test builds a
+   block of two functions and a struct with `--debug` and holds each
+   of its lines to its line in the `.zeno` file.
+3. **`--fast --debug` is `-g -Og -fno-math-errno`.** `-fno-math-errno`
+   is not a level: it is part of what `--fast` means for the C, and
+   point 4 of 13.3 changes the level and nothing else.
+4. **A file is named in a mark as errors name it**, with `/` for `\`.
+   **Added, three things.** A debugger opens the file a mark names,
+   from the folder the C compiler was started in. So where the name
+   an error uses does not lead to the file from that folder (`zeno
+   build --debug sub/blink.zeno`, a module in a folder of the
+   program), the mark has the path that does, and a test builds from
+   another folder and has gdb `list` the lines of the program and of a
+   module. A block's marks spell a file as the statements' marks do,
+   so that the debugger sees one file and not two. And **the part of
+   the library that is written in Zeno is marked as the runtime is,
+   back to the C file**: its `.zeno` files are inside the `zeno`
+   program and not on the person's disk, and a debugger must not name
+   a file it cannot show. An error's message still names
+   `library/files.zeno`, as before (33.2). Left for later: stepping
+   through the library's own Zeno.
+5. **gdb is driven by a `cargo test` on the computer**, skipped with a
+   line where there is no gdb, and failing where `CI` is set on Linux
+   and there is none. `trial.yml` and `release.yml` install gdb, as no
+   workflow runs `cargo test` on a push. The emulated chip is driven
+   by `tools/debug.py`, run by `board.yml` with `gdb-multiarch`.
+   **Added:** gdb is started with `-nx -batch`, with debuginfod off,
+   and with a limit of time after which the test fails, since the
+   test is now in the way of every release and must not hang one.
+6. **The refusals** are as sent: with `--llvm`, `--target` and
+   `--web`, and with `zeno run`, `zeno check` and `zeno test` without
+   `--build`. `zeno run a.zeno --debug` is not one of them: a word
+   after the file is the program's own, as it was (rule 1).
+
+**Part 0 and the tag.** The builder's session cannot start a workflow
+by hand until the project names the repository where it now lives.
+`trial` on Windows and macOS and the release workflow without
+"publish" are both started by hand, and 0.9.0 is not tagged without
+them: nothing is called working on a system without such a run. Until
+they have run, `main` stays at the commit part 0 ends on, and 13.3 is
+built and not pushed.
