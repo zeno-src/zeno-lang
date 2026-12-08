@@ -443,6 +443,74 @@ impl Program {
     }
 }
 
+impl Program {
+    /// `Reply.cases`, at each place the checker found one (decision
+    /// 69.1), made a call of a function written beside the enum,
+    /// `Reply..cases()`, that gives the list `[Reply.Ack, Reply.Nak]`.
+    /// Every engine and target then meets a function that makes a list
+    /// of cases, which it knows already, and each use is a new list. A
+    /// function, and not the list in place, so that an enum with no
+    /// cases gives a `list[Reply]` that is empty, with its type.
+    pub fn with_cases(mut self, cases: &HashMap<(usize, usize), String>, enums: &HashSet<(usize, usize)>) -> Program {
+        if cases.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| match node {
+            Node::Block(block) => {
+                let mut at = 0;
+                while at < block.len() {
+                    let statement = &block[at];
+                    at += 1;
+                    let StmtKind::Enum(decl) = &statement.kind else { continue };
+                    if enums.contains(&(statement.span.line, statement.span.col)) {
+                        block.insert(at, cases_function(decl, statement.span));
+                        at += 1;
+                    }
+                }
+            }
+            Node::Expr(expr) => {
+                let span = expr.span;
+                let ExprKind::Field { name, .. } = &expr.kind else { return };
+                let Some(enum_name) = cases.get(&(span.line, span.col)).filter(|_| name == "cases") else { return };
+                let callee = Box::new(Expr { kind: ExprKind::Name(format!("{enum_name}..cases")), span });
+                expr.kind = ExprKind::Call { callee, args: Vec::new() };
+            }
+            Node::Stmt(_) => {}
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+}
+
+/// The function of `Program::with_cases` for one enum, placed where the
+/// enum is written: `Reply..cases() -> list[Reply]`.
+fn cases_function(decl: &Enum, span: Span) -> Stmt {
+    let expr = |kind: ExprKind| Expr { kind, span };
+    let named = |name: &str| Type::Named { name: name.to_string(), args: Box::new([]), at: At::default() };
+    let items = decl
+        .variants
+        .iter()
+        .map(|case| {
+            let object = Box::new(expr(ExprKind::Name(decl.name.clone())));
+            expr(ExprKind::Field { object, name: case.name.clone(), at: span })
+        })
+        .collect();
+    let returns = Type::Named { name: "list".to_string(), args: Box::new([named(&decl.name)]), at: At::default() };
+    Stmt {
+        kind: StmtKind::Function(Arc::new(Function {
+            span,
+            name: format!("{}..cases", decl.name),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_type: Some(returns),
+            raises: Vec::new(),
+            body: vec![Stmt { kind: StmtKind::Return(Some(expr(ExprKind::List(items)))), span }],
+            at: At::default(),
+        })),
+        span,
+    }
+}
+
 /// A call the checker found that `Program::with_numbers` rewrites: the
 /// enum's name, as the program's tree has it.
 #[derive(Debug, Clone, PartialEq)]

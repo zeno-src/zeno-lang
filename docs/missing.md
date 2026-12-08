@@ -41,7 +41,7 @@ release ([`release.md`](release.md)).
 |---|---|---|---|
 | 1 | A library written in Zeno. **Done** ([`library-in-zeno.md`](library-in-zeno.md)) | medium | Every later library function is then written once, and not once for each engine and each target |
 | 2 | The small library gaps. **Done:** `hypot`, `sinh`, `cosh`, `tanh`, `gcd`, `clamp`, random numbers, and `program.exit`, `program.environment` and `program.warn` ([`ending-a-program.md`](ending-a-program.md)) | small | First use of 1. Every one is asked for by ordinary programs |
-| 3 | An enum case with a number: `Ack = 6`. **Done** ([`enum-numbers.md`](enum-numbers.md)); a loop over the cases is left | medium | Every protocol and every register field is a number with a name |
+| 3 | An enum case with a number: `Ack = 6`. **Done** ([`enum-numbers.md`](enum-numbers.md)); a loop over the cases (**done** for 0.11.0, `Reply.cases`, decision 69.1) | medium | Every protocol and every register field is a number with a name |
 | 4 | Bytes: bytes from and to a file (**done**, [`bytes.md`](bytes.md)), a packed `list[u8]` (**done**, decision 36.2), a list of a fixed length (**done**, [`fixed-lists.md`](fixed-lists.md), decision 36.4; kept off the pool is left) | large | "The first thing a real driver will ask for" (5.13a) |
 | 5 | `u64` and `f32`. **Done** ([`f32.md`](f32.md), chapter 41; [`u64.md`](u64.md), chapter 42) | medium | Counters and timestamps; a board whose float unit is 32 bits |
 | 6 | Units made of units: `V * A` is `W`. **Done** ([`units-made.md`](units-made.md), chapter 43) | medium | Units are what Zeno has that C does not. Power, resistance and frequency are the firmware's daily sums |
@@ -121,7 +121,7 @@ there is no block of C++ or of Rust (decision 66.1).
 
 | Missing | What the others have | Recommendation |
 |---|---|---|
-| ~~An enum case with a number, an enum from a number~~, a loop over the cases | C, C++, Java, Rust, Go (`iota`) | **Done** (chapter 35): `Ack = 6`, `int(Ack)`, `Reply(6)` gives a `Reply or none`. The loop over the cases is next |
+| ~~An enum case with a number, an enum from a number, a loop over the cases~~ | C, C++, Java, Rust, Go (`iota`) | **Done** (chapter 35): `Ack = 6`, `int(Ack)`, `Reply(6)` gives a `Reply or none`; for 0.11.0 `Reply.cases`, every case as a list (69.1) |
 | ~~**Several values from one function**, and `a, b = b, a`~~ | Python, Go, Rust, C++ | **Done** in 0.8.0 as two or more results and not as a new kind of value: `-> (int, str)`, taken apart where it is received ([`several-values.md`](several-values.md), chapter 57). A tuple that is kept in a list is a class |
 | ~~**Generic enums**~~ (3.16e) | Rust, Java, C++ | **Done** (58.1): `enum Maybe[T]`, `Result[T, E]` |
 | ~~**Bounds**~~ (3.16d) | Rust traits, Java, Go, C++ concepts | **Done** (58.3): `function largest[T is Ordered]` moves the error from inside the generic to the call. `Ordered` comes with Zeno |

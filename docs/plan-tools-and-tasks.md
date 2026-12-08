@@ -988,3 +988,13 @@ program at its own line. Point 3 above, `tasks.md` and the notes say
 both. The page says that the endings of 68.7 name no line of the
 program, and that in `zeno repl` they end the session, where a
 mistake does not.
+
+### 17. Beyond the plan, 2026-12-08: `Reply.cases`
+
+Partha asked that the work go on past the plan with the next items of
+`docs/missing.md`. The first is the list of an enum's cases (decisions
+69.1, 69.2), on `next-0.11.0` and in the notes of 0.11.0. It reads as
+`u8.max` does, so it is no method. Refused for an enum whose cases
+carry values and for a generic enum. Writing its test showed that the
+editor could not rename a case written after its enum; that is mended
+in 69.2.

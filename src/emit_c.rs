@@ -17279,6 +17279,33 @@ print(maybe)
         );
     }
 
+    /// `Reply.cases` (decision 69.1) is a list of the cases in every
+    /// build, a new one at each use; with no collector a loop over it
+    /// leaves nothing in the pool. An enum with no cases gives an empty
+    /// list of its own type.
+    #[test]
+    fn the_cases_of_an_enum_are_the_same_in_every_build() {
+        no_collector_as_interpreter("enum-cases", include_str!("../tools/targets/edge-enum-cases.zeno"));
+        no_collector_as_interpreter("enum-cases-empty", "enum Nothing {\n}\nlet all = Nothing.cases\nprint(len(all), all)\nfor n in Nothing.cases {\n    print(n)\n}\n");
+        // An enum of another file.
+        no_collector_as_interpreter(
+            "enum-cases-module",
+            "import codes\nfor reply in codes.Reply.cases {\n    print(reply)\n}\n==> codes.zeno\nenum Reply {\n    Ack\n    Nak\n}\n",
+        );
+        // The loop takes and gives back its list in the pool: as much in
+        // use at once after a thousand loops as after one.
+        let once = "enum Reply {\n    Ack\n    Nak\n}\nvar n = 0\nfor round in range(ROUNDS) {\n    for reply in Reply.cases {\n        n += 1\n    }\n}\nprint(n)\n";
+        let most = |rounds: &str| -> Option<String> {
+            let c = compile_no_collector(&once.replace("ROUNDS", rounds)).expect("it builds");
+            let (_, report, finished) = build_and_run(&format!("enum-cases-{rounds}"), &c, &["-O1", "-DZENO_MEMORY_REPORT"])?;
+            assert!(finished && report.contains(", 0 blocks left at the end"), "{report}");
+            report.lines().next()?.split(", ").find(|part| part.contains("at once")).map(str::to_string)
+        };
+        if let (Some(one), Some(thousand)) = (most("1"), most("1000")) {
+            assert_eq!(one, thousand);
+        }
+    }
+
     /// The module `tasks` (decision 68), written in Zeno, is the same in
     /// every engine and every build. With no collector its firmware form
     /// runs ten thousand turns of the loop, and uses no more memory at

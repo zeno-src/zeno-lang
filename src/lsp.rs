@@ -1005,6 +1005,25 @@ mod tests {
     }
 
     #[test]
+    fn the_cases_of_an_enum_are_a_use_of_the_enum_and_of_no_case() {
+        // Decision 69.1: `Reply.cases` names the enum, not each case.
+        let mut server = Server::default();
+        let text = "enum Reply {\n    Ack\n    Nak\n}\nfor reply in Reply.cases {\n    print(reply)\n}\nprint(Reply.Ack)\n";
+        open(&mut server, "main.zeno", text);
+        let hover = |server: &mut Server, line: usize, word: &str| {
+            ask(server, "textDocument/hover", "main.zeno", line, word).at(&["contents", "value"]).and_then(Json::as_str).map(str::to_string)
+        };
+        assert_eq!(hover(&mut server, 4, ".cases").as_deref(), Some("cases: list[Reply]"));
+        // Renaming a case edits nothing where `cases` is written.
+        let renamed = rename(&mut server, "main.zeno", 1, "Ack", "Yes").expect("renamed");
+        assert_eq!(renamed["main.zeno"], text.replace("Ack", "Yes"));
+        // Renaming the enum edits it there too.
+        let text = text.replace("Ack", "Yes");
+        let renamed = rename(&mut server, "main.zeno", 0, "Reply", "Answer").expect("renamed");
+        assert_eq!(renamed["main.zeno"], text.replace("Reply", "Answer"));
+    }
+
+    #[test]
     fn a_function_that_gives_several_values_says_so() {
         // Decision 57: the first line shows what it gives, and each name
         // that receives one shows its own type.
@@ -1579,8 +1598,11 @@ print(f\"{x} and {p.x}\")
         // A value of a sized type has no methods.
         assert_eq!(methods(&mut server, "let small: u8 = 3\nsmall.|\n"), "");
         assert_eq!(methods(&mut server, "enum State {\n    Idle\n    Running(speed: int)\n}\nlet s = State.|\n"), "Idle Running");
+        // An enum whose cases carry nothing has `cases` too (69.1).
         let kinds: Vec<usize> = complete(&mut server, "main.zeno", "enum State {\n    Idle\n}\nlet s = State.|\n").iter().map(|item| item.1).collect();
-        assert_eq!(kinds, [20]);
+        assert_eq!(kinds, [20, 6]);
+        assert_eq!(methods(&mut server, "enum State {\n    Idle\n    Off\n}\nlet s = State.|\n"), "Idle Off cases");
+        assert_eq!(methods(&mut server, "enum State {\n    Idle\n    cases\n}\nlet s = State.|\n"), "Idle cases");
     }
 
     #[test]

@@ -329,6 +329,13 @@ pub struct Types {
     /// Where each enum is written that such a call uses: those are the
     /// enums that get the two functions.
     numbered_enums: HashSet<(usize, usize)>,
+    /// Each `Reply.cases`, by where it starts, with the enum's name as
+    /// the program's tree has it. `checked` makes each a call of a
+    /// function it writes beside the enum, which gives the list
+    /// `[Reply.Ack, Reply.Nak]` (decision 69.1).
+    cases: HashMap<(usize, usize), String>,
+    /// Where each enum is written that such a place names.
+    cases_enums: HashSet<(usize, usize)>,
     /// Each float written out where an f32 is wanted, by where it starts:
     /// `0.5` in `let gain: f32 = 0.5`. `checked` makes each `f32(0.5)`
     /// (decision 41.4), so every engine meets an f32 there.
@@ -748,6 +755,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     if !errors.is_empty()
         || (types.fits.is_empty()
             && types.numbered.is_empty()
+            && types.cases.is_empty()
             && types.f32s.is_empty()
             && types.widened.is_empty()
             && types.u64s.is_empty()
@@ -760,13 +768,14 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
         return (program, errors, types);
     }
     let Types {
-        fits, numbered, numbered_enums, f32s, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
+        fits, numbered, numbered_enums, cases, cases_enums, f32s, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
     } =
         types;
     let program = program
         .with_u64s(u64s, wrapping, limits)
         .with_fits(&fits)
         .with_numbers(numbered, &numbered_enums)
+        .with_cases(&cases, &cases_enums)
         .with_f32s(f32s, widened)
         .with_readers(&readers)
         .with_resources(resource_lets, resource_params, gives);
@@ -1196,6 +1205,9 @@ struct EnumInfo {
 struct CaseInfo {
     name: String,
     fields: Vec<Slot>,
+    /// Where its name is written, for an editor: `Reply.Ack` is a use
+    /// of the case (13.6).
+    at: Option<Span>,
 }
 
 /// A named place for an argument: a parameter, a class field, an enum case field.
@@ -1718,6 +1730,8 @@ fn member_place(object: &Ty, name: &str, found: &Ty) -> Option<Span> {
             let field = class.fields.borrow().iter().find(|field| field.name == name).map(|field| field.at);
             field.unwrap_or_else(|| class.methods.borrow().get(name).and_then(|method| method.decl.at.span()))
         }
+        // `Reply.Ack`: a use of the case. `Reply.cases` is no case (69.1).
+        Ty::Enum(info) => info.cases.borrow().iter().find(|case| case.name == name).and_then(|case| case.at),
         _ => None,
     }
 }
@@ -3062,19 +3076,26 @@ impl Checker {
                 noted.extend(functions);
                 noted
             }
-            Ty::Enum(info) => info
-                .cases
-                .borrow()
-                .iter()
-                .enumerate()
-                .map(|(index, case)| {
-                    let ty = match case.fields.is_empty() {
-                        true => Ty::EnumValue(info.clone()),
-                        false => Ty::CaseConstructor(info.clone(), index),
-                    };
-                    (case.name.clone(), ty, ItemKind::EnumMember)
-                })
-                .collect(),
+            Ty::Enum(info) => {
+                let cases = info.cases.borrow();
+                let mut noted: Vec<(String, Ty, ItemKind)> = cases
+                    .iter()
+                    .enumerate()
+                    .map(|(index, case)| {
+                        let ty = match case.fields.is_empty() {
+                            true => Ty::EnumValue(info.clone()),
+                            false => Ty::CaseConstructor(info.clone(), index),
+                        };
+                        (case.name.clone(), ty, ItemKind::EnumMember)
+                    })
+                    .collect();
+                // Every case as a list, where the cases carry nothing and
+                // none is called `cases` (69.1).
+                if cases.iter().all(|case| case.fields.is_empty() && case.name != "cases") {
+                    noted.push(("cases".to_string(), Ty::list(Ty::EnumValue(info.clone())), ItemKind::Variable));
+                }
+                noted
+            }
             Ty::Module(module) => MODULE_MEMBERS
                 .iter()
                 .filter(|(of, name, _)| of == &&**module && self.member(module, name, span).is_some())
@@ -4414,6 +4435,7 @@ impl Checker {
                 .map(|case| CaseInfo {
                     name: case.name.clone(),
                     fields: case.fields.iter().map(|f| self.slot(f, &case.name, env, span)).collect(),
+                    at: case.at.span(),
                 })
                 .collect();
             // A case that carries a resource (rule 7 of 59.1), and a value
@@ -8457,6 +8479,28 @@ impl Checker {
                 if let Some(ty) = self.method_value(expr, object, name, *at, env) {
                     return ty;
                 }
+                // `Maybe.cases`, of a generic enum: its cases are made
+                // with a `T`, and there is no list of them without one.
+                if name == "cases" {
+                    let generic = match &object.kind {
+                        ExprKind::Name(written) => env.get(written).and_then(|variable| match &variable.ty {
+                            Ty::Generic(generic) if matches!(generic.template, Template::Enum(_)) => Some(generic.clone()),
+                            _ => None,
+                        }),
+                        _ => None,
+                    };
+                    if let Some(generic) = generic {
+                        return self.error(
+                            format!(
+                                "`{0}` is a generic enum, and has no `cases`: its cases are made with a type for `{1}`, \
+                                 and there is no list of them without one",
+                                ast::shown_name(&generic.name),
+                                generic.params.join("`, `")
+                            ),
+                            span,
+                        );
+                    }
+                }
                 let object_type = self.expr(object, env);
                 let tied = object_type.is_tied();
                 let length = fixed_length(&object_type.clone().looked_at());
@@ -8465,6 +8509,10 @@ impl Checker {
                     return Ty::Invalid;
                 }
                 let found = self.field(&object, name, span);
+                if name == "cases" && self.types.cases.contains_key(&(span.line, span.col)) {
+                    // `Reply.cases` is a list made where it is written (69.1).
+                    self.types.made.insert(expr as *const Expr as usize);
+                }
                 self.field_used(&object, name, &found, *at);
                 match found {
                     // The method would carry the object away inside it.
@@ -8721,6 +8769,9 @@ impl Checker {
                 match index {
                     Some(index) if info.cases.borrow()[index].fields.is_empty() => Ty::EnumValue(info.clone()),
                     Some(index) => Ty::CaseConstructor(info.clone(), index),
+                    // Every case, as a list (decision 69.1). A case of
+                    // that name is the case, and wins.
+                    None if name == "cases" => self.cases_of(info, span),
                     None => self.error(format!("enum `{}` has no case `{name}`", info.name), span),
                 }
             }
@@ -11712,6 +11763,7 @@ impl Checker {
             .map(|case| CaseInfo {
                 name: case.name.clone(),
                 fields: case.fields.iter().map(|field| self.slot(field, &case.name, &env, span)).collect(),
+                at: case.at.span(),
             })
             .collect();
         // As for any enum: a value that is shared cannot hold one that
@@ -11731,6 +11783,31 @@ impl Checker {
         }
         *copy.cases.borrow_mut() = cases;
         Some(copy)
+    }
+
+    /// `Reply.cases`: every case of the enum, in the order they are
+    /// written, as a list (decision 69.1). Only an enum whose cases carry
+    /// nothing has one: a case that carries values is not a value until
+    /// it is given them.
+    fn cases_of(&mut self, info: &Rc<EnumInfo>, span: Span) -> Ty {
+        let cases = info.cases.borrow();
+        if let Some(carries) = cases.iter().find(|case| !case.fields.is_empty()) {
+            let which = match cases.len() {
+                1 => format!("its one case, `{}`, carries values", carries.name),
+                _ => format!("the case `{}` carries values", carries.name),
+            };
+            let message = format!(
+                "`{0}.cases` is every case of `{0}` as a list, and {which}: it is not a value of `{0}` until it is given \
+                 them. Only an enum whose cases carry nothing has `cases`",
+                ast::shown_name(&info.name),
+            );
+            drop(cases);
+            return self.error(message, span);
+        }
+        drop(cases);
+        self.types.cases.insert((span.line, span.col), info.name.clone());
+        self.types.cases_enums.insert((info.id.0, info.id.1));
+        Ty::list(Ty::EnumValue(info.clone()))
     }
 
     /// The end of a pass: check the bodies of the class copies that were
@@ -16792,6 +16869,32 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             "`size` is declared further down than the first use of `grow`, which needs it. \
              Use `grow` below the line that declares `size`"
         );
+    }
+
+    #[test]
+    fn the_cases_of_an_enum_are_a_list() {
+        // Decision 69.1.
+        ok("enum Reply {\n    Ack\n    Nak\n}\nlet all: list[Reply] = Reply.cases\nfor reply in Reply.cases {\n    print(reply)\n}");
+        ok("enum Nothing {\n}\nlet all: list[Nothing] = Nothing.cases");
+        assert_eq!(
+            error("enum Shape {\n    Dot\n    Circle(r: float)\n}\nprint(Shape.cases)"),
+            "`Shape.cases` is every case of `Shape` as a list, and the case `Circle` carries values: it is not a value of \
+             `Shape` until it is given them. Only an enum whose cases carry nothing has `cases`"
+        );
+        assert_eq!(
+            error("enum Wrap {\n    Box(x: int)\n}\nprint(Wrap.cases)"),
+            "`Wrap.cases` is every case of `Wrap` as a list, and its one case, `Box`, carries values: it is not a value of \
+             `Wrap` until it is given them. Only an enum whose cases carry nothing has `cases`"
+        );
+        assert_eq!(
+            error("enum Maybe[T] {\n    Just(value: T)\n    Nothing\n}\nprint(Maybe.cases)"),
+            "`Maybe` is a generic enum, and has no `cases`: its cases are made with a type for `T`, and there is no list \
+             of them without one"
+        );
+        // Only after the enum's name: a value has no such field.
+        assert_eq!(error("enum Reply {\n    Ack\n}\nlet r = Reply.Ack\nprint(r.cases)"), "no case of `Reply` has a field `cases`");
+        // A case called `cases` is the case.
+        ok("enum Odd {\n    cases\n}\nlet one: Odd = Odd.cases");
     }
 
     #[test]
