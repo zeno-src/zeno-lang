@@ -713,7 +713,7 @@ impl Lowerer {
                         later.push((name.clone(), id));
                     }
                 }
-                StmtKind::Import { module, names } if module_members(&module.join(".")).is_some() => {
+                StmtKind::Import { module, names, .. } if module_members(&module.join(".")).is_some() => {
                     let path = module.join(".");
                     if names.is_empty() {
                         let name = module.last().cloned().unwrap_or_default();
@@ -976,7 +976,7 @@ impl Lowerer {
                 }
                 out.push(if matches!(statement.kind, StmtKind::Break) { Stmt::Break } else { Stmt::Continue });
             }
-            StmtKind::Import { module, names } => {
+            StmtKind::Import { module, names, .. } => {
                 let path = module.join(".");
                 if module_members(&path).is_none() {
                     let why = match path.as_str() {
@@ -1219,7 +1219,7 @@ impl Lowerer {
                 let literal = self.expr(literal, &mut pre)?;
                 Cond::Test { name: "eq", args: vec![value, literal], line: at }
             }
-            Pattern::Name(name) => {
+            Pattern::Name(name, _) => {
                 // A name that is a case with no values is compared; any
                 // other name is a new variable that holds the value.
                 if let Some(id) = self.lookup(name) {
@@ -1232,7 +1232,7 @@ impl Lowerer {
                 bindings.push((id, value));
                 Cond::True
             }
-            Pattern::Variant { name, fields } => {
+            Pattern::Variant { name, fields, .. } => {
                 let case = match self.lookup(name) {
                     Some(id) => self.read(id),
                     None => {

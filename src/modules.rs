@@ -287,7 +287,7 @@ impl Loader<'_> {
         let mut imports = Vec::new();
         let mut below = false;
         for statement in &program.statements {
-            let StmtKind::Import { module, names } = &statement.kind else {
+            let StmtKind::Import { module, names, .. } = &statement.kind else {
                 below = true;
                 continue;
             };
@@ -528,7 +528,7 @@ impl Loader<'_> {
             // import of a module that is all written in Zeno, and of a
             // name that is: the checker is shown the built-in ones.
             unit.program.statements.retain_mut(|statement| {
-                let StmtKind::Import { module, names } = &mut statement.kind else { return true };
+                let StmtKind::Import { module, names, .. } = &mut statement.kind else { return true };
                 let module = module.join(".");
                 if !builtins::comes_with_zeno(&module) || library::all_in_zeno(&module) {
                     return false;
@@ -611,7 +611,7 @@ impl Loader<'_> {
             let unit = units[number].as_mut().expect("a file in the order was read");
             let (mut whole_here, mut by_name_here) = (Vec::new(), Vec::new());
             unit.program.statements.retain_mut(|statement| {
-                let StmtKind::Import { module, names } = &mut statement.kind else { return true };
+                let StmtKind::Import { module, names, .. } = &mut statement.kind else { return true };
                 let module = module.join(".");
                 if names.is_empty() {
                     whole_here.push(module.clone());
@@ -1449,8 +1449,8 @@ impl<'a> Renamer<'a> {
         match pattern {
             Pattern::Wildcard | Pattern::Literal(_) => {}
             // `case shapes.Idle`
-            Pattern::Name(name) if name.contains('.') => self.case(name, span),
-            Pattern::Name(name) => {
+            Pattern::Name(name, _) if name.contains('.') => self.case(name, span),
+            Pattern::Name(name, _) => {
                 // A plain name is an enum case if it stands for one, and
                 // a new variable for the value otherwise.
                 let case = self.top.get(name.as_str()).filter(|full| self.cases.contains(*full));
@@ -1468,7 +1468,7 @@ impl<'a> Renamer<'a> {
                     }
                 }
             }
-            Pattern::Variant { name, fields } => {
+            Pattern::Variant { name, fields, .. } => {
                 self.case(name, span);
                 for field in fields {
                     self.pattern(field, span);
@@ -1507,7 +1507,7 @@ impl<'a> Renamer<'a> {
 
     fn ty(&mut self, ty: &mut Type, span: Span) {
         match ty {
-            Type::Named { name, args } => {
+            Type::Named { name, args, .. } => {
                 self.named(name, span);
                 for arg in args {
                     self.ty(arg, span);
@@ -1949,7 +1949,7 @@ mod tests {
             assert_eq!(offered, part.names, "{}", part.path);
             // It imports the built-in part of its own module, and no more.
             for statement in &parsed.statements {
-                if let crate::ast::StmtKind::Import { module, names } = &statement.kind {
+                if let crate::ast::StmtKind::Import { module, names, .. } = &statement.kind {
                     assert!(part.built_in_too && module.join(".") == part.module && names.is_empty(), "{} imports {module:?}", part.path);
                 }
             }

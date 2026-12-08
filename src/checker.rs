@@ -1935,7 +1935,7 @@ fn limit_of(type_name: &str, name: &str, span: Span) -> Option<Expr> {
     let call = |callee: &str, value: Expr| Expr {
         kind: ExprKind::Call {
             callee: Box::new(Expr { kind: ExprKind::Name(callee.to_string()), span }),
-            args: vec![ast::Arg { name: None, value }],
+            args: vec![ast::Arg { name: None, value, at: crate::ast::At::default() }],
         },
         span,
     };
@@ -3671,7 +3671,7 @@ impl Checker {
     /// `T` of `take T`, or one that may be `none`?
     fn a_type_parameter(&self, ty: &ast::Type, env: &Env) -> bool {
         match ty {
-            ast::Type::Named { name, args } if args.is_empty() => {
+            ast::Type::Named { name, args, .. } if args.is_empty() => {
                 env.get(name).is_some_and(|variable| self.type_params.contains(&variable.id))
             }
             ast::Type::Optional(inner) => self.a_type_parameter(inner, env),
@@ -3807,14 +3807,14 @@ impl Checker {
                 let raises = raises.as_ref().map(|kind| self.kind_in_type(kind, env, span));
                 Ty::Callable(Rc::new(CallableType { params, returns, raises, owned: self.one_owner }))
             }
-            ast::Type::Named { name, args } => {
+            ast::Type::Named { name, args, .. } => {
                 // `list[function() raises A, B]`: the type ends at the
                 // comma, so `B` reads as one more type in `[ ]`. If it is
                 // the name of a kind of error, a second kind was meant
                 // (decision 56.3).
                 let second_kind = args.windows(2).any(|pair| {
                     let kind = match &pair[1] {
-                        ast::Type::Named { name, args } if args.is_empty() => env.get(name).map(|variable| variable.ty),
+                        ast::Type::Named { name, args, .. } if args.is_empty() => env.get(name).map(|variable| variable.ty),
                         _ => None,
                     };
                     crate::parser::ends_in_raises(&pair[0]) && matches!(kind, Some(Ty::ErrorType(_) | Ty::Class(_)))
@@ -3822,7 +3822,7 @@ impl Checker {
                 if second_kind {
                     return self.error(crate::parser::ONE_KIND, span);
                 }
-                let ty = match (name.as_str(), args.as_slice()) {
+                let ty = match (name.as_str(), &args[..]) {
                     ("int", []) => Ty::Int,
                     ("float", []) => Ty::Float,
                     ("f32", []) => Ty::F32,
@@ -3917,7 +3917,7 @@ impl Checker {
                         )
                     }
                     // `pointer[u8]`: a raw pointer to numbers of one size.
-                    ("pointer", [ast::Type::Named { name: item, args }]) if args.is_empty() && Pointee::named(item).is_some() => {
+                    ("pointer", [ast::Type::Named { name: item, args, .. }]) if args.is_empty() && Pointee::named(item).is_some() => {
                         Pointee::named(item).map_or(Ty::Invalid, Ty::Pointer)
                     }
                     ("pointer", _) => {
@@ -4014,7 +4014,7 @@ impl Checker {
                     },
                     // A register of the board. A class of the program's
                     // own called `Register` was found above.
-                    ("Register", [ast::Type::Named { name: size, args }])
+                    ("Register", [ast::Type::Named { name: size, args, .. }])
                         if args.is_empty() && ints::width(size).is_some_and(|width| !width.signed) =>
                     {
                         ints::width(size).map_or(Ty::Invalid, Ty::Register)
@@ -4068,7 +4068,7 @@ impl Checker {
             match &statement.kind {
                 StmtKind::Let { name, .. } | StmtKind::Const { name, .. } => lets.push(name.clone()),
                 StmtKind::Receive { places, .. } => lets.extend(places.iter().filter_map(Place::declared).cloned()),
-                StmtKind::Import { module, names } if names.is_empty() => lets.extend(module.last().cloned()),
+                StmtKind::Import { module, names, .. } if names.is_empty() => lets.extend(module.last().cloned()),
                 StmtKind::Import { names, .. } => lets.extend(names.iter().cloned()),
                 _ => {}
             }
@@ -4383,7 +4383,7 @@ impl Checker {
         // `class Circle is Shape`: which interfaces those are. Whether
         // the class has what they list is checked with its body.
         for written in &decl.is {
-            let ast::Type::Named { name: interface_name, args } = written else {
+            let ast::Type::Named { name: interface_name, args, .. } = written else {
                 continue;
             };
             // What is written, `Shape` or `Source[int]`, is what each
@@ -5049,7 +5049,7 @@ impl Checker {
                 true
             }
 
-            StmtKind::Import { module, names } => {
+            StmtKind::Import { module, names, .. } => {
                 let path = module.join(".");
                 let module = match path.as_str() {
                     "math" => "math",
@@ -5859,7 +5859,7 @@ impl Checker {
             // The compilers store `T or none` and `T` differently, and
             // this is how they are told which one each use reads.
             let named = match &arm.pattern {
-                Pattern::Name(name) if none_gone => Some(name),
+                Pattern::Name(name, _) if none_gone => Some(name),
                 _ => None,
             };
             let against = if named.is_some() { &subject_type } else { &remaining };
@@ -5917,7 +5917,7 @@ impl Checker {
         // is checked for its cases left out (decision 58.1).
         let of_generic_enum = arms.iter().any(|arm| {
             let name = match &arm.pattern {
-                Pattern::Name(name) | Pattern::Variant { name, .. } => name,
+                Pattern::Name(name, _) | Pattern::Variant { name, .. } => name,
                 _ => return false,
             };
             matches!(env.get(name), Some(Variable { ty: Ty::GenericCase(..), .. }))
@@ -5974,7 +5974,7 @@ impl Checker {
                 }
                 Covers::Some
             }
-            Pattern::Name(name) => {
+            Pattern::Name(name, _) => {
                 // A bare enum case is compared; any other name takes the value.
                 // A case of a generic enum is one of the copy matched.
                 if let Some(Variable { ty: Ty::GenericCase(generic, index), case: Some(_), .. }) = scope.get(name) {
@@ -6002,7 +6002,7 @@ impl Checker {
                 self.placed(scope, name, span);
                 Covers::Everything
             }
-            Pattern::Variant { name, fields } => {
+            Pattern::Variant { name, fields, .. } => {
                 let (info, index) = match scope.get(name) {
                     Some(Variable { ty: Ty::CaseConstructor(info, index), .. }) => (info, index),
                     Some(Variable { ty: Ty::GenericCase(generic, index), case: None, .. }) => {
@@ -6990,11 +6990,11 @@ impl Checker {
             while fresh == *object_name {
                 fresh.insert(0, 'a');
             }
-            params.push(Param { name: fresh, ty: param.ty.clone(), default: None });
+            params.push(Param { name: fresh, ty: param.ty.clone(), default: None, at: crate::ast::At::default() });
         }
         let args = params
             .iter()
-            .map(|param| Arg { name: None, value: Expr { kind: ExprKind::Name(param.name.clone()), span } })
+            .map(|param| Arg { name: None, value: Expr { kind: ExprKind::Name(param.name.clone()), span }, at: crate::ast::At::default() })
             .collect();
         let callee = Expr {
             kind: ExprKind::Field { object: Box::new(Expr { kind: ExprKind::Name(object_name.clone()), span: object.span }), name: name.to_string(), at },
@@ -10614,7 +10614,7 @@ impl Checker {
                 .map(|param| Slot {
                     name: param.name.clone(),
                     ty: match &param.ty {
-                        Some(ast::Type::Named { name, args }) if name == "list" && args.len() == 1 => Ty::list(Ty::Dynamic),
+                        Some(ast::Type::Named { name, args, .. }) if name == "list" && args.len() == 1 => Ty::list(Ty::Dynamic),
                         _ => Ty::Invalid,
                     },
                     has_default: false,
@@ -11211,7 +11211,7 @@ impl Checker {
                 asks.push(None);
                 continue;
             };
-            let is_ordered = matches!(bound, ast::Type::Named { name, args } if name == "Ordered" && args.is_empty());
+            let is_ordered = matches!(bound, ast::Type::Named { name, args, .. } if name == "Ordered" && args.is_empty());
             // `Ordered` comes with Zeno, unless the program has its own.
             if is_ordered && generic.env.get("Ordered").is_none() {
                 asks.push(Some(Bound::Ordered));

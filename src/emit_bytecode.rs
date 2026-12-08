@@ -501,7 +501,7 @@ impl Compiler {
                     .chain(decl.variants.iter().map(|case| &case.name))
                     .map(String::as_str)
                     .collect(),
-                StmtKind::Import { module, names } => match builtins::module(&module.join(".")) {
+                StmtKind::Import { module, names, .. } => match builtins::module(&module.join(".")) {
                     Some(found) if names.is_empty() => vec![found.name],
                     Some(_) => names.iter().map(String::as_str).collect(),
                     None => Vec::new(),
@@ -862,7 +862,7 @@ impl Compiler {
             StmtKind::Break => self.leave_loop(true, span),
             StmtKind::Continue => self.leave_loop(false, span),
 
-            StmtKind::Import { module, names } => {
+            StmtKind::Import { module, names, .. } => {
                 let path = module.join(".");
                 let Some(found) = builtins::module(&path) else {
                     return self.mistake(
@@ -1022,7 +1022,7 @@ impl Compiler {
                 self.emit(Op::Binary(BinaryOp::Eq), span);
                 fails.push(self.emit(Op::JumpIfFalse(0), span));
             }
-            Pattern::Name(name) => {
+            Pattern::Name(name, _) => {
                 // A name that is already a bare enum case, like `Idle`, is
                 // compared. Any other name becomes a new variable holding
                 // the value.
@@ -1041,7 +1041,7 @@ impl Compiler {
                     self.declare(name, false, false, span);
                 }
             }
-            Pattern::Variant { name, fields } => {
+            Pattern::Variant { name, fields, .. } => {
                 // The value stays on the stack, out of sight, for as long
                 // as the arm runs: its fields are read from there.
                 self.source(source, span);
@@ -1548,9 +1548,9 @@ impl Names {
     fn pattern(&mut self, pattern: &Pattern) {
         match pattern {
             Pattern::Wildcard => {}
-            Pattern::Name(name) => self.add(name),
+            Pattern::Name(name, _) => self.add(name),
             Pattern::Literal(literal) => self.expr(literal),
-            Pattern::Variant { name, fields } => {
+            Pattern::Variant { name, fields, .. } => {
                 self.add(name);
                 for field in fields {
                     self.pattern(field);

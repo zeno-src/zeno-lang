@@ -170,7 +170,7 @@ fn stmt(statement: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Break => line("break", depth, out),
         StmtKind::Continue => line("continue", depth, out),
 
-        StmtKind::Import { module, names } => {
+        StmtKind::Import { module, names, .. } => {
             let module = module.join(".");
             if names.is_empty() {
                 line(&format!("import {module}"), depth, out);
@@ -267,8 +267,8 @@ fn annotation(ty: &Option<Type>) -> String {
 
 pub fn type_(ty: &Type) -> String {
     match ty {
-        Type::Named { name, args } if args.is_empty() => name.clone(),
-        Type::Named { name, args } => format!("{name}[{}]", join(args, type_)),
+        Type::Named { name, args, .. } if args.is_empty() => name.clone(),
+        Type::Named { name, args, .. } => format!("{name}[{}]", join(args, type_)),
         // `function(int) -> int or none` is a function that may return
         // `none`. A function type that may itself be `none` is bracketed.
         Type::Optional(inner) if matches!(**inner, Type::Function { .. }) => format!("({}) or none", type_(inner)),
@@ -293,9 +293,9 @@ pub fn type_(ty: &Type) -> String {
 fn pattern(p: &Pattern) -> String {
     match p {
         Pattern::Wildcard => "_".to_string(),
-        Pattern::Name(name) => name.clone(),
+        Pattern::Name(name, _) => name.clone(),
         Pattern::Literal(value) => expr(value),
-        Pattern::Variant { name, fields } => format!("{name}({})", join(fields, pattern)),
+        Pattern::Variant { name, fields, .. } => format!("{name}({})", join(fields, pattern)),
     }
 }
 
