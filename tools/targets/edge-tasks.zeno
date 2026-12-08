@@ -180,6 +180,32 @@ made_at = time.now()
 tasks.every(10 ms, late)
 tasks.run()
 
+# A task that is late because another held the loop in the same pass
+# runs once too: what is still to come is read from the clock when it
+# is called. `holder` holds the loop for 110 ms, more than five periods
+# of `behind`; a task that ran twice in a row would be a run ahead.
+var behind_runs = 0
+var both_made_at = 0 ms
+
+function holder() {
+    time.sleep(110 ms)
+    tasks.current().stop()
+}
+
+function behind() {
+    behind_runs += 1
+    if behind_runs == 4 {
+        tasks.current().stop()
+        let periods = int((time.now() - both_made_at) / 20 ms)
+        print("a task behind a late one ran once:", behind_runs <= periods - 5)
+    }
+}
+
+both_made_at = time.now()
+tasks.every(20 ms, holder)
+tasks.every(20 ms, behind)
+tasks.run()
+
 # `tasks.stop()` ends `run()` once the task that is running returns, and
 # the tasks are still there for the next `run()`.
 var laps = 0

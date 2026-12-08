@@ -60,12 +60,15 @@ private class Every is Waiting {
 
     # A task that is late runs once. It is due again one period after
     # it was last due; when that moment is not still to come, it is due
-    # at the first such moment that is (decision 68.5). The time is set
+    # at the first such moment that is (decision 68.5). "Still to come"
+    # is read from the clock now, not from when the pass began: a task
+    # before this one may have held the loop since. The time is set
     # before the program's function runs, so a `start()` in it holds.
     function call(self, now: ms) {
+        let clock = time.now()
         self.next = self.next + self.period
-        if self.next <= now {
-            let missed = int((now - self.next) / self.period) + 1
+        if self.next <= clock {
+            let missed = int((clock - self.next) / self.period) + 1
             self.next = self.next + self.period * missed
         }
         self.run()

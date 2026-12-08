@@ -433,9 +433,11 @@ and, for `when_edge`, `board`.
    written, or the planner is asked.
 3. **What a task is given is a function that declares no error**
    (`function()`, `function(T)`, `function(int)`). One that says
-   `raises` is refused by its type (56.1), with the message a wrong
-   function type gets, so an error is caught inside the task that can
-   have it. An error no function declares, such as an item past the
+   `raises` is refused by its type in a firmware build and with no
+   collector (56.1, 56.4), with the message a wrong function type gets,
+   so an error is caught inside the task that can have it; an ordinary
+   build and `zeno run` take it, and its error ends the program at its
+   own line (corrected in Changes 16). An error no function declares, such as an item past the
    end, ends the program with its message, as it does anywhere.
 4. **The order.** Tasks that are due together run in the order they
    were made. A queue's task is called once for each item, oldest
@@ -969,3 +971,20 @@ the running task, as a `Task`. Outside a task it ends the program with
 its message; so does `tasks.run()` inside a task. `tasks.run()` may be
 called again after it returned; `tasks.stop()` with no run going does
 nothing.
+
+### 16. 14.1, 2026-12-08: accepted, with one thing mended and two corrections of words
+
+**Mended.** A task that is late because another task held the loop in
+the same pass could run twice in a row: `Every.call` worked out the
+missed periods from the time the pass began. It now reads the clock
+when it is called (68.5). `edge-tasks.zeno` holds it: a task made after
+one that holds the loop for 110 ms runs no more often than the periods
+that passed allow; before the mend it printed `false`.
+
+**Words.** A function that says `raises` handed to a task is refused by
+its type only in a firmware build and with no collector (56.1, 56.4);
+an ordinary build and `zeno run` take it, and its error ends the
+program at its own line. Point 3 above, `tasks.md` and the notes say
+both. The page says that the endings of 68.7 name no line of the
+program, and that in `zeno repl` they end the session, where a
+mistake does not.
