@@ -123,6 +123,15 @@ every engine and target meets a list of cases it knows already, and
 an enum with no cases gives an empty list of its own type
 (decision 69.1).
 
+A case is not a key of a dict. Where a count or a value is wanted for
+each case, number the cases from 0 and keep a list beside them:
+
+```zeno
+var counts = [0 for reply in Reply.cases]   # Ack = 0, Nak = 1, Busy = 2
+let nak = int(Reply.Nak)
+counts[nak] += 1
+```
+
 ## How it is built
 
 Nothing in the interpreter, the VM, C, LLVM or the fifteen target

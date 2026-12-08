@@ -1006,3 +1006,18 @@ it is green (70.1), the planner told before each tag. No decision
 cards go to him for design, order or releases; a step only his hands
 can do is written down and passed by. What is built after this plan is
 [`plan-after-tasks.md`](plan-after-tasks.md), chapter 70.
+
+### 19. 2026-12-08: a release that only Partha can make; A2 struck
+
+Neither session can make a tag or a release: the builder's dispatch of
+`release.yml` with publish on, and the planner's push of the tag, were
+both refused. So a release is "ready" when all its checks are green and
+the planner has said go; it is then written in one line for Partha
+with the workflow's link, and the work goes on without waiting. Until
+v0.9.0 is tagged, `main` stays at `032c44b`, and the parts of the next
+versions are held on `next-0.10.0` and `next-0.11.0`.
+
+A2 of [`plan-after-tasks.md`](plan-after-tasks.md), an enum case as a
+key, is struck from 0.11.0: it is a third kind of key in sixteen
+runtimes, not a change of the tree, and a list indexed by `int(case)`
+does its work today. 70.4 now says two rows.
