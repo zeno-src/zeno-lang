@@ -858,18 +858,19 @@ mod tests {
              let p = shapes.Point(1)\nprint(p.x, \"\u{1F600}\", count)\n",
         );
         let main = "file:///work/main.zeno".to_string();
-        // A variable, and a function: each goes to its own line.
+        // A variable, and a function: each goes to its own line, a
+        // function and a parameter to where the name is written (13.6).
         assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 5, "count")), (main.clone(), 1, 0));
-        assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 5, "twice")), (main.clone(), 2, 0));
+        assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 5, "twice")), (main.clone(), 2, 9));
         // Inside `twice`, `count` is the parameter and not the variable
         // above it: the checker knows, and nothing is guessed.
-        assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 3, "count")), (main.clone(), 2, 0));
+        assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 3, "count")), (main.clone(), 2, 15));
         // The variable of a loop.
         assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 7, "step")), (main.clone(), 6, 0));
         // A name of a module goes to the module's file.
         assert_eq!(
             points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 5, "area")),
-            ("file:///work/shapes.zeno".to_string(), 4, 0)
+            ("file:///work/shapes.zeno".to_string(), 4, 9)
         );
         assert_eq!(
             points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 9, "Point")),
@@ -888,10 +889,13 @@ mod tests {
         assert_eq!(says(&mut server, 5, "print").as_deref(), Some("print: a function"));
         // A field says what it holds, and a method what it takes.
         assert_eq!(says(&mut server, 10, ".x").as_deref(), Some("x: int"));
-        // No answer where the server would have to guess: where a field
-        // was declared, a word of the language, a name that comes with
-        // Zeno, a module.
-        assert_eq!(ask(&mut server, "textDocument/definition", "main.zeno", 10, ".x"), Json::Null);
+        // A field goes to where it is declared (13.6).
+        assert_eq!(
+            points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 10, ".x")),
+            ("file:///work/shapes.zeno".to_string(), 1, 4)
+        );
+        // No answer where the server would have to guess: a word of the
+        // language, a name that comes with Zeno, a module.
         assert_eq!(ask(&mut server, "textDocument/definition", "main.zeno", 1, "let"), Json::Null);
         assert_eq!(ask(&mut server, "textDocument/definition", "main.zeno", 5, "print"), Json::Null);
         assert_eq!(ask(&mut server, "textDocument/definition", "main.zeno", 5, "shapes"), Json::Null);

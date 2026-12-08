@@ -69,6 +69,12 @@ pub struct Loaded {
     /// For an editor that asked what can stand at a place (`load_mended`):
     /// what the open file reaches by its imports. Empty otherwise.
     pub reached: Reached,
+    /// Each name a file imports from a module of the program with
+    /// `from shapes import area`: where it is written, and its name in
+    /// the whole program, `shapes.area`. The line is gone from the
+    /// program that is checked, and an editor that renames `area` must
+    /// change it too (13.6).
+    pub imported: Vec<(Span, String)>,
 }
 
 /// The name an editor's request for completion puts where the cursor is
@@ -149,6 +155,7 @@ fn load_with(
         missing: HashSet::new(),
         wanted: Vec::new(),
         parts: HashSet::new(),
+        imported: Vec::new(),
         errors: Vec::new(),
     };
     loader.file(String::new(), 0, path.to_string(), source);
@@ -157,7 +164,7 @@ fn load_with(
         true => loader.join(),
         false => Err(std::mem::take(&mut loader.errors)),
     };
-    Loaded { files: loader.files, program, reached: loader.reached }
+    Loaded { files: loader.files, program, reached: loader.reached, imported: loader.imported }
 }
 
 // ------------------------------------------------------------------- Loading
@@ -207,6 +214,8 @@ struct Loader<'a> {
     wanted: Vec<(usize, Import)>,
     /// The numbers of the files that are such parts.
     parts: HashSet<usize>,
+    /// See `Loaded::imported`.
+    imported: Vec<(Span, String)>,
     errors: Vec<Error>,
 }
 
@@ -527,9 +536,15 @@ impl Loader<'_> {
             // The imports of files have done their work. So has the
             // import of a module that is all written in Zeno, and of a
             // name that is: the checker is shown the built-in ones.
+            let imported = &mut self.imported;
             unit.program.statements.retain_mut(|statement| {
-                let StmtKind::Import { module, names, .. } = &mut statement.kind else { return true };
+                let StmtKind::Import { module, names, at } = &mut statement.kind else { return true };
                 let module = module.join(".");
+                if !builtins::comes_with_zeno(&module) {
+                    let global = unit.imports.iter().find(|import| import.module == module).map_or(&module, |import| &import.global);
+                    let places = at.0.iter().map(|at| at.span());
+                    imported.extend(names.iter().zip(places).filter_map(|(name, at)| Some((at?, format!("{global}.{name}")))));
+                }
                 if !builtins::comes_with_zeno(&module) || library::all_in_zeno(&module) {
                     return false;
                 }

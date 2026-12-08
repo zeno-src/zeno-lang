@@ -650,13 +650,15 @@ impl Parser {
                 TokenKind::Ident(_) => Some(self.name_in_module("an error type")?),
                 _ => None,
             };
+            let mut at = At::default();
             let binding = if self.eat(TokenKind::As) {
+                at = At::of(self.span());
                 Some(self.name("a name for the error")?)
             } else {
                 None
             };
             let body = self.block()?;
-            handlers.push(Handler { error, binding, body });
+            handlers.push(Handler { error, binding, body, at });
         }
 
         if handlers.is_empty() {
@@ -790,9 +792,10 @@ impl Parser {
     fn function(&mut self) -> Result<Function, Error> {
         let span = self.span();
         self.advance(); // function
+        let at = At::of(self.span());
         let name = self.name("a name for the function")?;
         let type_params = self.type_params()?;
-        Ok(Function { span, ..self.function_after_name(name, type_params, false)? })
+        Ok(Function { span, at, ..self.function_after_name(name, type_params, false)? })
     }
 
     /// `[T]` or `[Key, Value]` after the name of a function or a class:
@@ -802,9 +805,10 @@ impl Parser {
         let mut params = Vec::new();
         if self.eat(TokenKind::LBracket) {
             loop {
+                let at = At::of(self.span());
                 let name = self.name("a name for a type, such as `T`")?;
                 let bound = if self.eat(TokenKind::Is) { Some(self.type_()?) } else { None };
-                params.push(TypeParam { name, bound });
+                params.push(TypeParam { name, bound, at });
                 if !self.eat(TokenKind::Comma) {
                     break;
                 }
@@ -866,7 +870,7 @@ impl Parser {
 
         // A function of an interface ends here: it has no body.
         let body = if in_interface { Vec::new() } else { self.block()? };
-        Ok(Function { span, name, type_params, params, return_type, raises, body })
+        Ok(Function { span, name, type_params, params, return_type, raises, body, at: At::default() })
     }
 
     /// `interface Name { function ... }`: the functions a class must have
@@ -902,11 +906,12 @@ impl Parser {
                 return self.unexpected("a function");
             }
             self.advance(); // function
+            let function_at = At::of(self.span());
             let function_name = self.name("a name for the function")?;
             if self.check(TokenKind::LBracket) {
                 return self.error("a function of an interface cannot have type parameters yet");
             }
-            let function = self.function_after_name(function_name, Vec::new(), true)?;
+            let function = Function { at: function_at, ..self.function_after_name(function_name, Vec::new(), true)? };
             if self.check(TokenKind::LBrace) {
                 return self.error(
                     "a function of an interface has no body. It says what a class must have, and each class writes its own. \
@@ -1044,6 +1049,7 @@ impl Parser {
                      Mark the whole enum instead: `private enum`",
                 );
             }
+            let case_at = At::of(self.span());
             let name = self.name("a name for the case")?;
             let mut fields = Vec::new();
             if self.eat(TokenKind::LParen) {
@@ -1069,7 +1075,7 @@ impl Parser {
             } else {
                 None
             };
-            variants.push(Variant { name, fields, number });
+            variants.push(Variant { name, fields, number, at: case_at });
             self.end_of_statement()?;
         }
         self.advance(); // the }
@@ -2305,7 +2311,7 @@ mod tests {
         let program = parse_source("function f[K is Ordered, V](x: K, y: V) { }").unwrap();
         let StmtKind::Function(decl) = &program.statements[0].kind else { panic!("not a function") };
         let ordered = Type::Named { name: "Ordered".to_string(), args: Box::new([]), at: At::default() };
-        assert_eq!(decl.type_params, [TypeParam { name: "K".to_string(), bound: Some(ordered) }, TypeParam::plain("V")]);
+        assert_eq!(decl.type_params, [TypeParam { name: "K".to_string(), bound: Some(ordered), at: At::default() }, TypeParam::plain("V")]);
         assert_eq!(error("function f[T is](x: T) { }"), "expected a type, found `]`");
     }
 
