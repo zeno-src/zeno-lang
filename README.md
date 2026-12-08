@@ -539,7 +539,9 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
       Protocol, so VS Code, Neovim, Helix and others show the mistakes
       in a file as it is typed, from the text in the editor, and lay
       it out on save. They also jump to where a name was declared
-      and show its type, from what the checker noted about each name.
+      and show its type, offer what can stand at the cursor, list
+      every use of a name and rename it in every file, from what the
+      checker noted about each name.
       It is the `zeno` program itself, running the checker
       `zeno check` runs. Colours and setup for each editor
       are in [`editors/`](editors/README.md).
@@ -971,6 +973,14 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
     that can be seen there, each with its type, from the checker and
     from nothing else. See [`docs/lsp.md`](docs/lsp.md) and 67.11 to
     67.16 of [`docs/decisions.md`](docs/decisions.md))
+73. Every use of a name, and renaming it, in the editor (done, on
+    `main` for 0.10.0: `zeno lsp` finds a name in every file of the
+    program, in types, fields, named arguments, patterns, imports and
+    f-strings, and renames it whole or not at all: the program is
+    checked again after the edits, and every name must mean what it
+    meant. "Go to declaration" goes to a field. See
+    [`docs/lsp.md`](docs/lsp.md) and 67.17 to 67.24 of
+    [`docs/decisions.md`](docs/decisions.md))
 
 What Zeno still does not have, in the order it will be built, with
 the reason for each: [`docs/missing.md`](docs/missing.md).
@@ -990,6 +1000,7 @@ src/registry.rs     the registry: a package by its name, `zeno search`, `zeno pu
 src/format.rs       `zeno format`: one layout for every file
 src/json.rs         reads and writes JSON, for the language server and the `json` module
 src/lsp.rs          `zeno lsp`: the language server an editor starts
+src/uses.rs         every use of a name, and renaming it, for `zeno lsp`
 src/convert*.rs     `zeno convert`: a file of Python, C, JavaScript, TypeScript or Java written again as Zeno
 editors/            colours and setup for VS Code, Vim, Neovim and Helix
 src/checker.rs      finds type mistakes before the program runs

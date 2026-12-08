@@ -2,13 +2,15 @@
 
 `zeno lsp` lets an editor show the mistakes in a Zeno file as you
 type, lay the file out when you save, jump to where a name was
-declared, show what a name is, and offer what can stand where the
-cursor is. This page says what it does,
+declared, show what a name is, offer what can stand where the
+cursor is, list every use of a name and rename it. This page says
+what it does,
 how to watch it work with no editor at all, and walks through
 `src/lsp.rs` and `src/json.rs`.
 
 Setting up your editor is in [`editors/README.md`](../editors/README.md).
-The decisions are 9.10 to 9.13, and 67.11 to 67.16 for completion, in
+The decisions are 9.10 to 9.13, 67.11 to 67.16 for completion, and
+67.17 to 67.24 for every use of a name and renaming, in
 [`decisions.md`](decisions.md).
 
 ## What it is
@@ -31,12 +33,13 @@ editor underlines is exactly what `zeno check` would print.
 | where is this name declared? | answers with the file and the line of its declaration |
 | what is this name? | answers with the name and its type, such as `count: int` |
 | what can stand here? (a dot was typed, or the editor's key for it pressed) | answers with each name that can, its kind and its type |
+| where is this name used? | answers with every place it is written, in every file of the program |
+| may this be renamed? and then: rename it | answers with the edits, in every file, or says why not |
 | anything else that wants an answer | says it has no answer to that |
 
-The two questions about a name are answered for variables,
-parameters, functions, classes, enums and the names of a module. A
-field or a method (`p.x`) says what it is, and not yet where it was
-declared (17.4).
+The questions about a name are answered for variables, parameters,
+functions, classes, interfaces, enums and their cases, fields and
+methods, and the names of a module.
 
 ## Watching it work
 
@@ -332,6 +335,76 @@ writes it, and not as `shapes.area`.
 Nothing of this changes what the editor is shown as mistakes: those
 come from the text as it is, in `publish`.
 
+### Every use of a name, and renaming
+
+"Find all references" asks `textDocument/references`; "rename symbol"
+asks `textDocument/prepareRename` when the key is pressed, and
+`textDocument/rename` with the new name. All three are answered in
+`src/uses.rs`, from the same record `meaning` reads, made whole for
+this (13.6):
+
+- **Every kind of place a name stands is in the record.** Besides a
+  name read as an expression, the checker notes a type (`p: Point`,
+  `-> Shape`, `list[Shape]`, `is Shape`), a field or a method read,
+  called or assigned, the name of a named argument (`Box(side=2.0)`
+  is a use of the field `side`), a case in a `match`, what a pattern
+  binds, `except ... as`. Each knows where its declaration is: a field
+  keeps the place of its name, as a parameter, a function, a case and
+  `except ... as` do (`ast::At`). `Types::declarations` lists every
+  declaration, those that are no variables too, and `Types::links`
+  says which function of a class gives which function of an
+  interface.
+- **Some places are worked out from the tokens.** A `let`, a `var`, a
+  `const`, a class, an enum, an interface and a loop's variable are
+  noted where their statement starts: the name is the first name
+  written on that line from there, which the grammar fixes.
+  `shapes.area` is noted at `shapes`, and the name is the one after
+  the dots. `from shapes import area` is gone from the program the
+  checker sees, so the loader says where each such name is written
+  (`Loaded::imported`).
+- **Every file of the program is read.** A function of `shapes.zeno`
+  asked about in `shapes.zeno` has its uses in the files that import
+  it, and nothing in `shapes.zeno` leads to them. So the program is
+  loaded from each of its starts: the `main.zeno` of its folder, or in
+  a package every file of the folder; the file asked about; and every
+  file that holds a test, since a test is checked only when its own
+  file is the start.
+- **A function of an interface is one name with its classes.**
+  `area` of `interface Shape` and the `area` of each class that is a
+  `Shape` are found and renamed together. `release`, which `Resource`
+  asks for, is not renamed.
+- **A name inside an f-string.** The tokens inside `{ }` all have the
+  string's place, so the record has "a use spelt `x`, at this
+  string". `uses.rs` reads the names inside the string from its
+  written text. If every use at the string spelt `x` means the one
+  thing, and there are as many as there are names spelt `x` inside,
+  each of them is that thing. Otherwise (`{x} and {p.x}`) the string's
+  names cannot be told apart, and a rename that needs them is refused,
+  with the line.
+
+**A rename is whole, or it is refused.** It is refused before a new
+name is typed when the name comes with Zeno, is in a package the
+program needs, is a type parameter, or when the program has a mistake:
+the record of a program with a mistake is not whole. Then the edits
+are made in memory, and the program is loaded and checked again from
+every start. It must have no mistake, and every name must mean what it
+meant: the record after the edits, moved by the edits, must be the
+record before.
+
+```rust
+let before = record.meanings(&moved);
+let now = after.meanings(&|at: &Place| at.clone());
+if let Some((at, _)) = before.symmetric_difference(&now).next() {
+    return Err(format!("renaming `{}` to `{new}` would change what a name means, ..."));
+}
+```
+
+So a new name that hides another, or is hidden by one, is refused even
+where the program would still check, and a kind of place nobody listed
+shows up as a mistake and is refused too. The answer is the edits; the
+editor makes them, also in files that are not open, and the server
+writes no file.
+
 ### Where a mistake is
 
 The checker gives a line and a column, both from 1, counted in
@@ -342,17 +415,11 @@ checker gives only where a mistake starts.
 
 ## What is left out
 
-- **Where a field or a method was declared.** Resting the mouse on
-  the `x` of `p.x` says `x: int`, and on `queue.put` what `put` takes
-  and returns: the checker notes each read of a field with its type
-  (`Checker::field_used`, and `at` in `ExprKind::Field` is where the
-  name is written). "Go to declaration" on a field still gets no
-  answer, because a field does not yet keep where it was written
-  (17.4).
-- **Names in other places than code.** A type after a colon
-  (`p: Point`), a case in a `match`, and a name inside an `f"..."`
-  text get no answer either.
-- **Rename and every use of a name** (9.11, next: 13.6).
+- **Renaming a module with its file, and a type parameter.** Both
+  are refused, with a message that says so. So is a name after
+  `except` or `raises`, which the record does not hold yet: the
+  check after the edits finds the mistake it would leave.
+- **A list of what a file declares**, for the editor's outline.
 - **Completion in a file that cannot be mended**, the words of the
   language, the parameters of a call shown as it is typed, and the
   parameters and result of a built-in method (it shows "a function",
@@ -391,21 +458,23 @@ checker gives only where a mistake starts.
    `print(word.up`. What does the server offer now, and why is it the
    same list? (Who narrows it to `upper`?) Then change it to
    `let = word.`. Why is there no answer at all?
-6. Add a method to `handle`: answer `textDocument/references` with
-   every place the name under the cursor is used. `Types::uses()` has
-   all of them: the ones you want have the same `declared` as the one
-   `meaning` found. Add `("referencesProvider", Json::Bool(true))` to
-   the capabilities, and try it in your editor or with a line more in
-   `talk.py`.
-7. `Json::Object` keeps its members in a `Vec` and not in a
+6. In the test `every_kind_of_place_a_name_stands_is_renamed`, rename
+   `side` the field and `side` the parameter. Which places change for
+   each, and which line of the checker told them apart?
+7. Write a program where renaming a variable to `total` would make a
+   use of another `total` mean it. What does the server say? Take the
+   comparison of the two records out of `rename` in `src/uses.rs`:
+   does the program still check after the rename, and what does it
+   print now?
+8. `Json::Object` keeps its members in a `Vec` and not in a
    `HashMap`. Find the test in `src/json.rs` that would fail with a
    `HashMap`, and say why.
-8. In the test `a_name_says_what_it_is_and_where_it_was_declared`,
+9. In the test `a_name_says_what_it_is_and_where_it_was_declared`,
    `count` is asked about on two lines and goes to two places. Which
    line of the checker made the difference? Then say why asking about
    `shapes` gives nothing while `area` right after it gives a line of
    another file.
-9. Set your editor up from `editors/README.md`, open
+10. Set your editor up from `editors/README.md`, open
    `examples/thermostat/main.zeno`, and misspell `filters.lowpass`.
    Then open `examples/filters/lowpass.zeno` and break it. In which
    file does the mistake show?
