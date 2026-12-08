@@ -229,8 +229,21 @@ pub struct Types {
     /// by the number the checker gave it (`Variable::id`).
     placed: HashMap<usize, Span>,
     /// Each place a name is used: where, the name, its type there, and
-    /// the number of what it means. An editor asks about these.
-    used: Vec<(Span, String, String, usize)>,
+    /// the number of what it means. An editor asks about these. A field
+    /// or a method is no variable and has no number: the last is where
+    /// it was declared, when the program declared it (13.6).
+    used: Vec<(Span, String, String, usize, Option<Span>)>,
+    /// Every declaration, where it is placed and its name: what `placed`
+    /// holds, and the fields, the methods and the functions of
+    /// interfaces, which are not variables (13.6).
+    named: Vec<(Span, String)>,
+    /// Each function a class gives for a function of an interface it
+    /// is: where the class's is declared, and where the interface's is,
+    /// or `None` for an interface that comes with Zeno (`Resource`).
+    links: Vec<(Span, Option<Span>)>,
+    /// Where a type parameter is declared or used. Renaming one is left
+    /// for later, and an editor is told so (13.6).
+    type_params: Vec<Span>,
     functions: HashMap<usize, FunctionKind>,
     /// For each function, which parameters only look at a value that
     /// somebody else owns. Such a parameter may be handed what the
@@ -427,13 +440,47 @@ pub struct Use {
     pub declared: Option<Span>,
 }
 
+/// One declaration, for an editor that asks for every use of a name, or
+/// renames it (13.6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Declaration {
+    /// Where its name is written. For a `let`, a `var`, a `const`, a
+    /// class, an enum and a loop's variable, where the statement starts:
+    /// the name is the first name written from there (`lsp.rs`).
+    pub at: Span,
+    /// As the joined program knows it: `shapes.area`.
+    pub name: String,
+}
+
 impl Types {
     /// Every place a name is used, in the order the checker met them.
     pub fn uses(&self) -> Vec<Use> {
         self.used
             .iter()
-            .map(|(at, name, ty, id)| Use { at: *at, name: name.clone(), ty: ty.clone(), declared: self.placed.get(id).copied() })
+            .map(|(at, name, ty, id, member)| Use {
+                at: *at,
+                name: name.clone(),
+                ty: ty.clone(),
+                declared: self.placed.get(id).copied().or(*member),
+            })
             .collect()
+    }
+
+    /// Every declaration the checker met, in the order it met them. A
+    /// declaration inside a generic is met once for each copy.
+    pub fn declarations(&self) -> Vec<Declaration> {
+        self.named.iter().map(|(at, name)| Declaration { at: *at, name: name.clone() }).collect()
+    }
+
+    /// Each function a class gives for an interface's: the place of the
+    /// class's, and the place of the interface's.
+    pub fn links(&self) -> &[(Span, Option<Span>)] {
+        &self.links
+    }
+
+    /// Where a type parameter is declared or used.
+    pub fn type_params(&self) -> &[Span] {
+        &self.type_params
     }
 
     /// Does reading the variable `expr` here give its owned value away?
@@ -1157,6 +1204,9 @@ struct Slot {
     /// Set when no type was written, so that its type is being worked out
     /// from the values that arrive here.
     id: Option<SlotId>,
+    /// Where the name of the parameter or field is written, for an
+    /// editor (13.6). `None` for one that comes with Zeno.
+    at: Option<Span>,
 }
 
 /// A type in a form that outlives one checking pass. It is `Ty` without
@@ -1639,6 +1689,22 @@ fn c_given(class: &crate::bridge_c::Class) -> Ty {
 }
 
 /// May a value of type `from` go where a `to` is wanted?
+/// Where the field or the method `name` of a value of type `object` is
+/// declared, when the program declared it (13.6). `found` is what was
+/// found there: a method found knows its own declaration.
+fn member_place(object: &Ty, name: &str, found: &Ty) -> Option<Span> {
+    if let Ty::BoundMethod(method) = found {
+        return method.decl.at.span();
+    }
+    match object.clone().looked_at() {
+        Ty::Instance(class) => {
+            let field = class.fields.borrow().iter().find(|field| field.name == name).map(|field| field.at);
+            field.unwrap_or_else(|| class.methods.borrow().get(name).and_then(|method| method.decl.at.span()))
+        }
+        _ => None,
+    }
+}
+
 fn fits(from: &Ty, to: &Ty) -> bool {
     if from.is_loose() || to.is_loose() || same(from, to) {
         return true;
@@ -2593,6 +2659,8 @@ struct Argument {
     /// Where the argument's expression is, to note it when it turns out
     /// to be a list of bytes written out (`f([1, 2])`, 36.2). 0 for none.
     place: usize,
+    /// Where the name of a named argument is written (13.6).
+    at: Option<Span>,
 }
 
 struct Checker {
@@ -3108,6 +3176,27 @@ impl Checker {
     fn placed(&mut self, scope: &Env, name: &str, span: Span) {
         if let Some(variable) = scope.get_here(name) {
             self.types.placed.insert(variable.id, span);
+            self.types.named.push((span, name.to_string()));
+        }
+    }
+
+    /// Note a declaration that is not a variable: a field, a method, a
+    /// function of an interface (13.6).
+    fn named(&mut self, at: ast::At, name: &str) {
+        if let Some(span) = at.span() {
+            self.types.named.push((span, name.to_string()));
+        }
+    }
+
+    /// Note that a type is named here: `Point` in `p: Point`, `Shape`
+    /// in `is Shape`, `Stack` in `Stack[int]` (13.6). A type parameter
+    /// is noted apart, as one that is not renamed yet.
+    fn type_named(&mut self, name: &str, at: ast::At, env: &Env) {
+        let (Some(span), Some(variable)) = (at.span(), env.get(name)) else { return };
+        match variable.ty {
+            Ty::Alias(_) => self.types.type_params.push(span),
+            Ty::Class(_) | Ty::Enum(_) | Ty::Generic(_) => self.used(name, &variable, span),
+            _ => {}
         }
     }
 
@@ -3116,15 +3205,15 @@ impl Checker {
         if let Ty::Function(function) = &variable.ty {
             self.functions_used.push((self.types.used.len(), function.clone()));
         }
-        self.types.used.push((span, name.to_string(), variable.ty.to_string(), variable.id));
+        self.types.used.push((span, name.to_string(), variable.ty.to_string(), variable.id, None));
     }
 
-    /// Note that a field or a method is read here, and what its type is,
-    /// for an editor that asks (`Types::uses`). Where it was declared is
-    /// not noted: a field has no place of its own in the tree yet.
-    fn field_used(&mut self, name: &str, ty: &Ty, at: Span) {
+    /// Note that a field or a method of `object` is read here, and what
+    /// its type is, for an editor that asks (`Types::uses`), with where
+    /// it was declared when the program declared it.
+    fn field_used(&mut self, object: &Ty, name: &str, ty: &Ty, at: Span) {
         if !matches!(ty, Ty::Invalid) {
-            self.types.used.push((at, name.to_string(), ty.to_string(), usize::MAX));
+            self.types.used.push((at, name.to_string(), ty.to_string(), usize::MAX, member_place(object, name, ty)));
         }
     }
 
@@ -3882,7 +3971,8 @@ impl Checker {
                 let raises = raises.as_ref().map(|kind| self.kind_in_type(kind, env, span));
                 Ty::Callable(Rc::new(CallableType { params, returns, raises, owned: self.one_owner }))
             }
-            ast::Type::Named { name, args, .. } => {
+            ast::Type::Named { name, args, at } => {
+                self.type_named(name, *at, env);
                 // `list[function() raises A, B]`: the type ends at the
                 // comma, so `B` reads as one more type in `[ ]`. If it is
                 // the name of a kind of error, a second kind was meant
@@ -4237,6 +4327,27 @@ impl Checker {
             }
         }
 
+        // The fields and the functions of each class and interface, and
+        // what each case carries, are declarations too (13.6).
+        for statement in &statements {
+            match &statement.kind {
+                StmtKind::Class(decl) => {
+                    for field in &decl.fields {
+                        self.named(field.at, &field.name);
+                    }
+                    for method in &decl.methods {
+                        self.named(method.at, &method.name);
+                    }
+                }
+                StmtKind::Enum(decl) => {
+                    for field in decl.variants.iter().flat_map(|case| &case.fields) {
+                        self.named(field.at, &field.name);
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // Then what is inside them.
         for (decl, info, span) in classes {
             self.fill_class(decl, &info, env, span);
@@ -4250,7 +4361,7 @@ impl Checker {
                 Err(generic) => {
                     for (index, case) in decl.variants.iter().enumerate() {
                         if self.case_name_free(env, &case.name, &decl.name, span) {
-                            self.declare(env, &case.name, Ty::GenericCase(generic.clone(), index), false, span);
+                            self.declare(env, &case.name, Ty::GenericCase(generic.clone(), index), false, case.at.span().unwrap_or(span));
                             if let (Some(variable), true) =
                                 (env.variables.borrow_mut().get_mut(&case.name), case.fields.is_empty())
                             {
@@ -4277,10 +4388,11 @@ impl Checker {
             } else if !info.owned && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
                 self.error(format!("a case of the enum `{}` cannot carry an owned value yet", decl.name), span);
             }
-            for (index, case) in cases.iter().enumerate() {
+            for (index, (case, written)) in cases.iter().zip(&decl.variants).enumerate() {
                 if !self.case_name_free(env, &case.name, &info.name, span) {
                     continue;
                 }
+                let span = written.at.span().unwrap_or(span);
                 if case.fields.is_empty() {
                     // A bare case is a value of the enum.
                     self.declare(env, &case.name, Ty::EnumValue(info.clone()), false, span);
@@ -4315,7 +4427,7 @@ impl Checker {
                         above: above.clone(),
                         outline: RefCell::new(None),
                     });
-                    self.declare(env, &decl.name, Ty::Generic(generic.clone()), false, statement.span);
+                    self.declare(env, &decl.name, Ty::Generic(generic.clone()), false, decl.at.span().unwrap_or(statement.span));
                     self.generics.push(generic);
                     continue;
                 }
@@ -4328,7 +4440,7 @@ impl Checker {
                     above: above.clone(),
                     copy_note: None,
                 };
-                self.declare(env, &decl.name, Ty::Function(Rc::new(function)), false, statement.span);
+                self.declare(env, &decl.name, Ty::Function(Rc::new(function)), false, decl.at.span().unwrap_or(statement.span));
             }
         }
     }
@@ -4458,9 +4570,10 @@ impl Checker {
         // `class Circle is Shape`: which interfaces those are. Whether
         // the class has what they list is checked with its body.
         for written in &decl.is {
-            let ast::Type::Named { name: interface_name, args, .. } = written else {
+            let ast::Type::Named { name: interface_name, args, at } = written else {
                 continue;
             };
+            self.type_named(interface_name, *at, env);
             // What is written, `Shape` or `Source[int]`, is what each
             // message names.
             let name = &crate::printer::type_(written);
@@ -4640,6 +4753,7 @@ impl Checker {
             ty: self.slot_type(&field.ty, &id, &what, env, span, false),
             has_default: field.default.is_some(),
             id: field.ty.is_none().then_some(id),
+            at: field.at.span(),
         }
     }
 
@@ -4989,7 +5103,7 @@ impl Checker {
             // The block must raise that kind of error: a `try` with one
             // `except` that has nothing in it.
             StmtKind::AssertRaises { error, body } => {
-                let handler = Handler { error: Some(error.clone()), binding: None, body: Vec::new() };
+                let handler = Handler { error: Some(error.clone()), binding: None, body: Vec::new(), at: ast::At::default() };
                 self.try_statement(body, std::slice::from_ref(&handler), env, span);
                 false
             }
@@ -5517,7 +5631,7 @@ impl Checker {
                 Ty::Instance(class) => {
                     let field = class.fields.borrow().iter().find(|f| f.name == *name).cloned();
                     if let Some(field) = &field {
-                        self.field_used(name, &field.ty, *at);
+                        self.field_used(&Ty::Instance(class.clone()), name, &field.ty, *at);
                     }
                     if self.kept_private(&class, name, span) {
                         return (Ty::Invalid, Ty::Invalid, None);
@@ -5722,6 +5836,9 @@ impl Checker {
                     );
                     continue;
                 };
+                if let Some(given) = method.decl.at.span() {
+                    self.types.links.push((given, asked.decl.at.span()));
+                }
                 if class.private.contains(name) {
                     self.error(
                         format!(
@@ -6049,9 +6166,14 @@ impl Checker {
                 }
                 Covers::Some
             }
-            Pattern::Name(name, _) => {
+            Pattern::Name(name, at) => {
                 // A bare enum case is compared; any other name takes the value.
                 // A case of a generic enum is one of the copy matched.
+                let place = at.span().unwrap_or(span);
+                let case = scope.get(name).filter(|variable| variable.case.is_some());
+                if let Some(variable) = case.filter(|variable| matches!(variable.ty, Ty::GenericCase(..) | Ty::EnumValue(_))) {
+                    self.used(name, &variable, place);
+                }
                 if let Some(Variable { ty: Ty::GenericCase(generic, index), case: Some(_), .. }) = scope.get(name) {
                     self.copy_matched(&generic, name, subject, span);
                     return Covers::Case(index);
@@ -6074,10 +6196,13 @@ impl Checker {
                 } else {
                     scope.declare(name, subject.clone(), false);
                 }
-                self.placed(scope, name, span);
+                self.placed(scope, name, place);
                 Covers::Everything
             }
-            Pattern::Variant { name, fields, .. } => {
+            Pattern::Variant { name, fields, at } => {
+                if let (Some(variable), Some(place)) = (scope.get(name), at.span()) {
+                    self.used(name, &variable, place);
+                }
                 let (info, index) = match scope.get(name) {
                     Some(Variable { ty: Ty::CaseConstructor(info, index), .. }) => (info, index),
                     Some(Variable { ty: Ty::GenericCase(generic, index), case: None, .. }) => {
@@ -6198,7 +6323,7 @@ impl Checker {
             caught.push(handler.error.as_deref().unwrap_or("Error"));
             if let Some(binding) = &handler.binding {
                 scope.declare(binding, error_type, false);
-                self.placed(&scope, binding, span);
+                self.placed(&scope, binding, handler.at.span().unwrap_or(span));
             }
             self.owned.moved = at_except.clone();
             let exits = self.statements(&handler.body, &scope);
@@ -6944,7 +7069,7 @@ impl Checker {
                 callable
                     .params
                     .iter()
-                    .map(|ty| Slot { name: String::new(), ty: ty.clone(), has_default: false, id: None })
+                    .map(|ty| Slot { name: String::new(), ty: ty.clone(), has_default: false, id: None, at: None })
                     .collect(),
             ),
             // `map`, `filter` and `reduce` call the function they are
@@ -6954,6 +7079,7 @@ impl Checker {
                 ty: Ty::Borrowed(Box::new(Ty::Dynamic)),
                 has_default: false,
                 id: None,
+                at: None,
             }]),
             // `append` keeps what it is given. For an item that has one
             // owner that matters: the list becomes the owner. So it does
@@ -6963,7 +7089,7 @@ impl Checker {
                 // A float written out goes into a list of f32s as one,
                 // and `Nothing` into a list of `Maybe[int]` as one (58.1).
                 Ty::List(item) if item.is_owned() || asks_more(item) || matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => {
-                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None }])
                 }
                 _ => None,
             },
@@ -6971,18 +7097,18 @@ impl Checker {
             // argument itself belongs to the statement, which frees it.
             Ty::BuiltinMethod(receiver, name) if &**name == "find" => match &**receiver {
                 Ty::List(item) if item.is_owned() => {
-                    Some(vec![Slot { name: "item".to_string(), ty: lent(item), has_default: false, id: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: lent(item), has_default: false, id: None, at: None }])
                 }
                 Ty::List(item) | Ty::Fixed(item, _) if matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => {
-                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None }])
                 }
                 _ => None,
             },
             // So does `insert`, after the position.
             Ty::BuiltinMethod(receiver, name) if &**name == "insert" => match &**receiver {
                 Ty::List(item) if item.is_owned() || asks_more(item) || matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => Some(vec![
-                    Slot { name: "position".to_string(), ty: Ty::Int, has_default: false, id: None },
-                    Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None },
+                    Slot { name: "position".to_string(), ty: Ty::Int, has_default: false, id: None, at: None },
+                    Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None },
                 ]),
                 _ => None,
             },
@@ -7091,6 +7217,7 @@ impl Checker {
             return_type: decl.return_type.clone(),
             raises: decl.raises.clone(),
             body: vec![Stmt { kind: statement, span }],
+            at: At::default(),
         };
         let written = Arc::new(Expr { kind: ExprKind::Function(Arc::new(function)), span });
         // Kept, so it takes what it uses.
@@ -7109,7 +7236,7 @@ impl Checker {
         self.types.used.truncate(used);
         self.functions_used.truncate(functions_used);
         self.used(object_name, &variable, object.span);
-        self.field_used(name, &Ty::BoundMethod(method), at);
+        self.field_used(&Ty::Invalid, name, &Ty::BoundMethod(method), at);
         self.types.method_values.insert(expr as *const Expr as usize, written);
         Some(ty)
     }
@@ -7224,11 +7351,11 @@ impl Checker {
                     let id = (decl_id(span, &decl.name), param.name.clone());
                     let ty = self.slot_type(&param.ty, &id, &what, &function.env, span, true);
                     let id = param.ty.is_none().then_some(id);
-                    params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id });
+                    params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id, at: param.at.span() });
                     continue;
                 }
             };
-            params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None });
+            params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span() });
         }
         // `function f(g: function() raises A, B)`: the type ends at the
         // comma, so `B` is a parameter with no type. If it has the name
@@ -7376,7 +7503,7 @@ impl Checker {
                 self.sees(slot, &given, default.span);
                 self.expect(&given, &slot.ty, &format!("`{}`", param.name), default.span);
             }
-            self.declare(&scope, &param.name, slot.ty.clone(), false, span);
+            self.declare(&scope, &param.name, slot.ty.clone(), false, param.at.span().unwrap_or(span));
         }
 
         self.frames.push(Frame {
@@ -8063,7 +8190,7 @@ impl Checker {
                 let mut taker = None;
                 let callee = match &callee.kind {
                     // `object.method(...)`: the call looks at the object.
-                    ExprKind::Field { object: receiver, name, .. } => {
+                    ExprKind::Field { object: receiver, name, at } => {
                         if name == crate::modules::HERE {
                             self.note_scope(env);
                         }
@@ -8087,6 +8214,7 @@ impl Checker {
                             }
                         }
                         let method = self.field(&object, name, callee.span);
+                        self.field_used(&object, name, &method, *at);
                         // A method that takes out what its object owns:
                         // calling it is taking out, for whoever calls.
                         if let Ty::BoundMethod(function) = &method {
@@ -8185,6 +8313,7 @@ impl Checker {
                                     span: arg.value.span,
                                     written: None,
                                     place: &arg.value as *const Expr as usize,
+                                    at: arg.at.span(),
                                 });
                                 continue;
                             }
@@ -8233,6 +8362,7 @@ impl Checker {
                         span: arg.value.span,
                         written: written(&arg.value),
                         place: &arg.value as *const Expr as usize,
+                        at: arg.at.span(),
                     });
                 }
                 // Which parameter a plain argument is for is counted from
@@ -8299,7 +8429,7 @@ impl Checker {
                     return Ty::Invalid;
                 }
                 let found = self.field(&object, name, span);
-                self.field_used(name, &found, *at);
+                self.field_used(&object, name, &found, *at);
                 match found {
                     // The method would carry the object away inside it.
                     Ty::BoundMethod(_) | Ty::BuiltinMethod(..) if tied => self.error(
@@ -8367,7 +8497,7 @@ impl Checker {
                 let object_type = self.expr(object, env);
                 let object_type = self.looked(object_type, object);
                 let found = self.field(&object_type, name, place.span);
-                self.field_used(name, &found, *at);
+                self.field_used(&object_type, name, &found, *at);
                 if !matches!(found, Ty::Optional(_) | Ty::Invalid) && !found.is_loose() {
                     let message = match &found {
                         Ty::BoundMethod(_) | Ty::BuiltinMethod(..) => {
@@ -8711,7 +8841,7 @@ impl Checker {
         let found = self.errors.len();
         let callee = function.ty.clone().looked_at();
         let arguments = |types: Vec<Ty>| -> Vec<Argument> {
-            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0 }).collect()
+            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None }).collect()
         };
         // `on` hands the event to a function that asks for it, and
         // nothing to one that does not.
@@ -9040,7 +9170,14 @@ impl Checker {
                     next - 1
                 }
                 Some(name) => match slots.iter().position(|slot| slot.name == *name) {
-                    Some(index) => index,
+                    Some(index) => {
+                        // The name is a use of the parameter or the field.
+                        if let Some(at) = argument.at {
+                            let slot = &slots[index];
+                            self.types.used.push((at, name.clone(), slot.ty.to_string(), usize::MAX, slot.at));
+                        }
+                        index
+                    }
                     None => {
                         self.error(format!("`{what}` has no argument named `{name}`"), argument.span);
                         continue;
@@ -10020,7 +10157,7 @@ impl Checker {
         let apply = |checker: &mut Checker, function: &Argument, types: Vec<Ty>| {
             let arguments = types
                 .into_iter()
-                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0 })
+                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None })
                 .collect();
             // Several values are not a value (decision 57): `map` would
             // have nothing to put in its list.
@@ -10500,6 +10637,7 @@ impl Checker {
     /// same, so `A` and `V` are type parameters there and not amperes
     /// and volts.
     fn type_params(&mut self, params: &[ast::TypeParam], span: Span) {
+        self.types.type_params.extend(params.iter().filter_map(|param| param.at.span()));
         let names = ast::param_names(params);
         for (index, name) in names.iter().enumerate() {
             if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
@@ -10583,7 +10721,7 @@ impl Checker {
                         Some(ty) => self.resolve_for(ty, &env, span, true),
                         None => Ty::Invalid,
                     };
-                    slots.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None });
+                    slots.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span() });
                 }
                 decl.return_type.as_ref().map(|ty| self.resolve_returns(ty, &env, span))
             }
@@ -10593,7 +10731,7 @@ impl Checker {
                         Some(ty) => self.resolve(ty, &env, span),
                         None => Ty::Invalid,
                     };
-                    slots.push(Slot { name: field.name.clone(), ty, has_default: field.default.is_some(), id: None });
+                    slots.push(Slot { name: field.name.clone(), ty, has_default: field.default.is_some(), id: None, at: field.at.span() });
                 }
                 // Building one gives the class with every parameter in place.
                 let params = generic.params.iter().map(|name| Ty::Param(Rc::from(name.as_str()))).collect();
@@ -10662,6 +10800,7 @@ impl Checker {
                     },
                     has_default: false,
                     id: None,
+                    at: param.at.span(),
                 })
                 .collect();
             self.fixed_arguments(decl, &generic.env, &slots, &mut arguments);
@@ -10717,6 +10856,7 @@ impl Checker {
                 ty: field.ty.as_ref().map_or(Ty::Invalid, |ty| self.resolve(ty, &env, span)),
                 has_default: field.default.is_some(),
                 id: None,
+                at: field.at.span(),
             })
             .collect();
         let params = generic.params.iter().map(|name| Ty::Param(Rc::from(name.as_str()))).collect();
@@ -10898,7 +11038,7 @@ impl Checker {
                 || self.callable(&argument.ty).is_some_and(|(slots, _)| slots.len() == takes.len());
             if fits {
                 let takes =
-                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0 }).collect();
+                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None }).collect();
                 let returns = self.call(&argument.ty, takes, argument.span);
                 self.bind(&pattern.returns, &returns, &mut found);
             }
@@ -12279,6 +12419,115 @@ mod tests {
             for name in crate::lower::module_members(module).unwrap_or_default() {
                 assert!(rows.contains(&(*module, *name)), "{module}.{name} is asked of the targets and is not in the table");
             }
+        }
+    }
+
+    /// What the record says of a program (13.6): for each name used, the
+    /// line and column where it is written, and those of what it means,
+    /// once each, in order.
+    fn record(source: &str) -> (Vec<(usize, usize, String, Option<(usize, usize)>)>, super::Types) {
+        let program = parser::parse(lexer::lex(source).expect("lexing failed")).expect("parsing failed");
+        let (errors, types) = super::check_by(&program, super::Rules { strict: false, one_owner: false, firmware: false });
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut seen = Vec::new();
+        for used in types.uses() {
+            let entry = (used.at.line, used.at.col, used.name.clone(), used.declared.map(|at| (at.line, at.col)));
+            if !seen.contains(&entry) {
+                seen.push(entry);
+            }
+        }
+        (seen, types)
+    }
+
+    /// Where the name at a line and a column is declared, by the record.
+    fn means(record: &[(usize, usize, String, Option<(usize, usize)>)], line: usize, col: usize) -> Option<(usize, usize)> {
+        let found: Vec<_> = record.iter().filter(|(l, c, ..)| (*l, *c) == (line, col)).collect();
+        assert_eq!(found.len(), 1, "one use at {line}:{col}, and the record has {found:?}");
+        found[0].3
+    }
+
+    /// Every kind of place a name stands is in the record, with the place
+    /// of its declaration's name (13.6): a type, `is`, a field, a method,
+    /// a parameter by its name, a case in a `match`, what a pattern binds,
+    /// `except ... as`, a function and a case where they are declared.
+    #[test]
+    fn the_record_says_where_each_name_is_declared() {
+        let source = "\
+interface Shape {
+    function area(self) -> float
+}
+class Box is Shape {
+    side: float
+    function area(self) -> float { return self.side * self.side }
+}
+enum Light {
+    Red
+    Blink(times: int)
+}
+function make(side: float, light: Light) -> Shape {
+    match light {
+        case Red { print(\"red\") }
+        case Blink(n) { print(n) }
+    }
+    return Box(side=side)
+}
+let shape: Shape = make(side=2.0, light=Blink(times=3))
+print(shape.area())
+let b = Box(1.0)
+print(b.area(), b.side)
+try {
+    print(1)
+} except ValueError as problem {
+    print(problem)
+}
+";
+        let (record, types) = record(source);
+        // `is Shape`, `-> Shape` and `: Shape` mean the interface, placed
+        // where its statement starts, as a class and an enum are.
+        assert_eq!(means(&record, 4, 14), Some((1, 1)));
+        assert_eq!(means(&record, 12, 45), Some((1, 1)));
+        assert_eq!(means(&record, 19, 12), Some((1, 1)));
+        // `light: Light`: the enum, placed where its statement starts.
+        assert_eq!(means(&record, 12, 35), Some((8, 1)));
+        // `self.side`: the field.
+        assert_eq!(means(&record, 6, 48), Some((5, 5)));
+        // A case in a `match`, and what a pattern binds, used.
+        assert_eq!(means(&record, 14, 14), Some((9, 5)));
+        assert_eq!(means(&record, 15, 14), Some((10, 5)));
+        assert_eq!(means(&record, 15, 31), Some((15, 20)));
+        // `Box(side=side)`: the field by its name, the parameter by its value.
+        assert_eq!(means(&record, 17, 16), Some((5, 5)));
+        assert_eq!(means(&record, 17, 21), Some((12, 15)));
+        // `make(side=..., light=...)` and `Blink(times=3)`.
+        assert_eq!(means(&record, 19, 20), Some((12, 10)));
+        assert_eq!(means(&record, 19, 25), Some((12, 15)));
+        assert_eq!(means(&record, 19, 35), Some((12, 28)));
+        assert_eq!(means(&record, 19, 47), Some((10, 11)));
+        // A method through the interface is the interface's; through the
+        // class, the class's; and the two are linked.
+        assert_eq!(means(&record, 20, 13), Some((2, 14)));
+        assert_eq!(means(&record, 22, 9), Some((6, 14)));
+        assert_eq!(means(&record, 22, 19), Some((5, 5)));
+        let span = |line, col| crate::token::Span { line, col };
+        assert!(types.links().contains(&(span(6, 14), Some(span(2, 14)))));
+        // `except ValueError as problem`.
+        assert_eq!(means(&record, 26, 11), Some((25, 24)));
+        // The declarations that are no variables are listed too.
+        let declared: Vec<(usize, usize, String)> =
+            types.declarations().into_iter().map(|declared| (declared.at.line, declared.at.col, declared.name)).collect();
+        for (line, col, name) in [(5, 5, "side"), (6, 14, "area"), (2, 14, "area"), (10, 11, "times")] {
+            assert!(declared.contains(&(line, col, name.to_string())), "{name} at {line}:{col} in {declared:?}");
+        }
+    }
+
+    /// A type parameter is noted where it is declared and used, as one
+    /// that is not renamed yet (13.6).
+    #[test]
+    fn a_type_parameter_is_noted_apart() {
+        let (_, types) = record("function first[T](items: list[T]) -> T {\n    return items[0]\n}\nprint(first([1, 2]))\n");
+        let places: Vec<(usize, usize)> = types.type_params().iter().map(|at| (at.line, at.col)).collect();
+        for place in [(1, 16), (1, 31), (1, 38)] {
+            assert!(places.contains(&place), "{place:?} in {places:?}");
         }
     }
 

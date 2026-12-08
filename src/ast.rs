@@ -256,6 +256,7 @@ impl Program {
             return_type: None,
             raises: Vec::new(),
             body: Vec::new(),
+            at: At::default(),
         };
         let resource = Class {
             name: "Resource".to_string(),
@@ -469,6 +470,7 @@ fn number_functions(decl: &Enum, span: Span) -> Vec<Stmt> {
             return_type: Some(returns),
             raises: Vec::new(),
             body,
+            at: At::default(),
         })),
         span,
     };
@@ -649,6 +651,9 @@ pub struct Function {
     /// The errors named after `raises`.
     pub raises: Vec<String>,
     pub body: Block,
+    /// Where `name` is written (13.6). `span` is where a mistake in the
+    /// first line is shown, which is not always the name.
+    pub at: At,
 }
 
 /// One type parameter: `T`, or `T is Ordered`, which asks that what
@@ -658,13 +663,15 @@ pub struct TypeParam {
     pub name: String,
     /// The interface after `is`.
     pub bound: Option<Type>,
+    /// Where `name` is written.
+    pub at: At,
 }
 
 impl TypeParam {
     /// A type parameter with no bound.
     #[cfg(test)]
     pub fn plain(name: &str) -> TypeParam {
-        TypeParam { name: name.to_string(), bound: None }
+        TypeParam { name: name.to_string(), bound: None, at: At::default() }
     }
 }
 
@@ -939,6 +946,8 @@ pub struct Variant {
     /// `Ack = 6`: the number written for the case, and where it is
     /// (decision 35.1). An enum has one for every case, or for none.
     pub number: Option<(i128, Span)>,
+    /// Where `name` is written.
+    pub at: At,
 }
 
 /// One `case pattern { body }` inside a match.
@@ -968,6 +977,8 @@ pub struct Handler {
     pub error: Option<String>,
     pub binding: Option<String>,
     pub body: Block,
+    /// Where `binding` is written.
+    pub at: At,
 }
 
 // --------------------------------------------------------------------- Types

@@ -1309,6 +1309,7 @@ impl Lowerer {
                         return_type: None,
                         raises: Vec::new(),
                         body,
+                        at: ast::At::default(),
                     };
                     Some(self.function(&decl)?)
                 }
