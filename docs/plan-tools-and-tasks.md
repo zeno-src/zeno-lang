@@ -1021,3 +1021,13 @@ A2 of [`plan-after-tasks.md`](plan-after-tasks.md), an enum case as a
 key, is struck from 0.11.0: it is a third kind of key in sixteen
 runtimes, not a change of the tree, and a list indexed by `int(case)`
 does its work today. 70.4 now says two rows.
+
+### 20. 2026-12-08: A3 struck; 0.11.0 is whole
+
+`time.ticks()` (A3 of [`plan-after-tasks.md`](plan-after-tasks.md)) is
+not built: over `time.now()` it gives a board nothing, and natively it
+is a line in sixteen runtimes that on a board still goes through a
+double. The whole clock is a change of the board's contract, beside
+part C. 0.11.0 is whole: `tasks`, `Reply.cases`, 68.1 and 68.15. Part
+B (14.2) begins on a holding branch, `next-0.12.0`, on top of
+`next-0.11.0`, with the five answers the page asks for before any code.

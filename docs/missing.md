@@ -64,7 +64,7 @@ compiled program and the message on `assert`. The other tools of item
 the module `tasks`, are planned in
 [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md), and chapter 66
 of the decisions says why they come next.
-What comes after them (two small rows for 0.11.0, a task that waits
+What comes after them (one small row for 0.11.0, a task that waits
 in the middle as 0.12.0, then the layout of an object) is planned in
 [`plan-after-tasks.md`](plan-after-tasks.md), with its reasons in
 chapter 70.
@@ -101,7 +101,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | ~~**Another processor in one step**: a build writes C, and compiling it for a board is a second command (5.12c)~~ | Rust: `--target thumbv7em-none-eabihf`. Go: `GOARCH` | **Done** (chapter 51, [`board-build.md`](board-build.md)): `zeno build --board <folder>`. The folder's `zeno.board` names the compiler, the flags, the start-up files and the linker script, because they are the board's and not the program's. Left: a board by name, loading the program in the same step, a collector for a chip |
 | ~~**Checks without GCC and Clang built-ins** (5.5e)~~ | | **Done** (chapter 55, [`plain-c.md`](plain-c.md)): each thing asked of GCC and Clang by name is written a second time in plain C, behind one mark, `ZENO_PLAIN_C`. tcc builds every example and each does what it does built by gcc. Left: a trial with IAR's, Keil's or a chip maker's compiler, none of which can be run where Zeno is made, and Microsoft's compiler |
 | **MISRA**: variable argument lists in the runtime, `printf`, a forward `goto` ([`firmware.md`](firmware.md)) | | Take them one rule at a time after the board runtime, which removes two of them |
-| **`time.now()` is a float of milliseconds** | C: a `uint32_t` of ticks | Give a whole number of ticks beside it, after `u64` |
+| **`time.now()` is a float of milliseconds** | C: a `uint32_t` of ticks | A change of the board's contract, not a function beside `now()`: an optional whole clock a board header may give, the C runtime using it, and `tasks` counting in it, so that the loop of a board needs no float. Over `time.now()` it would still pay for the float; on a computer `int(time.now() / 1 ms)` is one line. What each runtime has is in [`plan-after-tasks.md`](plan-after-tasks.md) (A3). Beside the layout of an object |
 | **Never run on hardware.** The STM32 header in [`board.md`](board.md) was written and not tried. Since chapter 51 every example runs on an ARM Cortex-M3 that QEMU emulates, which tries the C on a real processor's instructions, and since chapter 52 a second board folder drives that chip's own pin, timer and UART registers as far as QEMU emulates them. Neither is a real board | | This needs a board on a desk. It is the only item on this page that needs hands |
 
 ## 2. Numbers and memory
