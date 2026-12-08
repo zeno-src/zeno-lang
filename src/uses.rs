@@ -10,8 +10,13 @@
 //!
 //! 1. **Load.** A program is loaded from each of its starts (`Starts`,
 //!    chosen by `lsp.rs`): the file its `main` is, the file the editor
-//!    asks about, every file that holds a test. Each is checked, and the
-//!    places of the record are turned into places in files.
+//!    asks about, every file that holds a test, and every other file of
+//!    the folder that none of those reaches, for it may be a program of
+//!    its own that uses the same module. Each is checked, and the places
+//!    of the record are turned into places in files. A start with a
+//!    mistake is named and refuses a rename when it reaches the file of
+//!    what is renamed, or cannot be read as far as its imports; one that
+//!    does not reach that file is left out of it.
 //! 2. **Place each name exactly.** Most places the checker notes are
 //!    where the name is written. Three kinds are not, and are worked out
 //!    from the written tokens, by a rule the grammar fixes: a `let`, a
@@ -82,9 +87,8 @@ pub struct Record {
     links: Vec<(Place, Option<Place>)>,
     /// Where a type parameter is declared or used.
     type_params: BTreeSet<Place>,
-    /// The first mistake of the program, from any start: the path, the
-    /// line, and the message.
-    pub mistake: Option<(String, usize, String)>,
+    /// The first mistake found from each start that has one.
+    mistakes: Vec<Mistake>,
     /// The tokens of each file that was read, as written.
     written: HashMap<String, Written>,
     /// The folder of the program, as the loader writes paths.
@@ -96,7 +100,21 @@ pub struct Starts<'a> {
     /// The folder of the program: modules are looked for from here.
     pub folder: &'a Path,
     pub starts: Vec<String>,
+    /// Files loaded after the starts, each only if no file loaded before
+    /// it reached it: the other programs of the folder.
+    pub others: Vec<String>,
     pub read: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// A start whose program has a mistake.
+struct Mistake {
+    start: String,
+    /// The files it reaches; `None` when it cannot be read as far as its
+    /// imports, so that what it reaches is not known.
+    reached: Option<BTreeSet<String>>,
+    path: String,
+    line: usize,
+    message: String,
 }
 
 impl Record {
@@ -104,29 +122,52 @@ impl Record {
     /// checker found.
     pub fn of(starts: &Starts) -> Record {
         let mut record = Record { folder: modules::shown(starts.folder), ..Record::default() };
-        for start in &starts.starts {
+        let mut reached: BTreeSet<String> = BTreeSet::new();
+        let others = starts.others.iter().map(|start| (start, true));
+        for (start, other) in starts.starts.iter().map(|start| (start, false)).chain(others) {
+            if other && reached.contains(start) {
+                continue;
+            }
             let Some(source) = (starts.read)(start) else { continue };
             let loaded = modules::load_in(starts.folder, start, source, starts.read);
+            let files: BTreeSet<String> = loaded.files.iter().map(|file| file.path.clone()).collect();
+            reached.extend(files.iter().cloned());
             let program = match &loaded.program {
                 Ok(program) => program,
                 Err(errors) => {
-                    record.mistaken(&loaded, errors);
+                    record.mistaken(start, None, &loaded, errors);
                     continue;
                 }
             };
             let (errors, types) =
                 checker::check_by(program, checker::Rules { strict: false, one_owner: false, firmware: false });
-            record.mistaken(&loaded, &errors);
+            record.mistaken(start, Some(files), &loaded, &errors);
             record.note(&loaded, &types);
         }
         record
     }
 
-    fn mistaken(&mut self, loaded: &modules::Loaded, errors: &[crate::error::Error]) {
-        if let (None, Some(error)) = (&self.mistake, errors.first()) {
+    fn mistaken(&mut self, start: &str, reached: Option<BTreeSet<String>>, loaded: &modules::Loaded, errors: &[crate::error::Error]) {
+        if let Some(error) = errors.first() {
             let path = loaded.files.get(error.span.file()).map_or(String::new(), |file| file.path.clone());
-            self.mistake = Some((path, error.span.line_in_file(), error.message.clone()));
+            let (line, message) = (error.span.line_in_file(), error.message.clone());
+            self.mistakes.push(Mistake { start: start.to_string(), reached, path, line, message });
         }
+    }
+
+    /// The first mistake of a start that reaches one of these files, or
+    /// cannot be read far enough to say: why nothing there is renamed.
+    fn mistake_reaching<'a>(&self, paths: impl Iterator<Item = &'a String> + Clone) -> Option<String> {
+        let mistake = self.mistakes.iter().find(|mistake| match &mistake.reached {
+            Some(reached) => paths.clone().any(|path| reached.contains(path)),
+            None => true,
+        })?;
+        let Mistake { start, path, line, message, .. } = mistake;
+        let from = match path == start {
+            true => String::new(),
+            false => format!(" (the program that starts at {start})"),
+        };
+        Some(format!("the program has a mistake, so nothing is renamed until it is mended: line {line} of {path}{from}: {message}"))
     }
 
     /// The place in a file of a place in the joined program.
@@ -155,6 +196,9 @@ impl Record {
                 self.declared.insert(place, shown);
             }
         }
+        // The uses inside f-strings of this start, one for each: two
+        // `{total}` in one string are two uses at the string's place.
+        let mut in_strings: Vec<(Place, String, Option<Place>)> = Vec::new();
         let declared_at = |this: &mut Record, span: Option<Span>, name: &str| -> Option<Place> {
             match this.named(loaded, span?, name)? {
                 Named::Name(place) => Some(place),
@@ -170,7 +214,7 @@ impl Record {
                     self.modules.insert(head);
                     self.uses.insert(name, (shown, declared));
                 }
-                Some(Named::InString(string)) => self.in_strings.push((string, shown, declared)),
+                Some(Named::InString(string)) => in_strings.push((string, shown, declared)),
                 None => {}
             }
         }
@@ -193,8 +237,23 @@ impl Record {
                 self.type_params.insert(place);
             }
         }
-        self.in_strings.sort();
-        self.in_strings.dedup();
+        // Another start that reaches the same file notes the same uses
+        // again: each is kept as many times as one start found it.
+        let mut found: BTreeMap<(Place, String, Option<Place>), usize> = BTreeMap::new();
+        for used in self.in_strings.drain(..) {
+            *found.entry(used).or_default() += 1;
+        }
+        let mut here: BTreeMap<(Place, String, Option<Place>), usize> = BTreeMap::new();
+        for used in in_strings {
+            *here.entry(used).or_default() += 1;
+        }
+        for (used, count) in here {
+            let most = found.entry(used).or_default();
+            *most = (*most).max(count);
+        }
+        for (used, count) in found {
+            self.in_strings.extend(std::iter::repeat_n(used, count));
+        }
     }
 
     /// Where the name `name` is written, from a place the checker noted.
@@ -537,8 +596,11 @@ pub fn rename(starts: &Starts, place: &Place, new: &str) -> Result<Vec<Edit>, St
         *text = edited(text, edits.iter().filter(|edit| edit.at.path == *path));
     }
     let read = |path: &str| texts.get(path).cloned().or_else(|| (starts.read)(path));
-    let after = Record::of(&Starts { folder: starts.folder, starts: starts.starts.clone(), read: &read });
-    if let Some((path, line, message)) = &after.mistake {
+    let after = Record::of(&Starts { folder: starts.folder, starts: starts.starts.clone(), others: starts.others.clone(), read: &read });
+    // A start that had a mistake before had none that reaches what is
+    // renamed (`prepare`), and is left out here too.
+    let had = |start: &str| record.mistakes.iter().any(|mistake| mistake.start == start);
+    if let Some(Mistake { path, line, message, .. }) = after.mistakes.iter().find(|mistake| !had(&mistake.start)) {
         return Err(format!("renaming `{}` to `{new}` would leave a mistake, on line {line} of {path}: {message}", thing.name));
     }
     let moved = |at: &Place| moved(at, &edits);
@@ -557,14 +619,17 @@ pub fn rename(starts: &Starts, place: &Place, new: &str) -> Result<Vec<Edit>, St
 /// What a rename at `place` would change, or why it is refused, before a
 /// new name is given.
 pub fn prepare(record: &Record, place: &Place) -> Result<Thing, String> {
-    if let Some((path, line, message)) = &record.mistake {
-        return Err(format!("the program has a mistake, so nothing is renamed until it is mended: line {line} of {path}: {message}"));
+    if let Some(why) = record.mistake_reaching(std::iter::once(&place.path)) {
+        return Err(why);
     }
     let thing = match record.at(place) {
         Some(Ok(thing)) => thing,
         Some(Err(why)) => return Err(why),
         None => return Err("there is no name here that this program declares".to_string()),
     };
+    if let Some(why) = record.mistake_reaching(thing.declarations.iter().map(|place| &place.path)) {
+        return Err(why);
+    }
     match &thing.refused {
         Some(why) => Err(why.clone()),
         None => Ok(thing),

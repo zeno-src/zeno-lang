@@ -789,3 +789,53 @@ builder). Zeno is for a board first, and these are the values a
 firmware programmer types a dot after. Their names are now one table,
 `VALUE_MEMBERS`, which `field` reads, in a commit of its own with a
 test like the one for the modules, and completion offers them.
+
+### 9. 13.6, 2026-12-08: accepted, with one fault and one thing mended
+
+13.6 was tried with 45 renames through `zeno lsp`, each applied and
+the program run and tested again. It held for a function from its own
+file and from `main`, a field from its declaration and from a use in
+an f-string, a method, a class through `from ... import`, an
+interface's function from all four places, an enum, its cases, a
+case's field, a pattern's binding, a parameter with its named
+arguments, loop and `except` variables, a rename that would be
+captured though it still checks (refused both ways), taken names,
+words, `print`, a block's function, a module, a type parameter, a
+program with a mistake, and columns after wide characters.
+
+**The builder's choices, kept.**
+(a) The place of a name is put in the tree where it costs no size:
+`Function.at` (an interface's function too), `TypeParam.at`,
+`Variant.at`, `Handler.at`. A class, an enum and an interface are
+placed by the tokens, as `let` is, since they sit in `StmtKind`.
+(b) The starts: `main.zeno`; in a package every file; the open file;
+every file of the program that holds a top-level `test`.
+(c) The guard is exact: the record after the edits, its places moved,
+must equal the record before, use for use. That is the rule for a
+name that would hide or be hidden; there is no rule of scopes beside
+it, and it is better than one.
+(d) Refused: a type parameter, a module, `release` of `Resource`, a
+name of a Zeno module, a part of the library, a declaration in a
+package the program needs. A name after `except`, `raises` and
+`assert raises` is not in the record; a rename of such a class is
+refused by the guard's mistake (67.24).
+(e) Going to a declaration lands on a field, a method, and the name
+of a function, a parameter, a case and an `except` binding.
+
+**The fault.** A name used twice in one f-string was refused, and
+listed once: the record kept one entry for a place and a name, so two
+uses at the string's place counted as one against two names in the
+text. The record keeps each use now; when two starts reach a file, a
+use is kept as many times as one start found it (67.20). Tested with
+two and three uses, and with two beside a `.total` of another class,
+which is still refused.
+
+**Mended.** Another program of the folder: `main.zeno` and
+`lonely.zeno` both import `helpers`, and `lonely` is not reached from
+`main`; a rename in `helpers.zeno` left `lonely.zeno` broken. Every
+`.zeno` file of the folder, not under `packages/`, that no start
+before it reaches is a start too, for the uses and for the guard. A
+start that cannot be read as far as its imports, or that reaches the
+file asked about or the declaration's file and has a mistake, refuses
+the rename and is named; one with a mistake that reaches neither is
+left out (67.18, 67.21).
