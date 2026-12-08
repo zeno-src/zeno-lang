@@ -232,7 +232,9 @@ impl Program {
     pub fn with_resource(mut self) -> Program {
         let mut says = false;
         let mut has_own = false;
-        for statement in &self.statements {
+        // A class declared in a block, in a function or an `if`, may be a
+        // `Resource` too (decision 59.24).
+        for statement in every_statement(&self.statements) {
             match &statement.kind {
                 StmtKind::Class(class) => {
                     says |= class.is.iter().any(|is| matches!(is, Type::Named { name, args, .. } if name == "Resource" && args.is_empty()));
@@ -771,6 +773,39 @@ pub enum Node<'a> {
     Block(&'a mut Block),
     Stmt(&'a mut Stmt),
     Expr(&'a mut Expr),
+}
+
+/// Every statement of these, and of every block inside them, functions
+/// and methods included.
+pub fn every_statement(statements: &[Stmt]) -> Vec<&Stmt> {
+    let mut out = Vec::new();
+    let mut blocks: Vec<&[Stmt]> = vec![statements];
+    while let Some(block) = blocks.pop() {
+        for statement in block {
+            out.push(statement);
+            match &statement.kind {
+                StmtKind::If { then_block, else_block, .. } => {
+                    blocks.push(then_block);
+                    blocks.extend(else_block.as_deref());
+                }
+                StmtKind::While { body, .. }
+                | StmtKind::For { body, .. }
+                | StmtKind::Unsafe(body)
+                | StmtKind::Test { body, .. }
+                | StmtKind::AssertRaises { body, .. }
+                | StmtKind::Scoped { body, .. } => blocks.push(body),
+                StmtKind::Try { body, handlers } => {
+                    blocks.push(body);
+                    blocks.extend(handlers.iter().map(|handler| handler.body.as_slice()));
+                }
+                StmtKind::Match { arms, .. } => blocks.extend(arms.iter().map(|arm| arm.body.as_slice())),
+                StmtKind::Function(function) => blocks.push(&function.body),
+                StmtKind::Class(class) => blocks.extend(class.methods.iter().map(|method| method.body.as_slice())),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// The statements of a block, with the body of a `Scoped` at its end
