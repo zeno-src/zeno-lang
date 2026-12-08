@@ -39,7 +39,7 @@ builder tells the planner before each tag.
 
 **A1** is ruled (the eight points sent on 2026-12-08).
 
-**A2. An enum case as a key: struck (Changes 19).** The page took
+**A2. An enum case as a key: struck (Changes 19 of `plan-tools-and-tasks.md`).** The page took
 it for a small row that needs no runtime. Building showed otherwise:
 printing a dict, `keys()`, a `for` over it and the message for a key
 that is not there are done by each runtime from the value, not from
@@ -55,7 +55,7 @@ hashed and compared by its number, with the enum's own function to
 show it; `keys()` gives the case back. Later, with the next change
 that touches every runtime's dict.
 
-**A3. `time.ticks()`: struck (Changes 20).** The row exists for one
+**A3. `time.ticks()`: struck (Changes 20 of `plan-tools-and-tasks.md`).** The row exists for one
 reason: a board that counts whole ticks and has no float unit. What
 each runtime has today, read before building:
 
@@ -217,6 +217,54 @@ fields lie in a promised order, with no gaps, and fields of a few
 bits. It is the next row a board asks for. It is designed when part B
 is accepted, on its own page, and not before: it needs a word on the
 class, and what bytes mean on fifteen targets.
+
+## Changes to this plan
+
+### 1. Part B, 2026-12-08: what the tree can hold, and how the loop holds a task function
+
+The builder's five answers, ruled yes (decisions 71.2 to 71.4):
+
+1. **A kept variable** (one used after a `wait`) is a field of the
+   object the compiler makes, and starts as a value no line can read:
+   zero of a number, a sized int or a quantity; `false`; `""`; `[]`,
+   `[:]`, a list of a fixed length of its zeros; `none` for `T or
+   none`; the first case of an enum whose cases carry nothing. An
+   object, a pin or a value of the board, a function, an enum value
+   whose case carries values and a `Resource` cannot be kept: refused,
+   with "make it a parameter, or `T or none`". A parameter is always
+   kept. The page says, beside its first example: a task keeps
+   numbers, texts, lists and `or none`; anything else is a parameter
+   or a `let` at the top of the file.
+2. **The loop holds it** through `private class Steps is Waiting` and
+   `private function steps(step: take function(ms, bool) -> ms)` in
+   `library/tasks.zeno`, reached by the join when the program has a
+   task function. One closure owns the object; `going = false` only
+   works out a `wait until`'s condition, in `Steps.due`, so a condition
+   that does not hold is not a turn. The numbers below zero (`ASKS`,
+   `OVER`) and `HOLDS` are named in one place, at the top of the part.
+3. **Steps without a jump:** one dispatcher loop over `self.at`; only a
+   statement that holds a `wait` is cut.
+4. `zeno fmt`, the REPL and completion learn nothing but the printing
+   of the two forms; the editor and `--debug` work on the program as
+   written.
+5. `tools/same.py` must show that a program with no task function is
+   unchanged.
+
+Settled with them: (a) a `wait` of a time counts from the clock when
+the `wait` is reached; (b) a time below zero ends the program as
+`after` does, and what is not a time after `wait` or not a bool after
+`until` is refused by its type, in words that show both forms; (c) the
+condition of `wait until` cannot raise: a call in it that declares an
+error is refused, with the advice to wait on a variable the task sets
+inside a `try`; (d) a fault inside a step names the line as written;
+(e) a condition is worked out in the task's turn, so a task made
+earlier that makes it true is seen in the same pass, one made later in
+the next.
+
+Before the rewrite, the form it makes was written by hand
+(`b-by-hand.zeno`: three task functions) and ran the same under `zeno
+run`, the VM, C, firmware, LLVM, no collector, `--minimal`, the two
+emulated boards and nine targets. Nothing was refused.
 
 ## Decisions chapter 70, for the builder to put in `decisions.md`
 

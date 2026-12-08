@@ -241,6 +241,80 @@ private class Edges is Waiting {
     }
 }
 
+# What a `task function` is made into (decision 71): an object the
+# compiler writes, with the function's variables as fields, behind one
+# function that runs it to its next `wait`. `step(now, true)` goes on
+# and answers how long the `wait` it reached is, or ASKS for a
+# `wait until`, or OVER when the function has returned.
+# `step(now, false)` only works out the condition of the `wait until`
+# it stands at: HOLDS or ASKS. The numbers below zero are named here
+# and nowhere else.
+private let HOLDS = 0 ms
+private let ASKS = -1 ms
+private let OVER = -2 ms
+
+private class Steps is Waiting {
+    private step: function(ms, bool) -> ms
+    private delay: ms
+    private next: ms
+    private asks: bool
+    private over: bool
+
+    # A condition is worked out once in each pass, in the task's turn.
+    # One that does not hold is not a turn.
+    function due(self, now: ms) -> bool {
+        if self.over {
+            return false
+        }
+        if self.asks {
+            return self.step(now, false) == HOLDS
+        }
+        return now >= self.next
+    }
+
+    # The time of a `wait` counts from the clock when it is reached,
+    # not from when the pass began (as in 68.5).
+    function call(self, now: ms) {
+        let answer = self.step(now, true)
+        if answer == OVER {
+            self.over = true
+        } else if answer == ASKS {
+            self.asks = true
+        } else {
+            self.asks = false
+            self.delay = answer
+            self.next = time.now() + answer
+        }
+    }
+
+    function once(self) -> bool {
+        return false
+    }
+
+    # The `wait` it stands at begins anew: a time from now, a condition
+    # from the next pass. A function that has returned stays over.
+    function start(self, now: ms) {
+        if not self.asks {
+            self.next = now + self.delay
+        }
+    }
+
+    function timed(self) -> bool {
+        return not self.asks
+    }
+
+    function at(self) -> ms {
+        return self.next
+    }
+
+    # A task that waits for a condition is like one that waits for
+    # edges: the loop cannot know when it comes, so it sleeps at most
+    # 1 ms.
+    function waits(self) -> bool {
+        return not self.over
+    }
+}
+
 # One task in the loop's list, at the place its number says. `stopped`
 # is set by `Task.stop()` and once a task of `after` is called, and the
 # loop then passes over the task. Its place is never given back, in any
@@ -313,6 +387,22 @@ function after(delay: ms, do: take function()) -> Task {
         refuse(f"`tasks.after` was given a delay of {delay}, and a task cannot be due before it is made")
     }
     return add(After(delay, time.now() + delay, do))
+}
+
+# The time of `wait`, held to what a time can be: a `wait` below zero
+# ends the program, as `tasks.after` does.
+private function waited(delay: ms) -> ms {
+    if delay < 0 ms {
+        refuse(f"a task function waited {delay}, and a task cannot go on before it waits")
+    }
+    return delay
+}
+
+# What a call of a `task function` is made into: the task, due at once,
+# so the first lines of the function run in the first pass of
+# `tasks.run()`, in the order the tasks were made.
+private function steps(step: take function(ms, bool) -> ms) -> Task {
+    return add(Steps(step, 0 ms, time.now(), false, false))
 }
 
 # A queue that holds at most `size` items:
