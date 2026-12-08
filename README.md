@@ -334,6 +334,7 @@ cargo run -- build --memory examples/driver.zeno  # the same, compiled: the repo
 cargo run -- check --no-collector examples/scheduler.zeno  # check as that build would, without building
 cargo run -- build --minimal examples/primes.zeno  # the least C that runs it: 100 lines, no checks, print as printf
 cargo run -- build --minimal --no-collector examples/ring/main.zeno  # the same with no collector: the smallest C for a program with a list
+cargo run -- build --debug examples/shapes.zeno  # for gdb: `break shapes.zeno:41`, `next`, `print z_total`, a line of Zeno at a time (docs/debugging.md)
 cargo run -- build --llvm examples/shapes.zeno  # compile to LLVM IR (shapes.ll), then to ./shapes with clang
 cargo run -- build --llvm --firmware examples/sensor.zeno  # the same through LLVM, with errors as values
 cargo run -- build --llvm --no-collector --memory examples/buffer.zeno  # through LLVM with no collector: the same memory report as the C build
@@ -959,6 +960,12 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
     [`docs/convert-js.md`](docs/convert-js.md),
     [`docs/convert-java.md`](docs/convert-java.md) and chapters 62 to 65
     of [`docs/decisions.md`](docs/decisions.md))
+71. Stepping through a `.zeno` file in a debugger (done, on `main` for
+    0.10.0: `zeno build --debug` marks each statement of the C with its
+    line of Zeno and asks for `-g -Og`, so gdb, and a probe on a board,
+    step through the `.zeno` file. Nothing else in the C changes. See
+    [`docs/debugging.md`](docs/debugging.md) and 67.1 to 67.10 of
+    [`docs/decisions.md`](docs/decisions.md))
 
 What Zeno still does not have, in the order it will be built, with
 the reason for each: [`docs/missing.md`](docs/missing.md).
@@ -1009,6 +1016,7 @@ tools/targets.py    builds every example for every target and compares it with `
 tools/minimal.py    builds every example with and without `--minimal` and compares the two
 tools/board.py      builds every example for an emulated ARM Cortex-M3 and for the computer and compares the two
 tools/plain.py      builds every example as it is, as plain C, and with a C compiler that is neither GCC nor Clang, and compares the three
+tools/debug.py      builds every example with and without `--debug` and compares the two, and steps through a program with gdb on the emulated board
 boards/             a folder for each board `zeno build --board` can build for: today two, both the Cortex-M3 that QEMU emulates, one on a C library and one on its own registers
 src/error.rs        the error type every stage shares
 docs/               the design decisions, and how each stage works
