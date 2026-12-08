@@ -21499,8 +21499,17 @@ C of a statement would be taken for the next line of Zeno. Inside a
 block of C its own marks stand (61.10): a `}` in the first column ends
 each of its functions too, and a mark back there would give the rest
 of the block to the C file. A directive cannot stand after a line that
-goes on, nor in a comment; the compiler writes neither inside a
-function, but the pass makes sure.
+goes on, nor in a comment, so the pass reads each line as C reads it:
+a `/*` or a `//` inside a text or a letter is the text's. A program
+that prints `"logs/*.txt"` would otherwise seem to open a comment that
+never ends, and every mark after it, and every way back, would be
+lost without a word (plan Changes 6). A statement's mark that comes
+while a comment is open is still the mark from there on, so nothing
+stale is written after the comment ends. The test builds texts that
+hold `/*`, `*/`, `//`, a quote and a `\` at the end, and holds that
+there is one way back for each function made of statements, that
+every mark of the `.zeno` file stands inside one, and that every line
+of C inside one has its mark.
 
 **What follows.** The lines of C that close a statement holding a
 block (its `}`, what it frees, a loop's step) carry the mark of the
