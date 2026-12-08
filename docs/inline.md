@@ -433,7 +433,7 @@ kind.
   `compile`, with as many empty lines before it as the `.zeno` file
   has above it, so that Python's line numbers are the file's.
 - [`src/emit_c.rs`](../src/emit_c.rs), `c_libraries` and
-  `with_blocks_placed`: the block in the program's C, and its two
+  `with_marks_placed`: the block in the program's C, and its two
   `#line`s.
 - [`src/format.rs`](../src/format.rs), `block`: the formatter's part.
 

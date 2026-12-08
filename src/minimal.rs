@@ -844,8 +844,13 @@ pub fn assemble(parts: Parts) -> String {
     for &index in &functions {
         let Entry::Item(item) = &all[index] else { continue };
         // The first line of a function, which is all of it up to its
-        // `{`. A variable has none, and stands where it was written.
-        let first_line = item.text.split_once(" {\n").map(|(first_line, _)| first_line).filter(|line| line.ends_with(')'));
+        // `{`, or up to the mark of a `--debug` build that stands before
+        // its `{` (decision 67.2). A variable has none, and stands where
+        // it was written.
+        let first_line = match item.text.split_once("\n#line ") {
+            Some((first_line, _)) if first_line.ends_with(')') && !first_line.contains('{') => Some(first_line),
+            _ => item.text.split_once(" {\n").map(|(first_line, _)| first_line).filter(|line| line.ends_with(')')),
+        };
         if let Some(first_line) = first_line {
             if item.names.iter().any(|name| named_so_far.contains(name)) {
                 written.item(&format!("{first_line};"));

@@ -9,6 +9,9 @@
 # tools/board.py builds every example, every sample of the book and the
 # corner programs in tools/targets/ for both boards and for the
 # computer, with and without --minimal, and compares what they do.
+# tools/debug.py builds every program each way with and without
+# `--debug` and holds them to each other, and drives gdb-multiarch
+# through a program on the emulated chip (decisions 67.9).
 #
 # On a push that changes the C backend, the runtime or a board, and by
 # hand from the Actions page ("Run workflow").
@@ -26,6 +29,8 @@ on:
       - "src/board_build.rs"
       - "boards/**"
       - "tools/board.py"
+      - "tools/debug.py"
+      - "tests/debug.rs"
       - "tools/targets/**"
       - ".github/workflows/board.yml"
 
@@ -35,14 +40,14 @@ permissions:
 jobs:
   board:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
-      - name: The compiler for ARM chips, and QEMU
+      - name: The compiler for ARM chips, QEMU and gdb
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm gdb gdb-multiarch
 
       - name: Zeno
         run: cargo build --release
@@ -54,6 +59,11 @@ jobs:
           cargo test --release cortex_m3 -- --nocapture
           cargo test --release a_board_can_print
           cargo test --release a_minimal_build_prints_through
+
+      - name: Stepped through with gdb, on the computer and on the emulated chip
+        run: |
+          cargo test --release --test debug
+          python3 tools/debug.py
 
       - name: Every program, built for the board and for the computer
         run: python3 tools/board.py

@@ -215,6 +215,12 @@ fn usage() {
     println!("                           is built with no collector, as --no-collector");
     println!("                           builds it, and goes with --minimal, --release,");
     println!("                           --fast and --memory (docs/board-build.md)");
+    println!("  --debug                  with build, or test --build: a program that a");
+    println!("                           debugger such as gdb steps through a line of");
+    println!("                           the .zeno file at a time. The C compiler is");
+    println!("                           asked for -g -Og; nothing else changes. It");
+    println!("                           goes with every build that writes C");
+    println!("                           (docs/debugging.md)");
     println!("  --llvm                   with build: compile to LLVM IR in place of C,");
     println!("                           and hand that to clang. It goes with");
     println!("                           --firmware, --no-collector and --memory");
@@ -581,9 +587,17 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         eprintln!("zeno: cannot make the folder `{}` to build the tests in: {err}", folder.display());
         return None;
     }
-    let ran = build_and_run_tests(path, &folder, &name, &files, &program, &types, kind, options, &built, how, &declared);
+    // With `--debug` the program and its C are kept, in the folder this
+    // is run in, so that a test that fails can be stepped through
+    // (decision 67.6).
+    let kept = options.debug.then(|| PathBuf::from("."));
+    let out = kept.as_deref().unwrap_or(&folder);
+    let ran = build_and_run_tests(path, &folder, out, &name, &files, &program, &types, kind, options, &built, how, &declared);
     let _ = fs::remove_dir_all(&folder);
     let marks = ran?;
+    if kept.is_some() {
+        println!("Kept {name} and {name}.c for a debugger: gdb {}", how_to_run(&name));
+    }
 
     // `s` as the tests begin, `p` or `f` as each ends, `e` when all are over.
     let Some(marks) = marks.strip_prefix('s') else {
@@ -624,6 +638,7 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
 fn build_and_run_tests(
     path: &str,
     folder: &Path,
+    out: &Path,
     name: &str,
     files: &[modules::File],
     program: &ast::Program,
@@ -634,7 +649,7 @@ fn build_and_run_tests(
     how: &TestsBuilt,
     declared: &[String],
 ) -> Option<String> {
-    let program_file = folder.join(emit_c::program_file(name));
+    let program_file = out.join(emit_c::program_file(name));
     let mut flags: Vec<String> = optimise(options).iter().map(|flag| flag.to_string()).collect();
     if how.memory_report {
         flags.push("-DZENO_MEMORY_REPORT".to_string());
@@ -657,7 +672,7 @@ fn build_and_run_tests(
             let runtime = emit_c::with_pieces(&runtime, &emit_c::pieces_in_ir(&ir));
             let mut runtime = emit_c::with_board_parts(&runtime, &emit_c::board_parts_in_ir(&ir));
             runtime += &emit_llvm::tests_runtime(built, kind);
-            let (ir_file, runtime_file) = (folder.join(format!("{name}.ll")), folder.join(format!("{name}_runtime.c")));
+            let (ir_file, runtime_file) = (out.join(format!("{name}.ll")), out.join(format!("{name}_runtime.c")));
             for (file, text) in [(&ir_file, ir), (&runtime_file, runtime)] {
                 if let Err(err) = fs::write(file, text) {
                     eprintln!("zeno: cannot write `{}`: {err}", file.display());
@@ -678,7 +693,7 @@ fn build_and_run_tests(
                     return None;
                 }
             };
-            let c_file = folder.join(format!("{name}.c"));
+            let c_file = out.join(format!("{name}.c"));
             if let Err(err) = fs::write(&c_file, c) {
                 eprintln!("zeno: cannot write `{}`: {err}", c_file.display());
                 return None;
@@ -1051,16 +1066,48 @@ fn build_for_board(folder: &str, board: &board_build::Board, name: &str, c_file:
     }
 }
 
+/// Why `--debug` cannot go with the rest of the command line, if it
+/// cannot: it is for a command that builds (`zeno build`, `zeno test
+/// --build`), and for a build that writes C (decision 67.5).
+fn debug_refused(builds: bool, llvm: bool, other_language: bool) -> Option<&'static str> {
+    if !builds {
+        Some(
+            "zeno: `--debug` is an option of `zeno build` and `zeno test --build`: it makes a program that a\n      \
+             debugger steps through a line of the `.zeno` file at a time. No other command builds one",
+        )
+    } else if llvm {
+        Some(
+            "zeno: `--debug` marks the C with the lines of the `.zeno` file, and `--llvm` writes LLVM IR in\n      \
+             place of C, which has no such marks yet. Leave out `--llvm` to step through the program",
+        )
+    } else if other_language {
+        Some(
+            "zeno: `--debug` makes a compiled program that a debugger steps through. `--web` and `--target`\n      \
+             write the program in another language, which is stepped through with that language's own tools",
+        )
+    } else {
+        None
+    }
+}
+
 /// How hard the C compiler (or clang, for IR) is asked to work. `--fast`
 /// asks for `-O3`, and says that no line reads `errno` after a function
 /// of maths, so `sqrt` can be the one instruction the processor has
 /// (decision 23.1). `--minimal` asks for the smallest program, `-Os`,
 /// unless `--fast` is there too (decision 30.8).
-fn optimise(options: emit_c::Options) -> &'static [&'static str] {
-    match (options.fast, options.minimal) {
+///
+/// `--debug` asks for `-g`, and for `-Og` in place of the level, so that
+/// the program runs its lines in the order they are written and a
+/// debugger can stop on each (decision 67.5).
+fn optimise(options: emit_c::Options) -> Vec<&'static str> {
+    let flags: &[&str] = match (options.fast, options.minimal) {
         (true, _) => &["-O3", "-fno-math-errno"],
         (false, true) => &["-Os"],
         (false, false) => &["-O2"],
+    };
+    match options.debug {
+        true => ["-g", "-Og"].into_iter().chain(flags.iter().copied().filter(|flag| !flag.starts_with("-O"))).collect(),
+        false => flags.to_vec(),
     }
 }
 
@@ -1693,6 +1740,11 @@ fn main() -> ExitCode {
     // and only the parts of the runtime the program uses.
     let minimal = args.iter().any(|arg| arg == "--minimal");
     args.retain(|arg| arg != "--minimal");
+    // `--debug` marks each statement of the C with its line of Zeno, and
+    // asks the C compiler for `-g -Og`, so that a debugger steps through
+    // the `.zeno` file (decision 67.1).
+    let debug = args.iter().any(|arg| arg == "--debug");
+    args.retain(|arg| arg != "--debug");
     // `--pool 4096` and `--text-room 2048`: the size of the pool and of
     // the text room of a build with no collector (decision 56.15).
     let sizes = match (size_option(&mut args, "--pool"), size_option(&mut args, "--text-room")) {
@@ -1746,6 +1798,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    if let Some(why) = debug.then(|| debug_refused(builds(&args), llvm, web || target.is_some())).flatten() {
+        eprintln!("{why}");
+        return ExitCode::FAILURE;
+    }
     // A board is a chip, and a build for a chip has no collector (decision 51.3).
     let no_collector = no_collector || board.is_some();
     if no_collector && collector {
@@ -1761,7 +1817,7 @@ fn main() -> ExitCode {
     let built = |path: &str| {
         let (kind, options) = how_built(no_collector, firmware, release, fast, memory(path));
         let spares_checked = memory_report && !minimal && kind == emit_c::Build::NoCollector;
-        (kind, emit_c::Options { minimal, memory_report: minimal && memory_report, spares_checked, ..options })
+        (kind, emit_c::Options { minimal, memory_report: minimal && memory_report, spares_checked, debug, ..options })
     };
 
     match args.first().map(String::as_str) {
@@ -2110,6 +2166,26 @@ mod tests {
         assert_eq!(files_memory(&root.join("main.zeno").to_string_lossy()), Some(Owned));
         let root = folder("one-owned", &[("main.zeno", main), ("parts.zeno", "let n = 1\n")]);
         assert_eq!(files_memory(&root.join("main.zeno").to_string_lossy()), None);
+    }
+
+    #[test]
+    fn debug_asks_for_g_and_og_and_keeps_the_rest() {
+        let options = |fast, minimal, debug| emit_c::Options { fast, minimal, debug, ..Default::default() };
+        assert_eq!(optimise(options(false, false, false)), ["-O2"]);
+        assert_eq!(optimise(options(false, false, true)), ["-g", "-Og"]);
+        assert_eq!(optimise(options(true, false, true)), ["-g", "-Og", "-fno-math-errno"]);
+        assert_eq!(optimise(options(false, true, true)), ["-g", "-Og"]);
+        assert_eq!(optimise(options(true, true, false)), ["-O3", "-fno-math-errno"]);
+    }
+
+    #[test]
+    fn debug_is_refused_with_what_writes_no_c() {
+        assert_eq!(debug_refused(true, false, false), None);
+        let said = |builds, llvm, other| debug_refused(builds, llvm, other).expect("refused");
+        assert!(said(false, false, false).contains("an option of `zeno build` and `zeno test --build`"));
+        assert!(said(false, true, true).contains("No other command builds one"));
+        assert!(said(true, true, false).contains("`--llvm` writes LLVM IR in\n      place of C, which has no such marks yet"));
+        assert!(said(true, false, true).contains("`--web` and `--target`\n      write the program in another language"));
     }
 
     #[test]
