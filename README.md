@@ -966,6 +966,11 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
     step through the `.zeno` file. Nothing else in the C changes. See
     [`docs/debugging.md`](docs/debugging.md) and 67.1 to 67.10 of
     [`docs/decisions.md`](docs/decisions.md))
+72. Completion in the editor (done, on `main` for 0.10.0: after a dot
+    `zeno lsp` offers what the value has, and anywhere else every name
+    that can be seen there, each with its type, from the checker and
+    from nothing else. See [`docs/lsp.md`](docs/lsp.md) and 67.11 to
+    67.16 of [`docs/decisions.md`](docs/decisions.md))
 
 What Zeno still does not have, in the order it will be built, with
 the reason for each: [`docs/missing.md`](docs/missing.md).

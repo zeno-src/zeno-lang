@@ -21630,3 +21630,131 @@ workflow `board` runs `tools/debug.py` whole.
 and `marked_name`, and `with_marks_placed`, which was
 `with_blocks_placed`. `minimal.rs`: a function's first line found
 before its mark.
+
+### 67.11 Completion: the name at the cursor is a token
+
+**The rule.** To answer "what can stand here?", `zeno lsp` puts the
+name `modules::HERE` among the tokens of the open file where the
+cursor is, in place of the word the cursor touches, closes the
+brackets the lines up to the cursor left open, and loads and checks
+the program from those tokens (`modules::load_mended`). The name is
+spelt `zeno..here`. The checker notes what can stand where it meets
+it. If the file still does not parse, the answer is empty.
+
+**Why.** The line being typed does not parse, and the checker never
+sees a file that does not; 9.11 left completion out for that reason,
+and refused to guess. Mending the line keeps the rule of 9.11: the
+answer is the checker's or nothing. The name goes among the tokens and
+not into the text, so no text a program can hold sets completion off
+or is mistaken for it: the lexer never gives a name with a dot in it,
+as it never gives the names the compiler makes for itself
+(`u64..of`), and a test holds that no text makes that token. The
+lines up to the cursor and the lines after it are read apart, because
+inside a bracket the lexer writes no line breaks: a bracket left open
+would otherwise run on to the end of the file. The word the cursor
+touches is taken out, before it or after it, as an editor replaces
+it; the editor narrows the answer to what begins with that word, as
+editors do. The mistakes the editor is shown come from the text as it
+is: the mended tokens serve this answer and nothing else.
+
+### 67.12 What the checker offers
+
+**The rule.** Where it meets the name alone, the checker notes every
+name of its scopes, the nearest scope first and by name within one,
+each with its type as hover shows it; a name a nearer scope has hides
+the same name further out, and the view a check such as `is not none`
+gave a scope is the one that counts there. After a dot, `field` notes
+what the value in front has: an object's fields and methods (a
+private one only in the file that declares the class); the methods of
+a list, a text and a dict, from the checker's own tables; an enum's
+cases; what a module that comes with Zeno has, from `MODULE_MEMBERS`
+(not what only `library/files.zeno` may call); after the name of a
+number type, `max`, `min` and `wrap`; an error's `message` and `kind`;
+a library of C's functions and values. A value that may be `none` has
+nothing, and nor does a value of a type with a size (`small.`): those
+names are on the type (`u8.`). Each item has the kind the protocol
+names (field, method, function, variable, class, interface, module,
+enum, enum member).
+
+**Why.** The scopes and tables are the ones the checker reads to
+accept or refuse the same line once it is finished, so what is offered
+is what would be accepted, and a second list that could drift from
+the checker is never written. `private` keeps a name to the file it is
+written in (10.1, `kept_private`), not to the inside of its class, so
+completion follows the file. The checker refuses a dot on a value
+that may be `none`, so offering anything there would offer a mistake.
+The words of the language are not offered: an editor offers the words
+of the file already.
+
+### 67.13 A module of the program is the loader's
+
+**The rule.** After `shapes.` where the open file itself imports
+`shapes` as a module, the loader says what the module gives
+(`Loaded::reached`): the names it declares at its top, without the
+ones it keeps to itself; the checker says the type of each, under its
+full name. After `from shapes import area`, `shapes.` offers nothing,
+and `area` is offered where a name can stand, as the file writes it.
+A module the file imports whole is offered as a module. For an answer,
+the part of a module that comes with Zeno and is written in Zeno is
+read whether or not the file spells one of its names yet, so `math.`
+offers `hypot` with what it takes.
+
+**Why.** The loader turns `shapes.area` into the one name
+`shapes.area` before the checker sees it, and refuses a name the
+module lacks, so with the name at the cursor the whole load failed.
+The loader is where a module's names are known for this file: which
+modules it imports, under which names, and what each keeps private.
+The checker keeps the types. The part of a library written in Zeno is
+read only when a file spells one of its names, which a file that is
+still typing the name does not do yet.
+
+### 67.14 The modules that come with Zeno are one table
+
+**The rule.** What each module that comes with Zeno has, and the type
+of each, is one table, `MODULE_MEMBERS`, which `module_member` reads,
+and so does completion. It was a `match` of 88 arms. A test holds
+that every pair of a module and a name of the table is taken exactly
+when it is a row, and that what the targets are asked for is in it.
+`lower::module_members` stays a list of its own.
+
+**Why.** Completion needs the names, and a `match` cannot be asked for
+them; a second list beside it would drift. The change was a commit of
+its own, before any code of completion, with no type and no word of a
+message changed, held by the whole `cargo test` and by `tools/same.py`.
+`lower::module_members` answers another question, what a target of
+another language is asked to have: it leaves out `board`, `web`, the
+bridges and `program.run`, which no target has, and a target refuses
+`program.run` with a message of its own. Making it a flag of the
+table would tie the two questions together for no gain.
+
+### 67.15 What an answer looks like
+
+**The rule.** The server says it can (`completionProvider`), asked by
+a `.` as well as by the editor's own key, with nothing worked out
+later for one item (`resolveProvider` off). Each item has its name as
+`label`, its kind, its type as `detail`, and a `sortText` that keeps
+the order the checker gave: the nearest first.
+
+**Why.** The type is what hover shows, so the two never disagree. An
+editor sorts by `label` unless told otherwise, which would put a name
+at the top of the file before the parameter that hides it.
+
+### 67.16 Left for later
+
+- Completion in a file that cannot be mended.
+- The words of the language.
+- The parameters of a call shown as it is typed.
+- The parameters and result of a built-in method, in hover and
+  completion alike: today both say "a function", and both change
+  together when they do.
+- After a dot on a pin, a ticker, a serial port and the other values
+  of the board: their names are in arms of `field` that are not tables
+  yet.
+
+**How it is built.** `lsp.rs`: `Server::completion`, `mended`,
+`protocol_kind`. `modules.rs`: `HERE`, `load_mended`, `Reached`, and
+the branch of `Renamer::expr` that meets the name after a module.
+`lexer.rs`: `lex_after`. `checker.rs`: `Completion`, `Item`,
+`ItemKind`, `note_scope`, `note_members`, `kind_of`, `hover_shown`,
+`signature_shown`, and `MODULE_MEMBERS`. `editors/talk.py` asks for a
+completion and prints both sides.

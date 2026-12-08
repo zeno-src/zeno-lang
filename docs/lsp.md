@@ -2,12 +2,14 @@
 
 `zeno lsp` lets an editor show the mistakes in a Zeno file as you
 type, lay the file out when you save, jump to where a name was
-declared, and show what a name is. This page says what it does,
+declared, show what a name is, and offer what can stand where the
+cursor is. This page says what it does,
 how to watch it work with no editor at all, and walks through
 `src/lsp.rs` and `src/json.rs`.
 
 Setting up your editor is in [`editors/README.md`](../editors/README.md).
-The decisions are 9.10 to 9.13 in [`decisions.md`](decisions.md).
+The decisions are 9.10 to 9.13, and 67.11 to 67.16 for completion, in
+[`decisions.md`](decisions.md).
 
 ## What it is
 
@@ -28,6 +30,7 @@ editor underlines is exactly what `zeno check` would print.
 | lay this file out | answers with the file as `zeno format` writes it |
 | where is this name declared? | answers with the file and the line of its declaration |
 | what is this name? | answers with the name and its type, such as `count: int` |
+| what can stand here? (a dot was typed, or the editor's key for it pressed) | answers with each name that can, its kind and its type |
 | anything else that wants an answer | says it has no answer to that |
 
 The two questions about a name are answered for variables,
@@ -89,8 +92,20 @@ Reading it from the top:
 6. **`definition`.** The same place, and the other question: where
    was it declared? On line 31, the line with the `let`.
 
-After that the script spoils the layout and asks for the file to be
-laid out, which the last lines of its output show.
+Then the script types `let word = "zeno"` and `print(word.`, a line
+that does not parse yet, and asks `textDocument/completion` at the
+place after the dot. The server answers with the methods of a text:
+
+```
+<-- {"jsonrpc": "2.0", "id": 6, "result": {"isIncomplete": false, "items": [
+     {"label": "upper", "kind": 2, "detail": "a function", "sortText": "00000"},
+     {"label": "lower", "kind": 2, "detail": "a function", "sortText": "00001"}, ...]}}
+```
+
+`kind` 2 is a method, as the protocol numbers kinds, and `sortText`
+keeps the order the server gave. After that the script spoils the
+layout and asks for the file to be laid out, which the last lines of
+its output show.
 
 A message with an `id` is a request and gets an answer with the same
 `id`. A message with none is a notification, and gets none.
@@ -267,6 +282,51 @@ function twice(count: int) -> int {
 the `count` in the third line goes to the parameter, because that is
 what the checker looked up.
 
+### What can stand here
+
+An editor asks `textDocument/completion` when a dot is typed, and when
+the person presses its key for it. The line being typed does not
+parse, and the checker never sees a file that does not parse. So the
+server makes it parse, in the tokens and not in the text:
+
+1. `mended` reads the lines up to the cursor's and the lines after it
+   apart, so that a bracket left open stops at the end of its line.
+2. It puts `modules::HERE` where the cursor is, in place of the word
+   the cursor touches (`port.wr` gives `port.` and the name). The name
+   is spelt `zeno..here`, and the lexer never gives a name with a dot
+   in it, so no program can write it.
+3. It closes the brackets the lines up to the cursor left open.
+4. `modules::load_mended` loads the program from those tokens, and the
+   checker checks it. If it still does not parse, there is no answer.
+
+The checker notes what it finds where it meets the name, in
+`Types::completion`:
+
+```rust
+ExprKind::Name(name) if name == crate::modules::HERE => {
+    self.note_scope(env);
+    Ty::Invalid
+}
+```
+
+`note_scope` walks the scopes from the nearest outward, as `env.get`
+does, so a parameter that hides a variable at the top is the one that
+is offered. After a dot, `field`, the one function that works out the
+type of `object.name`, calls `note_members`, which reads the same
+declarations and tables `field` reads: the fields and methods of the
+class, `STR_METHODS` and its fellows, `MODULE_MEMBERS`.
+
+A module of the program is the loader's, not the checker's: the loader
+turns `shapes.area` into the one name `shapes.area`, and refuses a name
+the module does not have. So after `shapes.` the loader says what the
+module gives (`Loaded::reached`), without what it keeps to itself, and
+the checker says the type of each. The loader also says which names
+the file imports with `from`, so that `area` is offered as the file
+writes it, and not as `shapes.area`.
+
+Nothing of this changes what the editor is shown as mistakes: those
+come from the text as it is, in `publish`.
+
 ### Where a mistake is
 
 The checker gives a line and a column, both from 1, counted in
@@ -287,7 +347,12 @@ checker gives only where a mistake starts.
 - **Names in other places than code.** A type after a colon
   (`p: Point`), a case in a `match`, and a name inside an `f"..."`
   text get no answer either.
-- **Completion and rename** (9.11).
+- **Rename and every use of a name** (9.11, next: 13.6).
+- **Completion in a file that cannot be mended**, the words of the
+  language, the parameters of a call shown as it is typed, and the
+  parameters and result of a built-in method (it shows "a function",
+  in hover and completion alike). After a dot on a pin, a ticker or
+  another value of the board, nothing is offered yet.
 - **Colours from the server.** A grammar in the editor does that
   (9.13).
 - **Changes sent piece by piece.** The editor sends the whole text
@@ -318,6 +383,10 @@ checker gives only where a mistake starts.
    `a_program_in_several_files_is_checked_from_the_editor_s_text`.
    `shapes.zeno` in it is on no disk. Which three lines of the server
    make that work?
+6. In `editors/talk.py`, change the line being typed to
+   `print(word.up`. What does the server offer now, and why is it the
+   same list? (Who narrows it to `upper`?) Then change it to
+   `let = word.`. Why is there no answer at all?
 6. Add a method to `handle`: answer `textDocument/references` with
    every place the name under the cursor is used. `Types::uses()` has
    all of them: the ones you want have the same `declared` as the one
