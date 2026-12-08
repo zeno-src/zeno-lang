@@ -86,6 +86,148 @@ pub fn run_ending(program: &Program, capture: bool, outside: Outside) -> Ran {
     })
 }
 
+/// Run `work` on a thread with the interpreter's deep stack, and give
+/// back what it gives. `zeno repl` runs on one: what it checks nests a
+/// block deeper with each entry (13.4).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(STACK_SIZE)
+            .spawn_scoped(scope, work)
+            .expect("could not start the interpreter thread")
+            .join()
+            .expect("the interpreter crashed")
+    })
+}
+
+/// `zeno repl` (13.4): one interpreter that runs a program a piece at a
+/// time, an entry at a time. (`Session` is a page's program that stays.) Each entry runs in a scope inside the one before, as it is
+/// checked: in a block inside the block of the entry before.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Entries {
+    interpreter: Interpreter,
+    env: Env,
+    /// The resources the entries hold, with the scope each is in: they
+    /// live to the end of the session, as at the top of a file they
+    /// live to its end (59.1), and are released then, the last first.
+    held: Vec<(String, Env, Span)>,
+}
+
+/// How an entry went.
+#[cfg(not(target_arch = "wasm32"))]
+pub enum Entered {
+    /// It ran to its end; the value of its last line when that line is
+    /// an expression and was asked for.
+    Done(Option<Value>),
+    /// The statement at `at` (counted in the order `ast::flat` gives)
+    /// stopped with an error nobody caught. What ran before it is done.
+    Failed { at: usize, error: Error },
+    /// `program.exit` was called, with this number.
+    Exited(u8),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Entries {
+    /// With `capture`, what is printed is kept for `printed`, as the
+    /// tests of a whole program keep it.
+    pub fn new(capture: bool, outside: Outside) -> Entries {
+        let interpreter = Interpreter {
+            output: capture.then(String::new),
+            warned: String::new(),
+            depth: 0,
+            board: Box::new(Board::new()),
+            page: Page::simulated(outside.page.as_deref()),
+            outside,
+            ticks: 0,
+            turn_began: 0.0,
+            top: None,
+        };
+        Entries { interpreter, env: Scope::child(&builtins::globals()), held: Vec::new() }
+    }
+
+    /// Open the scope the next entry runs in, inside the last one.
+    pub fn open(&mut self) {
+        self.env = Scope::child(&self.env);
+    }
+
+    /// Run statements that were checked, in the scope opened last: the
+    /// functions, classes and enums are declared first, as in a block,
+    /// and then each statement runs. With `value`, the last statement,
+    /// if it is an expression, is worked out and given back.
+    ///
+    /// The statements are a flat list: what follows the `let` of a
+    /// resource is more of the list, and the `Scoped` the checker made
+    /// of it stands right after that `let`, with nothing in it, to say
+    /// that the resource is held to the end of the session. A `Scoped`
+    /// is not counted in `Entered::Failed::at`.
+    pub fn enter(&mut self, statements: &[Stmt], value: bool) -> Entered {
+        let env = self.env.clone();
+        if let Err(control) = self.interpreter.hoist(statements, &env) {
+            return self.failed(0, control);
+        }
+        let counted = statements.iter().filter(|statement| !matches!(statement.kind, StmtKind::Scoped { .. })).count();
+        let last = counted.saturating_sub(1);
+        let mut at = 0;
+        let mut shown = None;
+        for statement in statements {
+            if let StmtKind::Scoped { name, .. } = &statement.kind {
+                self.held.push((name.clone(), env.clone(), statement.span));
+                continue;
+            }
+            let ran = match (&statement.kind, value && at == last) {
+                (StmtKind::Expr(expr), true) => match self.interpreter.eval(expr, &env) {
+                    Ok(Value::None) => Ok(None),
+                    Ok(value) => Ok(Some(value)),
+                    Err(control) => Err(control),
+                },
+                _ => self.interpreter.exec(statement, &env).map(|()| None),
+            };
+            match ran {
+                Ok(value) => shown = value,
+                Err(control) => return self.failed(at, control),
+            }
+            at += 1;
+        }
+        Entered::Done(shown)
+    }
+
+    fn failed(&mut self, at: usize, control: Control) -> Entered {
+        match exited() {
+            Some(status) => Entered::Exited(status),
+            None => Entered::Failed { at, error: ops::escaped(control) },
+        }
+    }
+
+    /// What was printed since this was last asked, when it is kept.
+    /// What `program.warn` wrote is kept apart (`warned`), as a run of a
+    /// whole program keeps it.
+    pub fn printed(&mut self) -> String {
+        self.interpreter.output.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Print a line as the program prints one.
+    pub fn print(&mut self, line: &str) {
+        self.interpreter.write_line(line);
+    }
+
+    /// The end of the session: what the entries hold is released, the
+    /// last first, and another language started beside it is told.
+    pub fn end(&mut self) -> Entered {
+        let mut ended = Entered::Done(None);
+        while let Some((name, env, span)) = self.held.pop() {
+            if let Err(control) = self.interpreter.release(&name, &env, span) {
+                ended = self.failed(0, control);
+                if matches!(ended, Entered::Exited(_)) {
+                    break;
+                }
+            }
+        }
+        crate::bridge::close();
+        ended
+    }
+}
+
 /// One test, after it was run: its name, and what went wrong if
 /// anything did.
 pub struct Tested {

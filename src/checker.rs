@@ -4226,10 +4226,14 @@ impl Checker {
         let statements = ast::flat(statements);
         // What each statement has above it in the block: the variables
         // that a function or class written there is allowed to use.
+        // Only a declaration reads it: the others share an empty list, so
+        // that a block of many lines is not copied once for each line.
         let mut lets: Vec<String> = Vec::new();
         let mut above: Vec<Rc<[String]>> = Vec::new();
+        let none: Rc<[String]> = Rc::from(Vec::new());
         for statement in &statements {
-            above.push(Rc::from(lets.as_slice()));
+            let declares = matches!(statement.kind, StmtKind::Function(_) | StmtKind::Class(_) | StmtKind::Enum(_));
+            above.push(if declares { Rc::from(lets.as_slice()) } else { none.clone() });
             match &statement.kind {
                 StmtKind::Let { name, .. } | StmtKind::Const { name, .. } => lets.push(name.clone()),
                 StmtKind::Receive { places, .. } => lets.extend(places.iter().filter_map(Place::declared).cloned()),
