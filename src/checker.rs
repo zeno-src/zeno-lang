@@ -2276,101 +2276,109 @@ fn globals() -> Env {
     env
 }
 
+/// What each module that comes with Zeno has, and the type of each:
+/// `math.sqrt` is a function, `math.pi` a float. `module_member` reads
+/// it, and so does completion in an editor (13.5), so one list says
+/// both what a module has and what each name is.
+const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
+    ("math", "pi", Ty::Float),
+    ("math", "sqrt", Ty::Builtin("sqrt")),
+    ("math", "floor", Ty::Builtin("floor")),
+    ("math", "ceil", Ty::Builtin("ceil")),
+    ("math", "e", Ty::Float),
+    ("math", "round", Ty::Builtin("round")),
+    ("math", "sin", Ty::Builtin("sin")),
+    ("math", "cos", Ty::Builtin("cos")),
+    ("math", "tan", Ty::Builtin("tan")),
+    ("math", "asin", Ty::Builtin("asin")),
+    ("math", "acos", Ty::Builtin("acos")),
+    ("math", "atan", Ty::Builtin("atan")),
+    ("math", "atan2", Ty::Builtin("atan2")),
+    ("math", "exp", Ty::Builtin("exp")),
+    ("math", "log", Ty::Builtin("log")),
+    ("math", "log2", Ty::Builtin("log2")),
+    ("math", "log10", Ty::Builtin("log10")),
+    ("time", "sleep", Ty::Builtin("sleep")),
+    ("time", "now", Ty::Builtin("now")),
+    ("files", "read", Ty::Builtin("files.read")),
+    ("files", "write", Ty::Builtin("files.write")),
+    ("files", "read_bytes", Ty::Builtin("files.read_bytes")),
+    ("files", "write_bytes", Ty::Builtin("files.write_bytes")),
+    ("files", "append", Ty::Builtin("files.append")),
+    ("files", "exists", Ty::Builtin("files.exists")),
+    ("files", "remove", Ty::Builtin("files.remove")),
+    ("files", "list", Ty::Builtin("files.list")),
+    ("files", "make_folder", Ty::Builtin("files.make_folder")),
+    // What a `Reader` and a `Writer` of library/files.zeno are made
+    // of, and no program can name (decision 59.6).
+    ("files", "handle_open", Ty::Builtin("files.handle_open")),
+    ("files", "handle_line", Ty::Builtin("files.handle_line")),
+    ("files", "handle_bytes", Ty::Builtin("files.handle_bytes")),
+    ("files", "handle_write", Ty::Builtin("files.handle_write")),
+    ("files", "handle_write_bytes", Ty::Builtin("files.handle_write_bytes")),
+    ("files", "handle_close", Ty::Builtin("files.handle_close")),
+    ("program", "arguments", Ty::Builtin("program.arguments")),
+    ("program", "run", Ty::Builtin("program.run")),
+    ("program", "exit", Ty::Builtin("program.exit")),
+    ("program", "environment", Ty::Builtin("program.environment")),
+    ("program", "warn", Ty::Builtin("program.warn")),
+    ("python", "module", Ty::Builtin("python.module")),
+    ("python", "copy", Ty::Builtin("python.copy")),
+    ("node", "module", Ty::Builtin("node.module")),
+    ("node", "global", Ty::Builtin("node.global")),
+    ("node", "new", Ty::Builtin("node.new")),
+    ("node", "copy", Ty::Builtin("python.copy")),
+    ("java", "type", Ty::Builtin("java.type")),
+    ("java", "jar", Ty::Builtin("java.jar")),
+    ("java", "copy", Ty::Builtin("python.copy")),
+    ("ruby", "require", Ty::Builtin("ruby.require")),
+    ("ruby", "constant", Ty::Builtin("ruby.constant")),
+    ("ruby", "symbol", Ty::Builtin("ruby.symbol")),
+    ("ruby", "copy", Ty::Builtin("python.copy")),
+    ("php", "type", Ty::Builtin("php.type")),
+    ("php", "callable", Ty::Builtin("php.callable")),
+    ("php", "constant", Ty::Builtin("php.constant")),
+    ("php", "require", Ty::Builtin("php.require")),
+    ("php", "variable", Ty::Builtin("php.variable")),
+    ("php", "copy", Ty::Builtin("python.copy")),
+    ("lua", "require", Ty::Builtin("lua.require")),
+    ("lua", "global", Ty::Builtin("lua.global")),
+    ("lua", "copy", Ty::Builtin("python.copy")),
+    ("csharp", "type", Ty::Builtin("csharp.type")),
+    ("csharp", "assembly", Ty::Builtin("csharp.assembly")),
+    ("csharp", "copy", Ty::Builtin("python.copy")),
+    ("c", "library", Ty::Builtin("c.library")),
+    ("json", "parse", Ty::Builtin("json.parse")),
+    ("json", "write", Ty::Builtin("json.write")),
+    ("web", "element", Ty::Builtin("web.element")),
+    ("web", "elements", Ty::Builtin("web.elements")),
+    ("web", "create", Ty::Builtin("web.create")),
+    ("web", "after", Ty::Builtin("web.after")),
+    ("web", "on_key", Ty::Builtin("web.on_key")),
+    ("web", "every", Ty::Builtin("web.every")),
+    ("web", "save", Ty::Builtin("web.save")),
+    ("web", "load", Ty::Builtin("web.load")),
+    ("web", "forget", Ty::Builtin("web.forget")),
+    ("web", "fetch", Ty::Builtin("web.fetch")),
+    ("web", "post", Ty::Builtin("web.post")),
+    ("board", "led", Ty::Pin),
+    ("board", "pin", Ty::Builtin("pin")),
+    ("board", "register", Ty::Builtin("register")),
+    ("board", "input_pin", Ty::Builtin("input_pin")),
+    ("board", "pull_up", Ty::Pull),
+    ("board", "pull_down", Ty::Pull),
+    ("board", "serial", Ty::Builtin("serial")),
+    ("board", "analog_pin", Ty::Builtin("analog_pin")),
+    ("board", "pwm_pin", Ty::Builtin("pwm_pin")),
+    ("board", "ticker", Ty::Builtin("ticker")),
+    ("board", "rising", Ty::Edge),
+    ("board", "falling", Ty::Edge),
+    ("board", "either", Ty::Edge),
+];
+
 /// The type of `module.name`, for the built-in modules.
 fn module_member(module: &str, name: &str) -> Option<Ty> {
-    Some(match (module, name) {
-        ("math", "pi") => Ty::Float,
-        ("math", "sqrt") => Ty::Builtin("sqrt"),
-        ("math", "floor") => Ty::Builtin("floor"),
-        ("math", "ceil") => Ty::Builtin("ceil"),
-        ("math", "e") => Ty::Float,
-        ("math", "round") => Ty::Builtin("round"),
-        ("math", "sin") => Ty::Builtin("sin"),
-        ("math", "cos") => Ty::Builtin("cos"),
-        ("math", "tan") => Ty::Builtin("tan"),
-        ("math", "asin") => Ty::Builtin("asin"),
-        ("math", "acos") => Ty::Builtin("acos"),
-        ("math", "atan") => Ty::Builtin("atan"),
-        ("math", "atan2") => Ty::Builtin("atan2"),
-        ("math", "exp") => Ty::Builtin("exp"),
-        ("math", "log") => Ty::Builtin("log"),
-        ("math", "log2") => Ty::Builtin("log2"),
-        ("math", "log10") => Ty::Builtin("log10"),
-        ("time", "sleep") => Ty::Builtin("sleep"),
-        ("time", "now") => Ty::Builtin("now"),
-        ("files", "read") => Ty::Builtin("files.read"),
-        ("files", "write") => Ty::Builtin("files.write"),
-        ("files", "read_bytes") => Ty::Builtin("files.read_bytes"),
-        ("files", "write_bytes") => Ty::Builtin("files.write_bytes"),
-        ("files", "append") => Ty::Builtin("files.append"),
-        ("files", "exists") => Ty::Builtin("files.exists"),
-        ("files", "remove") => Ty::Builtin("files.remove"),
-        ("files", "list") => Ty::Builtin("files.list"),
-        ("files", "make_folder") => Ty::Builtin("files.make_folder"),
-        // What a `Reader` and a `Writer` of library/files.zeno are made
-        // of, and no program can name (decision 59.6).
-        ("files", "handle_open") => Ty::Builtin("files.handle_open"),
-        ("files", "handle_line") => Ty::Builtin("files.handle_line"),
-        ("files", "handle_bytes") => Ty::Builtin("files.handle_bytes"),
-        ("files", "handle_write") => Ty::Builtin("files.handle_write"),
-        ("files", "handle_write_bytes") => Ty::Builtin("files.handle_write_bytes"),
-        ("files", "handle_close") => Ty::Builtin("files.handle_close"),
-        ("program", "arguments") => Ty::Builtin("program.arguments"),
-        ("program", "run") => Ty::Builtin("program.run"),
-        ("program", "exit") => Ty::Builtin("program.exit"),
-        ("program", "environment") => Ty::Builtin("program.environment"),
-        ("program", "warn") => Ty::Builtin("program.warn"),
-        ("python", "module") => Ty::Builtin("python.module"),
-        ("python", "copy") => Ty::Builtin("python.copy"),
-        ("node", "module") => Ty::Builtin("node.module"),
-        ("node", "global") => Ty::Builtin("node.global"),
-        ("node", "new") => Ty::Builtin("node.new"),
-        ("node", "copy") => Ty::Builtin("python.copy"),
-        ("java", "type") => Ty::Builtin("java.type"),
-        ("java", "jar") => Ty::Builtin("java.jar"),
-        ("java", "copy") => Ty::Builtin("python.copy"),
-        ("ruby", "require") => Ty::Builtin("ruby.require"),
-        ("ruby", "constant") => Ty::Builtin("ruby.constant"),
-        ("ruby", "symbol") => Ty::Builtin("ruby.symbol"),
-        ("ruby", "copy") => Ty::Builtin("python.copy"),
-        ("php", "type") => Ty::Builtin("php.type"),
-        ("php", "callable") => Ty::Builtin("php.callable"),
-        ("php", "constant") => Ty::Builtin("php.constant"),
-        ("php", "require") => Ty::Builtin("php.require"),
-        ("php", "variable") => Ty::Builtin("php.variable"),
-        ("php", "copy") => Ty::Builtin("python.copy"),
-        ("lua", "require") => Ty::Builtin("lua.require"),
-        ("lua", "global") => Ty::Builtin("lua.global"),
-        ("lua", "copy") => Ty::Builtin("python.copy"),
-        ("csharp", "type") => Ty::Builtin("csharp.type"),
-        ("csharp", "assembly") => Ty::Builtin("csharp.assembly"),
-        ("csharp", "copy") => Ty::Builtin("python.copy"),
-        ("c", "library") => Ty::Builtin("c.library"),
-        ("json", "parse") => Ty::Builtin("json.parse"),
-        ("json", "write") => Ty::Builtin("json.write"),
-        ("web", "element") => Ty::Builtin("web.element"),
-        ("web", "elements") => Ty::Builtin("web.elements"),
-        ("web", "create") => Ty::Builtin("web.create"),
-        ("web", "after") => Ty::Builtin("web.after"),
-        ("web", "on_key") => Ty::Builtin("web.on_key"),
-        ("web", "every") => Ty::Builtin("web.every"),
-        ("web", "save") => Ty::Builtin("web.save"),
-        ("web", "load") => Ty::Builtin("web.load"),
-        ("web", "forget") => Ty::Builtin("web.forget"),
-        ("web", "fetch") => Ty::Builtin("web.fetch"),
-        ("web", "post") => Ty::Builtin("web.post"),
-        ("board", "led") => Ty::Pin,
-        ("board", "pin") => Ty::Builtin("pin"),
-        ("board", "register") => Ty::Builtin("register"),
-        ("board", "input_pin") => Ty::Builtin("input_pin"),
-        ("board", "pull_up") | ("board", "pull_down") => Ty::Pull,
-        ("board", "serial") => Ty::Builtin("serial"),
-        ("board", "analog_pin") => Ty::Builtin("analog_pin"),
-        ("board", "pwm_pin") => Ty::Builtin("pwm_pin"),
-        ("board", "ticker") => Ty::Builtin("ticker"),
-        ("board", "rising") | ("board", "falling") | ("board", "either") => Ty::Edge,
-        _ => return None,
-    })
+    MODULE_MEMBERS.iter().find(|(of, member, _)| *of == module && *member == name).map(|(.., ty)| ty.clone())
 }
 
 /// The message for `math.nothing`. A name of the part of a module that
@@ -11961,6 +11969,30 @@ mod tests {
     fn check(source: &str, strict: bool) -> Vec<String> {
         let program = parser::parse(lexer::lex(source).expect("lexing failed")).expect("parsing failed");
         super::check(&program, strict).into_iter().map(|error| error.message).collect()
+    }
+
+    /// `module_member` reads `MODULE_MEMBERS` and nothing else: of every
+    /// module and every name the table has, a pair is taken exactly when
+    /// it is a row. What the targets are asked for (`lower.rs`) is a
+    /// part of it.
+    #[test]
+    fn a_module_has_the_names_of_its_table_and_no_others() {
+        use std::collections::BTreeSet;
+        use super::{module_member, MODULE_MEMBERS};
+        let modules: BTreeSet<&str> = MODULE_MEMBERS.iter().map(|(module, ..)| *module).collect();
+        let names: BTreeSet<&str> = MODULE_MEMBERS.iter().map(|(_, name, _)| *name).collect();
+        let rows: BTreeSet<(&str, &str)> = MODULE_MEMBERS.iter().map(|(module, name, _)| (*module, *name)).collect();
+        assert_eq!(rows.len(), MODULE_MEMBERS.len(), "a row is written twice");
+        for module in &modules {
+            for name in &names {
+                assert_eq!(module_member(module, name).is_some(), rows.contains(&(*module, *name)), "{module}.{name}");
+            }
+        }
+        for module in &modules {
+            for name in crate::lower::module_members(module).unwrap_or_default() {
+                assert!(rows.contains(&(*module, *name)), "{module}.{name} is asked of the targets and is not in the table");
+            }
+        }
     }
 
     /// The messages the checker gives for a program.
