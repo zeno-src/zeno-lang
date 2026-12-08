@@ -22412,12 +22412,14 @@ and now a task that waits cover what programs asked of them. They are
 looked at again only if a program written with 0.12.0 cannot be
 written without them.
 
-### 70.4 Three small rows go into 0.11.0, and no more
+### 70.4 Two small rows go into 0.11.0, and no more
 
-**The rule.** `Reply.cases`, an enum case as a key, and
-`time.ticks()` join 0.11.0. Every other row waits.
+**The rule.** `Reply.cases` and `time.ticks()` join 0.11.0. Every
+other row waits. An enum case as a key of a dict was planned too and
+was struck: it is a new kind of key in every runtime, and a list
+indexed by `int(case)` does its work today.
 
-**Why.** All three are asked for by firmware, none needs a word, and
+**Why.** Both are asked for by firmware, neither needs a word, and
 each is small. A release that keeps taking rows is never checked;
 0.9.0 stood open for two weeks.
 

@@ -1,4 +1,4 @@
-# The plan after tasks: three small rows, then a task that waits
+# The plan after tasks: two small rows, then a task that waits
 
 This page builds nothing. It says what is built after
 [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md), in what order,
@@ -15,7 +15,7 @@ branches). "How the work is done", "The rules every part keeps" and
 | | Part | Asked for with | Version | Chapter |
 |---|---|---|---|---|
 | A1 | Every case of an enum | `Reply.cases` | 0.11.0 | 69 |
-| A2 | An enum case as the key of a dict | `dict[Reply, int]` | 0.11.0 | 69 |
+| ~~A2~~ | ~~An enum case as the key of a dict~~ (struck) | `dict[Reply, int]` | later | |
 | A3 | The clock as a whole number | `time.ticks()` | 0.11.0 | 72 |
 | B | A task that waits in the middle (14.2) | `task function`, `wait` | 0.12.0 | 71 |
 | C | The layout of an object | a word on the class | 0.13.0 | later |
@@ -35,27 +35,25 @@ commit, `trial.yml` green on Windows and macOS on that exact commit,
 the notes with the counts, the book and the site up to date. The
 builder tells the planner before each tag.
 
-## Part A: three rows of `missing.md` that need no word
+## Part A: rows of `missing.md` that need no word
 
 **A1** is ruled (the eight points sent on 2026-12-08).
 
-**A2. An enum case as a key.** `missing.md` part 3: "Enum cases, once
-they can be numbers". They can (chapter 35). Settled here:
-
-1. Only an enum whose cases carry nothing, as in A1. A generic enum
-   and one with a case that carries values are refused at the type,
-   in words that say why: a key must be one value, and such a case is
-   not one until it is given its values.
-2. `[Reply.Ack: 1, Reply.Nak: 2]` is a `dict[Reply, int]`. `in`,
-   `[ ]`, `get`, `keys`, a `for` over it, `len`, and printing it (the
-   case's name, as a case prints) work as for a `str` key. The order
-   is the order put in, as for every dict.
-3. Two enums are two key types: a `dict[Reply, int]` asked with a
-   case of another enum is refused by its type, also when their
-   numbers are the same.
-4. With no collector the key is a number in the dict: nothing is
-   owned by it. Builder shows the C first if it is otherwise.
-5. A float as a key stays refused (missing.md: leave).
+**A2. An enum case as a key: struck (Changes 19).** The page took
+it for a small row that needs no runtime. Building showed otherwise:
+printing a dict, `keys()`, a `for` over it and the message for a key
+that is not there are done by each runtime from the value, not from
+the type, so it is a third kind of key in sixteen runtimes (the
+interpreter, the VM, the C runtime that C and LLVM builds share, and
+the twelve target runtimes), each held to the rule that a program
+using nothing new has its runtime byte for byte. What it gives is
+small: a list indexed by `int(case)`, made from `Reply.cases`, does the
+work today, and is how a board would write it anyway. The design is
+kept for the day it is built: the key is the enum and the case's
+number; C and LLVM keep the pointer to the case's one fixed value,
+hashed and compared by its number, with the enum's own function to
+show it; `keys()` gives the case back. Later, with the next change
+that touches every runtime's dict.
 
 **A3. `time.ticks()`.** `time.now()` is a float of milliseconds; a
 board counts whole ticks. Settled here:
@@ -263,12 +261,14 @@ and now a task that waits cover what programs asked of them. They are
 looked at again only if a program written with 0.12.0 cannot be
 written without them.
 
-### 70.4 Three small rows go into 0.11.0, and no more
+### 70.4 Two small rows go into 0.11.0, and no more
 
-**The rule.** `Reply.cases`, an enum case as a key, and
-`time.ticks()` join 0.11.0. Every other row waits.
+**The rule.** `Reply.cases` and `time.ticks()` join 0.11.0. Every
+other row waits. An enum case as a key of a dict was planned too and
+was struck: it is a new kind of key in every runtime, and a list
+indexed by `int(case)` does its work today.
 
-**Why.** All three are asked for by firmware, none needs a word, and
+**Why.** Both are asked for by firmware, neither needs a word, and
 each is small. A release that keeps taking rows is never checked;
 0.9.0 stood open for two weeks.
 

@@ -64,7 +64,7 @@ compiled program and the message on `assert`. The other tools of item
 the module `tasks`, are planned in
 [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md), and chapter 66
 of the decisions says why they come next.
-What comes after them (three small rows for 0.11.0, a task that waits
+What comes after them (two small rows for 0.11.0, a task that waits
 in the middle as 0.12.0, then the layout of an object) is planned in
 [`plan-after-tasks.md`](plan-after-tasks.md), with its reasons in
 chapter 70.
@@ -139,7 +139,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | **Unions** other than `or none` (1.13) | Python, TypeScript | Leave. An enum that carries data is the one way |
 | **Text over several lines, text that repeats (`"-" * 20`), an item counted from the end (`xs[-1]`)** | Python, mostly | Small. Text over several lines is worth having. The other two have a way already (`slice`, `len`) |
 | **A set** | Python, Java, Rust, C++, JavaScript | A dict of `true` does the work. Write it in Zeno once item 1 is done |
-| **A key of a dict that is not a str or an int**: an enum case, a float | All | Enum cases, once they can be numbers. Floats: leave |
+| **A key of a dict that is not a str or an int**: an enum case, a float | All | Enum cases: later, with the next change that touches every runtime's dict. It is a third kind of key in sixteen runtimes (the interpreter, the VM, the C runtime, twelve targets), since each prints a dict and gives its keys from the value; the design is kept in [`plan-after-tasks.md`](plan-after-tasks.md) (A2). Today a list indexed by `int(case)`, made from `Reply.cases`, does the work ([`enum-numbers.md`](enum-numbers.md)). Floats: leave |
 | **A second name for a type** (`type Volts = float`) | C, C++, Rust, Go | Leave. Units do this job better |
 | ~~**A named function inside a function, in a build**; a method as a value; a default that is not written out~~ | | **Done** in 0.8.0: [`inner-functions.md`](inner-functions.md), [`method-values.md`](method-values.md). Two functions inside that call each other and use variables around them are left (56.18) |
 | ~~**More than one thing at a time**: tasks that take turns~~; threads, `async` and `await`, channels | All seven, each its own way | **Done** for 0.11.0 as the one model a board can run: tasks that take turns, with a queue between them (`import tasks`, [`tasks.md`](tasks.md), chapter 68). A task that waits in the middle (14.2) is built as 0.12.0 (70.2). Left, and not built (70.3): **`tasks.when` with no collector**, which needs a value two may hold (68.9); **a task's place used again**, which needs a function to give up an item of a list at the top of its file (68.10); a task due on every pass; sleeping with the processor stopped until the next interrupt; `tasks` on a page; two processors at once |
