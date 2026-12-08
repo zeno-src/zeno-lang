@@ -30,6 +30,21 @@ pub fn lex_in(source: &str, file: usize) -> Result<Vec<Token>, Vec<Error>> {
     }
 }
 
+/// The lines of the first file of a program from line `first` + 1 on,
+/// with `source` holding only those lines: each token has the line it
+/// has in the whole file. The language server reads the lines after the
+/// cursor so, apart from the line being typed (13.5).
+pub fn lex_after(source: &str, first: usize) -> Result<Vec<Token>, Vec<Error>> {
+    let mut lexer = Lexer::new(source);
+    lexer.line += first;
+    lexer.run();
+    if lexer.errors.is_empty() {
+        Ok(lexer.tokens)
+    } else {
+        Err(lexer.errors)
+    }
+}
+
 /// A program as it was written: the tokens, and beside them what the
 /// tokens alone do not say. `zeno format` works from this.
 pub struct Written {

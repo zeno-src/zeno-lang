@@ -34,7 +34,7 @@ use crate::json::Json;
 use crate::lexer;
 use crate::modules;
 use crate::package;
-use crate::token::TokenKind;
+use crate::token::{Span, Token, TokenKind};
 
 // ---------------------------------------------------------------- The server
 
@@ -91,6 +91,16 @@ impl Server {
                             ("documentFormattingProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
                             ("hoverProvider", Json::Bool(true)),
+                            // Asked for after a dot as well as by the
+                            // editor's own key; nothing is left to work
+                            // out later for one item.
+                            (
+                                "completionProvider",
+                                Json::object([
+                                    ("triggerCharacters", Json::List(vec![Json::text(".")])),
+                                    ("resolveProvider", Json::Bool(false)),
+                                ]),
+                            ),
                         ]),
                     ),
                     ("serverInfo", Json::object([("name", Json::text("zeno")), ("version", Json::text(env!("CARGO_PKG_VERSION")))])),
@@ -165,6 +175,28 @@ impl Server {
                     // Not a name, or one that comes with Zeno.
                     _ => Json::Null,
                 })
+            }
+            // "What can stand here?" (13.5)
+            "textDocument/completion" => {
+                let place = |name: &str| params.at(&["position", name]).and_then(Json::as_usize);
+                let items = match (uri.and_then(path_of), place("line"), place("character")) {
+                    (Some(path), Some(line), Some(character)) => self.completion(&path, line, character),
+                    _ => Vec::new(),
+                };
+                let items = items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(place, item)| {
+                        Json::object([
+                            ("label", Json::text(item.name)),
+                            ("kind", Json::number(protocol_kind(item.kind))),
+                            ("detail", Json::text(item.ty)),
+                            // The nearest first, as the checker gave them.
+                            ("sortText", Json::text(format!("{place:05}"))),
+                        ])
+                    })
+                    .collect();
+                answer(Json::object([("isIncomplete", Json::Bool(false)), ("items", Json::List(items))]))
             }
             _ => match id {
                 // A request this server has no answer to gets told so.
@@ -336,6 +368,139 @@ impl Server {
             Some((file.path.clone(), line, character))
         });
         Some(Meaning { written: word.clone(), ty: found.ty.clone(), declared })
+    }
+}
+
+impl Server {
+    /// What can stand at a place in the open file `path` (13.5). The
+    /// name `modules::HERE` is put among the tokens where the cursor is,
+    /// in place of the word being typed, and the brackets the line left
+    /// open are closed. The program is loaded and checked from those
+    /// tokens, and the checker says what it found where it met the name.
+    /// If the file still does not parse, there is no answer: nothing is
+    /// guessed (9.11). The mistakes the editor is shown come from the
+    /// text as it is, and not from this.
+    fn completion(&self, path: &str, line: usize, character: usize) -> Vec<checker::Item> {
+        let Some(source) = self.open.get(path) else { return Vec::new() };
+        let Some(text) = source.lines().nth(line).or(if line == source.lines().count() { Some("") } else { None }) else {
+            return Vec::new();
+        };
+        let col = 1 + chars_in(&text.chars().collect::<Vec<_>>(), character);
+        let Some(tokens) = mended(source, line + 1, col) else { return Vec::new() };
+        let read = |path: &str| self.read(path);
+        let loaded = modules::load_mended(&self.folder_of(path), path, source.clone(), tokens, &read);
+        let Ok(program) = &loaded.program else { return Vec::new() };
+        let types = checker::check_by(program, checker::Rules { strict: false, one_owner: false, firmware: false }).1;
+        let Some(found) = types.completion else { return Vec::new() };
+        let reached = &loaded.reached;
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut offer = |items: &mut Vec<checker::Item>, item: checker::Item| {
+            if seen.insert(item.name.clone()) {
+                items.push(item);
+            }
+        };
+        // After a dot: what the value in front of it has, and for a
+        // module of the program, what it gives (the checker knows each
+        // by its full name).
+        if found.members.is_some() || reached.members.is_some() {
+            for item in found.members.unwrap_or_default() {
+                offer(&mut items, item);
+            }
+            for full in reached.members.iter().flatten() {
+                if let Some(item) = found.scope.iter().find(|item| item.name == *full) {
+                    let name = full.rsplit('.').next().unwrap_or(full).to_string();
+                    offer(&mut items, checker::Item { name, ..item.clone() });
+                }
+            }
+            return items;
+        }
+        // Anywhere else: what the scopes have, as the file writes it. A
+        // name of another module is written so only if the file imports
+        // it with `from`; the modules the file imports whole come after.
+        for item in found.scope {
+            let written = match item.name.contains('.') {
+                false => Some(item.name.clone()),
+                true => reached.names.iter().find(|(_, full)| *full == item.name).map(|(written, _)| written.clone()),
+            };
+            if let Some(name) = written {
+                offer(&mut items, checker::Item { name, ..item });
+            }
+        }
+        for (written, _) in &reached.modules {
+            let first = written.split('.').next().unwrap_or(written).to_string();
+            let ty = format!("the module {written}");
+            offer(&mut items, checker::Item { name: first, kind: checker::ItemKind::Module, ty });
+        }
+        items
+    }
+}
+
+/// The tokens of an open file, with `modules::HERE` at line `line` and
+/// column `col` (counted from 1) in place of the word that ends there,
+/// and the brackets left open by the lines up to there closed at the end
+/// of that line. The lines up to the cursor's and the lines after it are
+/// read apart, so that a bracket left open stops at the end of the line.
+/// `None` if either cannot be read.
+fn mended(source: &str, line: usize, col: usize) -> Option<Vec<Token>> {
+    let lines: Vec<&str> = source.lines().collect();
+    let head = lines.iter().take(line).map(|line| format!("{line}\n")).collect::<String>();
+    let tail = lines.iter().skip(line).map(|line| format!("{line}\n")).collect::<String>();
+    let mut tokens = lexer::lex(&head).ok()?;
+    while tokens.last().is_some_and(|token| matches!(token.kind, TokenKind::Eof | TokenKind::Newline)) {
+        tokens.pop();
+    }
+    let here = Token { kind: TokenKind::Ident(modules::HERE.to_string()), span: Span { line, col } };
+    let at = tokens.iter().position(|token| token.span.line > line || (token.span.line == line && token.span.col >= col));
+    let at = at.unwrap_or(tokens.len());
+    // `port.wr` with the cursor after `wr`, inside it or in front of it:
+    // the word the cursor touches goes, as an editor replaces it.
+    let touches = |place: usize, ends_at: bool| {
+        tokens.get(place).is_some_and(|token| match &token.kind {
+            TokenKind::Ident(word) if token.span.line == line => match ends_at {
+                true => token.span.col < col && col <= token.span.col + word.chars().count(),
+                false => token.span.col == col,
+            },
+            _ => false,
+        })
+    };
+    match at.checked_sub(1).filter(|&before| touches(before, true)) {
+        Some(before) => tokens[before] = here,
+        None if touches(at, false) => tokens[at] = here,
+        None => tokens.insert(at, here),
+    }
+    // What the lines up to the cursor left open, closed in turn.
+    let mut open = Vec::new();
+    for token in &tokens {
+        match token.kind {
+            TokenKind::LParen => open.push(TokenKind::RParen),
+            TokenKind::LBracket => open.push(TokenKind::RBracket),
+            TokenKind::RParen | TokenKind::RBracket => drop(open.pop()),
+            _ => {}
+        }
+    }
+    let end = Span { line, col: col + 1 };
+    while let Some(close) = open.pop() {
+        tokens.push(Token { kind: close, span: end });
+    }
+    tokens.push(Token { kind: TokenKind::Newline, span: end });
+    tokens.extend(lexer::lex_after(&tail, line).ok()?);
+    Some(tokens)
+}
+
+/// The number the Language Server Protocol gives each kind of item.
+fn protocol_kind(kind: checker::ItemKind) -> usize {
+    use checker::ItemKind::*;
+    match kind {
+        Method => 2,
+        Function => 3,
+        Field => 5,
+        Variable => 6,
+        Class => 7,
+        Interface => 8,
+        Module => 9,
+        Enum => 13,
+        EnumMember => 20,
     }
 }
 
@@ -748,5 +913,170 @@ mod tests {
         // Other headers are allowed, and the name is not case sensitive.
         let mut input = io::Cursor::new(b"Content-Type: x\r\ncontent-length: 2\r\n\r\n{}".to_vec());
         assert_eq!(read_message(&mut input), Some(Json::Object(Vec::new())));
+    }
+
+    /// Open `text` with a `|` where the cursor is, ask what can stand
+    /// there, and give each item's name, kind and type.
+    fn complete(server: &mut Server, name: &str, text: &str) -> Vec<(String, usize, String)> {
+        let (line, before) = text.lines().enumerate().find_map(|(line, words)| Some((line, words.split_once('|')?.0))).expect("a cursor");
+        open(server, name, &text.replacen('|', "", 1));
+        let character = before.chars().map(char::len_utf16).sum::<usize>();
+        let reply = server.handle(&Json::object([
+            ("jsonrpc", Json::text("2.0")),
+            ("id", Json::number(7)),
+            ("method", Json::text("textDocument/completion")),
+            (
+                "params",
+                Json::object([
+                    ("textDocument", Json::object([("uri", Json::text(format!("file:///work/{name}")))])),
+                    ("position", Json::object([("line", Json::number(line)), ("character", Json::number(character))])),
+                ]),
+            ),
+        ]));
+        assert_eq!(reply.len(), 1, "one answer, and nothing else: {reply:?}");
+        let items = reply[0].at(&["result", "items"]).and_then(Json::as_list).expect("a list of items").to_vec();
+        items
+            .iter()
+            .map(|item| {
+                let text = |key: &str| item.get(key).and_then(Json::as_str).unwrap().to_string();
+                (text("label"), item.get("kind").and_then(Json::as_usize).unwrap(), text("detail"))
+            })
+            .collect()
+    }
+
+    fn names(items: &[(String, usize, String)]) -> Vec<&str> {
+        items.iter().map(|(name, ..)| name.as_str()).collect()
+    }
+
+    #[test]
+    fn after_a_dot_the_fields_and_methods_of_an_object_are_offered() {
+        let mut server = Server::default();
+        let class = "class Point {\n    x: int\n    y: int\n\n    function sum(self) -> int {\n        return self.x + self.y\n    }\n}\nlet p = Point(x = 1, y = 2)\n";
+        let items = complete(&mut server, "main.zeno", &format!("{class}print(p.|\n"));
+        assert_eq!(
+            items,
+            [("x".to_string(), 5, "int".to_string()), ("y".to_string(), 5, "int".to_string()), ("sum".to_string(), 2, "a function".to_string())]
+        );
+        // A word half typed is taken out: the editor narrows the answer
+        // to what begins with it.
+        assert_eq!(names(&complete(&mut server, "main.zeno", &format!("{class}let s = p.su|\n"))), ["x", "y", "sum"]);
+        // On a line of its own, with lines after it, and inside a line.
+        assert_eq!(names(&complete(&mut server, "main.zeno", &format!("{class}p.|\nprint(1)\n"))), ["x", "y", "sum"]);
+        assert_eq!(names(&complete(&mut server, "main.zeno", &format!("{class}print(p.|x + 1)\n"))), ["x", "y", "sum"]);
+        // The server says it can, and that a dot asks.
+        let reply = server.handle(&message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#));
+        let can = reply[0].at(&["result", "capabilities", "completionProvider"]).unwrap();
+        assert_eq!(can.get("triggerCharacters"), Some(&Json::List(vec![Json::text(".")])));
+        assert_eq!(can.get("resolveProvider"), Some(&Json::Bool(false)));
+    }
+
+    #[test]
+    fn after_a_dot_on_a_list_a_text_a_dict_a_number_type_and_an_enum() {
+        let mut server = Server::default();
+        let methods = |server: &mut Server, text: &str| names(&complete(server, "main.zeno", text)).join(" ");
+        assert_eq!(methods(&mut server, "let xs = [1, 2]\nxs.|\n"), "append pop map filter reduce insert reverse sort clear find slice join");
+        assert_eq!(methods(&mut server, "let word = \"zeno\"\nprint(word.|)\n"), "upper lower strip split lines replace starts_with ends_with find slice code");
+        assert_eq!(methods(&mut server, "let ages = [\"Ada\": 36]\nages.|\n"), "get pop keys values clear");
+        assert_eq!(methods(&mut server, "let top = u8.|\n"), "max min wrap");
+        // A value of a sized type has no methods.
+        assert_eq!(methods(&mut server, "let small: u8 = 3\nsmall.|\n"), "");
+        assert_eq!(methods(&mut server, "enum State {\n    Idle\n    Running(speed: int)\n}\nlet s = State.|\n"), "Idle Running");
+        let kinds: Vec<usize> = complete(&mut server, "main.zeno", "enum State {\n    Idle\n}\nlet s = State.|\n").iter().map(|item| item.1).collect();
+        assert_eq!(kinds, [20]);
+    }
+
+    #[test]
+    fn a_value_that_may_be_none_has_nothing_until_an_if_rules_none_out() {
+        let mut server = Server::default();
+        let start = "function first(words: list[str]) -> str or none {\n    return none\n}\nlet word = first([])\n";
+        assert_eq!(complete(&mut server, "main.zeno", &format!("{start}word.|\n")), []);
+        let inside = complete(&mut server, "main.zeno", &format!("{start}if word is not none {{\n    print(word.|)\n}}\n"));
+        assert_eq!(names(&inside)[..2], ["upper", "lower"]);
+    }
+
+    #[test]
+    fn a_module_that_comes_with_zeno_offers_what_it_has_and_its_part_written_in_zeno() {
+        let mut server = Server::default();
+        let items = complete(&mut server, "main.zeno", "import math\nlet r = math.|\n");
+        let found = |name: &str| items.iter().find(|item| item.0 == name).cloned();
+        assert_eq!(found("pi"), Some(("pi".to_string(), 6, "float".to_string())));
+        assert_eq!(found("sqrt").map(|item| item.1), Some(3));
+        // `hypot` is written in Zeno (library/math.zeno), and is offered
+        // before the file spells it.
+        assert_eq!(found("hypot"), Some(("hypot".to_string(), 3, "function(x: float, y: float) -> float".to_string())));
+        // What only library/files.zeno may call is not offered.
+        let items = complete(&mut server, "main.zeno", "import files\nfiles.|\n");
+        assert!(names(&items).contains(&"read") && !names(&items).iter().any(|name| name.starts_with("handle_")), "{items:?}");
+    }
+
+    #[test]
+    fn a_module_of_the_program_offers_what_it_gives_and_keeps_its_private_names() {
+        let mut server = Server::default();
+        open(
+            &mut server,
+            "shapes.zeno",
+            "let side = 2\n\nfunction area(n: int) -> int {\n    return helper(n)\n}\n\nprivate function helper(n: int) -> int {\n    return n * n\n}\n\nclass Ring {\n    private count: int\n    size: int\n}\n\nlet ring = Ring(count = 0, size = 4)\nprint(ring.size)\n",
+        );
+        let items = complete(&mut server, "main.zeno", "import shapes\nprint(shapes.|)\n");
+        // In the order the module declares them; the private function
+        // is kept to its file.
+        assert_eq!(names(&items), ["side", "area", "Ring", "ring"]);
+        assert_eq!(items.iter().find(|item| item.0 == "area").map(|item| item.2.as_str()), Some("function(n: int) -> int"));
+        // A private field is offered in the file that declares the class,
+        // and in no other.
+        let shapes = server.open["/work/shapes.zeno"].replace("print(ring.size)", "print(ring.|size)");
+        let in_its_file = complete(&mut server, "shapes.zeno", &shapes);
+        assert_eq!(names(&in_its_file), ["count", "size"]);
+        assert_eq!(names(&complete(&mut server, "main.zeno", "import shapes\nprint(shapes.ring.|)\n")), ["size"]);
+        // After `from shapes import area`, `shapes.` means nothing, and
+        // `area` is a name the file can write.
+        assert_eq!(complete(&mut server, "main.zeno", "from shapes import area\nprint(shapes.|)\n"), []);
+        let items = complete(&mut server, "main.zeno", "from shapes import area\nprint(|)\n");
+        assert_eq!(items.iter().find(|item| item.0 == "area").map(|item| item.2.as_str()), Some("function(n: int) -> int"));
+        assert!(!names(&items).iter().any(|name| name.contains('.')), "{items:?}");
+        // A module imported whole is offered as a module.
+        let items = complete(&mut server, "main.zeno", "import shapes\nlet a = |\n");
+        assert_eq!(items.iter().find(|item| item.0 == "shapes").map(|item| item.1), Some(9));
+    }
+
+    #[test]
+    fn anywhere_else_every_name_that_can_be_seen_the_nearest_first() {
+        let mut server = Server::default();
+        let items = complete(&mut server, "main.zeno", "let count = 1\nlet total = 2\n\nfunction show(count: str) {\n    let shown = 3\n    print(|)\n}\n");
+        let place = |name: &str| names(&items).iter().position(|item| *item == name);
+        // The parameter hides the variable at the top, and is nearer.
+        assert_eq!(items.iter().filter(|item| item.0 == "count").map(|item| item.2.as_str()).collect::<Vec<_>>(), ["str"]);
+        // The function's names come before those at the top.
+        assert!(place("count") < place("total") && place("shown") < place("total"), "{items:?}");
+        assert!(place("show").is_some() && place("print").is_some(), "{items:?}");
+        assert_eq!(items.iter().find(|item| item.0 == "show").map(|item| (item.1, item.2.as_str())), Some((3, "function(count: str)")));
+        // What only the compiler writes is never offered.
+        assert!(!names(&items).iter().any(|name| name.contains('.')), "{items:?}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_mended_has_no_answer_and_its_mistakes_are_as_they_were() {
+        let mut server = Server::default();
+        let text = "let p = 3\nlet = p.\nprint(p)\n";
+        let shown = told(&open(&mut server, "main.zeno", text));
+        assert_eq!(complete(&mut server, "main.zeno", "let p = 3\nlet = p.|\nprint(p)\n"), []);
+        // The mistakes are the text's own, before and after the request:
+        // the request tells the editor nothing.
+        let before = server.shown.clone();
+        assert_eq!(before, told_again(&mut server));
+        assert_eq!(shown.len(), 1);
+    }
+
+    fn told_again(server: &mut Server) -> BTreeMap<String, Vec<Diagnostic>> {
+        server.publish();
+        server.shown.clone()
+    }
+
+    #[test]
+    fn no_text_of_a_program_makes_the_name_put_at_the_cursor() {
+        for text in ["zeno..here", "zeno.here", "let zeno..here = 1", "print(\"zeno..here\")"] {
+            let made = lexer::lex(text).map(|tokens| tokens.iter().any(|token| token.kind == TokenKind::Ident(modules::HERE.to_string())));
+            assert_ne!(made, Ok(true), "{text}");
+        }
     }
 }

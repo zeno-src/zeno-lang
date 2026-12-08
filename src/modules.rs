@@ -49,7 +49,7 @@ use crate::lexer;
 use crate::library;
 use crate::package;
 use crate::parser;
-use crate::token::{Span, LINES_A_FILE, MOST_FILES};
+use crate::token::{Span, Token, LINES_A_FILE, MOST_FILES};
 
 /// One source file of a program.
 pub struct File {
@@ -66,6 +66,31 @@ pub struct Loaded {
     /// The files joined into one program, or the mistakes that kept them
     /// from being joined.
     pub program: Result<Program, Vec<Error>>,
+    /// For an editor that asked what can stand at a place (`load_mended`):
+    /// what the open file reaches by its imports. Empty otherwise.
+    pub reached: Reached,
+}
+
+/// The name an editor's request for completion puts where the cursor is
+/// (`lsp.rs`, 13.5). The lexer never gives a name with a dot in it, so no
+/// program can write it; the checker notes what can stand where it meets
+/// it (`checker::Completion`).
+pub const HERE: &str = "zeno..here";
+
+/// What the file open in an editor reaches by its imports, for an answer
+/// to "what can stand here?". The checker sees the joined program, where
+/// a module's names have their full names; this says which of them the
+/// file can write, and how.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Reached {
+    /// The modules of the program the file imports whole: as the file
+    /// writes each, and its name in the whole program.
+    pub modules: Vec<(String, String)>,
+    /// The names the file imports with `from`: as written, and in full.
+    pub names: Vec<(String, String)>,
+    /// After `shapes.` where the file imports `shapes`: the full names of
+    /// what the module gives, without what it keeps to itself.
+    pub members: Option<Vec<String>>,
 }
 
 /// Read the program that starts in the file at `path`, whose text is
@@ -80,9 +105,39 @@ pub fn load(path: &str, source: String, read: &dyn Fn(&str) -> Option<String>) -
 /// folder of the file. The language server checks whichever file is
 /// open in the editor, and that may be one in a folder below.
 pub fn load_in(folder: &Path, path: &str, source: String, read: &dyn Fn(&str) -> Option<String>) -> Loaded {
+    load_with(folder, path, source, read, None)
+}
+
+/// The same, with the file at `path` read as `tokens` and not lexed
+/// from its text: the language server puts `HERE` where the cursor is,
+/// and closes what the line being typed left open (13.5). `source` is
+/// still the text, for what is said about it. The part of each module
+/// that comes with Zeno and is written in Zeno is read whether or not
+/// the file spells one of its names yet, and `Loaded::reached` says
+/// what the file reaches.
+pub fn load_mended(
+    folder: &Path,
+    path: &str,
+    source: String,
+    tokens: Vec<Token>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Loaded {
+    load_with(folder, path, source, read, Some(tokens))
+}
+
+fn load_with(
+    folder: &Path,
+    path: &str,
+    source: String,
+    read: &dyn Fn(&str) -> Option<String>,
+    mended: Option<Vec<Token>>,
+) -> Loaded {
     let root = tidy(folder);
     let mut loader = Loader {
         read,
+        completing: mended.is_some(),
+        mended,
+        reached: Reached::default(),
         packages: vec![Package { name: String::new(), folder: root, needs: HashMap::new() }],
         by_name: HashMap::new(),
         files: Vec::new(),
@@ -102,13 +157,20 @@ pub fn load_in(folder: &Path, path: &str, source: String, read: &dyn Fn(&str) ->
         true => loader.join(),
         false => Err(std::mem::take(&mut loader.errors)),
     };
-    Loaded { files: loader.files, program }
+    Loaded { files: loader.files, program, reached: loader.reached }
 }
 
 // ------------------------------------------------------------------- Loading
 
 struct Loader<'a> {
     read: &'a dyn Fn(&str) -> Option<String>,
+    /// The tokens of the first file, when they are not lexed from its
+    /// text (`load_mended`), until the first file is read.
+    mended: Option<Vec<Token>>,
+    /// Is an editor asking what can stand at a place? See `load_mended`.
+    completing: bool,
+    /// What the first file reaches, when it is.
+    reached: Reached,
     /// The packages of the program. The first is the program itself: its
     /// folder is the folder of the program's first file, and a module of
     /// the program is looked for from there, whichever file imports it,
@@ -193,7 +255,11 @@ impl Loader<'_> {
         // file as a whole.
         let top = Span { line: number * LINES_A_FILE + 1, col: 1 };
         let parsed = match source.lines().count() < LINES_A_FILE {
-            true => lexer::lex_in(&source, number).and_then(|tokens| parser::parse(tokens).map_err(|error| vec![error])),
+            true => match self.mended.take() {
+                Some(tokens) => Ok(tokens),
+                None => lexer::lex_in(&source, number),
+            }
+            .and_then(|tokens| parser::parse(tokens).map_err(|error| vec![error])),
             false => Err(vec![Error::new("this file has a million lines or more, and Zeno reads at most 999,999. Split it", top)]),
         };
         // A block of another language is told which file it is in.
@@ -231,8 +297,10 @@ impl Loader<'_> {
                 // written in Zeno. It is wanted if this file spells one
                 // of the names of that part. (The part itself imports
                 // the built-in part of its module, and nothing more.)
-                let part = library::part(&module)
-                    .filter(|part| !is_part && (!part.built_in_too || part.spelt_in(&self.files[number].source)));
+                let completing = self.completing;
+                let part = library::part(&module).filter(|part| {
+                    !is_part && (!part.built_in_too || completing || part.spelt_in(&self.files[number].source))
+                });
                 if part.is_some() {
                     let import = Import { module: module.clone(), global: module, names: names.clone(), span: statement.span };
                     self.wanted.push((number, import));
@@ -443,6 +511,16 @@ impl Loader<'_> {
                         _ => by_part.entry(unit.module.clone()).or_default().add(names),
                     }
                 }
+            }
+            if number == 0 && self.completing {
+                let sorted = |names: &HashMap<String, String>| {
+                    let mut names: Vec<(String, String)> = names.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
+                    names.sort();
+                    names
+                };
+                self.reached.modules = sorted(&renamer.whole);
+                self.reached.names = sorted(&renamer.top);
+                self.reached.members = renamer.members.take();
             }
             named.append(&mut renamer.names.used);
             errors.extend(renamer.errors);
@@ -914,6 +992,9 @@ struct Renamer<'a> {
     scopes: Vec<HashSet<String>>,
     /// True for a part of Zeno's library that is written in Zeno.
     is_part: bool,
+    /// After `shapes.` and the name an editor put at its cursor (`HERE`):
+    /// the full names of what the module gives (`Reached::members`).
+    members: Option<Vec<String>>,
     /// What has been named since this was last taken away.
     names: Names,
     errors: Vec<Error>,
@@ -967,6 +1048,7 @@ impl<'a> Renamer<'a> {
             from: HashMap::new(),
             scopes: Vec::new(),
             is_part: false,
+            members: None,
             names: Names::default(),
             errors: Vec::new(),
         }
@@ -1506,6 +1588,21 @@ impl<'a> Renamer<'a> {
                     // Still the name of a module: seen to just below.
                 } else if let Some(global) = self.whole.get(&module) {
                     let names = &self.declared[global];
+                    // `shapes.` where an editor asks what can follow: what
+                    // the module gives, and the checker says what each is.
+                    // A module that also has a built-in part is left to
+                    // the checker as well, which knows that part.
+                    if name == HERE {
+                        let members: Vec<String> = names.iter().map(|name| format!("{global}.{name}")).collect();
+                        // Named, so that what a part of the library has
+                        // is in the program the checker sees.
+                        self.names.used.extend(members.iter().cloned());
+                        self.members = Some(members);
+                        if !built_in_too(global) {
+                            expr.kind = ExprKind::Name(HERE.to_string());
+                        }
+                        return;
+                    }
                     match names.contains(name) {
                         true => {
                             let full = format!("{global}.{name}");
