@@ -51,7 +51,7 @@ release ([`release.md`](release.md)).
 | 10 | Several values from one function. **Done** ([`several-values.md`](several-values.md), chapter 57): `-> (int, str)`, `let q, r = f()`, `a, b = b, a`, in every engine, build and target. Left: swapping two items a list owns with no collector, several names in a `for`, a default for one of several results | medium | Go, Python and Rust all have it, and a driver's `read` wants a value and a status |
 | 11 | Generic enums, generic interfaces, and bounds. **Done** (chapter 58, [`generics.md`](generics.md)) | large | A `Maybe[T]` and a `sort` that asks for an order |
 | 12 | Cleaning up when a block ends (**done**, [`resource.md`](resource.md), decisions 59.1 to 59.5: `owned class X is Resource`, in a `let` or a parameter), folders (**done**, [`folders.md`](folders.md), 59.20 to 59.23), and files read and written in pieces (**done**, [`files-in-pieces.md`](files-in-pieces.md), 59.6 and 59.7) | medium | An open file, a lock and an interrupt mask all need "and put it back" |
-| 13 | Tools: tests of a compiled program (**done**, `zeno test --build`, [`testing.md`](testing.md), decision 60.2) and a message on `assert` (**done**, decision 60.1); step through a `.zeno` file in gdb, completion and rename in the editor, a REPL (put off on 2026-11-19, **next** since 2026-12-08: [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md)) | medium, in pieces | Each is small by itself |
+| 13 | Tools: tests of a compiled program (**done**, `zeno test --build`, [`testing.md`](testing.md), decision 60.2) and a message on `assert` (**done**, decision 60.1); step through a `.zeno` file in gdb (**done**, `zeno build --debug`, [`debugging.md`](debugging.md), decisions 67.1 to 67.10); completion and rename in the editor, a REPL (put off on 2026-11-19, **next** since 2026-12-08: [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md)) | medium, in pieces | Each is small by itself |
 | 14 | More than one thing at a time: tasks, threads, `async` (put off on 2026-11-19; the module `tasks` comes **after the tools**, [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md)) | very large | Last, because it touches memory, errors and every engine |
 
 Items 1 to 8 are built, and went out in 0.7.0. How items 9 to 14 are
@@ -168,7 +168,7 @@ there is no block of C++ or of Rust (decision 66.1).
 
 | Missing | What the others have | Recommendation |
 |---|---|---|
-| **A debugger.** The C that a build writes has no `#line`, so gdb steps through the C and not the `.zeno` file | All seven | Build the `#line` marks, in a `--debug` build only. It is small, and gdb, lldb and every probe for a board then work as they are |
+| ~~**A debugger.**~~ **Done** for 0.10.0: `zeno build --debug` marks each statement of the C with its line of Zeno, and gdb steps through the `.zeno` file, on a computer and on the emulated board ([`debugging.md`](debugging.md)). Left: debug information through LLVM, and a value shown as Zeno writes it | All seven | |
 | **A REPL.** The README names one | Python, JavaScript, Java | Small with the interpreter. Build it |
 | **Tests of a compiled program**, a message on `assert`, something run before each test (10.21) | Rust, Go | Build the first two. A firmware program should be tested as it is built |
 | **How much of a program its tests ran, and timing a function** | Go, Rust | Later |
@@ -236,7 +236,7 @@ that comes with it.
 | A formatter with the language | no | no | no | no | no | yes | yes | yes |
 | A test runner with the language | no | no | yes | yes | no | yes | yes | yes |
 | A language server | yes | yes | yes | yes | yes | yes | yes | yes, no completion |
-| A debugger that shows the source | yes | yes | yes | yes | yes | yes | yes | no |
+| A debugger that shows the source | yes | yes | yes | yes | yes | yes | yes | yes, through C (0.10.0) |
 | A REPL | no | no | yes | yes | yes | no | no | no |
 | Calls C | is C | yes | yes | yes | yes | yes | yes | being built |
 

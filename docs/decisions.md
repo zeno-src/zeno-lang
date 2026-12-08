@@ -20254,7 +20254,7 @@ reads the lines (61.3), takes off the shared indentation (61.16).
 (61.8), and `Block`, which says where a block was written and writes
 its `#line`s. `inline.rs`: what `zeno run` does (61.9, 61.12 to
 61.14). `emit_c.rs`: `c_libraries` writes the block and
-`with_blocks_placed` its line numbers (61.10). `emit_llvm.rs` and
+`with_marks_placed` its line numbers (61.10; the name since 67.2). `emit_llvm.rs` and
 `lower.rs` refuse (61.11). `format.rs`, `block` (61.17).
 
 ## 62. A file of Python written again as Zeno: `zeno convert`
@@ -21445,3 +21445,179 @@ for a class, a function run before each test, the date and the time
 of day, the layout of an object, and the rest. A converter for C++ or
 Rust waits for a block of that language, and a block waits for a
 reason to carry a second compiler in every build.
+
+## 67. The tools of 0.10.0
+
+The four tools of item 13 that were put off on 2026-11-19, built as
+[`plan-tools-and-tasks.md`](plan-tools-and-tasks.md) says (66.3). None
+of them changes the language: each is asked for by a flag, a command,
+or a request an editor sends, and a program that asks for none of them
+is built and run as before.
+
+### 67.1 `zeno build --debug`: a mark in front of each statement
+
+**The rule.** `zeno build --debug` writes a `#line` mark in front of
+the C of each statement, naming the `.zeno` file and the line the
+statement starts on, and one at the top of each function, for the line
+it is written on. A statement inside a block has its own. A statement
+that writes no C where it stands (a `function`, a `class`, an `import`)
+has none. [`debugging.md`](debugging.md) is the walkthrough.
+
+**Why.** Zeno is for firmware first, and firmware is found wrong with
+a probe and gdb. Every C compiler turns `#line` into the lines of its
+debug information, so gdb, lldb and every probe step through the
+`.zeno` file with nothing of their own changed: one directive buys all
+of them. A mark for each statement, and not for each expression, is
+the step a person takes in their head. The function's own mark is so
+that `step` into a function stops on a line of Zeno, before its first
+statement. A mark with no C after it would say nothing to a debugger,
+and would make the C longer to read.
+
+**Considered.** Writing the debug information directly (DWARF): it is
+what the C compiler does already, for every target it knows. A mark
+for each expression: gdb's `next` would stop several times on one line.
+
+### 67.2 Where a mark stands, and the way back to the C file
+
+**The rule.** A function's mark stands after its first line of C and
+before its `{`. The last pass over the file writes, after each `}` in
+the first column that closes a function made of statements, a mark
+back to the C file that names the line it is on; and before each line
+of C of a statement after the first, the statement's mark again. It
+never writes a mark inside a block of C, after a line that ends in a
+`\`, or inside a comment that is still open.
+
+**Why.** A minimal build reads the C into pieces and writes back only
+those the program uses (chapter 30); a directive at the top of the
+file is a piece of its own there, so a mark before a function's first
+line could be parted from its function. After the first line and
+before the `{` it is inside the piece. The way back is written by the
+last pass, which runs after the minimal build is put together, so
+nothing can be moved between a function and its way back. A `#line`
+counts the lines after it: without the mark again, the second line of
+C of a statement would be taken for the next line of Zeno. Inside a
+block of C its own marks stand (61.10): a `}` in the first column ends
+each of its functions too, and a mark back there would give the rest
+of the block to the C file. A directive cannot stand after a line that
+goes on, nor in a comment; the compiler writes neither inside a
+function, but the pass makes sure.
+
+**What follows.** The lines of C that close a statement holding a
+block (its `}`, what it frees, a loop's step) carry the mark of the
+last statement inside it, so `next` on the last line of a loop's body
+goes straight to the loop's first line. The page says so.
+
+### 67.3 The library written in Zeno is the C file's
+
+**The rule.** The statements of the parts of the library written in
+Zeno (`library/*.zeno`) have no marks: they are the C file's, as the
+runtime is. Their errors name them as before.
+
+**Why.** Those files are inside `zeno`, not on the person's disk. A
+mark that names a file gdb cannot open shows nothing at all; the C
+that the build wrote is on the disk, beside the program.
+
+### 67.4 A mark names the file as a path from the build's folder
+
+**The rule.** A mark names the file as the program's errors name it:
+the path the build was given, and an imported file's path from there,
+with `/` between folders. A block of C is marked with the same
+spelling.
+
+**Why.** The C compiler is started in the folder the build is run in,
+and writes that folder beside the names, so a path from there is one
+gdb can open: `zeno build --debug sub/blink.zeno` and a module in
+`sub/` both list. One spelling for one file, or gdb would keep two
+tables of lines for it and a breakpoint might go into the wrong one.
+
+### 67.5 `-g -Og`, and the checks are still chosen as before
+
+**The rule.** `--debug` asks the C compiler for `-g`, and for `-Og` in
+place of `-O2`, `-O3` or `-Os`, in every build. `-fno-math-errno` of
+`--fast` stays. Which checks the C has is still chosen by `--release`,
+`--fast` and `--minimal`, each of which goes with it. A board's flags
+come after, so a board that says `-Os` gets `-Os`. It is refused with
+`--llvm`, with `--target` and `--web`, and with every command that does
+not build (`zeno run`, `zeno check`, `zeno test` without `--build`),
+each with a message that says why.
+
+**Why.** `-Og` is the level made for a debugger: it keeps the lines in
+order and most variables in reach, and costs less speed than `-O0`.
+`-fno-math-errno` is not a level: it says what `sqrt` may do, and the
+program should do the same with and without the flag. The checks are
+another matter from how hard the compiler works: the mistake that only
+a build with no checks has is the one a person needs a debugger for. A
+board knows its own flash. Debug information in LLVM IR is a tree of
+metadata of its own, a part by itself; the other languages of
+`--target` have their own debuggers.
+
+### 67.6 `zeno test --build --debug` keeps its program
+
+**The rule.** With `--debug`, `zeno test --build` writes the program of
+the tests and its C in the folder it is run in, runs it, and keeps
+them, saying so. Without the flag they are built in a folder of their
+own and thrown away, as before.
+
+**Why.** The flag is asked for so that a test that fails can be
+stepped through (13.3 of the plan), and a program that is thrown away
+cannot be.
+
+### 67.7 Nothing else changes
+
+**The rule.** The C of a `--debug` build, with its marks taken out, is
+the C of the build without the flag. What the program prints, says and
+ends with is the same.
+
+**Why.** A debugger is for finding what the program does; a program
+that does something else under it finds nothing. It is shown, not
+read: a unit test takes the marks out of the C of every kind of build,
+with a block and without, and compares; and `tools/debug.py` builds
+every example and every program of `tools/targets` eight ways with and
+without the flag and runs both. A program that calls itself without
+end is left out in the builds without checks, where `-O2` makes the
+calls a loop that never ends and `-Og` runs out of stack: neither is
+what the program means.
+
+### 67.8 A name is the C's
+
+**The rule.** A variable, a function, a method and a field are shown
+and found under the names the C gives them: `z_count`, `z_twice`,
+`z_Point_sum`, `z_shapes_area`, `z_p->z_x`. The page has the table.
+`break twice` does not stop; `break z_twice` and `break blink.zeno:3`
+do.
+
+**Why.** A second name for each function would change the C beyond the
+marks (67.7), and a plain name can meet one of C's own (`main`,
+`printf`), which is what the prefix is for (31.1). A printer for gdb
+that shows names and values as Zeno writes them is left for later.
+
+### 67.9 How it is checked
+
+`tests/debug.rs` drives gdb on the computer: from the folder above a
+program of two files, in seven kinds of build, a breakpoint at a line
+of the `.zeno` file is reached, `step` enters a function of the
+program, `next` moves a line of Zeno, `print` shows a variable,
+`finish` gives back its value, a module in a folder is listed, and
+`break z_twice` and `break shapes.zeno:2` stop; the tests of a compiled
+program are stepped through; a block of C with a struct and two
+functions keeps each of its lines; and each refusal says its words.
+gdb is started with no setup file and nothing from the network, and a
+session that has not finished in a minute fails. Where there is no gdb
+the sessions are skipped and say so, except under a workflow on Linux,
+where it is installed. `tools/debug.py board` does the same on the
+emulated Cortex-M3, through QEMU's gdb stub, with `gdb-multiarch`. The
+workflow `board` runs `tools/debug.py` whole.
+
+### 67.10 Left for later
+
+- Debug information through LLVM.
+- A value shown as Zeno writes it, and a function found by its Zeno
+  name: a printer for gdb.
+- Loading the program onto a board and starting it in the same step.
+
+**How it is built.** `main.rs`: `debug_refused`, `optimise`, and
+`test_built` with the folder it keeps the program in. `emit_c.rs`:
+`Emitter::mark`, the mark in `stmt` and in `function`, `marked_files`
+and `marked_name`, and `with_marks_placed`, which was
+`with_blocks_placed`. `minimal.rs`: a function's first line found
+before its mark.

@@ -152,6 +152,10 @@ All of this is what `zeno build` writes unless it is asked not to.
 line and column, and with only the functions of the runtime the
 program uses, for a program that is already correct. See
 [`minimal.md`](minimal.md).
+`zeno build --debug` writes the C it always writes with a `#line`
+mark in front of each statement, naming the `.zeno` file and its line,
+and compiles it with `-g -Og`, so that gdb steps through the Zeno. See
+[`debugging.md`](debugging.md).
 
 ## Order: the part C leaves open
 
