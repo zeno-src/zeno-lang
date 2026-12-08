@@ -21775,3 +21775,149 @@ the branch of `Renamer::expr` that meets the name after a module.
 `signature_shown`, `MODULE_MEMBERS` and `VALUE_MEMBERS`. `lsp.rs`
 also has `with_here`. `editors/talk.py` asks for a
 completion and prints both sides.
+
+### 67.17 Every use of a name: what the record holds
+
+**The rule.** For every place a name stands, the checker notes where
+it is written and where what it means is declared (`checker::Use`),
+and it lists every declaration (`Types::declarations`). The places are
+a name read or assigned; a type (`p: Point`, `-> Shape`,
+`list[Shape]`, `Stack[int]`, `is Shape`); a field or a method read,
+called or assigned; the name of a named argument, which is a use of
+the parameter or the field; a case in a `match`, and what a pattern
+binds; `except ... as`; a loop's variable; `from shapes import area`,
+which the loader notes since the line is gone from the program the
+checker sees (`Loaded::imported`). A field, a parameter, a named
+argument, a pattern, a function, a case, a type parameter and
+`except ... as` keep the place of their name in the tree (`ast::At`,
+equal whatever it holds, never printed). A `let`, a `var`, a `const`,
+a class, an enum, an interface and a loop's variable are noted where
+the statement starts, and the name is the first name written on that
+line from there; `shapes.area` is noted at `shapes`, and the name is
+the one after the dots.
+
+**Why.** "Whole or refused" (13.6, point 3) needs every place. The
+places come from the checker, which looked each name up by the rules
+of scope, so nothing is guessed from a spelling. A `let` keeps its
+fields in `StmtKind` itself, as a class and an enum do, and a place
+there would grow every statement (the sizes the VM's test holds,
+`Stmt` at 176 bytes); the grammar fixes that the name is the first
+name after the word, so the tokens say it as exactly as the tree
+would (plan Changes 7.1, and the ruling on 13.6 of 2026-12-08).
+
+### 67.18 Which program a file is part of
+
+**The rule.** The uses of a name are those of the program loaded from
+each of its starts: the `main.zeno` of the folder the file belongs to;
+in a package, which has none, every `.zeno` file of the folder; the
+file asked about; and every file of the program that holds a `test`.
+What each start finds is put together, by place in files. The
+editor's text is read for every open file, and the disk for the rest.
+
+**Why.** A function of `shapes.zeno`, asked about in `shapes.zeno`,
+has its uses in the files that import it, and nothing in
+`shapes.zeno` leads to them: the program has to be read from its
+`main`. A test is checked only when its own file is the start (the
+loader leaves the tests of an imported file out), so a name used in a
+test of another file would be missed, and `zeno test` broken by a
+rename (plan Changes 7.5).
+
+### 67.19 A function of an interface is one name
+
+**The rule.** `area` asked for by `interface Shape` and the `area` of
+each class that says it is a `Shape` are found and renamed together,
+with every use through any of them (`Types::links`). A function a
+class gives for an interface that comes with Zeno (`release` of
+`Resource`) is not renamed.
+
+**Why.** Renamed alone, the class would no longer be its interface,
+and the program would not check (plan Changes 7.3). `Resource` is
+Zeno's, and its name for the function is fixed.
+
+### 67.20 A name inside an f-string
+
+**The rule.** For one f-string and one spelling N: if every use the
+record has at the string spelt N means the one declaration, and there
+are as many such uses as there are names spelt N inside the string's
+`{ }` parts, read from its written text, then every name spelt N in it
+is that declaration, and each is listed and renamed at its own place.
+If not, as in `f"{x} and {p.x}"`, the string's names are not told
+apart: every use lists the string itself, and a rename that needs them
+is refused, with the line. A part with a `\` in it is never placed.
+
+**Why.** Every token inside `{ }` has the string's place, so that a
+mistake points at the string, and that stays (plan Changes 7.2). Read
+again from the written text, the names have their true places. The
+count is what makes it exact: a field `.x` of another class, a named
+argument, or a name bound inside the string makes a use or a name
+that does not fit, and nothing is renamed on a guess. Inside a part
+with a `\`, the written text is not the text the parser read.
+
+### 67.21 A rename is whole, or refused
+
+**The rule.** A rename is refused, before a new name is typed
+(`prepareRename`), when: the program has a mistake; there is no name
+the program declares at the place; the name comes with Zeno (also a
+name a module of Zeno's gives, or a part of the library written in
+Zeno), comes from a block of another language, or is declared in a
+package the program needs; it is a module, or a type parameter; it is
+`release` of a `Resource`; or an f-string holds it beside something
+else of that spelling. With the new name, it is refused when the new
+name is not one name, or is a word of the language. Then the edits
+are made in memory and the program is loaded and checked again from
+every start: it is refused if that finds a mistake, with the mistake's
+line, or if any name, anywhere, now means something other than it
+meant.
+
+**Why.** The record of a program with a mistake is not whole, and a
+rename from half a record is wrong in silence (13.6, point 3). The
+last check is the guard of plan Changes 7.6, made exact: the record
+after the edits, its places moved by the edits, must be the record
+before, use for use. A new name that would hide another or be hidden
+by one changes what some name means, even where the program still
+checks, so this one comparison is the rule that refuses it; and a kind
+of place no list names (a name after `except`, which the record does
+not hold yet) leaves a mistake, and is refused too.
+
+### 67.22 What the server answers
+
+**The rule.** The server says it can (`referencesProvider`,
+`renameProvider` with `prepareProvider`). `references` answers with
+every place, in every file, the declarations unless the editor says
+not to. `prepareRename` answers with the name's place and the name, or
+with an error whose message is the reason. `rename` answers with the
+edits, file by file (`WorkspaceEdit.changes`), or the same error. The
+server writes no file.
+
+**Why.** An editor shows an error's message where the person typed,
+so a refusal says why at once (point 2 of 13.6). The editor makes the
+edits, also in files that are not open, and can undo them as one.
+
+### 67.23 Going to a field, and to a name
+
+**The rule.** "Go to declaration" on a field or a method goes to where
+it is declared, and on a function, a parameter, a case or `except
+... as` to its name, no longer to the start of its line.
+
+**Why.** A field now keeps its place (67.17). The rest is what the
+record holds now, and is more exact.
+
+### 67.24 Left for later
+
+- Renaming a module with its file.
+- Renaming a type parameter: its places are noted, and it is refused.
+- A name after `except`, `raises` and `assert raises`: not in the
+  record; a rename of such a class is refused by the check after the
+  edits.
+- A list of what a file declares, for the editor's outline.
+- "Go to declaration" on a `let` and a class to the name, and not to
+  the start of the line.
+
+**How it is built.** `uses.rs`: `Record` (the record of every start,
+by place in files), `Thing`, `rename`, `prepare`, `names_in_string`,
+`moved`, `edited`. `lsp.rs`: `at_position`, `starts`, `files_in`,
+`location`, `workspace_edit`, `refusal`. `checker.rs`: `Declaration`,
+`Types::declarations`, `links`, `type_params`, `member_place`,
+`named`, `type_named`, and `at` in `Slot` and `Argument`.
+`modules.rs`: `Loaded::imported`. `ast.rs`: `at` in `Function`,
+`TypeParam`, `Variant` and `Handler`.
