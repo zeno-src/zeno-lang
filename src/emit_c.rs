@@ -4051,7 +4051,7 @@ impl Emitter<'_> {
             StmtKind::Class(_) => return Err(cannot("a class inside a function or block", span)),
             StmtKind::Enum(_) => return Err(cannot("an enum inside a function or block", span)),
 
-            StmtKind::Import { module, names } => {
+            StmtKind::Import { module, names, .. } => {
                 let module = module.join(".");
                 if module == "web" {
                     return Err(for_a_page(span));
@@ -4795,7 +4795,7 @@ impl Emitter<'_> {
             return Some(disowned(kind.clone()));
         }
         let (name, args) = match ty {
-            Type::Named { name, args } => (name, args),
+            Type::Named { name, args, .. } => (name, args),
             // Who owns a value does not change how C holds it.
             Type::Owned(inner) | Type::Take(inner) => return self.kind_of_type(inner),
             Type::Length(_) => return None,
@@ -4813,7 +4813,7 @@ impl Emitter<'_> {
                 return Some(Kind::Function(Box::new(FunctionKind { params, returns, raises })));
             }
         };
-        Some(match (name.as_str(), args.as_slice()) {
+        Some(match (name.as_str(), &args[..]) {
             ("int", []) => Kind::Int,
             ("float", []) => Kind::Float,
             ("str", []) => Kind::Str,
@@ -4840,8 +4840,8 @@ impl Emitter<'_> {
             ("Edge", []) => Kind::Str,
             // `pull_up` and `pull_down` are the strs of their names.
             ("Pull", []) => Kind::Str,
-            ("pointer", [Type::Named { name, args }]) if args.is_empty() => Kind::Pointer(Pointee::named(name)?),
-            ("Register", [Type::Named { name, args }]) if args.is_empty() => Kind::Register(ints::width(name)?),
+            ("pointer", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Pointer(Pointee::named(name)?),
+            ("Register", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Register(ints::width(name)?),
             // `u8` and the rest: an int that is known to be small.
             (name, []) if ints::width(name).is_some() => Kind::Int,
             _ => return None,
@@ -5274,7 +5274,7 @@ impl Emitter<'_> {
         let there = some(kind);
         match pattern {
             Pattern::Wildcard => {}
-            Pattern::Name(name) => match (self.case_in(name, there), there) {
+            Pattern::Name(name, _) => match (self.case_in(name, there), there) {
                 // A bare enum case, such as `Idle`, is compared.
                 (Some((owner, index)), Kind::Enum(subject)) if owner == *subject && self.lookup(name).is_none() => {
                     if there != kind {
@@ -5294,7 +5294,7 @@ impl Emitter<'_> {
                 let literal = self.coerce(literal, &common, span)?;
                 tests.push(self.equal(&common, &subject.code, &literal.code, span)?);
             }
-            Pattern::Variant { name, fields } => {
+            Pattern::Variant { name, fields, .. } => {
                 let (owner, index) = match (self.case_in(name, there), there) {
                     (Some((owner, index)), Kind::Enum(subject)) if owner == *subject => (owner, index),
                     _ => return Err(cannot(format!("the pattern `{name}(...)` here"), span)),
@@ -7330,7 +7330,7 @@ impl Emitter<'_> {
     /// The type written as the first argument of `allocate` or `register`.
     fn written_type<'b>(what: &str, args: &'b [Arg], span: Span) -> Result<(Pointee, &'b Expr), Error> {
         match args {
-            [Arg { name: None, value: Expr { kind: ExprKind::Name(item), .. } }, Arg { name: None, value }] => {
+            [Arg { name: None, value: Expr { kind: ExprKind::Name(item), .. }, .. }, Arg { name: None, value, .. }] => {
                 match Pointee::named(item) {
                     Some(pointee) => Ok((pointee, value)),
                     None => Err(cannot(format!("`{what}` of `{item}`"), span)),
@@ -9609,7 +9609,7 @@ pub(crate) fn in_order(decl: &Function, args: &[Arg], span: Span, build: &str) -
             }
             (None, None) => return Err(cannot("this many arguments", span)),
         };
-        ordered.push(Arg { name: None, value });
+        ordered.push(Arg { name: None, value, at: crate::ast::At::default() });
     }
     Ok(ordered)
 }
@@ -9641,7 +9641,7 @@ pub fn free_names(decl: &Function) -> HashSet<String> {
 fn declared_in(statements: &[Stmt], names: &mut HashSet<String>) {
     fn pattern(written: &Pattern, names: &mut HashSet<String>) {
         match written {
-            Pattern::Name(name) => {
+            Pattern::Name(name, _) => {
                 names.insert(name.clone());
             }
             Pattern::Variant { fields, .. } => fields.iter().for_each(|field| pattern(field, names)),
@@ -9668,7 +9668,7 @@ fn declared_in(statements: &[Stmt], names: &mut HashSet<String>) {
                 }
                 exprs.push(value);
             }
-            StmtKind::Import { module, names: imported } => {
+            StmtKind::Import { module, names: imported, .. } => {
                 names.extend(imported.iter().cloned());
                 if imported.is_empty() {
                     names.extend(module.last().cloned());

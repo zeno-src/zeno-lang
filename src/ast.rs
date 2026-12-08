@@ -15,6 +15,60 @@ use std::sync::Arc;
 use crate::ints::Width;
 use crate::token::Span;
 
+/// Where a name is written that the tree keeps no other place for: in a
+/// type, a field's or a parameter's declaration, a named argument, a
+/// pattern, an import (13.6). An editor asks for it, to list every use
+/// of a name and to rename it. It is never part of what a tree means:
+/// two trees that differ only in their places are equal, it is never
+/// printed, and nothing that runs or is compiled reads it. Lines and
+/// columns as in a `Span`; 0 where the compiler made the name itself.
+/// Two `u32`s, so that a type or a statement grows as little as it can.
+#[derive(Clone, Copy, Default)]
+pub struct At {
+    line: u32,
+    col: u32,
+}
+
+impl At {
+    pub fn of(span: Span) -> At {
+        At { line: span.line as u32, col: span.col as u32 }
+    }
+
+    /// The place, if the name was written in a file.
+    pub fn span(self) -> Option<Span> {
+        (self.line != 0).then(|| Span { line: self.line as usize, col: self.col as usize })
+    }
+}
+
+impl PartialEq for At {
+    fn eq(&self, _: &At) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for At {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("_")
+    }
+}
+
+/// The places of the names of an import, one for each. Equal whatever
+/// they hold, as `At` is.
+#[derive(Clone, Default)]
+pub struct Places(pub Vec<At>);
+
+impl PartialEq for Places {
+    fn eq(&self, _: &Places) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Places {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("_")
+    }
+}
+
 /// A whole source file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
@@ -78,7 +132,7 @@ impl Program {
                 right: Box::new(std::mem::replace(value, nothing)),
             };
             let convert = Expr { kind: ExprKind::Name(width.name.to_string()), span };
-            let args = vec![Arg { name: None, value: Expr { kind: sum, span } }];
+            let args = vec![Arg { name: None, value: Expr { kind: sum, span }, at: At::default() }];
             *value = Expr { kind: ExprKind::Call { callee: Box::new(convert), args }, span };
             *op = None;
         };
@@ -104,7 +158,7 @@ impl Program {
             };
             let value = std::mem::replace(expr, Expr { kind: ExprKind::None, span });
             let callee = Box::new(Expr { kind: ExprKind::Name(name.to_string()), span });
-            expr.kind = ExprKind::Call { callee, args: vec![Arg { name: None, value }] };
+            expr.kind = ExprKind::Call { callee, args: vec![Arg { name: None, value, at: At::default() }] };
         };
         fresh_block(&mut self.statements, &mut visit);
         self
@@ -147,7 +201,7 @@ impl Program {
                         Expr { kind: ExprKind::Binary { op: BinaryOp::Sub, left, right: Box::new(number(1)) }, span }
                     };
                     let callee = Box::new(Expr { kind: ExprKind::Name("u64..of".to_string()), span });
-                    expr.kind = ExprKind::Call { callee, args: vec![Arg { name: None, value: bits }] };
+                    expr.kind = ExprKind::Call { callee, args: vec![Arg { name: None, value: bits, at: At::default() }] };
                 }
                 ExprKind::Binary { right, .. } if wrapping.contains_key(&(right.span.line, right.span.col)) => {
                     let function = wrapping.remove(&(right.span.line, right.span.col)).unwrap_or("u64..add");
@@ -155,7 +209,7 @@ impl Program {
                         return;
                     };
                     let callee = Box::new(Expr { kind: ExprKind::Name(function.to_string()), span });
-                    let args = vec![Arg { name: None, value: *left }, Arg { name: None, value: *right }];
+                    let args = vec![Arg { name: None, value: *left, at: At::default() }, Arg { name: None, value: *right, at: At::default() }];
                     expr.kind = ExprKind::Call { callee, args };
                 }
                 ExprKind::Field { .. } => {
@@ -181,7 +235,7 @@ impl Program {
         for statement in &self.statements {
             match &statement.kind {
                 StmtKind::Class(class) => {
-                    says |= class.is.iter().any(|is| matches!(is, Type::Named { name, args } if name == "Resource" && args.is_empty()));
+                    says |= class.is.iter().any(|is| matches!(is, Type::Named { name, args, .. } if name == "Resource" && args.is_empty()));
                     has_own |= class.name == "Resource";
                 }
                 StmtKind::Function(function) => has_own |= function.name == "Resource",
@@ -198,7 +252,7 @@ impl Program {
             span,
             name: "release".to_string(),
             type_params: Vec::new(),
-            params: vec![Param { name: "self".to_string(), ty: None, default: None }],
+            params: vec![Param { name: "self".to_string(), ty: None, default: None, at: At::default() }],
             return_type: None,
             raises: Vec::new(),
             body: Vec::new(),
@@ -373,7 +427,7 @@ impl Program {
                         let at = arg.value.span;
                         let value = std::mem::replace(&mut arg.value, Expr { kind: ExprKind::None, span: at });
                         let number = Box::new(Expr { kind: ExprKind::Name(format!("{name}..number")), span: at });
-                        let args = vec![Arg { name: None, value }];
+                        let args = vec![Arg { name: None, value, at: At::default() }];
                         arg.value = Expr { kind: ExprKind::Call { callee: number, args }, span: at };
                     }
                     None => {}
@@ -400,7 +454,7 @@ pub enum Numbered {
 /// where the enum is written.
 fn number_functions(decl: &Enum, span: Span) -> Vec<Stmt> {
     let expr = |kind: ExprKind| Expr { kind, span };
-    let named = |name: &str| Type::Named { name: name.to_string(), args: Vec::new() };
+    let named = |name: &str| Type::Named { name: name.to_string(), args: Box::new([]), at: At::default() };
     let number = |n: i128| match n < 0 {
         true => expr(ExprKind::Unary { op: UnaryOp::Neg, operand: Box::new(expr(ExprKind::Int(n.unsigned_abs() as u64))) }),
         false => expr(ExprKind::Int(n as u64)),
@@ -411,7 +465,7 @@ fn number_functions(decl: &Enum, span: Span) -> Vec<Stmt> {
             span,
             name,
             type_params: Vec::new(),
-            params: vec![Param { name: param.0.to_string(), ty: Some(param.1), default: None }],
+            params: vec![Param { name: param.0.to_string(), ty: Some(param.1), default: None, at: At::default() }],
             return_type: Some(returns),
             raises: Vec::new(),
             body,
@@ -421,7 +475,7 @@ fn number_functions(decl: &Enum, span: Span) -> Vec<Stmt> {
     let cases = decl.variants.iter().filter_map(|case| case.number.map(|(n, _)| (case.name.as_str(), n)));
     let arms = cases
         .clone()
-        .map(|(case, n)| Arm { pattern: Pattern::Name(case.to_string()), body: vec![give(number(n))] })
+        .map(|(case, n)| Arm { pattern: Pattern::Name(case.to_string(), At::default()), body: vec![give(number(n))] })
         .collect();
     let match_ = Stmt { kind: StmtKind::Match { subject: expr(ExprKind::Name("value".to_string())), arms }, span };
     let mut tests: Block = cases
@@ -537,7 +591,7 @@ pub enum StmtKind {
     Continue,
 
     /// `import a.b` has no names. `from a.b import x, y` has names x and y.
-    Import { module: Vec<String>, names: Vec<String> },
+    Import { module: Vec<String>, names: Vec<String>, at: Places },
 
     /// What follows the `let` of a resource, to the end of its block:
     /// `body` runs, and however it is left, if `name` still holds its
@@ -627,6 +681,8 @@ pub struct Param {
     /// Shared, so that a compiler that copies the parameter list keeps
     /// the node the checker saw, and what the checker noted about it.
     pub default: Option<Arc<Expr>>,
+    /// Where `name` is written.
+    pub at: At,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -861,6 +917,8 @@ pub struct Field {
     /// Shared, so that a compiler that copies the parameter list keeps
     /// the node the checker saw, and what the checker noted about it.
     pub default: Option<Arc<Expr>>,
+    /// Where `name` is written.
+    pub at: At,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -896,11 +954,11 @@ pub enum Pattern {
     Wildcard,
     /// A bare name. Whether it is an enum case (`Idle`) or a new variable
     /// that captures the value is decided later, when names are resolved.
-    Name(String),
+    Name(String, At),
     /// `0`, `"yes"`, `true`, `none`
     Literal(Expr),
     /// `Circle(r)`, `Rect(w, h)`
-    Variant { name: String, fields: Vec<Pattern> },
+    Variant { name: String, fields: Vec<Pattern>, at: At },
 }
 
 /// One `except Error as name { body }` after a try.
@@ -917,7 +975,7 @@ pub struct Handler {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     /// `int`, `Point`, or with arguments: `list[int]`
-    Named { name: String, args: Vec<Type> },
+    Named { name: String, args: Box<[Type]>, at: At },
     /// `str or none`
     Optional(Box<Type>),
     /// The type of a function: `function(int, int) -> int`, and the
@@ -1019,6 +1077,8 @@ pub enum FormatPart {
 pub struct Arg {
     pub name: Option<String>,
     pub value: Expr,
+    /// Where `name` is written.
+    pub at: At,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

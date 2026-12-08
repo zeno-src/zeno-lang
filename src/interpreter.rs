@@ -627,7 +627,7 @@ impl Interpreter {
                         lets.push(name.clone());
                     }
                 }
-                StmtKind::Import { module, names } => {
+                StmtKind::Import { module, names, .. } => {
                     // `import a.b` declares one name, the module's.
                     above += names.len().max(1);
                     lets.extend(names.iter().cloned());
@@ -839,7 +839,7 @@ impl Interpreter {
             StmtKind::Break => Err(Control::Break(span)),
             StmtKind::Continue => Err(Control::Continue(span)),
 
-            StmtKind::Import { module, names } => {
+            StmtKind::Import { module, names, .. } => {
                 let path = module.join(".");
                 let Some(found) = builtins::module(&path) else {
                     return fatal(
@@ -914,7 +914,7 @@ impl Interpreter {
                 let literal = self.eval(literal, scope)?;
                 Ok(equal(&literal, value))
             }
-            Pattern::Name(name) => {
+            Pattern::Name(name, _) => {
                 // A name that is already a bare enum case, like `Idle`, is
                 // compared. Any other name becomes a new variable holding the value.
                 if let Some(Value::Case(case)) = scope.get(name) {
@@ -925,7 +925,7 @@ impl Interpreter {
                 scope.declare(name, value.clone(), false);
                 Ok(true)
             }
-            Pattern::Variant { name, fields } => {
+            Pattern::Variant { name, fields, .. } => {
                 let Some(Value::CaseConstructor(def, index)) = scope.get(name) else {
                     return fatal(format!("`{name}` is not an enum case that carries values"), span);
                 };

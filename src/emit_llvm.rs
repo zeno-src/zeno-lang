@@ -1372,7 +1372,7 @@ fn cannot(what: impl AsRef<str>, span: Span) -> Error {
 /// and the argument after it.
 fn written_type<'a>(what: &str, args: &'a [Arg], span: Span) -> Result<(Pointee, &'a Expr), Error> {
     match args {
-        [Arg { name: None, value: Expr { kind: ExprKind::Name(item), .. } }, Arg { name: None, value }] => {
+        [Arg { name: None, value: Expr { kind: ExprKind::Name(item), .. }, .. }, Arg { name: None, value, .. }] => {
             match Pointee::named(item) {
                 Some(pointee) => Ok((pointee, value)),
                 None => Err(cannot(format!("`{what}` of `{item}`"), span)),
@@ -2635,7 +2635,7 @@ impl Emitter<'_> {
             return Some(emit_c::disowned(kind.clone()));
         }
         let (name, args) = match ty {
-            Type::Named { name, args } => (name, args),
+            Type::Named { name, args, .. } => (name, args),
             // Who owns a value does not change how it is held.
             Type::Owned(inner) | Type::Take(inner) => return self.kind_of_type(inner),
             Type::Length(_) => return None,
@@ -2653,7 +2653,7 @@ impl Emitter<'_> {
                 return Some(Kind::Function(Box::new(FunctionKind { params, returns, raises })));
             }
         };
-        Some(match (name.as_str(), args.as_slice()) {
+        Some(match (name.as_str(), &args[..]) {
             ("int", []) => Kind::Int,
             ("float", []) => Kind::Float,
             ("str", []) => Kind::Str,
@@ -2680,8 +2680,8 @@ impl Emitter<'_> {
             ("Edge", []) => Kind::Str,
             // `pull_up` and `pull_down` are the strs of their names.
             ("Pull", []) => Kind::Str,
-            ("pointer", [Type::Named { name, args }]) if args.is_empty() => Kind::Pointer(Pointee::named(name)?),
-            ("Register", [Type::Named { name, args }]) if args.is_empty() => Kind::Register(ints::width(name)?),
+            ("pointer", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Pointer(Pointee::named(name)?),
+            ("Register", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Register(ints::width(name)?),
             // `u8` and the rest: an int that is known to be small.
             (name, []) if ints::width(name).is_some() => Kind::Int,
             _ => return None,
@@ -3280,7 +3280,7 @@ impl Emitter<'_> {
                 Ok(())
             }
 
-            StmtKind::Import { module, names } => {
+            StmtKind::Import { module, names, .. } => {
                 let module = module.join(".");
                 if module == "web" {
                     return Err(crate::emit_c::for_a_page(span));
@@ -4718,7 +4718,7 @@ impl Emitter<'_> {
         let may_be_none = there != val.kind;
         match pattern {
             Pattern::Wildcard => Ok(false),
-            Pattern::Name(name) => match (self.case_in(name, &there), &there) {
+            Pattern::Name(name, _) => match (self.case_in(name, &there), &there) {
                 // A bare enum case, such as `Idle`, is compared.
                 (Some((owner, index)), Kind::Enum(subject)) if owner == *subject && self.lookup(name).is_none() => {
                     if may_be_none {
@@ -4745,7 +4745,7 @@ impl Emitter<'_> {
                 self.must(&same, fail);
                 Ok(true)
             }
-            Pattern::Variant { name, fields } => {
+            Pattern::Variant { name, fields, .. } => {
                 let (owner, index) = match (self.case_in(name, &there), &there) {
                     (Some((owner, index)), Kind::Enum(subject)) if owner == *subject => (owner, index),
                     _ => return Err(cannot(format!("the pattern `{name}(...)` here"), span)),
@@ -7689,7 +7689,7 @@ impl Emitter<'_> {
                 let register = format!("i64 {}, i32 signext {}", receiver.code, width.bits);
                 match (name, args) {
                     ("read", []) => Ok(Val::new(self.call("i64", "zeno_register_read", register), Kind::Int)),
-                    ("write", [Arg { name: None, value }]) => {
+                    ("write", [Arg { name: None, value, .. }]) => {
                         let value = self.expr(value)?;
                         if value.kind != Kind::Int {
                             return Err(cannot("`write` on a register with anything but a whole number", span));
@@ -7731,7 +7731,7 @@ impl Emitter<'_> {
             }
             // `lamp.duty(0.25)` and `servo.pulse(1500 us)`.
             Kind::PwmPin => match (name, args) {
-                ("duty", [Arg { name: None, value }]) => {
+                ("duty", [Arg { name: None, value, .. }]) => {
                     let share = self.expr(value)?;
                     if share.kind != Kind::Float {
                         return Err(cannot("`duty` with anything but a float", span));
@@ -7739,7 +7739,7 @@ impl Emitter<'_> {
                     self.run("zeno_pwm_duty", format!("i64 {}, double {}, {}", receiver.code, share.code, at(span)));
                     Ok(Val::nothing())
                 }
-                ("pulse", [Arg { name: None, value }]) => {
+                ("pulse", [Arg { name: None, value, .. }]) => {
                     let time = self.expr(value)?;
                     let scale = match &time.kind {
                         Kind::Quantity(unit) => units::convert(unit, "s"),
@@ -7768,7 +7768,7 @@ impl Emitter<'_> {
             Kind::Serial => {
                 let port = format!("i64 {}", receiver.code);
                 match (name, args) {
-                    ("write" | "write_bytes", [Arg { name: None, value }]) => {
+                    ("write" | "write_bytes", [Arg { name: None, value, .. }]) => {
                         let value = self.expr(value)?;
                         let fits = if name == "write" { value.kind == Kind::Str } else { value.kind == Kind::List(Box::new(Kind::Byte)) };
                         if !fits {
@@ -7791,7 +7791,7 @@ impl Emitter<'_> {
             }
             // `button.interrupt(falling)`: the edge is the str of its name.
             Kind::InputPin if name == "interrupt" => match args {
-                [Arg { name: None, value }] => {
+                [Arg { name: None, value, .. }] => {
                     let edge = self.expr(value)?;
                     if edge.kind != Kind::Str {
                         return Err(cannot("`interrupt` with anything but an edge", span));
@@ -7900,7 +7900,7 @@ impl Emitter<'_> {
                     self.taken(&item, &slot, span)
                 }
                 // The list keeps what it is given, as `append` does.
-                ("insert", [Arg { name: None, value: position }, arg]) if arg.name.is_none() => {
+                ("insert", [Arg { name: None, value: position, .. }, arg]) if arg.name.is_none() => {
                     let position = self.expr(position)?;
                     if position.kind != Kind::Int {
                         return Err(cannot("`insert` with a position that is not an int", span));

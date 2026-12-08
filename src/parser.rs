@@ -598,6 +598,7 @@ impl Parser {
         let span = self.span();
         let literal = |kind| Ok(Pattern::Literal(Expr { kind, span }));
 
+        let at = At::of(self.span());
         match self.advance() {
             TokenKind::Ident(name) if name == "_" => Ok(Pattern::Wildcard),
             TokenKind::Ident(mut name) => {
@@ -607,7 +608,7 @@ impl Parser {
                     name = format!("{name}.{}", self.name("a name")?);
                 }
                 if !self.eat(TokenKind::LParen) {
-                    return Ok(Pattern::Name(name));
+                    return Ok(Pattern::Name(name, at));
                 }
                 // `Circle(r)`: a pattern for each value the case carries.
                 let mut fields = Vec::new();
@@ -618,7 +619,7 @@ impl Parser {
                     }
                 }
                 self.expect(TokenKind::RParen)?;
-                Ok(Pattern::Variant { name, fields })
+                Ok(Pattern::Variant { name, fields, at })
             }
             TokenKind::Int(n) => literal(ExprKind::Int(n)),
             TokenKind::Float(x) => literal(ExprKind::Float(x)),
@@ -754,12 +755,15 @@ impl Parser {
             module.push(self.name("a module name")?);
         }
 
-        let mut names = Vec::new();
+        let (mut names, mut at) = (Vec::new(), Vec::new());
         if from {
             self.expect(TokenKind::Import)?;
-            names.push(self.name("a name to import")?);
-            while self.eat(TokenKind::Comma) {
+            loop {
+                at.push(At::of(self.span()));
                 names.push(self.name("a name to import")?);
+                if !self.eat(TokenKind::Comma) {
+                    break;
+                }
             }
         }
         // `import drivers.uart as uart`: a module has one name, and a
@@ -777,7 +781,7 @@ impl Parser {
             };
             return Err(Error::new(message, self.span()));
         }
-        Ok(StmtKind::Import { module, names })
+        Ok(StmtKind::Import { module, names, at: Places(at) })
     }
 
     // ---------------------------------------- Functions, classes and enums
@@ -843,7 +847,7 @@ impl Parser {
                     at,
                 ));
             }
-            params.push(Param { name, ty, default });
+            params.push(Param { name, ty, default, at: At::of(at) });
             if !self.eat(TokenKind::Comma) {
                 break;
             }
@@ -999,6 +1003,7 @@ impl Parser {
     /// An interface after `is` on a class: `Shape`, `shapes.Shape`, or
     /// one with its types, `Source[int]`.
     fn interface_named(&mut self) -> Result<Type, Error> {
+        let at = At::of(self.span());
         let name = self.name_in_module("the name of an interface")?;
         let mut args = Vec::new();
         if self.eat(TokenKind::LBracket) {
@@ -1010,16 +1015,17 @@ impl Parser {
             }
             self.expect(TokenKind::RBracket)?;
         }
-        Ok(Type::Named { name, args })
+        Ok(Type::Named { name, args: args.into(), at })
     }
 
     /// `name`, optionally with `: type` and `= default`
     fn field(&mut self) -> Result<Field, Error> {
+        let at = At::of(self.span());
         let name = self.name("a field name")?;
         let ty = if self.eat(TokenKind::Colon) { Some(self.type_()?) } else { None };
         self.one_kind(&ty)?;
         let default = if self.eat(TokenKind::Assign) { Some(Arc::new(self.expression()?)) } else { None };
-        Ok(Field { name, ty, default })
+        Ok(Field { name, ty, default, at })
     }
 
     /// `enum Name { Case, Case(field: type) ... }`, one case per line
@@ -1189,6 +1195,7 @@ impl Parser {
             }
             ty
         } else {
+            let at = At::of(self.span());
             let name = self.name_in_module("a type")?;
             // `borrow` was the word for a parameter that only looks.
             // Every parameter only looks now, so the word is gone.
@@ -1218,7 +1225,7 @@ impl Parser {
                 }
                 self.expect(TokenKind::RBracket)?;
             }
-            Type::Named { name, args }
+            Type::Named { name, args: args.into(), at }
         };
         self.or_none(ty)
     }
@@ -1504,6 +1511,7 @@ impl Parser {
             // `name=value` is a named argument.
             let named = matches!(self.peek(), TokenKind::Ident(_))
                 && *self.peek_at(1) == TokenKind::Assign;
+            let at = At::of(self.span());
             let name = if named {
                 let name = self.name("an argument name")?;
                 self.advance(); // the =
@@ -1512,7 +1520,8 @@ impl Parser {
                 None
             };
             let value = self.expression()?;
-            args.push(Arg { name, value });
+            let at = if name.is_some() { at } else { At::default() };
+            args.push(Arg { name, value, at });
             if !self.eat(TokenKind::Comma) {
                 break;
             }
@@ -2295,7 +2304,7 @@ mod tests {
         // Each may say what it asks of its type (decision 58.3).
         let program = parse_source("function f[K is Ordered, V](x: K, y: V) { }").unwrap();
         let StmtKind::Function(decl) = &program.statements[0].kind else { panic!("not a function") };
-        let ordered = Type::Named { name: "Ordered".to_string(), args: Vec::new() };
+        let ordered = Type::Named { name: "Ordered".to_string(), args: Box::new([]), at: At::default() };
         assert_eq!(decl.type_params, [TypeParam { name: "K".to_string(), bound: Some(ordered) }, TypeParam::plain("V")]);
         assert_eq!(error("function f[T is](x: T) { }"), "expected a type, found `]`");
     }
@@ -2678,7 +2687,7 @@ mod tests {
             matches!(&program.statements[2].kind, StmtKind::Receive { declare: Some(true), places, .. } if matches!(places[1], Place::Drop))
         );
         assert!(matches!(&program.statements[3].kind, StmtKind::Receive { declare: None, places, value } if places.len() == 3 && matches!(value.kind, ExprKind::Several(ref v) if v.len() == 3)));
-        let named = |name: &str| Type::Named { name: name.into(), args: Vec::new() };
+        let named = |name: &str| Type::Named { name: name.into(), args: Box::new([]), at: At::default() };
         assert_eq!(
             type_of("let f: function(int) -> (int, str) = g"),
             Type::Function {

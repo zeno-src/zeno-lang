@@ -702,3 +702,59 @@ back for each function made of statements; every mark of the `.zeno`
 file inside such a function; every line of C inside one with its own
 mark just before it; with texts that hold `/*`, `*/`, `//`, a quote
 and a `\` at the end. Taking the passing over texts out makes it fail.
+
+### 7. 13.6, 2026-12-08: what the record holds, and how a rename stays whole
+
+The builder listed the places the checker records today, as point 4 of
+13.6 asks. Recorded at their exact place: a name read or assigned as
+an expression; what `declare` declares (`let`, `var`, a function, a
+class, an enum), the names a `match` binds, `except ... as`, a loop's
+variable; a field or a method read, called or assigned; `shapes.area`,
+once, at `shapes`. Not recorded, since the tree has no place for them:
+a name inside an f-string (each token there has the string's place, so
+that a mistake points at the string), a type (`p: Point`, `-> Point`,
+`list[Point]`, `is Shape`), a field's and a parameter's declaration, a
+named argument's name, a pattern's names, the names of an import.
+
+1. **The tree gets a place for each of those but the f-string**:
+   `Type::Named`, a field, a parameter, a named argument's name, a
+   pattern and the names of an import, each in a field that compares
+   equal whatever it holds, so that no comparison of trees or types
+   changes. What `zeno parse` or any printed tree shows stays as it
+   was. Three commits: the places alone (the whole `cargo test` and
+   `tools/same.py`), then the record, then the server.
+2. **A name inside an f-string** is done from the written text, with
+   no guess, and the tree and its places stay as they are. For one
+   f-string, take the uses the record has at the string's place with
+   the spelling N, and the names spelt N inside its `{ }` parts, lexed
+   from the written text with their true places. If every such use
+   means the declaration being renamed, and there are as many as there
+   are such names, every name spelt N in that string is that name: a
+   rename changes them all, and `references` lists each at its true
+   place. If not (a field `.N` of another class, a named argument, a
+   name bound inside the string that hides it), the rename is refused
+   with the line named, and `references` lists the use at the string's
+   place. So the record keeps one entry for each use inside a string,
+   not one for each place and name. If the lexer cannot give the true
+   places inside a part without changing the places the tree gets, the
+   planner is told before falling back to refusing.
+3. **A function of an interface** (`area` asked for by `interface
+   Shape`, given by `Circle` and `Square`) is one name with several
+   declarations: a use through a `Shape` means the interface's, a use
+   through a `Circle` the class's. A rename changes it in the
+   interface, in every class that is that interface, and at every use
+   through any of them, or it is refused with a message that names the
+   interface. A function a class gives for an interface that comes
+   with Zeno (`release` of `Resource`, what `Ordered` asks) is refused.
+4. **A type parameter** (`T` of `function first[T]`): its uses in
+   types are recorded, or renaming it is refused by name.
+5. **A name used inside a `test` block** is in the record whichever
+   way the file is loaded, or `zeno test` breaks after a rename. A test
+   holds it.
+6. **One guard over everything**, so that "whole or refused" holds for
+   what nobody listed: before the server answers a rename, it makes the
+   edits in memory, and loads and checks the program again from every
+   start it used, tests included. If that finds a mistake, the rename
+   is refused with that mistake's first line. The refusal for a name
+   that would hide or be hidden stays a rule of its own, since a rename
+   that captures a name can still check.
