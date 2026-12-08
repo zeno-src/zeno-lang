@@ -3008,7 +3008,16 @@ impl Checker {
                     false => (function.name.clone(), Ty::CFunction(library.clone(), at), ItemKind::Function),
                 })
                 .collect(),
-            _ => Vec::new(),
+            // A pin, a ticker, a serial port and the other values of the
+            // board and of a page: their row of `VALUE_MEMBERS`.
+            _ => match value_row(bare) {
+                Some((_, names, fields, field)) => {
+                    let mut noted = methods(bare, names);
+                    noted.extend(fields.iter().map(|name| (name.to_string(), field(), ItemKind::Field)));
+                    noted
+                }
+                None => Vec::new(),
+            },
         };
         self.noted_members = Some(noted);
     }

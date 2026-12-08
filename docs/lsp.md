@@ -289,15 +289,18 @@ the person presses its key for it. The line being typed does not
 parse, and the checker never sees a file that does not parse. So the
 server makes it parse, in the tokens and not in the text:
 
-1. `mended` reads the lines up to the cursor's and the lines after it
-   apart, so that a bracket left open stops at the end of its line.
-2. It puts `modules::HERE` where the cursor is, in place of the word
-   the cursor touches (`port.wr` gives `port.` and the name). The name
-   is spelt `zeno..here`, and the lexer never gives a name with a dot
-   in it, so no program can write it.
-3. It closes the brackets the lines up to the cursor left open.
-4. `modules::load_mended` loads the program from those tokens, and the
-   checker checks it. If it still does not parse, there is no answer.
+1. `with_here` puts `modules::HERE` where the cursor is, in place of
+   the word the cursor touches (`port.wr` gives `port.` and the name).
+   The name is spelt `zeno..here`, and the lexer never gives a name
+   with a dot in it, so no program can write it.
+2. `modules::load_mended` loads the program from those tokens, and the
+   checker checks it. A bracket the cursor's line leaves open may well
+   be closed on a line below, so this is tried first.
+3. If that does not parse, `mended` reads the lines up to the cursor's
+   and the lines after it apart, so that a bracket left open stops at
+   the end of its line, closes the brackets left open there, and the
+   program is loaded again. If it still does not parse, there is no
+   answer.
 
 The checker notes what it finds where it meets the name, in
 `Types::completion`:
@@ -314,7 +317,9 @@ does, so a parameter that hides a variable at the top is the one that
 is offered. After a dot, `field`, the one function that works out the
 type of `object.name`, calls `note_members`, which reads the same
 declarations and tables `field` reads: the fields and methods of the
-class, `STR_METHODS` and its fellows, `MODULE_MEMBERS`.
+class, `STR_METHODS` and its fellows, `MODULE_MEMBERS`, and
+`VALUE_MEMBERS` for a pin, a ticker, a serial port and the other values
+of the board.
 
 A module of the program is the loader's, not the checker's: the loader
 turns `shapes.area` into the one name `shapes.area`, and refuses a name
@@ -351,8 +356,7 @@ checker gives only where a mistake starts.
 - **Completion in a file that cannot be mended**, the words of the
   language, the parameters of a call shown as it is typed, and the
   parameters and result of a built-in method (it shows "a function",
-  in hover and completion alike). After a dot on a pin, a ticker or
-  another value of the board, nothing is offered yet.
+  in hover and completion alike).
 - **Colours from the server.** A grammar in the editor does that
   (9.13).
 - **Changes sent piece by piece.** The editor sends the whole text

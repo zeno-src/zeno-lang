@@ -386,9 +386,19 @@ impl Server {
             return Vec::new();
         };
         let col = 1 + chars_in(&text.chars().collect::<Vec<_>>(), character);
-        let Some(tokens) = mended(source, line + 1, col) else { return Vec::new() };
         let read = |path: &str| self.read(path);
-        let loaded = modules::load_mended(&self.folder_of(path), path, source.clone(), tokens, &read);
+        // First the file as it is, with only the name put in: a bracket
+        // the line leaves open may be closed on a line below. Only if that
+        // does not parse, the brackets are closed at the cursor's line.
+        let load = |tokens: Vec<Token>| modules::load_mended(&self.folder_of(path), path, source.clone(), tokens, &read);
+        let as_it_is = lexer::lex(source).ok().map(|tokens| load(with_here(tokens, line + 1, col)));
+        let loaded = match as_it_is {
+            Some(loaded) if loaded.program.is_ok() => loaded,
+            _ => match mended(source, line + 1, col) {
+                Some(tokens) => load(tokens),
+                None => return Vec::new(),
+            },
+        };
         let Ok(program) = &loaded.program else { return Vec::new() };
         let types = checker::check_by(program, checker::Rules { strict: false, one_owner: false, firmware: false }).1;
         let Some(found) = types.completion else { return Vec::new() };
@@ -436,25 +446,14 @@ impl Server {
     }
 }
 
-/// The tokens of an open file, with `modules::HERE` at line `line` and
-/// column `col` (counted from 1) in place of the word that ends there,
-/// and the brackets left open by the lines up to there closed at the end
-/// of that line. The lines up to the cursor's and the lines after it are
-/// read apart, so that a bracket left open stops at the end of the line.
-/// `None` if either cannot be read.
-fn mended(source: &str, line: usize, col: usize) -> Option<Vec<Token>> {
-    let lines: Vec<&str> = source.lines().collect();
-    let head = lines.iter().take(line).map(|line| format!("{line}\n")).collect::<String>();
-    let tail = lines.iter().skip(line).map(|line| format!("{line}\n")).collect::<String>();
-    let mut tokens = lexer::lex(&head).ok()?;
-    while tokens.last().is_some_and(|token| matches!(token.kind, TokenKind::Eof | TokenKind::Newline)) {
-        tokens.pop();
-    }
+/// `tokens` with `modules::HERE` at line `line` and column `col`
+/// (counted from 1), in place of the word the cursor touches: `port.wr`
+/// with the cursor after `wr`, inside it or in front of it, as an editor
+/// replaces that word.
+fn with_here(mut tokens: Vec<Token>, line: usize, col: usize) -> Vec<Token> {
     let here = Token { kind: TokenKind::Ident(modules::HERE.to_string()), span: Span { line, col } };
     let at = tokens.iter().position(|token| token.span.line > line || (token.span.line == line && token.span.col >= col));
     let at = at.unwrap_or(tokens.len());
-    // `port.wr` with the cursor after `wr`, inside it or in front of it:
-    // the word the cursor touches goes, as an editor replaces it.
     let touches = |place: usize, ends_at: bool| {
         tokens.get(place).is_some_and(|token| match &token.kind {
             TokenKind::Ident(word) if token.span.line == line => match ends_at {
@@ -469,7 +468,24 @@ fn mended(source: &str, line: usize, col: usize) -> Option<Vec<Token>> {
         None if touches(at, false) => tokens[at] = here,
         None => tokens.insert(at, here),
     }
-    // What the lines up to the cursor left open, closed in turn.
+    tokens
+}
+
+/// The tokens of an open file, with `modules::HERE` at the cursor (see
+/// `with_here`) and the brackets left open by the lines up to there
+/// closed at the end of the cursor's line. The lines up to the cursor's
+/// and the lines after it are read apart, so that a bracket left open
+/// stops at the end of that line: inside a bracket the lexer writes no
+/// line breaks. `None` if either cannot be read.
+fn mended(source: &str, line: usize, col: usize) -> Option<Vec<Token>> {
+    let lines: Vec<&str> = source.lines().collect();
+    let head = lines.iter().take(line).map(|line| format!("{line}\n")).collect::<String>();
+    let tail = lines.iter().skip(line).map(|line| format!("{line}\n")).collect::<String>();
+    let mut tokens = lexer::lex(&head).ok()?;
+    tokens.pop_if(|token| token.kind == TokenKind::Eof);
+    let mut tokens = with_here(tokens, line, col);
+    // What the lines up to the cursor left open, closed in turn, before
+    // the line break that ends the cursor's line.
     let mut open = Vec::new();
     for token in &tokens {
         match token.kind {
@@ -480,10 +496,22 @@ fn mended(source: &str, line: usize, col: usize) -> Option<Vec<Token>> {
         }
     }
     let end = Span { line, col: col + 1 };
+    let ends_line = tokens.last().is_some_and(|token| token.kind == TokenKind::Newline);
+    let newline = if ends_line && !open.is_empty() { tokens.pop() } else { None };
     while let Some(close) = open.pop() {
         tokens.push(Token { kind: close, span: end });
     }
-    tokens.push(Token { kind: TokenKind::Newline, span: end });
+    // The cursor's line ends with a line break: the one the lexer wrote,
+    // or one put in where it wrote none (a line that holds only the
+    // cursor, or a bracket left open). The line break that ends the line
+    // before is the line before's.
+    match newline {
+        Some(newline) => tokens.push(newline),
+        None if !tokens.last().is_some_and(|token| token.kind == TokenKind::Newline && token.span.line >= line) => {
+            tokens.push(Token { kind: TokenKind::Newline, span: end })
+        }
+        None => {}
+    }
     tokens.extend(lexer::lex_after(&tail, line).ok()?);
     Some(tokens)
 }
@@ -1070,6 +1098,45 @@ mod tests {
     fn told_again(server: &mut Server) -> BTreeMap<String, Vec<Diagnostic>> {
         server.publish();
         server.shown.clone()
+    }
+
+    #[test]
+    fn a_line_that_holds_only_the_cursor_is_answered() {
+        let mut server = Server::default();
+        let has = |items: &[(String, usize, String)], name: &str| items.iter().any(|item| item.0 == name);
+        // At the top, after a statement.
+        let items = complete(&mut server, "main.zeno", "let name = \"abc\"\n|\nprint(name)\n");
+        assert!(has(&items, "name") && has(&items, "print"), "{items:?}");
+        // At the end of the file.
+        assert!(has(&complete(&mut server, "main.zeno", "let name = \"abc\"\n|"), "name"));
+        // Inside a function, and after a `}`.
+        let items = complete(&mut server, "main.zeno", "function show(count: int) {\n    let twice = count * 2\n    |\n}\n");
+        assert!(has(&items, "twice") && has(&items, "count"), "{items:?}");
+        let items = complete(&mut server, "main.zeno", "function show(count: int) {\n    print(count)\n}\n|\n");
+        assert!(has(&items, "show") && !has(&items, "count"), "{items:?}");
+    }
+
+    #[test]
+    fn a_bracket_closed_on_a_line_below_is_left_as_it_is() {
+        let mut server = Server::default();
+        let start = "let name = \"abc\"\n";
+        assert_eq!(names(&complete(&mut server, "main.zeno", &format!("{start}print(\n    name.|\n)\n")))[..2], ["upper", "lower"]);
+        assert_eq!(names(&complete(&mut server, "main.zeno", &format!("{start}let words = [\n    name,\n    name.|\n]\n")))[..2], ["upper", "lower"]);
+        // Not closed anywhere: closed at the cursor's line.
+        assert_eq!(names(&complete(&mut server, "main.zeno", &format!("{start}print(\n    name.|\n")))[..2], ["upper", "lower"]);
+    }
+
+    #[test]
+    fn after_a_dot_on_a_value_of_the_board_its_methods_and_fields() {
+        let mut server = Server::default();
+        let offered = |server: &mut Server, text: &str| {
+            complete(server, "main.zeno", text).into_iter().map(|(name, kind, _)| format!("{name}:{kind}")).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(offered(&mut server, "from board import pin\nlet led = pin(13)\nled.|\n"), "on:2 off:2 toggle:2 is_on:2 number:5");
+        assert_eq!(offered(&mut server, "from board import ticker\nlet beat = ticker(10 ms)\nbeat.|\n"), "wait:2 ticks:2 restart:2 period:5");
+        assert_eq!(offered(&mut server, "from board import serial\nlet port = serial(1, 115200 baud)\nport.|\n"), "write:2 write_bytes:2 read_byte:2 has_byte:2 number:5");
+        let period = complete(&mut server, "main.zeno", "from board import ticker\nlet beat = ticker(10 ms)\nbeat.|\n").into_iter().find(|item| item.0 == "period");
+        assert_eq!(period.map(|item| item.2), Some("a quantity in ms".to_string()));
     }
 
     #[test]
