@@ -998,3 +998,11 @@ Partha asked that the work go on past the plan with the next items of
 carry values and for a generic enum. Writing its test showed that the
 editor could not rename a case written after its enum; that is mended
 in 69.2.
+
+### 18. 2026-12-08: releases are not asked for; what comes next
+
+The owner said to do all of it without asking. A release is made when
+it is green (70.1), the planner told before each tag. No decision
+cards go to him for design, order or releases; a step only his hands
+can do is written down and passed by. What is built after this plan is
+[`plan-after-tasks.md`](plan-after-tasks.md), chapter 70.

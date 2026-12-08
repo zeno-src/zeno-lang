@@ -22361,3 +22361,70 @@ is a use of the enum and of no case.
 the case written after its enum (`Reply.Ack`) had no place recorded and
 would have been left with the old name. The checker now keeps where
 each case is declared, and the editor finds it as it finds a field.
+
+## 70. After tasks: releases that are not asked for, and a task that waits
+
+On 2026-12-08 the tools of 0.10.0 and the module `tasks` were built
+and accepted. This chapter is what is built next, and why. How is
+[`plan-after-tasks.md`](plan-after-tasks.md).
+
+### 70.1 A release is made when it is green
+
+**The rule.** A release is no longer put to the owner. It is made when
+every part is accepted, every finding is mended, and every workflow
+and both trials are green on the commit.
+
+**Why.** The owner said so on 2026-12-08, after the third time he was
+asked for 0.9.0: do all of it, and do not ask. What he was asked each
+time was already decided by the checks. What still needs his hands is
+written down and passed by.
+
+### 70.2 A task that waits is built, as 0.12.0
+
+**The rule.** 14.2 is built: `task function` and `wait`.
+
+**Why.** It was put off for three reasons (66.4), and each has an
+answer now. *It needs new words:* both can be read only where today's
+compiler finds a mistake, so no word is taken from any program.
+*What a `wait` inside a called function means:* nothing; it is
+refused, so that where a task stops is always seen in its own text.
+*Whether it is needed is seen from programs written with 14.1:* they
+are written. A blink with a long and a short pause is two functions or
+a flag, a debounce is a task made stopped and started from another,
+and a task cannot name its own handle. Each is correct and none reads as what it does. And 14.1 found
+that a task's place is kept for good (68.10): a function that loops
+and waits is one place for the life of the program, which is exactly
+what that limit asks a program to be.
+
+**Why it costs no engine anything.** It is a change of the tree into
+what 14.1 already runs. Fifteen targets and four engines learn
+nothing.
+
+### 70.3 A place used again, and `tasks.when` with no collector, are not built
+
+**The rule.** Both stay as 68.9 and 68.10 left them.
+
+**Why.** Each needs a value that two may hold, or a function that
+takes an item out of a list at the top of its file. Either is a new
+rule of one owner, the part of the language that took longest to get
+right (chapters 5 and 56). `start()`, a queue with a task that gets,
+and now a task that waits cover what programs asked of them. They are
+looked at again only if a program written with 0.12.0 cannot be
+written without them.
+
+### 70.4 Three small rows go into 0.11.0, and no more
+
+**The rule.** `Reply.cases`, an enum case as a key, and
+`time.ticks()` join 0.11.0. Every other row waits.
+
+**Why.** All three are asked for by firmware, none needs a word, and
+each is small. A release that keeps taking rows is never checked;
+0.9.0 stood open for two weeks.
+
+### 70.5 The layout of an object comes after, on its own page
+
+**The rule.** Part C is designed when part B is accepted.
+
+**Why.** It is the largest thing a board still lacks, and it is not
+small: a word on a class, bits, and what a byte order means on every
+target. Designing it beside part B would give two half-read designs.
