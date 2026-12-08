@@ -21810,9 +21810,11 @@ would (plan Changes 7.1, and the ruling on 13.6 of 2026-12-08).
 **The rule.** The uses of a name are those of the program loaded from
 each of its starts: the `main.zeno` of the folder the file belongs to;
 in a package, which has none, every `.zeno` file of the folder; the
-file asked about; and every file of the program that holds a `test`.
-What each start finds is put together, by place in files. The
-editor's text is read for every open file, and the disk for the rest.
+file asked about; every file of the program that holds a `test`;
+and then every other `.zeno` file of the folder, not under
+`packages/`, that none of the files loaded before it reaches. What
+each start finds is put together, by place in files. The editor's text
+is read for every open file, and the disk for the rest.
 
 **Why.** A function of `shapes.zeno`, asked about in `shapes.zeno`,
 has its uses in the files that import it, and nothing in
@@ -21820,7 +21822,11 @@ has its uses in the files that import it, and nothing in
 `main`. A test is checked only when its own file is the start (the
 loader leaves the tests of an imported file out), so a name used in a
 test of another file would be missed, and `zeno test` broken by a
-rename (plan Changes 7.5).
+rename (plan Changes 7.5). A folder can hold more than one program
+that imports one module (`examples/` is laid out so): a file no other
+start reaches may be such a program, and a rename that left its
+`helpers.for_tests(5)` behind would break it in silence (plan Changes
+9).
 
 ### 67.19 A function of an interface is one name
 
@@ -21844,6 +21850,9 @@ is that declaration, and each is listed and renamed at its own place.
 If not, as in `f"{x} and {p.x}"`, the string's names are not told
 apart: every use lists the string itself, and a rename that needs them
 is refused, with the line. A part with a `\` in it is never placed.
+Each use is counted: two `{total}` in one string are two uses at its
+place. When two starts reach the same file, a use is kept as many
+times as one start found it, not added up.
 
 **Why.** Every token inside `{ }` has the string's place, so that a
 mistake points at the string, and that stays (plan Changes 7.2). Read
@@ -21856,7 +21865,10 @@ with a `\`, the written text is not the text the parser read.
 ### 67.21 A rename is whole, or refused
 
 **The rule.** A rename is refused, before a new name is typed
-(`prepareRename`), when: the program has a mistake; there is no name
+(`prepareRename`), when: a start has a mistake and reaches the file
+asked about or the file of the declaration, or cannot be read as far
+as its imports (the start is named; a start with a mistake that does
+not reach that file is left out of the rename); there is no name
 the program declares at the place; the name comes with Zeno (also a
 name a module of Zeno's gives, or a part of the library written in
 Zeno), comes from a block of another language, or is declared in a

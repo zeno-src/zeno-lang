@@ -366,9 +366,11 @@ this (13.6):
   asked about in `shapes.zeno` has its uses in the files that import
   it, and nothing in `shapes.zeno` leads to them. So the program is
   loaded from each of its starts: the `main.zeno` of its folder, or in
-  a package every file of the folder; the file asked about; and every
+  a package every file of the folder; the file asked about; every
   file that holds a test, since a test is checked only when its own
-  file is the start.
+  file is the start; and every other file of the folder that none of
+  those reaches, since it may be a program of its own that imports
+  the same module.
 - **A function of an interface is one name with its classes.**
   `area` of `interface Shape` and the `area` of each class that is a
   `Shape` are found and renamed together. `release`, which `Resource`
@@ -384,8 +386,10 @@ this (13.6):
 
 **A rename is whole, or it is refused.** It is refused before a new
 name is typed when the name comes with Zeno, is in a package the
-program needs, is a type parameter, or when the program has a mistake:
-the record of a program with a mistake is not whole. Then the edits
+program needs, is a type parameter, or when a start that reaches the
+name's file has a mistake: the record of a program with a mistake is
+not whole. A start with a mistake that does not reach that file is
+left out. Then the edits
 are made in memory, and the program is loaded and checked again from
 every start. It must have no mistake, and every name must mean what it
 meant: the record after the edits, moved by the edits, must be the

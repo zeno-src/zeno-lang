@@ -416,12 +416,13 @@ impl Server {
 struct Loading<'a> {
     folder: PathBuf,
     starts: Vec<String>,
+    others: Vec<String>,
     read: Box<dyn Fn(&str) -> Option<String> + 'a>,
 }
 
 impl<'a> Loading<'a> {
     fn borrow(&self) -> uses::Starts<'_> {
-        uses::Starts { folder: &self.folder, starts: self.starts.clone(), read: &*self.read }
+        uses::Starts { folder: &self.folder, starts: self.starts.clone(), others: self.others.clone(), read: &*self.read }
     }
 }
 
@@ -436,7 +437,10 @@ impl Server {
         let place = uses::Place { path: path.clone(), line: line + 1, col: 1 + chars_in(&text, character) };
         let folder = self.folder_of(&path);
         let starts = self.starts(&folder, &path);
-        Some((Loading { folder, starts, read: Box::new(move |path: &str| self.read(path)) }, place))
+        // Every other file of the folder, which may be a program of its
+        // own that uses the same module (`examples/` is laid out so).
+        let others = self.files_in(&folder);
+        Some((Loading { folder, starts, others, read: Box::new(move |path: &str| self.read(path)) }, place))
     }
 
     /// The files a program is loaded from, to find every use of a name
@@ -1419,6 +1423,48 @@ print(f\"{x} and {p.x}\")
         assert!(why.contains("f-string on line 11"), "{why}");
         // Every use is still listed, the string's by the string.
         assert_eq!(uses_of(&mut server, "main.zeno", 8, " x").len(), 2);
+    }
+
+    #[test]
+    fn a_name_used_twice_in_one_f_string_is_two_uses() {
+        let mut server = Server::default();
+        open(&mut server, "main.zeno", "let total = 1\nprint(f\"{total} of {total}\")\nprint(f\"{total}{total + 1}{total}\")\n");
+        let before = printed(&server);
+        // The declaration, two places in one string and three in another.
+        let uses = uses_of(&mut server, "main.zeno", 0, "total");
+        let want = |list: &[(usize, usize)]| list.iter().map(|(line, at)| ("main.zeno".to_string(), *line, *at)).collect::<Vec<_>>();
+        assert_eq!(uses, want(&[(0, 4), (1, 9), (1, 20), (2, 9), (2, 16), (2, 27)]));
+        let texts = rename(&mut server, "main.zeno", 1, "total", "sum").unwrap();
+        assert_eq!(texts["main.zeno"], "let sum = 1\nprint(f\"{sum} of {sum}\")\nprint(f\"{sum}{sum + 1}{sum}\")\n");
+        assert_eq!(printed(&server), before);
+        // Two uses beside a field of that name are still not told apart.
+        open(&mut server, "main.zeno", "class Box {\n    total: int\n}\nlet total = 1\nlet b = Box(total = 2)\nprint(f\"{total} {b.total} {total}\")\n");
+        let why = rename(&mut server, "main.zeno", 3, "total", "sum").unwrap_err();
+        assert!(why.contains("f-string on line 6"), "{why}");
+    }
+
+    #[test]
+    fn another_program_of_the_folder_is_renamed_too() {
+        let mut server = Server::default();
+        open(&mut server, "helpers.zeno", "function for_tests(n: int) -> int {\n    return n + 1\n}\n");
+        open(&mut server, "main.zeno", "import helpers\nprint(helpers.for_tests(1))\n");
+        // Not reached from `main.zeno`: a program of its own.
+        open(&mut server, "lonely.zeno", "import helpers\nprint(helpers.for_tests(5))\n");
+        // A program with a mistake that does not reach `helpers.zeno` is
+        // left out.
+        open(&mut server, "broken.zeno", "print(missing)\n");
+        let texts = rename(&mut server, "helpers.zeno", 0, "for_tests", "next").unwrap();
+        assert_eq!(texts["lonely.zeno"], "import helpers\nprint(helpers.next(5))\n");
+        assert_eq!(texts["main.zeno"], "import helpers\nprint(helpers.next(1))\n");
+        assert!(!texts.contains_key("broken.zeno"));
+        // One that reaches it refuses, and is named.
+        open(&mut server, "lonely.zeno", "import helpers\nprint(helpers.next(5) + \"a\")\n");
+        let why = rename(&mut server, "helpers.zeno", 0, "next", "after").unwrap_err();
+        assert!(why.starts_with("the program has a mistake") && why.contains("lonely.zeno"), "{why}");
+        // So does one that cannot be read as far as its imports.
+        open(&mut server, "lonely.zeno", "import helpers\nprint(helpers.next(5)\n");
+        let why = rename(&mut server, "helpers.zeno", 0, "next", "after").unwrap_err();
+        assert!(why.starts_with("the program has a mistake") && why.contains("lonely.zeno"), "{why}");
     }
 
     #[test]
