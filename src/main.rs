@@ -68,6 +68,8 @@ mod page;
 mod parser;
 mod printer;
 mod registry;
+// A page has no prompt: the REPL needs a thread and a terminal.
+#[cfg(not(target_arch = "wasm32"))]
 mod repl;
 mod test_build;
 mod token;
@@ -1684,6 +1686,7 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
     // `zeno repl` takes no file and no option (13.4): every word after it
     // is refused, `--strict` too, before the options are read.
+    #[cfg(not(target_arch = "wasm32"))]
     if args.first().is_some_and(|command| command == "repl") {
         return repl::command(&args[1..]);
     }
