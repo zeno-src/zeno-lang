@@ -19555,6 +19555,29 @@ whether a name is a folder (`files.exists` is false for one, which is
 enough to tell them apart for now). The Windows half of the C is
 built by the trial workflow on Windows, not by the tests on Linux.
 
+### 59.24 A class declared in a block may be a `Resource`
+
+**The rule.** A class that `is Resource`, declared inside a function or
+a block, is a resource as one declared at the top of a file is: each
+`let` of it is released at every way out of its block. `zeno run` and
+the builds for another language (`--target`) run it. A build through C
+or LLVM refuses it, as it refuses every class declared inside a
+function or a block ("cannot compile a class inside a function or
+block yet"), so `--firmware`, `--no-collector`, `--minimal` and
+`--board` refuse it with that message too.
+
+**Why.** It was refused with a message that was wrong, "`Resource` is
+not declared": the `Resource` that comes with Zeno was put in front of
+a program only when a class at its top said `is Resource`
+(`Program::with_resource`), and a class in a block was not looked at.
+`zeno repl` checks each entry in a block (13.4), so there every such
+class was refused. Now every block is looked at (`ast::every_statement`).
+It turns a refusal into a program, so `tools/targets/edge-resource-block.zeno`
+holds it to `zeno run` in every build that takes it: declared in a
+function and in an `if`, released at a `return`, at the end, at a
+`break`, at a `raise` caught outside, and at the end of the `if`.
+`tools/same.py` shows no program that was built before built otherwise.
+
 ## 60. Tools: a message on `assert`, and tests of a compiled program
 
 Item 13 of [`missing.md`](missing.md) is six small tools. Two are

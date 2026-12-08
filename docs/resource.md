@@ -135,6 +135,11 @@ message that says what to write:
 | a parameter with no type written | the checker could not see that a resource goes there |
 | the top of a file that imports `web` | a page never reaches the end of its top |
 
+The class may be declared at the top of a file, or inside a function or
+a block (decision 59.24); a build through C, which compiles no class
+declared inside a function or a block yet, refuses the second, and the
+builds for another language take it.
+
 A call that gives one may be received by a `let`, by `return`, or by a
 parameter that takes it, `done(Selected("passed"))`. A resource may be
 held as the interface, `let r: Resource = chosen`, and its own

@@ -1,0 +1,49 @@
+# A class that is a `Resource`, declared inside a function and inside an
+# `if` (decision 59.26): released at each way out of its block, as one
+# declared at the top is.
+
+function work(early: bool) -> str {
+    owned class Held is Resource {
+        name: str
+
+        function release(self) {
+            print("released", self.name)
+        }
+    }
+    let first = Held("first")
+    if early {
+        return "left early"
+    }
+    let second = Held("second")
+    print("to the end of work")
+    return "left at the end"
+}
+
+print(work(true))
+print(work(false))
+
+if true {
+    owned class Lock is Resource {
+        name: str
+
+        function release(self) {
+            print("unlocked", self.name)
+        }
+    }
+    for n in [1, 2, 3] {
+        let turn = Lock(f"turn {n}")
+        if n == 2 {
+            break
+        }
+        print("in turn", n)
+    }
+    try {
+        let held = Lock("try")
+        raise ValueError("stop")
+    } except ValueError as e {
+        print("caught", e.message)
+    }
+    let last = Lock("last")
+    print("end of the block")
+}
+print("done")
