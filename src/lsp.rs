@@ -1170,6 +1170,9 @@ mod tests {
         let read = |path: &str| server.read(path);
         let loaded = modules::load_in(Path::new("/work"), "/work/main.zeno", server.open["/work/main.zeno"].clone(), &read);
         let program = loaded.program.unwrap_or_else(|errors| panic!("{errors:?}"));
+        // As `zeno run` runs it: checked, so a task function is steps.
+        let (program, errors, _) = crate::checker::checked(program, crate::checker::Rules::default());
+        assert!(errors.is_empty(), "{:?}", errors[0].message);
         let (output, result) = crate::interpreter::run_with(&program, true, crate::value::testing::outside());
         result.unwrap();
         output
@@ -1204,6 +1207,23 @@ mod tests {
         assert_eq!(texts["shapes.zeno"], "function surface(side: int) -> int {\n    return side * side\n}\n");
         assert_eq!(texts["report.zeno"], "from shapes import surface\nfunction show() {\n    print(surface(3), f\"{surface(4)} big\")\n}\n");
         assert_eq!(texts["main.zeno"], "import shapes\nimport report\nprint(shapes.surface(2))\nreport.show()\n");
+        assert_eq!(printed(&server), before);
+    }
+
+    /// A task function is found and renamed where it is written, not
+    /// in the steps it is made into (decision 71.3).
+    #[test]
+    fn a_task_function_and_what_it_keeps_are_renamed_as_written() {
+        let mut server = Server::default();
+        let text = "import tasks\ntask function blink(times: int) {\n    var count = 0\n    while count < times {\n        count += 1\n        wait 1 ms\n    }\n    print(count)\n}\nblink(2)\ntasks.run()\n";
+        open(&mut server, "main.zeno", text);
+        let before = printed(&server);
+        let uses = uses_of(&mut server, "main.zeno", 1, "blink");
+        assert_eq!(uses, vec![("main.zeno".to_string(), 1, 14), ("main.zeno".to_string(), 9, 0)]);
+        let renamed = rename(&mut server, "main.zeno", 9, "blink", "flash").unwrap();
+        assert_eq!(renamed["main.zeno"], text.replace("blink", "flash"));
+        let renamed = rename(&mut server, "main.zeno", 2, "count", "seen").unwrap();
+        assert_eq!(renamed["main.zeno"], text.replace("blink", "flash").replace("count", "seen"));
         assert_eq!(printed(&server), before);
     }
 

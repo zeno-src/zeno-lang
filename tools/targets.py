@@ -69,13 +69,14 @@ TARGETS = {
     "rust": {"needs": ["rustc"], "run": ["sh", "-c", "rustc -O --edition 2021 -o \"$0.bin\" \"$0\" && exec \"$0.bin\" \"$@\"", "{file}"]},
     # A page has no keyboard, no command line and no files to write, and it
     # cannot stand still: a program that is typed at, given words, writes a
-    # file or sleeps is left out. tools/run-page.js needs Playwright.
+    # file, sleeps or runs the loop of `tasks` is left out.
+    # tools/run-page.js needs Playwright.
     "html": {"needs": ["node"], "run": ["node", str(REPO / "tools/run-page.js"), "{file}"], "page": True},
 }
 
 # A page cannot end, has no environment, and shows a warning where it
-# shows the rest.
-PAGE_CANNOT = re.compile(r"\bsleep\(|\bfiles\.(write|append|make_folder|write_to|append_to)\(|\bprogram\.(exit|environment|warn)\(")
+# shows the rest. A page has a loop of its own, and refuses `tasks`.
+PAGE_CANNOT = re.compile(r"(?m)^import tasks\b|\bsleep\(|\bfiles\.(write|append|make_folder|write_to|append_to)\(|\bprogram\.(exit|environment|warn)\(")
 SAMPLE_RE = re.compile(r"\\begin\{zeno\}(?:\[(.*?)\])?\n(.*?)\\end\{zeno\}", re.S)
 
 
@@ -273,7 +274,7 @@ def main():
         total = passed + len(failures)
         print(f"{target}: {passed} of {total} programs print what `zeno run` prints"
               + (f" ({len(left_out)} left out: they use the board, a page, manual memory, another program, the libraries of another language"
-                 + (", the keyboard, the command line, files or sleep" if spec.get("page") else "") + ")" if left_out else ""))
+                 + (", the keyboard, the command line, files, sleep or tasks" if spec.get("page") else "") + ")" if left_out else ""))
         for program, why in failures:
             failed_any = True
             print(f"\n  FAILED {program.name} ({program.folder / program.file})\n    " + why.replace("\n", "\n    "))

@@ -23,3 +23,4 @@ __pycache__/
 
 # What tools/targets/edge-folders.zeno makes, beside it
 /tools/targets/zeno-targets-folders/
+/zeno-targets-folders/

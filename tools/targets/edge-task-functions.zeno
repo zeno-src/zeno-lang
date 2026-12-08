@@ -43,7 +43,7 @@ enum Light {
 
 task function lights(rounds: int) {
     var light = Light.Red
-    var seen: list[str] = []
+    var seen = ""
     var count = 0
     while true {
         count += 1
@@ -52,17 +52,17 @@ task function lights(rounds: int) {
         }
         match light {
             case Red {
-                seen.append("red")
+                seen = seen + " red"
                 wait 0 ms
                 light = Light.Green
             }
             case Green {
-                seen.append("green")
+                seen = seen + " green"
                 wait 0 ms
                 light = Light.Amber
             }
             case Amber {
-                seen.append("amber")
+                seen = seen + " amber"
                 light = Light.Red
             }
         }
@@ -94,13 +94,17 @@ function pair() -> (int, str) {
 
 # `return` alone ends a task function; one task function that calls
 # another makes a second task, and does not wait for it.
+task function ends(n: int) {
+    print("ends", n)
+}
+
 task function short(n: int) {
     if n > 1 {
         print("short", n, "makes another")
-        short(n - 1)
+        ends(n - 1)
         return
     }
-    print("short", n, "ends")
+    print("short", n, "never")
 }
 
 # A `wait` of a time counts from when it is reached: never early.
@@ -119,7 +123,46 @@ task function stoppable() {
     }
 }
 
-let first = waiter()
+# A condition is worked out in the task's turn: what a task made
+# earlier sets is seen in the same pass, what one made later sets in
+# the next (71.6).
+var pass = 0
+var early_set = -1
+var late_set = -1
+
+task function counter() {
+    while true {
+        pass += 1
+        wait 0 ms
+    }
+}
+
+task function early() {
+    wait 0 ms
+    early_set = pass
+}
+
+task function sees_early() {
+    wait until early_set >= 0
+    print("set by a task made earlier, seen", pass - early_set, "passes later")
+}
+
+task function sees_late() {
+    wait until late_set >= 0
+    print("set by a task made later, seen", pass - late_set, "pass later")
+}
+
+task function late() {
+    wait 0 ms
+    late_set = pass
+}
+
+counter()
+early()
+sees_early()
+sees_late()
+late()
+let the_waiter = waiter()
 ticker()
 lights(5)
 names(41)

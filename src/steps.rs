@@ -54,6 +54,10 @@ pub enum Keep {
     /// A type that has no value to start as (an object, a pin, a
     /// function): how a message names it.
     Cannot(String),
+    /// With no collector, a value that has one owner: a list or a dict.
+    /// The task could not give it a new value, since the loop of `tasks`
+    /// holds the task and only an owner may replace what it owns.
+    Owned(String),
 }
 
 /// A task function, with what the checker found.
@@ -98,7 +102,12 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
                 entry.0.insert(state);
             }
             Seen::Used(name) => drop(used.entry(name).or_default().insert(state)),
-            Seen::Inside(name, at) => drop(inside.entry(name).or_insert(at)),
+            // A function written inside uses what it names where it is
+            // written: in this state.
+            Seen::Inside(name, at) => {
+                used.entry(name.clone()).or_default().insert(state);
+                inside.entry(name).or_insert(at);
+            }
         });
     }
     let params: Vec<&String> = function.params.iter().map(|param| &param.name).collect();
@@ -165,6 +174,18 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
                          parameter of `{}`, or declare it `{name}: {shown} or none` and check it with `is not none`",
                         a_type(shown),
                         function.name
+                    ),
+                    at,
+                ))
+            }
+            Some([Keep::Owned(shown)]) => {
+                return Err(Error::new(
+                    format!(
+                        "`{name}` is kept by the task across a `wait`, and with no collector a task cannot keep {}: \
+                         the loop of `tasks` holds the task, and only an owner may give what it owns a new value \
+                         (decision 71.2). Keep it in a `let` at the top of the file, or keep numbers and texts across \
+                         the `wait`",
+                        a_type(shown)
                     ),
                     at,
                 ))

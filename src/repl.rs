@@ -244,6 +244,28 @@ impl Repl {
         }
         let mut entry = split(written);
         entry.level = self.level_for(&entry);
+        // A task function is made into steps at the top of a file
+        // (71.1), and an entry after a name declared again is checked in
+        // a block of its own.
+        if entry.level > 0 {
+            if let Some(span) = task_function_at(&entry.body) {
+                let opened = self.kept.iter().position(|kept| kept.level > 0).unwrap_or(self.kept.len());
+                let before: HashSet<&str> = self.kept[..opened].iter().flat_map(|kept| kept.spelt.iter().map(String::as_str)).collect();
+                let name = self.kept.get(opened).and_then(|kept| kept.declares.iter().find(|name| before.contains(name.as_str())));
+                let again = name.map(|name| format!(" (`{name}`)")).unwrap_or_default();
+                let files = [File { path: NAME.to_string(), source: entry.body.clone() }];
+                let error = Error::new(
+                    format!(
+                        "in the REPL a task function is declared before any name is declared again: an entry that \
+                         declares a name the session spelt already{again} is kept in a block of its own, and a task \
+                         function stands at the top of a file. Write the program in a file, and run it with `zeno run`"
+                    ),
+                    span,
+                );
+                self.error(&format!("{}1 error found. Nothing was run.\n", crate::shown(&files, &error)));
+                return None;
+            }
+        }
         let opens = self.kept.last().is_some_and(|last| entry.level > last.level);
         let joined = self.joined(Some(&entry));
         let read = |path: &str| std::fs::read_to_string(path).ok();
@@ -660,6 +682,12 @@ fn split(written: &str) -> Entry {
     Entry { written: written.to_string(), imports, body, level: 0, spelt, declares }
 }
 
+/// Where an entry declares a task function, if it does.
+fn task_function_at(body: &str) -> Option<crate::token::Span> {
+    let program = crate::parser::parse(lexer::lex(body).ok()?).ok()?;
+    program.statements.iter().find(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.task)).map(|statement| statement.span)
+}
+
 /// The names an `import` line gives.
 fn imports_of(statement: &Stmt) -> Vec<String> {
     match &statement.kind {
@@ -752,6 +780,19 @@ mod tests {
             let status = repl.finish();
             (repl.printed(), status)
         })
+    }
+
+    #[test]
+    fn a_task_function_runs_in_a_session_and_is_refused_in_a_block() {
+        let lines = "import tasks\ntask function f(n: int) {\n    for i in range(n) {\n        print(i)\n        wait 1 ms\n    }\n}\n\nf(2)\ntasks.run()\nf(1)\ntasks.run()\n";
+        let (shown, status) = session(lines);
+        assert_eq!(shown, "Task(number=1)\n0\n1\nTask(number=2)\n0\n");
+        assert_eq!(status, 0);
+        // After `n` is declared again the session goes on in a block of
+        // its own, where a task function cannot stand.
+        let (shown, _) = session("import tasks\nlet n = 1\nlet n = 2\ntask function g() {\n    wait 1 ms\n}\n\nn\n");
+        assert!(shown.starts_with("error: in the REPL a task function is declared before any name is declared again"), "{shown}");
+        assert!(shown.contains("(`n`)") && shown.ends_with("Nothing was run.\n2\n"), "{shown}");
     }
 
     #[test]

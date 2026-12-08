@@ -4503,6 +4503,11 @@ impl Checker {
 
         for (statement, above) in statements.iter().zip(&above) {
             if let StmtKind::Function(decl) = &statement.kind {
+                if !decl.type_params.is_empty() && decl.task {
+                    let name = &decl.name;
+                    self.error(format!("a task function is not generic: `{name}` makes one task from what it is given"), statement.span);
+                    continue;
+                }
                 if !decl.type_params.is_empty() {
                     self.type_params(&decl.type_params, statement.span);
                     let generic = Rc::new(Generic {
@@ -6403,12 +6408,8 @@ impl Checker {
 
     /// What a task function must be, and, once its body is checked, the
     /// steps it is made into (decisions 71.1 to 71.3).
-    fn task_function(&mut self, decl: &Arc<Function>, params: &[Slot], span: Span) {
+    fn task_function(&mut self, decl: &Arc<Function>, params: &[Slot], sound: bool, span: Span) {
         let name = &decl.name;
-        if !decl.type_params.is_empty() {
-            self.error(format!("a task function is not generic: `{name}` makes one task from what it is given"), span);
-            return;
-        }
         if decl.return_type.is_some() {
             self.error(format!("a task function gives nothing back: a call of `{name}` gives the task, a `tasks.Task`"), span);
             return;
@@ -6427,7 +6428,20 @@ impl Checker {
             self.error("a task function runs in the loop of `tasks`: write `import tasks` at the top of the file", span);
             return;
         }
-        if !self.last_round {
+        if self.one_owner && crate::ast::mentions(&decl.body, name) {
+            self.error(
+                format!(
+                    "with no collector a task function cannot make a task of itself: the loop of `tasks` would hold \
+                     `{name}` while `{name}` made another, and a value has one owner. Loop inside `{name}`, or make \
+                     the next task from the program"
+                ),
+                span,
+            );
+            return;
+        }
+        // A body with a mistake in it is not made into steps: the
+        // mistake is what is said.
+        if !self.last_round || !sound {
             return;
         }
         let mut vars: HashMap<String, Vec<crate::steps::Keep>> = HashMap::new();
@@ -6435,6 +6449,7 @@ impl Checker {
             let keeps = types
                 .iter()
                 .map(|ty| match self.kept_as(ty, span) {
+                    Some(_) if self.one_owner && ty.is_owned() => crate::steps::Keep::Owned(ty.clone().looked_at().to_string()),
                     Some((ty, start)) => crate::steps::Keep::Kept { ty, start },
                     None => crate::steps::Keep::Cannot(ty.clone().looked_at().to_string()),
                 })
@@ -6552,7 +6567,7 @@ impl Checker {
             }
             None => {}
         }
-        let both = "After `wait` comes a time, as in `wait 500 ms`, or `until` and a condition, as in `wait until ready`";
+        let both = "after `wait` comes a time, as in `wait 500 ms`, or `until` and a condition, as in `wait until ready`";
         if until {
             self.raised.push(Vec::new());
             let ty = self.expr(value, env);
@@ -7850,12 +7865,12 @@ impl Checker {
         let raised = self.raised.pop().unwrap_or_default();
         let frame = self.frames.pop().expect("the frame pushed above");
         if decl.task {
-            self.task_function(decl, &params, span);
+            self.task_function(decl, &params, sound, span);
         }
 
         let returns = match declared_return {
             Some(declared) => {
-                if !exits && !declared.accepts_none() {
+                if !exits && !declared.accepts_none() && !decl.task {
                     self.error(
                         format!("`{name}` can reach its end without returning the {declared} it promises"),
                         span,
@@ -7935,7 +7950,7 @@ impl Checker {
         // spot. A function that says it raises one, and has nothing in it
         // that can, would have an `except` waiting for ever in its caller
         // while `zeno run` catches the same fault (decision 5.19m).
-        if self.firmware && sound {
+        if self.firmware && sound && !decl.task {
             for declared in &decl.raises {
                 let fault = match declared.as_str() {
                     "ZeroDivisionError" => "a division by zero",

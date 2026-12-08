@@ -22474,8 +22474,19 @@ quantity, `false`, `""`, an empty list or dict, a fixed list of its
 zeros, `none`, or the first case of an enum whose cases carry nothing.
 An object, a pin or another value of the board, a function, an enum
 value whose case carries values, and a `Resource` cannot be kept, and
-are refused at the `wait` with "make it a parameter, or `T or none`".
-A parameter is always kept.
+are refused at the line that declares the variable, with "make it a
+parameter, or `T or none`". A parameter is always kept.
+
+With no collector two more are refused, at the declaration of the task
+function's variable or of the function. A kept list, dict or text that
+the program changes in place (any owned value) is refused: the loop of
+`tasks` holds the task through a closure, a closure only looks at what
+it holds (56.12), and only an owner may give what it owns a new value.
+Numbers, sized ints, quantities, `bool`, `str` and `or none` of these
+are kept. And a task function that names itself in its body is refused:
+the loop would hold it while it made another of itself. Loop inside
+the function, or make the next task from the program. With a collector
+both run.
 
 **Why.** The object is made at the call, before any line of the body
 runs, and a field needs a value then. An object has no empty value,
@@ -22564,3 +22575,18 @@ their own fields.
 
 **Why.** A task function with a variable called `at` or `now` is an
 ordinary program, and must stay one.
+
+### 71.8 In the REPL, a task function before any name declared again
+
+**The rule.** `zeno repl` runs task functions as a file does. An entry
+that declares a name the session spelt already is kept in a block of
+its own (67.28), and a task function typed after such an entry is
+refused by the REPL with its reason: "in the REPL a task function is
+declared before any name is declared again ... Write the program in a
+file, and run it with `zeno run`".
+
+**Why.** A task function is made into steps at the top of a file
+(71.1, 71.3). Letting it stand in the REPL's block would mean steps
+inside a block for the REPL alone. Found by trying the targets program
+in the REPL test: the parser's words, "Move it out of this block",
+named a block the person never wrote.
