@@ -22017,6 +22017,14 @@ stream; the prompts `> ` and `. ` only to a terminal.
 **Why.** 13.4, points 2 and 4. Keeping the text of what ran, and only
 that, keeps the next check true to what the interpreter holds.
 
+A class declared again in a later entry is a second class of the same
+name, and a value made with the first keeps it. When a mistake says
+"should be Point, but this is Point" and `Point` was declared in more
+than one entry, the REPL adds a note that the value's `Point` is the one
+of an earlier entry (plan Changes 11). Only the REPL can make two
+classes of one name, so the note is added on its path, and no message
+of a file changes.
+
 ### 67.28 Modules, the numbers of an enum, and `import` given once
 
 **The rule.** A module's statements run once, with the entry that

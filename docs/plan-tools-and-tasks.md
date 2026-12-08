@@ -876,3 +876,34 @@ What building showed, accepted:
    decision (59.24), held by `tools/targets/edge-resource-block.zeno`.
 3. One level for each entry was kept only while it was fast enough;
    it was not, so B's levels are what is built.
+
+### 11. 13.4, 2026-12-08: accepted, with one thing mended
+
+13.4 was tried in five sessions, piped and on a terminal: values with
+units, texts in quotes, `none` silent; a name declared again, with an
+older function and a closure keeping the old one; a mistake that
+leaves nothing; run errors (an overflow, a division by zero, a raised
+error) that keep what ran; a module of the folder and `math`; a class
+and an enum shown; `test` and `zeno repl x` refused with the command
+named; two functions that call each other in one entry; resources
+released last first at the end and not at `program.exit(3)`; the
+output and the error stream apart; the end of the input with a bracket
+open; no last line break; prompts only on a terminal. 59.24 was read and
+agreed, in its own commit.
+
+**Mended.** After `class Point` is declared again, an object of the old
+class handed to a function that takes the new one was told "`p` of
+`show` should be Point, but this is Point". The REPL now adds a note
+when the two types are spelt the same and the name was declared again
+in an entry: the value was made with the `Point` of an earlier entry,
+and keeps it. Only the REPL can make two classes of one name, so the
+words are added on its path (`Repl::told_apart`); a file's messages do
+not change (67.27).
+
+**Rulings.** The fault of `edge-bounds` (a generic class that is never
+made, whose method hands a list of its own `T` to a generic function)
+is not mended in 0.10.0: it is written in `missing.md` with the smallest
+program that shows it, to be mended later in a commit of its own. 13.4
+is built once the 2,000-entry test passes in a debug build (it does, in
+33 seconds) and `targets.yml` on the branch is green for
+`edge-resource-block`.

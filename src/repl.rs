@@ -473,12 +473,35 @@ impl Repl {
     fn mistakes(&mut self, joined: &Joined, files: &[File], errors: &[Error], new: Option<&Entry>) -> Option<u8> {
         let mut shown = String::new();
         for error in errors {
-            shown += &self.shown(joined, files, error, new);
+            let error = self.told_apart(error, new);
+            shown += &self.shown(joined, files, &error, new);
         }
         let s = if errors.len() == 1 { "" } else { "s" };
         shown += &format!("{} error{s} found. Nothing was run.\n", errors.len());
         self.error(&shown);
         None
+    }
+
+    /// "should be Point, but this is Point": in a file a class is
+    /// declared once, but here an entry can declare it again, and a value
+    /// keeps the class it was made with. When the two types are spelt the
+    /// same and the name was declared again, the mistake says so.
+    fn told_apart(&self, error: &Error, new: Option<&Entry>) -> Error {
+        let Some((wanted, given)) = error.message.split_once(", but this is ") else { return error.clone() };
+        let Some((_, wanted)) = wanted.rsplit_once("should be ") else { return error.clone() };
+        let declared = self.kept.iter().chain(new).filter(|entry| entry.declares.iter().any(|name| name == wanted)).count();
+        if given != wanted || declared < 2 {
+            return error.clone();
+        }
+        let note = format!(
+            "`{wanted}` was declared again in a later entry. This value was made with the `{wanted}` of an earlier \
+             entry, and keeps it; it is not the `{wanted}` declared last"
+        );
+        let note = match &error.note {
+            Some(before) => format!("{before}\n{note}"),
+            None => note,
+        };
+        Error { note: Some(note), ..error.clone() }
     }
 
     fn shown(&self, joined: &Joined, files: &[File], error: &Error, new: Option<&Entry>) -> String {
@@ -798,6 +821,15 @@ show(Point(4), Light.green)
         assert_eq!(session(lines).0, "\"4 green 3\"\n");
         // A program may call its own variable `repl`.
         assert_eq!(session("let repl = 4\nrepl * 2\n").0, "8\n");
+    }
+
+    #[test]
+    fn a_class_declared_again_is_told_apart_from_the_old_one() {
+        let lines = "class Point {\n    x: int\n}\n\nlet pt = Point(1)\nclass Point {\n    x: int\n    y: int\n}\n\nfunction show(p: Point) {\n    print(p.x)\n}\n\nshow(pt)\nshow(Point(2, 3))\n";
+        let (shown, _) = session(lines);
+        assert!(shown.starts_with("error: `p` of `show` should be Point, but this is Point\n --> repl:1:6\n"), "{shown}");
+        assert!(shown.contains("  = note: `Point` was declared again in a later entry. This value was made with the `Point` of an earlier entry, and keeps it; it is not the `Point` declared last\n"), "{shown}");
+        assert!(shown.ends_with("Nothing was run.\n2\n"), "{shown}");
     }
 
     #[test]
