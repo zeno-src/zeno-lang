@@ -74,6 +74,12 @@ jobs:
             exit 1
           fi
 
+      # The tests of `zeno build --debug` step through a program with gdb
+      # on Linux (tests/debug.rs).
+      - name: gdb
+        if: matrix.tests == 'must' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gdb
+
       - name: The whole test suite
         if: matrix.tests == 'must'
         run: cargo test

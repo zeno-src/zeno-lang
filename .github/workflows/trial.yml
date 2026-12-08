@@ -141,6 +141,12 @@ jobs:
           fi
           echo "::notice title=Built with --minimal::every program that builds prints what zeno run prints, with the collector and with one owner"
 
+      # The tests of `zeno build --debug` step through a program with gdb
+      # on Linux (tests/debug.rs).
+      - name: gdb
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gdb
+
       # Last, so that what it says is at the end of the log.
       - name: The whole test suite
         run: |

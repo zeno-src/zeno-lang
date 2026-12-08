@@ -371,6 +371,11 @@ pub struct Options {
     /// whether the board or the C library prints, reads and stops, so a
     /// minimal build writes both halves and the header with them.
     pub board_header: bool,
+    /// `--debug`: a `#line` mark in front of each statement and at the
+    /// top of each function, naming the `.zeno` file and its line, so
+    /// that a debugger steps through the Zeno (decision 67.1). Nothing
+    /// else in the C changes.
+    pub debug: bool,
 }
 
 /// `emit`, with the options of `Options`.
@@ -392,7 +397,28 @@ fn emit_all(program: &Program, types: &Types, file: &str, build: Build, options:
     // `sensor-tests.c` for its tests.
     let name = std::path::Path::new(file).file_stem().and_then(|name| name.to_str()).unwrap_or("program");
     let c_file = format!("{name}{}.c", if tests.is_some() { "-tests" } else { "" });
-    Ok(with_blocks_placed(c, types, &c_file))
+    Ok(with_marks_placed(c, types, &c_file, options.debug))
+}
+
+/// `--debug`: what a `#line` mark calls each file of the program, by its
+/// number (`Span::file`). The first is the file the build was given; the
+/// others are the files it imports, as the program's errors name them.
+/// Both are paths from the folder the build is run in, which is where the
+/// C compiler is started, so a debugger finds them (decision 67.4). A
+/// part of the library written in Zeno is not on the person's disk, and
+/// is marked as the runtime is: `None` (decision 67.3).
+fn marked_files(program: &Program, file: &str) -> Vec<Option<String>> {
+    let library = |path: &str| crate::library::PARTS.iter().any(|part| part.path == path);
+    std::iter::once(Some(marked_name(file)))
+        .chain(program.modules.iter().map(|module| (!library(&module.path)).then(|| marked_name(&module.path))))
+        .collect()
+}
+
+/// A file's name as a `#line` mark spells it: with `/` between folders,
+/// which every C compiler takes, and no `"`. A block of C is marked with
+/// the same spelling, so that a debugger sees one file and not two.
+fn marked_name(path: &str) -> String {
+    path.replace('\\', "/").replace('"', "")
 }
 
 fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, options: Options, tests: Option<&TestBuild>) -> Result<String, Error> {
@@ -467,6 +493,7 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         tests: tests.cloned(),
         tests_run: false,
         resources: Vec::new(),
+        marked: options.debug.then(|| marked_files(program, file)),
     };
 
     // What the top of the file declares. What follows the `let` of a
@@ -753,27 +780,84 @@ fn block_mark(number: usize, ends: bool) -> String {
 /// was written: a `#line` before it that names the `.zeno` file and the
 /// line, so that what the C compiler says of the block, and what a
 /// debugger shows, is the line the programmer wrote, and a `#line`
-/// after it that goes back to this file of C. A program with no block
-/// is given back as it is.
-fn with_blocks_placed(c: String, types: &Types, c_file: &str) -> String {
-    if !types.c_libraries.iter().any(|library| library.block.is_some()) {
+/// after it that goes back to this file of C.
+///
+/// With `--debug` the statements of the program have marks of their
+/// own already, and the C that follows a function made of them is
+/// given back to this file the same way: after the `}` in the first
+/// column that closes the function (decision 67.2). Inside a block no
+/// such mark is written: a block's own functions end the same way, and
+/// the rest of the block is the `.zeno` file's.
+///
+/// A program with no block, built without `--debug`, is given back as
+/// it is.
+fn with_marks_placed(c: String, types: &Types, c_file: &str, debug: bool) -> String {
+    if !debug && !types.c_libraries.iter().any(|library| library.block.is_some()) {
         return c;
     }
+    let back = |line: usize| format!("#line {line} \"{}\"\n", marked_name(c_file));
     let mut out = String::with_capacity(c.len() + 256);
-    let mut written = 0;
+    // How many lines `out` has, and whether it is inside a block. With
+    // `--debug`, the last mark of a `.zeno` file that has not been taken
+    // back, and whether it is the line just written.
+    let (mut written, mut in_block) = (0, false);
+    let (mut mark, mut said, mut held, mut in_comment): (Option<&str>, bool, bool, bool) = (None, false, false, false);
     for line in c.split_inclusive('\n') {
-        written += 1;
         let block = types.c_libraries.iter().find_map(|library| {
             let block = library.block.as_ref()?;
             if line == block_mark(library.number, false) {
-                Some(format!("#line {} \"{}\"\n", block.line, block.file.replace('\\', "/").replace('"', "")))
+                Some((true, format!("#line {} \"{}\"\n", block.line, marked_name(&block.file))))
             } else if line == block_mark(library.number, true) {
-                Some(format!("#line {} \"{}\"\n", written + 1, c_file.replace('\\', "/").replace('"', "")))
+                Some((false, back(written + 2)))
             } else {
                 None
             }
         });
-        out.push_str(block.as_deref().unwrap_or(line));
+        match block {
+            Some((starts, block_mark)) => {
+                in_block = starts;
+                mark = None;
+                out.push_str(&block_mark);
+            }
+            None if debug && !in_block && !held && line.starts_with("#line ") => {
+                out.push_str(line);
+                mark = Some(line);
+                said = true;
+            }
+            None => {
+                // A `#line` mark counts the lines after it, so each line
+                // of C a statement is written as is given the mark again,
+                // or the second would be taken for the next line of Zeno.
+                if let Some(mark) = mark.filter(|_| !said && !in_block && !held) {
+                    out.push_str(mark);
+                    written += 1;
+                }
+                out.push_str(line);
+                said = false;
+                // A directive cannot stand after a line that goes on (a
+                // `\` at its end), nor inside a comment that is still
+                // open. The compiler writes neither inside a function,
+                // but a mark is never put there (decision 67.2).
+                // (A `/*` in a text only holds the marks back, which
+                // costs a line its mark and never breaks the C.) Only
+                // the lines of a marked function are looked at.
+                if mark.is_some() && !in_block {
+                    let text = line.trim_end();
+                    let mut rest = text;
+                    while let Some(at) = rest.find(if in_comment { "*/" } else { "/*" }) {
+                        in_comment = !in_comment;
+                        rest = &rest[at + 2..];
+                    }
+                    held = in_comment || text.ends_with('\\');
+                    if line.starts_with('}') && !held {
+                        written += 1;
+                        out.push_str(&back(written + 2));
+                        mark = None;
+                    }
+                }
+            }
+        }
+        written += 1;
     }
     out
 }
@@ -791,7 +875,7 @@ fn c_libraries(types: &Types, minimal: bool) -> (String, String) {
         if let Some(block) = &library.block {
             // An `inline c` block is its own C, as the program wrote it.
             // The two marks become `#line`s when the whole file is put
-            // together (`with_blocks_placed`), which is when the line
+            // together (`with_marks_placed`), which is when the line
             // each is on is known.
             c += &format!("{}{}{}", block_mark(library.number, false), block.text, block_mark(library.number, true));
             continue;
@@ -1598,6 +1682,11 @@ struct Emitter<'a> {
     /// one's variable is in, and the C that releases it. Each way out
     /// of a block releases them, last made first, before it frees.
     resources: Vec<(usize, String)>,
+    /// `--debug`: for each file of the program, by its number (see
+    /// `Span::file`), the name a `#line` mark gives it, or `None` for a
+    /// part of the library written in Zeno, which is marked as the
+    /// runtime is (decision 67.3). `None` in a build without `--debug`.
+    marked: Option<Vec<Option<String>>>,
 
     // For a build with no collector (`zeno build --no-collector`).
     /// False in a build with no collector.
@@ -3276,8 +3365,28 @@ impl Emitter<'_> {
 
         let body = render(&std::mem::take(&mut self.lines));
         let returns = if fallible { "bool ".to_string() } else { return_type(&kind.returns, span)? };
-        self.helper(format!("static {returns}{c_name}({params})"), body);
+        let first_line = format!("static {returns}{c_name}({params})");
+        match self.mark(decl.span) {
+            // `--debug`: the function begins on the line of Zeno it is
+            // written on. The mark goes after the first line of C, which
+            // is not code, and before the `{`: a minimal build takes a
+            // mark at the top of the file as a piece of its own, and
+            // would part it from its function (decision 67.2).
+            Some(mark) => {
+                self.prototypes.push(format!("{first_line};"));
+                self.definitions.push(format!("{first_line}\n{mark}\n{{\n{body}}}\n"));
+            }
+            None => self.helper(first_line, body),
+        }
         Ok(())
+    }
+
+    /// `--debug`: the `#line` mark that says a piece of C comes from
+    /// this place of a `.zeno` file. `None` without `--debug`, and for a
+    /// part of the library written in Zeno.
+    fn mark(&self, span: Span) -> Option<String> {
+        let name = self.marked.as_ref()?.get(span.file())?.as_ref()?;
+        Some(format!("#line {} \"{name}\"", span.line_in_file()))
     }
 
     /// Declare the parameters of a function in the innermost scope, and
@@ -3647,6 +3756,24 @@ impl Emitter<'_> {
     }
 
     fn stmt(&mut self, statement: &Stmt) -> Result<(), Error> {
+        // `--debug`: the line the statement starts on, for a debugger, in
+        // front of the C it is written as. Each statement inside a block
+        // has its own. One that writes no C here, such as a function or
+        // a class, has none (decision 67.1).
+        if let Some(mark) = self.mark(statement.span) {
+            self.lines.push((0, mark.clone()));
+            let first = self.lines.len();
+            let done = self.statement_and_after(statement);
+            if self.lines.len() == first && self.lines.last() == Some(&(0, mark)) {
+                self.lines.pop();
+            }
+            return done;
+        }
+        self.statement_and_after(statement)
+    }
+
+    /// `stmt`, but for its mark.
+    fn statement_and_after(&mut self, statement: &Stmt) -> Result<(), Error> {
         // The statements that work out one value and are done. In a build
         // with no collector, text they build is given back as they end.
         // (The others give it back at a point of their own choosing.)
@@ -10488,6 +10615,57 @@ print(readings)
         let plain = crate::modules::testing::built("print(1)\n");
         let (_, types) = crate::checker::check_by(&plain, Build::Ordinary.rules());
         assert!(!emit(&plain, &types, "test.zeno", Build::Ordinary).expect("it builds").contains("#line"));
+    }
+
+    /// The C of a `--debug` build, with its marks taken out, is the C of
+    /// the same build without the flag, in every kind of build, with a
+    /// block of C and without one (decision 67.7). Every mark names a
+    /// line of the `.zeno` file or, after a function, its own line of C.
+    #[test]
+    fn debug_adds_marks_and_nothing_else() {
+        let programs = [
+            "function twice(n: int) -> int {\n    let d = n * 2\n    return d\n}\n\nvar total = 0\nfor i in range(4) {\n    if i % 2 == 0 {\n        total += twice(i)\n    } else {\n        total -= 1\n    }\n}\nclass Point {\n    x: int\n    y: int\n\n    function sum(self) -> int {\n        return self.x + self.y\n    }\n}\nlet p = Point(x = 1, y = 2)\nprint(total, p.sum(), f\"{total} /* {p.x}\")\n",
+            "import c\n\nlet b = inline c {\n    int add(int a, int b) {\n        return a + b;\n    }\n}\nprint(b.add(2, 3))\n",
+        ];
+        let builds = [("plain", Build::Ordinary, false, false), ("firmware", Build::Firmware, false, false), ("owned", Build::NoCollector, true, false)];
+        let minimal = MINIMAL_KINDS.iter().map(|(name, build, grows)| (*name, *build, *grows, true));
+        let builds: Vec<_> = builds.into_iter().chain(minimal).collect();
+        for (number, source) in programs.iter().enumerate() {
+            if number == 1 && crate::bridge_c::helper().is_err() {
+                continue;
+            }
+            for (name, build, grows, minimal) in &builds {
+                let program = crate::modules::testing::built(source);
+                let (errors, types) = crate::checker::check_by(&program, build.rules());
+                assert!(errors.is_empty(), "{name}: {:?}", errors[0].message);
+                let options = Options { grows: *grows, minimal: *minimal, ..Default::default() };
+                let plain = emit_with(&program, &types, "test.zeno", *build, options).expect("it builds");
+                let debug = emit_with(&program, &types, "test.zeno", *build, Options { debug: true, ..options }).expect("it builds");
+                // A function's mark stands between its first line and its
+                // `{`, which go back together when it is taken out.
+                let unmarked =
+                    |c: &str| c.lines().filter(|line| !line.starts_with("#line ")).collect::<Vec<_>>().join("\n").replace(")\n{\n", ") {\n");
+                assert_eq!(unmarked(&debug), unmarked(&plain), "{name}: only the marks differ");
+                assert!(debug.matches("#line ").count() > plain.matches("#line ").count() + 3, "{name}: {debug}");
+                for (at, line) in debug.lines().enumerate() {
+                    let Some(rest) = line.strip_prefix("#line ") else { continue };
+                    let (number, file) = rest.split_once(' ').expect("a number and a file");
+                    match file {
+                        "\"test.c\"" => assert_eq!(number, (at + 2).to_string(), "{name}: the C goes on at its own line"),
+                        "\"test.zeno\"" => assert!(number.parse::<usize>().is_ok_and(|line| line >= 1 && line <= source.lines().count())),
+                        other => panic!("{name}: a mark names {other}"),
+                    }
+                }
+                // The statement inside the `if`, and the method, are marked.
+                if number == 0 {
+                    assert!(debug.contains("#line 9 \"test.zeno\"\n"), "{name}");
+                    assert!(debug.contains("#line 19 \"test.zeno\"\n"), "{name}");
+                    // A function begins on its own line of Zeno, after the
+                    // first line of C and before its `{`.
+                    assert!(debug.contains("(int64_t z_n)\n#line 1 \"test.zeno\"\n{\n"), "{name}: {debug}");
+                }
+            }
+        }
     }
 
     #[test]
