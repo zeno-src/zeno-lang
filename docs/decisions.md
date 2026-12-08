@@ -22434,3 +22434,130 @@ and not from the code. A release that keeps taking rows is never checked;
 **Why.** It is the largest thing a board still lacks, and it is not
 small: a word on a class, bits, and what a byte order means on every
 target. Designing it beside part B would give two half-read designs.
+
+## 71. A task that waits
+
+What 14.2 of `plan-9-14.md` designed and 70.2 let in: a `task
+function` that stops at a `wait` and goes on later, made by the
+compiler into what `tasks` (chapter 68) already runs. How it is built
+is part B of [`plan-after-tasks.md`](plan-after-tasks.md) and its
+Changes 1.
+
+### 71.1 `task function` and `wait`, with no word taken
+
+**The rule.** `task function name(params) { ... }` at the top of a file
+makes a task function. A call of it makes the task and gives a
+`tasks.Task`; no line of the body runs until `tasks.run()`, in the
+order the tasks were made. Inside it, `wait 500 ms` gives the others
+their turn and goes on in the first pass at or after that time from
+when the `wait` is reached; `wait until <bool>` goes on in the pass, in
+the task's turn, where the condition holds. Every `wait`, also `wait 0
+ms` and a condition that holds already, goes on only in a later pass.
+`task` is read so only straight before `function` at the top of a
+file; `wait` only at the start of a statement in a task function, with
+a time, a name or a text after it on the line; `until` only straight
+after such a `wait`. A `wait` stands only in the task function's own
+text: not in a function it calls, not in a function written in it, not
+inside `try`, not in an expression.
+
+**Why.** Each of these places is a mistake today, so no program
+changes and no word is taken (the rule of 56.11). That a `wait` is
+seen only in the task's own text keeps where a task can be left in
+sight; a function it calls runs to its end as every function does.
+
+### 71.2 What a task keeps
+
+**The rule.** A variable used after a `wait` is kept by the task: a
+field of the object the compiler makes, which exists from the call. It
+starts as a value no line reads: zero of its number, sized int or
+quantity, `false`, `""`, an empty list or dict, a fixed list of its
+zeros, `none`, or the first case of an enum whose cases carry nothing.
+An object, a pin or another value of the board, a function, an enum
+value whose case carries values, and a `Resource` cannot be kept, and
+are refused at the `wait` with "make it a parameter, or `T or none`".
+A parameter is always kept.
+
+**Why.** The object is made at the call, before any line of the body
+runs, and a field needs a value then. An object has no empty value,
+and no engine may learn a "not yet" field. Weighed and not taken: the
+field as `T or none` with each use narrowed by the rewrite. With a
+collector it would work; with no collector an owned value cannot be
+taken out of the object to be narrowed (56.12), and narrowing a field
+in place is not something the checker does. It would be a new rule of
+one owner, which 70.3 keeps out.
+
+### 71.3 How the loop holds a task function
+
+**The rule.** `library/tasks.zeno` has `private class Steps is
+Waiting` and `private function steps(step: take function(ms, bool) ->
+ms) -> Task`. The call of a task function becomes the object, made
+with its parameters and placeholders, and `tasks.steps(function(now,
+going) { return made.step(now, going) })`. `step(now, true)` goes on
+to the next `wait` and answers its time, `ASKS` for a `wait until`, or
+`OVER`; `step(now, false)` only works out the condition it stands at,
+`HOLDS` or `ASKS`, and is called from `Steps.due`. `HOLDS`, `ASKS` and
+`OVER` are named once, at the top of the part. The join adds `steps`
+when the program has a task function, and a task function without
+`import tasks` is refused.
+
+**Why.** Privacy of a module is checked at the join, on the program as
+written, so the compiler may call what no program can name. One
+closure, not two, because with no collector the object has one owner.
+A condition that does not hold is no turn, so a loop of such tasks
+sleeps at most 1 ms, as with edges, instead of spinning. Written by
+hand first, this form ran the same in every engine and build, on the
+emulated boards and in nine targets.
+
+### 71.4 Steps without a jump
+
+**The rule.** `step` is one loop over a number, `self.at`: each state
+runs the lines between two `wait`s as written and sets the next state.
+Only a statement that holds a `wait` is cut into states. A `break` of
+a loop that holds a `wait` sets the state after it, a `continue` its
+head, a `return` the end; a `for` over `range(...)` with a `wait`
+becomes a kept counter and a head. A variable declared and used
+between two `wait`s stays a variable of its state.
+
+**Why.** No engine and no target has a jump, and each has a loop and
+an `if`. The lines of each state carry the places they were written
+at, so a fault names the line as written and `--debug` steps through
+the program as written.
+
+### 71.5 What a `wait` is given
+
+**The rule.** A time below zero ends the program, as `tasks.after`
+does. What is not a time after `wait`, or not a `bool` after `until`,
+is refused by its type, in words that show both forms. The condition of
+`wait until` cannot raise: a call in it that declares an error is
+refused, with the advice to wait on a variable the task sets inside a
+`try`.
+
+**Why.** The condition is worked out by the loop, in `Steps.due`, where
+nothing of the program could catch an error.
+
+### 71.6 A condition is worked out once in a pass, and `run` waits for it
+
+**The rule.** A `wait until`'s condition is worked out once in each
+pass, in the task's turn; when it holds, the task goes on without
+working it out again. `tasks.run()` does not return while a task
+function waits for a condition. A program ends its loop with
+`tasks.stop()`, or when every task function has returned and no other
+task waits; one whose only task waits for what never comes runs for
+ever, looking once a millisecond.
+
+**Why.** A condition may count or take something, as
+`button.edges() > 0` does: worked out twice, it would lose what it
+took. The loop cannot know that nothing will ever make a condition
+true, since a pin or an interrupt might, so it keeps looking, as it
+does for edges.
+
+### 71.7 The names the compiler makes meet nothing of the program
+
+**The rule.** The class of a task function is `blink..task`, a name no
+program can spell. Its own fields (`at`, and the counter and end of a
+`for`) and the names of its step (`now`, `going`, `made`) never meet a
+name of the program: the program's variables and parameters keep
+their own fields.
+
+**Why.** A task function with a variable called `at` or `now` is an
+ordinary program, and must stay one.
