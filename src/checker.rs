@@ -2357,6 +2357,72 @@ fn kind_of(variable: &Variable) -> ItemKind {
     }
 }
 
+/// Which value of the board, or of a page, a row of `VALUE_MEMBERS` is
+/// for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Value {
+    Pin,
+    Register,
+    InputPin,
+    PwmPin,
+    Interrupt,
+    Ticker,
+    AnalogPin,
+    Serial,
+    Timer,
+    Element,
+}
+
+/// What each value of the board and of a page has after a dot: its
+/// methods, its fields, and the type of the fields. `field` reads it,
+/// and so does completion (13.5), so one list says both what such a
+/// value has and what each name is. `led.number` is which pin it is;
+/// `sensor.max_count` the count that stands for the whole reference
+/// voltage (47.2); `beat.period` the time from one tick to the next, in
+/// the unit `now()` counts in (49.2); `ticking.stop()` the one thing a
+/// timer does; `title.text` and `name.value` what an element shows and
+/// what has been typed into it.
+const VALUE_MEMBERS: &[(Value, &[&str], &[&str], fn() -> Ty)] = &[
+    (Value::Pin, PIN_METHODS, &["number"], || Ty::Int),
+    (Value::Register, REGISTER_METHODS, &["address"], || Ty::Int),
+    (Value::InputPin, INPUT_PIN_METHODS, &["number"], || Ty::Int),
+    (Value::PwmPin, PWM_PIN_METHODS, &["number"], || Ty::Int),
+    (Value::Interrupt, INTERRUPT_METHODS, &["number"], || Ty::Int),
+    (Value::Ticker, TICKER_METHODS, &["period"], || Ty::Quantity(Rc::from("ms"))),
+    (Value::AnalogPin, ANALOG_PIN_METHODS, &["number", "max_count"], || Ty::Int),
+    (Value::Serial, SERIAL_METHODS, &["number"], || Ty::Int),
+    (Value::Timer, &["stop"], &[], || Ty::Invalid),
+    (Value::Element, crate::builtins::ELEMENT_METHODS, crate::builtins::ELEMENT_FIELDS, || Ty::Str),
+];
+
+/// The row of `VALUE_MEMBERS` for a value of this type, if it has one.
+fn value_row(object: &Ty) -> Option<&'static (Value, &'static [&'static str], &'static [&'static str], fn() -> Ty)> {
+    let value = match object {
+        Ty::Pin => Value::Pin,
+        Ty::Register(_) => Value::Register,
+        Ty::InputPin => Value::InputPin,
+        Ty::PwmPin => Value::PwmPin,
+        Ty::Interrupt => Value::Interrupt,
+        Ty::Ticker => Value::Ticker,
+        Ty::AnalogPin => Value::AnalogPin,
+        Ty::Serial => Value::Serial,
+        Ty::Timer => Value::Timer,
+        Ty::Element => Value::Element,
+        _ => return None,
+    };
+    VALUE_MEMBERS.iter().find(|row| row.0 == value)
+}
+
+/// The type of `object.name` for a value of the board or of a page, if
+/// it has that name: a method, or a field.
+fn value_member(object: &Ty, name: &str) -> Option<Ty> {
+    let (_, methods, fields, field) = value_row(object)?;
+    if methods.contains(&name) {
+        return Some(Ty::BuiltinMethod(Box::new(object.clone()), Rc::from(name)));
+    }
+    fields.contains(&name).then(field)
+}
+
 /// What each module that comes with Zeno has, and the type of each:
 /// `math.sqrt` is a function, `math.pi` a float. `module_member` reads
 /// it, and so does completion in an editor (13.5), so one list says
@@ -8375,6 +8441,9 @@ impl Checker {
             self.note_members(object, span);
             return Ty::Invalid;
         }
+        if let Some(ty) = value_member(object, name) {
+            return ty;
+        }
         match object {
             Ty::CLibrary(library) => match library.functions.iter().position(|function| function.name == name) {
                 // `hal.GPIO_PIN_5`: a value, read where it is named.
@@ -8522,19 +8591,6 @@ impl Checker {
             Ty::Dict(..) if DICT_METHODS.contains(&name) => {
                 Ty::BuiltinMethod(Box::new(object.clone()), Rc::from(name))
             }
-            Ty::Pin if PIN_METHODS.contains(&name) => Ty::BuiltinMethod(Box::new(Ty::Pin), Rc::from(name)),
-            Ty::Register(_) if REGISTER_METHODS.contains(&name) => {
-                Ty::BuiltinMethod(Box::new(object.clone()), Rc::from(name))
-            }
-            Ty::Register(_) if name == "address" => Ty::Int,
-            // `led.number`: which pin this is.
-            Ty::Pin if name == "number" => Ty::Int,
-            Ty::InputPin if INPUT_PIN_METHODS.contains(&name) => {
-                Ty::BuiltinMethod(Box::new(Ty::InputPin), Rc::from(name))
-            }
-            Ty::InputPin if name == "number" => Ty::Int,
-            Ty::PwmPin if PWM_PIN_METHODS.contains(&name) => Ty::BuiltinMethod(Box::new(Ty::PwmPin), Rc::from(name)),
-            Ty::PwmPin if name == "number" => Ty::Int,
             Ty::PwmPin => self.error(
                 format!(
                     "a PwmPin has no `{name}`. It has `duty(share)`, `pulse(time)` and `number`. \
@@ -8542,8 +8598,6 @@ impl Checker {
                 ),
                 span,
             ),
-            Ty::Interrupt if INTERRUPT_METHODS.contains(&name) => Ty::BuiltinMethod(Box::new(Ty::Interrupt), Rc::from(name)),
-            Ty::Interrupt if name == "number" => Ty::Int,
             Ty::Interrupt => self.error(
                 format!(
                     "an Interrupt has no `{name}`. It has `wait()`, `edges()` and `number`. \
@@ -8551,20 +8605,10 @@ impl Checker {
                 ),
                 span,
             ),
-            Ty::Ticker if TICKER_METHODS.contains(&name) => Ty::BuiltinMethod(Box::new(Ty::Ticker), Rc::from(name)),
-            // `beat.period`: the time from one tick to the next, in the
-            // unit `now()` counts in (49.2).
-            Ty::Ticker if name == "period" => Ty::Quantity(Rc::from("ms")),
             Ty::Ticker => self.error(
                 format!("a Ticker has no `{name}`. It has `wait()`, `ticks()`, `restart()` and `period`"),
                 span,
             ),
-            Ty::AnalogPin if ANALOG_PIN_METHODS.contains(&name) => {
-                Ty::BuiltinMethod(Box::new(Ty::AnalogPin), Rc::from(name))
-            }
-            // `sensor.number`, and `sensor.max_count`: the count that
-            // stands for the whole reference voltage (47.2).
-            Ty::AnalogPin if name == "number" || name == "max_count" => Ty::Int,
             Ty::AnalogPin => self.error(
                 format!(
                     "an AnalogPin has no `{name}`. It has `voltage()`, `count()`, `max_count` and `number`. \
@@ -8572,16 +8616,12 @@ impl Checker {
                 ),
                 span,
             ),
-            Ty::Serial if SERIAL_METHODS.contains(&name) => Ty::BuiltinMethod(Box::new(Ty::Serial), Rc::from(name)),
-            Ty::Serial if name == "number" => Ty::Int,
             Ty::Serial => self.error(
                 format!(
                     "a Serial has no `{name}`. It has `write(text)`, `write_bytes(bytes)`, `read_byte()`, `has_byte()` and `number`"
                 ),
                 span,
             ),
-            // `ticking.stop()`: the one thing a timer does.
-            Ty::Timer if name == "stop" => Ty::BuiltinMethod(Box::new(Ty::Timer), Rc::from(name)),
             Ty::Timer => self.error(format!("a Timer has no `{name}`. It has `stop()`, which calls off what is waiting"), span),
             // An input is read and an output is driven (45.1, 45.2).
             Ty::InputPin if PIN_METHODS.contains(&name) => self.error(
@@ -8598,12 +8638,6 @@ impl Checker {
                 ),
                 span,
             ),
-            Ty::Element if crate::builtins::ELEMENT_METHODS.contains(&name) => {
-                Ty::BuiltinMethod(Box::new(Ty::Element), Rc::from(name))
-            }
-            // `title.text`, `name.value`: what an element shows, and
-            // what has been typed into it.
-            Ty::Element if crate::builtins::ELEMENT_FIELDS.contains(&name) => Ty::Str,
             Ty::Element => self.error(
                 format!(
                     "an Element has no field or method `{name}`. It has `text` and `value`, and the methods `{}`",
@@ -12194,6 +12228,25 @@ mod tests {
     fn check(source: &str, strict: bool) -> Vec<String> {
         let program = parser::parse(lexer::lex(source).expect("lexing failed")).expect("parsing failed");
         super::check(&program, strict).into_iter().map(|error| error.message).collect()
+    }
+
+    /// `value_member` reads `VALUE_MEMBERS` and nothing else: of every
+    /// value of the board and of a page, and every name the table has, a
+    /// name is taken exactly when its row has it.
+    #[test]
+    fn a_value_of_the_board_has_the_names_of_its_row_and_no_others() {
+        use super::{value_member, value_row, Ty, VALUE_MEMBERS};
+        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Timer, Ty::Element];
+        assert_eq!(values.len(), VALUE_MEMBERS.len());
+        let names: Vec<&str> = VALUE_MEMBERS.iter().flat_map(|(_, methods, fields, _)| methods.iter().chain(fields.iter()).copied()).collect();
+        for value in &values {
+            let (_, methods, fields, _) = value_row(value).expect("a row");
+            for name in &names {
+                let has = methods.contains(name) || fields.contains(name);
+                assert_eq!(value_member(value, name).is_some(), has, "{value}.{name}");
+            }
+        }
+        assert!(value_member(&Ty::Str, "number").is_none());
     }
 
     /// `module_member` reads `MODULE_MEMBERS` and nothing else: of every
