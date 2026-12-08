@@ -819,10 +819,13 @@ fn with_marks_placed(c: String, types: &Types, c_file: &str, debug: bool) -> Str
                 mark = None;
                 out.push_str(&block_mark);
             }
-            None if debug && !in_block && !held && line.starts_with("#line ") => {
+            // A statement's mark is the mark from here on, even where it
+            // stands inside a comment that is still open: the lines after
+            // the comment are that statement's.
+            None if debug && !in_block && line.starts_with("#line ") => {
                 out.push_str(line);
                 mark = Some(line);
-                said = true;
+                said = !held;
             }
             None => {
                 // A `#line` mark counts the lines after it, so each line
@@ -836,19 +839,13 @@ fn with_marks_placed(c: String, types: &Types, c_file: &str, debug: bool) -> Str
                 said = false;
                 // A directive cannot stand after a line that goes on (a
                 // `\` at its end), nor inside a comment that is still
-                // open. The compiler writes neither inside a function,
-                // but a mark is never put there (decision 67.2).
-                // (A `/*` in a text only holds the marks back, which
-                // costs a line its mark and never breaks the C.) Only
-                // the lines of a marked function are looked at.
+                // open (decision 67.2). The line is read as C reads it,
+                // so that a `/*` or a `//` inside a text is the text's.
+                // Only the lines of a marked function are looked at.
                 if mark.is_some() && !in_block {
-                    let text = line.trim_end();
-                    let mut rest = text;
-                    while let Some(at) = rest.find(if in_comment { "*/" } else { "/*" }) {
-                        in_comment = !in_comment;
-                        rest = &rest[at + 2..];
-                    }
-                    held = in_comment || text.ends_with('\\');
+                    let text = line.trim_end_matches(['\n', '\r']);
+                    in_comment = comment_open_after(text, in_comment);
+                    held = in_comment || text.trim_end().ends_with('\\');
                     if line.starts_with('}') && !held {
                         written += 1;
                         out.push_str(&back(written + 2));
@@ -860,6 +857,38 @@ fn with_marks_placed(c: String, types: &Types, c_file: &str, debug: bool) -> Str
         written += 1;
     }
     out
+}
+
+/// Is a comment of C still open at the end of `line`, if one was open
+/// at its start? Texts ("...") and letters ('...') are passed over with
+/// their escapes, and a `//` ends what is read of the line.
+fn comment_open_after(line: &str, mut in_comment: bool) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let mut at = 0;
+    while at < chars.len() {
+        let two = |next: char| chars.get(at + 1) == Some(&next);
+        match chars[at] {
+            '*' if in_comment && two('/') => {
+                in_comment = false;
+                at += 2;
+            }
+            _ if in_comment => at += 1,
+            '/' if two('*') => {
+                in_comment = true;
+                at += 2;
+            }
+            '/' if two('/') => return false,
+            quote @ ('"' | '\'') => {
+                at += 1;
+                while at < chars.len() && chars[at] != quote {
+                    at += if chars[at] == '\\' { 2 } else { 1 };
+                }
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    in_comment
 }
 
 /// What a program that says `import c` needs in its C: each library's
@@ -10626,7 +10655,32 @@ print(readings)
         let programs = [
             "function twice(n: int) -> int {\n    let d = n * 2\n    return d\n}\n\nvar total = 0\nfor i in range(4) {\n    if i % 2 == 0 {\n        total += twice(i)\n    } else {\n        total -= 1\n    }\n}\nclass Point {\n    x: int\n    y: int\n\n    function sum(self) -> int {\n        return self.x + self.y\n    }\n}\nlet p = Point(x = 1, y = 2)\nprint(total, p.sum(), f\"{total} /* {p.x}\")\n",
             "import c\n\nlet b = inline c {\n    int add(int a, int b) {\n        return a + b;\n    }\n}\nprint(b.add(2, 3))\n",
+            // Texts that hold what begins and ends a comment of C, a `//`,
+            // a quote and a `\` at the end are the texts', and take no
+            // mark from any line after them.
+            r#"function after(n: int) -> int {
+    print(f"looking in {n} /* today")
+    print("logs/*.txt", "a // b", "quote \" here", "end \\")
+    return n + 1
+}
+
+function second(n: int) -> int {
+    let m = n * 3
+    return m
+}
+
+var sum = 0
+for i in range(3) {
+    sum += after(i)
+}
+print(sum, second(sum), "*/ closed")
+"#,
         ];
+        // How many functions of each program are made of statements, and
+        // so are marked and taken back to the C file: `twice`, the method
+        // and the statements at the top; the top; `after`, `second` and
+        // the top.
+        let functions = [3, 1, 3];
         let builds = [("plain", Build::Ordinary, false, false), ("firmware", Build::Firmware, false, false), ("owned", Build::NoCollector, true, false)];
         let minimal = MINIMAL_KINDS.iter().map(|(name, build, grows)| (*name, *build, *grows, true));
         let builds: Vec<_> = builds.into_iter().chain(minimal).collect();
@@ -10647,6 +10701,32 @@ print(readings)
                     |c: &str| c.lines().filter(|line| !line.starts_with("#line ")).collect::<Vec<_>>().join("\n").replace(")\n{\n", ") {\n");
                 assert_eq!(unmarked(&debug), unmarked(&plain), "{name}: only the marks differ");
                 assert!(debug.matches("#line ").count() > plain.matches("#line ").count() + 3, "{name}: {debug}");
+                // Every mark back to the C file but a block's follows the
+                // end of a function made of statements; every mark of the
+                // `.zeno` file stands inside such a function, or between
+                // its first line and its `{`, or begins a block; and
+                // inside one, every line of C has a mark of its own just
+                // before it, so no line is given to the next line of Zeno.
+                let blocks = usize::from(number == 1);
+                assert_eq!(debug.matches(" \"test.c\"\n").count(), functions[number] + blocks, "{name}: {debug}");
+                let lines: Vec<&str> = debug.lines().collect();
+                let marked = |line: &str| line.starts_with("#line ") && line.ends_with("\"test.zeno\"");
+                // Outside every function, or inside one: marked or not.
+                let (mut function, mut zeno_marks_outside): (Option<bool>, usize) = (None, 0);
+                for (at, line) in lines.iter().enumerate() {
+                    if function == Some(true) && !line.starts_with("#line ") {
+                        assert!(marked(lines[at - 1]), "{name}: line {} of the C has no mark: {line}", at + 1);
+                    }
+                    if function != Some(true) && marked(line) && lines.get(at + 1) != Some(&"{") {
+                        zeno_marks_outside += 1;
+                    }
+                    if line.starts_with('}') {
+                        function = None;
+                    } else if function.is_none() && !line.starts_with([' ', '#']) && line.ends_with('{') {
+                        function = Some(lines.get(at + 1).is_some_and(|next| marked(next)));
+                    }
+                }
+                assert_eq!(zeno_marks_outside, blocks, "{name}: a mark of the .zeno file outside a function");
                 for (at, line) in debug.lines().enumerate() {
                     let Some(rest) = line.strip_prefix("#line ") else { continue };
                     let (number, file) = rest.split_once(' ').expect("a number and a file");

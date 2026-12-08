@@ -675,3 +675,30 @@ taken, with these conditions.
    Items keep hover's words for now; "the parameters and result of a
    built-in method, in hover and completion alike" is left for later,
    and both change together when they do.
+
+### 6. 13.3, 2026-12-08: accepted, with one fault mended
+
+13.3 was read and tried with gdb: two files built from another folder
+(`break`, `next`, `finish`, `print`, `bt`, `list`), a block of two
+functions and a struct, every kind of build, the refusals, and
+`zeno run w.zeno --debug` giving the word to the program. All held,
+but for one fault, mended before 13.5 is sent.
+
+**The fault.** A `/*` inside a text (`print(f"looking in {pattern}
+/* today")`, `"logs/*.txt"`) was taken by the last pass for a comment
+that stays open. From there on no mark back was written after any
+function, no mark was written again, `zeno_roots` and `main` were
+given to the `.zeno` file, and once a real `*/` came (`/* the stack
+starts here */` in `main`) a stale mark was written before every line
+of `main`. A debugger then shows wrong lines and says nothing. Two
+causes, both mended: (1) the pass reads a line as C does, passing over
+`"..."` and `'...'` with their escapes and stopping at `//`; (2) while
+marks are held, a statement's own mark still becomes the mark, so
+nothing stale is written after.
+
+**The test that should have caught it** checked that the marks there
+were right, not that they were all there. It now also holds: one mark
+back for each function made of statements; every mark of the `.zeno`
+file inside such a function; every line of C inside one with its own
+mark just before it; with texts that hold `/*`, `*/`, `//`, a quote
+and a `\` at the end. Taking the passing over texts out makes it fail.
