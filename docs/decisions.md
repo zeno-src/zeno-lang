@@ -22098,3 +22098,23 @@ without ending the REPL; a REPL in the playground; the fault of
 `enter`, `end`) and `on_big_stack`. `main.rs`: `repl` before the
 options, and `shown` made `pub(crate)`. `modules.rs`: `File` is `Clone`.
 `checker.rs`: `hoist` (67.30). `ast.rs`: `every_statement` (59.24).
+
+## 68. Tasks that take turns
+
+### 68.1 A generic function may use a variable declared above it
+
+**The rule.** The copy of a generic function or class for some types
+may use a variable of the program that is declared above the generic,
+as any function may. One called above the line that declares the
+variable is still refused, with the message any function gets.
+
+**Why.** It was refused, "`items` is declared further down than the
+first use of `add[int]`", for a variable declared above: a copy is
+checked in a scope of its own that holds only its type parameters
+(`copy_setting`), and the check of what is not declared yet
+(`not_yet`) looked for the names above in that scope alone. It now looks
+in the scope around it, where the generic was declared. Found while
+reading 14.1 against the code: `tasks.when[T]` keeps its task in the
+list of the module. It turns a refusal into a program, so
+`tools/same.py` must show that no program that was built before is
+built otherwise.
