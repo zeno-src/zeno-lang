@@ -5,7 +5,8 @@
 
 It starts the language server, opens the file, puts a mistake into it,
 takes the mistake out again, asks what a name is and where it was
-declared, asks for the file to be laid out, and stops the server. Each message is printed as it is sent (-->) or comes back
+declared, asks what can follow a dot on a line still being typed, asks
+for the file to be laid out, and stops the server. Each message is printed as it is sent (-->) or comes back
 (<--). docs/lsp.md walks through what you see.
 """
 import json
@@ -75,11 +76,22 @@ def main():
     named = bool(what) and what["contents"]["value"] == "answer: int"
     placed = bool(where) and where["uri"] == document["uri"] and where["range"]["start"]["line"] == lines
 
+    # A line is being typed, and has got as far as a dot. The editor asks
+    # what can follow it: the methods of a text, as the checker knows them.
+    # The line does not parse yet, and is shown as a mistake meanwhile.
+    typing = text + 'let word = "zeno"\nprint(word.'
+    send("textDocument/didChange", {"textDocument": {**document, "version": 4}, "contentChanges": [{"text": typing}]})
+    receive()
+    at_dot = {"textDocument": document, "position": {"line": lines + 1, "character": len("print(word.")}}
+    send("textDocument/completion", at_dot, id=6)
+    offered = [item["label"] for item in receive()["result"]["items"]]
+
     # They are taken out again, and the layout is spoiled instead. The
     # file had no mistakes and still has none, so the server has
     # nothing new to say and sends nothing.
     untidy = text.replace(" = ", "=", 1)
-    send("textDocument/didChange", {"textDocument": {**document, "version": 4}, "contentChanges": [{"text": untidy}]})
+    send("textDocument/didChange", {"textDocument": {**document, "version": 5}, "contentChanges": [{"text": untidy}]})
+    receive()
     send("textDocument/formatting", {"textDocument": document, "options": {"tabSize": 4, "insertSpaces": True}}, id=2)
     edits = receive()["result"]
 
@@ -93,9 +105,10 @@ def main():
     print("mistakes shown for the typed line:", len(found))
     print("the name was said to be `answer: int`:", named)
     print("its declaration was found on the line it is on:", placed)
+    print("after `word.` these were offered:", " ".join(offered))
     print("the file was laid out again:", bool(edits) and edits[0]["newText"] == text)
     print("the server stopped with status", status)
-    return 0 if len(found) == 1 and named and placed and edits and edits[0]["newText"] == text and status == 0 else 1
+    return 0 if len(found) == 1 and named and placed and "upper" in offered and edits and edits[0]["newText"] == text and status == 0 else 1
 
 
 def shorten(message):

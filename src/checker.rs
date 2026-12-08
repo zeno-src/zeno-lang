@@ -356,6 +356,49 @@ pub struct Types {
     /// goes that it stands for, `function(by: int) -> int { return
     /// counter.bump(by) }` (decision 56.9). The compilers compile that.
     pub method_values: HashMap<usize, Arc<Expr>>,
+    /// What can stand where an editor's cursor is, if the program holds
+    /// the name an editor puts there (`modules::HERE`, 13.5).
+    pub completion: Option<Completion>,
+}
+
+/// What can stand at the place of `modules::HERE`, for an editor that
+/// asks while a line is typed (13.5). Both come from the scopes and the
+/// types the checker already works with; nothing is guessed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Completion {
+    /// Every name that can be seen from the place, the nearest first, so
+    /// that where one hides another only the nearer is here. A module's
+    /// names are under their full names (`shapes.area`): `lsp.rs` says
+    /// which of them the file can write, and how (`modules::Reached`).
+    pub scope: Vec<Item>,
+    /// After a dot: what the value in front of it has. `None` where the
+    /// place is not after a dot; empty where the value has nothing that
+    /// can follow a dot, or may be `none`.
+    pub members: Option<Vec<Item>>,
+}
+
+/// One name that can stand at a place: how it is written, what kind of
+/// thing it is, and its type as hover shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub name: String,
+    pub kind: ItemKind,
+    pub ty: String,
+}
+
+/// The kinds of thing a name can be, as the Language Server Protocol
+/// names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    Field,
+    Method,
+    Function,
+    Variable,
+    Class,
+    Interface,
+    Module,
+    Enum,
+    EnumMember,
 }
 
 /// Where something stands, told apart in each copy of a generic: the
@@ -2276,6 +2319,44 @@ fn globals() -> Env {
     env
 }
 
+/// How a function says what it takes and gives back, as its first line
+/// says it: `function(n: int) -> int`. `None` until it is checked.
+fn signature_shown(function: &FunctionInfo) -> Option<String> {
+    let State::Checked(signature) = &*function.state.borrow() else { return None };
+    let params: Vec<String> = signature.params.iter().map(|slot| format!("{}: {}", slot.name, as_parameter(&slot.ty))).collect();
+    let mut shown = format!("function({})", params.join(", "));
+    if !matches!(signature.returns, Ty::None) {
+        shown += &format!(" -> {}", signature.returns);
+    }
+    Some(shown)
+}
+
+/// A type as hover shows it: a function by what it takes and gives back.
+fn hover_shown(ty: &Ty) -> String {
+    match ty {
+        Ty::Function(function) => signature_shown(function).unwrap_or_else(|| ty.to_string()),
+        _ => ty.to_string(),
+    }
+}
+
+/// What kind of thing a variable of the checker's scopes is, as an
+/// editor names kinds.
+fn kind_of(variable: &Variable) -> ItemKind {
+    if variable.case.is_some() {
+        return ItemKind::EnumMember;
+    }
+    match &variable.ty {
+        Ty::Function(_) | Ty::Builtin(_) | Ty::CFunction(..) | Ty::BoundMethod(_) | Ty::BuiltinMethod(..) => ItemKind::Function,
+        Ty::Generic(generic) if matches!(generic.template, Template::Function(_)) => ItemKind::Function,
+        Ty::Class(class) if class.interface => ItemKind::Interface,
+        Ty::Class(_) | Ty::Generic(_) | Ty::ErrorType(_) => ItemKind::Class,
+        Ty::Enum(_) => ItemKind::Enum,
+        Ty::CaseConstructor(..) | Ty::GenericCase(..) => ItemKind::EnumMember,
+        Ty::Module(_) | Ty::CLibrary(_) => ItemKind::Module,
+        _ => ItemKind::Variable,
+    }
+}
+
 /// What each module that comes with Zeno has, and the type of each:
 /// `math.sqrt` is a function, `math.pi` a float. `module_member` reads
 /// it, and so does completion in an editor (13.5), so one list says
@@ -2449,6 +2530,12 @@ struct Argument {
 }
 
 struct Checker {
+    /// At the place of `modules::HERE`: every name that can be seen from
+    /// there, and after a dot what the value in front of it has, with
+    /// their types. The first time it is met counts. `run` puts them
+    /// into `Types::completion` when every function's type is known.
+    noted_scope: Option<Vec<(String, Ty, ItemKind)>>,
+    noted_members: Option<Vec<(String, Ty, ItemKind)>>,
     /// Set just before the right of a `let a, b = ...` or what a
     /// `return` gives is looked at: the one expression that may give
     /// several values (decision 57). The next `expr` takes it down.
@@ -2684,6 +2771,8 @@ impl Checker {
             expected_items: None,
             copy_notes: Vec::new(),
             functions_used: Vec::new(),
+            noted_scope: None,
+            noted_members: None,
             captured: Vec::new(),
             keeping: None,
             receiving: HashSet::new(),
@@ -2725,16 +2814,137 @@ impl Checker {
         // Say what each function that was used takes and gives back, as
         // its first line says it: `function(n: int) -> int`.
         for (place, function) in std::mem::take(&mut self.functions_used) {
-            if let State::Checked(signature) = &*function.state.borrow() {
-                let params: Vec<String> =
-                    signature.params.iter().map(|slot| format!("{}: {}", slot.name, as_parameter(&slot.ty))).collect();
-                let mut shown = format!("function({})", params.join(", "));
-                if !matches!(signature.returns, Ty::None) {
-                    shown += &format!(" -> {}", signature.returns);
-                }
+            if let Some(shown) = signature_shown(&function) {
                 self.types.used[place].2 = shown;
             }
         }
+        // What can stand at an editor's cursor, with each type as hover
+        // shows it.
+        let items = |noted: Vec<(String, Ty, ItemKind)>| {
+            noted.into_iter().map(|(name, ty, kind)| Item { name, kind, ty: hover_shown(&ty) }).collect::<Vec<_>>()
+        };
+        if self.noted_scope.is_some() || self.noted_members.is_some() {
+            self.types.completion = Some(Completion {
+                scope: self.noted_scope.take().map(items).unwrap_or_default(),
+                members: self.noted_members.take().map(items),
+            });
+        }
+    }
+
+    /// Note every name that can be seen from `env`, for an editor that
+    /// asks what can stand here (13.5): the nearest scope first, and in a
+    /// scope by name. A name a nearer scope has hides the same name
+    /// further out, as it does for the checker, and the view a check such
+    /// as `is not none` gave a scope is the one that counts there. Names
+    /// only the compiler writes (`u64..of`) are left out.
+    fn note_scope(&mut self, env: &Env) {
+        if self.noted_scope.is_some() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let mut noted = Vec::new();
+        let mut scope = Some(env.clone());
+        while let Some(here) = scope {
+            let mut names: Vec<(String, Variable)> =
+                here.variables.borrow().iter().map(|(name, variable)| (name.clone(), variable.clone())).collect();
+            names.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, variable) in names {
+                if !name.contains("..") && seen.insert(name.clone()) {
+                    let kind = kind_of(&variable);
+                    noted.push((name, variable.ty, kind));
+                }
+            }
+            scope = here.parent.clone();
+        }
+        self.noted_scope = Some(noted);
+    }
+
+    /// Note what can follow a dot after a value of type `object`: what
+    /// `field` would take, read from the same tables and declarations
+    /// (13.5). A value that may be `none` has nothing, as the checker
+    /// refuses the dot there.
+    fn note_members(&mut self, object: &Ty, span: Span) {
+        if self.noted_members.is_some() {
+            return;
+        }
+        let mut bare = object;
+        while let Ty::Owned(inner) | Ty::Borrowed(inner) = bare {
+            bare = inner;
+        }
+        let methods = |of: &Ty, names: &[&str]| -> Vec<(String, Ty, ItemKind)> {
+            names.iter().map(|name| (name.to_string(), Ty::BuiltinMethod(Box::new(of.clone()), Rc::from(*name)), ItemKind::Method)).collect()
+        };
+        let noted = match bare {
+            Ty::Instance(class) => {
+                // What the class keeps to its file, only in that file.
+                let open = |name: &str| span.file() == class.file || !class.private.iter().any(|private| private == name);
+                let mut noted: Vec<(String, Ty, ItemKind)> = class
+                    .fields
+                    .borrow()
+                    .iter()
+                    .filter(|field| open(&field.name))
+                    .map(|field| (field.name.clone(), field.ty.clone(), ItemKind::Field))
+                    .collect();
+                let mut functions: Vec<(String, Ty, ItemKind)> = class
+                    .methods
+                    .borrow()
+                    .iter()
+                    .filter(|(name, _)| open(name))
+                    .map(|(name, method)| (name.clone(), Ty::BoundMethod(method.clone()), ItemKind::Method))
+                    .collect();
+                functions.sort_by(|a, b| a.0.cmp(&b.0));
+                noted.extend(functions);
+                noted
+            }
+            Ty::Enum(info) => info
+                .cases
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(index, case)| {
+                    let ty = match case.fields.is_empty() {
+                        true => Ty::EnumValue(info.clone()),
+                        false => Ty::CaseConstructor(info.clone(), index),
+                    };
+                    (case.name.clone(), ty, ItemKind::EnumMember)
+                })
+                .collect(),
+            Ty::Module(module) => MODULE_MEMBERS
+                .iter()
+                .filter(|(of, name, _)| of == &&**module && self.member(module, name, span).is_some())
+                .map(|(_, name, ty)| {
+                    let kind = if matches!(ty, Ty::Builtin(_)) { ItemKind::Function } else { ItemKind::Variable };
+                    (name.to_string(), ty.clone(), kind)
+                })
+                .collect(),
+            // `u8.max`, `u8.wrap`: what the name of a number type has.
+            Ty::Builtin(of) => {
+                let mut noted: Vec<(String, Ty, ItemKind)> = ["max", "min"]
+                    .into_iter()
+                    .filter(|name| limit_of(of, name, span).is_some())
+                    .map(|name| (name.to_string(), if *of == "u64" { Ty::U64 } else { ints::width(of).map_or(Ty::Int, Ty::Sized) }, ItemKind::Variable))
+                    .collect();
+                if *of == "u64" || ints::width(of).is_some() {
+                    noted.push(("wrap".to_string(), Ty::Builtin("u64..of"), ItemKind::Function));
+                }
+                noted
+            }
+            Ty::Error(_) => ["message", "kind"].into_iter().map(|name| (name.to_string(), Ty::Str, ItemKind::Field)).collect(),
+            Ty::Str => methods(&Ty::Str, STR_METHODS),
+            Ty::List(_) => methods(bare, LIST_METHODS),
+            Ty::Dict(..) => methods(bare, DICT_METHODS),
+            Ty::CLibrary(library) => library
+                .functions
+                .iter()
+                .enumerate()
+                .map(|(at, function)| match function.value {
+                    true => (function.name.clone(), c_given(&function.gives.1), ItemKind::Variable),
+                    false => (function.name.clone(), Ty::CFunction(library.clone(), at), ItemKind::Function),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.noted_members = Some(noted);
     }
 
     fn error(&mut self, message: impl Into<String>, span: Span) -> Ty {
@@ -7385,6 +7595,11 @@ impl Checker {
                 Some(variable) => self.read(name, variable, env, span),
                 None => self.error(format!("`{name}` is not declared"), span),
             },
+            // Where an editor's cursor is (13.5).
+            ExprKind::Name(name) if name == crate::modules::HERE => {
+                self.note_scope(env);
+                Ty::Invalid
+            }
             ExprKind::Name(name) => match env.get(name) {
                 Some(variable) => {
                     self.used(name, &variable, span);
@@ -7774,6 +7989,9 @@ impl Checker {
                 let callee = match &callee.kind {
                     // `object.method(...)`: the call looks at the object.
                     ExprKind::Field { object: receiver, name, .. } => {
+                        if name == crate::modules::HERE {
+                            self.note_scope(env);
+                        }
                         let looked = self.owned.looking.len();
                         let (object, length) = self.look_fixed(receiver, env);
                         if !self.keeps_length(name, length, callee.span) {
@@ -7992,6 +8210,9 @@ impl Checker {
             }
 
             ExprKind::Field { object, name, at } => {
+                if name == crate::modules::HERE {
+                    self.note_scope(env);
+                }
                 if let Some(ty) = self.method_value(expr, object, name, *at, env) {
                     return ty;
                 }
@@ -8150,6 +8371,10 @@ impl Checker {
 
     /// The type of `object.name`.
     fn field(&mut self, object: &Ty, name: &str, span: Span) -> Ty {
+        if name == crate::modules::HERE {
+            self.note_members(object, span);
+            return Ty::Invalid;
+        }
         match object {
             Ty::CLibrary(library) => match library.functions.iter().position(|function| function.name == name) {
                 // `hal.GPIO_PIN_5`: a value, read where it is named.
