@@ -21956,3 +21956,137 @@ by place in files), `Thing`, `rename`, `prepare`, `names_in_string`,
 `named`, `type_named`, and `at` in `Slot` and `Argument`.
 `modules.rs`: `Loaded::imported`. `ast.rs`: `at` in `Function`,
 `TypeParam`, `Variant` and `Handler`.
+
+### 67.25 `zeno repl`: checked as a whole, run a piece at a time
+
+**The rule.** An entry is checked together with every entry kept
+before it, by the checker `zeno run` uses, not strict. Only its new
+statements run, in the one interpreter that ran the others
+(`interpreter::Entries`). The text checked is every kept entry put
+together, with every `import` line at the top, once; an entry goes in
+the block of the entry before it, or in a new block inside that one
+when it declares a name that block already spells, in a declaration or
+a use. The interpreter opens a scope inside the last one exactly when
+an entry opens a block. The whole REPL runs on the interpreter's own
+thread, with its 256 MB stack.
+
+**Why.** Checked as a whole, a session is held to every rule a file is
+held to, with nothing written twice (13.4, point 1). A name declared
+again in a block hides the one outside it, which is rule 3 of the plan
+as the checker already has it; a new block only where a name is
+declared again keeps the blocks few, and a function declared in a
+block is seen by the whole block, so an entry that meant another
+function of that name must not share the block with it (plan Changes
+10, B). `import` cannot be written inside a block, so the lines go to
+the top. One block for each entry was tried first: 2,000 entries were
+fine for the stack and took minutes, since each check went over every
+block; with a block only for a name declared again, 2,000 entries, one
+in four declaring `v` again, take 8 seconds.
+
+### 67.26 What an entry is
+
+**The rule.** A line that leaves no bracket open is an entry and runs at
+once. A line that leaves one open begins an entry of several lines,
+which ends at an empty line once its brackets are closed; an empty
+line inside an open bracket does not end it. An `inline` block whose
+`}` has not come keeps the entry open too. At the end of the input an
+entry is taken as it is: one with a bracket still open is a mistake,
+and is shown.
+
+**Why.** Rule 3 says a function can call only what was entered before
+it, so two functions that call each other must be able to be one entry
+(plan Changes 10, C). Python's REPL taught the empty line, and it lets
+an `else` or an `except` begin on the line after a `}`.
+
+### 67.27 What an entry shows
+
+**The rule.** An entry whose last statement is an expression shows its
+value as an item of a list shows it (`"ab"` with its quotes); `none`
+shows nothing. A mistake the checker finds is shown as `zeno check`
+shows it, with the file `repl` and the line counted in its entry (one
+found in an earlier entry shows that entry's line), and the entry
+leaves nothing. An error while it runs is shown as `zeno run` shows one;
+what ran stays, and the statement that failed and every statement
+after it are taken out of the entry, but its functions, classes and
+enums, which were declared before anything ran. If what is left does
+not check (a function that used a `let` that did not run), the
+statements before the one that failed are kept alone. Printed text and
+values go to the standard output, mistakes and errors to the error
+stream; the prompts `> ` and `. ` only to a terminal.
+
+**Why.** 13.4, points 2 and 4. Keeping the text of what ran, and only
+that, keeps the next check true to what the interpreter holds.
+
+### 67.28 Modules, the numbers of an enum, and `import` given once
+
+**The rule.** A module's statements run once, with the entry that
+first brings them; a module of the library brings a part only when a
+line names it (`math.hypot`), so what has run is kept by file and
+place, not by file. A name an `import` gives is given once: the part
+of `math` written in Zeno imports `math` too, as one line of a file
+does. The two functions the checker writes for an enum whose numbers a
+line asks for (`int(Ack)`, `Program::with_numbers`) are written where
+the enum is, which may be an entry that ran before any line asked:
+they are declared with the first entry that does.
+
+**Why.** Each is what a file does, found by typing every example in
+(67.31).
+
+### 67.29 A test, an exit, and resources
+
+**The rule.** A `test` is refused before it is checked, with a message
+that names `zeno test`. `program.exit(n)` ends the REPL with `n`.
+A resource made by an entry lives to the end of the REPL and is
+released then, the last first; `program.exit` releases nothing. `zeno
+repl` takes no word after it: one is refused with a message that names
+`zeno run`, `--strict` too, before the options are read.
+
+**Why.** 13.4, points 5 to 7. A resource at the top of a file lives to
+the end of the file (59.1), and the REPL's top ends at the end of its
+input.
+
+### 67.30 The checker no longer copies a block's names for each line
+
+**The rule.** `Checker::hoist` keeps, for each statement of a block, the
+variables declared above it, which only a function, a class or an enum
+reads. It is made for those statements alone; the others share one
+empty list.
+
+**Why.** It was made for every statement, a copy of every name above,
+so a block of 2,000 `let`s cost 2,000,000 copies: `zeno check` took a
+quarter of a second on it, and the REPL, which checks the session
+again at each entry, took minutes. Now the same block is checked in
+16 ms, and nothing a program does is changed.
+
+### 67.31 A session is the program
+
+**The rule.** A test types every example and every program of
+`tools/targets` that reads nothing, ends, and declares no name twice
+at its top into the REPL, a statement at a time, with functions,
+classes and enums written one after another as one entry and values
+not shown, and holds what is printed to what `zeno run` prints, the
+error it stops with included (plan Changes 10, A).
+
+**What it found.** 83 programs. Four things the REPL did not do as a
+file does, each mended: a class that `is Resource` declared in a block
+(59.24), a module of the library that brings a part later, `import
+math` given twice, and the functions of an enum's numbers (67.28).
+Three programs call a function written further down in the file
+(`edge-order`, `edge-raises-in-types`, `text`): that is rule 3, and the
+test passes them by name. One, `edge-bounds`, is refused by `zeno
+check` too when its declarations stand alone: a generic class whose
+method calls a generic function with a list of its own type, and is
+never made. That is a fault of the checker, not of the REPL; it is
+listed in the test and left for later.
+
+**Left for later.** Editing the line and the lines before it; a module
+read again after its file changed; stopping an entry that never ends
+without ending the REPL; a REPL in the playground; the fault of
+`edge-bounds`.
+
+**How it is built.** `repl.rs`: `command`, `Repl` (`line`, `enter`,
+`finish`, `level_for`, `joined`, `what_ran`, `shown`), `complete`,
+`split`, `unfold`, `innermost`. `interpreter.rs`: `Entries` (`open`,
+`enter`, `end`) and `on_big_stack`. `main.rs`: `repl` before the
+options, and `shown` made `pub(crate)`. `modules.rs`: `File` is `Clone`.
+`checker.rs`: `hoist` (67.30). `ast.rs`: `every_statement` (59.24).

@@ -839,3 +839,40 @@ start that cannot be read as far as its imports, or that reaches the
 file asked about or the declaration's file and has a mistake, refuses
 the rename and is named; one with a mistake that reaches neither is
 left out (67.18, 67.21).
+
+### 10. 13.4, 2026-12-08: seven things the code asked, and what building showed
+
+All seven points the builder read against the code were accepted: each
+entry checked with those before it as a block inside them; `import`
+lines at the top; a loader call for the joined text; a value shown
+with `Value::repr`, nothing for `none`; mistakes shown by `shown` with
+the line in the entry; run errors leave what ran; prompts only to a
+terminal, `test` and `zeno repl x` refused by name. With three
+conditions:
+
+**A. A session is the program.** A test types every example and every
+program of `tools/targets` that reads no input and declares no name
+twice into the REPL a statement at a time and holds what it prints to
+what `zeno run` prints. What differed is mended (67.28, 59.24) or is
+rule 3 (a call to a function further down), by name (67.31).
+
+**B. A long session must not fall over.** 2,000 entries. One block for
+each entry held on the 256 MB thread but took minutes: a new block now
+opens only where an entry declares a name the block already spells, and
+`Checker::hoist` no longer copies a block's names for each line (67.30).
+2,000 entries, 500 blocks deep, run in 8 seconds.
+
+**C.** The page says, beside rule 3, that a function can call only what
+was entered before it, so two functions that call each other go in one
+entry.
+
+What building showed, accepted:
+1. An entry of several lines ends at an empty line once its brackets
+   are closed (67.26); the `. ` prompt shows until then, the page's
+   first example has it, and the end of the input ends an entry, one
+   with a bracket open as a mistake that is shown.
+2. A class that `is Resource` declared in a block was refused in a
+   file too. It is a mend of the language with its own commit and
+   decision (59.24), held by `tools/targets/edge-resource-block.zeno`.
+3. One level for each entry was kept only while it was fast enough;
+   it was not, so B's levels are what is built.

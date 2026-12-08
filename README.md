@@ -981,6 +981,11 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
     meant. "Go to declaration" goes to a field. See
     [`docs/lsp.md`](docs/lsp.md) and 67.17 to 67.24 of
     [`docs/decisions.md`](docs/decisions.md))
+74. A REPL (done, on `main` for 0.10.0: `zeno repl` runs each line as
+    it is typed, in one program that grows and is checked as a whole;
+    a value shows itself, and a name declared again is the new one for
+    what comes after. See [`docs/repl.md`](docs/repl.md) and 67.25 to
+    67.31 of [`docs/decisions.md`](docs/decisions.md))
 
 What Zeno still does not have, in the order it will be built, with
 the reason for each: [`docs/missing.md`](docs/missing.md).
@@ -1001,6 +1006,7 @@ src/format.rs       `zeno format`: one layout for every file
 src/json.rs         reads and writes JSON, for the language server and the `json` module
 src/lsp.rs          `zeno lsp`: the language server an editor starts
 src/uses.rs         every use of a name, and renaming it, for `zeno lsp`
+src/repl.rs         `zeno repl`: a line of Zeno runs as it is typed
 src/convert*.rs     `zeno convert`: a file of Python, C, JavaScript, TypeScript or Java written again as Zeno
 editors/            colours and setup for VS Code, Vim, Neovim and Helix
 src/checker.rs      finds type mistakes before the program runs

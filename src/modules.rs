@@ -52,6 +52,7 @@ use crate::parser;
 use crate::token::{Span, Token, LINES_A_FILE, MOST_FILES};
 
 /// One source file of a program.
+#[derive(Clone)]
 pub struct File {
     /// Where the file is, as it is shown in an error message.
     pub path: String,

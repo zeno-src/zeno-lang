@@ -68,6 +68,7 @@ mod page;
 mod parser;
 mod printer;
 mod registry;
+mod repl;
 mod test_build;
 mod token;
 mod units;
@@ -126,6 +127,8 @@ fn usage() {
     println!("                            and every piece is reported (docs/convert.md,");
     println!("                            docs/convert-c.md, docs/convert-js.md,");
     println!("                            docs/convert-java.md)");
+    println!("  zeno repl                 type lines of Zeno, and each runs as it is");
+    println!("                            typed, in one program that grows (docs/repl.md)");
     println!("  zeno lsp                  the language server: an editor starts this to");
     println!("                            show mistakes as you type (docs/lsp.md)");
     println!("  zeno playground           write `playground.html`: a page to write Zeno");
@@ -1587,7 +1590,7 @@ fn report(files: &[modules::File], error: &error::Error) {
 
 /// An error as it is shown: what is wrong, where, and the line itself
 /// with a mark under the place.
-fn shown(files: &[modules::File], error: &error::Error) -> String {
+pub(crate) fn shown(files: &[modules::File], error: &error::Error) -> String {
     let file = &files[error.span.file().min(files.len() - 1)];
     let (path, line, col) = (&file.path, error.span.line_in_file(), error.span.col);
     let text = file.source.lines().nth(line.saturating_sub(1)).unwrap_or("");
@@ -1671,6 +1674,11 @@ fn size_option(args: &mut Vec<String>, name: &str) -> Result<Option<u32>, String
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
+    // `zeno repl` takes no file and no option (13.4): every word after it
+    // is refused, `--strict` too, before the options are read.
+    if args.first().is_some_and(|command| command == "repl") {
+        return repl::command(&args[1..]);
+    }
     // `zeno run copy.zeno a.txt --strict`: the words after the file of a
     // `run` are the program's own, whatever they look like. Zeno's
     // options go before the file.
