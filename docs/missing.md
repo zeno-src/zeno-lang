@@ -52,7 +52,7 @@ release ([`release.md`](release.md)).
 | 11 | Generic enums, generic interfaces, and bounds. **Done** (chapter 58, [`generics.md`](generics.md)) | large | A `Maybe[T]` and a `sort` that asks for an order |
 | 12 | Cleaning up when a block ends (**done**, [`resource.md`](resource.md), decisions 59.1 to 59.5: `owned class X is Resource`, in a `let` or a parameter), folders (**done**, [`folders.md`](folders.md), 59.20 to 59.23), and files read and written in pieces (**done**, [`files-in-pieces.md`](files-in-pieces.md), 59.6 and 59.7) | medium | An open file, a lock and an interrupt mask all need "and put it back" |
 | 13 | Tools: tests of a compiled program (**done**, `zeno test --build`, [`testing.md`](testing.md), decision 60.2) and a message on `assert` (**done**, decision 60.1); step through a `.zeno` file in gdb (**done**, `zeno build --debug`, [`debugging.md`](debugging.md), decisions 67.1 to 67.10); completion in the editor (**done**, [`lsp.md`](lsp.md), decisions 67.11 to 67.16); every use of a name and renaming it in the editor (**done**, [`lsp.md`](lsp.md), decisions 67.17 to 67.24); a REPL (**done**, `zeno repl`, [`repl.md`](repl.md), decisions 67.25 to 67.31) | medium, in pieces | Each is small by itself |
-| 14 | More than one thing at a time: tasks that take turns (**done** for 0.11.0, the module `tasks`, [`tasks.md`](tasks.md), decisions 68.2 to 68.14); a task that waits in the middle (14.2), threads, `async` | very large | 14.2 is put to the owner with what 14.1 left |
+| 14 | More than one thing at a time: tasks that take turns (**done** for 0.11.0, the module `tasks`, [`tasks.md`](tasks.md), decisions 68.2 to 68.14); a task that waits in the middle (14.2), threads, `async` | very large | 14.2 is built as 0.12.0 ([`plan-after-tasks.md`](plan-after-tasks.md), 70.2) |
 
 Items 1 to 8 are built, and went out in 0.7.0. How items 9 to 14 are
 to be built, part by part, with the ways of writing each that were
@@ -64,6 +64,10 @@ compiled program and the message on `assert`. The other tools of item
 the module `tasks`, are planned in
 [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md), and chapter 66
 of the decisions says why they come next.
+What comes after them (three small rows for 0.11.0, a task that waits
+in the middle as 0.12.0, then the layout of an object) is planned in
+[`plan-after-tasks.md`](plan-after-tasks.md), with its reasons in
+chapter 70.
 
 Calling C from Zeno belongs between 7 and 8. It is being built
 elsewhere, as the third version of the bridges to other languages, so
@@ -138,7 +142,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | **A key of a dict that is not a str or an int**: an enum case, a float | All | Enum cases, once they can be numbers. Floats: leave |
 | **A second name for a type** (`type Volts = float`) | C, C++, Rust, Go | Leave. Units do this job better |
 | ~~**A named function inside a function, in a build**; a method as a value; a default that is not written out~~ | | **Done** in 0.8.0: [`inner-functions.md`](inner-functions.md), [`method-values.md`](method-values.md). Two functions inside that call each other and use variables around them are left (56.18) |
-| ~~**More than one thing at a time**: tasks that take turns~~; threads, `async` and `await`, channels | All seven, each its own way | **Done** for 0.11.0 as the one model a board can run: tasks that take turns, with a queue between them (`import tasks`, [`tasks.md`](tasks.md), chapter 68). Left, put to the owner together: a task that waits in the middle (14.2, new words); **`tasks.when` with no collector**, which needs a value two may hold (68.9); **a task's place used again**, which needs a function to give up an item of a list at the top of its file (68.10); a task due on every pass; sleeping with the processor stopped until the next interrupt; `tasks` on a page; two processors at once |
+| ~~**More than one thing at a time**: tasks that take turns~~; threads, `async` and `await`, channels | All seven, each its own way | **Done** for 0.11.0 as the one model a board can run: tasks that take turns, with a queue between them (`import tasks`, [`tasks.md`](tasks.md), chapter 68). A task that waits in the middle (14.2) is built as 0.12.0 (70.2). Left, and not built (70.3): **`tasks.when` with no collector**, which needs a value two may hold (68.9); **a task's place used again**, which needs a function to give up an item of a list at the top of its file (68.10); a task due on every pass; sleeping with the processor stopped until the next interrupt; `tasks` on a page; two processors at once |
 | **Something that gives its values one at a time** (`yield`) | Python, JavaScript, Rust, Go | Leave until a program asks |
 | **Code that writes code**: macros, reflection, running at build time | C, C++, Rust | Leave. It is the hardest thing to keep unambiguous |
 | **Inheritance, a second way to write a function, `import x as y`** | | Decided, and not limits ([`version-0.1.md`](version-0.1.md)) |
