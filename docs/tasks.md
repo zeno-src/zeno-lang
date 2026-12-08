@@ -97,10 +97,12 @@ Write the firmware way there.
 
 A function given to a task declares no error: `function()` for
 `every` and `after`, `function(T)` for `when`, `function(int)` for
-`when_edge`. One that says `raises` is refused by its type, so an
-error is caught inside the task that can have it. An error that no
-function declares, such as an item past the end of a list, ends the
-program with its message, as it does anywhere.
+`when_edge`. In a firmware build and with no collector one that says
+`raises` is refused by its type, so an error is caught inside the task
+that can have it. An ordinary build and `zeno run` take it, and an
+error that leaves the task ends the program at the line that raised
+it. An error that no function declares, such as an item past the end
+of a list, ends the program with its message, as it does anywhere.
 
 ## Make tasks once, and start them again
 
@@ -194,7 +196,10 @@ error: `tasks.every` was given a period of 0 ms, and a task can only be due agai
 
 A period of `0 ms` or less for `every`, a delay below `0 ms` for
 `after`, `tasks.current()` outside a task, and `tasks.run()` inside
-one.
+one. The message names no line of the program: it is written by the
+library, which ends the program at once.
+
+In `zeno repl` these end the session, where a mistake does not.
 
 ## Where it runs
 
