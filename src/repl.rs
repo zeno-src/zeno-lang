@@ -996,8 +996,7 @@ print(\"still\")
             let later = got.lines().find_map(|line| line.strip_prefix("error: `")?.strip_suffix("` is not defined")).is_some_and(|name| {
                 source.find(&format!("\nfunction {name}")).is_some_and(|declared| source[..declared].contains(name))
             });
-            let name = path.strip_prefix(root).unwrap().display().to_string();
-            if !same && (later || KNOWN.iter().any(|(known, _)| *known == name)) {
+            if !same && later {
                 continue;
             }
             if !same {
@@ -1007,13 +1006,6 @@ print(\"still\")
         assert!(tried > 40, "only {tried} programs were tried");
         assert!(differ.is_empty(), "{} of {tried} differ:\n{}", differ.len(), differ.join("\n"));
     }
-
-    /// Programs that differ for a reason that is not the REPL's.
-    const KNOWN: &[(&str, &str)] = &[(
-        "tools/targets/edge-bounds.zeno",
-        "its declarations alone are refused by `zeno check` too: a generic class that calls a generic \
-         function with a list of its own type, and is never made (a fault of the checker, reported)",
-    )];
 
     /// The entries a program is typed in as: each statement at its top,
     /// with functions, classes and enums written one after another put
