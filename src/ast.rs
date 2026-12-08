@@ -517,6 +517,10 @@ pub struct ModuleFile {
     pub strict: bool,
     /// What its line `memory ...` says, if it has one.
     pub memory: Option<Memory>,
+    /// For a part of Zeno's library written in Zeno (`library.rs`): the
+    /// first line that imports its module, for a message about the whole
+    /// part, such as that a page cannot have `tasks` (decision 68.12).
+    pub asked: Option<Span>,
 }
 
 /// The name a class, an enum or a case is printed by.

@@ -266,6 +266,7 @@ line and says what to write instead where there is something.
 | `filter` on a list of lists or of objects | each item kept would be in two lists, and each has one owner. Use a `for` loop that makes what the new list needs |
 | Keeping an item of a list of lists or of objects that a `for` or a list comprehension walks (`[row for row in rows]`) | the loop only looks at each item, which the list owns. Use it in the loop, make what the new list holds from it (`[len(row) for row in rows]`), or take the items out with `pop()` |
 | A function with a name, written inside a function, that uses variables around it, used as a value or called from a function written where a value goes | the block owns it and frees it as it ends. Write it as `let add = function(...) { ... }`, which has one owner ([`inner-functions.md`](inner-functions.md)) |
+| `tasks.when(queue, do)` | the program puts into its queue and the loop would hold the same queue to take from it: two owners. Give the items to a task that takes them, a function given to `tasks.every` that calls `get()` on the queue ([`tasks.md`](tasks.md), 68.9) |
 
 Ten things you might expect on this list are not. A plain list or
 object is fine: whoever receives it owns it. A list of objects or of
@@ -295,7 +296,7 @@ objects owns its values, as a list owns its items
 `none` owns a block of the pool for each number
 ([`none-list.md`](none-list.md)).
 
-All ten rows are by design: with no collector nothing is shared,
+All eleven rows are by design: with no collector nothing is shared,
 and what a block owns ends with the block. A list of `int or none`
 was a row, a limit of version 0.1 (decisions, 11.2), until 0.8.0.
 

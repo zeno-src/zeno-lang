@@ -17279,6 +17279,64 @@ print(maybe)
         );
     }
 
+    /// The module `tasks` (decision 68), written in Zeno, is the same in
+    /// every engine and every build. With no collector its firmware form
+    /// runs ten thousand turns of the loop, and uses no more memory at
+    /// once than after a hundred: the loop makes nothing new on a turn.
+    #[test]
+    fn tasks_are_the_same_in_every_build() {
+        let board = include_str!("../tools/targets/edge-tasks-board.zeno");
+        no_collector_as_interpreter("tasks-board", board);
+        let most = |turns: &str| -> Option<String> {
+            let c = compile_no_collector(&board.replace("turns_wanted = 10000", turns)).expect("it builds");
+            let (_, report, finished) = build_and_run(&format!("tasks-{}", turns.len()), &c, &["-O1", "-DZENO_MEMORY_REPORT"])?;
+            assert!(finished, "{report}");
+            let at_once = report.lines().next()?.split(", ").find(|part| part.contains("at once"))?.to_string();
+            Some(format!("{at_once}\n{}", report.lines().nth(1)?))
+        };
+        if let (Some(hundred), Some(thousands)) = (most("turns_wanted = 100"), most("turns_wanted = 10000")) {
+            assert_eq!(hundred, thousands, "the loop's memory grows with its turns");
+        }
+        // Tasks made once and started again; a `stop()` with no run
+        // going does nothing.
+        same_as_interpreter(
+            "tasks-start",
+            "import tasks\nvar n = 0\nfunction again() {\n    n += 1\n    if n < 3 {\n        tasks.current().start()\n    }\n}\n\
+             let once = tasks.after(0 ms, again)\ntasks.stop()\ntasks.run()\nprint(n)\nonce.start()\ntasks.run()\nprint(n)\n\
+             once.stop()\nonce.stop()\ntasks.run()\nprint(n)\n",
+        );
+        // What has no meaning ends the program with its message, in
+        // every build the same.
+        for (name, program) in [
+            ("tasks-period", "import tasks\nfunction f() {\n}\ntasks.every(0 ms, f)\n"),
+            ("tasks-delay", "import tasks\nfunction f() {\n}\ntasks.after(-1 ms, f)\n"),
+            ("tasks-current", "import tasks\nprint(\"before\")\ntasks.current().stop()\n"),
+            ("tasks-run-inside", "import tasks\nfunction f() {\n    tasks.run()\n}\ntasks.after(0 ms, f)\ntasks.run()\n"),
+        ] {
+            resources_as_interpreter(name, program);
+        }
+    }
+
+    /// With no collector `tasks.when` is refused at the program's call,
+    /// never at a line of the library, and nothing else of `tasks` is.
+    #[test]
+    fn with_no_collector_tasks_when_is_refused_at_the_call() {
+        let source = "import tasks\nlet q: tasks.Queue[int] = tasks.queue(2)\nfunction show(n: int) {\n    print(n)\n}\n\
+                      tasks.when(q, show)\n";
+        let program = crate::modules::testing::built(source);
+        let (errors, _) = crate::checker::check_by(&program, Build::NoCollector.rules());
+        assert_eq!(errors.len(), 1, "{:?}", errors.iter().map(|error| &error.message).collect::<Vec<_>>());
+        assert_eq!(crate::modules::testing::place(&program, errors[0].span), "test.zeno:6:1");
+        assert!(errors[0].message.starts_with("with no collector `tasks.when` cannot be used"), "{}", errors[0].message);
+        // A program of its own called `when` in a file `tasks.zeno` is
+        // the program's, and is not refused.
+        let own = "import tasks\ntasks.when(3)\n==> tasks.zeno\nfunction when[T](x: T) {\n    print(x)\n}\n";
+        no_collector_as_interpreter("own-tasks-when", own);
+        // Nothing of the board is in a program that has no `when_edge`.
+        let c = compile("import tasks\nfunction f() {\n    print(1)\n}\ntasks.after(0 ms, f)\ntasks.run()\n").expect("it compiles");
+        assert!(c.contains("z_tasks_After") && !c.contains("z_tasks_Edges"), "the edges of a pin are in a program without when_edge");
+    }
+
     #[test]
     fn the_library_written_in_zeno_is_the_same_in_every_build() {
         // `math.hypot` and its neighbours, and `random`: one file of
@@ -19449,7 +19507,14 @@ try {
              call `add` outside it{tail}"
         );
         // (the words of the row on its page, the program, the refusal)
-        let no_collector: [(&str, &str, &str); 11] = [
+        let no_collector: [(&str, &str, &str); 12] = [
+            (
+                "`tasks.when(queue, do)`",
+                "import tasks\nlet q: tasks.Queue[int] = tasks.queue(2)\nfunction show(n: int) {\n    print(n)\n}\ntasks.when(q, show)\n",
+                "with no collector `tasks.when` cannot be used: the loop would hold the queue that the program holds too, \
+                 and a value has one owner. Give the queue's items to a task that takes them: a function given to \
+                 `tasks.every` that calls `get()` on the queue, a `let` at the top of the file",
+            ),
             (
                 "Keeping an item of a list of lists or of objects",
                 "let grid = [[1], [2]]\nlet row = grid[0]\nprint(row)\n",

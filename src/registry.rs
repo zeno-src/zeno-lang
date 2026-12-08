@@ -117,7 +117,7 @@ pub fn name_fits(name: &str) -> Result<(), String> {
     if token::keyword(name).is_some() {
         return Err(format!("`{name}` is a word of the language, so a package cannot have that name"));
     }
-    if builtins::comes_with_zeno(name) {
+    if builtins::comes_with_zeno(name) && !builtins::came_later(name) {
         return Err(format!("`{name}` is a module that comes with Zeno, so a package cannot have that name"));
     }
     Ok(())

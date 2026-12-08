@@ -139,7 +139,7 @@ pub fn parse(source: &str, file: usize) -> Result<Manifest, Vec<Error>> {
                     errors.push(Error::new("a `zeno.package` says `package` once, on its first line", span));
                 } else if !needs.is_empty() {
                     errors.push(Error::new("the `package` line comes first, above every `needs`", span));
-                } else if builtins::comes_with_zeno(package) {
+                } else if builtins::comes_with_zeno(package) && !builtins::came_later(package) {
                     errors.push(Error::new(
                         format!("`{package}` is a module that comes with Zeno, so a package cannot have that name"),
                         span,
@@ -241,7 +241,7 @@ pub fn parse(source: &str, file: usize) -> Result<Manifest, Vec<Error>> {
                     errors.push(Error::new(format!("`{need}` is needed twice. One line for each package"), span));
                 } else if name.as_deref() == Some(need.as_str()) {
                     errors.push(Error::new(format!("the package `{need}` cannot need itself"), span));
-                } else if builtins::comes_with_zeno(need) {
+                } else if builtins::comes_with_zeno(need) && !builtins::came_later(need) {
                     errors.push(Error::new(
                         format!("`{need}` is a module that comes with Zeno. `import {need}` gets it, with no `needs` line"),
                         span,
@@ -371,7 +371,7 @@ pub fn new(path: &Path, package: bool) -> Result<Vec<String>, String> {
     if crate::token::keyword(&name).is_some() {
         return Err(format!("`{name}` is a word of the language, so a {what} cannot have that name"));
     }
-    if builtins::comes_with_zeno(&name) {
+    if builtins::comes_with_zeno(&name) && !builtins::came_later(&name) {
         return Err(format!("`{name}` is a module that comes with Zeno, so a {what} cannot have that name"));
     }
     if path.exists() {
@@ -737,6 +737,9 @@ pub(crate) mod tests {
         );
         assert_eq!(error("package a\npackage b\n"), "a `zeno.package` says `package` once, on its first line");
         assert_eq!(error("package math\n"), "`math` is a module that comes with Zeno, so a package cannot have that name");
+        // `tasks` came with Zeno later than packages could have the name,
+        // so a package may still be called `tasks` (decision 68.8).
+        assert!(parse("package tasks\n", 0).is_ok());
         assert_eq!(
             error("package a\nneeds units from \"https://example.com/units\"\n"),
             "this does not say which version of `units` is needed. Add `at` and a tag, a branch or a commit of that \

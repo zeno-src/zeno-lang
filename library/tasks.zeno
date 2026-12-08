@@ -1,0 +1,413 @@
+# The module `tasks`: functions of the program that take turns.
+#
+# A task is a function of the program and something that says when it
+# is due: a time (`every`, `after`), a queue with something in it
+# (`when`), or edges a pin's interrupt counted (`when_edge`).
+# `tasks.run()` is the loop: it calls each task that is due, one at a
+# time, and each runs until it returns. Nothing runs in the middle of
+# anything else, so nothing is shared at the same moment, and there is
+# no lock (decision 68).
+#
+# It is written in Zeno and nothing else, on `time.now()` and
+# `time.sleep`, so it runs the same way under `zeno run`, in a compiled
+# program, on a board, and in every language `zeno build --target`
+# writes, except a page, whose loop is the page's own (`web.every`).
+#
+# Only what a program uses is put into it: a program that never calls
+# `when_edge` has nothing of `board` in it.
+strict
+
+import program
+import time
+
+# One thing the loop waits for. Each kind of task is a class that is
+# this interface, so the loop holds them all in one list.
+private interface Waiting {
+    # True when the task is to be called at `now`.
+    function due(self, now: ms) -> bool
+
+    # Calls the task once.
+    function call(self, now: ms)
+
+    # True for a task that is done once it has been called, as a task
+    # of `after` is.
+    function once(self) -> bool
+
+    # Waits again from `now`, for `Task.start()`.
+    function start(self, now: ms)
+
+    # True for a task that waits for a time.
+    function timed(self) -> bool
+
+    # For a task that waits for a time: the time it is next due.
+    function at(self) -> ms
+
+    # True when the task can still become due without any other task
+    # doing something: a time comes, a pin's edges come. The items of a
+    # queue come only from a task, or are there already.
+    function waits(self) -> bool
+}
+
+# `tasks.every(period, do)`.
+private class Every is Waiting {
+    private period: ms
+    private next: ms
+    private run: function()
+
+    function due(self, now: ms) -> bool {
+        return now >= self.next
+    }
+
+    # A task that is late runs once. It is due again one period after
+    # it was last due; when that moment is not still to come, it is due
+    # at the first such moment that is (decision 68.5). The time is set
+    # before the program's function runs, so a `start()` in it holds.
+    function call(self, now: ms) {
+        self.next = self.next + self.period
+        if self.next <= now {
+            let missed = int((now - self.next) / self.period) + 1
+            self.next = self.next + self.period * missed
+        }
+        self.run()
+    }
+
+    function once(self) -> bool {
+        return false
+    }
+
+    function start(self, now: ms) {
+        self.next = now + self.period
+    }
+
+    function timed(self) -> bool {
+        return true
+    }
+
+    function at(self) -> ms {
+        return self.next
+    }
+
+    function waits(self) -> bool {
+        return true
+    }
+}
+
+# `tasks.after(delay, do)`.
+private class After is Waiting {
+    private delay: ms
+    private next: ms
+    private run: function()
+
+    function due(self, now: ms) -> bool {
+        return now >= self.next
+    }
+
+    function call(self, now: ms) {
+        self.run()
+    }
+
+    function once(self) -> bool {
+        return true
+    }
+
+    function start(self, now: ms) {
+        self.next = now + self.delay
+    }
+
+    function timed(self) -> bool {
+        return true
+    }
+
+    function at(self) -> ms {
+        return self.next
+    }
+
+    function waits(self) -> bool {
+        return true
+    }
+}
+
+# What `tasks.queue(size)` gives: at most `size` items, the oldest
+# first. Nothing in it grows past `size`: `put` on a full queue puts
+# nothing and answers false.
+class Queue[T] {
+    private items: list[T]
+    private size: int
+
+    # Puts `item` last. False, and nothing put, when the queue is full.
+    function put(self, item: T) -> bool {
+        if len(self.items) >= self.size {
+            return false
+        }
+        self.items.append(item)
+        return true
+    }
+
+    # The oldest item, taken out of the queue, or `none` when it is
+    # empty. With no collector the item is the caller's from then on.
+    function get(self) -> T or none {
+        if len(self.items) == 0 {
+            return none
+        }
+        return self.items.pop(0)
+    }
+
+    # How many items are in it now.
+    function count(self) -> int {
+        return len(self.items)
+    }
+}
+
+# `tasks.when(queue, do)`. Not with no collector: the loop would hold
+# the queue the program holds too, and the checker says so at the call
+# (decision 68.9).
+private class When[T] is Waiting {
+    private queue: Queue[T]
+    private run: function(T)
+
+    function due(self, now: ms) -> bool {
+        return self.queue.count() > 0
+    }
+
+    # One item each turn, so the other tasks that are due get their
+    # turn between two items (decision 68.4).
+    function call(self, now: ms) {
+        self.run(self.queue.items.pop(0))
+    }
+
+    function once(self) -> bool {
+        return false
+    }
+
+    # The items in the queue are the program's, and wait on.
+    function start(self, now: ms) {
+    }
+
+    function timed(self) -> bool {
+        return false
+    }
+
+    function at(self) -> ms {
+        return 0 ms
+    }
+
+    function waits(self) -> bool {
+        return self.queue.count() > 0
+    }
+}
+
+# `tasks.when_edge(interrupt, do)`. The board counts the edges in its
+# interrupt; the program's function is called here, in the loop, with
+# how many came, and never inside the interrupt (decision 50.3).
+private class Edges is Waiting {
+    private interrupt: Interrupt
+    private come: int
+    private run: function(int)
+
+    function due(self, now: ms) -> bool {
+        self.come = self.come + self.interrupt.edges()
+        return self.come > 0
+    }
+
+    function call(self, now: ms) {
+        let come = self.come
+        self.come = 0
+        self.run(come)
+    }
+
+    function once(self) -> bool {
+        return false
+    }
+
+    # Edges that came before are not counted: the task waits from now.
+    function start(self, now: ms) {
+        self.interrupt.edges()
+        self.come = 0
+    }
+
+    function timed(self) -> bool {
+        return false
+    }
+
+    function at(self) -> ms {
+        return 0 ms
+    }
+
+    function waits(self) -> bool {
+        return true
+    }
+}
+
+# One task in the loop's list, at the place its number says. `stopped`
+# is set by `Task.stop()` and once a task of `after` is called, and the
+# loop then passes over the task. Its place is never given back, in any
+# build: with no collector a function may not free an item of a list at
+# the top of its file, since the loop may be inside that very task when
+# it stops (decision 68.10). So a program makes its tasks once, and
+# starts them again (`Task.start()`).
+private class Entry {
+    stopped: bool
+    waiting: Waiting
+}
+
+# The tasks, in the order they were made. Task `n` is at place `n - 1`.
+private let entries: list[Entry] = []
+private var stopping = false
+
+# True while `tasks.run()` is going.
+private var looping = false
+
+# The number of the task whose function is running now; 0 between them.
+private var running = 0
+
+# What `every`, `after`, `when` and `when_edge` give: the task, which
+# can be stopped and started again. It holds only the task's number,
+# so the program and the loop never hold one object both.
+class Task {
+    private number: int
+
+    # The task is not called again until it is started. Stopping a
+    # task that has stopped does nothing.
+    function stop(self) {
+        entries[self.number - 1].stopped = true
+    }
+
+    # The task waits again from now: a task of `after` is due its delay
+    # from now, a task of `every` its period from now, whether it had
+    # been called, was stopped or was still waiting. Inside the task's
+    # own function it holds once the function returns; of a `stop()`
+    # and a `start()` there, the last one called holds.
+    function start(self) {
+        entries[self.number - 1].stopped = false
+        entries[self.number - 1].waiting.start(time.now())
+    }
+}
+
+# Ends the program with `message`, as an item past the end of a list
+# does: what was asked has no meaning, and no caller can mend it
+# (Changes 12 of the plan, decision 68.7).
+private function refuse(message: str) {
+    program.warn(f"error: {message}")
+    program.exit(1)
+}
+
+private function add(waiting: take Waiting) -> Task {
+    entries.append(Entry(false, waiting))
+    return Task(len(entries))
+}
+
+# Calls `do` every `period`, the first time one period from now.
+function every(period: ms, do: take function()) -> Task {
+    if period <= 0 ms {
+        refuse(f"`tasks.every` was given a period of {period}, and a task can only be due again after a time above 0 ms")
+    }
+    return add(Every(period, time.now() + period, do))
+}
+
+# Calls `do` once, `delay` from now. With `0 ms` it is due at once.
+function after(delay: ms, do: take function()) -> Task {
+    if delay < 0 ms {
+        refuse(f"`tasks.after` was given a delay of {delay}, and a task cannot be due before it is made")
+    }
+    return add(After(delay, time.now() + delay, do))
+}
+
+# A queue that holds at most `size` items:
+# `let readings: tasks.Queue[int] = tasks.queue(8)`.
+function queue[T](size: int) -> Queue[T] {
+    return Queue([], size)
+}
+
+# Calls `do` with each item of `queue`, the oldest first.
+function when[T](queue: Queue[T], do: take function(T)) -> Task {
+    return add(When(queue, do))
+}
+
+# Calls `do` with how many edges `interrupt` counted since the last
+# call.
+function when_edge(interrupt: Interrupt, do: take function(int)) -> Task {
+    return add(Edges(interrupt, 0, do))
+}
+
+# The task whose function is running now, so that a task can stop or
+# start itself: `tasks.current().stop()`. Its own handle cannot be
+# named inside its function, which is written above the line that makes
+# the handle (decision 68.11).
+function current() -> Task {
+    if running == 0 {
+        refuse("`tasks.current()` was called outside a task. Only the function of a task, called by `tasks.run()`, has a current task")
+    }
+    return Task(running)
+}
+
+# Ends `tasks.run()` once the task that is running returns. With no
+# run going it does nothing: the next `run()` runs.
+function stop() {
+    if looping {
+        stopping = true
+    }
+}
+
+# The loop. Each turn calls every task that is due, in the order they
+# were made, and each once. When none was due it sleeps until the next
+# time something is (decision 68.6). It returns when `tasks.stop()` was
+# called, or when no task is left that can ever be due.
+function run() {
+    if running != 0 {
+        refuse("`tasks.run()` was called inside a task. The loop is already running: return from the task, and the loop goes on")
+    }
+    looping = true
+    while not stopping {
+        let now = time.now()
+        let count = len(entries)
+        var ran = false
+        var at = 0
+        while at < count and not stopping {
+            if not entries[at].stopped and entries[at].waiting.due(now) {
+                ran = true
+                if entries[at].waiting.once() {
+                    entries[at].stopped = true
+                }
+                running = at + 1
+                entries[at].waiting.call(now)
+                running = 0
+            }
+            at = at + 1
+        }
+        if not ran and not stopping {
+            var waits = false
+            var timed = false
+            var edges = false
+            var soonest = 0 ms
+            for entry in entries {
+                if not entry.stopped and entry.waiting.waits() {
+                    waits = true
+                    if entry.waiting.timed() {
+                        if not timed or entry.waiting.at() < soonest {
+                            soonest = entry.waiting.at()
+                        }
+                        timed = true
+                    } else {
+                        edges = true
+                    }
+                }
+            }
+            if not waits {
+                stopping = true
+            } else {
+                var pause = 1 ms
+                if timed {
+                    pause = soonest - time.now()
+                    if edges and pause > 1 ms {
+                        pause = 1 ms
+                    }
+                }
+                if pause > 0 ms {
+                    time.sleep(pause)
+                }
+            }
+        }
+    }
+    stopping = false
+    looping = false
+}

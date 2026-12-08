@@ -1,0 +1,51 @@
+# The module `tasks` on a board, as firmware writes it (decision 68):
+# no collector, so no `tasks.when`; the items of a queue are taken by a
+# task with `get()`. Tasks are made once, at the top, and started
+# again; ten thousand turns of the loop make nothing new, and no turn
+# waits for time.
+import tasks
+from board import input_pin, pin, either
+
+let button = input_pin(2).interrupt(either)
+let readings: tasks.Queue[int] = tasks.queue(4)
+let turns_wanted = 10000
+
+# The edges of a pin, counted by the board, handed to the program's
+# function in the loop and never inside the interrupt. Each call makes
+# the next edge, five times.
+var presses = 0
+
+function pressed(edges: int) {
+    presses += edges
+    if presses < 5 {
+        pin(2).toggle()
+    } else {
+        tasks.current().stop()
+        print("edges taken:", presses)
+    }
+}
+
+# One task, due at once, that starts itself again: each turn puts a
+# reading in the queue and takes the oldest out.
+var turns = 0
+var total = 0
+
+function turn() {
+    turns += 1
+    if not readings.put(turns % 7) {
+        print("the queue is full")
+    }
+    let reading = readings.get()
+    if reading is not none {
+        total += reading
+    }
+    if turns < turns_wanted {
+        tasks.current().start()
+    }
+}
+
+tasks.when_edge(button, pressed)
+tasks.after(0 ms, turn)
+pin(2).toggle()
+tasks.run()
+print("turns:", turns, "total:", total, "left in the queue:", readings.count())

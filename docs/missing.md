@@ -52,7 +52,7 @@ release ([`release.md`](release.md)).
 | 11 | Generic enums, generic interfaces, and bounds. **Done** (chapter 58, [`generics.md`](generics.md)) | large | A `Maybe[T]` and a `sort` that asks for an order |
 | 12 | Cleaning up when a block ends (**done**, [`resource.md`](resource.md), decisions 59.1 to 59.5: `owned class X is Resource`, in a `let` or a parameter), folders (**done**, [`folders.md`](folders.md), 59.20 to 59.23), and files read and written in pieces (**done**, [`files-in-pieces.md`](files-in-pieces.md), 59.6 and 59.7) | medium | An open file, a lock and an interrupt mask all need "and put it back" |
 | 13 | Tools: tests of a compiled program (**done**, `zeno test --build`, [`testing.md`](testing.md), decision 60.2) and a message on `assert` (**done**, decision 60.1); step through a `.zeno` file in gdb (**done**, `zeno build --debug`, [`debugging.md`](debugging.md), decisions 67.1 to 67.10); completion in the editor (**done**, [`lsp.md`](lsp.md), decisions 67.11 to 67.16); every use of a name and renaming it in the editor (**done**, [`lsp.md`](lsp.md), decisions 67.17 to 67.24); a REPL (**done**, `zeno repl`, [`repl.md`](repl.md), decisions 67.25 to 67.31) | medium, in pieces | Each is small by itself |
-| 14 | More than one thing at a time: tasks, threads, `async` (put off on 2026-11-19; the module `tasks` comes **after the tools**, [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md)) | very large | Last, because it touches memory, errors and every engine |
+| 14 | More than one thing at a time: tasks that take turns (**done** for 0.11.0, the module `tasks`, [`tasks.md`](tasks.md), decisions 68.2 to 68.14); a task that waits in the middle (14.2), threads, `async` | very large | 14.2 is put to the owner with what 14.1 left |
 
 Items 1 to 8 are built, and went out in 0.7.0. How items 9 to 14 are
 to be built, part by part, with the ways of writing each that were
@@ -138,7 +138,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | **A key of a dict that is not a str or an int**: an enum case, a float | All | Enum cases, once they can be numbers. Floats: leave |
 | **A second name for a type** (`type Volts = float`) | C, C++, Rust, Go | Leave. Units do this job better |
 | ~~**A named function inside a function, in a build**; a method as a value; a default that is not written out~~ | | **Done** in 0.8.0: [`inner-functions.md`](inner-functions.md), [`method-values.md`](method-values.md). Two functions inside that call each other and use variables around them are left (56.18) |
-| **More than one thing at a time**: threads, tasks, `async` and `await`, channels | All seven, each its own way | Last and largest. Choose one model, and choose the one a board can run: tasks that take turns, with a queue between them. The README's `async` row waits for this |
+| ~~**More than one thing at a time**: tasks that take turns~~; threads, `async` and `await`, channels | All seven, each its own way | **Done** for 0.11.0 as the one model a board can run: tasks that take turns, with a queue between them (`import tasks`, [`tasks.md`](tasks.md), chapter 68). Left, put to the owner together: a task that waits in the middle (14.2, new words); **`tasks.when` with no collector**, which needs a value two may hold (68.9); **a task's place used again**, which needs a function to give up an item of a list at the top of its file (68.10); a task due on every pass; sleeping with the processor stopped until the next interrupt; `tasks` on a page; two processors at once |
 | **Something that gives its values one at a time** (`yield`) | Python, JavaScript, Rust, Go | Leave until a program asks |
 | **Code that writes code**: macros, reflection, running at build time | C, C++, Rust | Leave. It is the hardest thing to keep unambiguous |
 | **Inheritance, a second way to write a function, `import x as y`** | | Decided, and not limits ([`version-0.1.md`](version-0.1.md)) |
@@ -250,7 +250,7 @@ that comes with it.
 | Several results from a function | no | yes | yes | yes | no | yes | yes | yes |
 | Cleaning up at the end of a block | no | yes | yes | yes | yes | yes | yes | freeing only |
 | Operators for a class | no | yes | yes | no | no | yes | no | no |
-| Threads or tasks | yes | yes | yes | yes | yes | yes | yes | no |
+| Threads or tasks | yes | yes | yes | yes | yes | yes | yes | tasks that take turns (0.11.0) |
 | Modules and packages | no | some | yes | yes | yes | yes | yes | yes |
 | A formatter with the language | no | no | no | no | no | yes | yes | yes |
 | A test runner with the language | no | no | yes | yes | no | yes | yes | yes |
