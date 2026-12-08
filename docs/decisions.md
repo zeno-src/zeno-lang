@@ -21312,3 +21312,136 @@ sets up Java for them.
 `statements`, `for_loop`, `switch`, `method_decl`, `class`.
 `convert_java_write.rs`: `convert` (the rounds), `names_of`, `spread`,
 `write_unit`, `assemble`, `whole`.
+
+## 66. After the converters: the tools, and then tasks
+
+On 2026-12-08 `main` held 0.9.0, not released: `inline` blocks
+(chapter 61) and `zeno convert` for five languages (chapters 62 to
+65). This chapter is the choice of what is built next, and why. How
+each part is built is [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md).
+Nothing here changes the language.
+
+### 66.1 `zeno convert` stops at five languages
+
+**The rule.** `zeno convert` reads Python, C, JavaScript, TypeScript
+and Java. C++ is not the next thing built, though 65.16 named it, and
+neither is Rust.
+
+**Why.** A converter makes one promise: what it writes always runs,
+and what it cannot write is kept as it was, in a block (62.1). There
+is no block of C++ and none of Rust (61.6). Without a block a
+converter has two ways left with a line it cannot write: refuse the
+whole file, or write something that is wrong. So a converter for C++
+is first a block of C++, and that was turned down twice, for reasons
+that have not moved: a second compiler in every build, and no way
+across for classes, templates and exceptions (44.12, 61.6). And what a
+file of C++ is made of is what Zeno chose not to have, or does not
+have yet: a class that extends a class, a function written twice for
+two types, operators for a class, templates that work things out. Most
+of such a file would be kept, and a converter that keeps most of a
+file has written little. The five that exist cover the languages most
+code is written in, and all the code of a board.
+
+**Considered.** A converter for C++ that reads only the part of C++
+that is C with classes: the files that are written so are few, and a
+person cannot tell beforehand whether theirs is one. A converter that
+says "this cannot be written" and stops: it breaks 62.1 for every
+file but the plainest.
+
+### 66.2 0.9.0 is closed with what it has
+
+**The rule.** Zeno 0.9.0 is the blocks and the five converters.
+Nothing more is added to it. It is made ready (part 0 of the plan),
+and the release is asked of the owner of the language, as every
+release is.
+
+**Why.** It is one thing: code that is already written in another
+language. A release that can be said in one line is read; one that
+carries whatever was finished that month is not. And `main` has
+carried it since 2026-11-23. A release is the only time the
+installers, the packages and the three systems see the work, and what
+they find is cheaper to mend for five things than for ten.
+
+### 66.3 Next, the tools that were put off
+
+**The rule.** The four tools of item 13 that were put off on
+2026-11-19 are built next, as 0.10.0, in this order: stepping through
+a `.zeno` file in a debugger (`zeno build --debug`), completion in the
+editor, every use of a name with renaming, and a REPL (`zeno repl`).
+
+**Why these.** They were put off to get 0.8.0 out sooner, and for no
+other reason; their designs were written and have waited since. The
+table at the end of [`missing.md`](missing.md) has five rows where
+Zeno says "no" and every other language says "yes": a debugger that
+shows the source, a REPL, completion, operators for a class, and
+tasks. Three of the five are tools, and each is small. Zeno is for
+firmware first, and firmware is found wrong with a probe and gdb:
+until the C carries the lines of the `.zeno` file, a person at a board
+steps through C they did not write. That one part is the least work
+on the whole list for what it gives. And none of the four changes the
+language, so none of them can make a program mean something else: the
+test of 11.6 is passed before a line is written.
+
+**Why this order.** The debugger first, for the board. Completion
+before renaming: both are in the language server, and renaming needs
+the place a field is written, which is added once. The REPL last: it
+is the one a board needs least.
+
+**Considered.** Tasks first: they are larger, they are the first
+thing here that changes how a program is laid out, and a program of
+tasks is exactly what one wants a debugger for. Operators for a
+class: a change to the language, for the numerics row of the README
+and not for a board; it wants a design of its own. One more converter:
+66.1. The small gaps of the library (the date and the time of day, a
+set, a queue): each can be taken at any time and none of them is why
+a person cannot use Zeno today.
+
+### 66.4 Then tasks, the first half only, in a release of their own
+
+**The rule.** After the tools, the module `tasks` is built as it was
+designed (14.1 of `plan-9-14.md`): functions that take turns, with
+queues between them, written in Zeno. It goes out as 0.11.0. The
+second half, a function that waits in the middle (14.2), is not built.
+It is put to the owner when 14.1 is done, with the programs written
+with it.
+
+**Why now.** It is the last row where Zeno says "no" to something
+every language has, and the README promises it. What it
+stands on went out in 0.8.0: a function that is kept (56.8), generic
+classes that own what they hold (56.11), edges the board counts
+(50.2). The part of the library that is written in Zeno already holds
+classes and a variable of its own, which the design still listed as
+things to learn. `missing.md` calls the item very large, and that is
+the size of both halves; the first is one file of Zeno, a page, and
+tests, and touches no engine.
+
+**Why a release of its own.** It is the first thing since modules
+that decides the shape of a whole program. It should be tried by
+itself, and its notes should be about nothing else.
+
+**Why not 14.2.** It needs two new words, `task` and `wait`, and a
+word is taken from every program that used it as a name. The plan
+takes none (its rule 2), so this one is the owner's to decide. And
+whether it is needed is best seen from programs written with 14.1.
+
+### 66.5 One plan, one builder, and a planner that reads
+
+**The rule.** The parts are built by one builder, from
+`plan-tools-and-tasks.md`. Its writer builds nothing, rules on what
+the code asks, and reads each part when it is whole. Each ruling is
+written at the end of the plan.
+
+**Why.** It is how 0.8.0 was built, and the readings found what the
+tests had not: faults in items 10 and 12, and one crash that showed
+only where two items met (sections 16 and 23 to 25 of
+`plan-9-14.md`). One builder and not four: three of the five parts
+are in the same two files, the parts are small, and nothing here is
+late.
+
+### 66.6 Left where it was
+
+Everything else in `missing.md` stays there, in its order: operators
+for a class, a function run before each test, the date and the time
+of day, the layout of an object, and the rest. A converter for C++ or
+Rust waits for a block of that language, and a block waits for a
+reason to carry a second compiler in every build.

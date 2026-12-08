@@ -1,0 +1,495 @@
+# The plan after the converters: 0.9.0 made ready, the tools, then tasks
+
+This page builds nothing. It says what is built next, in what order,
+and how each part is to be built and tested. The reasons for the
+choice itself, why the tools and not one more converter, are chapter
+66 of [`decisions.md`](decisions.md).
+
+It was written on 2026-12-08, against `main` at `9a26da8` (0.9.0, not
+released). Every "today" below was tried on that compiler, or read in
+its code; the list is near the end.
+
+| | Part | What a program or a person asks for it with | Version | Chapter |
+|---|---|---|---|---|
+| 0 | 0.9.0 made ready to release | nothing new | 0.9.0 | 66 |
+| 13.3 | Stepping through a `.zeno` file | `zeno build --debug` | 0.10.0 | 67 |
+| 13.5 | Completion in the editor | the editor's request to `zeno lsp` | 0.10.0 | 67 |
+| 13.6 | Every use of a name, renaming, where a field is declared | the same | 0.10.0 | 67 |
+| 13.4 | A REPL | `zeno repl` | 0.10.0 | 67 |
+| 14.1 | Tasks that take turns | `import tasks` | 0.11.0 | 68 |
+
+The numbers are those of [`missing.md`](missing.md) and of
+[`plan-9-14.md`](plan-9-14.md), where each of these parts was designed
+on 2026-11-19 and then put off. Those designs stand. This page does
+not copy them: under each part it says where the design is, what
+today's code says about it, and what is settled here that the design
+left open. Where the two pages differ, this one is the later.
+
+The order is by what a board needs first (a debugger), then by what
+stands on what: renaming stands on the places that completion and the
+definition of a field add, and tasks stand on nothing here but are the
+largest, so they come last and get a release of their own.
+
+## How the work is done
+
+One builder builds. The writer of this page, the planner, writes no
+compiler code: it rules on questions and reads what is built.
+
+- **Before a part is begun**, the builder reads its design against the
+  code as it is, and sends the planner what the code says differently
+  and what the design does not say. The planner rules, and the ruling
+  is written into "Changes to this plan" at the end of this page, in
+  the same commit series as the part.
+- **Whenever the builder is not sure**, it asks before it builds. A
+  question costs minutes. A rule of the language built on a guess is
+  in every program afterwards.
+- **When a part is whole**, the builder sends its range of commits.
+  The builder goes on with the next part and does not wait. What the
+  reading finds is mended before the next part is sent. A release is
+  the gate: nothing goes out with a finding open.
+- A design question is never kept for the owner of the language: the
+  planner takes the choice it would recommend and writes the reason
+  down. Two things are his alone: a release, and anything that needs a
+  board on a desk. Neither is waited for; the work goes on beside it.
+
+### The rules every part keeps
+
+They are the rules of `plan-9-14.md` ("Rules for every part"), as its
+section 6 changed them. In short:
+
+1. **Nothing that is accepted today comes to mean something else.**
+   Each part below says how it passes.
+2. **No word is taken.** `debug`, `repl` and `tasks` stay names a
+   program may give its own things, and a program's own `tasks.zeno`
+   wins over the module that comes with Zeno. Each has a test.
+3. **Everything new is asked for**, by a flag, a command, an `import`,
+   or a request the editor sends. Nothing starts by itself.
+4. **A program that asks for nothing new is the program it was.**
+   `tools/same.py` compares the C, the IR, `zeno join` and `zeno
+   bytecode` with the last release, byte for byte, for every example,
+   every program of the targets, every sample of the book and the
+   benchmarks. The last release is 0.8.0 until 0.9.0 is out. What it
+   found goes in the commit message or the chapter.
+5. **No benchmarks.** No counts, no timings, no tables of sizes. They
+   are run only if the owner asks.
+6. **Where a build cannot do a thing, it refuses with a message that
+   says what to write instead.** Every refusal has a test of its
+   words.
+7. **The five questions of the audit** ([`audit.md`](audit.md)) are
+   asked of every new rule.
+
+### What "done" means for a part
+
+- Tests in the place the feature lives, the awkward paths and not
+  only the plain one.
+- `cargo test` passes in a release build at every commit, and in a
+  debug build at the end of the part.
+- The workflows the change starts are green on the part's last commit.
+  They are read after the push, by their jobs and not by the list of
+  runs, and not waited for at each commit. `board`, `minimal` and
+  `plain` after any change to `emit_c.rs`, `minimal.rs` or
+  `runtime.c`; `targets` after any change a target can see.
+- Windows and macOS are tried with the `trial` workflow at the end of
+  the part. Nothing is called working there without such a run.
+- It is written down: its numbered decisions in the chapter, a page in
+  `docs/` that walks through how it is built and ends in "Things to
+  try", the rows of `missing.md` and of the README struck or changed,
+  the page it changes ([`lsp.md`](lsp.md), [`compiler.md`](compiler.md))
+  brought up to date, a paragraph in the notes of its release, and a
+  line for each commit in `tools/history-notes.txt`.
+- What is left is listed under "Left for later" in the chapter.
+
+The book and the website are brought up to date once for each
+release, at its end, and not at each part.
+
+### Commits
+
+Small commits, each of which passes `cargo test`, pushed to `main`.
+No merge commits. Every commit is the owner's, with his name and
+address and no other name in the message, the files or the trailers;
+[`release.md`](release.md) and the notes of the project say how that
+is checked before each commit.
+
+---
+
+## 0. Zeno 0.9.0 made ready to release
+
+0.9.0 is the release for code that is already written in another
+language: `inline` blocks, and `zeno convert` for Python, C,
+JavaScript, TypeScript and Java. All of it is on `main`. No further
+language is added to it (66.1), so what is left is to show that it can
+go out.
+
+**Today.** `docs/releases/0.9.0.md` has paragraphs for the blocks and
+for Python and C. It has none for JavaScript and TypeScript (chapter
+64), for Java (chapter 65), or for the block of Java (65.1), and its
+first paragraph on blocks still names three languages. The book has
+its chapters (22g, 22h). The last commits, of 2026-12-01, are not in
+`tools/history-notes.txt`.
+
+**What is done.**
+
+1. Every workflow is read on the head of `main`: `targets`, `convert`,
+   `board`, `minimal`, `plain`, `refused`, and `trial` on Windows and
+   macOS, started by hand where the last commit did not start it. What
+   is red is mended first.
+2. `cargo test` in a debug build.
+3. `tools/same.py` against 0.8.0, for a program with no block.
+4. The notes of 0.9.0 are finished: JavaScript and TypeScript, Java,
+   the block of Java, and what each converter keeps. The README's
+   lines on `zeno convert` and the row of `missing.md` are read
+   against them.
+5. The book is built and its pages put in `book/dist`, and the
+   website's pages for the two newer converters and its roadmap are
+   brought up to date and pushed. The website is not deployed before
+   the release.
+6. The release workflow is started by hand **without** "publish",
+   which builds and checks all ten and releases nothing.
+7. The builder reports the commit that is ready. Call it R.
+
+**The release itself is the owner's**, as every release is. It is
+asked of him when this plan is sent to him, and again with R if he
+has not answered. Nobody waits for it: 13.3 is begun the moment R is
+reported.
+
+- If 0.9.0 is approved before the first commit of 13.3, the tag goes
+  on the head of `main`, and the first commit after it sets 0.10.0
+  (`Cargo.toml`, `Cargo.lock`, `tools/install.sh`) and begins
+  `docs/releases/0.10.0.md`.
+- If it is not, the first commit of 13.3 sets 0.10.0 all the same,
+  and the tag `v0.9.0`, when it is approved, goes on R: R says 0.9.0
+  in `Cargo.toml`, the release workflow builds what the tag names, and
+  nothing of 0.10.0 is in it. The history of 0.9.0 and the recipes of
+  the stores are then committed on `main` as after every release.
+
+## 13.3 Stepping through a `.zeno` file: `zeno build --debug`
+
+**The design** is section 13.3 of `plan-9-14.md`: a `#line` mark in
+front of each statement, the C compiler asked for `-g`, the runtime
+marked back to the C file, refused with `--llvm`.
+
+**Today.** `zeno build --debug a.zeno` says "cannot read `--debug`",
+so the flag is free. In `emit_c.rs` every statement of a program goes
+through one function, `stmt`, and every `Stmt` has a `span` that knows
+its file and its line in that file. `with_blocks_placed` already
+writes pairs of `#line` for an `inline c` block (61.10): a mark that
+names the `.zeno` file, and a mark that goes back to the C file, whose
+line is only known when the whole file is put together. A test holds
+every `#line` that names the C file to its true line. `main.rs`
+chooses `-O3`, `-Os` or `-O2`; a board's own flags come after them.
+
+**Settled here.**
+
+1. **One mark for each statement**, at the line it starts on, written
+   by `stmt`. A statement that holds a block (`if`, `while`, `for`,
+   `match`, `try`) has its mark on its first line, and each statement
+   inside has its own. The first line of a function has one too, so
+   that `break twice` stops on a line of Zeno.
+2. **C that comes from no statement is the C file's.** The types, the
+   helpers the compiler writes, and the runtime are marked back to the
+   C file, in the two steps a block uses. The test that holds those
+   marks to their true lines covers them. A function the compiler
+   writes out of the program's own statements (a method, a function
+   written as a value, a kept function, each use of a generic) carries
+   the marks of those statements.
+3. **A block of C keeps its own marks** in a `--debug` build, and the
+   two kinds do not undo each other: a step from a statement into a
+   function of a block shows the block's line in the `.zeno` file.
+4. **`--debug` chooses how the C is compiled, and nothing else.** It
+   adds `-g`, and the level becomes `-Og`, in every build, since a
+   program being stepped through must run its lines in order. Which
+   checks the C has is still chosen by `--release`, `--fast` and
+   `--minimal`, each of which goes with it: the mistake that shows only
+   in a build with no checks is the one a probe is for. A board's
+   flags still come last, so a board that says `-Os` gets `-Os`; its
+   flash is its own business.
+5. **Where it goes.** With `zeno build` in every build that writes C:
+   ordinary, `--firmware`, `--no-collector`, `--owned`, `--board`. With
+   `zeno test --build`, so that a compiled test that fails can be
+   stepped through. It is refused, each with its own message, with
+   `--llvm` (debug information in IR is a tree of its own), with
+   `--target` and `--web` (they write no C), and with `zeno run` and
+   `zeno check`.
+6. **A variable is shown under the name the C gives it.** The page
+   has the table: how a name of Zeno is spelt in the C, and how a
+   number, a text, a list and an object are looked at in gdb. Nothing
+   is installed into gdb.
+7. **Nothing else changes.** An error's message, what the program
+   prints and what it ends with are those of the build without the
+   flag.
+
+**Tests.** Without the flag, the C is the C of the last release
+(`tools/same.py`), and a unit test already says a program with no
+block has no `#line`. With it: each mark names the right file and
+line, in a program of several files (7.12), in each kind of build of
+point 5, with and without a block of C; every mark that names the C
+file names its true line; each refusal's words. **gdb is driven by a
+test**, on the computer and on the emulated Cortex-M3 (QEMU's gdb
+stub): a breakpoint at `file.zeno:line` is reached, `next` moves one
+line of Zeno, `step` enters a function of the program, `print` shows a
+variable. The workflow installs gdb, and the test fails there if gdb
+is missing; it is skipped, and says so, only on a machine of a person
+that has none.
+
+**The page** is `docs/debugging.md`: a session on the computer, one on
+the emulated board, the table of point 6, and the few lines of a
+`launch.json` with which VS Code's own debugger steps through the
+`.zeno` file by way of gdb.
+
+**Left for later.** Debug information through LLVM; a variable shown
+as Zeno writes it (a printer for gdb); loading and starting the
+program on a board in the same step.
+
+## 13.5 Completion in the editor
+
+**The design** is section 13.5 of `plan-9-14.md`: the server mends the
+line being typed so that the file parses, puts a name no program can
+write where the cursor is, and the checker notes what can stand there.
+An answer comes from the checker or is empty (9.11).
+
+**Today.** `lsp.rs` answers `hover` and `definition` in `meaning`: it
+lexes the editor's text (`lexer::lex_written`), loads the program the
+file belongs to (`modules::load_in`), checks it, and looks the place
+up in `Types::uses()`. It offers three abilities: formatting,
+definition and hover.
+
+**Settled here.**
+
+1. **The name at the cursor is put among the tokens, not into the
+   text.** Its spelling is one the lexer refuses, as the names the
+   compiler makes for itself are. Then no text a program can hold sets
+   completion off, and no file is ever changed by it.
+2. **A word half typed** (`port.wr` with the cursor after `wr`) is
+   taken out and the name of point 1 stands in its place. The answer
+   is everything that can stand there; the editor narrows it to what
+   begins with `wr`, as editors do.
+3. **What the server says it can do:** `completionProvider`, set off
+   by `.` as well as by the editor's own key. Nothing is worked out
+   later for one item (`resolveProvider` is off).
+4. **After a dot:** on an object, its fields and methods, and those
+   that are private only inside their class ([`private.md`](private.md));
+   on a list, a text, a dict and a number with a size, the methods the
+   checker itself would take, read from the checker's own table and
+   not from a second list; on a module, what it gives, for a file of
+   the program, a package, a module that comes with Zeno and its part
+   written in Zeno; on an enum, its cases. On a value that may be
+   `none` the answer is empty, as the checker refuses the dot there;
+   inside an `if` that has ruled `none` out it is the type's.
+5. **Anywhere else:** every name that can be seen from the place, the
+   nearest first where one hides another, each with its type. The
+   words of the language are not offered: an editor offers the words
+   of the file already.
+6. **Each item** has its name, its kind as the protocol names kinds
+   (field, method, function, variable, class, module, enum member),
+   and its type, as `hover` shows it.
+7. **The mended text is used for the answer and for nothing else.**
+   The mistakes the editor is shown come from the text as it is.
+
+**Tests.** Those of the design, and: a half-typed word; a private
+field inside and outside its class; a module that comes with Zeno and
+one written in Zeno; a value that may be `none`, before and inside the
+`if`; the mistakes shown are the same before and after a request.
+`editors/talk.py` asks for a completion and prints both sides.
+
+**Left for later.** Completion in a file that cannot be mended; the
+words of the language; the parameters of a call shown as it is typed.
+
+## 13.6 Every use of a name, renaming, and where a field is declared
+
+**The design** is section 13.6 of `plan-9-14.md`: the checker's `Use`
+says for each use which declaration it means, so every use of a name
+is the uses with one declaration, and a rename writes the new name at
+each. A field and a method gain the place they are written.
+
+**Today.** `checker::Use` has `at`, `name`, `ty` and `declared`.
+`ast::Field` has no span, and a test in `lsp.rs` says that
+`definition` on `.x` answers nothing and that `textDocument/rename` is
+not known. `meaning` loads the program **from the open file**: a file
+that imports the open file is never read. So for a function of
+`shapes.zeno`, asked about in `shapes.zeno`, its uses in `main.zeno`
+are not seen today. The design did not say which program "every file
+of the program" is.
+
+**Settled here.**
+
+1. **Which program.** The uses are those of the program that starts
+   at the `main` of the folder the file belongs to (`zeno.package`'s
+   `main`, or `main.zeno`), read with the editor's text for every
+   open file. Where the open file is not reached from that `main`, or
+   the folder has none, the open file is the start as well. In a
+   package, which has no `main`, every `.zeno` file of the folder is a
+   start, and what each finds is put together.
+2. **What the server says it can do:** `referencesProvider`;
+   `renameProvider` with `prepareProvider`, so that a refusal is shown
+   before a new name is typed; and `definition` and `hover` on a
+   field and on a method.
+3. **A rename is whole or it is refused.** It is refused, with a
+   reason the editor shows, when the new name is not a name; is a
+   word of the language; is declared already where it would hide or
+   be hidden; when the declaration is in a package, comes with Zeno,
+   or is a function of an `inline` block; and **when the program has a
+   mistake**, since the checker's record is then not whole and a
+   rename from half a record is wrong in silence.
+4. **Every kind of place a name stands is in the record, or names of
+   that kind are not renamed.** A name inside an f-string, in a `from
+   ... import` line, in a type (`let p: Point`), in a `match`, in a
+   `test`, after `is` in a class's first line; the last part of
+   `shapes.area`, where only `area` changes. The builder lists the
+   kinds the checker records today before it builds. A kind it does
+   not record is added to the record, or renaming a name of that kind
+   is refused with a message. A rename never changes some of the
+   places.
+5. **The answer is the edits, and the editor makes them**, also in
+   files that are not open. The server writes no file.
+
+**Tests.** Those of the design, and: a function of a module asked
+about from the module's own file, with uses in two other files; each
+kind of place of point 4; a program with a mistake; a package. After
+each rename the program must check, and print what it printed.
+
+**Left for later.** Renaming a file with its module; a list of what a
+file declares, for the editor's outline.
+
+## 13.4 A REPL: `zeno repl`
+
+**The design** is section 13.4 of `plan-9-14.md`: an entry is checked
+and then run by the interpreter, in one program that grows; an entry
+that is a value shows it; a name can be declared again; plain lines,
+the same from a file as from a keyboard.
+
+**Today.** `zeno repl` says "unknown command `repl`". `let repl = 4`
+is a program. `interpreter::run_tests` shows the interpreter going on
+after a program's last statement.
+
+**Settled here.**
+
+1. **Checked as a whole, run a piece at a time.** Each entry is
+   checked together with every entry that was taken before it, by the
+   checker as it is. Only the new statements are run, in the
+   interpreter that ran the others. `zeno repl` is checked as `zeno
+   run` checks: not strict.
+2. **A mistake the checker finds** shows as `zeno check` shows it, and
+   the entry leaves nothing behind. **An error while an entry runs**
+   shows as `zeno run` shows an error nobody caught, and the REPL goes
+   on: what the entry did before the error is done, and a `let` that
+   did not get its value declares nothing.
+3. **A name declared again takes the place of the old one for every
+   entry after it.** A function entered before it goes on meaning the
+   old one, since that is what it was checked against. The page says
+   so in its first lines, with the example, beside the one rule that
+   differs from a file.
+4. **The prompts** (`> `, and `. ` for a line that goes on) are
+   written only to a terminal. What an entry prints is the same either
+   way, so a file of entries is a test.
+5. **It ends at the end of its input** (Ctrl-D; Ctrl-Z and Enter on
+   Windows) and where `program.exit` says. There is no word that ends
+   it and no commands of its own: a name such as `exit` is a
+   program's.
+6. **`import` is what it is in a file**, read from the folder `zeno
+   repl` was started in. A `test` is refused, with a message that
+   names `zeno test`.
+7. **It takes no flag and no file.** `zeno repl x` is refused with a
+   message that names `zeno run`.
+
+**Tests.** Files of entries with what they must print: a value, a
+`none`, a text with its quotes, an open bracket over three lines, a
+function, a class, a name declared again and an older function that
+still means the old one, a mistake that leaves nothing, an error that
+leaves what was done, an `import` of a module of the folder and of
+one that comes with Zeno, a `test`. A program that calls its own
+variable `repl`.
+
+**Left for later.** Editing the line, and the lines before it; a
+module read again after its file changed; a REPL in the playground.
+
+## 14.1 The module `tasks`
+
+**The design** is item 14 of `plan-9-14.md`, "The model" and 14.1: one
+thing runs at a time and runs until it returns; `tasks.every`,
+`after`, `queue`, `when`, `when_edge`, `run`, `stop`; written in Zeno,
+in `library/tasks.zeno`. 14.2, a task that waits in the middle, is
+**not** built: it needs new words, and is put to the owner with the
+programs of 14.1 beside it (66.4).
+
+**Today.** `import tasks` says there is no such module. `let tasks =
+3` is a program. Of the three things the design said the library must
+learn, two are there: a part written in Zeno holds classes
+(`library/files.zeno`, `Reader` and `Writer`) and a `var` at its top
+(`library/random.zeno`). The third is not shown yet: `math.zeno` and
+`files.zeno` import only their own module, and `tasks` needs `time`
+and, for `when_edge`, `board`.
+
+**Settled here.**
+
+1. **`tasks` is written in Zeno and nothing else**, as `random` is.
+2. **A program that does not call `when_edge` does not get `board`.**
+   Of a part's functions only those a program reaches are kept; the
+   builder shows first that the same holds for what a part imports. If
+   it does not, that is mended in `modules.rs` before `tasks` is
+   written, or the planner is asked.
+3. **What a task is given is a function that declares no error**
+   (`function()`, `function(T)`, `function(int)`). One that says
+   `raises` is refused by its type (56.1), with the message a wrong
+   function type gets, so an error is caught inside the task that can
+   have it. An error no function declares, such as an item past the
+   end, ends the program with its message, as it does anywhere.
+4. **The order.** Tasks that are due together run in the order they
+   were made. A queue's task is called once for each item, oldest
+   first, and the other tasks that are due get their turn between two
+   items.
+5. **A task that is late runs once.** `every` is due again one period
+   after it was last due; when that is already past, it is due at the
+   next such moment still to come. A loop that was held up does not
+   run a task five times in a row to catch up.
+6. **`tasks.run()` sleeps until the next thing is due** when nothing
+   is, with `sleep`. It returns when `tasks.stop()` was called, or no
+   task is left that can ever be due.
+7. **With no collector** a queue owns what is put in it and gives it
+   up when it is taken (56.11, `take T`). The loop makes nothing new on
+   each turn.
+8. **On a page** (`--web`, `--target html`) `import tasks` is refused,
+   with a message that names `web.every`. A target that has no clock
+   or no sleep refuses it by name too; the builder lists them first.
+
+**Tests.** Those of the design: `tools/targets/edge-tasks.zeno`, time
+driven by the simulated board's clock so that the test waits for
+nothing, and the same program on the emulated Cortex-M3 with
+`when_edge`, no collector, and a pool that does not grow over ten
+thousand turns. And: a late task (point 5); a function that says
+`raises` handed to `every`; a program with its own `tasks.zeno`; a
+program without `when_edge` whose C has nothing of `board` in it.
+
+**The page** is `docs/tasks.md`. The README's row "`async` /
+`await`" is changed to say what Zeno has. The row "Threads or tasks"
+of `missing.md` becomes "tasks that take turns".
+
+**Left for later.** 14.2; sleeping with the processor stopped until
+the next interrupt, which needs one more function of the board;
+`tasks` on a page; two processors at once.
+
+---
+
+## What was tried for this page
+
+On the `zeno` built from `9a26da8`: `zeno build --debug a.zeno`
+("cannot read `--debug`"); `zeno repl` ("unknown command `repl`");
+`import tasks` ("there is no module `tasks`"); a program whose
+variables are called `tasks`, `repl` and `debug`, which runs and
+prints their sum.
+
+Read in the code and not run: `stmt` in `emit_c.rs` as the one way a
+statement is written; `with_blocks_placed` and its test of the marks;
+the flags `main.rs` gives the C compiler, and where a board's flags
+go; `meaning` in `lsp.rs`, the three abilities the server names, and
+its tests that say rename is unknown and `.x` has no definition;
+`checker::Use`; `ast::Field`; the parts of `library.rs`, and the
+`var` at the top of `library/random.zeno`.
+
+Not read: the list of issues and the runs of the workflows on GitHub,
+which the place this page was written in could not reach. Part 0
+begins by reading them.
+
+## Changes to this plan
+
+Each ruling made while the parts are built is written here, with its
+date and its reason, as in `plan-9-14.md`.

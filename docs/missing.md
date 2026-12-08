@@ -51,16 +51,19 @@ release ([`release.md`](release.md)).
 | 10 | Several values from one function. **Done** ([`several-values.md`](several-values.md), chapter 57): `-> (int, str)`, `let q, r = f()`, `a, b = b, a`, in every engine, build and target. Left: swapping two items a list owns with no collector, several names in a `for`, a default for one of several results | medium | Go, Python and Rust all have it, and a driver's `read` wants a value and a status |
 | 11 | Generic enums, generic interfaces, and bounds. **Done** (chapter 58, [`generics.md`](generics.md)) | large | A `Maybe[T]` and a `sort` that asks for an order |
 | 12 | Cleaning up when a block ends (**done**, [`resource.md`](resource.md), decisions 59.1 to 59.5: `owned class X is Resource`, in a `let` or a parameter), folders (**done**, [`folders.md`](folders.md), 59.20 to 59.23), and files read and written in pieces (**done**, [`files-in-pieces.md`](files-in-pieces.md), 59.6 and 59.7) | medium | An open file, a lock and an interrupt mask all need "and put it back" |
-| 13 | Tools: tests of a compiled program (**done**, `zeno test --build`, [`testing.md`](testing.md), decision 60.2) and a message on `assert` (**done**, decision 60.1); step through a `.zeno` file in gdb, completion and rename in the editor, a REPL (**put off**, 2026-11-19) | medium, in pieces | Each is small by itself |
-| 14 | More than one thing at a time: tasks, threads, `async` (**put off**, 2026-11-19; designed in the plan) | very large | Last, because it touches memory, errors and every engine |
+| 13 | Tools: tests of a compiled program (**done**, `zeno test --build`, [`testing.md`](testing.md), decision 60.2) and a message on `assert` (**done**, decision 60.1); step through a `.zeno` file in gdb, completion and rename in the editor, a REPL (put off on 2026-11-19, **next** since 2026-12-08: [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md)) | medium, in pieces | Each is small by itself |
+| 14 | More than one thing at a time: tasks, threads, `async` (put off on 2026-11-19; the module `tasks` comes **after the tools**, [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md)) | very large | Last, because it touches memory, errors and every engine |
 
 Items 1 to 8 are built, and went out in 0.7.0. How items 9 to 14 are
 to be built, part by part, with the ways of writing each that were
-weighed, is in [`plan-9-14.md`](plan-9-14.md). Items 9 to 12 are
-being built in full, and of item 13 the tests of a compiled program
-and the message on `assert`. The other tools of item 13 and the whole
-of item 14 are put off: their designs are in the plan, ready for when
-they are taken up.
+weighed, is in [`plan-9-14.md`](plan-9-14.md). Items 9 to 12 were
+built in full and went out in 0.8.0, and of item 13 the tests of a
+compiled program and the message on `assert`. The other tools of item
+13 and the whole of item 14 were put off then. They were taken up on
+2026-12-08: the four tools, and after them the first half of item 14,
+the module `tasks`, are planned in
+[`plan-tools-and-tasks.md`](plan-tools-and-tasks.md), and chapter 66
+of the decisions says why they come next.
 
 Calling C from Zeno belongs between 7 and 8. It is being built
 elsewhere, as the third version of the bridges to other languages, so
@@ -79,8 +82,9 @@ JavaScript, TypeScript or Java as Zeno and keeps what it cannot read in
 a block ([`convert.md`](convert.md), chapter 62;
 [`convert-c.md`](convert-c.md), chapter 63;
 [`convert-js.md`](convert-js.md), chapter 64;
-[`convert-java.md`](convert-java.md), chapter 65). C++ is the next
-language it is to read.
+[`convert-java.md`](convert-java.md), chapter 65). It stops at those
+five for now: a converter keeps what it cannot write in a block, and
+there is no block of C++ or of Rust (decision 66.1).
 
 ## 1. On a board
 
