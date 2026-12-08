@@ -758,3 +758,34 @@ named argument's name, a pattern's names, the names of an import.
    is refused with that mistake's first line. The refusal for a name
    that would hide or be hidden stays a rule of its own, since a rename
    that captures a name can still check.
+
+### 8. 13.5, 2026-12-08: accepted, with one fault and two things mended
+
+13.5 was read and asked at forty places through `zeno lsp`. It held
+for objects, lists, texts, dicts, `u8.`, enums, a module of the
+program (private names left out), `math` with its part in Zeno, a
+block of C, a `Reader`, `e.` in an `except`, `self.`, a parameter that
+hides a name at the top, `is not none`, a value that may be `none`, a
+module not imported, a place inside a text or a comment, a mistake of
+types elsewhere, and the mistakes shown left untouched.
+
+**The fault.** A cursor on a line that holds nothing before it was
+answered with nothing, at the top and inside a function: `mended`
+took off every line break at the end of the lines up to the cursor,
+the one that ends the statement before too, so the name landed on
+that statement's line. That line break is kept now, and the cursor's
+line gets one of its own. Tested at the top, at the end of a file, in
+a function and after a `}`.
+
+**Mended, 1.** A bracket closed on a line below (`print(` with `name.`
+on the next line and `)` after it, a list over several lines) was
+closed at the cursor's line and then again below. The file is now
+tried first as it is, with only the name put in, and only if that does
+not parse with the brackets closed at the cursor's line.
+
+**Mended, 2.** After a dot on a pin, a ticker, a serial port or
+another value of the board, nothing was offered (choice (d) of the
+builder). Zeno is for a board first, and these are the values a
+firmware programmer types a dot after. Their names are now one table,
+`VALUE_MEMBERS`, which `field` reads, in a commit of its own with a
+test like the one for the modules, and completion offers them.

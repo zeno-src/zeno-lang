@@ -21641,6 +21641,13 @@ the program from those tokens (`modules::load_mended`). The name is
 spelt `zeno..here`. The checker notes what can stand where it meets
 it. If the file still does not parse, the answer is empty.
 
+The file is first tried as it is, with only the name put in: a
+bracket the cursor's line leaves open may be closed on a line below
+(`print(` and `name.` on the next line, a list written over several
+lines). Only if that does not parse are the brackets closed at the
+cursor's line. A line that holds nothing but the cursor keeps the line
+break that ends the statement before it, and has one of its own.
+
 **Why.** The line being typed does not parse, and the checker never
 sees a file that does not; 9.11 left completion out for that reason,
 and refused to guess. Mending the line keeps the rule of 9.11: the
@@ -21670,7 +21677,9 @@ a list, a text and a dict, from the checker's own tables; an enum's
 cases; what a module that comes with Zeno has, from `MODULE_MEMBERS`
 (not what only `library/files.zeno` may call); after the name of a
 number type, `max`, `min` and `wrap`; an error's `message` and `kind`;
-a library of C's functions and values. A value that may be `none` has
+a library of C's functions and values; and the methods and fields of a
+pin, a register, a ticker, a serial port, an interrupt, a timer and an
+element of a page, from `VALUE_MEMBERS`. A value that may be `none` has
 nothing, and nor does a value of a type with a size (`small.`): those
 names are on the type (`u8.`). Each item has the kind the protocol
 names (field, method, function, variable, class, interface, module,
@@ -21727,6 +21736,16 @@ bridges and `program.run`, which no target has, and a target refuses
 `program.run` with a message of its own. Making it a flag of the
 table would tie the two questions together for no gain.
 
+**And the values of the board.** What a pin, a register, a ticker, a
+serial port and the other values of the board and of a page have after
+a dot is one table too, `VALUE_MEMBERS`: for each, its methods (the
+tables `PIN_METHODS` and its fellows), its fields and their type.
+`field` reads it before its other arms, which are left to say what is
+wrong with a name such a value lacks, word for word as before. It was
+a commit of its own, with a test like the one for the modules. Zeno is
+for a board first, and these are the values a programmer of a board
+types a dot after.
+
 ### 67.15 What an answer looks like
 
 **The rule.** The server says it can (`completionProvider`), asked by
@@ -21747,14 +21766,12 @@ at the top of the file before the parameter that hides it.
 - The parameters and result of a built-in method, in hover and
   completion alike: today both say "a function", and both change
   together when they do.
-- After a dot on a pin, a ticker, a serial port and the other values
-  of the board: their names are in arms of `field` that are not tables
-  yet.
 
 **How it is built.** `lsp.rs`: `Server::completion`, `mended`,
 `protocol_kind`. `modules.rs`: `HERE`, `load_mended`, `Reached`, and
 the branch of `Renamer::expr` that meets the name after a module.
 `lexer.rs`: `lex_after`. `checker.rs`: `Completion`, `Item`,
 `ItemKind`, `note_scope`, `note_members`, `kind_of`, `hover_shown`,
-`signature_shown`, and `MODULE_MEMBERS`. `editors/talk.py` asks for a
+`signature_shown`, `MODULE_MEMBERS` and `VALUE_MEMBERS`. `lsp.rs`
+also has `with_here`. `editors/talk.py` asks for a
 completion and prints both sides.
