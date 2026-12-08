@@ -1379,6 +1379,20 @@ impl Ty {
     }
 
     /// Does this type have a `Dynamic` anywhere inside it?
+    /// Does this type hold one not settled anywhere in it: the `list[T]`
+    /// of a generic that nothing uses, checked once with `T` standing for
+    /// anything (decision 68.15)?
+    fn has_invalid(&self) -> bool {
+        match self {
+            Ty::Invalid => true,
+            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
+                inner.has_invalid()
+            }
+            Ty::Dict(key, value) => key.has_invalid() || value.has_invalid(),
+            _ => false,
+        }
+    }
+
     fn has_dynamic(&self) -> bool {
         match self {
             Ty::Dynamic => true,
@@ -11138,7 +11152,7 @@ impl Checker {
 
         let unsettled = !self.last_round
             || matches!(wanted, Some(Ty::Invalid))
-            || arguments.iter().enumerate().any(|(at, argument)| matches!(argument.ty, Ty::Invalid) && !waits(at));
+            || arguments.iter().enumerate().any(|(at, argument)| argument.ty.has_invalid() && !waits(at));
         let loose = arguments.iter().any(|argument| argument.ty.has_dynamic());
         let mut types = Vec::new();
         for name in &generic.params {
@@ -16777,6 +16791,24 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             ),
             "`size` is declared further down than the first use of `grow`, which needs it. \
              Use `grow` below the line that declares `size`"
+        );
+    }
+
+    #[test]
+    fn a_generic_nothing_uses_may_hand_a_list_of_its_own_type_to_another() {
+        // Checked once with `T` standing for anything, `[x]` is a list of
+        // that, which says nothing of the other's `T` (68.15).
+        let largest = "function largest[T is Ordered](items: list[T]) -> T {\n    return items[0]\n}\n";
+        ok(&format!("{largest}function f[T is Ordered](x: T) -> T {{\n    let y = largest([x])\n    return y\n}}"));
+        ok(&format!("{largest}function g[T is Ordered](xs: list[T]) -> T {{\n    let y = largest(xs)\n    return y\n}}"));
+        ok(&format!(
+            "{largest}class Range[T is Ordered] {{\n    low: T\n    function top(self, x: T) -> T {{\n        \
+             let y = largest([self.low, x])\n        return y\n    }}\n}}"
+        ));
+        // A mistake that does not depend on `T` is still found.
+        assert_eq!(
+            error(&format!("{largest}function h[T is Ordered](x: T) -> T {{\n    let y = largest(5)\n    return x\n}}")),
+            "`items` of `largest` should be list[T], but this is int"
         );
     }
 

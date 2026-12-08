@@ -22299,3 +22299,23 @@ task object, so what the program holds is its number. `take` is a word
 of the language (56.11), so the plan's `take()` cannot be a method;
 `get` is the word a dict and Python's queue use for "give me one, or
 nothing". With no collector the item is the caller's once it is given.
+
+### 68.15 A generic nothing uses may hand a list of its own type on
+
+**The rule.** In a generic function or class that nothing uses, a call
+of another generic with a `list` of its own type (`largest([x])`,
+`largest(xs)` where `xs: list[T]`) is taken, as the same call with an
+`x` alone always was.
+
+**Why.** A generic nothing uses is checked once, with its type
+parameters standing for "anything" (`Ty::Invalid`), so that a misspelt
+name in it is still found. An argument that is "anything" says nothing
+of the other generic's `T`, and the call was left unsettled. A
+`list[anything]` was not seen as that, so `T` stayed unknown and the
+call was refused: "`items` of `largest` should be list[T], but this is
+list[any]". Only with no type around the call: `return largest([x])`
+took `T` from the return type. The test of what is unsettled now looks
+inside lists, dicts and `or none`. A mistake that does not depend on
+`T`, such as `largest(5)`, is still found. Found by typing
+`tools/targets/edge-bounds.zeno` into `zeno repl` (67.31); the REPL's
+test no longer passes that program by name.
