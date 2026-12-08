@@ -22118,3 +22118,184 @@ reading 14.1 against the code: `tasks.when[T]` keeps its task in the
 list of the module. It turns a refusal into a program, so
 `tools/same.py` must show that no program that was built before is
 built otherwise.
+
+### 68.2 `tasks` is a part of the library written in Zeno
+
+**The rule.** `import tasks` joins `library/tasks.zeno` to the
+program, as `import random` joins its file (chapter 33). It imports
+`time` and `program`, two modules that come with Zeno and have no part
+written in Zeno; a part may now import such a module, and the test of
+the parts says so. A program that imports `tasks` cannot give `time`
+or `program` a meaning of its own, as a program that uses
+`random.pick` cannot have a `len` of its own (33.6), and is told which
+name of `tasks` uses it.
+
+**Why.** Written once, it is the same under `zeno run`, the bytecode,
+every C build, LLVM and fifteen targets, with no line in any engine.
+What it needs is there: a clock (`time.now()`), `time.sleep`, the
+edges a board counts (50.2), a generic class for the queue and an
+interface for the things waited for (item 11). Only what a program
+reaches is joined: a program without `when_edge` has no class of
+edges in its C.
+
+### 68.3 Real time, and tests that do not ask the machine to be on time
+
+**The rule.** The loop reads the real clock. No simulated clock is
+made. The tests make tasks due by sleeping before `tasks.run()`, so
+the order in which they run is certain; what depends on time is
+checked one way only, by the program itself (never early; a late task
+run once); and turns driven by a queue or by a task that starts
+itself need no time at all.
+
+**Why.** Every engine and runtime has a monotonic clock and a sleep;
+none has a simulated one, and making one in fifteen runtimes is more
+code than `tasks`. A machine in a test farm can stand still for a
+second, so no expected line may depend on how long anything took.
+
+### 68.4 The order of a turn
+
+**The rule.** One pass of the loop looks at the tasks that were there
+when it began, in the order they were made, and calls each that is due
+once. A task made during a pass is first looked at in the next. A
+queue's task takes one item a pass, so the other tasks that are due
+get their turn between two items.
+
+**Why.** It is the order a firmware loop has when written by hand, and
+it is the one order nobody has to learn. Looking only at the tasks of
+the start of a pass means `after(0 ms)` that makes `after(0 ms)`
+starves no other task.
+
+### 68.5 A task that is late runs once
+
+**The rule.** `every` is due again one period after it was last due.
+When that moment is not still to come, it is due at the first such
+moment that is. The time is set before the program's function runs.
+
+**Why.** A loop that was held up should not run a task five times in a
+row to catch up: what was missed is gone, and five runs back to back
+are what makes a late system later. Keeping the moments on the first
+grid keeps a period steady over hours.
+
+### 68.6 When the loop sleeps and when it ends
+
+**The rule.** When no task was due in a pass, `tasks.run()` sleeps
+until the next time a task is due, and at most `1 ms` while a task
+waits for edges. It returns when `tasks.stop()` was called during the
+run, or no task is left that can ever be due: none waits for a time or
+for edges, and every queue that a task takes from is empty. It may be
+called again, and goes on with the tasks that are there. `tasks.stop()`
+with no run going does nothing.
+
+**Why.** Sleeping is what lets a computer or a board do nothing while
+it waits. A queue fills only from a task, so a loop with only empty
+queues would wait for ever. A `stop()` that outlived its run would make
+the next `run()` return at once, for a reason far away from it.
+
+### 68.7 What has no meaning ends the program
+
+**The rule.** A period of `0 ms` or less for `every`, a delay below
+`0 ms` for `after`, `tasks.current()` outside a task and `tasks.run()`
+inside one end the program with a message that says what was asked,
+as an item past the end of a list does. The library writes it with
+`program.warn` and ends with `program.exit(1)`.
+
+**Why.** No caller can mend them, so a `raises` would only make every
+strict program catch what never happens in a right one. The library is
+`strict`, where a `raise` must be declared, so the ending is made with
+the two calls that every engine and target already has. A task due on
+every pass is left for later.
+
+### 68.8 A program's own `tasks` still wins
+
+**The rule.** `import tasks` reads the program's own `tasks.zeno` when
+there is one, or the package `tasks` when the program needs one, and
+a package may be called `tasks`. `builtins::came_later` names the
+modules this holds for: only `tasks`.
+
+**Why.** No word is taken (plan-9-14, Changes 6). A program that had
+its own `tasks.zeno` before 0.11.0 must still mean what it meant, and
+the modules that came with Zeno earlier were never names a program
+could have had.
+
+### 68.9 With no collector, `tasks.when` is refused at the call
+
+**The rule.** In a build with no collector, a call of `tasks.when` is
+refused where the program makes it, with a message that says why and
+what to write: a task given to `tasks.every` that takes the items with
+`get()`. Nothing else of `tasks` is refused there.
+
+**Why.** The program puts items into its queue and the loop's task
+must hold the same queue to take them: two owners, which that build
+does not have. A handle would not help, since `put` would have to reach
+a `When[T]` inside a list of interface values, and Zeno cannot get the
+class back from one. A function made at `put` would share the queue's
+function (56.8). So it needs a new rule of the language, which this
+plan does not make. The call is refused by the checker, which finds
+the part by its file as it does for `files` (59.6), so no line of the
+library is ever blamed. The firmware form is the one the page shows
+first.
+
+### 68.10 A task keeps its place
+
+**The rule.** A task made is never given back, in any build. When it
+is stopped, or a task of `after` has run, the loop passes over it with
+one look each pass.
+
+**Why.** The loop's list is a `let` at the top of `tasks.zeno`. With no
+collector a function may append to it and set numbers in its items,
+and may not take an item out, replace one, or replace what a field of
+one holds; all were tried, `unsafe` too. The rule is right: `run()` is
+inside the very task that calls `stop()`, and freeing its place there
+would free the running task. The library is one text, so what holds
+with no collector holds in every build. A program makes its tasks once
+and starts them again (68.13); one that makes tasks without end grows
+until its memory is out. A place used again is left for later.
+
+### 68.11 `tasks.current()`
+
+**The rule.** `tasks.current()` gives the task whose function is
+running now, as a `Task` and never `Task or none`.
+
+**Why.** A task cannot name its own handle: `let ticking =
+tasks.every(1 ms, tick)` is the line that first uses `tick`, so `tick`
+may not use `ticking`, by the rule that a line uses only what is above
+it. A handle declared first is not possible either: a `var` of an
+object at the top of a file is out of reach of a function with no
+collector. So a task stops itself with `tasks.current().stop()`.
+
+### 68.12 A page cannot have `tasks`
+
+**The rule.** `zeno build --web` and `--target html` refuse a program
+that imports `tasks`, at the line that imports it, naming `web.every`
+and `web.after`.
+
+**Why.** The loop sleeps until the next task is due, and a page that
+sleeps stands still. A page has a loop of its own. Every other target
+has a clock and a sleep, so no other refuses it.
+
+### 68.13 `Task.start()`
+
+**The rule.** `start()` makes a task wait again from now: an `after`
+task is due its delay from now, an `every` task its period from now, a
+`when_edge` task counts the edges from now. It holds whether the task
+had run, was stopped or was still waiting. Inside the task's own
+function it holds once the function returns, and of a `stop()` and a
+`start()` there the last one holds: an `after` task is marked done
+before its function is called.
+
+**Why.** A place cannot be used by another task (68.10), but the same
+task can wait again with only numbers changed. So a press that should
+be acted on once things are quiet is one `after` task, made at the top
+and started again at each press: no flag, no polling, nothing made.
+
+### 68.14 A task is a handle; a queue gives with `get()`
+
+**The rule.** `tasks.Task` holds only the number of its task, never
+used again. `Queue.get()` gives the oldest item, or `none`; `put`
+answers `false` and puts nothing when the queue is full.
+
+**Why.** With no collector the program and the loop cannot both hold a
+task object, so what the program holds is its number. `take` is a word
+of the language (56.11), so the plan's `take()` cannot be a method;
+`get` is the word a dict and Python's queue use for "give me one, or
+nothing". With no collector the item is the caller's once it is given.

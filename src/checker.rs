@@ -781,6 +781,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     // that file to be known. `--strict` and `zeno build` ask it of all
     // the files of the program.
     let files_part = program.modules.iter().position(|file| file.path == "library/files.zeno").map(|place| place + 1);
+    let tasks_part = program.modules.iter().position(|file| file.path == "library/tasks.zeno").map(|place| place + 1);
     let strict_files: Vec<bool> =
         std::iter::once(program.strict).chain(program.modules.iter().map(|module| module.strict)).collect();
     let one_owner = rules.one_owner;
@@ -803,6 +804,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         let mut checker = Checker::new(strict, false, known.clone(), open.clone());
         checker.strict_files = strict_files.clone();
         checker.files_part = files_part;
+        checker.tasks_part = tasks_part;
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
         checker.taken = taken.clone();
@@ -848,6 +850,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         let mut checker = Checker::new(strict, true, known.clone(), open.clone());
         checker.strict_files = strict_files.clone();
         checker.files_part = files_part;
+        checker.tasks_part = tasks_part;
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
         checker.types.one_owner = one_owner;
@@ -2740,6 +2743,9 @@ struct Checker {
     /// program: the one file that may call `files.handle_open` and the
     /// other built-ins under a `Reader` and a `Writer` (decision 59.6).
     files_part: Option<usize>,
+    /// The number of the file library/tasks.zeno, if it is joined to the
+    /// program: its `when` is refused with no collector (decision 68.9).
+    tasks_part: Option<usize>,
     /// Does every list and object have one owner, said or not? True for
     /// a build with no collector. See `Rules`.
     one_owner: bool,
@@ -2880,6 +2886,7 @@ impl Checker {
             strict,
             strict_files: Vec::new(),
             files_part: None,
+            tasks_part: None,
             one_owner: false,
             firmware: false,
             last_round,
@@ -10788,6 +10795,19 @@ impl Checker {
                 span,
             );
         }
+        // With no collector the loop of `tasks` cannot hold a queue that
+        // the program holds too: each value has one owner. The call is
+        // refused here, so no line of the library is ever blamed (68.9).
+        if let Template::Function(decl) = &generic.template {
+            if self.one_owner && generic.name == "tasks.when" && Some(decl.span.file()) == self.tasks_part {
+                return self.error(
+                    "with no collector `tasks.when` cannot be used: the loop would hold the queue that the program \
+                     holds too, and a value has one owner. Give the queue's items to a task that takes them: a \
+                     function given to `tasks.every` that calls `get()` on the queue, a `let` at the top of the file",
+                    span,
+                );
+            }
+        }
         // An interface has no objects of its own, generic or not (58.6).
         if let Template::Class(decl) = &generic.template {
             if decl.interface {
@@ -13268,7 +13288,7 @@ try {
         ok("let a: list[int or none] = [none]\nlet b = [1] + a\nvar c = []\nc += [1]\nlet d = [1, \"x\"] + [2]\nprint(b, c, d)");
         assert_eq!(
             error("import radio"),
-            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp` and `c`"
+            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c` and `tasks`"
         );
         assert_eq!(error("from math import nope"), "module `math` has no `nope`");
         // A name of the part of `math` that is written in Zeno, which

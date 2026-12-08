@@ -59,11 +59,31 @@ pub const PARTS: &[Part] = &[
         names: &["seed", "number", "between", "pick"],
         built_in_too: false,
     },
+    Part {
+        module: "tasks",
+        path: "library/tasks.zeno",
+        source: include_str!("../library/tasks.zeno"),
+        names: &["Queue", "Task", "every", "after", "queue", "when", "when_edge", "current", "stop", "run"],
+        built_in_too: false,
+    },
 ];
 
 /// The part of `module` that is written in Zeno, if it has one.
 pub fn part(module: &str) -> Option<&'static Part> {
     PARTS.iter().find(|part| part.module == module)
+}
+
+/// The mistake of a program built as a page (`--web`, `--target html`)
+/// that imports `tasks`: the loop of `tasks.run()` sleeps until the next
+/// task is due, and a page that sleeps stands still. A page has a loop
+/// of its own (decision 68.12).
+pub fn refused_on_a_page(program: &crate::ast::Program) -> Option<crate::error::Error> {
+    let tasks = program.modules.iter().find(|file| file.path == "library/tasks.zeno")?;
+    Some(crate::error::Error::new(
+        "a page cannot have `tasks`: its loop sleeps until the next task is due, and the page would stand still. \
+         A page has a loop of its own: `web.every(10 ms, ...)` and `web.after(500 ms, ...)` call a function later",
+        tasks.asked?,
+    ))
 }
 
 /// True for a module that is written in Zeno and nothing else, such as

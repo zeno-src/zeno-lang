@@ -907,3 +907,65 @@ program that shows it, to be mended later in a commit of its own. 13.4
 is built once the 2,000-entry test passes in a debug build (it does, in
 33 seconds) and `targets.yml` on the branch is green for
 `edge-resource-block`.
+
+### 12. 14.1, 2026-12-08: what the code asked of `tasks`
+
+- **No simulated clock.** The plan's tests leaned on one, and there is
+  none: `time.now()` is the real clock in every engine. The loop uses
+  it. No expected line may depend on the machine being on time: tasks
+  are made due by sleeping before `tasks.run()`, the program checks
+  what depends on time one way only, and turns driven by a queue or by
+  a task that starts itself need no time (68.3).
+- **`when_edge` needs no `import board`**: `Interrupt` is a type the
+  checker knows, and `edges()` a method. `tasks.zeno` imports `time`
+  and `program`.
+- **`let q: tasks.Queue[int] = tasks.queue(8)`** works: `T` comes from
+  the declared type.
+- **A `Task` is a handle** with a number never used again; the loop
+  keeps the task. A function given to a task is `take function()`.
+  `stop()` on a task that stopped does nothing; a `stop()` inside its
+  own run holds after it returns. A pass looks only at the tasks there
+  when it began. `after(0 ms)` is due at once. A period of `0 ms` or
+  less, or a delay below `0 ms`, ends the program with its message.
+- **No target refuses `tasks` but the page.**
+- **`take` is a word of the language**, so the queue gives with
+  `get()`, the oldest item or `none` (68.14).
+- **14.1 does not ride into 0.10.0**: its commits are on `next-0.11.0`,
+  on top of `next-0.10.0`, until v0.10.0 is tagged. 68.1 stays in
+  0.10.0.
+
+### 13. 14.1, 2026-12-08: `tasks.when` with no collector
+
+The program puts into its queue and the loop's task takes from the
+same queue: two owners, and no way without a new rule of the language
+(68.9). With no collector the call of `tasks.when` is refused by name,
+at the call. Queue, put, get, every, after, when_edge, stop and run all
+work there. `docs/tasks.md` shows the form that works everywhere first
+(a queue at the top, and a task given to `every` that takes with
+`get()`), and `when` after it as the shorter form where a collector is.
+`no-collector.md` gets a row for it. `missing.md`: "`tasks.when` with
+no collector: needs a value two may hold", beside 14.2, put to the
+owner with it.
+
+### 14. 14.1, 2026-12-08: a task keeps its place; `start()`
+
+With no collector a function cannot take an item out of a list at the
+top of its file, nor replace one or what its fields hold. So a task
+made is never given back, in every build (the library is one text).
+The page says so, and that a program which makes tasks without end
+grows until memory is out. What makes it livable: `task.start()`,
+which makes the same task wait again from now with only numbers
+changed (68.13). Make tasks once, and start them again. A pass costs one
+look for each place that is done. The pool test: tasks made once, ten
+thousand turns with no time, and the same memory at once after a
+hundred turns and after ten thousand, with one `after` task started
+again by itself each turn. `missing.md`: "a task's place used again".
+
+### 15. 14.1, 2026-12-08: `tasks.current()`
+
+A task cannot name its own handle inside its function (it is declared
+on the line that first uses the function), so `tasks.current()` gives
+the running task, as a `Task`. Outside a task it ends the program with
+its message; so does `tasks.run()` inside a task. `tasks.run()` may be
+called again after it returned; `tasks.stop()` with no run going does
+nothing.

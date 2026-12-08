@@ -1359,6 +1359,10 @@ fn build_target(path: &str, target: &str) -> Option<()> {
         return None;
     };
     let (files, program) = load(path)?;
+    if let Some(error) = library::refused_on_a_page(&program).filter(|_| target == "html") {
+        report(&files, &error);
+        return None;
+    }
     let (program, errors, _) = checker::checked(program.without_tests(), checker::Rules::default());
     for error in &errors {
         report(&files, error);
@@ -1499,6 +1503,10 @@ fn build_web(path: &str) -> Option<()> {
     // Checked as `zeno run` checks, since the page runs it as `zeno run`
     // does.
     let (files, program) = load(path)?;
+    if let Some(error) = library::refused_on_a_page(&program) {
+        report(&files, &error);
+        return None;
+    }
     let errors = checker::checked(program, checker::Rules::default()).1;
     for error in &errors {
         report(&files, error);

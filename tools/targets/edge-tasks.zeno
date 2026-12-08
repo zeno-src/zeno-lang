@@ -1,0 +1,206 @@
+# The module `tasks` (decision 68): functions that take turns.
+#
+# Nothing here waits for the machine to be on time. Tasks are made due
+# by sleeping before `tasks.run()`, so the order they run in is certain;
+# what depends on time is checked one way only (never early, a late
+# task run once), so a machine that stands still for a second prints
+# the same lines; and turns driven by a queue need no time at all.
+import tasks
+import time
+
+# Due together: they run in the order they were made, `after(0 ms)`
+# among them, since it is due at once.
+function a() {
+    print("a")
+}
+
+function b() {
+    print("b")
+}
+
+# A task stops itself through `tasks.current()`: its own handle is
+# made below the function, so the function cannot name it.
+var c_runs = 0
+
+function c() {
+    c_runs += 1
+    if c_runs == 3 {
+        tasks.current().stop()
+        print("c stopped itself after", c_runs)
+    }
+}
+
+tasks.every(1 ms, c)
+
+tasks.after(1 ms, a)
+tasks.after(0 ms, b)
+time.sleep(5 ms)
+tasks.run()
+print("run returned: nothing left")
+
+# A queue that fills, and a task for its items. Another task that is
+# due gets its turn between two items.
+let numbers: tasks.Queue[int] = tasks.queue(3)
+print(numbers.put(1), numbers.put(2), numbers.put(3), numbers.put(4))
+print(numbers.count(), "in the queue")
+
+function shown(n: int) {
+    print("item", n)
+}
+
+function middle() {
+    print("between the items")
+}
+
+let showing = tasks.when(numbers, shown)
+tasks.after(0 ms, middle)
+tasks.run()
+showing.stop()
+
+# Turns driven by a queue: each item puts the next, and no time passes.
+let turns: tasks.Queue[int] = tasks.queue(1)
+var total = 0
+
+function turn(n: int) {
+    total += n
+    if n < 1000 {
+        turns.put(n + 1)
+    }
+}
+
+tasks.when(turns, turn)
+turns.put(1)
+tasks.run()
+print("a thousand turns:", total)
+
+# An empty queue gives none; a full one puts nothing.
+let empty: tasks.Queue[str] = tasks.queue(1)
+print(empty.get())
+print(empty.put("x"), empty.put("y"), empty.get(), empty.get())
+
+# An error is caught inside the task that can have it.
+function risky() {
+    let items = [1, 2, 3]
+    try {
+        print(items[7])
+    } except IndexError as error {
+        print("caught in the task:", error.message)
+    }
+}
+
+tasks.after(0 ms, risky)
+tasks.run()
+
+# One task stops another, and a stopped task is started again.
+var ticks = 0
+
+function tick() {
+    ticks += 1
+}
+
+let ticking = tasks.every(1 ms, tick)
+
+function halt() {
+    ticking.stop()
+    print("ticking stopped, it had run:", ticks > 0)
+}
+
+tasks.after(5 ms, halt)
+tasks.run()
+let before = ticks
+ticking.start()
+tasks.after(5 ms, halt)
+tasks.run()
+print("started again, it ran more:", ticks > before)
+
+# `start()` on a task that is still waiting: it waits anew from then,
+# and the moment it waited for first does not call it. Each call is
+# checked against the last start: a machine that stands still may let
+# it run between two presses, but never early.
+var last_start = 0 ms
+var quiet_calls = 0
+var never_early = true
+var presses = 0
+
+function quiet() {
+    quiet_calls += 1
+    if time.now() - last_start < 20 ms {
+        never_early = false
+    }
+}
+
+let settle = tasks.after(20 ms, quiet)
+settle.stop()
+
+function press() {
+    presses += 1
+    last_start = time.now()
+    settle.start()
+    if presses == 3 {
+        tasks.current().stop()
+    }
+}
+
+tasks.every(10 ms, press)
+tasks.run()
+print("quiet ran:", quiet_calls > 0, "and never early:", never_early)
+
+# `start()` inside the task's own function holds once it returns.
+var rounds = 0
+
+function round() {
+    rounds += 1
+    if rounds < 4 {
+        tasks.current().start()
+    }
+}
+
+tasks.after(0 ms, round)
+tasks.run()
+print("started itself:", rounds, "rounds")
+
+# A late task runs once. The first run holds the loop for 50 ms, five
+# periods; a task that caught up would then run five times in a row.
+var late_runs = 0
+var made_at = 0 ms
+
+function late() {
+    late_runs += 1
+    if late_runs == 1 {
+        time.sleep(50 ms)
+    }
+    if late_runs == 4 {
+        tasks.current().stop()
+        let periods = int((time.now() - made_at) / 10 ms)
+        print("late task ran once, not five times:", late_runs <= periods - 3)
+    }
+}
+
+made_at = time.now()
+tasks.every(10 ms, late)
+tasks.run()
+
+# `tasks.stop()` ends `run()` once the task that is running returns, and
+# the tasks are still there for the next `run()`.
+var laps = 0
+
+function lap() {
+    laps += 1
+    if laps == 2 {
+        tasks.stop()
+        print("stopped the loop at lap", laps)
+    }
+    if laps == 4 {
+        tasks.current().stop()
+    }
+}
+
+tasks.every(1 ms, lap)
+tasks.run()
+print("run returned at lap", laps)
+tasks.run()
+print("and went on to lap", laps)
+
+# A period of 0 ms has no meaning: the program ends with its message.
+tasks.every(0 ms, a)
+print("never printed")
