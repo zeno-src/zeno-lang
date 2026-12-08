@@ -184,7 +184,7 @@ chooses `-O3`, `-Os` or `-O2`; a board's own flags come after them.
    by `stmt`. A statement that holds a block (`if`, `while`, `for`,
    `match`, `try`) has its mark on its first line, and each statement
    inside has its own. The first line of a function has one too, so
-   that `break twice` stops on a line of Zeno.
+   that `break z_twice` stops on a line of Zeno (Changes 3).
 2. **C that comes from no statement is the C file's.** The types, the
    helpers the compiler writes, and the runtime are marked back to the
    C file, in the two steps a block uses. The test that holds those
@@ -267,10 +267,12 @@ definition and hover.
    by `.` as well as by the editor's own key. Nothing is worked out
    later for one item (`resolveProvider` is off).
 4. **After a dot:** on an object, its fields and methods, and those
-   that are private only inside their class ([`private.md`](private.md));
-   on a list, a text, a dict and a number with a size, the methods the
-   checker itself would take, read from the checker's own table and
-   not from a second list; on a module, what it gives, for a file of
+   that are private only in the file that declares the class
+   ([`private.md`](private.md); Changes 5);
+   on a list, a text and a dict, the methods the checker itself would
+   take, read from the checker's own table and not from a second list;
+   on the name of a number with a size (`u8.`), `max`, `min` and
+   `wrap`, and on such a number itself nothing (Changes 5); on a module, what it gives, for a file of
    the program, a package, a module that comes with Zeno and its part
    written in Zeno; on an enum, its cases. On a value that may be
    `none` the answer is empty, as the checker refuses the dot there;
@@ -292,7 +294,9 @@ one written in Zeno; a value that may be `none`, before and inside the
 `editors/talk.py` asks for a completion and prints both sides.
 
 **Left for later.** Completion in a file that cannot be mended; the
-words of the language; the parameters of a call shown as it is typed.
+words of the language; the parameters of a call shown as it is typed;
+the parameters and result of a built-in method, in hover and
+completion alike (both change together when they do).
 
 ## 13.6 Every use of a name, renaming, and where a field is declared
 
@@ -573,3 +577,101 @@ by hand until the project names the repository where it now lives.
 them: nothing is called working on a system without such a run. Until
 they have run, `main` stays at the commit part 0 ends on, and 13.3 is
 built and not pushed.
+
+### 3. 13.3, 2026-12-08: two things the building showed
+
+The builder sent two more points while 13.3 was built. Both are
+taken, with conditions.
+
+1. **A statement's mark is written again before each line of C it
+   gives, inside a function of statements, in a `--debug` build
+   only.** A `#line` counts the lines after it, so a statement that
+   gives three lines of C gave its second and third to the next lines
+   of the `.zeno` file, and `next` stopped on lines that hold nothing.
+   Three conditions. (a) The last pass never writes a mark where a
+   directive cannot stand: after a line that ends in a backslash,
+   inside a comment or a text that runs over lines, inside a block of
+   C. (b) It is proved by building, not by reading: every example and
+   every program of `tools/targets`, built with `--debug` in each kind
+   of build 13.3 names, compiles and prints what it prints without
+   the flag (`tools/debug.py`). (c) The lines that close a statement
+   holding a block (its `}`, what it frees, a loop's step) may carry
+   the mark of the last statement inside; the page says so in one
+   line, since `next` on the last line of a loop's body then goes
+   straight to the loop's first line.
+2. **`break twice` does not work; `break z_twice` and
+   `break blink.zeno:3` do.** No second name is given: it would change
+   the C beyond marks, and a plain name can meet C's own (`main`,
+   `printf`), which is what the prefix is for. Point 1 of 13.3 now
+   says `break z_twice`, and the test holds `break z_twice` and
+   `break file.zeno:line` with both gdbs. The page has the table of C
+   names: a function, a method, a module's function, a variable at the
+   top, a field. Left for later: a breakpoint on a function by its
+   Zeno name.
+
+Also: **a statement that writes no C has no mark**, and the page says
+in one line that gdb moves a breakpoint on such a line to the next
+line that has code.
+
+### 4. 2026-12-08: where 13.3 and what follows wait for the tag
+
+`main` stays at the last commit of part 0, with documents only on top,
+until 0.9.0 is tagged: that part of Changes 2 holds. What changes is
+where the parts wait. 13.3 and every part after it are no longer kept
+only on the builder's machine: they are pushed to a holding branch,
+`next-0.10.0` (that name, no pull request), rebased on `main`, in
+small commits as always, and the ranges sent for review are on that
+branch. When `v0.9.0` is tagged, the branch is rebased on `main`,
+pushed to `main` as a fast-forward (no merge commit) and deleted, and
+only then are `board`, `minimal`, `plain` and `targets` read for 13.3.
+A part on the branch is built; it is done when those are green on
+`main`. No tag before `trial` on Windows and macOS and the release
+workflow without "publish" have run on `main`'s head.
+
+Two other ways were turned down. Tagging the commit of part 0 later,
+from under a `main` that had moved on, would leave the trials' counts
+in the notes on a commit outside the tag. Teaching `trial` to start on
+a push would change the workflows for good for a problem that passes.
+
+### 5. 13.5, 2026-12-08: six things the code asked
+
+The builder read 13.5 against the code and sent six points. All are
+taken, with these conditions.
+
+1. **`modules::load_mended`, beside `load_in`,** edits the tokens of
+   the open file before it is parsed; `load_in` is unchanged. The name
+   at the cursor is spelt with `..`, as the checker's own `u64..of`.
+   A test: a program's text that holds those letters cannot make that
+   token, since the lexer never gives it.
+2. **A module of the program after a dot is the loader's.** The loader
+   turns `shapes.area` into the name `shapes.area` and refuses a name
+   the module does not have, so the whole load would fail. It lets
+   `shapes.<the name at the cursor>` through, and the checker answers
+   with the names in scope that begin `shapes.`, with its own types.
+   Only (a) where the open file itself imports `shapes` as a module
+   (not after `from shapes import area`, and not because another file
+   imports it); (b) names with nothing dotted after the prefix; (c)
+   never a private name, never a test's. A module the file does not
+   import answers nothing, as the checker would refuse the line.
+3. **The modules that come with Zeno.** The checker's
+   `module_member` is a `match` of 88 arms, and the only list of the
+   names is `lower::module_members`, which lacks `board`, `web`, the
+   bridges and `program.run`. The match becomes a table that
+   `module_member` reads, in a commit of its own before any completion
+   code, changing no type and no word of any message (the whole
+   `cargo test`, `tools/same.py`), so that it can be taken back alone.
+   An arm that works a type out and cannot be a row stays code, and
+   the table holds its name with a mark; a test says every name of the
+   table is taken by `module_member` and nothing else is.
+   `lower::module_members` keeps its meaning, what the targets have:
+   it becomes a flag of the table only if that is exactly what it is;
+   otherwise it stays, and the chapter says why.
+4. **`private` keeps a name to the file**, not to the inside of its
+   class (10.1, `kept_private`). Completion offers a private name in
+   that file and nowhere else; point 4 of 13.5 is corrected.
+5. **A number with a size has no methods.** `u8.` offers `max`, `min`
+   and `wrap`; a value of type `u8` offers nothing.
+6. **A built-in method's type is "a function"**, as hover shows it.
+   Items keep hover's words for now; "the parameters and result of a
+   built-in method, in hover and completion alike" is left for later,
+   and both change together when they do.
