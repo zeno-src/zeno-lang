@@ -22412,15 +22412,19 @@ and now a task that waits cover what programs asked of them. They are
 looked at again only if a program written with 0.12.0 cannot be
 written without them.
 
-### 70.4 Two small rows go into 0.11.0, and no more
+### 70.4 One small row goes into 0.11.0, and no more
 
-**The rule.** `Reply.cases` and `time.ticks()` join 0.11.0. Every
-other row waits. An enum case as a key of a dict was planned too and
-was struck: it is a new kind of key in every runtime, and a list
-indexed by `int(case)` does its work today.
+**The rule.** `Reply.cases` joins 0.11.0. Every other row waits.
 
-**Why.** Both are asked for by firmware, neither needs a word, and
-each is small. A release that keeps taking rows is never checked;
+**Why.** Three rows were chosen, as asked for by firmware, needing no
+word, and small. Two of the three were not small once the runtimes
+were read. An enum case as a key of a dict is a new kind of key in
+sixteen runtimes, and a list indexed by `int(case)` does its work
+today. `time.ticks()` over `time.now()` would give a board nothing,
+since it still pays for the float; the whole clock a board needs is a
+change of the board's contract, with a design of its own, beside the
+layout of an object. Both were chosen from the rows of `missing.md`
+and not from the code. A release that keeps taking rows is never checked;
 0.9.0 stood open for two weeks.
 
 ### 70.5 The layout of an object comes after, on its own page

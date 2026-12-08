@@ -1,4 +1,4 @@
-# The plan after tasks: two small rows, then a task that waits
+# The plan after tasks: one small row, then a task that waits
 
 This page builds nothing. It says what is built after
 [`plan-tools-and-tasks.md`](plan-tools-and-tasks.md), in what order,
@@ -16,7 +16,7 @@ branches). "How the work is done", "The rules every part keeps" and
 |---|---|---|---|---|
 | A1 | Every case of an enum | `Reply.cases` | 0.11.0 | 69 |
 | ~~A2~~ | ~~An enum case as the key of a dict~~ (struck) | `dict[Reply, int]` | later | |
-| A3 | The clock as a whole number | `time.ticks()` | 0.11.0 | 72 |
+| ~~A3~~ | ~~The clock as a whole number~~ (struck) | `time.ticks()` | with the board's contract | |
 | B | A task that waits in the middle (14.2) | `task function`, `wait` | 0.12.0 | 71 |
 | C | The layout of an object | a word on the class | 0.13.0 | later |
 
@@ -55,18 +55,27 @@ hashed and compared by its number, with the enum's own function to
 show it; `keys()` gives the case back. Later, with the next change
 that touches every runtime's dict.
 
-**A3. `time.ticks()`.** `time.now()` is a float of milliseconds; a
-board counts whole ticks. Settled here:
+**A3. `time.ticks()`: struck (Changes 20).** The row exists for one
+reason: a board that counts whole ticks and has no float unit. What
+each runtime has today, read before building:
 
-1. `time.ticks()` gives a `u64`: whole milliseconds since the same
-   start `time.now()` counts from. Never the time of day.
-2. It never goes backwards and never wraps in a program's life; on a
-   board it is the board's counter widened, and the page says what a
-   board must give.
-3. Beside it nothing else: no `ticks_us`, no second unit. One function.
-4. `tasks` is not changed to use it. That is weighed with part B.
-5. The builder says first what each of the fifteen runtimes gives for
-   it, and whether any cannot.
+| Runtime | `time.now()` today | A whole clock it has |
+|---|---|---|
+| interpreter (`builtins.rs`, `board::now`) | f64 | `Instant`, whole ms |
+| VM, Rust and wasm targets (`runtime.rs`) | f64 from `Instant` | `Instant`, whole ms |
+| C runtime (C, LLVM, firmware, no collector) | `zeno_board_now()`, a double: `clock_gettime`, `QueryPerformanceCounter`, or the board header's own | on a computer the same calls in whole numbers; **on a board none**: the contract has only a double |
+| Go, Java, C#, C++, PHP, Ruby, Dart, Kotlin, Python | float | a whole monotonic clock each |
+| JavaScript, TypeScript, a page | `performance.now()`, a float | none |
+| Lua | a float | no monotonic clock at all |
+
+Natively it is a line in sixteen runtimes, and on a board it would
+still go through a double. Written in Zeno over `time.now()` it still
+pays the soft-float divide, so it gives a board nothing, and on a
+computer `int(time.now() / 1 ms)` is already one line: a second way to
+write something. The real row is in the board's contract: an optional
+whole clock a board header may give, the C runtime using it, and
+`tasks` counting in it so that the loop of a board needs no float at
+all. That is one piece of work with a design of its own, beside part C.
 
 Nothing else joins 0.11.0. Text over several lines, a set, a queue and
 a heap in Zeno, the date and the time of day are good rows, and wait
@@ -261,15 +270,19 @@ and now a task that waits cover what programs asked of them. They are
 looked at again only if a program written with 0.12.0 cannot be
 written without them.
 
-### 70.4 Two small rows go into 0.11.0, and no more
+### 70.4 One small row goes into 0.11.0, and no more
 
-**The rule.** `Reply.cases` and `time.ticks()` join 0.11.0. Every
-other row waits. An enum case as a key of a dict was planned too and
-was struck: it is a new kind of key in every runtime, and a list
-indexed by `int(case)` does its work today.
+**The rule.** `Reply.cases` joins 0.11.0. Every other row waits.
 
-**Why.** Both are asked for by firmware, neither needs a word, and
-each is small. A release that keeps taking rows is never checked;
+**Why.** Three rows were chosen, as asked for by firmware, needing no
+word, and small. Two of the three were not small once the runtimes
+were read. An enum case as a key of a dict is a new kind of key in
+sixteen runtimes, and a list indexed by `int(case)` does its work
+today. `time.ticks()` over `time.now()` would give a board nothing,
+since it still pays for the float; the whole clock a board needs is a
+change of the board's contract, with a design of its own, beside the
+layout of an object. Both were chosen from the rows of `missing.md`
+and not from the code. A release that keeps taking rows is never checked;
 0.9.0 stood open for two weeks.
 
 ### 70.5 The layout of an object comes after, on its own page
