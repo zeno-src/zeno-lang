@@ -17345,6 +17345,100 @@ print(maybe)
         }
     }
 
+    /// A task function is made into steps on `tasks` before any build
+    /// sees it, so every build runs it alike (decisions 71.1 to 71.7).
+    #[test]
+    fn task_functions_are_the_same_in_every_build() {
+        no_collector_as_interpreter("task-functions", include_str!("../tools/targets/edge-task-functions.zeno"));
+        let board = include_str!("../tools/targets/edge-task-functions-board.zeno");
+        no_collector_as_interpreter("task-functions-board", board);
+        // A task that waits keeps no more memory after ten thousand
+        // turns than after a hundred.
+        let most = |turns: &str| -> Option<String> {
+            let c = compile_no_collector(&board.replace("turns_wanted = 10000", turns)).expect("it builds");
+            let (_, report, finished) = build_and_run(&format!("task-functions-{}", turns.len()), &c, &["-O1", "-DZENO_MEMORY_REPORT"])?;
+            assert!(finished, "{report}");
+            let at_once = report.lines().next()?.split(", ").find(|part| part.contains("at once"))?.to_string();
+            Some(format!("{at_once}\n{}", report.lines().nth(1)?))
+        };
+        if let (Some(hundred), Some(thousands)) = (most("turns_wanted = 100"), most("turns_wanted = 10000")) {
+            assert_eq!(hundred, thousands, "the loop's memory grows with its turns");
+        }
+        // A wait below zero ends the program with its message in every
+        // build the same.
+        resources_as_interpreter(
+            "task-wait-below-zero",
+            "import tasks\ntask function f(d: ms) {\n    print(\"before\")\n    wait d\n    print(\"after\")\n}\nf(-1 ms)\ntasks.run()\n",
+        );
+        // What is refused is refused in every build, at the same line.
+        let refused = [
+            ("import tasks\nfunction f() {\n    wait 5 ms\n}\n", "3:5", "`wait` stands only in a task function"),
+            (
+                "import tasks\ntask function f() {\n    let g = function() {\n        wait 5 ms\n    }\n}\n",
+                "4:9",
+                "a function written inside a task function cannot `wait`",
+            ),
+            ("import tasks\ntask function f() {\n    try {\n        wait 5 ms\n    } except {\n    }\n}\n", "4:9", "a `wait` cannot stand inside `try`"),
+            ("import tasks\ntask function f() {\n    for x in [1, 2] {\n        wait 5 ms\n    }\n}\n", "4:9", "a `wait` can stand in a `for` over `range(stop)`"),
+            ("import tasks\ntask function f() {\n    for i in range(0, 9, 2) {\n        wait 5 ms\n    }\n}\n", "4:9", "a `wait` can stand in a `for` over `range(stop)`"),
+            ("import tasks\ntask function f() {\n    unsafe {\n        wait 5 ms\n    }\n}\n", "4:9", "a `wait` cannot stand inside `unsafe { }`"),
+            ("import tasks\ntask function f() {\n    wait 5\n}\n", "3:10", "after `wait` comes a time"),
+            ("import tasks\ntask function f() {\n    wait 1 s\n}\n", "3:10", "after `wait` comes a time"),
+            ("import tasks\ntask function f() {\n    wait until 3\n}\n", "3:16", "after `wait` comes a time"),
+            (
+                "import tasks\nfunction ready() -> bool raises ValueError {\n    raise ValueError(\"no\")\n}\ntask function f() {\n    wait until ready()\n}\n",
+                "6:16",
+                "the condition of `wait until` cannot raise an error",
+            ),
+            ("import tasks\ntask function f() {\n    return 3\n}\n", "3:12", "a task function gives nothing back"),
+            ("import tasks\ntask function f[T](x: T) {\n}\n", "2:1", "a task function is not generic"),
+            ("import tasks\ntask function f() -> int {\n}\n", "2:1", "a task function gives nothing back"),
+            ("import tasks\ntask function f() raises ValueError {\n}\n", "2:1", "a task function declares no error"),
+            ("task function f() {\n    wait 5 ms\n}\n", "1:1", "a task function runs in the loop of `tasks`"),
+            (
+                "import tasks\nclass P {\n    x: int\n}\ntask function f() {\n    let p = P(1)\n    wait 5 ms\n    print(p.x)\n}\nf()\n",
+                "6:5",
+                "`p` is kept by the task across a `wait`",
+            ),
+            (
+                "import tasks\ntask function f() {\n    let n = 1\n    wait 5 ms\n    let g = function() -> int { return n }\n    print(g())\n}\nf()\n",
+                "5:13",
+                "`n` is kept by the task across a `wait`, so a function written inside",
+            ),
+            (
+                "import tasks\ntask function f(c: bool) {\n    var n = 1\n    if c {\n        let n = 2\n        print(n)\n    }\n    wait 5 ms\n    print(n)\n}\nf(true)\n",
+                "3:5",
+                "`n` is declared more than once in this task function",
+            ),
+        ];
+        for (source, at, says) in refused {
+            let program = crate::modules::testing::built(source);
+            for build in [Build::Ordinary, Build::Firmware, Build::NoCollector] {
+                let (errors, _) = crate::checker::check_by(&program, build.rules());
+                let messages: Vec<_> = errors.iter().map(|error| &error.message).collect();
+                assert_eq!(errors.len(), 1, "{build:?}: {messages:?}\n{source}");
+                assert_eq!(crate::modules::testing::place(&program, errors[0].span), format!("test.zeno:{at}"), "{build:?}\n{source}");
+                assert!(errors[0].message.starts_with(says), "{build:?}: {}", errors[0].message);
+            }
+        }
+        // A task function in a block is refused by the reader.
+        let error = crate::parser::parse(crate::lexer::lex("if true {\n    task function f() {\n    }\n}\n").unwrap()).unwrap_err();
+        assert!(error.message.starts_with("a task function is declared at the top of a file"), "{}", error.message);
+        // With no collector a task keeps no owned value, and makes no
+        // task of itself; with a collector both run.
+        let owned = "import tasks\ntask function f() {\n    var seen = [1]\n    wait 1 ms\n    seen.append(2)\n    print(seen)\n}\nf()\ntasks.run()\n";
+        let again = "import tasks\nvar n = 0\ntask function f() {\n    n += 1\n    wait 1 ms\n    if n < 3 {\n        f()\n    }\n}\nf()\ntasks.run()\nprint(n)\n";
+        for (source, says) in [(owned, "`seen` is kept by the task across a `wait`, and with no collector"), (again, "with no collector a task function cannot make a task of itself")] {
+            // As `zeno build --no-collector` checks it: before the steps.
+            let written = crate::modules::testing::load(source).program.expect("it reads");
+            let (program, errors, _) = crate::checker::checked(written, Build::NoCollector.rules());
+            let messages: Vec<_> = errors.iter().map(|error| (crate::modules::testing::place(&program, error.span), &error.message)).collect();
+            assert_eq!(errors.len(), 1, "{messages:?}");
+            assert!(errors[0].message.starts_with(says), "{messages:?}\n{source}");
+            same_as_interpreter("task-function-collector", source);
+        }
+    }
+
     /// With no collector `tasks.when` is refused at the program's call,
     /// never at a line of the library, and nothing else of `tasks` is.
     #[test]

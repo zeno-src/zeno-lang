@@ -368,6 +368,17 @@ mod tests {
     }
 
     #[test]
+    fn a_task_function_and_its_waits_are_laid_out_as_written() {
+        // Decision 71.1: `task`, `wait` and `until` are names, and the
+        // layout of names is all they need.
+        assert_eq!(
+            formatted("task   function  blink( period:ms ){\n  wait  period\n      wait until   ready( )\n}\n"),
+            "task function blink(period: ms) {\n    wait period\n    wait until ready()\n}\n"
+        );
+        assert_eq!(formatted("let wait=3\nlet task = wait\n"), "let wait = 3\nlet task = wait\n");
+    }
+
+    #[test]
     fn a_minus_is_a_sign_or_a_subtraction() {
         assert_eq!(formatted("let a = - 1\n"), "let a = -1\n");
         assert_eq!(formatted("let b = a-1\n"), "let b = a - 1\n");

@@ -1,0 +1,65 @@
+# Task functions on a board, as firmware writes them (decision 71): no
+# collector, a task that blinks, one that waits for a pin's edges, and
+# one that takes the items of a queue. Ten thousand turns of the loop
+# make nothing new, and no turn waits for time.
+import tasks
+from board import input_pin, pin, either
+
+let button = input_pin(2).interrupt(either)
+let readings: tasks.Queue[int] = tasks.queue(4)
+let turns_wanted = 10000
+
+# Counts a blink every turn, until the others are done. (A board's
+# pins print on a computer, so this one only counts.)
+var blinks = 0
+task function blink(period: ms) {
+    while true {
+        blinks += 1
+        wait period
+    }
+}
+
+# Waits for the edges the board counts in the interrupt; each one it
+# is given makes the next, five times.
+task function presses() {
+    var count = 0
+    while count < 5 {
+        pin(2).toggle()
+        wait until button.edges() > 0
+        count += 1
+    }
+    print("edges taken:", count)
+}
+
+# Puts a reading in the queue each turn.
+task function produce() {
+    for turn in range(1, turns_wanted + 1) {
+        if not readings.put(turn % 7) {
+            print("the queue is full")
+        }
+        wait 0 ms
+    }
+}
+
+# Takes them out, the oldest first, and ends the loop at the last.
+task function consume() {
+    var total = 0
+    var taken = 0
+    while taken < turns_wanted {
+        wait until readings.count() > 0
+        let reading = readings.get()
+        if reading is not none {
+            total += reading
+            taken += 1
+        }
+    }
+    print("taken:", taken, "total:", total, "left in the queue:", readings.count())
+    tasks.stop()
+}
+
+blink(0 ms)
+presses()
+produce()
+consume()
+tasks.run()
+print("blinked more than the turns:", blinks >= turns_wanted)

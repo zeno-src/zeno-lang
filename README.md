@@ -118,7 +118,7 @@ piece of the compiler:
 | Using the libraries of other languages | `import python` starts the Python that is installed beside the program, and any package of it is used as it is ([`docs/python.md`](docs/python.md)). `import node` does the same for JavaScript: the library of Node and the packages of npm ([`docs/node.md`](docs/node.md)). `import java` does it for Java: its own classes and any jar ([`docs/java.md`](docs/java.md)). `import ruby` does it for Ruby: its own library and any gem ([`docs/ruby.md`](docs/ruby.md)). `import php` does it for PHP: its own functions and classes and any Composer package ([`docs/php.md`](docs/php.md)). `import lua` does it for Lua: its own library and any module of LuaRocks ([`docs/lua.md`](docs/lua.md)). `import csharp` does it for C# and .NET: its own types and any package of NuGet ([`docs/csharp.md`](docs/csharp.md)). `import c` calls a library of C, or of Go or Rust built with their C interface, from the declarations of the functions the program uses ([`docs/c.md`](docs/c.md)). A few lines of C, Python, JavaScript or Java can be written in the `.zeno` file itself, in an `inline` block ([`docs/inline.md`](docs/inline.md)). A whole file of Python, C, JavaScript, TypeScript or Java can be written again as Zeno with `zeno convert`, which keeps what it cannot rewrite in such a block, so that what it writes always runs ([`docs/convert.md`](docs/convert.md), [`docs/convert-c.md`](docs/convert-c.md), [`docs/convert-js.md`](docs/convert-js.md), [`docs/convert-java.md`](docs/convert-java.md)) |
 | Web front ends | Zeno itself built for WebAssembly, and the `web` module (`zeno build --web`); the program compiled to JavaScript (`--target js`, `--target html`) |
 | Several jobs at once, as firmware runs them | Tasks that take turns, with queues between them: `import tasks` ([`docs/tasks.md`](docs/tasks.md)) |
-| Web back ends, networking | A standard library for the network. For jobs that wait, Zeno has tasks that take turns; `async` and `await` are not in it |
+| Web back ends, networking | A standard library for the network. For jobs that wait, Zeno has tasks that take turns, and a `task function` that can `wait` in the middle; `async` and `await` are not in it |
 | Data and numerics | Fast arrays and operator overloading |
 | Mobile apps, games | Native code plus platform bindings |
 
@@ -997,6 +997,13 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
     `for reply in Reply.cases { }` walks the cases in the order they
     are written, for an enum whose cases carry nothing. See
     [`docs/enum-numbers.md`](docs/enum-numbers.md) and chapter 69 of
+    [`docs/decisions.md`](docs/decisions.md))
+77. A task that waits (done, for 0.12.0: `task function blink() { ...
+    wait 500 ms ... wait until ready ... }` is one function that the
+    loop of `tasks` runs in steps, each `wait` giving the others their
+    turns, in every build and on a board with no collector. `task`,
+    `wait` and `until` are not taken. See
+    [`docs/tasks.md`](docs/tasks.md) and chapter 71 of
     [`docs/decisions.md`](docs/decisions.md))
 
 What Zeno still does not have, in the order it will be built, with

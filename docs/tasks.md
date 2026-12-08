@@ -53,6 +53,77 @@ that put and the task that gets both reach it there. A task that
 polls a queue takes its items up to one period late; that is the price
 of this form.
 
+## A task that waits: `task function` (0.12.0)
+
+A job that is a sequence in time (on, wait, off, wait; or read, wait
+for the button, act) is easier to read in one function than split
+over several tasks. Write `task` before `function`, and `wait` where
+the job waits:
+
+```zeno
+import tasks
+from board import led, input_pin, either
+
+let button = input_pin(2).interrupt(either)
+
+task function blink(period: ms, times: int) {
+    for turn in range(times) {
+        led.on()
+        wait period
+        led.off()
+        wait period
+    }
+}
+
+task function presses() {
+    var seen = 0
+    while seen < 5 {
+        wait until button.edges() > 0
+        seen += 1
+    }
+    print("pressed", seen, "times")
+    tasks.stop()
+}
+
+blink(250 ms, 1000)
+presses()
+tasks.run()
+```
+
+- A call of a task function runs none of it: it makes the task, a
+  `tasks.Task` (stop and start it as any other), and the loop of
+  `tasks.run()` runs it.
+- `wait 500 ms` gives the other tasks their turns, and the task goes
+  on after the wait, counted from the clock at the `wait`.
+  `wait until condition` gives turns until the condition is true; the
+  loop works it out once in each pass. Each `wait` gives the others a
+  turn, even `wait 0 ms` and a condition that is true already.
+- A task function ends at its last line or at `return`. It gives
+  nothing back.
+- `wait` stands in the task function's own lines: not in a function it
+  calls, not in a function written inside it, not inside `try` or
+  `unsafe`, and in a `for` only over `range(stop)` or
+  `range(start, stop)` (use a `while` for anything else).
+- **What a task keeps across a `wait`:** its parameters, and numbers,
+  sized ints, quantities, `bool`, `str`, lists, dicts and `or none` of
+  these. An object, a pin, a function or a `Resource` declared inside
+  is refused: make it a parameter, or a `let` at the top of the file.
+  **With no collector** a task keeps only numbers, texts, `bool` and
+  `or none` of these (a list is a top-level `let`, or a `tasks.queue`),
+  and a task function cannot make a task of itself.
+- While a `wait until` waits, `tasks.run()` does not return: it ends
+  when `tasks.stop()` is called, or when every task has ended.
+- In `zeno repl` a task function runs as in a file, if it is typed
+  before any name is declared again (the REPL keeps what follows such
+  a name in a block of its own).
+- `task`, `wait` and `until` are not taken: a program's own variables
+  of those names mean what they meant.
+
+The compiler makes each task function into steps on the same loop
+before any engine or build sees it, so it runs alike in `zeno run`,
+every build, a board with no collector, and every `--target` but the
+page (decisions chapter 71).
+
 ## `tasks.when`: the shorter form, where there is a collector
 
 ```zeno
@@ -218,8 +289,8 @@ over the one that comes with Zeno.
 
 ## Left for later
 
-A task that waits in the middle of its function (14.2 of
-[`plan-9-14.md`](plan-9-14.md)); `tasks.when` with no collector, which
+`wait` inside `try`; a task function that keeps an object;
+`tasks.when` with no collector, which
 needs a value two may hold; a task's place used again; a task due on
 every pass; sleeping with the processor stopped until the next
 interrupt; `tasks` on a page; two processors at once.
