@@ -2167,9 +2167,20 @@ fn join(a: &Ty, b: &Ty) -> Ty {
     }
 }
 
-/// The names in `above` that `env` has not declared yet.
+/// The names in `above` that `env` has not declared yet. The copy of a
+/// generic function or class for some types is checked in a scope of
+/// its own that holds only its type parameters (`copy_setting`); the
+/// names above it were declared in the scope around that one.
 fn not_yet(above: &[String], env: &Env) -> Vec<String> {
-    above.iter().filter(|name| env.get_here(name).is_none()).cloned().collect()
+    let only_types = {
+        let variables = env.variables.borrow();
+        !variables.is_empty() && variables.values().all(|variable| matches!(variable.ty, Ty::Alias(_)))
+    };
+    let home = match (only_types, &env.parent) {
+        (true, Some(parent)) => parent.clone(),
+        _ => env.clone(),
+    };
+    above.iter().filter(|name| home.get_here(name).is_none()).cloned().collect()
 }
 
 /// Every name an expression mentions, for `ClassInfo::defaults`. It goes
@@ -16747,6 +16758,17 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             "`size` is declared further down than the first use of `grow`, which needs it. \
              Use `grow` below the line that declares `size`"
         );
+    }
+
+    #[test]
+    fn a_generic_function_may_use_a_variable_declared_above_it() {
+        // The copy for `int` is checked in a scope of its own that holds
+        // `T`; `items` was declared in the scope around it (68.1).
+        let program = "var items: list[int] = []\nfunction add[T](x: T) {\n    items.append(1)\n}\nadd(5)\nprint(items)\n";
+        assert!(errors(program).is_empty(), "{:?}", errors(program));
+        // Called above the line that declares it, it is still refused.
+        let early = "function add[T](x: T) {\n    items.append(1)\n}\nadd(5)\nvar items: list[int] = []\n";
+        assert!(!errors(early).is_empty());
     }
 
     #[test]
