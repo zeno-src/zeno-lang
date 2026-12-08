@@ -493,3 +493,19 @@ begins by reading them.
 
 Each ruling made while the parts are built is written here, with its
 date and its reason, as in `plan-9-14.md`.
+
+### 1. 2026-12-08: the release of 0.9.0 is approved, once it is green
+
+The owner of the language was asked, the day this page was written,
+whether 0.9.0 is released once its checks pass, and answered yes. So
+part 0 does not end with a report and a wait. It ends with the
+release: when steps 1 to 6 are done and every workflow is green on the
+head of `main`, the builder tags that commit `v0.9.0` and pushes the
+tag, reads the release run to its end, and then does what follows
+every release ([`release.md`](release.md)): the history, the recipes
+of the stores, and the website deployed. The first commit of 13.3 sets
+0.10.0, after the tag. The second of the two cases at the end of part
+0, a tag put on R later, no longer comes up.
+
+The approval is for 0.9.0 as part 0 describes it, and for nothing
+after it. 0.10.0 and 0.11.0 are each asked for when they are ready.
