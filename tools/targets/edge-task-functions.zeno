@@ -1,0 +1,158 @@
+# Task functions (decision 71): a function that stops at a `wait` and
+# goes on later, in the loop of `tasks`.
+#
+# Nothing here waits for the machine to be on time. The order of turns
+# is driven by `wait 0 ms`, by conditions and by a queue; what depends
+# on time is checked one way only (never early).
+import tasks
+import time
+
+let log: tasks.Queue[str] = tasks.queue(64)
+
+# Made first, so its condition is worked out before the tasks below
+# take their turns in a pass.
+var ticks = 0
+var asked = 0
+
+# A condition that counts its own calls: it is worked out once in a
+# pass, and the task goes on without working it out again (71.6).
+function third() -> bool {
+    asked += 1
+    return ticks >= 3
+}
+
+task function waiter() {
+    wait until third()
+    print("waiter goes on; asked", asked, "times, at tick", ticks)
+}
+
+task function ticker() {
+    for i in range(5) {
+        ticks += 1
+        wait 0 ms
+    }
+}
+
+# `if`, `else`, `match`, `break` and `continue` across waits, and a
+# variable of each kind kept across them.
+enum Light {
+    Red
+    Amber
+    Green
+}
+
+task function lights(rounds: int) {
+    var light = Light.Red
+    var seen: list[str] = []
+    var count = 0
+    while true {
+        count += 1
+        if count == 2 {
+            continue
+        }
+        match light {
+            case Red {
+                seen.append("red")
+                wait 0 ms
+                light = Light.Green
+            }
+            case Green {
+                seen.append("green")
+                wait 0 ms
+                light = Light.Amber
+            }
+            case Amber {
+                seen.append("amber")
+                light = Light.Red
+            }
+        }
+        if count >= rounds {
+            break
+        } else {
+            wait 0 ms
+        }
+    }
+    print("lights:", seen, count)
+}
+
+# Names that are the compiler's own words inside: none of them meets
+# the program's.
+task function names(going: int) {
+    var at = going
+    var step = "step"
+    var made = 1.5
+    var now = true
+    let first, second = pair()
+    wait 0 ms
+    at += 1
+    print("names:", at, step, made, now, first, second)
+}
+
+function pair() -> (int, str) {
+    return 7, "seven"
+}
+
+# `return` alone ends a task function; one task function that calls
+# another makes a second task, and does not wait for it.
+task function short(n: int) {
+    if n > 1 {
+        print("short", n, "makes another")
+        short(n - 1)
+        return
+    }
+    print("short", n, "ends")
+}
+
+# A `wait` of a time counts from when it is reached: never early.
+task function patient() {
+    let before = time.now()
+    wait 30 ms
+    print("patient waited at least 30 ms:", time.now() - before >= 30 ms)
+}
+
+# Stopped, a task does not go on; started again, its `wait` begins anew.
+var stopped_runs = 0
+task function stoppable() {
+    while true {
+        stopped_runs += 1
+        wait 0 ms
+    }
+}
+
+let first = waiter()
+ticker()
+lights(5)
+names(41)
+short(3)
+patient()
+let paused = stoppable()
+
+# Made after the others: it stops the one above after a turn, and ends
+# the loop when the others are done.
+task function keeper() {
+    wait 0 ms
+    paused.stop()
+    let runs = stopped_runs
+    wait 0 ms
+    wait 0 ms
+    print("a stopped task does not go on:", stopped_runs == runs)
+    paused.start()
+    wait 0 ms
+    wait 0 ms
+    print("started again, it goes on:", stopped_runs > runs)
+    paused.stop()
+    wait until asked > 0 and ticks >= 5
+    wait 60 ms
+    tasks.stop()
+}
+keeper()
+
+tasks.run()
+print("done")
+
+# A program may still have names of its own called `wait` and `task`.
+let wait = 3
+function task(n: int) -> int {
+    return n * wait
+}
+print(task(2))

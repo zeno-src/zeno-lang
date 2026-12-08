@@ -167,6 +167,8 @@ fn stmt(statement: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Return(None) => line("return", depth, out),
         StmtKind::Return(Some(value)) => line(&format!("return {}", expr(value)), depth, out),
         StmtKind::Raise(value) => line(&format!("raise {}", expr(value)), depth, out),
+        StmtKind::Wait { until: false, value } => line(&format!("wait {}", expr(value)), depth, out),
+        StmtKind::Wait { until: true, value } => line(&format!("wait until {}", expr(value)), depth, out),
         StmtKind::Break => line("break", depth, out),
         StmtKind::Continue => line("continue", depth, out),
 

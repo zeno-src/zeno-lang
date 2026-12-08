@@ -273,6 +273,10 @@ pub struct Types {
     /// Each `for line in source` over a `files.Reader`, by where it is
     /// written: `checked` makes it a loop of `read_line` (decision 59.7).
     readers: HashSet<(usize, usize)>,
+    /// What each task function becomes, by where it is written: the
+    /// class and the function that `Program::with_steps` puts in its
+    /// place (decision 71.3).
+    steps: HashMap<(usize, usize), Vec<Stmt>>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -752,6 +756,17 @@ pub fn check_with_types(program: &Program, strict: bool) -> (Vec<Error>, Types) 
 /// statement is checked once.
 pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     let (errors, types) = check_by(&program, rules);
+    // A task function is made into steps first, and the program checked
+    // again, so that what follows works on what the steps hold
+    // (decision 71.3).
+    let (program, errors, types) = match errors.is_empty() && !types.steps.is_empty() {
+        true => {
+            let program = program.with_steps(types.steps);
+            let (errors, types) = check_by(&program, rules);
+            (program, errors, types)
+        }
+        false => (program, errors, types),
+    };
     if !errors.is_empty()
         || (types.fits.is_empty()
             && types.numbered.is_empty()
@@ -2689,6 +2704,11 @@ struct Frame {
     /// For the body of a method: has it taken something out of what
     /// `self` holds? `None` in any other function.
     takes_self: Option<bool>,
+    /// The body of a task function, which may `wait` (decision 71.1).
+    task: bool,
+    /// What a `wait` here would stand inside of and cannot: `try`,
+    /// `unsafe`, a `for` over a list.
+    no_wait: Vec<&'static str>,
 }
 
 /// One argument at a call, with where it is written.
@@ -2774,6 +2794,9 @@ struct Checker {
     /// The number of the file library/tasks.zeno, if it is joined to the
     /// program: its `when` is refused with no collector (decision 68.9).
     tasks_part: Option<usize>,
+    /// Each name the body of the task function being checked declares,
+    /// with its type, once for each time (decision 71.2).
+    task_vars: HashMap<String, Vec<Ty>>,
     /// Does every list and object have one owner, said or not? True for
     /// a build with no collector. See `Rules`.
     one_owner: bool,
@@ -2915,6 +2938,7 @@ impl Checker {
             strict_files: Vec::new(),
             files_part: None,
             tasks_part: None,
+            task_vars: HashMap::new(),
             one_owner: false,
             firmware: false,
             last_round,
@@ -2934,7 +2958,7 @@ impl Checker {
             enums: HashMap::new(),
             types: Types::default(),
             errors: Vec::new(),
-            frames: vec![Frame { declared_return: None, returns: Vec::new(), loops: 0, unsafe_blocks: 0, takes_self: None }],
+            frames: vec![Frame { declared_return: None, returns: Vec::new(), loops: 0, unsafe_blocks: 0, takes_self: None, task: false, no_wait: Vec::new() }],
             raised: vec![Vec::new()],
             owned: Ownership::default(),
             reached: HashMap::new(),
@@ -3217,7 +3241,16 @@ impl Checker {
         }
     }
 
+    /// Notes a name the body of a task function declares, with its type
+    /// (decision 71.2).
+    fn task_declares(&mut self, name: &str, ty: &Ty) {
+        if self.frames.last().is_some_and(|frame| frame.task) {
+            self.task_vars.entry(name.to_string()).or_default().push(ty.clone());
+        }
+    }
+
     fn declare(&mut self, env: &Env, name: &str, ty: Ty, mutable: bool, span: Span) {
+        self.task_declares(name, &ty);
         if !env.declare(name, ty, mutable) {
             self.error(format!("`{name}` is already declared in this block"), span);
         } else {
@@ -5060,7 +5093,9 @@ impl Checker {
             }
             StmtKind::Unsafe(body) => {
                 self.frame().unsafe_blocks += 1;
+                self.frame().no_wait.push("unsafe");
                 let exits = self.block(body, env);
+                self.frame().no_wait.pop();
                 self.frame().unsafe_blocks -= 1;
                 exits
             }
@@ -5123,15 +5158,31 @@ impl Checker {
                     _ => self.loop_variable(&scope, variable, item, span),
                 }
                 self.frame().loops += 1;
+                // A `for` that a `wait` may stand in goes over
+                // `range(stop)` or `range(start, stop)` (71.4).
+                let counts = second.is_none()
+                    && matches!(&iterable.kind, ExprKind::Call { callee, args }
+                        if matches!(&callee.kind, ExprKind::Name(name) if name == "range") && (1..=2).contains(&args.len()));
+                self.frame().no_wait.push(if counts { "" } else { "for" });
                 let entry = self.enter_loop();
                 let exits = self.statements(body, &scope);
                 self.leave_loop(entry, exits);
+                self.frame().no_wait.pop();
                 self.frame().loops -= 1;
                 self.owned.walked.truncate(walks);
                 false
             }
             StmtKind::Match { subject, arms } => self.match_statement(subject, arms, env, span),
-            StmtKind::Try { body, handlers } => self.try_statement(body, handlers, env, span),
+            StmtKind::Try { body, handlers } => {
+                self.frame().no_wait.push("try");
+                let exits = self.try_statement(body, handlers, env, span);
+                self.frame().no_wait.pop();
+                exits
+            }
+            StmtKind::Wait { until, value } => {
+                self.wait(*until, value, env, span);
+                false
+            }
 
             // A test is checked like any block at the top of a file. An
             // error that leaves it fails that test, and is nobody
@@ -5166,6 +5217,13 @@ impl Checker {
                 false
             }
 
+            StmtKind::Return(Some(value)) if self.frame().task => {
+                self.error(
+                    "a task function gives nothing back: a call of it gives the task. `return` alone ends it",
+                    value.span,
+                );
+                true
+            }
             StmtKind::Return(value) => {
                 let declared = self.frame().declared_return.clone();
                 let ty = match value {
@@ -6245,6 +6303,7 @@ impl Checker {
                     }
                     return Covers::Case(index);
                 }
+                self.task_declares(name, subject);
                 if look {
                     *looks = true;
                     scope.declare(name, lent(subject), false);
@@ -6342,6 +6401,189 @@ impl Checker {
         }
     }
 
+    /// What a task function must be, and, once its body is checked, the
+    /// steps it is made into (decisions 71.1 to 71.3).
+    fn task_function(&mut self, decl: &Arc<Function>, params: &[Slot], span: Span) {
+        let name = &decl.name;
+        if !decl.type_params.is_empty() {
+            self.error(format!("a task function is not generic: `{name}` makes one task from what it is given"), span);
+            return;
+        }
+        if decl.return_type.is_some() {
+            self.error(format!("a task function gives nothing back: a call of `{name}` gives the task, a `tasks.Task`"), span);
+            return;
+        }
+        if !decl.raises.is_empty() {
+            self.error(
+                format!(
+                    "a task function declares no error: the loop of `tasks` calls it, and nothing there could catch \
+                     one. Catch it inside `{name}`"
+                ),
+                span,
+            );
+            return;
+        }
+        if self.tasks_part.is_none() {
+            self.error("a task function runs in the loop of `tasks`: write `import tasks` at the top of the file", span);
+            return;
+        }
+        if !self.last_round {
+            return;
+        }
+        let mut vars: HashMap<String, Vec<crate::steps::Keep>> = HashMap::new();
+        for (name, types) in std::mem::take(&mut self.task_vars) {
+            let keeps = types
+                .iter()
+                .map(|ty| match self.kept_as(ty, span) {
+                    Some((ty, start)) => crate::steps::Keep::Kept { ty, start },
+                    None => crate::steps::Keep::Cannot(ty.clone().looked_at().to_string()),
+                })
+                .collect();
+            vars.insert(name, keeps);
+        }
+        let mut fields = Vec::new();
+        for (param, slot) in decl.params.iter().zip(params) {
+            let written = match &param.ty {
+                Some(Type::Take(inner) | Type::Owned(inner)) => Some((**inner).clone()),
+                Some(written) => Some(written.clone()),
+                None => self.written_type(&slot.ty),
+            };
+            match written {
+                Some(ty) => fields.push((param.name.clone(), ty)),
+                None => {
+                    self.error(format!("write the type of `{}`: a task keeps it", param.name), param.at.span().unwrap_or(span));
+                    return;
+                }
+            }
+        }
+        let task = crate::steps::Task { function: decl, params: fields, vars: &vars };
+        match crate::steps::make(&task) {
+            Ok(made) => drop(self.types.steps.insert((decl.span.line, decl.span.col), made)),
+            Err(error) => drop(self.error(error.message, error.span)),
+        }
+    }
+
+    /// A type as it is written, for a field the compiler writes.
+    fn written_type(&self, ty: &Ty) -> Option<Type> {
+        let named = |name: &str, args: Vec<Type>| Type::Named { name: name.to_string(), args: args.into(), at: At::default() };
+        Some(match ty.clone().looked_at() {
+            Ty::Int => named("int", Vec::new()),
+            Ty::Float => named("float", Vec::new()),
+            Ty::F32 => named("f32", Vec::new()),
+            Ty::U64 => named("u64", Vec::new()),
+            Ty::Str => named("str", Vec::new()),
+            Ty::Bool => named("bool", Vec::new()),
+            Ty::Sized(width) => named(width.name, Vec::new()),
+            Ty::Quantity(unit) => named(&unit, Vec::new()),
+            Ty::List(inner) => named("list", vec![self.written_type(&inner)?]),
+            Ty::Fixed(inner, length) => named("list", vec![self.written_type(&inner)?, Type::Length(length)]),
+            Ty::Dict(key, value) => named("dict", vec![self.written_type(&key)?, self.written_type(&value)?]),
+            Ty::Optional(inner) => Type::Optional(Box::new(self.written_type(&inner)?)),
+            Ty::EnumValue(info) if info.origin.is_none() => named(&info.name, Vec::new()),
+            Ty::Instance(class) if class.origin.is_none() => named(&class.name, Vec::new()),
+            _ => return None,
+        })
+    }
+
+    /// For a variable a task keeps: its type as written, and the value
+    /// its field starts as, which no line reads (decision 71.2). `None`
+    /// for a type that has no such value.
+    fn kept_as(&self, ty: &Ty, span: Span) -> Option<(Type, Expr)> {
+        let expr = |kind: ExprKind| Expr { kind, span };
+        let start = match ty.clone().looked_at() {
+            Ty::Int | Ty::U64 | Ty::Sized(_) => expr(ExprKind::Int(0)),
+            Ty::Float | Ty::F32 => expr(ExprKind::Float(0.0)),
+            Ty::Str => expr(ExprKind::Str(String::new())),
+            Ty::Bool => expr(ExprKind::Bool(false)),
+            Ty::Quantity(unit) => expr(ExprKind::Unit { value: Box::new(expr(ExprKind::Int(0))), unit: unit.to_string() }),
+            Ty::List(_) => expr(ExprKind::List(Vec::new())),
+            Ty::Dict(..) => expr(ExprKind::Dict(Vec::new())),
+            Ty::Optional(_) => expr(ExprKind::None),
+            Ty::Fixed(inner, length) => {
+                let (_, zero) = self.kept_as(&inner, span)?;
+                expr(ExprKind::List(vec![zero; length as usize]))
+            }
+            Ty::EnumValue(info) if !info.carries && info.origin.is_none() => {
+                let first = info.cases.borrow().first()?.name.clone();
+                let object = Box::new(expr(ExprKind::Name(info.name.clone())));
+                expr(ExprKind::Field { object, name: first, at: span })
+            }
+            _ => return None,
+        };
+        Some((self.written_type(ty)?, start))
+    }
+
+    /// `wait 500 ms` or `wait until ready`, in a task function
+    /// (decisions 71.1 and 71.5).
+    fn wait(&mut self, until: bool, value: &Expr, env: &Env, span: Span) {
+        if !self.frame().task {
+            let message = if self.frames.iter().any(|frame| frame.task) {
+                "a function written inside a task function cannot `wait`: only the task function's own lines can, \
+                 so that where a task stops is seen in its text. Write the `wait` in the task function"
+            } else {
+                "`wait` stands only in a task function: `task function blink() { ... wait 500 ms ... }`. A function \
+                 that a task function calls runs to its end, so that where a task stops is seen in the task's own text"
+            };
+            self.error(message, span);
+            return;
+        }
+        let inside = self.frame().no_wait.iter().rev().find(|place| !place.is_empty()).copied();
+        match inside {
+            Some("try") => {
+                self.error(
+                    "a `wait` cannot stand inside `try` in this version: the task would leave the `try` at the `wait` \
+                     and come back into it later. Write the `wait` outside, and keep what the `try` found in a variable",
+                    span,
+                );
+            }
+            Some("unsafe") => {
+                self.error(
+                    "a `wait` cannot stand inside `unsafe { }`: the block marks lines that run together. Close the \
+                     block before the `wait`, and open another after it",
+                    span,
+                );
+            }
+            Some(_) => {
+                self.error(
+                    "a `wait` can stand in a `for` over `range(stop)` or `range(start, stop)`, and this `for` goes over \
+                     something else. Count over the places, `for i in range(len(items))`, or use a `while`",
+                    span,
+                );
+            }
+            None => {}
+        }
+        let both = "After `wait` comes a time, as in `wait 500 ms`, or `until` and a condition, as in `wait until ready`";
+        if until {
+            self.raised.push(Vec::new());
+            let ty = self.expr(value, env);
+            let raised = self.raised.pop().unwrap_or_default();
+            if !matches!(ty.clone().looked_at(), Ty::Bool) && !ty.is_loose() {
+                self.error(format!("{both}. This condition is {ty}, not a bool"), value.span);
+            } else if let Some((kind, _)) = raised.first() {
+                self.error(
+                    format!(
+                        "the condition of `wait until` cannot raise an error: the loop works it out, where nothing could \
+                         catch the {kind}. Work it out in the task, inside a `try`, keep what it says in a variable, and \
+                         wait on that"
+                    ),
+                    value.span,
+                );
+            }
+        } else {
+            let ty = self.expr(value, env);
+            match ty.clone().looked_at() {
+                Ty::Quantity(unit) if &*unit == "ms" => {}
+                Ty::Quantity(unit) => {
+                    self.error(format!("{both}. This is a quantity in {unit}: convert it with `.ms`"), value.span);
+                }
+                _ if ty.is_loose() => {}
+                other => {
+                    self.error(format!("{both}. This is {other}"), value.span);
+                }
+            }
+        }
+    }
+
     fn try_statement(&mut self, body: &[Stmt], handlers: &[Handler], env: &Env, span: Span) -> bool {
         // Collect what the body can raise separately, so the handlers can
         // take out what they catch.
@@ -6380,6 +6622,7 @@ impl Checker {
             };
             caught.push(handler.error.as_deref().unwrap_or("Error"));
             if let Some(binding) = &handler.binding {
+                self.task_declares(binding, &error_type);
                 scope.declare(binding, error_type, false);
                 self.placed(&scope, binding, handler.at.span().unwrap_or(span));
             }
@@ -7104,6 +7347,7 @@ impl Checker {
     /// trip.
     fn loop_variable(&mut self, scope: &Env, variable: &str, item: Ty, span: Span) {
         let looks = item.is_look();
+        self.task_declares(variable, &item);
         scope.declare(variable, item, false);
         self.placed(scope, variable, span);
         if let (true, Some(variable)) = (looks, scope.get_here(variable)) {
@@ -7275,6 +7519,7 @@ impl Checker {
             return_type: decl.return_type.clone(),
             raises: decl.raises.clone(),
             body: vec![Stmt { kind: statement, span }],
+            task: false,
             at: At::default(),
         };
         let written = Arc::new(Expr { kind: ExprKind::Function(Arc::new(function)), span });
@@ -7483,7 +7728,13 @@ impl Checker {
         // what is written down. If no return type is written, they see what
         // the last pass worked out, the same way untyped parameters do.
         let return_id: SlotId = (decl_id(span, &decl.name), "->".to_string());
+        // A call of a task function gives the task (decision 71.1).
+        let task_type = decl.task.then(|| match function.env.get("tasks.Task").map(|variable| variable.ty) {
+            Some(Ty::Class(class)) => Ty::Instance(class),
+            _ => Ty::Invalid,
+        });
         let returns_for_now = match &declared_return {
+            _ if task_type.is_some() => task_type.clone().unwrap_or(Ty::Invalid),
             Some(declared) => declared.clone(),
             None => match self.known.get(&return_id).cloned() {
                 Some(key) => self.from_key(&key),
@@ -7570,7 +7821,12 @@ impl Checker {
             loops: 0,
             unsafe_blocks: 0,
             takes_self: function.self_type.as_ref().filter(|_| decl.params.first().is_some_and(|p| p.name == "self")).map(|_| false),
+            task: decl.task,
+            no_wait: Vec::new(),
         });
+        if decl.task {
+            self.task_vars.clear();
+        }
         self.raised.push(Vec::new());
         self.worked_out.push(worked_out);
         // How many mistakes there were before the body was read.
@@ -7593,6 +7849,9 @@ impl Checker {
         self.owned = owned;
         let raised = self.raised.pop().unwrap_or_default();
         let frame = self.frames.pop().expect("the frame pushed above");
+        if decl.task {
+            self.task_function(decl, &params, span);
+        }
 
         let returns = match declared_return {
             Some(declared) => {
@@ -7667,6 +7926,7 @@ impl Checker {
                 returns
             }
         };
+        let returns = task_type.unwrap_or(returns);
 
         // In strict mode, or once a function says what it raises, the list
         // must be complete. Otherwise it is worked out, like a return type.

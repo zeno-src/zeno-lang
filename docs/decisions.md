@@ -22493,10 +22493,13 @@ Waiting` and `private function steps(step: take function(ms, bool) ->
 ms) -> Task`. The call of a task function becomes the object, made
 with its parameters and placeholders, and `tasks.steps(function(now,
 going) { return made.step(now, going) })`. `step(now, true)` goes on
-to the next `wait` and answers its time, `ASKS` for a `wait until`, or
-`OVER`; `step(now, false)` only works out the condition it stands at,
-`HOLDS` or `ASKS`, and is called from `Steps.due`. `HOLDS`, `ASKS` and
-`OVER` are named once, at the top of the part. The join adds `steps`
+to the next `wait` and answers its time, `asks()` for a `wait until`,
+or `over()`; `step(now, false)` only works out the condition it stands
+at, `holds()` or `asks()`, and is called from `Steps.due`. The three
+are private functions named once, at the top of the part: functions
+and not `let`s, since a part's `let`s come into every program that
+imports it, and a program with no task function must have nothing of
+them. The join adds `steps`
 when the program has a task function, and a task function without
 `import tasks` is refused.
 

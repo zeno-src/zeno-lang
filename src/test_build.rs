@@ -89,6 +89,7 @@ pub fn with_tests(mut program: Program, only: Option<&str>) -> Result<(Program, 
             // Whatever the test raises leaves it, and fails it.
             raises: vec!["Error".to_string()],
             body,
+            task: false,
             at: ast::At::default(),
         };
         functions.push(Stmt { kind: StmtKind::Function(Arc::new(function)), span });

@@ -534,6 +534,13 @@ impl Loader<'_> {
                 self.reached.members = renamer.members.take();
             }
             named.append(&mut renamer.names.used);
+            // A task function of the program is made into a call of
+            // `tasks.steps`, and its `wait`s into calls of `tasks.waited`,
+            // after this (decision 71.3): what they need is joined.
+            let tasks = unit.program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.task));
+            if !is_part && tasks {
+                named.extend(["tasks.steps", "tasks.waited", "tasks.holds", "tasks.asks", "tasks.over"].map(String::from));
+            }
             errors.extend(renamer.errors);
             // The imports of files have done their work. So has the
             // import of a module that is all written in Zeno, and of a
@@ -1332,7 +1339,7 @@ impl<'a> Renamer<'a> {
                     }
                 }
             }
-            StmtKind::Expr(expr) | StmtKind::Raise(expr) => self.expr(expr),
+            StmtKind::Expr(expr) | StmtKind::Raise(expr) | StmtKind::Wait { value: expr, .. } => self.expr(expr),
             StmtKind::Return(value) => value.iter_mut().for_each(|value| self.expr(value)),
 
             StmtKind::Function(function) => {

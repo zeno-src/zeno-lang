@@ -258,6 +258,7 @@ impl Program {
             return_type: None,
             raises: Vec::new(),
             body: Vec::new(),
+            task: false,
             at: At::default(),
         };
         let resource = Class {
@@ -451,6 +452,25 @@ impl Program {
     /// of cases, which it knows already, and each use is a new list. A
     /// function, and not the list in place, so that an enum with no
     /// cases gives a `list[Reply]` that is empty, with its type.
+    /// Each task function, in the place it is written, made into the
+    /// class and the function that the checker wrote for it
+    /// (`steps.rs`, decision 71.3).
+    pub fn with_steps(mut self, mut steps: HashMap<(usize, usize), Vec<Stmt>>) -> Program {
+        let statements = std::mem::take(&mut self.statements);
+        for statement in statements {
+            match &statement.kind {
+                StmtKind::Function(function) if function.task => {
+                    match steps.remove(&(function.span.line, function.span.col)) {
+                        Some(made) => self.statements.extend(made),
+                        None => self.statements.push(statement),
+                    }
+                }
+                _ => self.statements.push(statement),
+            }
+        }
+        self
+    }
+
     pub fn with_cases(mut self, cases: &HashMap<(usize, usize), String>, enums: &HashSet<(usize, usize)>) -> Program {
         if cases.is_empty() {
             return self;
@@ -505,6 +525,7 @@ fn cases_function(decl: &Enum, span: Span) -> Stmt {
             return_type: Some(returns),
             raises: Vec::new(),
             body: vec![Stmt { kind: StmtKind::Return(Some(expr(ExprKind::List(items)))), span }],
+            task: false,
             at: At::default(),
         })),
         span,
@@ -540,6 +561,7 @@ fn number_functions(decl: &Enum, span: Span) -> Vec<Stmt> {
             return_type: Some(returns),
             raises: Vec::new(),
             body,
+            task: false,
             at: At::default(),
         })),
         span,
@@ -661,6 +683,11 @@ pub enum StmtKind {
     /// `assert raises ValueError { ... }`: the block must raise that.
     AssertRaises { error: String, body: Block },
 
+    /// `wait 500 ms` (until: false) or `wait until ready` (until: true),
+    /// in a task function only (decision 71.1). The checker rewrites
+    /// every task function into steps, so no engine meets it.
+    Wait { until: bool, value: Expr },
+
     Return(Option<Expr>),
     Raise(Expr),
     Break,
@@ -728,6 +755,9 @@ pub struct Function {
     /// Where `name` is written (13.6). `span` is where a mistake in the
     /// first line is shown, which is not always the name.
     pub at: At,
+    /// `task function blink(period: ms)`: a call makes a task, and the
+    /// body may `wait` (decision 71.1).
+    pub task: bool,
 }
 
 /// One type parameter: `T`, or `T is Ordered`, which asks that what
@@ -930,7 +960,7 @@ fn fresh_block(block: &mut Block, visit: &mut dyn FnMut(Node)) {
                 }
                 fresh_expr(value, visit);
             }
-            StmtKind::Expr(expr) | StmtKind::Raise(expr) => fresh_expr(expr, visit),
+            StmtKind::Expr(expr) | StmtKind::Raise(expr) | StmtKind::Wait { value: expr, .. } => fresh_expr(expr, visit),
             StmtKind::Return(value) => value.iter_mut().for_each(|value| fresh_expr(value, visit)),
             StmtKind::Function(function) => *function = Arc::new(function.fresh_with(visit)),
             StmtKind::Class(class) => *class = class.fresh_with(visit),

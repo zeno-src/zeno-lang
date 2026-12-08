@@ -69,6 +69,7 @@ mod parser;
 mod printer;
 mod registry;
 mod repl;
+mod steps;
 mod test_build;
 mod token;
 mod units;

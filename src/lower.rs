@@ -964,6 +964,7 @@ impl Lowerer {
                 }
                 out.push(Stmt::Return(value));
             }
+            StmtKind::Wait { .. } => unreachable!("the checker makes every task function into steps (decision 71.4)"),
             StmtKind::Raise(value) => {
                 let value = self.expr(value, out)?;
                 out.push(Stmt::Raise { value, line: at });
@@ -1309,6 +1310,7 @@ impl Lowerer {
                         return_type: None,
                         raises: Vec::new(),
                         body,
+                        task: false,
                         at: ast::At::default(),
                     };
                     Some(self.function(&decl)?)
