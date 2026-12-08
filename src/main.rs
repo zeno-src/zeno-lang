@@ -71,6 +71,7 @@ mod registry;
 mod test_build;
 mod token;
 mod units;
+mod uses;
 mod value;
 mod vm;
 #[cfg(target_arch = "wasm32")]

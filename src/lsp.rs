@@ -35,6 +35,7 @@ use crate::lexer;
 use crate::modules;
 use crate::package;
 use crate::token::{Span, Token, TokenKind};
+use crate::uses;
 
 // ---------------------------------------------------------------- The server
 
@@ -91,6 +92,11 @@ impl Server {
                             ("documentFormattingProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
                             ("hoverProvider", Json::Bool(true)),
+                            // Every use of a name, and renaming it, with
+                            // a refusal shown before a new name is typed
+                            // (13.6).
+                            ("referencesProvider", Json::Bool(true)),
+                            ("renameProvider", Json::object([("prepareProvider", Json::Bool(true))])),
                             // Asked for after a dot as well as by the
                             // editor's own key; nothing is left to work
                             // out later for one item.
@@ -175,6 +181,40 @@ impl Server {
                     // Not a name, or one that comes with Zeno.
                     _ => Json::Null,
                 })
+            }
+            // "Where is this name used?" (13.6)
+            "textDocument/references" => {
+                let with_declaration = params.at(&["context", "includeDeclaration"]) != Some(&Json::Bool(false));
+                let found = self.at_position(params).and_then(|(starts, place)| uses::Record::of(&starts.borrow()).at(&place));
+                let places: Vec<Json> = match found {
+                    Some(Ok(thing)) => {
+                        let declared = thing.declarations.iter().filter(|_| with_declaration);
+                        declared.chain(&thing.uses).filter_map(|place| self.location(place, &thing.name)).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                answer(Json::List(places))
+            }
+            // "May this be renamed?", before a new name is typed, and then
+            // "rename it". A refusal is an error the editor shows.
+            "textDocument/prepareRename" | "textDocument/rename" => {
+                let Some((starts, place)) = self.at_position(params) else { return answer(Json::Null) };
+                let starts = starts.borrow();
+                let new = params.get("newName").and_then(Json::as_str);
+                let result = match (method, new) {
+                    ("textDocument/rename", Some(new)) => uses::rename(&starts, &place, new).map(|edits| self.workspace_edit(&edits)),
+                    ("textDocument/rename", None) => Err("a rename needs a new name".to_string()),
+                    _ => uses::prepare(&uses::Record::of(&starts), &place).map(|thing| {
+                        let covers = |at: &&uses::Place| at.path == place.path && at.line == place.line && at.col <= place.col;
+                        let at = thing.places().filter(covers).max_by_key(|at| at.col).cloned().unwrap_or(place.clone());
+                        Json::object([("range", self.range_of(&at, &thing.name)), ("placeholder", Json::text(thing.name.clone()))])
+                    }),
+                };
+                match (result, id) {
+                    (Ok(result), _) => answer(result),
+                    (Err(why), Some(id)) => vec![refusal(id, &why)],
+                    (Err(_), None) => Vec::new(),
+                }
             }
             // "What can stand here?" (13.5)
             "textDocument/completion" => {
@@ -369,6 +409,140 @@ impl Server {
         });
         Some(Meaning { written: word.clone(), ty: found.ty.clone(), declared })
     }
+}
+
+/// What `uses.rs` is given to load a program from: its folder, its
+/// starts, and how a file is read. Built by `Server::at_position`.
+struct Loading<'a> {
+    folder: PathBuf,
+    starts: Vec<String>,
+    read: Box<dyn Fn(&str) -> Option<String> + 'a>,
+}
+
+impl<'a> Loading<'a> {
+    fn borrow(&self) -> uses::Starts<'_> {
+        uses::Starts { folder: &self.folder, starts: self.starts.clone(), read: &*self.read }
+    }
+}
+
+impl Server {
+    /// The program a file belongs to, and the place an editor's request
+    /// names in it: `position` in the file `textDocument`.
+    fn at_position(&self, params: &Json) -> Option<(Loading<'_>, uses::Place)> {
+        let path = params.at(&["textDocument", "uri"]).and_then(Json::as_str).and_then(path_of)?;
+        let line = params.at(&["position", "line"]).and_then(Json::as_usize)?;
+        let character = params.at(&["position", "character"]).and_then(Json::as_usize)?;
+        let text: Vec<char> = self.read(&path)?.lines().nth(line)?.chars().collect();
+        let place = uses::Place { path: path.clone(), line: line + 1, col: 1 + chars_in(&text, character) };
+        let folder = self.folder_of(&path);
+        let starts = self.starts(&folder, &path);
+        Some((Loading { folder, starts, read: Box::new(move |path: &str| self.read(path)) }, place))
+    }
+
+    /// The files a program is loaded from, to find every use of a name
+    /// (13.6, point 1): the `main.zeno` of its folder; in a package, which
+    /// has none, every file of the folder; the file the editor asks
+    /// about; and every file of the program that holds a test, so that a
+    /// name used in a test is seen (plan Changes 7.5).
+    fn starts(&self, folder: &Path, path: &str) -> Vec<String> {
+        let mut starts = Vec::new();
+        let files = self.files_in(folder);
+        let main = modules::shown(&folder.join("main.zeno"));
+        if self.read(&main).is_some() {
+            starts.push(main);
+        } else if self.read(&modules::shown(&folder.join(package::FILE))).is_some() {
+            starts.extend(files.iter().cloned());
+        }
+        starts.push(path.to_string());
+        for file in &files {
+            let tests = self.read(file).and_then(|text| lexer::lex(&text).ok()).is_some_and(|tokens| {
+                tokens.windows(2).any(|pair| {
+                    matches!(&pair[0].kind, TokenKind::Ident(word) if word == "test")
+                        && pair[0].span.col == 1
+                        && matches!(pair[1].kind, TokenKind::Str { .. })
+                })
+            });
+            if tests {
+                starts.push(file.clone());
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        starts.retain(|start| seen.insert(start.clone()));
+        starts
+    }
+
+    /// Every `.zeno` file of a program's folder and the folders inside it,
+    /// open or on the disk, but for the packages it needs.
+    fn files_in(&self, folder: &Path) -> Vec<String> {
+        let mut files: Vec<String> = Vec::new();
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(here) = folders.pop() {
+            let Ok(entries) = std::fs::read_dir(&here) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if path.is_dir() && !name.starts_with('.') && !(here == folder && name == package::FOLDER) {
+                    folders.push(path);
+                } else if name.ends_with(".zeno") {
+                    files.push(modules::shown(&path));
+                }
+            }
+        }
+        let inside = modules::shown(folder);
+        let packages = modules::shown(&folder.join(package::FOLDER));
+        for path in self.open.keys() {
+            let below = path.strip_prefix(&inside).is_some_and(|rest| rest.starts_with('/'));
+            if below && !path.starts_with(&format!("{packages}/")) && !files.contains(path) {
+                files.push(path.clone());
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// A place as the protocol gives one: the line and character counted
+    /// from 0, and a character in UTF-16.
+    fn range_of(&self, place: &uses::Place, name: &str) -> Json {
+        let text: Vec<char> = self.read(&place.path).and_then(|text| text.lines().nth(place.line - 1).map(|line| line.chars().collect())).unwrap_or_default();
+        let utf16 = |upto: usize| text.iter().take(upto).map(|c| c.len_utf16()).sum::<usize>();
+        let from = place.col - 1;
+        let to = from + name.chars().count();
+        range(place.line - 1, utf16(from), place.line - 1, utf16(to))
+    }
+
+    fn location(&self, place: &uses::Place, name: &str) -> Option<Json> {
+        // A file of the library written in Zeno is inside `zeno`, and an
+        // editor has no such file to open.
+        if crate::library::PARTS.iter().any(|part| part.path == place.path) {
+            return None;
+        }
+        let uri = self.uris.get(&place.path).cloned().unwrap_or_else(|| uri_of(&place.path));
+        Some(Json::object([("uri", Json::text(uri)), ("range", self.range_of(place, name))]))
+    }
+
+    /// The edits of a rename, file by file, as the editor makes them.
+    fn workspace_edit(&self, edits: &[uses::Edit]) -> Json {
+        let mut by_file: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+        for edit in edits {
+            let uri = self.uris.get(&edit.at.path).cloned().unwrap_or_else(|| uri_of(&edit.at.path));
+            let old: String = std::iter::repeat('x').take(edit.old).collect();
+            by_file
+                .entry(uri)
+                .or_default()
+                .push(Json::object([("range", self.range_of(&edit.at, &old)), ("newText", Json::text(edit.new.clone()))]));
+        }
+        Json::object([("changes", Json::Object(by_file.into_iter().map(|(uri, edits)| (uri, Json::List(edits))).collect()))])
+    }
+}
+
+/// The answer to a request that is refused, with the reason, which the
+/// editor shows.
+fn refusal(id: &Json, why: &str) -> Json {
+    Json::object([
+        ("jsonrpc", Json::text("2.0")),
+        ("id", id.clone()),
+        ("error", Json::object([("code", Json::Number(-32803.0)), ("message", Json::text(why))])),
+    ])
 }
 
 impl Server {
@@ -717,10 +891,12 @@ mod tests {
         let can = reply[0].at(&["result", "capabilities"]).unwrap();
         assert_eq!(can.at(&["textDocumentSync", "change"]).and_then(Json::as_usize), Some(1));
         assert_eq!(can.get("documentFormattingProvider"), Some(&Json::Bool(true)));
+        assert_eq!(can.get("referencesProvider"), Some(&Json::Bool(true)));
+        assert_eq!(can.at(&["renameProvider", "prepareProvider"]), Some(&Json::Bool(true)));
         assert_eq!(server.workspace, Some(PathBuf::from("/work")));
         // A notification gets no answer. A request it does not know gets told so.
         assert_eq!(server.handle(&message(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#)), []);
-        let unknown = server.handle(&message(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{}}"#));
+        let unknown = server.handle(&message(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/codeLens","params":{}}"#));
         assert_eq!(unknown[0].at(&["error", "code"]), Some(&Json::Number(-32601.0)));
         let stop = server.handle(&message(r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#));
         assert_eq!(stop[0].get("result"), Some(&Json::Null));
@@ -899,6 +1075,350 @@ mod tests {
         assert_eq!(ask(&mut server, "textDocument/definition", "main.zeno", 1, "let"), Json::Null);
         assert_eq!(ask(&mut server, "textDocument/definition", "main.zeno", 5, "print"), Json::Null);
         assert_eq!(ask(&mut server, "textDocument/definition", "main.zeno", 5, "shapes"), Json::Null);
+    }
+
+    /// Rename the name at `word` on line `line` of the open file `name`
+    /// to `new` (13.6): the texts of the files after the edits the
+    /// server answered with, made as an editor makes them, or the
+    /// refusal. The server's open files are changed too.
+    fn rename(server: &mut Server, name: &str, line: usize, word: &str, new: &str) -> Result<BTreeMap<String, String>, String> {
+        let at = |server: &mut Server, method: &str| {
+            let path = format!("/work/{name}");
+            let text = server.open[&path].lines().nth(line).unwrap().to_string();
+            let col = text.find(word).unwrap_or_else(|| panic!("`{word}` is not on line {line}"));
+            let character: usize = text[..col].chars().map(char::len_utf16).sum::<usize>() + 1;
+            let mut params = vec![
+                ("textDocument".to_string(), Json::object([("uri", Json::text(format!("file:///work/{name}")))])),
+                ("position".to_string(), Json::object([("line", Json::number(line)), ("character", Json::number(character))])),
+            ];
+            if method == "textDocument/rename" {
+                params.push(("newName".to_string(), Json::text(new)));
+            }
+            let reply = server.handle(&Json::object([
+                ("jsonrpc", Json::text("2.0")),
+                ("id", Json::number(4)),
+                ("method", Json::text(method)),
+                ("params", Json::Object(params)),
+            ]));
+            match reply[0].get("error") {
+                Some(error) => Err(error.get("message").and_then(Json::as_str).unwrap().to_string()),
+                None => Ok(reply[0].get("result").cloned().unwrap()),
+            }
+        };
+        // The refusal is the same before the new name is typed, but for
+        // what depends on the new name.
+        let prepared = at(server, "textDocument/prepareRename");
+        let answer = at(server, "textDocument/rename");
+        if let (Err(first), Err(why)) = (&prepared, &answer) {
+            assert_eq!(first, why);
+        }
+        let Json::Object(changes) = answer?.get("changes").cloned().unwrap() else { panic!("no changes") };
+        assert!(prepared.is_ok());
+        let mut texts = BTreeMap::new();
+        for (uri, edits) in changes {
+            let path = path_of(&uri).unwrap();
+            let mut lines: Vec<Vec<char>> = server.read(&path).unwrap().split('\n').map(|line| line.chars().collect()).collect();
+            let mut edits: Vec<(usize, usize, usize, String)> = edits
+                .as_list()
+                .unwrap()
+                .iter()
+                .map(|edit| {
+                    let number = |end: &str, what: &str| edit.at(&["range", end, what]).and_then(Json::as_usize).unwrap();
+                    assert_eq!(number("start", "line"), number("end", "line"));
+                    let text = edit.get("newText").and_then(Json::as_str).unwrap().to_string();
+                    (number("start", "line"), number("start", "character"), number("end", "character"), text)
+                })
+                .collect();
+            edits.sort_by_key(|(line, from, ..)| std::cmp::Reverse((*line, *from)));
+            for (line, from, to, text) in edits {
+                // The texts of these tests have no character that counts
+                // as two.
+                lines[line].splice(from..to, text.chars());
+            }
+            let text = lines.iter().map(|line| line.iter().collect::<String>()).collect::<Vec<_>>().join("\n");
+            server.open.insert(path.clone(), text.clone());
+            texts.insert(path.trim_start_matches("/work/").to_string(), text);
+        }
+        Ok(texts)
+    }
+
+    /// What the program of the open `main.zeno` prints.
+    fn printed(server: &Server) -> String {
+        let read = |path: &str| server.read(path);
+        let loaded = modules::load_in(Path::new("/work"), "/work/main.zeno", server.open["/work/main.zeno"].clone(), &read);
+        let program = loaded.program.unwrap_or_else(|errors| panic!("{errors:?}"));
+        let (output, result) = crate::interpreter::run_with(&program, true, crate::value::testing::outside());
+        result.unwrap();
+        output
+    }
+
+    /// Every use of a name, from the name or from a use (13.6).
+    fn uses_of(server: &mut Server, name: &str, line: usize, word: &str) -> Vec<(String, usize, usize)> {
+        let path = format!("/work/{name}");
+        let text = server.open[&path].lines().nth(line).unwrap().to_string();
+        let character = text.find(word).unwrap_or_else(|| panic!("`{word}` is not on line {line}")) + 1;
+        let reply = server.handle(&message(&format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"textDocument/references","params":{{"textDocument":{{"uri":"file:///work/{name}"}},"position":{{"line":{line},"character":{character}}},"context":{{"includeDeclaration":true}}}}}}"#
+        )));
+        let mut found: Vec<(String, usize, usize)> =
+            reply[0].get("result").and_then(Json::as_list).unwrap().iter().map(points_to).map(|(uri, line, at)| (uri.trim_start_matches("file:///work/").to_string(), line, at)).collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_function_of_a_module_is_renamed_in_every_file_that_uses_it() {
+        let mut server = Server::default();
+        open(&mut server, "shapes.zeno", "function area(side: int) -> int {\n    return side * side\n}\n");
+        open(&mut server, "report.zeno", "from shapes import area\nfunction show() {\n    print(area(3), f\"{area(4)} big\")\n}\n");
+        open(&mut server, "main.zeno", "import shapes\nimport report\nprint(shapes.area(2))\nreport.show()\n");
+        let before = printed(&server);
+        // Asked from the module's own file, which nothing would load.
+        let uses = uses_of(&mut server, "shapes.zeno", 0, "area");
+        let want = |list: &[(&str, usize, usize)]| list.iter().map(|(file, line, at)| (file.to_string(), *line, *at)).collect::<Vec<_>>();
+        assert_eq!(uses, want(&[("main.zeno", 2, 13), ("report.zeno", 0, 19), ("report.zeno", 2, 10), ("report.zeno", 2, 22), ("shapes.zeno", 0, 9)]));
+        let texts = rename(&mut server, "shapes.zeno", 0, "area", "surface").unwrap();
+        assert_eq!(texts["shapes.zeno"], "function surface(side: int) -> int {\n    return side * side\n}\n");
+        assert_eq!(texts["report.zeno"], "from shapes import surface\nfunction show() {\n    print(surface(3), f\"{surface(4)} big\")\n}\n");
+        assert_eq!(texts["main.zeno"], "import shapes\nimport report\nprint(shapes.surface(2))\nreport.show()\n");
+        assert_eq!(printed(&server), before);
+    }
+
+    #[test]
+    fn every_kind_of_place_a_name_stands_is_renamed() {
+        let mut server = Server::default();
+        let source = "\
+interface Shape {
+    function area(self) -> float
+}
+class Box is Shape {
+    side: float
+    function area(self) -> float {
+        return self.side * self.side
+    }
+}
+class Disc is Shape {
+    radius: float
+    function area(self) -> float {
+        return 3.0 * self.radius * self.radius
+    }
+}
+enum Light {
+    Red
+    Blink(times: int)
+}
+function make(side: float, light: Light) -> Shape {
+    match light {
+        case Red {
+            print(\"red\")
+        }
+        case Blink(n) {
+            print(f\"{n} times\")
+        }
+    }
+    return Box(side=side)
+}
+let shapes: list[Shape] = [make(side=2.0, light=Blink(times=3)), Disc(1.0)]
+for shape in shapes {
+    print(shape.area())
+}
+let b = Box(1.0)
+print(b.area(), b.side, f\"{b.side} wide\")
+try {
+    print([1][3])
+} except IndexError as problem {
+    print(problem)
+}
+test \"a box\" {
+    assert Box(side=2.0).side == 2.0
+}
+";
+        open(&mut server, "main.zeno", source);
+        let before = printed(&server);
+        let renamed = |server: &mut Server, line: usize, word: &str, new: &str| {
+            let texts = rename(server, "main.zeno", line, word, new).unwrap_or_else(|why| panic!("{word}: {why}"));
+            texts["main.zeno"].clone()
+        };
+        // An interface: its type in `is`, `-> Shape` and `list[Shape]`.
+        let text = renamed(&mut server, 0, "Shape", "Figure");
+        assert_eq!(text.matches("Figure").count(), 5);
+        assert!(!text.contains("Shape"));
+        // The function of the interface, from a class's: in the
+        // interface, both classes and every use through either.
+        let text = renamed(&mut server, 5, "area", "size");
+        assert_eq!(text.matches("size(").count(), 5);
+        assert!(!text.contains("area"));
+        // A field: its declaration, `self.side`, a named argument, an
+        // f-string and a test.
+        let text = renamed(&mut server, 4, "side", "edge");
+        assert!(text.contains("    edge: float\n") && text.contains("self.edge * self.edge"));
+        assert!(text.contains("Box(edge=side)") && text.contains("b.edge, f\"{b.edge} wide\"") && text.contains("Box(edge=2.0).edge"));
+        // A parameter, by its value and by its name in a call.
+        let text = renamed(&mut server, 19, "side", "length");
+        assert!(text.contains("make(length: float") && text.contains("Box(edge=length)") && text.contains("make(length=2.0"));
+        // An enum, a case in a `match`, what a case carries, and what a
+        // pattern binds, also in an f-string.
+        let text = renamed(&mut server, 15, "Light", "Lamp");
+        assert!(text.contains("enum Lamp {") && text.contains("light: Lamp)"));
+        let text = renamed(&mut server, 17, "Blink", "Flash");
+        assert!(text.contains("    Flash(times: int)") && text.contains("case Flash(n)") && text.contains("light=Flash(times=3)"));
+        let text = renamed(&mut server, 17, "times", "count");
+        assert!(text.contains("Flash(count: int)") && text.contains("Flash(count=3)"));
+        let text = renamed(&mut server, 24, "(n", "how_many");
+        assert!(text.contains("case Flash(how_many)") && text.contains("f\"{how_many} times\""));
+        // The variable of a loop, `except ... as`, a `let`.
+        let text = renamed(&mut server, 31, "shape", "each");
+        assert!(text.contains("for each in shapes {\n    print(each.size())"));
+        let text = renamed(&mut server, 38, "problem", "what");
+        assert!(text.contains("as what {\n    print(what)"));
+        let text = renamed(&mut server, 34, " b ", "box");
+        assert!(text.contains("let box = Box(1.0)\nprint(box.size(), box.edge, f\"{box.edge} wide\")"));
+        assert_eq!(printed(&server), before);
+    }
+
+    #[test]
+    fn a_rename_that_cannot_be_whole_is_refused() {
+        let mut server = Server::default();
+        let source = "\
+import math
+function first[T](items: list[T]) -> T {
+    return items[0]
+}
+let count = 3
+function twice(n: int) -> int {
+    let doubled = n * 2
+    return doubled
+}
+let total = count + twice(count)
+print(f\"{total} {count}\", math.sqrt(4.0), first([1]))
+";
+        open(&mut server, "main.zeno", source);
+        let refused = |server: &mut Server, line: usize, word: &str, new: &str| rename(server, "main.zeno", line, word, new).unwrap_err();
+        assert_eq!(refused(&mut server, 1, "[T", "Item"), "this is a type parameter, and renaming one is left for later");
+        assert!(refused(&mut server, 4, "count", "let").contains("is not a name"));
+        assert!(refused(&mut server, 4, "count", "two words").contains("is not a name"));
+        // `doubled` becomes `n`: the parameter is hidden.
+        let why = refused(&mut server, 6, "doubled", "n");
+        assert!(why.contains("would"), "{why}");
+        // `count` becomes `total`: declared already at the top.
+        let why = refused(&mut server, 4, "count", "total");
+        assert!(why.contains("would"), "{why}");
+        assert!(refused(&mut server, 10, "sqrt", "root").contains("comes with Zeno"));
+        assert!(refused(&mut server, 10, "print", "show").contains("comes with Zeno"));
+        // A program with a mistake is not renamed.
+        open(&mut server, "main.zeno", "let count = 3\nprint(count + \"a\")\n");
+        assert!(refused(&mut server, 0, "count", "number").starts_with("the program has a mistake"));
+    }
+
+    /// `let count = count_of(count)` inside a function whose parameter
+    /// `count` is hidden: only the name the `let` declares moves, and the
+    /// uses of what it hides stay.
+    #[test]
+    fn only_the_name_that_is_renamed_moves() {
+        let mut server = Server::default();
+        let source = "\
+function count_of(count: int) -> int {
+    return count + 1
+}
+function run(count: int) -> int {
+    let total = count_of(count)
+    return total
+}
+print(run(2))
+";
+        open(&mut server, "main.zeno", source);
+        let texts = rename(&mut server, "main.zeno", 4, "total", "count_now").unwrap();
+        assert_eq!(texts["main.zeno"], source.replace("total", "count_now"));
+        let texts = rename(&mut server, "main.zeno", 3, "count", "n").unwrap();
+        assert!(texts["main.zeno"].contains("function run(n: int) -> int {\n    let count_now = count_of(n)\n"));
+        assert!(texts["main.zeno"].starts_with("function count_of(count: int) -> int {\n    return count + 1\n"));
+        let texts = rename(&mut server, "main.zeno", 0, "count_of", "plus_one").unwrap();
+        assert!(texts["main.zeno"].contains("let count_now = plus_one(n)"));
+        assert_eq!(printed(&server), "3\n");
+    }
+
+    /// A package has no `main`: each of its files is a start, and a name
+    /// used only in another file's test is found and renamed. A name a
+    /// program takes from a package it needs is the package's to rename.
+    #[test]
+    fn a_package_and_a_test_in_another_file() {
+        let folder = std::env::temp_dir().join(format!("zeno-rename-{}", std::process::id()));
+        let tools = folder.join("tools");
+        let program = folder.join("program");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(&program).unwrap();
+        std::fs::write(tools.join("zeno.package"), "package tools\n").unwrap();
+        std::fs::write(tools.join("numbers.zeno"), "function twice(n: int) -> int {\n    return n * 2\n}\n").unwrap();
+        std::fs::write(tools.join("more.zeno"), "from numbers import twice\n\ntest \"twice\" {\n    assert twice(2) == 4\n}\n").unwrap();
+        std::fs::write(program.join("zeno.package"), "package app\n\nneeds tools in \"../tools\"\n").unwrap();
+        std::fs::write(program.join("main.zeno"), "import tools.numbers\nprint(tools.numbers.twice(3))\n").unwrap();
+        let path = |file: &std::path::Path| modules::shown(file);
+        let mut server = Server::default();
+        let open_file = |server: &mut Server, file: &std::path::Path| {
+            let text = std::fs::read_to_string(file).unwrap();
+            server.handle(&Json::object([
+                ("jsonrpc", Json::text("2.0")),
+                ("method", Json::text("textDocument/didOpen")),
+                ("params", Json::object([("textDocument", Json::object([("uri", Json::text(uri_of(&path(file)))), ("text", Json::text(text))]))])),
+            ]));
+        };
+        let ask = |server: &mut Server, file: &std::path::Path, line: usize, character: usize, new: &str| {
+            server.handle(&Json::object([
+                ("jsonrpc", Json::text("2.0")),
+                ("id", Json::number(6)),
+                ("method", Json::text("textDocument/rename")),
+                (
+                    "params",
+                    Json::object([
+                        ("textDocument", Json::object([("uri", Json::text(uri_of(&path(file))))])),
+                        ("position", Json::object([("line", Json::number(line)), ("character", Json::number(character))])),
+                        ("newName", Json::text(new)),
+                    ]),
+                ),
+            ]))
+            .remove(0)
+        };
+        open_file(&mut server, &tools.join("numbers.zeno"));
+        let answer = ask(&mut server, &tools.join("numbers.zeno"), 0, 10, "double");
+        let changes = answer.at(&["result", "changes"]).cloned().unwrap_or_else(|| panic!("{answer:?}"));
+        let Json::Object(files) = changes else { panic!() };
+        let mut changed: Vec<(String, usize)> = files.iter().map(|(uri, edits)| (path_of(uri).unwrap(), edits.as_list().unwrap().len())).collect();
+        changed.sort();
+        assert_eq!(changed, [(path(&tools.join("more.zeno")), 2), (path(&tools.join("numbers.zeno")), 1)]);
+        // From the program that needs the package: the package's own.
+        open_file(&mut server, &program.join("main.zeno"));
+        let answer = ask(&mut server, &program.join("main.zeno"), 1, 22, "double");
+        let why = answer.at(&["error", "message"]).and_then(Json::as_str).unwrap_or_else(|| panic!("{answer:?}"));
+        assert!(why.contains("a package this program needs"), "{why}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_told_apart_or_comes_with_zeno_is_refused() {
+        let mut server = Server::default();
+        let source = "\
+owned class Lock is Resource {
+    function release(self) {
+        print(\"open\")
+    }
+}
+class Point {
+    x: int
+}
+let x = 3
+let p = Point(4)
+print(f\"{x} and {p.x}\")
+";
+        open(&mut server, "main.zeno", source);
+        let why = rename(&mut server, "main.zeno", 1, "release", "free").unwrap_err();
+        assert!(why.contains("`Resource`"), "{why}");
+        // `x` and the field `.x` stand in one f-string.
+        let why = rename(&mut server, "main.zeno", 8, " x", "y").unwrap_err();
+        assert!(why.contains("f-string on line 11"), "{why}");
+        let why = rename(&mut server, "main.zeno", 6, " x:", "y").unwrap_err();
+        assert!(why.contains("f-string on line 11"), "{why}");
+        // Every use is still listed, the string's by the string.
+        assert_eq!(uses_of(&mut server, "main.zeno", 8, " x").len(), 2);
     }
 
     #[test]
