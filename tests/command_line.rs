@@ -142,7 +142,7 @@ fn check_firmware_says_what_build_firmware_says() {
     let (ok, printed) = zeno(&dir, &["check", "--firmware", "home.zeno"]);
     assert!(!ok);
     assert!(printed.contains("a firmware build cannot use `program.environment`"), "{printed}");
-    assert!(printed.ends_with("1 error found. Nothing was run.\n"), "{printed}");
+    assert!(printed.ends_with("\n1 error found.\n"), "{printed}");
     let (ok, built) = zeno(&dir, &["build", "--firmware", "home.zeno"]);
     assert!(!ok);
     assert!(built.contains("a firmware build cannot use `program.environment`"), "{built}");
@@ -215,6 +215,22 @@ fn o_names_the_elf_of_a_board() {
     let (ok, printed) = zeno(&dir, &["build", "--board", &board, "-o", "out/image", "plain.zeno"]);
     assert!(ok, "{printed}");
     assert!(dir.join("out/image").exists() && dir.join("out/image.c").exists(), "{:?}", listed(&dir));
+}
+
+/// `zeno check` was never going to run anything, so it ends with the
+/// count alone; `zeno run` says that nothing was run (79.5).
+#[test]
+fn check_ends_with_the_count_and_run_says_nothing_was_run() {
+    let dir = folder("count", &[("wrong.zeno", "print(missing)\n")]);
+    let (ok, checked) = zeno(&dir, &["check", "wrong.zeno"]);
+    assert!(!ok);
+    assert!(checked.ends_with("\n1 error found.\n"), "{checked}");
+    let (ok, built) = zeno(&dir, &["check", "--no-collector", "wrong.zeno"]);
+    assert!(!ok);
+    assert!(built.ends_with("\n1 error found.\n"), "{built}");
+    let (ok, ran) = zeno(&dir, &["run", "wrong.zeno"]);
+    assert!(!ok);
+    assert!(ran.ends_with("\n1 error found. Nothing was run.\n"), "{ran}");
 }
 
 /// `zeno bytecode` of a program the checker refuses says why, as `zeno

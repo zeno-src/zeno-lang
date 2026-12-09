@@ -185,7 +185,7 @@ pub struct Made {
 
 /// What is written for `layout`, and the layouts of the classes inside
 /// it by name (for their sizes). `span` is where the class is written.
-pub fn made(layout: &Layout, span: Span) -> Made {
+pub fn made(layout: &Layout, span: Span, set_bytes: bool) -> Made {
     let mut names = Names { pairs: Vec::new() };
     let class = names.of(&layout.name);
     let put = names.of(&format!("{}..put", layout.name));
@@ -333,6 +333,34 @@ pub fn made(layout: &Layout, span: Span) -> Made {
         methods,
         "    function bytes(self) -> list[u8] {{\n        var out: list[u8] = [0] * {size}\n        {put}(self, out, 0)\n        return out\n    }}"
     );
+    // ---- set_bytes: the bytes written into the object where it is, made
+    // only for a program that calls a `set_bytes` (decision 79.3), so
+    // that every other program is what it was. The bytes are read by
+    // `at`, as `from_bytes` reads them, and each field is set from what
+    // it read: a list item by item, a packed class inside through its
+    // own `set_bytes`.
+    if set_bytes {
+        let _ = writeln!(
+            methods,
+            "    function set_bytes(self, b: list[u8]) -> bool {{\n        if len(b) != {size} {{\n            return false\n        }}\n        let v = {at}(b, 0)"
+        );
+        for (name, part) in &layout.fields {
+            match part {
+                Part::Bytes(count) => {
+                    for k in 0..*count {
+                        let _ = writeln!(methods, "        self.{name}[{k}] = v.{name}[{k}]");
+                    }
+                }
+                Part::Class(..) => {
+                    let _ = writeln!(methods, "        self.{name}.set_bytes(v.{name}.bytes())");
+                }
+                _ => {
+                    let _ = writeln!(methods, "        self.{name} = v.{name}");
+                }
+            }
+        }
+        let _ = writeln!(methods, "        return true\n    }}");
+    }
     if let Some(number) = number_type {
         let wide = number == "u64";
         let _ = writeln!(methods, "    function number(self) -> {number} {{");

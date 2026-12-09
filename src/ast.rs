@@ -537,6 +537,148 @@ impl Program {
         self
     }
 
+    /// `xs.extend(ys)` becomes a loop of `append` (decision 79.4):
+    ///
+    /// ```text
+    /// for extend_at in range(len(ys)) { xs.append(ys[extend_at]) }
+    /// ```
+    ///
+    /// with `let extend_items: list[...] = ys` before it where `ys` is not
+    /// a place that can be read twice, and one `xs.append(y)` an item
+    /// where `ys` is a list written out. The calls the checker noted, by their file,
+    /// line and column, are the ones that are rewritten. The names made
+    /// are none the program uses, and every node made has a place of its
+    /// own, past any column written, so that nothing the checker notes
+    /// by place is shared with the program's own nodes.
+    pub fn with_extends(mut self, mut extends: HashMap<(usize, usize, usize), Option<Type>>) -> Program {
+        if extends.is_empty() {
+            return self;
+        }
+        let mut taken = HashSet::new();
+        let mut names = |node: Node| match node {
+            Node::Expr(expr) => {
+                if let ExprKind::Name(name) = &expr.kind {
+                    taken.insert(name.clone());
+                }
+            }
+            Node::Stmt(statement) => match &statement.kind {
+                StmtKind::Let { name, .. } | StmtKind::Const { name, .. } => {
+                    taken.insert(name.clone());
+                }
+                StmtKind::For { variable, second, .. } => {
+                    taken.insert(variable.clone());
+                    taken.extend(second.clone());
+                }
+                StmtKind::Function(function) => {
+                    taken.insert(function.name.clone());
+                }
+                _ => {}
+            },
+            Node::Block(_) => {}
+        };
+        let mut copy = self.statements.clone();
+        visit(&mut copy, &mut names);
+        let fresh = move |base: &str| {
+            let mut name = base.to_string();
+            let mut n = 1;
+            while taken.contains(&name) {
+                n += 1;
+                name = format!("{base}_{n}");
+            }
+            taken.insert(name.clone());
+            name
+        };
+        let mut fresh = fresh;
+        let at_name = fresh("extend_at");
+        let mut visit_block = |node: Node| {
+            let Node::Block(block) = node else { return };
+            let mut at = 0;
+            while at < block.len() {
+                let statement = &block[at];
+                let StmtKind::Expr(call) = &statement.kind else {
+                    at += 1;
+                    continue;
+                };
+                let Some(written) = extends.remove(&(call.span.file(), call.span.line, call.span.col)) else {
+                    at += 1;
+                    continue;
+                };
+                let ExprKind::Call { callee, args } = &call.kind else { unreachable!("noted as a call") };
+                let ExprKind::Field { object, at: name_at, .. } = &callee.kind else { unreachable!("noted as a method") };
+                let (list, given, name_at, span, callee_span) =
+                    ((**object).clone(), args[0].value.clone(), *name_at, call.span, callee.span);
+                let mut k = 0;
+                let mut new_span = || {
+                    k += 1;
+                    Span { line: span.line, col: MADE_COLUMN + span.col * 64 + k }
+                };
+                let mut made = Vec::new();
+                let appended = |list: Expr, item: Expr| Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Field { object: Box::new(list), name: "append".to_string(), at: name_at },
+                            span: callee_span,
+                        }),
+                        args: vec![Arg { name: None, value: item, at: At::default() }],
+                    },
+                    span,
+                };
+                if let ExprKind::List(items) = given.kind {
+                    // `xs.extend([a, b])`: `xs.append(a)`, `xs.append(b)`.
+                    let count = items.len();
+                    let appends = items.into_iter().map(|item| Stmt { kind: StmtKind::Expr(appended(list.clone(), item)), span });
+                    block.splice(at..at + 1, appends);
+                    at += count;
+                    continue;
+                }
+                let (first, second) = if extended_place(&given) {
+                    let mut second = given.clone();
+                    moved_columns(&mut second);
+                    (given, second)
+                } else {
+                    let items_name = fresh("extend_items");
+                    let let_span = new_span();
+                    made.push(Stmt {
+                        kind: StmtKind::Let { mutable: false, name: items_name.clone(), ty: written, value: given },
+                        span: let_span,
+                    });
+                    let first = Expr { kind: ExprKind::Name(items_name.clone()), span: new_span() };
+                    let second = Expr { kind: ExprKind::Name(items_name.clone()), span: new_span() };
+                    (first, second)
+                };
+                let arg = |value: Expr| Arg { name: None, value, at: At::default() };
+                let name = |name: &str, span: Span| Expr { kind: ExprKind::Name(name.to_string()), span };
+                let length = Expr {
+                    kind: ExprKind::Call { callee: Box::new(name("len", new_span())), args: vec![arg(second)] },
+                    span: new_span(),
+                };
+                let range = Expr {
+                    kind: ExprKind::Call { callee: Box::new(name("range", new_span())), args: vec![arg(length)] },
+                    span: new_span(),
+                };
+                let item = Expr {
+                    kind: ExprKind::Index { object: Box::new(first), index: Box::new(name(&at_name, new_span())) },
+                    span: new_span(),
+                };
+                let append = appended(list, item);
+                made.push(Stmt {
+                    kind: StmtKind::For {
+                        variable: at_name.clone(),
+                        second: None,
+                        iterable: range,
+                        body: vec![Stmt { kind: StmtKind::Expr(append), span }],
+                    },
+                    span: statement.span,
+                });
+                let count = made.len();
+                block.splice(at..at + 1, made);
+                at += count;
+            }
+        };
+        fresh_block(&mut self.statements, &mut visit_block);
+        self
+    }
+
     pub fn with_cases(mut self, cases: &HashMap<(usize, usize), String>, enums: &HashSet<(usize, usize)>) -> Program {
         if cases.is_empty() {
             return self;
@@ -1018,6 +1160,43 @@ pub fn flat(statements: &[Stmt]) -> Vec<&Stmt> {
             }
         }
     }
+}
+
+/// The first column of a node the compiler makes in place of what was
+/// written: past any column of a line that was written.
+pub const MADE_COLUMN: usize = 10_000_000;
+
+/// Whether `xs` in `xs.extend(ys)` is a list `extend` can add to, which
+/// is also a list it can read twice: a name, a field chain over one, or an
+/// item of one of those at a position that is a name, a field chain or a
+/// whole number written out (decision 79.4).
+pub fn extended_place(object: &Expr) -> bool {
+    fn chain(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Name(_) => true,
+            ExprKind::Field { object, .. } => chain(object),
+            _ => false,
+        }
+    }
+    match &object.kind {
+        ExprKind::Index { object, index } => chain(object) && (chain(index) || matches!(index.kind, ExprKind::Int(_))),
+        _ => chain(object),
+    }
+}
+
+/// Every column in `expr` moved past any written (`MADE_COLUMN`), and
+/// past the columns `with_extends` gives what it makes, so that a copy
+/// of an expression shares no place with the expression.
+fn moved_columns(expr: &mut Expr) {
+    let mut moved = |node: Node| {
+        if let Node::Expr(expr) = node {
+            expr.span.col += 2 * MADE_COLUMN;
+            if let ExprKind::Field { at, .. } = &mut expr.kind {
+                at.col += 2 * MADE_COLUMN;
+            }
+        }
+    };
+    fresh_expr(expr, &mut moved);
 }
 
 /// Show `visit` each block, statement and expression of these

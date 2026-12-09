@@ -59,6 +59,7 @@ Lists:
 | `xs.sort()` | smallest first, where it is. Numbers or text |
 | `xs.sort(by)` | in the order of what the function `by` gives for each item, smallest first. Any items |
 | `xs.clear()` | empties the list |
+| `xs.extend(ys)` | adds every item of `ys` to the end of `xs`, where it is (0.19.0) |
 | `xs.find(x)` | the position of the first item equal to `x`, or `none` |
 | `xs.slice(1, 3)` | a new list with the items at 1 and 2 |
 | `words.join(", ")` | one text, with the separator between the items |
@@ -157,6 +158,36 @@ then moves every slot from `at` on up by one, and writes the item into
 the gap. `pop(at)` is the other way round: read the slot, move the rest
 down, and wipe the slot that is now spare, so that a collector does not
 go on thinking the list holds it.
+
+## `extend`
+
+```zeno
+let frame: list[u8] = [address, code]
+frame.extend(request.bytes())   # the bytes of a packed object
+frame.extend([crc_low, crc_high])
+xs.extend(xs)                   # the items xs had when the call began
+```
+
+`xs = xs + ys` makes a new list and gives the name to it. `extend`
+adds to the list where it is, so a `let` at the top of the file can be
+filled again from a function in a build with no collector, where it
+cannot be given a new list (`saved.clear()`, then
+`saved.extend(settings.bytes())`).
+
+It is a line of its own (it gives nothing back), on a list that has a
+name: a variable, a field of one (`settings.rows`), or an item of one
+at a position that is a name or a number (`rows[i]`). The items given
+are of the list's own type, as `+` asks; a fixed list (`list[u8, 4]`)
+has no `extend`, as it has no `append`. With no collector, a list
+whose items have one owner (a list of lists or of objects) has none
+either: each item would be in two lists. Move them with `pop()` and
+`append`.
+
+No engine learns it. After checking, the compiler writes it as the
+loop it means, `for at in range(len(ys)) { xs.append(ys[at]) }` with
+`ys` worked out once, or one `append` an item where `ys` is a list
+written out, so it runs the same in every engine, build, board and
+target language (decision 79.4).
 
 ## `sort`
 
@@ -395,6 +426,7 @@ and each new method has to say what it does with what it is handed.
 | `insert(at, item)` | the list keeps it, as `append` does. Text is kept as a copy |
 | `pop(at)` | it leaves the list, and whoever receives it owns it |
 | `clear()` | every item is freed, then the list is emptied |
+| `extend(items)` | each item is appended, as `append` keeps it. Refused for items that have one owner |
 | `find(item)` | only looked at. An item made in the brackets is freed by the statement |
 | `slice(from, to)` | numbers are copied, text is copied, objects are refused |
 | `reverse()`, `sort()` | nothing is made and nothing freed |
