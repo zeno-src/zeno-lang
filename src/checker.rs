@@ -21,7 +21,7 @@
 //! reporting one it treats the expression as `Invalid`, which is accepted
 //! everywhere, so one mistake does not set off a string of others.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -86,8 +86,12 @@ pub enum Kind {
     Dict(Box<Kind>, Box<Kind>),
     /// An object of the class with this name.
     Class(String),
-    /// A value of the enum with this name.
-    Enum(String),
+    /// A value of the enum with this name, and whether it is kept by
+    /// value: true for a plain enum, whose cases carry only plain values,
+    /// so that a value is a tag and a few numbers (decision 77.3). False
+    /// for one held by address: an enum whose cases carry nothing (a
+    /// case is a static) or carry what is not plain (a block).
+    Enum(String, bool),
     /// `T or none`: a value of the kind inside, or nothing.
     Optional(Box<Kind>),
     /// A pin of the board: `led`, `pin(7)`. It is the pin's number.
@@ -314,6 +318,9 @@ pub struct Types {
     class_copies: HashMap<usize, Vec<Arc<ast::Class>>>,
     /// The same for each generic enum: `Maybe[int]` (decision 58.1).
     enum_copies: HashMap<usize, Vec<Arc<ast::Enum>>>,
+    /// The enums, by name, whose cases carry only plain values, so that a
+    /// value is a tag and its numbers, kept by value (decision 77.3).
+    plain_enums: HashSet<String>,
     /// Each call of a generic function or class, with the name of the
     /// copy that the call reaches. Also each case of a generic enum where
     /// it is used, with the copy of the enum it is a case of there: the
@@ -516,7 +523,15 @@ impl Types {
     /// everything has one, if some case carries values: such a value is
     /// kept in a block of its own, which somebody has to free.
     pub fn owned_enum(&self, decl: &ast::Enum) -> bool {
-        self.one_owner && decl.variants.iter().any(|case| !case.fields.is_empty())
+        self.one_owner && decl.variants.iter().any(|case| !case.fields.is_empty()) && !self.plain_enum(&decl.name)
+    }
+
+    /// Do the cases of the enum named `name` carry only plain values, so
+    /// that a value of it is a tag and a few numbers, kept and passed by
+    /// value in every build (decision 77.3)? An enum whose cases carry
+    /// nothing is not counted: it is a number already.
+    pub fn plain_enum(&self, name: &str) -> bool {
+        self.plain_enums.contains(name)
     }
 
     /// Does the variable this statement declares own its value?
@@ -669,7 +684,7 @@ fn kind_within(ty: &Ty, depth: usize) -> Kind {
         Ty::Dict(key, value) => Kind::Dict(Box::new(kind_within(key, depth)), Box::new(kind_within(value, depth))),
         Ty::Owned(inner) => Kind::Owned(Box::new(kind_within(inner, depth))),
         Ty::Instance(class) if class.owned => Kind::Owned(Box::new(Kind::Class(class.name.clone()))),
-        Ty::EnumValue(info) if info.owned => Kind::Owned(Box::new(Kind::Enum(info.name.clone()))),
+        Ty::EnumValue(info) if info.owned.get() => Kind::Owned(Box::new(Kind::Enum(info.name.clone(), false))),
         // Looking at a value is not owning it.
         Ty::Borrowed(inner) => match kind_within(inner, depth) {
             Kind::Owned(inner) => *inner,
@@ -762,7 +777,7 @@ fn plain_kind(ty: &Ty) -> Kind {
         Ty::None => Kind::None,
         Ty::Quantity(unit) => Kind::Quantity(unit.to_string()),
         Ty::Instance(class) => Kind::Class(class.name.clone()),
-        Ty::EnumValue(info) => Kind::Enum(info.name.clone()),
+        Ty::EnumValue(info) => Kind::Enum(info.name.clone(), info.plain.get()),
         Ty::CLibrary(library) => Kind::CLibrary(library.number),
         Ty::CPointer(to) => Kind::CPointer(to.to_string()),
         other => Kind::Other(other.to_string()),
@@ -1247,8 +1262,13 @@ struct EnumInfo {
     carries: bool,
     /// Does each value have one owner, which frees it? It does where
     /// everything has (a build with no collector), if some case carries
-    /// values: those are what there is to free.
-    owned: bool,
+    /// values and the enum is not plain: those are what there is to free.
+    owned: Cell<bool>,
+    /// Do its cases carry only plain values: numbers, `bool`, quantities
+    /// and other plain enums? Then a value is a tag and a few numbers,
+    /// copied like a number in every build, with no block and no owner
+    /// (decision 77.3). Worked out once every case is known.
+    plain: Cell<bool>,
     /// `Ack = 6`: the number of each case, in order, when the enum has
     /// them (decision 35.1).
     numbers: Option<Vec<i64>>,
@@ -1476,7 +1496,7 @@ impl Ty {
         match self {
             Ty::Owned(_) => true,
             Ty::Instance(class) => class.owned,
-            Ty::EnumValue(info) => info.owned,
+            Ty::EnumValue(info) => info.owned.get(),
             Ty::Callable(callable) => callable.owned,
             // What may be `none` has an owner if what is there has.
             Ty::Optional(inner) => inner.is_owned(),
@@ -4567,7 +4587,8 @@ impl Checker {
                         name: decl.name.clone(),
                         cases: RefCell::new(Vec::new()),
                         carries,
-                        owned: carries && self.one_owner,
+                        owned: Cell::new(carries && self.one_owner),
+                        plain: Cell::new(false),
                         numbers,
                         origin: None,
                     });
@@ -4599,6 +4620,11 @@ impl Checker {
                 _ => {}
             }
         }
+
+        // Which enums are plain is known from what their cases are written
+        // to carry, before anything asks whether a value of one has an
+        // owner (decision 77.3).
+        self.plain_enums(&enums, env);
 
         // Then what is inside them.
         for (decl, info, span) in &classes {
@@ -4673,7 +4699,7 @@ impl Checker {
             // (rule 6 of docs/ownership.md).
             if let Some(case) = cases.iter().find(|case| case.fields.iter().any(|field| self.holds_resource(&field.ty))) {
                 self.resource_inside(&format!("the case `{}` of the enum `{}`", case.name, decl.name), span);
-            } else if !info.owned && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
+            } else if !info.owned.get() && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
                 self.error(format!("a case of the enum `{}` cannot carry an owned value yet", decl.name), span);
             }
             for (index, (case, written)) in cases.iter().zip(&decl.variants).enumerate() {
@@ -6110,7 +6136,7 @@ impl Checker {
                     self.error(shared(name), span)
                 }
                 (Some(variable), None) if variable.ty.is_owned() && variable.function != env.function => {
-                    self.error(elsewhere(name, false), span)
+                    self.error(format!("{}{}", elsewhere(name, false), why_a_block(&variable.ty)), span)
                 }
                 // A new value frees the old one, items and all, and the
                 // loop is still looking at one of those items.
@@ -6919,6 +6945,27 @@ impl Checker {
                 let object = Box::new(expr(ExprKind::Name(info.name.clone())));
                 expr(ExprKind::Field { object, name: first, at: span })
             }
+            // A plain enum: its first case, carrying the zero of each of
+            // its values (decision 77.3).
+            Ty::EnumValue(info) if info.plain.get() && info.origin.is_none() => {
+                let (first, fields) = {
+                    let cases = info.cases.borrow();
+                    let case = cases.first()?;
+                    (case.name.clone(), case.fields.iter().map(|field| field.ty.clone()).collect::<Vec<Ty>>())
+                };
+                let object = Box::new(expr(ExprKind::Name(info.name.clone())));
+                let case = expr(ExprKind::Field { object, name: first, at: span });
+                if fields.is_empty() {
+                    case
+                } else {
+                    let mut args = Vec::new();
+                    for field in &fields {
+                        let (_, zero) = self.kept_as(field, span)?;
+                        args.push(Arg { name: None, value: zero, at: At::default() });
+                    }
+                    expr(ExprKind::Call { callee: Box::new(case), args })
+                }
+            }
             _ => return None,
         };
         Some((self.written_type(ty)?, start))
@@ -7199,7 +7246,7 @@ impl Checker {
                     }
                     lent(&variable.ty)
                 }
-                None => self.error(elsewhere(name, variable.top), span),
+                None => self.error(format!("{}{}", elsewhere(name, variable.top), why_a_block(&variable.ty)), span),
             };
         }
         if let Some((_, at)) = self.owned.moved.get(&variable.id) {
@@ -12555,7 +12602,8 @@ impl Checker {
             name: decl.name.clone(),
             cases: RefCell::new(Vec::new()),
             carries,
-            owned: carries && self.one_owner,
+            owned: Cell::new(carries && self.one_owner),
+            plain: Cell::new(false),
             numbers: None,
             origin: (!alone).then(|| (generic.clone(), types)),
         });
@@ -12573,9 +12621,17 @@ impl Checker {
                 at: case.at.span(),
             })
             .collect();
+        // Plain when what it carries is, for these types (decision 77.3).
+        // A copy that reaches itself was not plain while its slots were
+        // worked out, and stays a block.
+        if copy.carries && cases.iter().all(|case| case.fields.iter().all(|field| plain_value(&field.ty))) {
+            copy.plain.set(true);
+            copy.owned.set(false);
+            self.types.plain_enums.insert(copy.name.clone());
+        }
         // As for any enum: a value that is shared cannot hold one that
         // has one owner (rule 6 of docs/ownership.md).
-        if !copy.owned && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
+        if !copy.owned.get() && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
             self.error(format!("a case of the enum `{}` cannot carry an owned value yet", decl.name), asked.unwrap_or(span));
         }
         self.copy_notes.pop();
@@ -12590,6 +12646,59 @@ impl Checker {
         }
         *copy.cases.borrow_mut() = cases;
         Some(copy)
+    }
+
+    /// Which of the enums declared together are plain (decision 77.3):
+    /// those whose cases are written to carry only numbers, `bool`,
+    /// quantities and plain enums. Read from the written types, so that it
+    /// is known before any type asks whether a value has an owner. Each
+    /// round finds those that carry only what is known to be plain, so an
+    /// enum that reaches itself, or two that reach each other, are never
+    /// found: they stay blocks.
+    fn plain_enums(&mut self, enums: &[(&ast::Enum, Result<Rc<EnumInfo>, Rc<Generic>>, Span)], env: &Env) {
+        let mut plain: HashSet<String> = HashSet::new();
+        let candidates: Vec<(&ast::Enum, Rc<EnumInfo>)> = enums
+            .iter()
+            .filter_map(|(decl, info, _)| info.as_ref().ok().filter(|info| info.carries).map(|info| (*decl, info.clone())))
+            .collect();
+        loop {
+            let found: Vec<String> = candidates
+                .iter()
+                .filter(|(_, info)| !plain.contains(&info.name))
+                .filter(|(decl, _)| {
+                    decl.variants.iter().flat_map(|case| &case.fields).all(|field| match &field.ty {
+                        Some(ast::Type::Named { name, args, .. }) if args.is_empty() => {
+                            plain.contains(name) || self.plain_written(name, env)
+                        }
+                        _ => false,
+                    })
+                })
+                .map(|(_, info)| info.name.clone())
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            plain.extend(found);
+        }
+        for (_, info) in &candidates {
+            if plain.contains(&info.name) {
+                info.plain.set(true);
+                info.owned.set(false);
+                self.types.plain_enums.insert(info.name.clone());
+            }
+        }
+    }
+
+    /// Is the type written `name` plain, as a field of a case: a number,
+    /// a `bool`, a unit, or an enum declared before that is a number or
+    /// plain? The program's own declaration of the name wins.
+    fn plain_written(&self, name: &str, env: &Env) -> bool {
+        match env.get(name).map(|variable| variable.ty) {
+            Some(Ty::Enum(info)) => !info.carries || info.plain.get(),
+            Some(Ty::Builtin(of)) => matches!(of, "int" | "float" | "f32" | "bool" | "u64") || ints::width(of).is_some(),
+            Some(_) => false,
+            None => units::is_unit(name) || ints::width(name).is_some(),
+        }
     }
 
     /// `Reply.cases`: every case of the enum, in the order they are
@@ -13033,6 +13142,17 @@ fn lent(ty: &Ty) -> Ty {
     }
 }
 
+/// Is a value of this type plain: a number, a `bool`, a quantity, or a
+/// value of an enum that is a number or a plain enum? Such a value is
+/// copied, and a case of an enum may carry it by value (decision 77.3).
+fn plain_value(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int | Ty::Float | Ty::F32 | Ty::Bool | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) => true,
+        Ty::EnumValue(info) => !info.carries || info.plain.get(),
+        _ => false,
+    }
+}
+
 /// Does a value of this type have an owner, so that a parameter can
 /// look at it or `take` it? A list, an
 /// object, an enum value that is kept in a block of its own, or one of
@@ -13041,7 +13161,7 @@ fn borrowable(ty: &Ty) -> bool {
     match ty {
         Ty::List(_) | Ty::Dict(..) | Ty::Instance(_) | Ty::Applied(..) | Ty::Error(_) | Ty::Callable(_) => true,
         Ty::Owned(inner) | Ty::Optional(inner) => borrowable(inner),
-        Ty::EnumValue(info) => info.carries,
+        Ty::EnumValue(info) => info.carries && !info.plain.get(),
         _ => false,
     }
 }
@@ -13202,6 +13322,44 @@ fn elsewhere(name: &str, top: bool) -> String {
         "`{name}` holds an owned value, which belongs to the block that declares it. \
          A function written elsewhere cannot reach it. Pass it to the function: a parameter looks at what it is given{instead}"
     )
+}
+
+/// For a value of an enum that is kept in a block because a case of it
+/// carries what is not plain: which case, and what it carries, and that
+/// one that carries only numbers would be copied like a number
+/// (decision 77.4). Nothing for any other value.
+fn why_a_block(ty: &Ty) -> String {
+    let info = match ty {
+        Ty::EnumValue(info) => info,
+        Ty::Optional(inner) | Ty::Owned(inner) => return why_a_block(inner),
+        _ => return String::new(),
+    };
+    if !info.carries || info.plain.get() {
+        return String::new();
+    }
+    let cases = info.cases.borrow();
+    let Some((case, field)) =
+        cases.iter().find_map(|case| case.fields.iter().find(|field| !plain_value(&field.ty)).map(|field| (case, field)))
+    else {
+        return String::new();
+    };
+    format!(
+        ". A value of `{}` is kept in a block of its own because `{}` carries {}. An enum whose cases carry only \
+         numbers, `bool`, quantities and such enums is copied like a number, and every function can give a variable \
+         at the top of the file a new one",
+        ast::shown_name(&info.name),
+        ast::shown_name(&case.name),
+        article(&field.ty),
+    )
+}
+
+/// `a str`, `a list[int]`, `an Item`: a type with its article, for a message.
+fn article(ty: &Ty) -> String {
+    let written = ty.to_string();
+    match written.chars().next() {
+        Some(first) if "aeiouAEIOU".contains(first) => format!("an `{written}`"),
+        _ => format!("a `{written}`"),
+    }
 }
 
 /// What the checker keeps about a class, before its fields are worked out.
@@ -15684,6 +15842,38 @@ function total(xs: owned list[int]) -> int { return len(xs) }
              If it is a parameter, write `take` in front of its type to take the value over"
         );
         owned_ok("function f(p: take Packet) -> function() -> int {\n return function() -> int { return p.id }\n}");
+    }
+
+    #[test]
+    fn an_enum_that_carries_only_numbers_is_copied_like_a_number() {
+        // Every function may give a variable at the top of the file a new
+        // value of it, a task may keep one, and with one owner it is
+        // never given away (decision 77.3).
+        const STATE: &str = "enum Reading {\n Quiet\n Volts(v: V, at: ms)\n}\n\
+                             enum State {\n Off\n Ramp(step: int)\n Fault(code: u8, last: Reading)\n}\n";
+        one_owner_ok(&format!(
+            "{STATE}var state = State.Off\nfunction step() {{ state = Fault(1, Volts(3 V, 2 ms)) }}\n\
+             step()\nlet a = state\nlet b = state\nprint(a, b, a == b)"
+        ));
+        // One whose case carries text is kept in a block of its own, and
+        // the message says which case makes it one.
+        let error = one_owner_error(
+            "enum State {\n Off\n Fault(why: str)\n}\nvar state = State.Off\nfunction step() { state = Fault(\"hot\") }\nstep()",
+        );
+        assert!(
+            error.ends_with(
+                ". A value of `State` is kept in a block of its own because `Fault` carries a `str`. An enum whose \
+                 cases carry only numbers, `bool`, quantities and such enums is copied like a number, and every \
+                 function can give a variable at the top of the file a new one"
+            ),
+            "{error}"
+        );
+        // An enum that reaches itself stays a block, however plain its
+        // other fields are.
+        let error = one_owner_error(
+            "enum Chain {\n End\n Link(n: int, next: Chain)\n}\nvar c = Chain.End\nfunction grow() { c = Link(1, End) }\ngrow()",
+        );
+        assert!(error.contains("because `Link` carries a `Chain`"), "{error}");
     }
 
     #[test]

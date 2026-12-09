@@ -1268,6 +1268,8 @@ struct Emitter<'a> {
     /// The copies of generic enums, `Maybe[int]`, whose cases are not in
     /// `cases`: each copy has a case of the same name (decision 58.1).
     copied_enums: HashSet<String>,
+    /// How many words a value of each plain enum takes (decision 77.3).
+    plain_words: HashMap<String, usize>,
     /// The names brought in by `import`, and the module of each.
     imported: HashMap<String, String>,
     waiting: VecDeque<Waiting>,
@@ -1412,7 +1414,7 @@ fn described(kind: &Kind) -> String {
         Kind::List(_) => "a list".to_string(),
         Kind::Dict(..) => "a dict".to_string(),
         Kind::Class(name) => format!("an object of the class `{name}`"),
-        Kind::Enum(name) => format!("a value of the enum `{name}`"),
+        Kind::Enum(name, _) => format!("a value of the enum `{name}`"),
         Kind::Optional(_) => "a value that may be `none`".to_string(),
         Kind::Error => "an error value".to_string(),
         Kind::Function(_) => "a function used as a value".to_string(),
@@ -1432,7 +1434,7 @@ fn is_pointer(kind: &Kind) -> bool {
             | Kind::List(_)
             | Kind::Dict(..)
             | Kind::Class(_)
-            | Kind::Enum(_)
+            | Kind::Enum(_, false)
             | Kind::Error
             | Kind::Function(_)
             | Kind::Pointer(_)
@@ -1520,7 +1522,7 @@ fn key(kind: &Kind) -> String {
         Kind::Quantity(unit) => format!("in_{unit}"),
         Kind::List(item) => format!("list_{}", key(item)),
         Kind::Dict(keys, values) => format!("dict_{}_{}", key(keys), key(values)),
-        Kind::Class(name) | Kind::Enum(name) => name.clone(),
+        Kind::Class(name) | Kind::Enum(name, _) => name.clone(),
         Kind::Optional(inner) => format!("opt_{}", key(inner)),
         Kind::Error => "error".to_string(),
         Kind::Function(_) => "function".to_string(),
@@ -1596,7 +1598,10 @@ fn ir_type(kind: &Kind, span: Span) -> Result<&'static str, Error> {
         // memory the collector looks after, and are held by address
         // too, because in Zeno they are shared: `let b = a` makes a
         // second name for the same object, not a copy.
-        Kind::Str | Kind::List(_) | Kind::Dict(..) | Kind::Class(_) | Kind::Enum(_) | Kind::Error | Kind::Function(_) => {
+        // A plain enum is a value, as a number is: its tag and what its
+        // case carries, in a struct of whole words (decision 77.3).
+        Kind::Enum(name, true) => plain_type(name),
+        Kind::Str | Kind::List(_) | Kind::Dict(..) | Kind::Class(_) | Kind::Enum(_, false) | Kind::Error | Kind::Function(_) => {
             "ptr"
         }
         // An address can already say "nothing": it is null. A number or
@@ -1606,6 +1611,7 @@ fn ir_type(kind: &Kind, span: Span) -> Result<&'static str, Error> {
             Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "{ i1, i64 }",
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "{ i1, double }",
             Kind::Bool => "{ i1, i1 }",
+            Kind::Enum(name, true) => interned(format!("{{ i1, {} }}", plain_type(name))),
             _ => return Err(cannot(emit_c::optional_named(inner), span)),
         },
         Kind::Owned(inner) => ir_type(inner, span)?,
@@ -1732,7 +1738,32 @@ fn nothing(inner: &Kind, span: Span) -> Result<&'static str, Error> {
         return Ok("null");
     }
     // A flag that says "not here", and whatever is beside it.
+    if matches!(inner, Kind::Enum(_, true)) {
+        return Ok("zeroinitializer");
+    }
     scalar(inner, span).map(|_| "zeroinitializer")
+}
+
+/// The IR type of a value of the plain enum `name`: `%plain.State`
+/// (decision 77.3). Its body, a struct of whole words, is written with
+/// the enum.
+fn plain_type(name: &str) -> &'static str {
+    interned(named('%', "plain.", name))
+}
+
+/// A type name made while the IR is written, kept for as long as the
+/// compiler runs, as the fixed names are: there are as many as the
+/// program has plain enums.
+fn interned(text: String) -> &'static str {
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut names = NAMES.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(known) = names.get(text.as_str()) {
+        return known;
+    }
+    let made: &'static str = Box::leak(text.into_boxed_str());
+    names.insert(made);
+    made
 }
 
 /// The struct type of an enum case that carries values, such as
@@ -1827,6 +1858,7 @@ fn emit_all(
         enums: HashMap::new(),
         cases: HashMap::new(),
         copied_enums: HashSet::new(),
+        plain_words: HashMap::new(),
         imported: HashMap::new(),
         waiting: VecDeque::new(),
         inner_count: 0,
@@ -2510,6 +2542,10 @@ impl Emitter<'_> {
         };
         let mut cases = Vec::new();
         let mut takes = Vec::new();
+        let plain = self.types.plain_enum(&decl.name);
+        // For a plain enum: how many words the biggest case takes, its tag
+        // with them (decision 77.3).
+        let mut words = 1;
         for (index, (case, case_kinds)) in decl.variants.iter().zip(&kinds).enumerate() {
             takes.push(case_kinds.iter().map(|kind| matches!(kind, Kind::Owned(_))).collect());
             // A case of a copy of a generic enum is found through the
@@ -2519,12 +2555,23 @@ impl Emitter<'_> {
             }
             let fields: Vec<(String, Kind)> =
                 case.fields.iter().map(|field| field.name.clone()).zip(case_kinds.iter().map(shared)).collect();
-            if fields.is_empty() {
+            if fields.is_empty() && plain {
+                // A plain enum's bare case is a value written where it is
+                // used (`plain_case`).
+            } else if fields.is_empty() {
                 // A case that carries nothing needs no memory of its own:
                 // one fixed value stands for every use of it.
                 let value = bare_case(&decl.name, &case.name);
                 self.globals.push(format!("{value} = internal constant {{ i64 }} {{ i64 {index} }}"));
             } else {
+                let needs: usize = fields
+                    .iter()
+                    .map(|(_, kind)| match kind {
+                        Kind::Enum(other, true) => self.plain_words.get(other).copied().unwrap_or(1),
+                        _ => 1,
+                    })
+                    .sum();
+                words = words.max(1 + needs);
                 let mut inside = vec!["i64"];
                 for (_, kind) in &fields {
                     inside.push(ir_type(kind, span)?);
@@ -2533,8 +2580,145 @@ impl Emitter<'_> {
             }
             cases.push((case.name.clone(), fields));
         }
+        if plain {
+            // Whole words: every field is at most a word wide, and a
+            // plain enum inside is its own words, so each case's struct
+            // fits, and the cases are read through it (`spilled`).
+            self.structs.push(format!("{} = type {{ [{words} x i64] }}", plain_type(&decl.name)));
+            self.plain_words.insert(decl.name.clone(), words);
+        }
         self.enums.insert(decl.name.clone(), EnumEntry { cases, takes });
         Ok(())
+    }
+
+    /// The bare case `case` of the enum `owner` as a value: the address of
+    /// its one constant, or for a plain enum the value itself, its tag
+    /// and zeros (decision 77.3).
+    fn case_value(&self, owner: &str, case: &str, index: usize) -> Val {
+        let kind = Kind::Enum(owner.to_string(), self.types.plain_enum(owner));
+        if !self.types.plain_enum(owner) {
+            return Val::new(bare_case(owner, case), kind);
+        }
+        let words = self.plain_words.get(owner).copied().unwrap_or(1);
+        let mut parts = vec![format!("i64 {index}")];
+        parts.extend(std::iter::repeat("i64 0".to_string()).take(words - 1));
+        Val::new(format!("{{ [{words} x i64] [{}] }}", parts.join(", ")), kind)
+    }
+
+    /// A plain enum value put into a slot of the stack, so that its tag
+    /// and what its case carries are read through the struct type of the
+    /// case, as those of an enum held by address are (decision 77.3).
+    fn spilled(&mut self, val: &Val, span: Span) -> Result<String, Error> {
+        let ty = ir_type(&val.kind, span)?;
+        let n = self.number();
+        let slot = self.slot(format!("%plain{n}"), ty);
+        self.ins(format!("store {ty} {}, ptr {slot}", val.code));
+        Ok(slot)
+    }
+
+    /// The function that does `what` to the box a list keeps a value of
+    /// the plain enum `owner` in, written the first time it is wanted:
+    /// `box` (in the text room), `box.keep` (in the pool, the list's own),
+    /// `unbox`, `box.take` (and free the box), and `list.keep.boxes`
+    /// (decision 77.3; the same as for an `int or none`, 56.14).
+    fn plain_box(&mut self, what: &str, owner: &str) -> String {
+        let name = named('@', &format!("zeno.plain.{what}."), owner);
+        if !self.written.insert(name.clone()) {
+            return name;
+        }
+        let ty = plain_type(owner);
+        let words = self.plain_words.get(owner).copied().unwrap_or(1);
+        let bytes = 8 * words;
+        // The cases that carry nothing: a list or dict holds the one the
+        // program keeps for each, which is no box of the pool, as such a
+        // case was no block of its own before (decision 77.3).
+        let cases = self.enums.get(owner).map(|entry| entry.cases.clone()).unwrap_or_default();
+        let bare: Vec<usize> = cases.iter().enumerate().filter(|(_, (_, fields))| fields.is_empty()).map(|(index, _)| index).collect();
+        let to = |label: &str| bare.iter().map(|index| format!("i64 {index}, label %{label}")).collect::<Vec<_>>().join(" ");
+        let text = match what {
+            "box" => {
+                self.used.insert("zeno_alloc_text");
+                format!(
+                    "define internal ptr {name}({ty} %value) {{\nentry:\n  %box = call ptr @zeno_alloc_text(i64 {bytes})\n  store {ty} %value, ptr %box\n  ret ptr %box\n}}\n"
+                )
+            }
+            "box.keep" => {
+                self.used.insert("zeno_alloc");
+                let make = format!("  %box = call ptr @zeno_alloc(i64 {bytes})\n  store {ty} %value, ptr %box\n  ret ptr %box\n");
+                match bare.is_empty() {
+                    true => format!("define internal ptr {name}({ty} %value) {{\nentry:\n{make}}}\n"),
+                    false => {
+                        let bares = named('@', "zeno.plain.bares.", owner);
+                        let each: Vec<String> = (0..cases.len())
+                            .map(|index| {
+                                let rest = std::iter::repeat(", i64 0").take(words - 1).collect::<String>();
+                                format!("{ty} {{ [{words} x i64] [i64 {index}{rest}] }}")
+                            })
+                            .collect();
+                        let n = cases.len();
+                        format!(
+                            "{bares} = internal constant [{n} x {ty}] [{}]\n\ndefine internal ptr {name}({ty} %value) {{\nentry:\n  %tag = extractvalue {ty} %value, 0, 0\n  switch i64 %tag, label %make [ {} ]\n\nbare:\n  %kept = getelementptr inbounds [{n} x {ty}], ptr {bares}, i64 0, i64 %tag\n  ret ptr %kept\n\nmake:\n{make}}}\n",
+                            each.join(", "),
+                            to("bare"),
+                        )
+                    }
+                }
+            }
+            "box.free" => {
+                self.used.insert("zeno_free");
+                match bare.is_empty() {
+                    true => format!("define internal void {name}(ptr %box) {{\nentry:\n  call void @zeno_free(ptr %box)\n  ret void\n}}\n"),
+                    false => format!(
+                        "define internal void {name}(ptr %box) {{\nentry:\n  %gone = icmp eq ptr %box, null\n  br i1 %gone, label %done, label %look\n\nlook:\n  %tag = load i64, ptr %box\n  switch i64 %tag, label %free [ {} ]\n\nfree:\n  call void @zeno_free(ptr %box)\n  br label %done\n\ndone:\n  ret void\n}}\n",
+                        to("done")
+                    ),
+                }
+            }
+            "box.maybe" => format!(
+                "define internal {{ i1, {ty} }} {name}(ptr %box) {{\nentry:\n  %gone = icmp eq ptr %box, null\n  br i1 %gone, label %none, label %there\n\nnone:\n  ret {{ i1, {ty} }} zeroinitializer\n\nthere:\n  %value = load {ty}, ptr %box\n  %flag = insertvalue {{ i1, {ty} }} undef, i1 1, 0\n  %whole = insertvalue {{ i1, {ty} }} %flag, {ty} %value, 1\n  ret {{ i1, {ty} }} %whole\n}}\n"
+            ),
+            // A plain enum that may be `none`: NULL is `none`.
+            "opt.box" | "opt.box.keep" => {
+                let make = self.plain_box(&what["opt.".len()..], owner);
+                format!(
+                    "define internal ptr {name}({{ i1, {ty} }} %maybe) {{\nentry:\n  %there = extractvalue {{ i1, {ty} }} %maybe, 0\n  br i1 %there, label %make, label %none\n\nnone:\n  ret ptr null\n\nmake:\n  %value = extractvalue {{ i1, {ty} }} %maybe, 1\n  %box = call ptr {make}({ty} %value)\n  ret ptr %box\n}}\n"
+                )
+            }
+            "opt.box.take" => {
+                let (maybe, free) = (self.plain_box("box.maybe", owner), self.plain_box("box.free", owner));
+                format!(
+                    "define internal {{ i1, {ty} }} {name}(ptr %box) {{\nentry:\n  %value = call {{ i1, {ty} }} {maybe}(ptr %box)\n  call void {free}(ptr %box)\n  ret {{ i1, {ty} }} %value\n}}\n"
+                )
+            }
+            "opt.list.keep.boxes" => {
+                let (maybe, keep) = (self.plain_box("box.maybe", owner), self.plain_box("opt.box.keep", owner));
+                format!(
+                    "define internal ptr {name}(ptr %list) {{\nentry:\n  %len = load i64, ptr %list\n  %items.at = getelementptr inbounds {{ i64, i64, ptr }}, ptr %list, i32 0, i32 2\n  %items = load ptr, ptr %items.at\n  br label %loop\n\nloop:\n  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n  %more = icmp slt i64 %i, %len\n  br i1 %more, label %body, label %done\n\nbody:\n  %slot = getelementptr inbounds i64, ptr %items, i64 %i\n  %box = load ptr, ptr %slot\n  %value = call {{ i1, {ty} }} {maybe}(ptr %box)\n  %kept = call ptr {keep}({{ i1, {ty} }} %value)\n  store ptr %kept, ptr %slot\n  %next = add i64 %i, 1\n  br label %loop\n\ndone:\n  ret ptr %list\n}}\n"
+                )
+            }
+            "unbox" => format!("define internal {ty} {name}(ptr %box) {{\nentry:\n  %value = load {ty}, ptr %box\n  ret {ty} %value\n}}\n"),
+            "box.take" => {
+                let free = self.plain_box("box.free", owner);
+                format!(
+                    "define internal {ty} {name}(ptr %box) {{\nentry:\n  %value = load {ty}, ptr %box\n  call void {free}(ptr %box)\n  ret {ty} %value\n}}\n"
+                )
+            }
+            "list.drop.boxes" => {
+                let free = self.plain_box("box.free", owner);
+                self.used.insert("zeno_list_drop");
+                format!(
+                    "define internal void {name}(ptr %list) {{\nentry:\n  %gone = icmp eq ptr %list, null\n  br i1 %gone, label %end, label %start\n\nstart:\n  %len = load i64, ptr %list\n  %items.at = getelementptr inbounds {{ i64, i64, ptr }}, ptr %list, i32 0, i32 2\n  %items = load ptr, ptr %items.at\n  br label %loop\n\nloop:\n  %i = phi i64 [ 0, %start ], [ %next, %body ]\n  %more = icmp slt i64 %i, %len\n  br i1 %more, label %body, label %done\n\nbody:\n  %slot = getelementptr inbounds i64, ptr %items, i64 %i\n  %box = load ptr, ptr %slot\n  call void {free}(ptr %box)\n  %next = add i64 %i, 1\n  br label %loop\n\ndone:\n  call void @zeno_list_drop(ptr %list)\n  br label %end\n\nend:\n  ret void\n}}\n"
+                )
+            }
+            _ => {
+                let keep = self.plain_box("box.keep", owner);
+                format!(
+                    "define internal ptr {name}(ptr %list) {{\nentry:\n  %len = load i64, ptr %list\n  %items.at = getelementptr inbounds {{ i64, i64, ptr }}, ptr %list, i32 0, i32 2\n  %items = load ptr, ptr %items.at\n  br label %loop\n\nloop:\n  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n  %more = icmp slt i64 %i, %len\n  br i1 %more, label %body, label %done\n\nbody:\n  %slot = getelementptr inbounds i64, ptr %items, i64 %i\n  %box = load ptr, ptr %slot\n  %value = load {ty}, ptr %box\n  %kept = call ptr {keep}({ty} %value)\n  store ptr %kept, ptr %slot\n  %next = add i64 %i, 1\n  br label %loop\n\ndone:\n  ret ptr %list\n}}\n"
+                )
+            }
+        };
+        self.helpers.push(text);
+        name
     }
 
     /// The parameters of a function: as variables for its body, and as
@@ -2672,7 +2856,7 @@ impl Emitter<'_> {
                 Kind::Dict(Box::new(self.kind_of_type(key)?), Box::new(self.kind_of_type(value)?))
             }
             (name, []) if self.classes.contains_key(name) => Kind::Class(name.to_string()),
-            (name, []) if self.enums.contains_key(name) => Kind::Enum(name.to_string()),
+            (name, []) if self.enums.contains_key(name) => Kind::Enum(name.to_string(), self.types.plain_enum(name)),
             (name, []) if units::is_unit(name) => Kind::Quantity(name.to_string()),
             ("Pin", []) => Kind::Pin,
             ("InputPin", []) => Kind::InputPin,
@@ -3535,10 +3719,10 @@ impl Emitter<'_> {
                 if let Kind::Dict(_, item) = &object.kind {
                     let new = self.fit(new, item, span)?;
                     let key = self.to_slot(&index, span)?;
-                    let slot = self.to_slot(&new, span)?;
+                    let slot = self.dict_slot(&new, span)?;
                     // A dict that owns its values frees the one that was
                     // under the key (decision 56.12).
-                    if self.drops.owns(item) {
+                    if self.drops.owns_values(item) {
                         let put = self.dict_helper("put", item, span)?;
                         self.ins(format!("call void {put}(ptr {}, i64 {key}, i64 {slot})", object.code));
                         return Ok(());
@@ -3572,7 +3756,8 @@ impl Emitter<'_> {
                 } else if !self.collector && is_boxed(&new.kind) {
                     // And with the box it kept the number in (56.14).
                     let old = self.set(format!("load ptr, ptr {place}"));
-                    self.run("zeno_free", format!("ptr {old}"));
+                    let free = self.box_free(&new.kind);
+                    self.ins(format!("call void {free}(ptr {old})"));
                 }
                 self.store_item(&slot, &place, &item);
             }
@@ -3802,6 +3987,15 @@ impl Emitter<'_> {
     fn keep_items(&mut self, item: &Kind, list: &str, span: Span) -> Result<String, Error> {
         Ok(match item {
             item if is_text(item) => self.call("ptr", "zeno_list_keep_text", format!("ptr {list}")),
+            Kind::Enum(owner, true) => {
+                let keep = self.plain_box("list.keep.boxes", owner);
+                self.set(format!("call ptr {keep}(ptr {list})"))
+            }
+            Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let keep = self.plain_box("opt.list.keep.boxes", owner);
+                self.set(format!("call ptr {keep}(ptr {list})"))
+            }
             Kind::Optional(inner) => {
                 let keep = box_function("list.keep.boxes", scalar(inner, span)?);
                 self.call("ptr", keep, format!("ptr {list}"))
@@ -3813,8 +4007,52 @@ impl Emitter<'_> {
     /// A value on its way into a list that keeps it. With no collector a
     /// number that may be `none` goes into a box of the list's own, in
     /// the pool, which the list frees (decision 56.14).
+    /// What frees a box that a list or dict kept with `box.keep`: a box
+    /// of a plain enum is freed by its own function, which leaves the
+    /// boxes of the cases that carry nothing alone (decision 77.3).
+    fn box_free(&mut self, boxed: &Kind) -> String {
+        match emit_c::plain_of(boxed) {
+            Some(Kind::Enum(owner, _)) => self.plain_box("box.free", owner),
+            _ => {
+                self.uses("zeno_free");
+                "@zeno_free".to_string()
+            }
+        }
+    }
+
+    /// What ends a list of boxes, each with its own value.
+    fn drop_boxes(&mut self, boxed: &Kind) -> String {
+        match emit_c::plain_of(boxed) {
+            Some(Kind::Enum(owner, _)) => self.plain_box("list.drop.boxes", owner),
+            _ => {
+                self.uses("zeno.list.drop.boxes");
+                "@zeno.list.drop.boxes".to_string()
+            }
+        }
+    }
+
+    /// A value put into a slot of a dict: with no collector a plain enum
+    /// goes into a box of the dict's own, as into a list's (77.3).
+    fn dict_slot(&mut self, val: &Val, span: Span) -> Result<String, Error> {
+        match &val.kind {
+            Kind::Enum(_, true) => self.kept_slot(val, span),
+            _ => self.to_slot(val, span),
+        }
+    }
+
     fn kept_slot(&mut self, val: &Val, span: Span) -> Result<String, Error> {
         match &val.kind {
+            Kind::Enum(owner, true) if !self.collector => {
+                let keep = self.plain_box("box.keep", owner);
+                let boxed = self.set(format!("call ptr {keep}({} {})", ir_type(&val.kind, span)?, val.code));
+                Ok(self.set(format!("ptrtoint ptr {boxed} to i64")))
+            }
+            Kind::Optional(inner) if !self.collector && matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let keep = self.plain_box("opt.box.keep", owner);
+                let boxed = self.set(format!("call ptr {keep}({} {})", ir_type(&val.kind, span)?, val.code));
+                Ok(self.set(format!("ptrtoint ptr {boxed} to i64")))
+            }
             Kind::Optional(inner) if !self.collector && !is_pointer(inner) => {
                 let keep = box_function("box.keep", scalar(inner, span)?);
                 let boxed = self.call("ptr", keep, format!("{} {}", ir_type(&val.kind, span)?, val.code));
@@ -3842,6 +4080,17 @@ impl Emitter<'_> {
             item if !self.collector && is_text(item) => {
                 let val = self.from_slot(item, slot, span)?;
                 Ok(Val::new(self.call("ptr", "zeno_text_take", format!("ptr {}", val.code)), val.kind))
+            }
+            Kind::Enum(owner, true) if !self.collector => {
+                let take = self.plain_box("box.take", owner);
+                let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+                Ok(Val::new(self.set(format!("call {} {take}(ptr {boxed})", ir_type(item, span)?)), item.clone()))
+            }
+            Kind::Optional(inner) if !self.collector && matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let take = self.plain_box("opt.box.take", owner);
+                let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+                Ok(Val::new(self.set(format!("call {} {take}(ptr {boxed})", ir_type(item, span)?)), item.clone()))
             }
             Kind::Optional(inner) if !self.collector && !is_pointer(inner) => {
                 let take = box_function("box.take", scalar(inner, span)?);
@@ -3877,13 +4126,26 @@ impl Emitter<'_> {
 
     /// Free the owned value at `value`, a list or an object, if there is
     /// one there.
+    /// Free the value of a dict that owns its values, from its slot: a
+    /// plain enum's box, or the value itself (decision 56.12).
+    fn free_value(&mut self, value: &Kind, slot: &str, span: Span) -> Result<(), Error> {
+        if let Kind::Enum(owner, true) = value {
+            let free = self.plain_box("box.free", owner);
+            let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+            self.ins(format!("call void {free}(ptr {boxed})"));
+            return Ok(());
+        }
+        let each = self.from_slot(value, slot, span)?;
+        self.free(value, &each.code, span)
+    }
+
     fn free(&mut self, kind: &Kind, value: &str, span: Span) -> Result<(), Error> {
         match kind {
             Kind::Class(class) => {
                 let drop = self.drop_class(class, span)?;
                 self.ins(format!("call void {drop}(ptr {value})"));
             }
-            Kind::Enum(owner) => {
+            Kind::Enum(owner, _) => {
                 let drop = self.drop_enum(owner, span)?;
                 self.ins(format!("call void {drop}(ptr {value})"));
             }
@@ -3902,7 +4164,7 @@ impl Emitter<'_> {
             // A dict frees its two lists, its index and, with no
             // collector, its copies of any text.
             // One that owns its values frees each first (decision 56.12).
-            Kind::Dict(_, item) if self.drops.owns(item) => {
+            Kind::Dict(_, item) if self.drops.owns_values(item) => {
                 let drop = self.dict_helper("drop", item, span)?;
                 self.ins(format!("call void {drop}(ptr {value})"));
             }
@@ -3911,7 +4173,10 @@ impl Emitter<'_> {
                 self.run("zeno_list_drop_text", format!("ptr {value}"))
             }
             // Numbers that may be `none`, each in a box the list owns (56.14).
-            Kind::List(item) if !self.collector && is_boxed(item) => self.run("zeno.list.drop.boxes", format!("ptr {value}")),
+            Kind::List(item) if !self.collector && is_boxed(item) => {
+                let drop = self.drop_boxes(item);
+                self.ins(format!("call void {drop}(ptr {value})"));
+            }
             // A list of items that have one owner each, the list: its
             // end is theirs.
             Kind::List(item) if self.drops.owns(item) => {
@@ -4022,8 +4287,7 @@ impl Emitter<'_> {
                 let at = emitter.field_at("{ ptr, ptr }", "%dict", 1);
                 let values = emitter.set(format!("load ptr, ptr {at}"));
                 let (count, slot) = emitter.walk_open("item", &values, &value);
-                let each = emitter.from_slot(&value, &slot, span)?;
-                emitter.free(&value, &each.code, span)?;
+                emitter.free_value(&value, &slot, span)?;
                 emitter.count_close(&count);
                 emitter.run("zeno_dict_clear", "ptr %dict");
                 emitter.end("ret void");
@@ -4032,8 +4296,7 @@ impl Emitter<'_> {
             _ => self.side(format!("define internal void {name}(ptr %dict, i64 %key, i64 %value)"), |emitter| {
                 let at = emitter.call("i64", "zeno_dict_find", "ptr %dict, i64 %key".to_string());
                 let old = emitter.call("i64", "zeno_dict_value", format!("ptr %dict, i64 {at}"));
-                let each = emitter.from_slot(&value, &old, span)?;
-                emitter.free(&value, &each.code, span)?;
+                emitter.free_value(&value, &old, span)?;
                 emitter.run("zeno_dict_set", "ptr %dict, i64 %key, i64 %value");
                 emitter.end("ret void");
                 Ok(())
@@ -4722,15 +4985,38 @@ impl Emitter<'_> {
             kind => kind.clone(),
         };
         let may_be_none = there != val.kind;
+        // A plain enum is read through a copy on the stack, its tag and
+        // what it carries where they are for an enum held by address; one
+        // that may be `none` has its flag looked at first (decision 77.3).
+        let mut seen = val.code.clone();
+        let mut checked = false;
+        if matches!(there, Kind::Enum(_, true)) && matches!(pattern, Pattern::Variant { .. } | Pattern::Name(..)) {
+            let is_case = match pattern {
+                Pattern::Name(name, _) => self.case_in(name, &there).is_some() && self.lookup(name).is_none(),
+                _ => true,
+            };
+            if is_case {
+                let inner = match may_be_none {
+                    true => {
+                        let present = self.is_there(val, span)?;
+                        self.must(&present, fail);
+                        self.inside(val, span)?
+                    }
+                    false => val.clone(),
+                };
+                seen = self.spilled(&inner, span)?;
+                checked = true;
+            }
+        }
         match pattern {
             Pattern::Wildcard => Ok(false),
             Pattern::Name(name, _) => match (self.case_in(name, &there), &there) {
                 // A bare enum case, such as `Idle`, is compared.
-                (Some((owner, index)), Kind::Enum(subject)) if owner == *subject && self.lookup(name).is_none() => {
-                    if may_be_none {
+                (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject && self.lookup(name).is_none() => {
+                    if may_be_none && !checked {
                         self.must_be_there(&val.code, fail);
                     }
-                    self.tag_is(&val.code, index, fail);
+                    self.tag_is(&seen, index, fail);
                     Ok(true)
                 }
                 // Any other name is a new variable holding the value.
@@ -4753,17 +5039,17 @@ impl Emitter<'_> {
             }
             Pattern::Variant { name, fields, .. } => {
                 let (owner, index) = match (self.case_in(name, &there), &there) {
-                    (Some((owner, index)), Kind::Enum(subject)) if owner == *subject => (owner, index),
+                    (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject => (owner, index),
                     _ => return Err(cannot(format!("the pattern `{name}(...)` here"), span)),
                 };
                 let carried = self.enums[&owner].cases[index].1.clone();
                 if carried.len() != fields.len() {
                     return Err(cannot(format!("the pattern `{name}(...)` with this many parts"), span));
                 }
-                if may_be_none {
+                if may_be_none && !checked {
                     self.must_be_there(&val.code, fail);
                 }
-                self.tag_is(&val.code, index, fail);
+                self.tag_is(&seen, index, fail);
                 // Now it is known which case this is, and so which struct
                 // type describes the block. What it carries comes after
                 // the tag.
@@ -4772,7 +5058,7 @@ impl Emitter<'_> {
                     if *field == Pattern::Wildcard {
                         continue;
                     }
-                    let at = self.field_at(&ty, &val.code, position + 1);
+                    let at = self.field_at(&ty, &seen, position + 1);
                     let inside = self.set(format!("load {}, ptr {at}", ir_type(kind, span)?));
                     self.pattern(field, &Val::new(inside, kind.clone()), fail, span)?;
                 }
@@ -5745,13 +6031,13 @@ impl Emitter<'_> {
                 if !self.enums[&owner].cases[index].1.is_empty() {
                     return Err(cannot("an enum case that carries values, used without them", span));
                 }
-                return Ok(Val::new(bare_case(&owner, name), Kind::Enum(owner)));
+                return Ok(self.case_value(&owner, name, index));
             }
             if let Some((owner, index)) = self.cases.get(name).cloned() {
                 if !self.enums[&owner].cases[index].1.is_empty() {
                     return Err(cannot("an enum case that carries values, used without them", span));
                 }
-                return Ok(Val::new(bare_case(&owner, name), Kind::Enum(owner)));
+                return Ok(self.case_value(&owner, name, index));
             }
             if let (Some(number), true) =
                 (emit_c::math_constant(name), self.imported.get(name).is_some_and(|module| module == "math"))
@@ -6369,7 +6655,7 @@ impl Emitter<'_> {
                 if self.enums.contains_key(owner) && self.cases.get(name).is_some_and(|(of, _)| of == owner) {
                     let index = self.cases[name].1;
                     if self.enums[owner].cases[index].1.is_empty() {
-                        return Ok(Val::new(bare_case(owner, name), Kind::Enum(owner.clone())));
+                        return Ok(self.case_value(owner, name, index));
                     }
                 }
             }
@@ -6437,6 +6723,18 @@ impl Emitter<'_> {
             Kind::Bool => self.set(format!("zext i1 {} to i64", val.code)),
             kind if is_pointer(kind) => self.set(format!("ptrtoint ptr {} to i64", val.code)),
             Kind::Optional(inner) if is_pointer(inner) => self.set(format!("ptrtoint ptr {} to i64", val.code)),
+            // Nor does a plain enum: it goes into a box (decision 77.3).
+            Kind::Enum(owner, true) => {
+                let make = self.plain_box("box", owner);
+                let boxed = self.set(format!("call ptr {make}({} {})", ir_type(&val.kind, span)?, val.code));
+                self.set(format!("ptrtoint ptr {boxed} to i64"))
+            }
+            Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let make = self.plain_box("opt.box", owner);
+                let boxed = self.set(format!("call ptr {make}({} {})", ir_type(&val.kind, span)?, val.code));
+                self.set(format!("ptrtoint ptr {boxed} to i64"))
+            }
             // A number and its flag do not fit in a slot; see `zeno.box.int`.
             Kind::Optional(inner) => {
                 let name = match scalar(inner, span)? {
@@ -6463,6 +6761,17 @@ impl Emitter<'_> {
             Kind::Bool => self.set(format!("trunc i64 {slot} to i1")),
             kind if is_pointer(kind) => self.set(format!("inttoptr i64 {slot} to ptr")),
             Kind::Optional(inner) if is_pointer(inner) => self.set(format!("inttoptr i64 {slot} to ptr")),
+            Kind::Enum(owner, true) => {
+                let unbox = self.plain_box("unbox", owner);
+                let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+                self.set(format!("call {} {unbox}(ptr {boxed})", ir_type(kind, span)?))
+            }
+            Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let maybe = self.plain_box("box.maybe", owner);
+                let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+                self.set(format!("call {} {maybe}(ptr {boxed})", ir_type(kind, span)?))
+            }
             Kind::Optional(inner) => {
                 let name = match scalar(inner, span)? {
                     "int" => "zeno.unbox.int",
@@ -6590,7 +6899,7 @@ impl Emitter<'_> {
             let a_value = self.keep(a_value, is_written(written));
             let a_value = self.coerce(a_value, &value, span)?;
             let key_slot = self.to_slot(&a_key, span)?;
-            let value_slot = self.to_slot(&a_value, span)?;
+            let value_slot = self.dict_slot(&a_value, span)?;
             self.run("zeno_dict_set", format!("ptr {dict}, i64 {key_slot}, i64 {value_slot}"));
         }
         Ok(Val::new(dict, Kind::Dict(Box::new(key), Box::new(value))))
@@ -6634,10 +6943,7 @@ impl Emitter<'_> {
             // failure half way has to free those as well.
             let whole = match owns {
                 true => self.drop_list(&item.kind, span)?,
-                false if is_boxed(&item.kind) => {
-                    self.uses("zeno.list.drop.boxes");
-                    "@zeno.list.drop.boxes".to_string()
-                }
+                false if is_boxed(&item.kind) => self.drop_boxes(&item.kind),
                 false => {
                     self.uses("zeno_list_drop_text");
                     "@zeno_list_drop_text".to_string()
@@ -7957,7 +8263,8 @@ impl Emitter<'_> {
                     if !self.collector && is_boxed(&item) {
                         let (count, slot) = self.walk_open("item", &receiver.code, &item);
                         let each = self.set(format!("inttoptr i64 {slot} to ptr"));
-                        self.run("zeno_free", format!("ptr {each}"));
+                        let free = self.box_free(&item);
+                        self.ins(format!("call void {free}(ptr {each})"));
                         self.count_close(&count);
                     } else if self.drops.owns(&item) || (!self.collector && is_text(&item)) {
                         let (count, slot) = self.walk_open("item", &receiver.code, &item);
@@ -8023,8 +8330,16 @@ impl Emitter<'_> {
                     let slot = self.to_slot(&wanted, span)?;
                     let at = self.call("i64", "zeno_dict_find", format!("ptr {}, i64 {slot}", receiver.code));
                     let found = self.call("i64", "zeno_dict_value", format!("ptr {}, i64 {at}", receiver.code));
-                    let inside = self.from_slot(&value, &found, span)?;
                     let kind = Kind::Optional(value.clone());
+                    if let Kind::Enum(owner, true) = &*value {
+                        // A plain enum is in a box, which is null for a
+                        // key that is not there.
+                        let maybe = self.plain_box("box.maybe", owner);
+                        let boxed = self.set(format!("inttoptr i64 {found} to ptr"));
+                        let whole = self.set(format!("call {} {maybe}(ptr {boxed})", ir_type(&kind, span)?));
+                        return Ok(Val::new(whole, kind));
+                    }
+                    let inside = self.from_slot(&value, &found, span)?;
                     if is_pointer(&value) {
                         return Ok(self.lend(Val::new(inside.code, kind)));
                     }
@@ -8051,6 +8366,11 @@ impl Emitter<'_> {
                     let slot = self.to_slot(&wanted, span)?;
                     let pop = format!("ptr {}, i64 {slot}, {}", receiver.code, at(span));
                     let found = self.call("i64", "zeno_dict_pop", pop);
+                    if self.drops.owns_values(&value) && !self.drops.owns(&value) {
+                        // The box of a plain enum is the dict's: the
+                        // statement gets the value, and the box is freed.
+                        return self.taken(&value, &found, span);
+                    }
                     let val = self.from_slot(&value, &found, span)?;
                     if self.collector || !is_text(&value) {
                         return Ok(val);
@@ -8065,10 +8385,14 @@ impl Emitter<'_> {
                     Ok(Val::new(keys, Kind::List(key.clone())).made())
                 }
                 ("values", []) => {
-                    let values = self.call("ptr", "zeno_dict_values", format!("ptr {}", receiver.code));
+                    let mut values = self.call("ptr", "zeno_dict_values", format!("ptr {}", receiver.code));
+                    if !self.collector && matches!(*value, Kind::Enum(_, true)) {
+                        // The boxes are the dict's: the list has its own.
+                        values = self.keep_items(&value, &values, span)?;
+                    }
                     Ok(Val::new(values, Kind::List(value.clone())).made())
                 }
-                ("clear", []) if self.drops.owns(&value) => {
+                ("clear", []) if self.drops.owns_values(&value) => {
                     let clear = self.dict_helper("clear", &value, span)?;
                     self.ins(format!("call void {clear}(ptr {})", receiver.code));
                     Ok(Val::nothing())
@@ -8300,7 +8624,7 @@ impl Emitter<'_> {
     /// found by its name alone.
     fn case_in(&self, name: &str, there: &Kind) -> Option<(String, usize)> {
         match there {
-            Kind::Enum(subject) if self.copied_enums.contains(subject) => {
+            Kind::Enum(subject, _) if self.copied_enums.contains(subject) => {
                 let index = self.enums[subject].cases.iter().position(|(case, _)| case == name)?;
                 Some((subject.clone(), index))
             }
@@ -8341,8 +8665,15 @@ impl Emitter<'_> {
             for (position, (_, kind)) in fields.iter().enumerate() {
                 params.push(format!("{} %f{position}", ir_type(kind, span)?));
             }
-            self.side(format!("define internal ptr {make}({})", params.join(", ")), |emitter| {
-                let value = emitter.call("ptr", "zeno_alloc", format!("i64 {}", size_of(&ty)));
+            // A plain enum's value is made on the stack of this function
+            // and given back whole (decision 77.3); any other is a block.
+            let plain = self.types.plain_enum(owner);
+            let gives = if plain { plain_type(owner) } else { "ptr" };
+            self.side(format!("define internal {gives} {make}({})", params.join(", ")), |emitter| {
+                let value = match plain {
+                    true => emitter.slot("%made".to_string(), gives),
+                    false => emitter.call("ptr", "zeno_alloc", format!("i64 {}", size_of(&ty))),
+                };
                 // The tag is the first thing in the block.
                 emitter.ins(format!("store i64 {index}, ptr {value}"));
                 for (position, (_, kind)) in fields.iter().enumerate() {
@@ -8353,12 +8684,18 @@ impl Emitter<'_> {
                     };
                     emitter.ins(format!("store {} {carried}, ptr {at}", ir_type(kind, span)?));
                 }
-                emitter.end(format!("ret ptr {value}"));
+                if plain {
+                    let made = emitter.set(format!("load {gives}, ptr {value}"));
+                    emitter.end(format!("ret {gives} {made}"));
+                } else {
+                    emitter.end(format!("ret ptr {value}"));
+                }
                 Ok(())
             })?;
         }
-        let value = self.set(format!("call ptr {make}({})", list.join(", ")));
-        Ok(Val::new(value, Kind::Enum(owner.to_string())))
+        let gives = ir_type(&Kind::Enum(owner.to_string(), self.types.plain_enum(owner)), span)?;
+        let value = self.set(format!("call {gives} {make}({})", list.join(", ")));
+        Ok(Val::new(value, Kind::Enum(owner.to_string(), self.types.plain_enum(owner))))
     }
 
     /// The function that shows an enum value as text: `Idle`, or
@@ -9101,12 +9438,14 @@ impl Emitter<'_> {
             // The copy that was walked was nobody else's.
             // Its items, if they have one owner each, are still the
             // first list's.
-            let drop = match (texts, boxes) {
-                (true, _) => "zeno_list_drop_text",
-                (_, true) => "zeno.list.drop.boxes",
-                _ => "zeno_list_drop",
-            };
-            self.run(drop, format!("ptr {items}"));
+            match (texts, boxes) {
+                (true, _) => self.run("zeno_list_drop_text", format!("ptr {items}")),
+                (_, true) => {
+                    let drop = self.drop_boxes(item);
+                    self.ins(format!("call void {drop}(ptr {items})"));
+                }
+                _ => self.run("zeno_list_drop", format!("ptr {items}")),
+            }
         }
         Ok(match total {
             Some((total, ty)) => Val::new(self.load(ty, &total), kind.returns.clone()),
@@ -9158,9 +9497,10 @@ impl Emitter<'_> {
                 let show = self.show_class(name, span)?;
                 self.set(format!("call ptr {show}(ptr {})", val.code))
             }
-            Kind::Enum(name) => {
+            Kind::Enum(name, plain) => {
                 let show = self.show_enum(name, span)?;
-                self.set(format!("call ptr {show}(ptr {})", val.code))
+                let at = if *plain { self.spilled(val, span)? } else { val.code.clone() };
+                self.set(format!("call ptr {show}(ptr {at})"))
             }
             // The runtime knows how to lay a list out, and is handed a
             // function that shows one item.
@@ -9228,8 +9568,12 @@ impl Emitter<'_> {
                 let same = self.same_class(name, span)?;
                 self.set(format!("call i1 {same}(ptr {a}, ptr {b})"))
             }
-            Kind::Enum(name) => {
+            Kind::Enum(name, plain) => {
                 let same = self.same_enum(name, span)?;
+                let (a, b) = match plain {
+                    true => (self.spilled(&Val::new(a.to_string(), kind.clone()), span)?, self.spilled(&Val::new(b.to_string(), kind.clone()), span)?),
+                    false => (a.to_string(), b.to_string()),
+                };
                 self.set(format!("call i1 {same}(ptr {a}, ptr {b})"))
             }
             Kind::List(item) if **item == Kind::Byte => self.call("i1", "zeno_bytes_eq", format!("ptr {a}, ptr {b}")),
@@ -10999,6 +11343,19 @@ for n in [1, 5] {
     }
 
     // ------------------------------------------- Memory by hand (docs/unsafe.md)
+
+    #[test]
+    fn an_enum_that_carries_only_numbers_is_a_value() {
+        // In both builds with a collector, and on the board (the build
+        // with no collector is compared with C by the test in emit_c).
+        let source = include_str!("../tools/targets/edge-plain-enum.zeno");
+        same_as_interpreter("plain-enum", source);
+        // It is a struct of words, made, passed and returned as itself:
+        // no block is asked for it.
+        let ir = compile(source).unwrap();
+        assert!(ir.contains("%plain.State = type { ["), "{ir}");
+        assert!(ir.contains("define internal %plain.State @zeno.new.State.Fault(i64 %f0, %plain.Reading %f1)"), "{ir}");
+    }
 
     #[test]
     fn the_ir_for_memory_by_hand() {
