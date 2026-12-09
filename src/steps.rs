@@ -497,7 +497,13 @@ impl Steps {
                     let next = self.state();
                     let set = self.set(next, span);
                     self.states[state].push(set);
-                    self.states[state].push(give(call("tasks.waited", vec![value.clone()], value.span), span));
+                    // Any time is waited in `ms` (decision 75.5): `.ms` of a
+                    // time in `ms` is the time itself.
+                    let in_ms = Expr {
+                        kind: ExprKind::Field { object: Box::new(value.clone()), name: "ms".to_string(), at: value.span },
+                        span: value.span,
+                    };
+                    self.states[state].push(give(call("tasks.waited", vec![in_ms], value.span), span));
                     state = next;
                 }
                 // The condition is worked out in `Steps.due`, with

@@ -3025,9 +3025,49 @@ static int zeno_board_analog_read(int pin) {
  * is: what is sent is written out as it is, with no line of its own,
  * and what is read is what is typed, a byte at a time. The end of what
  * was typed is the end of the port: no byte (-1), and none ready.
- * A terminal hands over a line at a time, so asking whether a byte has
- * come waits for the next line (decision 46.6). */
+ * Asking whether a byte has come does not wait, as on a board (decision
+ * 75.2): the system is asked whether a read would wait. For that answer
+ * to be the whole answer, the C library may keep nothing back, so the
+ * keyboard is read a byte at a time, with no buffer, from before its
+ * first read; and a byte that `has_byte` read to be sure of it is put
+ * back, and noted. A console of Windows hands over a line only after
+ * Enter, and keeps the rest of it where no call shows it, so there
+ * `has_byte` waits for the line (decision 75.4). */
 #define ZENO_SERIALS 4
+
+#ifdef _WIN32
+__declspec(dllimport) unsigned long __stdcall GetFileType(void *handle);
+__declspec(dllimport) int __stdcall PeekNamedPipe(void *handle, void *buffer, unsigned long size, unsigned long *read,
+                                                  unsigned long *available, unsigned long *left);
+#elif defined(__unix__) || defined(__APPLE__)
+#include <poll.h>
+#endif
+
+static bool zeno_keyboard_started = false;
+static bool zeno_keyboard_put_back = false;
+
+static void zeno_keyboard_start(void) {
+    if (zeno_keyboard_started) return;
+    zeno_keyboard_started = true;
+    setvbuf(stdin, NULL, _IONBF, 0);
+}
+
+/* Would a read of the keyboard give at once, bytes or the end? */
+static bool zeno_keyboard_would_not_wait(void) {
+#ifdef _WIN32
+    void *handle = (void *)_get_osfhandle(_fileno(stdin));
+    if (GetFileType(handle) != 3) return true; /* a file never waits; a console waits for its line */
+    unsigned long available = 0;
+    /* A pipe whose writer has gone answers with an error: the read then finds the end. */
+    return PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL) == 0 || available > 0;
+#elif defined(__unix__) || defined(__APPLE__)
+    struct pollfd keyboard = {0, POLLIN, 0};
+    /* Any answer (bytes, the other end closed, an error) means a read gives at once. */
+    return poll(&keyboard, 1, 0) > 0;
+#else
+    return true;
+#endif
+}
 
 static void zeno_board_serial_open(int port, double baud) {
     (void)port;
@@ -3042,15 +3082,21 @@ static void zeno_board_serial_write(int port, const uint8_t *bytes, size_t count
 static bool zeno_board_serial_ready(int port) {
     (void)port;
     fflush(stdout);
+    zeno_keyboard_start();
+    if (zeno_keyboard_put_back) return true;
+    if (!zeno_keyboard_would_not_wait()) return false;
     int byte = getchar();
     if (byte == EOF) return false;
     ungetc(byte, stdin);
+    zeno_keyboard_put_back = true;
     return true;
 }
 
 static int zeno_board_serial_read(int port) {
     (void)port;
     fflush(stdout);
+    zeno_keyboard_start();
+    zeno_keyboard_put_back = false;
     int byte = getchar();
     return byte == EOF ? -1 : byte;
 }
@@ -3241,6 +3287,13 @@ static void zeno_say(const char *bytes, size_t count) {
 }
 
 static int zeno_typed(void) {
+#ifdef ZENO_SERIAL_PORTS
+#ifndef ZENO_BOARD
+    /* The ports of the simulated board read the keyboard too. */
+    zeno_keyboard_start();
+    zeno_keyboard_put_back = false;
+#endif
+#endif /* ZENO_SERIAL_PORTS */
     int byte = fgetc(stdin);
     return byte == EOF ? -1 : byte;
 }

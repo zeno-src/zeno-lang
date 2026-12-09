@@ -437,7 +437,8 @@ Written & Does \\
 more. On a board that is never; on a computer it is the end of what
 was typed, because there every serial port is the terminal itself, as
 a serial monitor is. A program that must not wait asks
-\verb|has_byte| first.
+\verb|has_byte| first, which never waits: on a computer too it is
+\verb|false| until a byte has come (new in 0.16).
 
 \begin{zeno}[stdin=on\nstatus\n]
 from board import serial

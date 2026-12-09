@@ -277,6 +277,10 @@ pub struct Types {
     /// class and the function that `Program::with_steps` puts in its
     /// place (decision 71.3).
     steps: HashMap<(usize, usize), Vec<Stmt>>,
+    /// Each time given to `tasks.every` or `tasks.after` in another unit
+    /// than `ms`, by the file, line and column of the argument:
+    /// `Program::with_times` writes it as `(time).ms` (decision 75.5).
+    times: HashSet<(usize, usize, usize)>,
     /// What each packed class is given, by where the class is written:
     /// its methods and the functions put after it (decision 72).
     packed: HashMap<(usize, usize), crate::packed::Made>,
@@ -786,9 +790,12 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     // A task function is made into steps first, and the program checked
     // again, so that what follows works on what the steps hold
     // (decision 71.3).
-    let (program, errors, types) = match errors.is_empty() && (!types.steps.is_empty() || !types.packed.is_empty()) {
+    let (program, errors, types) = match errors.is_empty()
+        && (!types.steps.is_empty() || !types.packed.is_empty() || !types.times.is_empty())
+    {
         true => {
-            let program = program.with_steps(types.steps).with_packed(types.packed, types.packed_names);
+            let program =
+                program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times);
             let (errors, types) = check_by(&program, rules);
             (program, errors, types)
         }
@@ -6976,9 +6983,10 @@ impl Checker {
         } else {
             let ty = self.expr(value, env);
             match ty.clone().looked_at() {
-                Ty::Quantity(unit) if &*unit == "ms" => {}
+                // Any time: the steps wait `(time).ms` (decision 75.5).
+                Ty::Quantity(unit) if units::convert(&unit, "ms").is_some() => {}
                 Ty::Quantity(unit) => {
-                    self.error(format!("{both}. This is a quantity in {unit}: convert it with `.ms`"), value.span);
+                    self.error(format!("{both}. This is a quantity in {unit}"), value.span);
                 }
                 _ if ty.is_loose() => {}
                 other => {
@@ -7445,7 +7453,12 @@ impl Checker {
                     ExprKind::Name(name) => format!(
                         "`{name}` is only looked at here: its owner still has it. So it cannot be kept, \
                          returned or given away. If it is a parameter, write `take` in front of its type \
-                         to take the value over"
+                         to take the value over{}",
+                        // A list can be copied, and there is one way to (75.7).
+                        match inner {
+                            Ty::List(_) => format!(", or keep a copy: `{name}.slice(0, len({name}))`"),
+                            _ => String::new(),
+                        }
                     ),
                     // One that may be `none` can be taken out, leaving
                     // `none` (decision 56.10).
@@ -9778,6 +9791,7 @@ impl Checker {
             Ty::Function(function) => {
                 let signature = self.signature(function);
                 self.fixed_arguments(&function.decl, &function.env, &signature.params, &mut arguments);
+                self.any_time(&function.decl, &signature, &mut arguments);
                 self.arguments(&signature.name, &signature.params, &arguments, span);
                 for kind in &signature.raises {
                     self.can_raise(kind, span);
@@ -9935,6 +9949,51 @@ impl Checker {
                              fixed length",
                             decl.name, slot.name
                         ),
+                        argument.span,
+                    );
+                    argument.ty = Ty::Invalid;
+                }
+            }
+        }
+    }
+
+    /// `tasks.every(1 s, blink)`, `tasks.after(250 us, f)`: a time of
+    /// `tasks` may be given in any unit of time, as `time.sleep` takes
+    /// one (decision 75.5). The argument is noted, to be written as
+    /// `(time).ms` before anything runs, and is from here on a time in
+    /// `ms`. What is not a time is refused here, in words that say a
+    /// time is wanted. Only the library's own `every` and `after`.
+    fn any_time(&mut self, decl: &ast::Function, signature: &Signature, arguments: &mut [Argument]) {
+        if Some(decl.span.file()) != self.tasks_part || !matches!(decl.name.as_str(), "tasks.every" | "tasks.after") {
+            return;
+        }
+        let mut next = 0;
+        for argument in arguments.iter_mut() {
+            let index = match &argument.name {
+                None => {
+                    next += 1;
+                    next - 1
+                }
+                Some(name) => match signature.params.iter().position(|slot| slot.name == *name) {
+                    Some(index) => index,
+                    None => continue,
+                },
+            };
+            let Some(slot) = signature.params.get(index) else { continue };
+            if !matches!(&slot.ty, Ty::Quantity(unit) if &**unit == "ms") {
+                continue;
+            }
+            match argument.ty.clone().looked_at() {
+                Ty::Quantity(unit) if &*unit == "ms" => {}
+                Ty::Quantity(unit) if units::convert(&unit, "ms").is_some() => {
+                    let span = argument.span;
+                    self.types.times.insert((span.file(), span.line, span.col));
+                    argument.ty = slot.ty.clone();
+                }
+                _ if argument.ty.is_loose() => {}
+                other => {
+                    self.error(
+                        format!("`{}` of `{}` should be a time, such as `500 ms`, but this is {other}", slot.name, signature.name),
                         argument.span,
                     );
                     argument.ty = Ty::Invalid;
@@ -14969,6 +15028,11 @@ try {
     #[test]
     fn the_clock_is_checked() {
         ok("from time import sleep, now\nlet start: ms = now()\nsleep(1 s)\nsleep(2 min)\nlet took: ms = now() - start");
+        // A program's own parameter in ms still wants ms (1.15).
+        assert_eq!(
+            error("function f(t: ms) {\n}\nf(1 s)"),
+            "`t` of `f` should be a quantity in ms, but this is a quantity in s. Convert it with `.ms`"
+        );
         assert_eq!(error("from time import sleep\nsleep(3 V)"), "`sleep` needs a time with a unit, such as `500 ms`, but this is a quantity in V");
         assert_eq!(error("from time import now\nnow(1)"), "`now` takes 0 arguments, but 1 was given");
         assert_eq!(error("from time import now\nlet t: s = now()"), "`t` should be a quantity in s, but this is a quantity in ms. Convert it with `.s`");
@@ -15478,6 +15542,11 @@ function total(xs: owned list[int]) -> int { return len(xs) }
 
     #[test]
     fn a_value_that_is_only_looked_at_cannot_be_kept() {
+        // A list says how to keep a copy of it.
+        assert_eq!(
+            owned_error("function keep(body: list[u8]) -> list[u8] {\n var out = body\n out.append(1)\n return out\n}"),
+            "`body` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: `body.slice(0, len(body))`"
+        );
         assert_eq!(
             owned_error("function keep(p: Packet) -> Packet { return p }"),
             "`p` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over"

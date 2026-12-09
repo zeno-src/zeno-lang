@@ -94,7 +94,8 @@ tasks.run()
   `tasks.Task` (stop and start it as any other), and the loop of
   `tasks.run()` runs it.
 - `wait 500 ms` gives the other tasks their turns, and the task goes
-  on after the wait, counted from the clock at the `wait`.
+  on after the wait, counted from the clock at the `wait`. The time is
+  in any unit of time: `wait 1 s`, `wait 250 us` (new in 0.16).
   `wait until condition` gives turns until the condition is true; the
   loop works it out once in each pass. Each `wait` gives the others a
   turn, even `wait 0 ms` and a condition that is true already.
@@ -165,7 +166,7 @@ Write the firmware way there.
 
 | Written | Does |
 |---|---|
-| `tasks.every(period, do)` | calls `do` that often, the first time one period from now. The time has a unit, and comes first, as in `web.every` |
+| `tasks.every(period, do)` | calls `do` that often, the first time one period from now. The time is in any unit of time, `1 s` or `500 us` as well as `20 ms`, and comes first, as in `web.every` |
 | `tasks.after(delay, do)` | calls `do` once, that much later. `0 ms` is due at once |
 | `tasks.queue(size)` | a `tasks.Queue[T]` that holds at most `size` items. Its type is the one the `let` declares |
 | `queue.put(item)` | puts the item last and answers `true`; on a full queue it puts nothing and answers `false`. Nothing grows |
@@ -179,6 +180,14 @@ Write the firmware way there.
 | `tasks.current()` | the task whose function is running now |
 | `tasks.run()` | the loop. It returns when `tasks.stop()` is called or no task is left that can ever be due |
 | `tasks.stop()` | ends the run once the task that is running returns |
+
+Any unit of time goes where the call is written: `tasks.every(1 s,
+blink)`, `tasks.after(delay = 2 min, f)`. A time that is not one is
+refused: `` `period` of `tasks.every` should be a time, such as `500
+ms`, but this is a quantity in V ``. `tasks.every` kept in a variable
+and called through it takes any time too; called through a parameter
+whose type is written, `function(ms, take function()) -> tasks.Task`,
+it wants what that type says, as any function does.
 
 A function given to a task declares no error: `function()` for
 `every` and `after`, `function(T)` for `when`, `function(int)` for
@@ -269,7 +278,9 @@ the program with its message.
 - **Tasks count in whole microseconds.** A time is rounded up to the
   next whole microsecond where it comes in, so `1.1 ms` may be 1101 µs
   (its double is a hair above 1100), and a time below one, such as
-  `0.0004 ms`, is one: never early, and no period is zero. A time too long to count (from about 146,000
+  `0.0004 ms`, is one: never early, and no period is zero. A time
+  written in another unit reaches the loop in `ms` and may gain a
+  microsecond the same way (`4001 us` waits 4002 µs), never early. A time too long to count (from about 146,000
   years, infinity and not-a-number among them) is never due. The loop
   itself does no arithmetic on doubles (decision 73).
 - `tasks.run()` can be called again after it returned, and goes on

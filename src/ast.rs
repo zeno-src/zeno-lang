@@ -515,6 +515,28 @@ impl Program {
         self
     }
 
+    /// `tasks.every(1 s, blink)` becomes `tasks.every((1 s).ms, blink)`:
+    /// each time the checker noted, by its file, line and column, is
+    /// given in `ms`, the unit the library counts in (decision 75.5).
+    pub fn with_times(mut self, mut times: HashSet<(usize, usize, usize)>) -> Program {
+        if times.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            // Taken out once written, so that the time inside is not
+            // written again when the walk goes into it.
+            if !times.remove(&(expr.span.file(), expr.span.line, expr.span.col)) {
+                return;
+            }
+            let span = expr.span;
+            let time = std::mem::replace(&mut expr.kind, ExprKind::None);
+            expr.kind = ExprKind::Field { object: Box::new(Expr { kind: time, span }), name: "ms".to_string(), at: span };
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
     pub fn with_cases(mut self, cases: &HashMap<(usize, usize), String>, enums: &HashSet<(usize, usize)>) -> Program {
         if cases.is_empty() {
             return self;

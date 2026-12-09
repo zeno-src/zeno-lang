@@ -377,6 +377,145 @@ pub struct Outside {
     pub files: OpenFiles,
 }
 
+/// The keyboard of `zeno run`: what was typed or piped in, read by
+/// `input`, `read_byte` and `has_byte` alike (decision 75.1).
+///
+/// Every byte read from the system goes into `PENDING`, and each of the
+/// three takes from there first. So the system's own buffer is empty
+/// after each read, and when `PENDING` is empty too, asking the system
+/// whether a read would wait is the whole answer: a byte that came in the
+/// same write as the one before it is never missed.
+#[cfg(not(target_arch = "wasm32"))]
+mod keyboard {
+    use std::collections::VecDeque;
+    use std::io::BufRead;
+    use std::sync::Mutex;
+
+    /// There is one keyboard, so one store of what it gave.
+    static PENDING: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+
+    fn pending() -> std::sync::MutexGuard<'static, VecDeque<u8>> {
+        PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Read what the system has, waiting for it if there is none yet,
+    /// and keep all of it. `false` at the end.
+    fn fill(pending: &mut VecDeque<u8>) -> bool {
+        let mut stdin = std::io::stdin().lock();
+        match stdin.fill_buf() {
+            Ok(bytes) if !bytes.is_empty() => {
+                let count = bytes.len();
+                pending.extend(bytes);
+                stdin.consume(count);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn byte() -> Option<u8> {
+        let mut pending = pending();
+        if pending.is_empty() && !fill(&mut pending) {
+            return None;
+        }
+        pending.pop_front()
+    }
+
+    pub fn has_byte() -> bool {
+        let mut pending = pending();
+        if !pending.is_empty() {
+            return true;
+        }
+        // Only a read that would not wait is made: then it gives bytes,
+        // or nothing at the end.
+        would_not_wait() && fill(&mut pending)
+    }
+
+    /// The next line with its line end, if it has one; `None` at the end.
+    pub fn line() -> Option<Vec<u8>> {
+        let mut pending = pending();
+        let mut line = Vec::new();
+        loop {
+            if let Some(at) = pending.iter().position(|&byte| byte == b'\n') {
+                line.extend(pending.drain(..=at));
+                return Some(line);
+            }
+            line.extend(pending.drain(..));
+            if !fill(&mut pending) {
+                return if line.is_empty() { None } else { Some(line) };
+            }
+        }
+    }
+
+    /// Would a read of the keyboard give at once, bytes or the end?
+    /// `poll` with no time to wait, on a terminal, a pipe and a file.
+    #[cfg(unix)]
+    fn would_not_wait() -> bool {
+        #[repr(C)]
+        struct PollFd {
+            fd: std::ffi::c_int,
+            events: std::ffi::c_short,
+            revents: std::ffi::c_short,
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        type Count = std::ffi::c_ulong;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        type Count = std::ffi::c_uint;
+        extern "C" {
+            fn poll(fds: *mut PollFd, count: Count, timeout: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const POLLIN: std::ffi::c_short = 1;
+        let mut keyboard = PollFd { fd: 0, events: POLLIN, revents: 0 };
+        // SAFETY: one `pollfd` that lives across the call, and a count of one.
+        let ready = unsafe { poll(&mut keyboard, 1, 0) };
+        // Any answer on the descriptor (bytes, the other end closed, an
+        // error) means a read would not wait: it gives bytes or nothing.
+        ready > 0
+    }
+
+    /// On Windows: a pipe is asked how many bytes it holds, and a file
+    /// never waits. A console hands over a line only after Enter, and
+    /// what is left of the line after the first byte is in a buffer no
+    /// call shows, so there `has_byte` waits for the line (decision 75.4).
+    #[cfg(windows)]
+    fn would_not_wait() -> bool {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(which: u32) -> *mut c_void;
+            fn GetFileType(handle: *mut c_void) -> u32;
+            fn PeekNamedPipe(
+                handle: *mut c_void,
+                buffer: *mut c_void,
+                size: u32,
+                read: *mut u32,
+                available: *mut u32,
+                left: *mut u32,
+            ) -> i32;
+        }
+        const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+        const FILE_TYPE_PIPE: u32 = 3;
+        // SAFETY: the handle is the process's own, and only read here.
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            if GetFileType(handle) != FILE_TYPE_PIPE {
+                return true;
+            }
+            let mut available = 0u32;
+            let asked =
+                PeekNamedPipe(handle, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut available, std::ptr::null_mut());
+            // A pipe whose writer has gone answers with an error: the
+            // read then finds the end.
+            asked == 0 || available > 0
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn would_not_wait() -> bool {
+        true
+    }
+}
+
 /// The files a program has open under a `Reader` or a `Writer` of the
 /// module `files` (decision 59.6). A file's number is its place here,
 /// plus one; a closed file leaves its place empty. A copy of a running
@@ -454,28 +593,19 @@ impl Outside {
             #[cfg(target_arch = "wasm32")]
             None => None,
             #[cfg(not(target_arch = "wasm32"))]
-            None => {
-                use std::io::BufRead;
-                let mut stdin = std::io::stdin().lock();
-                let byte = stdin.fill_buf().ok()?.first().copied()?;
-                stdin.consume(1);
-                Some(byte)
-            }
+            None => keyboard::byte(),
         }
     }
 
-    /// Is there a byte typed that has not been read? A terminal hands
-    /// over a line at a time, so this waits for the next line.
+    /// Can a byte be read now, with no wait? As on a board (decision
+    /// 75.2): `false` while nothing has come yet, and at the end.
     pub fn has_byte(&mut self) -> bool {
         match &self.typed {
             Some(typed) => self.read < typed.len(),
             #[cfg(target_arch = "wasm32")]
             None => false,
             #[cfg(not(target_arch = "wasm32"))]
-            None => {
-                use std::io::BufRead;
-                std::io::stdin().lock().fill_buf().is_ok_and(|bytes| !bytes.is_empty())
-            }
+            None => keyboard::has_byte(),
         }
     }
 
@@ -495,14 +625,10 @@ impl Outside {
                 self.read += end;
                 String::from_utf8_lossy(&rest[..end]).into_owned()
             }
-            None => {
-                use std::io::BufRead;
-                let mut bytes = Vec::new();
-                match std::io::stdin().lock().read_until(b'\n', &mut bytes) {
-                    Ok(0) | Err(_) => return None,
-                    Ok(_) => String::from_utf8_lossy(&bytes).into_owned(),
-                }
-            }
+            #[cfg(target_arch = "wasm32")]
+            None => return None,
+            #[cfg(not(target_arch = "wasm32"))]
+            None => String::from_utf8_lossy(&keyboard::line()?).into_owned(),
         };
         // The line end is not part of the line: "\n", or the "\r\n" of
         // a file from Windows. Neither is a zero byte, which text in a
@@ -526,7 +652,6 @@ impl Outside {
 pub mod testing {
     use super::Outside;
     use std::cell::RefCell;
-    use std::io::Write;
     use std::process::{Command, Output, Stdio};
 
     thread_local! {
@@ -565,28 +690,31 @@ pub mod testing {
 
     /// Run a built program with the same: the arguments on its command
     /// line, and the typed text on its standard input.
+    ///
+    /// The text is handed over as a file, which is all there before the
+    /// program starts: a port's `has_byte()` does not wait (decision
+    /// 75.2), and a pipe written by a thread could still be empty when
+    /// the program first asks, on a slow machine.
     pub fn run(command: &mut Command) -> std::io::Result<Output> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static FILES: AtomicUsize = AtomicUsize::new(0);
         let outside = outside();
         for (key, value) in outside.environment.iter().flatten() {
             command.env(key, value);
         }
-        let mut child = command
+        let typed = std::env::temp_dir().join(format!(
+            "zeno-typed-{}-{}",
+            std::process::id(),
+            FILES.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&typed, outside.typed.unwrap_or_default())?;
+        let output = command
             .args(&outside.arguments)
-            .stdin(Stdio::piped())
+            .stdin(Stdio::from(std::fs::File::open(&typed)?))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
-        // A program that never reads may be gone before this is written.
-        // It is written from a thread of its own: a program that prints
-        // as it reads would wait for its output to be taken, and this
-        // for its input to be.
-        let mut pipe = child.stdin.take().expect("a pipe");
-        let typed = outside.typed.unwrap_or_default();
-        let writer = std::thread::spawn(move || {
-            let _ = pipe.write_all(typed.as_bytes());
-        });
-        let output = child.wait_with_output();
-        let _ = writer.join();
+            .output();
+        let _ = std::fs::remove_file(&typed);
         output
     }
 }

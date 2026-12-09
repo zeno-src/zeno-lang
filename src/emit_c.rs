@@ -17440,6 +17440,22 @@ print(maybe)
         );
     }
 
+    #[test]
+    fn tasks_take_a_time_in_any_unit_and_are_never_early() {
+        // Each kind of task with a time in s, us and min, and `wait` with
+        // them: every one is due no sooner than its time (decision 75.5).
+        same_as_interpreter(
+            "tasks-any-unit",
+            "import tasks\nimport time\nlet start = time.now()\nvar ticks = 0\n\
+             function tick() {\n    ticks += 1\n    print(\"tick\", ticks, time.now() - start >= float(ticks) * 0.05 s)\n    if ticks == 4 {\n        tasks.current().stop()\n    }\n}\n\
+             function once() {\n    print(\"once\", time.now() - start >= 0.12 s)\n}\n\
+             task function walker() {\n    wait 0.25 s\n    let after = time.now()\n    print(\"walked\", after - start >= 0.25 s)\n\
+             \x20   wait 500 us\n    print(\"500 us\", time.now() - after >= 500 us)\n    let again = time.now()\n\
+             \x20   wait 4001 us\n    print(\"4001 us\", time.now() - again >= 4001 us)\n}\n\
+             tasks.every(0.05 s, tick)\ntasks.after(delay = 0.002 min, do = once)\nwalker()\ntasks.run()\n",
+        );
+    }
+
     /// On a board whose clock is whole (`ZENO_BOARD_MICROS`), a program
     /// that only makes tasks has no double routine in it at all. This
     /// rests on GCC working out the one cut of `5 ms` while it compiles:
@@ -17540,7 +17556,22 @@ print(maybe)
             ),
             ("import tasks\ntask function f() {\n    unsafe {\n        wait 5 ms\n    }\n}\n", "4:9", "a `wait` cannot stand inside `unsafe { }`"),
             ("import tasks\ntask function f() {\n    wait 5\n}\n", "3:10", "after `wait` comes a time"),
-            ("import tasks\ntask function f() {\n    wait 1 s\n}\n", "3:10", "after `wait` comes a time"),
+            (
+                "import tasks\ntask function f() {\n    wait 3 V\n}\n",
+                "3:10",
+                "after `wait` comes a time, as in `wait 500 ms`, or `until` and a condition, as in `wait until ready`. \
+                 This is a quantity in V",
+            ),
+            (
+                "import tasks\nfunction g() {\n}\ntasks.every(3 V, g)\n",
+                "4:13",
+                "`period` of `tasks.every` should be a time, such as `500 ms`, but this is a quantity in V",
+            ),
+            (
+                "import tasks\nfunction g() {\n}\ntasks.after(do = g, delay = 500)\n",
+                "4:29",
+                "`delay` of `tasks.after` should be a time, such as `500 ms`, but this is int",
+            ),
             ("import tasks\ntask function f() {\n    wait until 3\n}\n", "3:16", "after `wait` comes a time"),
             (
                 "import tasks\nfunction ready() -> bool raises ValueError {\n    raise ValueError(\"no\")\n}\ntask function f() {\n    wait until ready()\n}\n",
