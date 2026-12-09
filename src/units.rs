@@ -58,6 +58,21 @@ pub const UNITS: &[(&str, &str, f64)] = &[
     ("baud", "speed of a serial line", 1.0),
 ];
 
+/// What a parameter in `unit` asks for, in words, with an example: "a
+/// time, such as `500 ms`", "a voltage, such as `1.2 V`".
+pub fn wanted(unit: &str) -> String {
+    let Some(&(_, kind, _)) = UNITS.iter().find(|(name, _, _)| *name == unit) else {
+        return format!("a quantity in {unit}");
+    };
+    let example = match kind {
+        "time" => "500 ms".to_string(),
+        "voltage" => "1.2 V".to_string(),
+        _ => format!("1 {unit}"),
+    };
+    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    format!("{article} {kind}, such as `{example}`")
+}
+
 pub fn is_unit(name: &str) -> bool {
     UNITS.iter().any(|(unit, _, _)| *unit == name)
 }

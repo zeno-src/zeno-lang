@@ -10064,10 +10064,6 @@ impl Checker {
         if !self.library_parts.contains(&decl.span.file()) {
             return;
         }
-        // Only `tasks.every` and `tasks.after` say in words that what
-        // they were given is not a time; for the others the plain check
-        // of the argument speaks.
-        let timer = Some(decl.span.file()) == self.tasks_part && matches!(decl.name.as_str(), "tasks.every" | "tasks.after");
         let mut next = 0;
         for argument in arguments.iter_mut() {
             let index = match &argument.name {
@@ -10089,10 +10085,12 @@ impl Checker {
                     self.types.times.insert((span.file(), span.line, span.col), wanted.to_string());
                     argument.ty = slot.ty.clone();
                 }
-                _ if argument.ty.is_loose() || !timer => {}
+                _ if argument.ty.is_loose() => {}
+                // What is not of the kind is said in words of the kind,
+                // as `tasks` said it of a time (78.4).
                 other => {
                     self.error(
-                        format!("`{}` of `{}` should be a time, such as `500 ms`, but this is {other}", slot.name, signature.name),
+                        format!("`{}` of `{}` should be {}, but this is {other}", slot.name, signature.name, units::wanted(wanted)),
                         argument.span,
                     );
                     argument.ty = Ty::Invalid;

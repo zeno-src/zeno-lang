@@ -4888,8 +4888,8 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
         let refused = [
             ("import bench\nimport board\nboard.bench_reset()\n", "module `board` has no `bench_reset`"),
             ("import time\ntime.bench_advance(1.0)\n", "module `time` has no `bench_advance`"),
-            ("import bench\nbench.voltage(0, 5 ms)\n", "`value` of `bench.voltage` should be a quantity in V, but this is a quantity in ms"),
-            ("import bench\nbench.advance(5)\n", "`by` of `bench.advance` should be a quantity in ms, but this is int"),
+            ("import bench\nbench.voltage(0, 5 ms)\n", "`value` of `bench.voltage` should be a voltage, such as `1.2 V`, but this is a quantity in ms"),
+            ("import bench\nbench.advance(5)\n", "`by` of `bench.advance` should be a time, such as `500 ms`, but this is int"),
             // A program's own function keeps its unit (1.15).
             ("import bench\nfunction f(x: V) {\n}\nf(5 mV)\n", "`x` of `f` should be a quantity in V, but this is a quantity in mV"),
         ];
