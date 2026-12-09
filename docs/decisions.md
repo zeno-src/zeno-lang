@@ -23383,11 +23383,12 @@ is a quantity of another unit of the parameter's kind is taken, noted
 by its place with the parameter's unit, and written as `(value).unit`
 before any engine or build sees the tree (`Program::with_times`, now
 keyed by place to a unit). `bench.voltage(0, 1090 mV)` is
-`bench.voltage(0, (1090 mV).V)`. What is not of the kind is left to the
-plain check of the argument, which refuses it in the first check, so
-the second check of the rewritten tree has nothing to say; only
-`tasks.every` and `tasks.after` keep their own words ("should be a
-time"). A program's own functions keep 1.15. No program that built
+`bench.voltage(0, (1090 mV).V)`. What is not of the kind is refused in the
+first check, so the second check of the rewritten tree has nothing to
+say, in the words `tasks` had for a time, made from the unit's kind
+for every part: "`by` of `bench.advance` should be a time, such as
+`500 ms`, but this is int", "`value` of `bench.voltage` should be a
+voltage, such as `1.2 V`, but this is a quantity in A". A program's own functions keep 1.15. No program that built
 before changes (`tools/same.py`).
 
 ### 78.5 Refused for a board and for another language
