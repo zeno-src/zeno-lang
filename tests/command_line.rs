@@ -101,6 +101,8 @@ fn a_word_a_command_does_not_take_is_refused_and_nothing_is_written() {
         (&["build", "-o", "keep.zeno", "plain.zeno"], "zeno: `-o keep.zeno` names a file of Zeno, which a build never writes"),
         (&["build", "-o", "parts.zeno", "main.zeno"], "zeno: `-o parts.zeno` names a file of Zeno, which a build never writes"),
         (&["build", "-o", "new.zeno", "plain.zeno"], "zeno: `-o new.zeno` names a file of Zeno, which a build never writes"),
+        (&["build", "-o", "KEEP.ZENO", "plain.zeno"], "zeno: `-o KEEP.ZENO` names a file of Zeno, which a build never writes"),
+        (&["build", "--target", "js", "-o", "New.Zeno", "plain.zeno"], "zeno: `-o New.Zeno` names a file of Zeno, which a build never writes"),
         (&["build", "--target", "cobol", "plain.zeno"], "zeno: there is no target `cobol`. The targets are `js`, `ts`"),
         (&["build", "plain.zeno", "--target"], "zeno: `--target` is followed by the language to write the program in"),
         (&["build", "--target", "--llvm", "plain.zeno"], "zeno: `--target` is followed by the language to write the program in"),

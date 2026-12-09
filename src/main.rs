@@ -1202,7 +1202,7 @@ fn output_refused(path: &str, output: &str, target: Option<&str>, web: bool) -> 
     }
     // A build never writes a file of Zeno, whether it is there or not,
     // and whether or not the program imports it.
-    if output.ends_with(".zeno") {
+    if output.to_ascii_lowercase().ends_with(".zeno") {
         return Some(format!("zeno: `-o {output}` names a file of Zeno, which a build never writes. Name the file to build"));
     }
     if web && !output.ends_with(".html") {

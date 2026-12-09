@@ -23046,7 +23046,7 @@ through LLVM `build/blink.ll` and `build/blink_runtime.c`, for a board
 `-o out/fw.elf` writes `out/fw.elf` and `out/fw.c`. Refused before
 anything is built: `-o` twice, with no name or a `-word` after it, a
 folder that is not there (none is made), a folder itself, any
-file ending in `.zeno` (a build never writes a file of Zeno, whether it
+file ending in `.zeno`, in any case, as Windows and macOS read `KEEP.ZENO` as `keep.zeno` (a build never writes a file of Zeno, whether it
 is there or not and whether or not the program imports it), a file `c.library` names, the program's own
 page; for `--web` a name not ending `.html`; for `--target` a name not
 ending in the target's extension, and for Go a name `go run` would not
