@@ -557,26 +557,64 @@ impl Program {
             let place = (expr.span.file(), expr.span.line, expr.span.col);
             let ExprKind::Call { callee, .. } = &mut expr.kind else { return };
             if matches!(&callee.kind, ExprKind::Name(name) if name == "bench.reset") {
-                if buses.get(&place).is_some_and(|noted| noted == "reset") {
+                if let Some(reset) = buses.get(&place).filter(|noted| noted.ends_with("_reset")) {
+                    callee.kind = ExprKind::Name(format!("bench.{reset}"));
                     buses.remove(&place);
-                    callee.kind = ExprKind::Name("bench.i2c_reset".to_string());
                 }
                 return;
             }
             let ExprKind::Field { name, .. } = &callee.kind else { return };
-            if buses.get(&place) != Some(name) {
-                return;
-            }
+            // The bench's function: `i2c_write` for an I2C bus's `write`,
+            // `spi_write` for an SPI bus's (82.3).
+            let Some(noted) = buses.get(&place) else { return };
+            let function = match noted {
+                noted if noted == name => format!("i2c_{name}"),
+                noted if *noted == format!("spi_{name}") => noted.clone(),
+                _ => return,
+            };
             buses.remove(&place);
             let ExprKind::Call { callee, args } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a call") };
-            let ExprKind::Field { object, name, .. } = callee.kind else { unreachable!("a method") };
+            let ExprKind::Field { object, .. } = callee.kind else { unreachable!("a method") };
             let made = Span { line: callee.span.line, col: MADE_COLUMN + callee.span.col * 64 + 1 };
             let mut given = vec![Arg { name: None, value: *object, at: At::default() }];
             given.extend(args);
             expr.kind = ExprKind::Call {
-                callee: Box::new(Expr { kind: ExprKind::Name(format!("bench.i2c_{name}")), span: made }),
+                callee: Box::new(Expr { kind: ExprKind::Name(format!("bench.{function}")), span: made }),
                 args: given,
             };
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
+    /// `spi(0, 1 MHz, mode = 3)` becomes `spi(0, 1 MHz, 3)`, and
+    /// `spi(0, 400 kHz)` becomes `spi(0, 400 kHz, 0)` (decision 82.1): a
+    /// built-in is given plain values in every runtime. The calls the
+    /// checker noted, by their file, line and column, with where the
+    /// named argument is, are the ones that are rewritten. The third
+    /// argument is marked as made, so the second check takes it.
+    pub fn with_modes(mut self, mut modes: HashMap<(usize, usize, usize), (Option<usize>, usize)>) -> Program {
+        if modes.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let place = (expr.span.file(), expr.span.line, expr.span.col);
+            let span = expr.span;
+            let ExprKind::Call { args, .. } = &mut expr.kind else { return };
+            // `spi(0, 1 MHz).read(4)` begins where `spi(...)` does: the
+            // count of arguments tells the two calls apart.
+            let Some(&(named, count)) = modes.get(&place) else { return };
+            if count != args.len() {
+                return;
+            }
+            modes.remove(&place);
+            let made = Span { line: span.line, col: MADE_COLUMN + span.col * 64 + 1 };
+            let mode = match named {
+                Some(at) if at < args.len() => args.remove(at).value,
+                _ => Expr { kind: ExprKind::Int(0), span: made },
+            };
+            args.push(Arg { name: None, value: mode, at: At::of(made) });
         };
         fresh_block(&mut self.statements, &mut visit);
         self

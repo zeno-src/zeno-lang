@@ -231,7 +231,7 @@ static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, s
 
 ## Left for later
 
-- SPI, next: QEMU has an SD card and a display on this board's SSI.
+- SPI is done ([`spi.md`](spi.md)).
 - A ten-bit address, clock stretching set by the program, a bus of the
   program's own on two pins (bit-banged), a device answering as a
   slave.

@@ -41,6 +41,52 @@ pub fn bench_i2c_words([case, bus, address, given, asked]: [i64; 5]) -> String {
     }
 }
 
+/// How many SPI buses the simulated board has: 0 to 3. Nothing is on
+/// them (decision 82.2).
+pub const SPI_BUSES: i64 = 4;
+
+/// The words of a mistake of a test with the bench's SPI devices
+/// (decision 82.3): `[case, bus, pin, given, asked]`. For two selected at
+/// once, `given` is the other pin.
+pub fn bench_spi_words([case, bus, pin, given, asked]: [i64; 5]) -> String {
+    match case {
+        0 => format!(
+            "the bench's device on pin {pin} of SPI bus {bus} gave {given} {} back, and {asked} {} sent",
+            bytes(given),
+            if asked == 1 { "was" } else { "were" }
+        ),
+        _ => format!(
+            "the bench's devices on pins {pin} and {given} of SPI bus {bus} are both selected: on a board that is two chips \
+             driving one wire"
+        ),
+    }
+}
+
+/// The line the simulated board prints for a call of an SPI bus: the
+/// bytes sent, then those that came back (decision 82.2). `back` is none
+/// for a `write`, which lets them go; `read` says how many 255s were
+/// sent. Past 16 bytes the rest is a count.
+pub fn spi_line(bus: i64, sent: &[u8], read: bool, back: Option<&[u8]>) -> String {
+    let shown = |bytes: &[u8]| {
+        if bytes.is_empty() {
+            return " nothing".to_string();
+        }
+        let mut text: String = bytes.iter().take(16).map(|byte| format!(" {byte:02x}")).collect();
+        if bytes.len() > 16 {
+            text += &format!(" and {} more", bytes.len() - 16);
+        }
+        text
+    };
+    let mut line = match read {
+        true => format!("spi {bus}: {} {} of ff", sent.len(), bytes(sent.len() as i64)),
+        false => format!("spi {bus}:{}", shown(sent)),
+    };
+    if let Some(back) = back {
+        line += &format!(", back{}", shown(back));
+    }
+    line
+}
+
 fn bytes(count: i64) -> &'static str {
     if count == 1 { "byte" } else { "bytes" }
 }
@@ -116,6 +162,9 @@ pub struct Board {
     counts: [i64; PINS as usize],
     /// The storage (decision 80), from the first `storage( )` on.
     storage: Option<Kept>,
+    /// How many times each pin was driven from low to high: the bench
+    /// asks, to know a device's select was raised (decision 82.3).
+    rises: [i64; PINS as usize],
 }
 
 /// The bytes of the simulated board's storage, 255 where nothing was
@@ -128,7 +177,7 @@ struct Kept {
 
 impl Board {
     pub fn new() -> Board {
-        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], storage: None }
+        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], storage: None, rises: [0; PINS as usize] }
     }
 
     /// What the register at `address` holds.
@@ -375,6 +424,11 @@ impl Board {
         self.counts = [-1; PINS as usize];
     }
 
+    /// How many times the pin went from low to high (82.3).
+    pub fn rises(&self, pin: i64) -> i64 {
+        self.rises[pin as usize]
+    }
+
     /// Is the pin high?
     pub fn read(&self, pin: i64) -> bool {
         self.levels[pin as usize]
@@ -387,6 +441,9 @@ impl Board {
             return None;
         }
         self.levels[pin as usize] = level;
+        if level {
+            self.rises[pin as usize] += 1;
+        }
         // Nothing is wired to the simulated board, so the only edges
         // an interrupt can count are the ones the program drives
         // (decision 50.5).

@@ -2987,6 +2987,11 @@ static void zeno_board_sleep(double seconds) {
 #define ZENO_PINS 64
 
 static bool zeno_levels[ZENO_PINS];
+#ifdef ZENO_BENCH_RISES
+/* How many times the program drove each pin from low to high: the bench
+ * asks, to know that a device's select was raised (decision 82.3). */
+static int64_t zeno_bench_rises_of[ZENO_PINS];
+#endif /* ZENO_BENCH_RISES */
 #ifdef ZENO_BENCH
 
 /* The bench (decision 78): a program that imports `bench` is tried
@@ -3250,6 +3255,30 @@ static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, s
 }
 
 #endif /* ZENO_I2C_PIECE */
+#ifdef ZENO_SPI_PIECE
+/* The SPI buses of the simulated board (decision 82.2): four, and nothing
+ * is on them, so every byte that comes back is 255, as a line pulled high
+ * reads. A program that wants a device there puts one on with the bench
+ * (`bench.spi_function`), which is then the whole bus. What each call
+ * sent and what came back is a line, printed by the runtime's own
+ * functions. */
+#define ZENO_SPI_BUSES 4
+
+static void zeno_board_spi_open(int bus, double hertz, int mode) {
+    (void)bus;
+    (void)hertz;
+    (void)mode;
+}
+
+static void zeno_board_spi_transfer(int bus, const uint8_t *send, uint8_t *back, size_t count) {
+    (void)bus;
+    (void)send;
+    if (back != NULL) {
+        for (size_t i = 0; i < count; i++) back[i] = 255;
+    }
+}
+
+#endif /* ZENO_SPI_PIECE */
 #ifdef ZENO_INTERRUPTS
 /* Nothing is wired to the simulated board, so the only edges an
  * interrupt can count are the ones the program drives itself, on a pin
@@ -3280,6 +3309,9 @@ static void zeno_board_write(int pin, bool level) {
     /* A pin that is already there does not move, and shows nothing. */
     if (zeno_levels[pin] == level) return;
     zeno_levels[pin] = level;
+#ifdef ZENO_BENCH_RISES
+    if (level) zeno_bench_rises_of[pin]++;
+#endif /* ZENO_BENCH_RISES */
 #ifdef ZENO_INTERRUPTS
     if (zeno_watched[pin] & (level ? 1 : 2)) zeno_edges[pin]++;
 #endif /* ZENO_INTERRUPTS */
@@ -4550,6 +4582,14 @@ static bool zeno_bytes_eq_ints(zeno_list *bytes, zeno_list *ints) {
     return true;
 }
 
+#ifdef ZENO_MAYBE_BYTES_EQ
+/* The same where one side may be `none` (NULL), which no list equals:
+ * `card.read_block(1) == [1, 2]`. */
+static bool zeno_maybe_bytes_eq_ints(zeno_list *bytes, zeno_list *ints) {
+    return bytes != NULL && ints != NULL && zeno_bytes_eq_ints(bytes, ints);
+}
+
+#endif /* ZENO_MAYBE_BYTES_EQ */
 static int64_t zeno_bytes_find(zeno_list *list, int64_t item) {
     if (item < 0 || item > 255 || list->len == 0) return -1;
     const uint8_t *at = memchr(list->items, (int)item, (size_t)list->len);
@@ -5010,6 +5050,147 @@ static void zeno_bench_i2c_wrong(int64_t which, int64_t bus, int64_t address, in
 #endif /* ZENO_I2C_BUSES */
 
 #endif /* ZENO_I2C_PIECE */
+#ifdef ZENO_SPI_PIECE
+/* ------------------------------------------------------------- SPI buses
+ *
+ * `spi(0, 400 kHz)` (the checker has put the mode third), `bus.transfer(
+ * bytes)`, `bus.write(bytes)` and `bus.read(count)`, over the two
+ * functions of the board layer for a bus (see "The board" and
+ * docs/spi.md, decision 82). A bus is its number. SPI has no answer: a
+ * bus with nothing on it gives back what the line holds. The select line
+ * is a pin of the program. Only a program that opens a bus keeps this
+ * part. */
+
+#ifndef ZENO_SPI_BUSES
+#error "this program uses an SPI bus, and the board's header does not say how many it has: #define ZENO_SPI_BUSES and write zeno_board_spi_open and zeno_board_spi_transfer (docs/spi.md)"
+#else
+
+/* How many bytes `read` sends and reads. */
+static void zeno_spi_count(int64_t count, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (count < 0 || count > 65535) {
+        zeno_fail("IndexError",
+                  zeno_join(2, "a count of bytes read on an SPI bus is 0 to 65535, and this one is ", zeno_str_int(count)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)count;
+    (void)line;
+    (void)col;
+}
+
+static int64_t zeno_spi(int64_t bus, double hertz, int64_t mode, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (bus < 0 || bus >= ZENO_SPI_BUSES) {
+        zeno_fail("ValueError",
+                  zeno_join(4, "this board has no SPI bus ", zeno_str_int(bus), ". Its buses are 0 to ",
+                            zeno_str_int(ZENO_SPI_BUSES - 1)),
+                  line, col);
+    }
+    if (!(hertz > 0.0)) zeno_fail("ValueError", "the speed of an SPI bus must be above 0 Hz", line, col);
+    if (mode < 0 || mode > 3) {
+        zeno_fail("ValueError",
+                  zeno_join(2, "the mode of an SPI bus is 0, 1, 2 or 3, as data sheets number them, and this one is ",
+                            zeno_str_int(mode)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+    zeno_board_spi_open((int)bus, hertz, (int)mode);
+    return bus;
+}
+
+#ifndef ZENO_BOARD
+/* Up to 16 bytes, then how many more; " nothing" for none. */
+static void zeno_spi_bytes(const uint8_t *bytes, int64_t count) {
+    if (count == 0) printf(" nothing");
+    for (int64_t i = 0; i < count && i < 16; i++) printf(" %02x", bytes[i]);
+    if (count > 16) printf(" and %ld more", (long)(count - 16));
+}
+
+/* The simulated board's line for a call: the bytes sent, then those that
+ * came back, if the call keeps them. None with a bench. */
+static void zeno_spi_show(int64_t bus, const uint8_t *sent, int64_t count, bool read, bool keeps, const uint8_t *back) {
+#ifdef ZENO_BENCH
+    return;
+#endif /* ZENO_BENCH */
+    printf("spi %ld:", (long)bus);
+    if (read) {
+        printf(" %ld %s of ff", (long)count, count == 1 ? "byte" : "bytes");
+    } else {
+        zeno_spi_bytes(sent, count);
+    }
+    if (keeps) {
+        printf(", back");
+        zeno_spi_bytes(back, count);
+    }
+    printf("\n");
+}
+#endif
+
+/* Sends the bytes (255 for each when `bytes` is NULL), and gives what
+ * came back as a new list[u8] when it is kept, NULL when not. */
+static zeno_list *zeno_spi_exchange(int64_t bus, zeno_list *bytes, int64_t count, bool keeps) {
+    const uint8_t *send = bytes != NULL ? ZENO_BYTES(bytes) : NULL;
+    zeno_list *back = keeps ? zeno_bytes_new(count) : NULL;
+    /* Nothing to send is not asked of the board. */
+    if (count > 0) zeno_board_spi_transfer((int)bus, send, keeps ? ZENO_BYTES(back) : NULL, (size_t)count);
+    if (keeps) back->len = count;
+#ifndef ZENO_BOARD
+    zeno_spi_show(bus, send, count, bytes == NULL, keeps, keeps ? ZENO_BYTES(back) : NULL);
+#endif
+    return back;
+}
+
+static zeno_list *zeno_spi_transfer(int64_t bus, zeno_list *bytes, bool keeps, int line, int col) {
+    (void)line;
+    (void)col;
+    return zeno_spi_exchange(bus, bytes, bytes->len, keeps);
+}
+
+static zeno_list *zeno_spi_read(int64_t bus, int64_t count, int line, int col) {
+    zeno_spi_count(count, line, col);
+    return zeno_spi_exchange(bus, NULL, count, true);
+}
+
+/* A bus as `print` shows it. */
+static const char *zeno_str_spi(int64_t bus) {
+    return zeno_join(3, "SPI(", zeno_str_int(bus), ")");
+}
+
+/* For library/bench.zeno, whose bus is the bench's (82.3): the check of a
+ * count, in the same words, and a mistake of the test's. */
+static void zeno_bench_spi_check(int64_t count, int line, int col) {
+    zeno_spi_count(count, line, col);
+}
+
+static void zeno_bench_spi_wrong(int64_t which, int64_t bus, int64_t pin, int64_t given, int64_t asked, int line,
+                                 int col) {
+#ifndef ZENO_MINIMAL
+    const char *words;
+    if (which == 0) {
+        words = zeno_join(9, "the bench's device on pin ", zeno_str_int(pin), " of SPI bus ", zeno_str_int(bus), " gave ",
+                          zeno_str_int(given), given == 1 ? " byte back, and " : " bytes back, and ", zeno_str_int(asked),
+                          asked == 1 ? " was sent" : " were sent");
+    } else {
+        words = zeno_join(7, "the bench's devices on pins ", zeno_str_int(pin), " and ", zeno_str_int(given),
+                          " of SPI bus ", zeno_str_int(bus), " are both selected: on a board that is two chips driving one wire");
+    }
+    zeno_fail("ValueError", words, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)which;
+    (void)bus;
+    (void)pin;
+    (void)given;
+    (void)asked;
+    (void)line;
+    (void)col;
+}
+
+#endif /* ZENO_SPI_BUSES */
+
+#endif /* ZENO_SPI_PIECE */
 /* ------------------------------------------------------------- Analog pins
  *
  * `analog_pin(0)`, `sensor.voltage()`, `sensor.count()` and
@@ -5193,6 +5374,12 @@ static void zeno_bench_advance_ms(double ms, int line, int col) {
     zeno_bench_advance(zeno_bench_whole(ms / 1000.0));
 }
 #endif /* ZENO_BENCH */
+#ifdef ZENO_BENCH_RISES
+/* How many times the program drove the pin from low to high (82.3). */
+static int64_t zeno_bench_rises(int64_t pin, int line, int col) {
+    return zeno_bench_rises_of[zeno_pin(pin, line, col)];
+}
+#endif /* ZENO_BENCH_RISES */
 
 /* ----------------------------------------------------------------- Tickers
  *

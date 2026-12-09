@@ -1,0 +1,222 @@
+# The card's driver against a card of the bench: enough of an SD card's
+# SPI mode for the driver's own commands, over eight blocks of 512 bytes.
+# The card hears every byte the program sends while its select is low,
+# and says its answers in the bytes that follow.
+#
+#     zeno test examples/card
+from board import pin
+import bench
+import card
+
+let select = 24
+
+# The card's eight blocks, in a row.
+let blocks: list[u8] = []
+# What the card says next, from `said` on.
+let answers: list[u8] = []
+var said = 0
+# The bytes of the command being heard.
+let heard: list[u8] = []
+# A card of more than 2 GB is addressed by block.
+var high_capacity = false
+# CMD55 was the command before.
+var application = false
+# How many times ACMD41 was asked: the card is ready at the second.
+var asked_to_start = 0
+# The block a write goes to, and how many of its bytes have come, while
+# the card takes them; -1 when it is not.
+var writing = -1
+var taken = -1
+
+# A card with these blocks, at power on.
+function fresh(large: bool) {
+    blocks.clear()
+    for at in range(8 * 512) {
+        blocks.append(u8((at * 7 + 3) & 255))
+    }
+    answers.clear()
+    said = 0
+    heard.clear()
+    high_capacity = large
+    application = false
+    asked_to_start = 0
+    writing = -1
+    taken = -1
+    bench.spi_function(0, select, respond)
+}
+
+function say(bytes: list[u8]) {
+    for byte in bytes {
+        answers.append(byte)
+    }
+}
+
+function next_answer() -> u8 {
+    if said == len(answers) {
+        return 255
+    }
+    let byte = answers[said]
+    said += 1
+    if said == len(answers) {
+        answers.clear()
+        said = 0
+    }
+    return byte
+}
+
+# The block a command's argument names, or -1 for one the card does not
+# have.
+function block_of(argument: int) -> int {
+    var number = argument
+    if not high_capacity {
+        if argument % 512 != 0 {
+            return -1
+        }
+        number = argument // 512
+    }
+    if number < 0 or number >= 8 {
+        return -1
+    }
+    return number
+}
+
+function run() {
+    let number = int(heard[0]) & 0x3F
+    var argument = 0
+    for at in range(1, 5) {
+        argument = (argument << 8) | int(heard[at])
+    }
+    let after_application = application
+    application = false
+    if number == 0 {
+        say([1])
+    } else if number == 8 {
+        say([1, 0, 0, 1, 0xAA])
+    } else if number == 55 {
+        application = true
+        say([1])
+    } else if number == 41 and after_application {
+        asked_to_start += 1
+        if asked_to_start >= 2 {
+            say([0])
+        } else {
+            say([1])
+        }
+    } else if number == 58 {
+        var first = 0x80
+        if high_capacity {
+            first = 0xC0
+        }
+        say([0, u8(first), 0xFF, 0x80, 0])
+    } else if number == 16 {
+        say([0])
+    } else if number == 17 {
+        let block = block_of(argument)
+        if block < 0 {
+            say([0x40])
+        } else {
+            say([0, 0xFF, 0xFE])
+            say(blocks.slice(block * 512, block * 512 + 512))
+            say([0xAB, 0xCD])
+        }
+    } else if number == 24 {
+        let block = block_of(argument)
+        if block < 0 {
+            say([0x40])
+        } else {
+            say([0])
+            writing = block
+            taken = -1
+        }
+    } else {
+        say([4])
+    }
+}
+
+# One byte from the program.
+function hear(byte: u8) {
+    if writing >= 0 {
+        if taken < 0 {
+            if byte == 0xFE {
+                taken = 0
+            }
+        } else {
+            if taken < 512 {
+                blocks[writing * 512 + taken] = byte
+            }
+            taken += 1
+            # The two bytes of the check, then the answer, and two bytes
+            # of being busy.
+            if taken == 514 {
+                say([0x05, 0, 0])
+                writing = -1
+            }
+        }
+    } else if len(heard) > 0 or int(byte) & 0xC0 == 0x40 {
+        heard.append(byte)
+        if len(heard) == 6 {
+            run()
+            heard.clear()
+        }
+    }
+}
+
+function respond(sent: list[u8], first: bool) -> list[u8] {
+    # A card hears a command from its start once it is selected.
+    if first {
+        heard.clear()
+    }
+    let back: list[u8] = []
+    for byte in sent {
+        back.append(next_answer())
+        hear(byte)
+    }
+    return back
+}
+
+# A card of the bench, started by the driver.
+function started(large: bool) -> card.Card raises ValueError {
+    fresh(large)
+    let reader = card.start(0, pin(select), 10 MHz)
+    if reader is none {
+        raise ValueError("the card of the bench did not start")
+    }
+    return reader
+}
+
+test "a card starts and gives its blocks" {
+    let reader = started(false)
+    assert not reader.by_block
+    assert card.read_block(reader, 1) == blocks.slice(512, 1024)
+    assert card.read_block(reader, 7) == blocks.slice(7 * 512, 8 * 512)
+}
+
+test "a card of more than 2 GB is addressed by block" {
+    let reader = started(true)
+    assert reader.by_block
+    assert card.read_block(reader, 5) == blocks.slice(5 * 512, 6 * 512)
+}
+
+test "a block written is stored" {
+    let reader = started(false)
+    let bytes: list[u8] = []
+    for at in range(512) {
+        bytes.append(u8(at & 255))
+    }
+    assert card.write_block(reader, 2, bytes)
+    assert blocks.slice(1024, 1536) == bytes
+    assert card.read_block(reader, 2) == bytes
+    assert card.read_block(reader, 3) == blocks.slice(1536, 2048)
+}
+
+test "a block the card does not have" {
+    let reader = started(false)
+    assert card.read_block(reader, 8) is none
+    assert not card.write_block(reader, 9, blocks.slice(0, 512))
+    assert not card.write_block(reader, 1, [1, 2])
+}
+
+test "no card" {
+    bench.reset()
+    assert card.start(0, pin(select), 10 MHz) is none
+}

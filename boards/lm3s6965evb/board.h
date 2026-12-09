@@ -311,6 +311,91 @@ static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, s
     return true;
 }
 
+/* ----------------------------------------------------------- The SPI bus */
+
+/* SSI0, as a master, on PA2 (clock), PA4 (data in) and PA5 (data out).
+ * PA3, the chip's own frame line, is left alone: the select is a pin of
+ * the program, so that a bus can have several devices. On the
+ * evaluation board, and in QEMU, the SD card's select is pin 24 (PD0).
+ *
+ * The clock is the processor's over a prescale, even from 2 to 254,
+ * times 1 + a rate from 0 to 255. The pair is the one nearest to what
+ * was asked that is not faster; the fastest this chip makes is half the
+ * processor's clock, 6.25 MHz, and the slowest 192 Hz.
+ *
+ * Each byte has a deadline of 1 ms, or of 32 bit-times when that is
+ * longer. A byte not done by then gives 255, as a line nobody drives
+ * does, and so does every byte after it in that transfer. */
+#define ZENO_SPI_BUSES 1
+
+#define BOARD_CLOCK_SSI BOARD_REGISTER(0x400FE104u)
+#define BOARD_SSI_FORMAT BOARD_REGISTER(0x40008000u)
+#define BOARD_SSI_CONTROL BOARD_REGISTER(0x40008004u)
+#define BOARD_SSI_DATA BOARD_REGISTER(0x40008008u)
+#define BOARD_SSI_STATUS BOARD_REGISTER(0x4000800Cu)
+#define BOARD_SSI_PRESCALE BOARD_REGISTER(0x40008010u)
+/* What BOARD_SSI_STATUS reads, and what is written to BOARD_SSI_CONTROL. */
+#define BOARD_SSI_ROOM 0x02u
+#define BOARD_SSI_RECEIVED 0x04u
+#define BOARD_SSI_ON 0x02u
+
+/* How long a byte may take, in microseconds, as the bus was opened. */
+static uint64_t board_ssi_wait = 1000u;
+
+static void zeno_board_spi_open(int bus, double hertz, int mode) {
+    (void)bus;
+    uint32_t bit, where = board_pin(2, &bit);
+    BOARD_PIN_OTHER_USE(where) |= 0x34u;
+    BOARD_PIN_DIGITAL(where) |= 0x34u;
+    BOARD_CLOCK_SSI |= 1u << 4;
+    /* The format is set only while the bus is off. */
+    BOARD_SSI_CONTROL = 0u;
+    double wanted = (double)BOARD_CLOCK_HZ / hertz;
+    uint32_t prescale = 254u, rate = 255u;
+    for (uint32_t p = 2u; p <= 254u; p += 2u) {
+        double r = wanted / (double)p - 1.0;
+        uint32_t whole = r <= 0.0 ? 0u : (uint32_t)r;
+        if ((double)whole < r) whole++;
+        if (whole <= 255u) {
+            prescale = p;
+            rate = whole;
+            break;
+        }
+    }
+    BOARD_SSI_PRESCALE = prescale;
+    /* The rate, the phase (bit 7) and the polarity (bit 6) of the mode,
+     * and bytes of eight bits (7). */
+    BOARD_SSI_FORMAT = (rate << 8) | ((uint32_t)(mode & 1) << 7) | ((uint32_t)(mode >> 1) << 6) | 7u;
+    BOARD_SSI_CONTROL = BOARD_SSI_ON;
+    double made = (double)BOARD_CLOCK_HZ / ((double)prescale * (1.0 + (double)rate));
+    double bits = 32.0 * 1000000.0 / made;
+    board_ssi_wait = bits > 1000.0 ? (uint64_t)bits + 1u : 1000u;
+}
+
+static void zeno_board_spi_transfer(int bus, const uint8_t *send, uint8_t *back, size_t count) {
+    (void)bus;
+    /* A byte left from a transfer that ran out of time is let go. */
+    while (BOARD_SSI_STATUS & BOARD_SSI_RECEIVED) (void)BOARD_SSI_DATA;
+    bool answering = true;
+    for (size_t i = 0; i < count; i++) {
+        uint8_t got = 255u;
+        if (answering) {
+            uint64_t deadline = zeno_board_micros() + board_ssi_wait;
+            while (!(BOARD_SSI_STATUS & BOARD_SSI_ROOM) && zeno_board_micros() <= deadline) {
+            }
+            BOARD_SSI_DATA = send != NULL ? send[i] : 255u;
+            while (!(BOARD_SSI_STATUS & BOARD_SSI_RECEIVED) && zeno_board_micros() <= deadline) {
+            }
+            if (BOARD_SSI_STATUS & BOARD_SSI_RECEIVED) {
+                got = (uint8_t)BOARD_SSI_DATA;
+            } else {
+                answering = false;
+            }
+        }
+        if (back != NULL) back[i] = got;
+    }
+}
+
 /* ------------------------------------------- Printing, reading, stopping */
 
 /* What the program prints goes out of UART0 (startup.c set it up). */

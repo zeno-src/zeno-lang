@@ -123,6 +123,9 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_STORAGE_PIECE", "zeno_storage"),
     ("ZENO_I2C_PIECE", "zeno_i2c"),
     ("ZENO_SERIAL_ENDED", "zeno_serial_ended"),
+    ("ZENO_SPI_PIECE", "zeno_spi"),
+    ("ZENO_BENCH_RISES", "zeno_bench_rises"),
+    ("ZENO_MAYBE_BYTES_EQ", "zeno_maybe_bytes_eq_ints"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -144,7 +147,7 @@ pub fn handle_arguments(name: &str, kinds: &[&Kind]) -> bool {
 /// the argument's place, a method's object counted first. A `[]` written
 /// there is a list of bytes (decision 81.7).
 pub const BYTE_ARGUMENTS: &[(&str, &str, usize)] =
-    &[("files", "write_bytes", 1), ("serial", "write_bytes", 1), ("storage", "write", 2), ("i2c", "write", 2), ("i2c", "write_read", 2)];
+    &[("files", "write_bytes", 1), ("serial", "write_bytes", 1), ("storage", "write", 2), ("i2c", "write", 2), ("i2c", "write_read", 2), ("spi", "transfer", 1), ("spi", "write", 1)];
 
 /// `runtime` with each piece of `PIECES` that `used` names, and no other.
 pub fn with_pieces(runtime: &str, used: &[&str]) -> String {
@@ -1954,7 +1957,7 @@ pub fn for_a_page(span: Span) -> Error {
 fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
     Ok(match kind {
         // A pin is its number.
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
         // Only ever an item of a list; read, it is an int.
         Kind::Byte => "uint8_t ".to_string(),
         // A register is its address.
@@ -1983,7 +1986,7 @@ fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
         // bool cannot, so it is paired with a flag.
         Kind::Optional(inner) => match &**inner {
             inner if is_pointer(inner) => c_type(inner, span)?,
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "zeno_opt_float ".to_string(),
             Kind::Bool => "zeno_opt_bool ".to_string(),
             Kind::Enum(name, true) => format!("zeno_opt_{} ", ident(name)),
@@ -2036,7 +2039,7 @@ fn is_pointer(kind: &Kind) -> bool {
 fn nothing(inner: &Kind, span: Span) -> Result<String, Error> {
     Ok(match inner {
         inner if is_pointer(inner) => "NULL".to_string(),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => "(zeno_opt_float){false, 0.0}".to_string(),
         Kind::Bool => "(zeno_opt_bool){false, false}".to_string(),
         Kind::Enum(name, true) => format!("((zeno_opt_{}){{.present = false}})", ident(name)),
@@ -2076,7 +2079,7 @@ fn joined(a: &Kind, b: &Kind) -> Option<Kind> {
 /// collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
-        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
         // Memory from `allocate` is not the collector's.
         Kind::Pointer(_) | Kind::Register(_) => false,
         // Nor is what C gave.
@@ -2222,6 +2225,7 @@ fn key(kind: &Kind) -> String {
         Kind::Serial => "serial".to_string(),
         Kind::Storage => "storage".to_string(),
         Kind::I2C => "i2c".to_string(),
+        Kind::SPI => "spi".to_string(),
         Kind::AnalogPin => "analog_pin".to_string(),
         Kind::PwmPin => "pwm_pin".to_string(),
         Kind::Ticker => "ticker".to_string(),
@@ -2250,7 +2254,7 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
     let member = match kind {
         // A list of bytes holds bytes, not slots (decision 36.2).
         Kind::Byte => return Ok(format!("((int64_t)({code}))")),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
         // A u64 is kept as the int with the same bits.
         Kind::U64 => return Ok(format!("(zeno_slot){{.i = (int64_t)({code})}}")),
         // In a slot an f32 is kept as the float it is exactly.
@@ -2310,7 +2314,7 @@ fn read_kind(item: &Kind) -> Kind {
 fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
     Ok(match kind {
         Kind::Byte => format!("((int64_t){slot})"),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
         Kind::Float | Kind::Quantity(_) => format!("{slot}.f"),
         Kind::F32 => format!("((float){slot}.f)"),
         Kind::U64 => format!("((uint64_t){slot}.i)"),
@@ -2339,7 +2343,7 @@ fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
 /// Which of the runtime's three flagged kinds holds an optional `inner`.
 fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
     match inner {
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => Ok("float"),
         Kind::Bool => Ok("bool"),
         _ => Err(cannot(optional_named(inner), span)),
@@ -5099,6 +5103,7 @@ impl Emitter<'_> {
             ("Serial", []) => Kind::Serial,
             ("Storage", []) => Kind::Storage,
             ("I2C", []) => Kind::I2C,
+            ("SPI", []) => Kind::SPI,
             ("AnalogPin", []) => Kind::AnalogPin,
             ("PwmPin", []) => Kind::PwmPin,
             ("Ticker", []) => Kind::Ticker,
@@ -6511,7 +6516,7 @@ impl Emitter<'_> {
             (Kind::None, Kind::Optional(inner)) => nothing(inner, span)?,
             (from, Kind::Optional(inner)) if from == &**inner => match from {
                 from if is_pointer(from) => val.code.clone(),
-                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
+                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
                 Kind::Float | Kind::F32 | Kind::Quantity(_) => format!("(zeno_opt_float){{true, {}}}", val.code),
                 Kind::Bool => format!("(zeno_opt_bool){{true, {}}}", val.code),
                 Kind::Enum(name, true) => format!("((zeno_opt_{}){{true, {}}})", ident(name), val.code),
@@ -6565,7 +6570,7 @@ impl Emitter<'_> {
         let code = match (&inner, changeable) {
             (inner, false) if is_pointer(inner) => val.code.clone(),
             (_, false) => format!("{}.value", val.code),
-            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
+            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
             (Kind::Float | Kind::F32 | Kind::Quantity(_), true) => format!("zeno_still_float({}, {again})", val.code),
             (Kind::Bool, true) => format!("zeno_still_bool({}, {again})", val.code),
             (Kind::Enum(name, true), true) => format!("zeno_still_{}({}, {again})", ident(name), val.code),
@@ -7718,6 +7723,29 @@ impl Emitter<'_> {
                 );
                 Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
             }
+            // What library/bench.zeno asks of an SPI bus's check, its
+            // own mistakes, and of a pin's rises (82.3).
+            ("board", "bench_spi_check", [count]) if count.kind == Kind::Int => {
+                self.uses_piece("ZENO_SPI_PIECE");
+                let call = format!("zeno_bench_spi_check({}, {})", count.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            ("board", "bench_spi_wrong", [which, bus, pin, given, asked])
+                if [which, bus, pin, given, asked].iter().all(|val| val.kind == Kind::Int) =>
+            {
+                self.uses_piece("ZENO_SPI_PIECE");
+                let call = format!(
+                    "zeno_bench_spi_wrong({}, {}, {}, {}, {}, {})",
+                    which.code, bus.code, pin.code, given.code, asked.code, self.at(span)
+                );
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            ("board", "bench_rises", [pin]) if pin.kind == Kind::Int => {
+                self.uses_piece("ZENO_BENCH");
+                self.uses_piece("ZENO_BENCH_RISES");
+                let call = format!("zeno_bench_rises({}, {})", pin.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::Int).failing_if(!self.minimal))
+            }
             ("board", "pin", [number]) if number.kind == Kind::Int => {
                 Ok(Val::from(format!("zeno_pin({}, {})", number.code, self.at(span)), Kind::Pin, &[number]).failing_if(!self.minimal))
             }
@@ -7776,6 +7804,21 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_I2C_PIECE");
                 let call = format!("zeno_i2c({}, {}, {})", number.code, scaled(&rate.code, scale), self.at(span));
                 Ok(self.called(call, &vals, Kind::I2C).failing_if(!self.minimal))
+            }
+            // `spi(0, 400 kHz, mode)`: an SPI bus of the board (decision
+            // 82), the mode put third by the checker. A piece of the runtime.
+            ("board", "spi", [number, rate, mode]) if number.kind == Kind::Int && mode.kind == Kind::Int => {
+                let scale = match &rate.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "Hz"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`spi` with something that is not a frequency", span));
+                };
+                self.uses_piece("ZENO_SPI_PIECE");
+                let call =
+                    format!("zeno_spi({}, {}, {}, {})", number.code, scaled(&rate.code, scale), mode.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::SPI).failing_if(!self.minimal))
             }
             // `storage(64)`: the board's one storage, of which the program
             // uses that many bytes (decision 80). A piece of the runtime.
@@ -8583,6 +8626,34 @@ impl Emitter<'_> {
                     _ => Err(cannot(format!("`{name}` on an I2C bus called this way"), span)),
                 }
             }
+            // An SPI bus: `bus.transfer(bytes)` and `bus.read(count)`, a new
+            // list[u8] that is nobody's yet; `bus.write(bytes)` (decision 82).
+            Kind::SPI => {
+                // Also for a function that is handed a bus and opens none.
+                self.uses_piece("ZENO_SPI_PIECE");
+                let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
+                let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let vals = self.empty_as_bytes("spi", name, vals, span)?;
+                let checked = !self.minimal;
+                let bytes_kind = Kind::List(Box::new(Kind::Byte));
+                match (name, vals.as_slice()) {
+                    ("transfer" | "write", [bus, bytes]) if bytes.kind == bytes_kind => {
+                        let keeps = name == "transfer";
+                        let call = format!("zeno_spi_transfer({}, {}, {keeps}, {})", bus.code, bytes.code, self.at(span));
+                        let kind = if keeps { bytes_kind } else { Kind::None };
+                        let mut got = self.called(call, &vals, kind).failing_if(checked);
+                        got.made = keeps;
+                        Ok(got)
+                    }
+                    ("read", [bus, count]) if count.kind == Kind::Int => {
+                        let call = format!("zeno_spi_read({}, {}, {})", bus.code, count.code, self.at(span));
+                        let mut got = self.called(call, &vals, bytes_kind).failing_if(checked);
+                        got.made = true;
+                        Ok(got)
+                    }
+                    _ => Err(cannot(format!("`{name}` on an SPI bus called this way"), span)),
+                }
+            }
             // The board's storage: `memory.read(at, count)`, a new
             // list[u8] that is nobody's yet; `memory.write(at, bytes)`,
             // which only looks at the list; `memory.erase()` (decision 80).
@@ -8861,7 +8932,7 @@ impl Emitter<'_> {
                     // number that may be `none` travels with a flag.
                     ("get", [dict, wanted]) => {
                         let which = match &*value {
-                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
+                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
                             Kind::Float | Kind::F32 | Kind::Quantity(_) => "float",
                             Kind::Bool => "bool",
                             Kind::Str => "str",
@@ -9073,7 +9144,7 @@ impl Emitter<'_> {
             // `memory.size`: a storage is how many bytes it was opened with.
             Kind::Storage if name == "size" => Ok(Val { kind: Kind::Int, ..val }),
             // `led.number`: a pin is its number already.
-            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
+            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
                 Ok(Val { kind: Kind::Int, ..val })
             }
             // `beat.period`, in milliseconds.
@@ -9152,6 +9223,10 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_I2C_PIECE");
                 format!("zeno_str_i2c({})", val.code)
             }
+            Kind::SPI => {
+                self.uses_piece("ZENO_SPI_PIECE");
+                format!("zeno_str_spi({})", val.code)
+            }
             Kind::AnalogPin => format!("zeno_str_analog_pin({})", val.code),
             Kind::PwmPin => format!("zeno_str_pwm_pin({})", val.code),
             Kind::Interrupt => format!("zeno_str_interrupt({})", val.code),
@@ -9202,7 +9277,7 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
+            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
                 format!("({a} == {b})")
             }
             // Two pointers are equal when they point at the same item.
@@ -9242,6 +9317,19 @@ impl Emitter<'_> {
         };
         if let Some((bytes, ints)) = mixed {
             let same = format!("zeno_bytes_eq_ints({bytes}, {ints})");
+            return Ok(if op == BinaryOp::NotEq { format!("(!{same})") } else { same });
+        }
+        // The same where one of them may be `none`, which is equal to no
+        // list (82.8): `card.read_block(1) == [1, 2]`.
+        let maybe = |kind: &Kind, list: &Kind| *kind == Kind::Optional(Box::new(list.clone()));
+        let mixed = match (&left.kind, &right.kind) {
+            (a, b) if (maybe(a, &bytes) && *b == ints) || (*a == bytes && maybe(b, &ints)) => Some((&left.code, &right.code)),
+            (a, b) if (maybe(a, &ints) && *b == bytes) || (*a == ints && maybe(b, &bytes)) => Some((&right.code, &left.code)),
+            _ => None,
+        };
+        if let Some((bytes, ints)) = mixed {
+            self.uses_piece("ZENO_MAYBE_BYTES_EQ");
+            let same = format!("zeno_maybe_bytes_eq_ints({bytes}, {ints})");
             return Ok(if op == BinaryOp::NotEq { format!("(!{same})") } else { same });
         }
         // Everything else is equal when its contents are. `x == none` and
@@ -23587,6 +23675,176 @@ print("done")
             assert_eq!(said.matches("error:").count(), 1, "{said}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const SPI_BUS: &str = "from board import spi\nimport board\nlet bus = spi(0, 400 kHz)\n\
+        let other = board.spi(3, 1 MHz, mode = 3)\nprint(bus, bus.number, other.number, bus == other)\n\
+        print(bus.transfer([0x40, 0, 0, 0, 0, 0x95]))\nbus.write([1, 2])\nprint(bus.read(3), bus.read(0))\n\
+        print(bus.transfer([]))\nfunction ask(on: SPI) -> list[u8] {\n    return on.read(1)\n}\nprint(ask(other))\n\
+        print(spi(1, 2 MHz).read(2), board.spi(1, 2 MHz, mode = 1).transfer([7]))\n\
+        let long: list[u8] = []\nfor i in range(20) {\n    long.append(u8(i))\n}\n\
+        print(len(bus.transfer(long)), bus.transfer([1]) == [255], bus.read(1) != [255])\n";
+
+    #[test]
+    fn the_spi_bus_of_the_board_matches() {
+        assert_eq!(
+            interpreted(SPI_BUS),
+            "SPI(0) 0 3 false\nspi 0: 40 00 00 00 00 95, back ff ff ff ff ff ff\n[255, 255, 255, 255, 255, 255]\n\
+             spi 0: 01 02\nspi 0: 3 bytes of ff, back ff ff ff\nspi 0: 0 bytes of ff, back nothing\n[255, 255, 255] []\n\
+             spi 0: nothing, back nothing\n[]\nspi 3: 1 byte of ff, back ff\n[255]\n\
+             spi 1: 2 bytes of ff, back ff ff\nspi 1: 07, back ff\n[255, 255] [255]\n\
+             spi 0: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f and 4 more, back ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff and 4 more\n\
+             spi 0: 01, back ff\nspi 0: 1 byte of ff, back ff\n20 true false\n"
+        );
+        same_as_interpreter("spi", SPI_BUS);
+        no_collector_as_interpreter("spi", SPI_BUS);
+        // What is refused when the program runs, each with its numbers.
+        let refused = "from board import spi\nlet bus = spi(0, 1 MHz)\n\
+             try {\n    spi(4, 1 MHz)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    spi(0, 0 Hz)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    spi(0, 1 MHz, mode = 4)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.read(-1)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    spi(0, 1 MHz).read(65536)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n";
+        assert_eq!(
+            interpreted(refused),
+            "no: this board has no SPI bus 4. Its buses are 0 to 3\nno: the speed of an SPI bus must be above 0 Hz\n\
+             no: the mode of an SPI bus is 0, 1, 2 or 3, as data sheets number them, and this one is 4\n\
+             no: a count of bytes read on an SPI bus is 0 to 65535, and this one is -1\n\
+             no: a count of bytes read on an SPI bus is 0 to 65535, and this one is 65536\n"
+        );
+        same_as_interpreter("spi-refused", refused);
+        // The mode is given by name and only so, and goes last.
+        for (call, said) in [
+            ("spi(0, 1 MHz, 3)", "the mode of `spi` is given by name, as in `spi(0, 1 MHz, mode = 3)`: a third number alone would not say what it is"),
+            ("spi(0, 1 MHz, phase = 1)", "`spi` does not take a named argument `phase`. Its one named argument is `mode`, as in `spi(0, 1 MHz, mode = 3)`"),
+            ("spi(0, 1 MHz, mode = 1.5)", "float"),
+            ("spi(0, 9600)", "the speed of an SPI bus is a frequency, as in `spi(0, 400 kHz)`"),
+            ("spi(0, 1 MHz).send([1])", "an SPI has no `send`. It has `transfer(bytes)`, `write(bytes)`, `read(count)` and `number`"),
+            ("spi(0, 1 MHz).read([1])", "list"),
+        ] {
+            let source = format!("from board import spi\nprint({call})\n");
+            let loaded = crate::modules::testing::load(&source).program.unwrap_or_else(|errors| panic!("{}", errors[0].message));
+            let (_, errors, _) = crate::checker::checked(loaded, crate::checker::Rules::default());
+            assert!(
+                errors.iter().any(|error| error.message.contains(said)),
+                "{call}: {:?}",
+                errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+            );
+        }
+        // A program with no bus asks the board for none.
+        let c = compile("from board import i2c\nprint(i2c(0, 100 kHz))\n").expect("it builds");
+        assert!(!c.contains("zeno_board_spi") && !c.contains("ZENO_SPI"));
+    }
+
+    /// The bench's devices are the whole SPI bus: one heard only while its
+    /// select is low, told when it is first spoken to since, the same in
+    /// every build.
+    const SPI_BENCH: &str = "from board import spi, pin\nimport bench\n\
+        function plus_one(sent: list[u8], first: bool) -> list[u8] {\n    let back: list[u8] = []\n    \
+        for byte in sent {\n        back.append(u8.wrap(int(byte) + 1))\n    }\n    if first {\n        print(\"first\")\n    }\n    \
+        return back\n}\n\
+        let bus = spi(0, 1 MHz, mode = 3)\nlet select = pin(24)\nselect.on()\nbench.spi_function(0, 24, plus_one)\n\
+        print(bus.transfer([1, 2, 255]))\nselect.off()\nprint(bus.transfer([1, 2, 255]))\nprint(bus.read(2))\nbus.write([9])\n\
+        select.on()\nselect.off()\nprint(bus.transfer([]))\nprint(bus.transfer([7]))\n\
+        print(spi(1, 1 MHz).transfer([7]), spi(1, 1 MHz).read(2), spi(1, 1 MHz, mode = 2).transfer([7, 8]))\nbench.reset()\nprint(bus.transfer([1]), bench.is_high(24))\n";
+
+    #[test]
+    fn the_bench_is_the_whole_spi_bus() {
+        assert_eq!(interpreted(SPI_BENCH), "[255, 255, 255]\nfirst\n[2, 3, 0]\n[0, 0]\nfirst\n[]\n[8]\n[255] [255, 255] [255, 255]\n[255] false\n");
+        same_as_interpreter("spi-bench", SPI_BENCH);
+        no_collector_as_interpreter("spi-bench", SPI_BENCH);
+        for (asked, said) in [
+            ("bench.spi_function(0, 25, short)\nother.off()\nbus.transfer([1, 2])\n", "the bench's device on pin 25 of SPI bus 0 gave 1 byte back, and 2 were sent"),
+            ("bench.spi_function(0, 25, short)\nbench.spi_function(0, 24, short)\nselect.off()\nother.off()\nbus.read(1)\n", "the bench's devices on pins 25 and 24 of SPI bus 0 are both selected: on a board that is two chips driving one wire"),
+            ("bench.spi_function(4, 24, short)\n", "this board has no SPI bus 4. Its buses are 0 to 3"),
+            ("bench.spi_function(0, 99, short)\n", "this board has no pin 99"),
+            ("bus.read(-3)\n", "a count of bytes read on an SPI bus is 0 to 65535, and this one is -3"),
+        ] {
+            let source = format!(
+                "from board import spi, pin\nimport bench\nfunction short(sent: list[u8], first: bool) -> list[u8] {{\n    \
+                 return [1]\n}}\nlet bus = spi(0, 1 MHz)\nlet select = pin(24)\nlet other = pin(25)\nselect.on()\nother.on()\n{asked}"
+            );
+            let program = crate::modules::testing::program(&source);
+            let (_, result) = crate::vm::run_both(&program, &source);
+            let error = result.expect_err("the bench refuses it").message;
+            assert!(error.contains(said), "{source}\n{error}");
+            same_as_interpreter("spi-bench-refused", &source);
+        }
+        // With a bench a bus method is not a value.
+        let source = "from board import spi\nimport bench\nlet bus = spi(0, 1 MHz)\nlet send = bus.transfer\n";
+        let loaded = crate::modules::testing::load(source).program.unwrap_or_else(|errors| panic!("{}", errors[0].message));
+        let (_, errors, _) = crate::checker::checked(loaded, crate::checker::Rules::default());
+        assert!(
+            errors.iter().any(|error| error.message.contains("with the bench in use, the bench is the whole SPI bus")),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        // A bench program with no SPI bus has none of its devices.
+        let c = compile("from board import i2c\nimport bench\nlet bus = i2c(0, 100 kHz)\nbench.reset()\n").expect("it builds");
+        assert!(!c.contains("zeno_spi") && !c.contains("listeners"), "{c}");
+    }
+
+    /// A board of its own with one bus whose device gives each byte plus
+    /// one. A header with no bus stops the build with one error, whose
+    /// words name what it lacks.
+    #[test]
+    fn an_spi_bus_on_a_board_of_its_own() {
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_SPI_BUSES 1\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_spi_open(int bus, double hertz, int mode) { printf(\"open %d %g %d\\n\", bus, hertz, mode); }\n\
+                      static void zeno_board_spi_transfer(int bus, const uint8_t *send, uint8_t *back, size_t count) {\n\
+                      \x20   printf(\"bus %d count %zu%s%s\\n\", bus, count, send == NULL ? \" of 255\" : \"\", back == NULL ? \" dropped\" : \"\");\n\
+                      \x20   for (size_t i = 0; i < count && back != NULL; i++) back[i] = (uint8_t)((send == NULL ? 255 : send[i]) + 1);\n\
+                      }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-spi", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import spi\nlet bus = spi(0, 400 kHz)\nprint(bus.transfer([1, 99]))\nbus.write([5])\n\
+                      print(bus.read(2))\nlet fast = spi(0, 2 MHz, mode = 2)\nprint(fast.transfer([]))\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("spi-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(
+                printed,
+                "open 0 400000 0\nbus 0 count 2\n[2, 100]\nbus 0 count 1 dropped\nbus 0 count 2 of 255\n[0, 0]\n\
+                 open 0 2e+06 2\n[]\n"
+            );
+        }
+        // The same header with no bus.
+        let without: String = header.lines().filter(|line| !line.contains("ZENO_SPI_BUSES")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("the board's header does not say how many it has: #define ZENO_SPI_BUSES"), "{said}");
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `==` and `!=` between a list and a list that may be `none` (82.8):
+    /// none is equal to no list, and bytes are equal to ints alike.
+    #[test]
+    fn a_list_and_a_list_or_none_compare() {
+        let source = "function maybe(give: bool) -> list[u8] or none {\n    if give {\n        return [1, 2, 3]\n    }\n    return none\n}\n\
+                      let some = maybe(true)\nlet nothing = maybe(false)\nlet bytes: list[u8] = [1, 2, 3]\n\
+                      print(some == [1, 2, 3], some != [1, 2, 3], some == [1, 2], nothing == [1, 2, 3], nothing != [1, 2, 3])\n\
+                      print(some == bytes, bytes == some, nothing == bytes, [1, 2, 3] == some, [1, 2] != some)\n\
+                      print(maybe(true) == [1, 2, 3], [1] == maybe(false))\n";
+        assert_eq!(interpreted(source), "true false false false true\ntrue true false true true\ntrue false\n");
+        same_as_interpreter("maybe-list-eq", source);
+        no_collector_as_interpreter("maybe-list-eq", source);
     }
 
     /// A board of its own whose serial port 1 is wired back to itself: what

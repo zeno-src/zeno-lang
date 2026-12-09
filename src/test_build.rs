@@ -627,6 +627,16 @@ mod tests {
                                      assert bus.read(0x49, 1) is none\n}\n".to_string(),
                 "ZENO_SERIAL_ENDED" => "from board import serial\ntest \"no line\" {\n    let port = serial(0, 9600 baud)\n    \
                                         let over = port.ended()\n    assert over or not over\n}\n".to_string(),
+                "ZENO_SPI_PIECE" => "from board import spi\ntest \"no device\" {\n    let bus = spi(0, 1 MHz, mode = 1)\n    \
+                                     assert bus.transfer([1, 2]) == [255, 255]\n    assert len(bus.read(3)) == 3\n}\n".to_string(),
+                "ZENO_BENCH_RISES" => "from board import spi, pin\nimport bench\nvar firsts = 0\n\
+                                       function device(sent: list[u8], first: bool) -> list[u8] {\n    if first {\n        firsts += 1\n    }\n    \
+                                       return [u8(firsts)]\n}\ntest \"a device\" {\n    let bus = spi(0, 1 MHz)\n    let select = pin(5)\n    \
+                                       bench.spi_function(0, 5, device)\n    select.off()\n    assert bus.read(1) == [1]\n    \
+                                       assert bus.read(1) == [1]\n    select.on()\n    select.off()\n    assert bus.read(1) == [2]\n}\n".to_string(),
+                "ZENO_MAYBE_BYTES_EQ" => "function maybe(give: bool) -> list[u8] or none {\n    if give {\n        return [1, 2]\n    }\n    \
+                                          return none\n}\ntest \"compared\" {\n    assert maybe(true) == [1, 2]\n    \
+                                          assert maybe(false) != [1, 2]\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

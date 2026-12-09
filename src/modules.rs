@@ -503,6 +503,8 @@ impl Loader<'_> {
         // own that the program's first file has given another meaning.
         let mut by_function: HashMap<String, Names> = HashMap::new();
         let mut by_part: HashMap<String, Names> = HashMap::new();
+        // Does a file of the program spell `i2c`, and does one spell `spi`?
+        let mut spelt = (false, false);
         for (number, unit) in units.iter_mut().enumerate() {
             let Some(unit) = unit else { continue };
             let is_part = self.parts.contains_key(&number);
@@ -554,6 +556,12 @@ impl Loader<'_> {
                     ["bench.i2c_write", "bench.i2c_read", "bench.i2c_write_read", "bench.i2c_answers", "bench.i2c_reset"]
                         .map(String::from),
                 );
+                spelt.0 = true;
+            }
+            // So is a call of an SPI bus (decision 82.3).
+            if !is_part && self.files[number].source.contains("spi") {
+                named.extend(["bench.spi_transfer", "bench.spi_write", "bench.spi_read", "bench.spi_reset"].map(String::from));
+                spelt.1 = true;
             }
             errors.extend(renamer.errors);
             // The imports of files have done their work. So has the
@@ -595,6 +603,10 @@ impl Loader<'_> {
             .filter(|(number, _)| self.parts.contains_key(number))
             .filter_map(|(_, unit)| unit.as_ref().map(|unit| unit.module.clone()))
             .collect();
+        // With both buses, `bench.reset()` takes the devices of both off.
+        if spelt == (true, true) {
+            named.push("bench.buses_reset".to_string());
+        }
         let mut reached: HashSet<String> = HashSet::new();
         let mut parts_in: HashSet<String> = HashSet::new();
         let mut meanings: Vec<(String, String)> = Vec::new();

@@ -108,6 +108,9 @@ pub enum Kind {
     /// An I2C bus of the board: `i2c(0, 100 kHz)`. It is the bus's number
     /// (decision 81).
     I2C,
+    /// An SPI bus of the board: `spi(0, 400 kHz)`. It is the bus's number
+    /// (decision 82).
+    SPI,
     /// A pin whose voltage the program reads: `analog_pin(0)`. It is the
     /// pin's number (decision 47).
     AnalogPin,
@@ -302,6 +305,12 @@ pub struct Types {
     /// by its file, line and column, and the method's name:
     /// `Program::with_buses` makes it the bench's function (81.3).
     pub buses: HashMap<(usize, usize, usize), String>,
+    /// Each call of `spi(...)`, by its file, line and column: it is made
+    /// a call of three plain arguments, the mode by name put third, 0
+    /// where it was left out (82.1). The index of the named argument, and
+    /// the count of arguments written, since a method called on the call
+    /// begins at the same place.
+    pub modes: HashMap<(usize, usize, usize), (Option<usize>, usize)>,
     /// What each packed class is given, by where the class is written:
     /// its methods and the functions put after it (decision 72).
     packed: HashMap<(usize, usize), crate::packed::Made>,
@@ -781,6 +790,7 @@ fn plain_kind(ty: &Ty) -> Kind {
         Ty::Serial => Kind::Serial,
         Ty::Storage => Kind::Storage,
         Ty::I2C => Kind::I2C,
+        Ty::SPI => Kind::SPI,
         Ty::AnalogPin => Kind::AnalogPin,
         Ty::PwmPin => Kind::PwmPin,
         Ty::Ticker => Kind::Ticker,
@@ -829,12 +839,16 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.packed.is_empty()
             || !types.times.is_empty()
             || !types.extends.is_empty()
-            || !types.buses.is_empty())
+            || !types.buses.is_empty()
+            || !types.modes.is_empty())
     {
         true => {
             let program =
                 program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
                     .with_extends(types.extends)
+                    // The modes before the buses: a bus call made the
+                    // bench's has as many arguments as `spi(...)` may.
+                    .with_modes(types.modes)
                     .with_buses(types.buses);
             let (errors, types) = check_by(&program, rules);
             (program, errors, types)
@@ -882,7 +896,9 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     let tasks_part = program.modules.iter().position(|file| file.path == "library/tasks.zeno").map(|place| place + 1);
     let bench_part = program.modules.iter().position(|file| file.path == "library/bench.zeno").map(|place| place + 1);
     let set_bytes_called = calls_set_bytes(program);
-    let bench_bus = program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name == "bench.i2c_write"));
+    let bench_has = |name: &str| program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name == name));
+    let bench_bus = bench_has("bench.i2c_write");
+    let bench_spi = bench_has("bench.spi_transfer");
     let library_parts: Rc<HashSet<usize>> = Rc::new(
         program.modules.iter().enumerate().filter(|(_, file)| file.asked.is_some()).map(|(place, _)| place + 1).collect(),
     );
@@ -911,6 +927,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
         checker.bench_bus = bench_bus;
+        checker.bench_spi = bench_spi;
         checker.set_bytes_called = set_bytes_called;
         checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
@@ -961,6 +978,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
         checker.bench_bus = bench_bus;
+        checker.bench_spi = bench_spi;
         checker.set_bytes_called = set_bytes_called;
         checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
@@ -1042,6 +1060,8 @@ enum Ty {
     Storage,
     /// An I2C bus of the board: `i2c(0, 100 kHz)` (decision 81).
     I2C,
+    /// An SPI bus of the board: `spi(0, 400 kHz)` (decision 82).
+    SPI,
     /// A pin whose voltage the program reads: `analog_pin(0)`.
     AnalogPin,
     /// A pin that is switched on and off many times a second:
@@ -1356,6 +1376,7 @@ enum Key {
     Serial,
     Storage,
     I2C,
+    SPI,
     AnalogPin,
     PwmPin,
     Ticker,
@@ -1622,6 +1643,7 @@ impl fmt::Display for Ty {
             Ty::Serial => write!(f, "Serial"),
             Ty::Storage => write!(f, "Storage"),
             Ty::I2C => write!(f, "I2C"),
+            Ty::SPI => write!(f, "SPI"),
             Ty::AnalogPin => write!(f, "AnalogPin"),
             Ty::PwmPin => write!(f, "PwmPin"),
             Ty::Ticker => write!(f, "Ticker"),
@@ -1781,6 +1803,7 @@ fn same(a: &Ty, b: &Ty) -> bool {
         | (Ty::Serial, Ty::Serial)
         | (Ty::Storage, Ty::Storage)
         | (Ty::I2C, Ty::I2C)
+        | (Ty::SPI, Ty::SPI)
         | (Ty::AnalogPin, Ty::AnalogPin)
         | (Ty::PwmPin, Ty::PwmPin)
         | (Ty::Ticker, Ty::Ticker)
@@ -2655,6 +2678,7 @@ enum Value {
     Serial,
     Storage,
     I2C,
+    SPI,
     Timer,
     Element,
 }
@@ -2679,6 +2703,7 @@ const VALUE_MEMBERS: &[(Value, &[&str], &[&str], fn() -> Ty)] = &[
     (Value::Serial, SERIAL_METHODS, &["number"], || Ty::Int),
     (Value::Storage, STORAGE_METHODS, &["size"], || Ty::Int),
     (Value::I2C, I2C_METHODS, &["number"], || Ty::Int),
+    (Value::SPI, SPI_METHODS, &["number"], || Ty::Int),
     (Value::Timer, &["stop"], &[], || Ty::Invalid),
     (Value::Element, crate::builtins::ELEMENT_METHODS, crate::builtins::ELEMENT_FIELDS, || Ty::Str),
 ];
@@ -2696,6 +2721,7 @@ fn value_row(object: &Ty) -> Option<&'static (Value, &'static [&'static str], &'
         Ty::Serial => Value::Serial,
         Ty::Storage => Value::Storage,
         Ty::I2C => Value::I2C,
+        Ty::SPI => Value::SPI,
         Ty::Timer => Value::Timer,
         Ty::Element => Value::Element,
         _ => return None,
@@ -2752,6 +2778,9 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("board", "bench_reset", Ty::Builtin("board.bench_reset")),
     ("board", "bench_i2c_check", Ty::Builtin("board.bench_i2c_check")),
     ("board", "bench_i2c_wrong", Ty::Builtin("board.bench_i2c_wrong")),
+    ("board", "bench_spi_check", Ty::Builtin("board.bench_spi_check")),
+    ("board", "bench_spi_wrong", Ty::Builtin("board.bench_spi_wrong")),
+    ("board", "bench_rises", Ty::Builtin("board.bench_rises")),
     ("files", "read", Ty::Builtin("files.read")),
     ("files", "write", Ty::Builtin("files.write")),
     ("files", "read_bytes", Ty::Builtin("files.read_bytes")),
@@ -2822,6 +2851,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("board", "serial", Ty::Builtin("serial")),
     ("board", "storage", Ty::Builtin("storage")),
     ("board", "i2c", Ty::Builtin("i2c")),
+    ("board", "spi", Ty::Builtin("spi")),
     ("board", "analog_pin", Ty::Builtin("analog_pin")),
     ("board", "pwm_pin", Ty::Builtin("pwm_pin")),
     ("board", "ticker", Ty::Builtin("ticker")),
@@ -3000,6 +3030,8 @@ struct Checker {
     /// Is the bench the whole of every I2C bus? So when the program uses
     /// the bench and has a bus (decision 81.3).
     bench_bus: bool,
+    /// The same for every SPI bus (decision 82.3).
+    bench_spi: bool,
     /// Does the program call a `set_bytes` anywhere? Then each packed
     /// class is given one (decision 79.3).
     set_bytes_called: bool,
@@ -3174,6 +3206,7 @@ impl Checker {
             tasks_part: None,
             bench_part: None,
             bench_bus: false,
+            bench_spi: false,
             set_bytes_called: false,
             extend_here: None,
             library_parts: Rc::default(),
@@ -3972,6 +4005,7 @@ impl Checker {
             Ty::Serial => Key::Serial,
             Ty::Storage => Key::Storage,
             Ty::I2C => Key::I2C,
+            Ty::SPI => Key::SPI,
             Ty::AnalogPin => Key::AnalogPin,
             Ty::PwmPin => Key::PwmPin,
             Ty::Ticker => Key::Ticker,
@@ -4053,6 +4087,7 @@ impl Checker {
             Key::Serial => Ty::Serial,
             Key::Storage => Ty::Storage,
             Key::I2C => Ty::I2C,
+            Key::SPI => Ty::SPI,
             Key::AnalogPin => Ty::AnalogPin,
             Key::PwmPin => Ty::PwmPin,
             Key::Ticker => Ty::Ticker,
@@ -4551,6 +4586,7 @@ impl Checker {
                         _ if name == "Serial" => Ty::Serial,
                         _ if name == "Storage" => Ty::Storage,
                         _ if name == "I2C" => Ty::I2C,
+                        _ if name == "SPI" => Ty::SPI,
                         _ if name == "AnalogPin" => Ty::AnalogPin,
                         _ if name == "PwmPin" => Ty::PwmPin,
                         _ if name == "Ticker" => Ty::Ticker,
@@ -9217,11 +9253,17 @@ impl Checker {
                 // `bench.reset()` in a program with an I2C bus takes the
                 // bench's devices off too: it is made `bench.i2c_reset()`,
                 // so that a program with no bus has no devices (81.3).
-                if self.bench_bus
+                // So does one with an SPI bus, and one with both (82.3).
+                if (self.bench_bus || self.bench_spi)
                     && matches!(&callee.kind, ExprKind::Name(name) if name == "bench.reset")
                     && Some(expr.span.file()) != self.bench_part
                 {
-                    self.types.buses.insert((expr.span.file(), expr.span.line, expr.span.col), "reset".to_string());
+                    let reset = match (self.bench_bus, self.bench_spi) {
+                        (true, false) => "i2c_reset",
+                        (false, true) => "spi_reset",
+                        _ => "buses_reset",
+                    };
+                    self.types.buses.insert((expr.span.file(), expr.span.line, expr.span.col), reset.to_string());
                 }
                 let callee = match &callee.kind {
                     // `object.method(...)`: the call looks at the object.
@@ -9449,6 +9491,12 @@ impl Checker {
                     }
                 }
                 if let (Ty::BuiltinMethod(receiver, name), Ty::List(_)) = (&callee, &ty) {
+                    // What comes back on an SPI bus is a new list (82.1).
+                    if matches!(**receiver, Ty::SPI) && matches!(&**name, "transfer" | "read") {
+                        self.types.made.insert(expr as *const Expr as usize);
+                    }
+                }
+                if let (Ty::BuiltinMethod(receiver, name), Ty::List(_)) = (&callee, &ty) {
                     // Each of these makes a new list, and so does what is
                     // read from the board's storage (80.1).
                     let storage = matches!(**receiver, Ty::Storage) && &**name == "read";
@@ -9491,10 +9539,15 @@ impl Checker {
                 let object_type = self.expr(object, env);
                 // With a bench, each call of a bus is the bench's, made where
                 // it is written; a value of one would be the board's (81.3).
-                if self.bench_bus && matches!(object_type.clone().looked_at(), Ty::I2C) && I2C_METHODS.contains(&name.as_str()) {
+                let bus = match object_type.clone().looked_at() {
+                    Ty::I2C if self.bench_bus && I2C_METHODS.contains(&name.as_str()) => Some("I2C"),
+                    Ty::SPI if self.bench_spi && SPI_METHODS.contains(&name.as_str()) => Some("SPI"),
+                    _ => None,
+                };
+                if let Some(bus) = bus {
                     return self.error(
                         format!(
-                            "with the bench in use, the bench is the whole I2C bus, and each call of a bus is made the bench's \
+                            "with the bench in use, the bench is the whole {bus} bus, and each call of a bus is made the bench's \
                              where it is written. So `{name}` cannot be taken as a value here: call it, as in `bus.{name}(...)`"
                         ),
                         span,
@@ -9898,6 +9951,10 @@ impl Checker {
                 ),
                 span,
             ),
+            Ty::SPI => self.error(
+                format!("an SPI has no `{name}`. It has `transfer(bytes)`, `write(bytes)`, `read(count)` and `number`"),
+                span,
+            ),
             Ty::Timer => self.error(format!("a Timer has no `{name}`. It has `stop()`, which calls off what is waiting"), span),
             // An input is read and an output is driven (45.1, 45.2).
             Ty::InputPin if PIN_METHODS.contains(&name) => self.error(
@@ -10188,7 +10245,11 @@ impl Checker {
                 self.an_error(kind.clone())
             }
             Ty::Builtin(name) => {
-                self.no_named(name, &arguments, span);
+                // `spi` takes its mode by name: the one built-in that
+                // takes a name, and only in the checker (82.1).
+                if *name != "spi" {
+                    self.no_named(name, &arguments, span);
+                }
                 self.builtin(name, &arguments, span)
             }
             Ty::BuiltinMethod(receiver, name) => {
@@ -11174,6 +11235,23 @@ impl Checker {
                 }
                 Ty::None
             }
+            // A count of bytes to read, checked as the bus checks it, an
+            // error of the bench's own, and how many times the program
+            // has driven a pin high, for library/bench.zeno (82.3).
+            "board.bench_spi_check" | "board.bench_rises" => {
+                if self.arity(name, arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Int, &format!("what `{name}` is given"), arguments[0].span);
+                }
+                if name == "board.bench_rises" { Ty::Int } else { Ty::None }
+            }
+            "board.bench_spi_wrong" => {
+                if self.arity("bench_spi_wrong", arguments, 5, 5, span) {
+                    for argument in arguments {
+                        self.expect(&argument.ty, &Ty::Int, "what `board.bench_spi_wrong` is given", argument.span);
+                    }
+                }
+                Ty::None
+            }
             "board.bench_i2c_wrong" => {
                 if self.arity("bench_i2c_wrong", arguments, 5, 5, span) {
                     for argument in arguments {
@@ -11305,6 +11383,68 @@ impl Checker {
                     }
                 }
                 Ty::I2C
+            }
+            // `spi(0, 400 kHz)` and `spi(0, 1 MHz, mode = 3)`: an SPI bus
+            // of the board. The mode is given by name only, and 0 when it
+            // is left out; the call is made one of three plain arguments
+            // after this (82.1).
+            "spi" => {
+                let place = (span.file(), span.line, span.col);
+                let named = arguments.iter().position(|argument| argument.name.is_some());
+                // The third argument of a call made so already.
+                let made = arguments.len() == 3
+                    && named.is_none()
+                    && arguments[2].at.is_some_and(|at| at.col >= crate::ast::MADE_COLUMN);
+                let positional = arguments.iter().filter(|argument| argument.name.is_none()).count();
+                if named.is_some_and(|at| at + 1 != arguments.len()) {
+                    self.error("the mode of `spi` goes last, as in `spi(0, 1 MHz, mode = 3)`".to_string(), span);
+                    return Ty::SPI;
+                }
+                if let Some(at) = named {
+                    let argument = &arguments[at];
+                    if argument.name.as_deref() != Some("mode") {
+                        self.error(
+                            format!(
+                                "`spi` does not take a named argument `{}`. Its one named argument is `mode`, as in \
+                                 `spi(0, 1 MHz, mode = 3)`",
+                                argument.name.as_deref().unwrap_or_default()
+                            ),
+                            argument.at.unwrap_or(argument.span),
+                        );
+                    } else {
+                        self.expect(&argument.ty, &Ty::Int, "the mode of an SPI bus", argument.span);
+                    }
+                } else if positional == 3 && !made {
+                    self.error(
+                        "the mode of `spi` is given by name, as in `spi(0, 1 MHz, mode = 3)`: a third number alone would \
+                         not say what it is"
+                            .to_string(),
+                        arguments[2].span,
+                    );
+                }
+                if made {
+                    self.expect(&arguments[2].ty, &Ty::Int, "the mode of an SPI bus", arguments[2].span);
+                } else if positional != 2 && positional != 3 {
+                    self.arity(name, &arguments[..positional], 2, 2, span);
+                }
+                if positional >= 2 {
+                    self.expect(&first, &Ty::Int, "the number of an SPI bus", arguments[0].span);
+                    let rate = &arguments[1];
+                    let frequency = matches!(&rate.ty, Ty::Quantity(unit) if units::convert(unit, "Hz").is_some());
+                    if !frequency && !rate.ty.is_loose() {
+                        self.error(
+                            format!(
+                                "the speed of an SPI bus is a frequency, as in `spi(0, 400 kHz)`, and this is {}",
+                                rate.ty
+                            ),
+                            rate.span,
+                        );
+                    }
+                }
+                if !made {
+                    self.types.modes.insert(place, (named, arguments.len()));
+                }
+                Ty::SPI
             }
             // `storage(64)`: the board's storage, of which the program
             // uses that many bytes (80.1).
@@ -11602,6 +11742,29 @@ impl Checker {
                 match name {
                     "read" | "write_read" => Ty::Optional(Box::new(bytes)),
                     _ => Ty::Bool,
+                }
+            }
+            // `bus.transfer(bytes)`, `bus.write(bytes)`, `bus.read(count)`
+            // (82.1). With a bench in use each is the bench's function,
+            // called in its place (82.3).
+            (Ty::SPI, _) => {
+                if self.bench_spi {
+                    self.types.buses.insert((span.file(), span.line, span.col), format!("spi_{name}"));
+                }
+                let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+                if self.arity(name, arguments, 1, 1, span) {
+                    let given = &arguments[0];
+                    if name == "read" {
+                        self.expect(&given.ty, &Ty::Int, "how many bytes `read` reads", given.span);
+                    } else {
+                        let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                        // The bus only looks at the list.
+                        self.expect(&ty.looked_at(), &bytes, &format!("the bytes given to `{name}`"), given.span);
+                    }
+                }
+                match name {
+                    "write" => Ty::None,
+                    _ => bytes,
                 }
             }
             // `button.on("click", pressed)`: the page calls `pressed`
@@ -13515,6 +13678,7 @@ const TICKER_METHODS: &[&str] = &["wait", "ticks", "restart"];
 const SERIAL_METHODS: &[&str] = &["write", "write_bytes", "read_byte", "has_byte", "ended"];
 const STORAGE_METHODS: &[&str] = &["read", "write", "erase"];
 const I2C_METHODS: &[&str] = &["write", "read", "write_read", "answers"];
+const SPI_METHODS: &[&str] = &["transfer", "write", "read"];
 const REGISTER_METHODS: &[&str] = &["read", "write"];
 
 /// What is looking at a part of an owner's value, so that the part must
@@ -13997,7 +14161,7 @@ mod tests {
     #[test]
     fn a_value_of_the_board_has_the_names_of_its_row_and_no_others() {
         use super::{value_member, value_row, Ty, VALUE_MEMBERS};
-        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Storage, Ty::I2C, Ty::Timer, Ty::Element];
+        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Storage, Ty::I2C, Ty::SPI, Ty::Timer, Ty::Element];
         assert_eq!(values.len(), VALUE_MEMBERS.len());
         let names: Vec<&str> = VALUE_MEMBERS.iter().flat_map(|(_, methods, fields, _)| methods.iter().chain(fields.iter()).copied()).collect();
         for value in &values {

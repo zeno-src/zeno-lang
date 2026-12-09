@@ -237,12 +237,29 @@ qemu-system-arm -M lm3s6965evb -nographic -semihosting -kernel hello.elf
 - **The clock is the SysTick timer**, and `sleep` puts the processor
   to sleep between its ticks.
 - **`serial(0, ...)` to `serial(2, ...)` are UART0 to UART2.**
+- **`i2c(0, ...)` is I2C0 and `spi(0, ...)` is SSI0** ([`i2c.md`](i2c.md),
+  [`spi.md`](spi.md)).
 - **`print` goes out of UART0, and the header does it**: the line
   `#define ZENO_BOARD_PRINTS` and four functions (decision 52). A
   warning and the message of an error go to the debugger, and so does
   the end of the program. There is no `printf`, no stream and no
   `exit` anywhere in the program, and `startup.c` has no `system.c`
   beside it.
+
+Its pins, as a program names them:
+
+| `pin(n)` | Is | On the evaluation board, and in QEMU |
+|---|---|---|
+| 0 to 7 | PA0 to PA7 | PA0, PA1: UART0, which `print` uses. PA2, PA4, PA5: SSI0's clock, data in and data out once `spi(0, ...)` is opened |
+| 8 to 15 | PB0 to PB7 | PB2, PB3: I2C0's clock and data once `i2c(0, ...)` is opened. PB5 has no number: 13 is the LED |
+| 16 to 23 | PC0 to PC7 | |
+| 24 to 31 | PD0 to PD7 | `pin(24)`, PD0: the SD card's select |
+| 32 to 39 | PE0 to PE7 | |
+| 40 to 47 | PF0 to PF7 | PF0: the LED |
+| 48 to 55 | PG0 to PG7 | |
+| 13, as `led` | PF0 | the LED: every board has `pin(13)` as its LED, and this one moves it to where the LED is |
+
+`pin(n)` is bit `n % 8` of port `n / 8`, port A being 0.
 
 QEMU emulates those registers, so the program runs with no hardware,
 and that is the only place this folder has run. **It has never run on
