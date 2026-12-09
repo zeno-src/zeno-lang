@@ -22789,8 +22789,17 @@ has.
 `bytes` and `number` are methods of the class and `from_bytes` and
 `from_number` statics, each a stub whose body is not checked in the
 first check (as an interface's). `X.size` is rewritten to its number,
-and `X.from_bytes` to the made function's name, by place
-(`types.packed_names`).
+and `X.from_bytes` to the made function's name, by place and by the
+name after the dot (`types.packed_names`): `W.from_number(5).all`
+begins where `W.from_number` does, and only the field of that name is
+rewritten. Found in review, where the place alone rewrote the outer
+`.all` and `zeno run` printed a function with no message. The made
+`from_bytes` and `from_number` are named `W.from_bytes` and
+`W.from_number`, as written, so that `print(W.from_number)` shows that;
+no other name can be spelled so, since a file cannot both import a
+module `W` and declare a `W` (decision 7.8). Test: every made name
+before a field, a method, an index, an operator, inside brackets and
+as an argument (`tools/targets/edge-packed-places.zeno`).
 
 ### 72.6 How it is built: plain Zeno written after checking
 

@@ -6,7 +6,8 @@
 //! types of its fields, and refuses what cannot be one, in words of its
 //! own. This file then writes what the class is given, as Zeno: a method
 //! `bytes()` (and `number()` for 8, 16, 32 or 64 bits), and functions of
-//! the file `X..put`, `X..at`, `X..from_bytes` (and `X..from_number`).
+//! the file `X..put`, `X..at`, `X.from_bytes` (and `X.from_number`),
+//! the last two named as written, since a program may print them.
 //! They are written as text, read by the lexer and the parser, and put in
 //! the tree in place of the class's stubs, as a task function is made
 //! into steps (decision 71.3), so that every engine and target runs them
@@ -189,8 +190,8 @@ pub fn made(layout: &Layout, span: Span) -> Made {
     let class = names.of(&layout.name);
     let put = names.of(&format!("{}..put", layout.name));
     let at = names.of(&format!("{}..at", layout.name));
-    let from_bytes = names.of(&format!("{}..from_bytes", layout.name));
-    let from_number = names.of(&format!("{}..from_number", layout.name));
+    let from_bytes = names.of(&format!("{}.from_bytes", layout.name));
+    let from_number = names.of(&format!("{}.from_number", layout.name));
     let size = layout.size();
     let lows = layout.lowest_bits();
     let mut text = String::new();
