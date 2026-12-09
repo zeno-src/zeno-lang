@@ -133,6 +133,11 @@ def compare(job):
             problems.append(f"now writes {written}")
         elif files_old[written] != files_new[written]:
             problems.append(f"writes another {written}" + (f", at {first_difference(files_old[written], files_new[written])}" if show else ""))
+    # A program the checker refuses is not a program: `zeno bytecode`
+    # makes none of it since 0.15.0 (decision 74.5), where before it
+    # printed the bytecode of the tree the checker had refused.
+    if way == "bytecode" and said_new[0] != 0 and said_new[2].endswith(b"Nothing was run.\n"):
+        return None
     if not problems:
         return None
     return f"{name} ({way}): " + "; ".join(problems)

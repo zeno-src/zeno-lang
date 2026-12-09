@@ -62,7 +62,18 @@ const UNTIDY: &str = "print( \"hi\" )\n";
 
 #[test]
 fn a_word_a_command_does_not_take_is_refused_and_nothing_is_written() {
-    let dir = folder("unknown", &[("plain.zeno", PLAIN), ("untidy.zeno", UNTIDY), ("zeno.package", "package app\n")]);
+    let dir = folder(
+        "unknown",
+        &[
+            ("plain.zeno", PLAIN),
+            ("untidy.zeno", UNTIDY),
+            ("zeno.package", "package app\n"),
+            ("keep.zeno", "print(\"kept\")\n"),
+            ("main.zeno", "import parts\nparts.hello()\n"),
+            ("parts.zeno", "function hello() {\n    print(\"hello\")\n}\n"),
+            ("refused.zeno", "import tasks\nfunction f() {\n    wait 5 ms\n}\n"),
+        ],
+    );
     let before = listed(&dir);
     let refused: &[(&[&str], &str)] = &[
         (&["build", "plain.zeno", "--frobnicate"], "zeno: `zeno build` has no option `--frobnicate`. Its options are"),
@@ -82,11 +93,18 @@ fn a_word_a_command_does_not_take_is_refused_and_nothing_is_written() {
         (&["test", "--frob", "plain.zeno"], "zeno: `zeno test` has no option `--frob`"),
         (&["test", "--release", "plain.zeno"], "zeno: `zeno test` takes `--release` only with `--build`"),
         (&["test", "--build", "-o", "x", "plain.zeno"], "zeno: `-o` names what `zeno build` writes"),
-        (&["format", "--frob", "untidy.zeno"], "zeno: `zeno format` has no option `--frob`"),
         (&["format", "--llvm", "untidy.zeno"], "zeno: `zeno format` has no option `--llvm`: it is an option of `zeno build` and `zeno test --build`"),
         (&["fetch", "--frob"], "zeno: `zeno fetch` has no option `--frob`"),
         (&["playground", "--frob"], "zeno: `zeno playground` has no option `--frob`: it takes none"),
-        (&["lsp", "--frob"], "zeno: `zeno lsp` has no option `--frob`. Its options are `--stdio`"),
+        (&["lsp", "--frob"], "zeno: `zeno lsp` has no option `--frob`. Its option is `--stdio`"),
+        (&["format", "--frob", "untidy.zeno"], "zeno: `zeno format` has no option `--frob`. Its option is `--check`"),
+        (&["build", "-o", "keep.zeno", "plain.zeno"], "zeno: `-o keep.zeno` names a file of Zeno, which a build never writes"),
+        (&["build", "-o", "parts.zeno", "main.zeno"], "zeno: `-o parts.zeno` names a file of Zeno, which a build never writes"),
+        (&["build", "-o", "new.zeno", "plain.zeno"], "zeno: `-o new.zeno` names a file of Zeno, which a build never writes"),
+        (&["build", "--target", "cobol", "plain.zeno"], "zeno: there is no target `cobol`. The targets are `js`, `ts`"),
+        (&["build", "plain.zeno", "--target"], "zeno: `--target` is followed by the language to write the program in"),
+        (&["build", "--target", "--llvm", "plain.zeno"], "zeno: `--target` is followed by the language to write the program in"),
+        (&["bytecode", "refused.zeno"], "error: `wait` stands only in a task function"),
         (&["build", "-o", "a", "-o", "b", "plain.zeno"], "zeno: `-o` names the one file a build writes, so it is given once"),
         (&["build", "plain.zeno", "-o"], "zeno: `-o` is followed by the name of the file to build"),
         (&["build", "-o", "missing/app", "plain.zeno"], "zeno: `-o missing/app` names a file in the folder `missing`, which is not there"),
@@ -195,5 +213,18 @@ fn o_names_the_elf_of_a_board() {
     let (ok, printed) = zeno(&dir, &["build", "--board", &board, "-o", "out/image", "plain.zeno"]);
     assert!(ok, "{printed}");
     assert!(dir.join("out/image").exists() && dir.join("out/image.c").exists(), "{:?}", listed(&dir));
+}
+
+/// `zeno bytecode` of a program the checker refuses says why, as `zeno
+/// run --vm` does, and fails (decision 74.5). It used to stop on the
+/// `wait` the checker had refused, as an error inside Zeno.
+#[test]
+fn bytecode_of_a_refused_program_says_why() {
+    let dir = folder("bytecode", &[("refused.zeno", "import tasks\nfunction f() {\n    wait 5 ms\n}\n")]);
+    let (ok, printed) = zeno(&dir, &["bytecode", "refused.zeno"]);
+    let (_, vm) = zeno(&dir, &["run", "--vm", "refused.zeno"]);
+    assert!(!ok);
+    assert_eq!(printed, vm);
+    assert!(printed.ends_with("1 error found. Nothing was run.\n") && !printed.contains("panicked"), "{printed}");
 }
 
