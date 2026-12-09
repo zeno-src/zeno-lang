@@ -4842,7 +4842,7 @@ impl Emitter<'_> {
             // `pull_up` and `pull_down` are the strs of their names.
             ("Pull", []) => Kind::Str,
             ("pointer", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Pointer(Pointee::named(name)?),
-            ("Register", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Register(ints::width(name)?),
+            ("Register", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Register(ints::width(name).filter(|width| width.in_runtimes())?),
             // `u8` and the rest: an int that is known to be small.
             (name, []) if ints::width(name).is_some() => Kind::Int,
             _ => return None,
@@ -17477,6 +17477,31 @@ print(maybe)
                 }
             }
         }
+    }
+
+    /// A whole number of any size from 1 to 63 bits (72.2): the table of
+    /// sizes and numbers of `edge-sizes.zeno` in C, and fields, lists and
+    /// sums of sizes in every build. What a size cannot be is refused.
+    #[test]
+    fn a_size_of_any_number_of_bits_is_the_same_in_every_build() {
+        same_as_interpreter("sizes", include_str!("../tools/targets/edge-sizes.zeno"));
+        resources_as_interpreter("sizes-fields", "# Every size from 1 to 63 bits (72.2).\nlet a: u3 = 7\nlet b = u3.wrap(9)\nlet c: u12 = u12(4095)\nprint(a, b, c, u3.max, u3.min, u63.max, u1.max, u33.max)\nprint(u3.wrap(-1), u63.wrap(-1), u12.wrap(0x1fff))\nclass Reg {\n    mode: u3\n    count: u28\n}\nvar r = Reg(mode = 5, count = u28.max)\nr.mode = u3.wrap(r.mode + 4)\nprint(r.mode, r.count)\nlet parts: list[u5] = [1, 31, 0]\nprint(parts, [u7(n) for n in [1, 2, 127]])\nlet ten = 10\nprint(u12(ten * 400), u3.wrap(ten), u33(ten) + 1)\n");
+        for (source, says) in [
+            ("let a: u3 = 8\n", "8 does not fit in a u3 (0 to 7)"),
+            ("print(u3(8))\n", "8 does not fit in a u3 (0 to 7)"),
+            ("let a: u64 = 3\nprint(u3(a))\n", "`u3` takes an int, and this is a u64"),
+            ("let p = allocate(u3, 4)\n", "`allocate` needs the type of one item first"),
+            ("let x: i3 = 1\n", "there is no type called `i3`"),
+            ("let x: u64 = u64.wrap(3)\nlet y: u0 = 1\n", "there is no type called `u0`"),
+        ] {
+            let program = crate::modules::testing::load(source).program.expect("it reads");
+            for build in [Build::Ordinary, Build::Firmware, Build::NoCollector] {
+                let (errors, _) = crate::checker::check_by(&program, build.rules());
+                assert!(!errors.is_empty() && errors[0].message.starts_with(says), "{build:?}: {:?}\n{source}", errors.first().map(|e| &e.message));
+            }
+        }
+        // A program's own `u12` wins over the size.
+        same_as_interpreter("sizes-own", "class u12 {\n    x: int\n}\nlet u5 = 3\nprint(u12(3).x, u5 + 1, u7(9))\n");
     }
 
     /// No message ever comes from the second check, of the steps a task

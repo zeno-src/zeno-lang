@@ -1,0 +1,160 @@
+# A whole number of any size from 1 to 63 bits (decision 72.2): the same
+# table of sizes and numbers through every engine and target. `u8` is
+# one of the six every runtime has by name; the others are written out
+# for the targets by the compiler. Each line: the size, then what
+# `uN(n)` and `uN.wrap(n)` give for zero, the largest, one above it and
+# a number below zero.
+function fit3(n: int) -> str {
+    try {
+        return str(u3(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+function fit1(n: int) -> str {
+    try {
+        return str(u1(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+function fit7(n: int) -> str {
+    try {
+        return str(u7(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+function fit8(n: int) -> str {
+    try {
+        return str(u8(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+function fit9(n: int) -> str {
+    try {
+        return str(u9(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+function fit12(n: int) -> str {
+    try {
+        return str(u12(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+function fit31(n: int) -> str {
+    try {
+        return str(u31(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+function fit33(n: int) -> str {
+    try {
+        return str(u33(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+function fit63(n: int) -> str {
+    try {
+        return str(u63(n))
+    } except OverflowError as e {
+        return e.message
+    }
+}
+
+let sizes = [1, 3, 7, 8, 9, 12, 31, 33, 63]
+let largest = [u1.max, u3.max, u7.max, u8.max, u9.max, u12.max, u31.max, u33.max, u63.max]
+for at in range(len(sizes)) {
+    let most = largest[at]
+    # One above the largest of u63 is past the largest int: -1 stands in.
+    let above = if_not_past(most)
+    let numbers = [0, most, above, -1, -5, 1000000007]
+    var line = f"u{sizes[at]}:"
+    for n in numbers {
+        let fits = fit(sizes[at], n)
+        line = line + f" {fits}"
+    }
+    print(line)
+    var wraps = f"u{sizes[at]}.wrap:"
+    for n in numbers {
+        wraps = wraps + f" {wrap(sizes[at], n)}"
+    }
+    print(wraps)
+}
+
+function if_not_past(most: int) -> int {
+    if most == int.max {
+        return int.min
+    }
+    return most + 1
+}
+
+function fit(bits: int, n: int) -> str {
+    if bits == 1 {
+        return fit1(n)
+    } else if bits == 3 {
+        return fit3(n)
+    } else if bits == 7 {
+        return fit7(n)
+    } else if bits == 8 {
+        return fit8(n)
+    } else if bits == 9 {
+        return fit9(n)
+    } else if bits == 12 {
+        return fit12(n)
+    } else if bits == 31 {
+        return fit31(n)
+    } else if bits == 33 {
+        return fit33(n)
+    }
+    return fit63(n)
+}
+
+function wrap(bits: int, n: int) -> int {
+    if bits == 1 {
+        return u1.wrap(n)
+    } else if bits == 3 {
+        return u3.wrap(n)
+    } else if bits == 7 {
+        return u7.wrap(n)
+    } else if bits == 8 {
+        return u8.wrap(n)
+    } else if bits == 9 {
+        return u9.wrap(n)
+    } else if bits == 12 {
+        return u12.wrap(n)
+    } else if bits == 31 {
+        return u31.wrap(n)
+    } else if bits == 33 {
+        return u33.wrap(n)
+    }
+    return u63.wrap(n)
+}
+
+# A size as a field is kept in the next type that holds it, and as an
+# item of a list; sums of them give an int.
+class Reading {
+    flags: u3
+    count: u12
+    total: u33
+    stamp: u63
+}
+var r = Reading(flags = 7, count = 4095, total = u33.max, stamp = u63.max)
+print(r.flags + r.count, r.total, r.stamp)
+r.flags = u3.wrap(r.flags + 1)
+r.count = u12(r.count - 95)
+print(r)
+let parts: list[u5] = [0, 31, 7]
+print(parts, sum(parts))
+
+# A program's own name wins: here `u20` is a function, not a size.
+function u20(n: int) -> str {
+    return f"own {n}"
+}
+print(u20(5))

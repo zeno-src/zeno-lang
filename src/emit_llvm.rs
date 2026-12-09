@@ -2240,6 +2240,8 @@ impl Emitter<'_> {
         let (ty, kind) = (self.classes[class].ty.clone(), self.classes[class].fields[index].1.clone());
         let at = self.field_at(&ty, object, self.classes[class].at(index));
         Ok(match self.classes[class].sized[index] {
+            // A `u33` to `u63` is held in an i64 as it is (72.2).
+            Some(width) if width.held_in() == 64 => self.set(format!("load i64, ptr {at}")),
             Some(width) => {
                 let small = self.set(format!("load {}, ptr {at}", width.ir_type()));
                 let extend = if width.signed { "sext" } else { "zext" };
@@ -2256,6 +2258,7 @@ impl Emitter<'_> {
         let (ty, kind) = (self.classes[class].ty.clone(), self.classes[class].fields[index].1.clone());
         let at = self.field_at(&ty, object, self.classes[class].at(index));
         match self.classes[class].sized[index] {
+            Some(width) if width.held_in() == 64 => self.ins(format!("store i64 {value}, ptr {at}")),
             Some(width) => {
                 let small = self.set(format!("trunc i64 {value} to {}", width.ir_type()));
                 self.ins(format!("store {} {small}, ptr {at}", width.ir_type()));
@@ -2681,7 +2684,7 @@ impl Emitter<'_> {
             // `pull_up` and `pull_down` are the strs of their names.
             ("Pull", []) => Kind::Str,
             ("pointer", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Pointer(Pointee::named(name)?),
-            ("Register", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Register(ints::width(name)?),
+            ("Register", [Type::Named { name, args, .. }]) if args.is_empty() => Kind::Register(ints::width(name).filter(|width| width.in_runtimes())?),
             // `u8` and the rest: an int that is known to be small.
             (name, []) if ints::width(name).is_some() => Kind::Int,
             _ => return None,
@@ -6862,9 +6865,12 @@ impl Emitter<'_> {
                             if n.kind != Kind::Int || arg.name.is_some() {
                                 return Err(cannot(format!("`{owner}.wrap` called this way"), span));
                             }
-                            let small = self.set(format!("trunc i64 {} to {}", n.code, width.ir_type()));
+                            // LLVM has a whole number of every width:
+                            // `i3` for a `u3` (72.2).
+                            let bits = format!("i{}", width.bits);
+                            let small = self.set(format!("trunc i64 {} to {bits}", n.code));
                             let extend = if width.signed { "sext" } else { "zext" };
-                            return Ok(Val::new(self.set(format!("{extend} {} {small} to i64", width.ir_type())), Kind::Int));
+                            return Ok(Val::new(self.set(format!("{extend} {bits} {small} to i64")), Kind::Int));
                         }
                         // `Shape.Circle(1.0)`
                         let case =

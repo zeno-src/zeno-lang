@@ -22677,3 +22677,46 @@ stays in every engine: it costs one compare, and can never fire. Test
 interpreter, VM, C and LLVM in the three builds, and seven forms that
 still raise.
 
+### 72.2 A whole number of any size from 1 to 63 bits
+
+**The rule.** `u1` to `u63` are sizes as `u8` is (point 6 of
+`plan-layout.md`): a type anywhere a `u8` is, `uN(n)` raises
+`OverflowError` in the words `u8( )` uses ("8 does not fit in a u3 (0
+to 7)"), `uN.wrap(n)` keeps the low N bits, `uN.max` and `uN.min`, a
+number written out checked when the program is built, a sum an `int`.
+Only `u`: other `i` sizes are left for later. `u64` is chapter 42's and
+is not touched. A class, a function or a variable of the program
+called `u12` wins, in every engine and target. A pointer and a register
+are of the six only.
+
+**Why.** A field of three bits is what a register and a frame are made
+of, and a second kind of number that lives only in packed classes
+would be a second set of rules.
+
+**How, so that no runtime learns a size.** The builder counted what a
+size cost (part C's question 1): the checker, C and LLVM ask
+`ints::width` and need no line; the interpreter stamps one function per
+size; each of the thirteen target runtimes has a table of six, and Go,
+Java, Kotlin and Dart name each size once more. So:
+- `ints::width` works a size out of its name (`u03` and `u0` are not
+  sizes); `max()` and `mask()` count in u64s so that `u63` reaches
+  `int.max` without passing it; `held_in()` is the next of 8, 16, 32
+  and 64 bits, for `c_type` and `ir_type`.
+- The checker knows a size beyond the six the first time it is named
+  (the root scope declares it then), so no list of sixty names is
+  offered where a name is completed.
+- The interpreter and the VM stamp `fit_bits::<N>` and `wrap_bits::<N>`
+  by the number of bits, as the six are stamped by place.
+- LLVM's `wrap` truncates to `iN` (LLVM has every width), and a size
+  held in 64 bits is stored and loaded with no `trunc` or `zext`.
+- `lower.rs` writes `u3(n)` for every target as `t = n`, `if t < 0 or
+  t > 7`, raise `OverflowError` of the same words, at the call's line;
+  and `u3.wrap(n)` as `n & 7`. The six are as before in every runtime,
+  so `tools/same.py` finds every older program the same.
+
+Tests: `a_size_of_any_number_of_bits_is_known_by_its_name` (ints.rs),
+`a_size_of_any_number_of_bits_is_the_same_in_every_build` (emit_c.rs),
+and `tools/targets/edge-sizes.zeno`, the table of sizes 1, 3, 7, 8, 9,
+12, 31, 33 and 63 with zero, the largest, one above, numbers below zero
+and a large one, through every target.
+

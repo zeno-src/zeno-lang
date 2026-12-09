@@ -74,6 +74,12 @@ pub fn all() -> Vec<(&'static str, Value)> {
     for (index, width) in ints::WIDTHS.iter().enumerate() {
         all.push((width.name, Value::Builtin(Builtin { name: width.name, call: FITS[index] })));
     }
+    // `u3(n)`, `u12(n)`: every other size from 1 to 63 bits (72.2).
+    for bits in 1..64 {
+        if let Some(width) = ints::width(&format!("u{bits}")).filter(|width| !width.in_runtimes()) {
+            all.push((width.name, Value::Builtin(Builtin { name: width.name, call: FIT_BITS[bits] })));
+        }
+    }
     all.extend(ERROR_TYPES.iter().map(|kind| (*kind, Value::ErrorType(Rc::from(*kind)))));
     all
 }
@@ -827,13 +833,40 @@ type Call = fn(&mut dyn Machine, Vec<Value>, Span) -> Result;
 const FITS: [Call; 6] = [fit::<0>, fit::<1>, fit::<2>, fit::<3>, fit::<4>, fit::<5>];
 const WRAPS: [Call; 6] = [wrap::<0>, wrap::<1>, wrap::<2>, wrap::<3>, wrap::<4>, wrap::<5>];
 
+// The other sizes, stamped out the same way by their number of bits:
+// `fit_bits::<3>` is `u3( )` (decision 72.2). The one at 0 is never used.
+
+fn fit_bits<const BITS: usize>(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    fit_in(bits_wide(BITS), args, span)
+}
+
+fn wrap_bits<const BITS: usize>(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    wrap_to(bits_wide(BITS), args, span)
+}
+
+fn bits_wide(bits: usize) -> Width {
+    ints::width(&format!("u{bits}")).expect("a size from 1 to 63 bits")
+}
+
+macro_rules! stamped {
+    ($function:ident: $($bits:literal)*) => { [$($function::<$bits> as Call),*] };
+}
+const FIT_BITS: [Call; 64] = stamped!(fit_bits: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28
+    29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63);
+const WRAP_BITS: [Call; 64] = stamped!(wrap_bits: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28
+    29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63);
+
 /// `u8.wrap`, given the built-in `u8`. `None` for any other built-in.
 pub fn wrapping(sized: &Builtin) -> Option<Value> {
-    let index = ints::WIDTHS.iter().position(|width| width.name == sized.name)?;
     // `u8` could also be a function of the program's own. Only the real
     // one has a `.wrap`.
-    (sized.call as usize == FITS[index] as usize)
-        .then(|| Value::Builtin(Builtin { name: ints::WIDTHS[index].wrap, call: WRAPS[index] }))
+    if let Some(index) = ints::WIDTHS.iter().position(|width| width.name == sized.name) {
+        return (sized.call as usize == FITS[index] as usize)
+            .then(|| Value::Builtin(Builtin { name: ints::WIDTHS[index].wrap, call: WRAPS[index] }));
+    }
+    let width = ints::width(sized.name)?;
+    let bits = width.bits as usize;
+    (sized.call as usize == FIT_BITS[bits] as usize).then(|| Value::Builtin(Builtin { name: width.wrap, call: WRAP_BITS[bits] }))
 }
 
 // -------------------------------------------------------------------- Methods
