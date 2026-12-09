@@ -65,8 +65,7 @@ function crc16(bytes: list[u8]) -> u16 {
 function send(body: list[u8]) {
     let crc = crc16(body)
     var out = body.slice(0, len(body))
-    out.append(u8(crc & 0xFF))
-    out.append(u8(crc >> 8))
+    out.extend([u8(crc & 0xFF), u8(crc >> 8)])
     port.write_bytes(out)
 }
 

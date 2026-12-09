@@ -18115,6 +18115,60 @@ print(maybe)
         classes + &uses
     }
 
+    /// `x.set_bytes(b)` (79.3): the bytes known from outside, a length
+    /// that is not the class's own changing nothing, a packed class inside
+    /// and a list of bytes inside, in every build; and a program that
+    /// calls none has none written.
+    #[test]
+    fn set_bytes_gives_a_packed_object_new_bytes_in_every_build() {
+        let source = "packed class Inner high first {\n    a: u4\n    b: u4\n}\n\
+                      packed class Frame high first {\n    kind: u8\n    inner: Inner\n    data: list[u8, 2]\n    size: u16\n}\n\
+                      let f = Frame(kind = 1, inner = Inner(a = 2, b = 3), data = [4, 5], size = 258)\n\
+                      var g = Frame(kind = 0, inner = Inner(a = 0, b = 0), data = [0, 0], size = 0)\n\
+                      print(g.set_bytes([1, 2]), g.kind)\n\
+                      print(g.set_bytes(f.bytes()), g.kind, g.inner.a, g.inner.b, g.data, g.size, g.bytes())\n";
+        assert_eq!(interpreted(source), "false 0\ntrue 1 2 3 [4, 5] 258 [1, 35, 4, 5, 1, 2]\n");
+        same_as_interpreter("set-bytes", source);
+        no_collector_as_interpreter("set-bytes", source);
+        let none = "packed class Inner high first {\n    a: u4\n    b: u4\n}\nprint(Inner(a = 1, b = 2).bytes())\n";
+        assert!(!compile(none).expect("it builds").contains("set_bytes"));
+        assert!(compile(source).expect("it builds").contains("set_bytes"));
+        // A class's own `set_bytes` is the one called.
+        let own = "packed class A high first {\n    x: u8\n    function set_bytes(self, b: list[u8]) -> bool {\n        return false\n    }\n}\n\
+                   var a = A(x = 1)\nprint(a.set_bytes(a.bytes()))\n";
+        assert_eq!(interpreted(own), "false\n");
+    }
+
+    /// `xs.extend(ys)` (79.4) is a loop of `append`, the same in every
+    /// build: a list with itself, an item of a list at a position that is
+    /// a name, the bytes of a packed object, a list written out, a call,
+    /// and in a task function after a `wait`.
+    #[test]
+    fn extend_is_the_same_in_every_build() {
+        let source = "class Box {\n    rows: list[list[int]]\n}\npacked class H high first {\n    kind: u8\n    size: u16\n}\n\
+                      function more() -> list[int] {\n    return [9, 10]\n}\n\
+                      var xs = [1, 2]\nxs.extend([3])\nxs.extend(xs)\nxs.extend(more())\nxs.extend([])\nprint(xs)\n\
+                      let b = Box(rows = [[1], [2]])\nvar i = 1\nb.rows[i].extend([7, 8])\nb.rows[0].extend(b.rows[1])\nprint(b.rows)\n\
+                      let frame: list[u8] = [170]\nlet h = H(kind = 3, size = 258)\nframe.extend(h.bytes())\nframe.extend([1, 2])\nprint(frame)\n\
+                      var extend_at = 5\nvar extend_items = [6]\nxs.extend(extend_items)\nprint(extend_at, xs)\n";
+        assert_eq!(
+            interpreted(source),
+            "[1, 2, 3, 1, 2, 3, 9, 10]\n[[1, 2, 7, 8], [2, 7, 8]]\n[170, 3, 1, 2, 1, 2]\n5 [1, 2, 3, 1, 2, 3, 9, 10, 6]\n"
+        );
+        same_as_interpreter("extend", source);
+        no_collector_as_interpreter("extend", &source.replacen("class Box {\n    rows: list[list[int]]\n}\n", "", 1).replacen(
+            "let b = Box(rows = [[1], [2]])\nvar i = 1\nb.rows[i].extend([7, 8])\nb.rows[0].extend(b.rows[1])\nprint(b.rows)\n",
+            "",
+            1,
+        ));
+        let task = "import tasks\nlet got: list[int] = []\nlet more = [1, 2]\ntask function gather(n: int) {\n    wait 1 ms\n    \
+                    got.extend(more)\n    got.extend([n, n])\n    wait 1 ms\n    got.extend(got)\n    print(got)\n    tasks.stop()\n}\n\
+                    gather(5)\ntasks.run()\n";
+        assert_eq!(interpreted(task), "[1, 2, 5, 5, 1, 2, 5, 5]\n");
+        same_as_interpreter("extend-task", task);
+        no_collector_as_interpreter("extend-task", task);
+    }
+
     /// A packed class (decision 72): the bytes known from outside the
     /// compiler, each class there and back, in every engine and build;
     /// what cannot be one is refused in its own words; a list of three

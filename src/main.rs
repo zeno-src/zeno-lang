@@ -767,8 +767,10 @@ fn build_and_run_tests(
     Some(fs::read_to_string(&marks).unwrap_or_default())
 }
 
-/// `zeno check <file>`: run the type checker, printing every error it finds.
-fn check(path: &str, rules: checker::Rules) -> Option<(Vec<modules::File>, ast::Program)> {
+/// `zeno check <file>`: run the type checker, printing every error it
+/// finds. `then` is said after the count: what `zeno run` did not do, and
+/// nothing for `zeno check`, which was never going to run anything (79.5).
+fn check(path: &str, rules: checker::Rules, then: &str) -> Option<(Vec<modules::File>, ast::Program)> {
     let (files, program) = load(path)?;
     // `check --no-collector` checks what that build would build.
     let program = if rules.one_owner { program.without_tests() } else { program };
@@ -780,7 +782,7 @@ fn check(path: &str, rules: checker::Rules) -> Option<(Vec<modules::File>, ast::
         Some((files, program))
     } else {
         let s = if errors.len() == 1 { "" } else { "s" };
-        eprintln!("{} error{s} found. Nothing was run.", errors.len());
+        eprintln!("{} error{s} found.{then}", errors.len());
         None
     }
 }
@@ -807,7 +809,7 @@ fn check_built(path: &str, kind: emit_c::Build) -> Option<()> {
         Some(())
     } else {
         let s = if errors.len() == 1 { "" } else { "s" };
-        eprintln!("{} error{s} found. Nothing was run.", errors.len());
+        eprintln!("{} error{s} found.", errors.len());
         None
     }
 }
@@ -819,7 +821,7 @@ fn bytecode(path: &str) -> Option<()> {
     // and a task function is made into steps. A program the checker
     // refuses has no bytecode, and is told so as `zeno run --vm` tells
     // it (decision 74.5).
-    let (_, program) = check(path, checker::Rules::default())?;
+    let (_, program) = check(path, checker::Rules::default(), " Nothing was run.")?;
     bytecode::print(&emit_bytecode::compile(&program)).lines().for_each(value::print_line);
     Some(())
 }
@@ -834,7 +836,7 @@ fn run(path: &str, strict: bool, on_vm: bool, arguments: Vec<String>, owned: boo
         true => emit_c::Build::NoCollector.rules(),
         false => checker::Rules { strict, one_owner: false, firmware: false },
     };
-    let (files, program) = check(path, rules)?;
+    let (files, program) = check(path, rules, " Nothing was run.")?;
     // The words after the file are the program's (`program.arguments()`),
     // and what it reads with `input()` is the keyboard.
     bridge::program_at(path);
@@ -2010,7 +2012,7 @@ fn main() -> ExitCode {
                 "check" if no_collector || firmware || memory(path) == Some(package::Memory::Owned) => {
                     check_built(path, built(path).0).map(|_| println!("No errors found."))
                 }
-                "check" => check(path, checker::Rules { strict, one_owner: false, firmware: false })
+                "check" => check(path, checker::Rules { strict, one_owner: false, firmware: false }, "")
                     .map(|_| println!("No errors found.")),
                 _ => run(path, strict, on_vm, arguments, memory(path) == Some(package::Memory::Owned)),
             };
@@ -2496,7 +2498,7 @@ mod tests {
             ],
         );
         let at = |name: &str| root.join(name).display().to_string();
-        assert!(check(&at("gaps.zeno"), checker::Rules { strict: true, one_owner: true, firmware: true }).is_some());
+        assert!(check(&at("gaps.zeno"), checker::Rules { strict: true, one_owner: true, firmware: true }, "").is_some());
         assert!(check_built(&at("gaps.zeno"), emit_c::Build::NoCollector).is_none());
         assert!(build(&at("gaps.zeno"), false, emit_c::Build::NoCollector, emit_c::Options::default(), None, &[], None).is_none());
         assert!(check_built(&at("fine.zeno"), emit_c::Build::NoCollector).is_some());
@@ -2550,7 +2552,7 @@ mod tests {
         };
         // What a program prints, and how many of its tests pass and fail.
         let run = |path: &str| {
-            let (_, program) = check(&at(path), checker::Rules { strict: true, one_owner: false, firmware: false }).expect("no mistake");
+            let (_, program) = check(&at(path), checker::Rules { strict: true, one_owner: false, firmware: false }, "").expect("no mistake");
             interpreter::run_tests(&program, true, value::Outside::started_with(Vec::new()), None).0
         };
         let counts = |path: &str| test(&at(path), true, true, None).map(|tally| (tally.tests, tally.failed));
@@ -2565,7 +2567,7 @@ mod tests {
         assert_eq!(run("blinker/main.zeno"), "Hello, world, from blinker.\n");
         assert_eq!(counts("blinker/greeting.zeno"), Some((1, 0)));
         // It is checked as a build with no collector checks, too.
-        assert!(check(&at("blinker/main.zeno"), checker::Rules { strict: true, one_owner: true, firmware: true }).is_some());
+        assert!(check(&at("blinker/main.zeno"), checker::Rules { strict: true, one_owner: true, firmware: true }, "").is_some());
 
         // A package: its name, and the module that has the name.
         let said = package::new(&root.join("filters"), true).expect("it is made");

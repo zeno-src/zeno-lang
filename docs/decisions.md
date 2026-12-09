@@ -4471,7 +4471,7 @@ with what Zeno already has. That keeps out more than it lets in:
 | `text.is_digit()` | `"0" <= ch and ch <= "9"` |
 | `sorted(xs)`, `reversed(xs)` | `xs.slice(0)`, then `sort()` or `reverse()` |
 | `xs.remove(x)` | `xs.find(x)`, then `pop(at)` (6.5) |
-| `xs.extend(ys)` | `xs += ys` |
+| ~~`xs.extend(ys)`~~ | `xs += ys`. Added in 0.19.0 (79.4): `+=` gives the name a new list, and a `let` at the top of the file with no collector cannot take one |
 
 Python's `str` has 47 methods and its `list` 11. Zeno's text now has
 10 and its list 12. Every one of them was held against the five
@@ -23571,3 +23571,123 @@ Serial ports, registers and tickers get nothing from the bench
 (ruling 6). An error raised in the bench names its line in
 `library/bench.zeno`, as one in any part of the library does. With
 `--minimal` a pin is not checked, as nowhere in that build.
+
+## 79. A value at the top of the file, changed whole
+
+Part I, [`plan-settings.md`](plan-settings.md) ("Part I", and "Ruled,
+2026-12-09 13:45Z"), from the builder's answers in `answers-part-i.md`.
+Version 0.19.0. Found by writing a program: a settings console for a
+power supply, whose settings are a packed class kept at the top of the
+file. With no collector the two messages it met sent the writer round
+in a circle (a `var` cannot be reached, so make it `let`; a `let`
+cannot be changed, so make it `var`), the first one came 18 times, and
+changing the settings whole took a loop or a line a field.
+
+### 79.1 One error a name, with the count, saying what works
+
+A `var` at the top of the file that a function reaches, in a build with
+no collector, is one error for each name, at its first use in a
+function, ending with how many more places use it: `(and 9 more
+places)`. Errors stay in the order of their lines: the one for a name
+stands where its first use was met.
+
+Every variant keeps "Pass it to the function: ..." and then "Or declare
+it with `let`: ...". What follows fits what the name holds and whether
+the program gives it a new value anywhere:
+
+- a list or an object never given a new value: "every function can
+  look at a `let` at the top of the file, and change what it holds";
+- a list given a new value: it "stays the same list for the whole
+  program, and every function can change what it holds. Where it is
+  given a new list, empty it and fill it: `saved.clear()`, then
+  `saved.extend(...)`";
+- an object: "where it is given a new object, change its fields one by
+  one";
+- a packed object: "... change its fields one by one, or all at once:
+  `settings.set_bytes(other.bytes())`";
+- anything else (a dict, an enum that is a block): as before.
+
+**Why.** The same mistake said 18 times hides the one that matters,
+and a way out that leads to the next message is no way out.
+
+### 79.2 A `let` given a new list or object in a function
+
+With no collector, an assignment in a function to a `let` at the top of
+the file that holds a list or an object says that the name "stays the
+same list (object) for the whole program in a build with no collector,
+so it cannot be given a new one", and the way of 79.1: empty it and
+fill it, or change its fields one by one (or all at once with
+`set_bytes`). With a collector, and at the top of the file itself, the
+message is as before: "Declare it with `var`" is right there. The
+message comes from the first check; the second check of a rewritten
+tree says nothing.
+
+### 79.3 `x.set_bytes(bytes)` for a packed class
+
+The sixth thing a packed class is given (72), written by the compiler
+in plain Zeno as the other five are: no engine, target or runtime
+learns it. A `bool`: `false`, and nothing changed, when the list is not
+exactly `X.size` long; the length is tested first. Otherwise the bytes
+are decoded as `from_bytes` decodes them and each field written where
+it is: a plain field set, a `list[u8, N]` item by item, a packed class
+inside through its own `set_bytes`. So after `true`, `x.bytes() == b`,
+`spare` fields included.
+
+It is written into a program only when the program calls a method of
+that name somewhere, so a program that has a packed class and no
+`set_bytes` is what it was, byte for byte (`tools/same.py`). A class
+with a method of its own called `set_bytes` keeps it and is given none:
+the five old names are refused, but this one cannot be, as a program
+written for 0.13 to 0.18 may have it. The editor offers it after the
+dot with the other five, before any line calls it, and shows it where
+one does. No `set_number`: no program has asked.
+
+### 79.4 `xs.extend(ys)`, a loop written before any engine sees it
+
+6.1 left `extend` out because `xs += ys` says it. That is not so for a
+`let` at the top of the file with no collector, and the Modbus slave
+and the console each wrote the loop. It is a place-keyed rewrite, as
+the times of 75.5 are, with no row in any runtime: after the first
+check, `xs.extend(ys)` becomes
+
+```zeno
+for extend_at in range(len(ys)) {
+    xs.append(ys[extend_at])
+}
+```
+
+with `let extend_items: list[T] = ys` before it when `ys` is not a
+place that can be read twice, and one `xs.append(y)` an item when `ys`
+is a list written out. The names made are none the program uses. The
+range is made once, so `xs.extend(xs)` adds the items it had when the
+call began.
+
+- A statement only: it gives nothing back.
+- `xs` is a name, a field chain over one (`settings.rows`), or an item
+  of one of those at a position that is a name, a field chain or a
+  whole number written out (`rows[i]`), so that the loop may name it
+  again. Anything else is refused with words that say what it may be.
+- The items given are of the list's own type, as `+` asks.
+- A fixed list has no `extend`, as it has no `append`.
+- With no collector a list whose items have one owner is refused, as
+  `xs + ys` is: each item would be in two lists. The message shows
+  `pop()` and `append`.
+- A program with its own `len` or `range` is refused unless `ys` is a
+  list written out, which needs neither.
+
+`extend` in a task function after a `wait` is a loop inside one step,
+and is tested so. `examples/modbus_slave.zeno` uses it where it had
+two `append`s. A line at 6.1 says so.
+
+### 79.5 `zeno check` ends with the count
+
+`zeno check` and `zeno check --no-collector` (or `--firmware`) end
+"1 error found." (or "N errors found."): they were never going to run
+anything. `zeno run`, `zeno run --vm` and `zeno bytecode` keep "Nothing
+was run.", and `zeno build` "Nothing was built."
+
+### 79.6 Left
+
+`set_number`; `extend` on a list that is not a place (give it a name
+first); `extend` of a list whose items have one owner, with no
+collector.

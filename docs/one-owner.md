@@ -355,6 +355,18 @@ top of the file may not give it away ([`audit.md`](audit.md)). A `var`
 there is still out of reach, because it could be given a new value
 while a function is looking at the old one.
 
+Since 0.19.0 a `let` there can still be changed whole, where it is. A
+list is emptied and filled (`saved.clear()`, then
+`saved.extend(settings.bytes())`); an object has its fields set one by
+one, and a packed object takes all of them at once from bytes
+(`settings.set_bytes(other.bytes())`). The checker says so: a `var`
+that functions reach is one error, at its first use in a function,
+with a count of the other places, and it shows the way that fits what
+the name holds and whether it is given a new value; a function that
+gives such a `let` a new list or object is told the same, where with a
+collector it would be told to declare it with `var` (decision 79.1,
+79.2).
+
 ## How it is tested
 
 - **The checker** (`checker.rs`): one test for each rule on this page,

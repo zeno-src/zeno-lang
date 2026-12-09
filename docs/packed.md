@@ -128,11 +128,31 @@ that the padding need not be said where an object is made.
 | `X.size` | how many bytes, known when the program is built |
 | `x.number()` | for a class of 8, 16, 32 or 64 bits: a `u8`, `u16`, `u32` or `u64` |
 | `X.from_number(n)` | for the same sizes: an `X` |
+| `x.set_bytes(bytes)` | writes the bytes into `x`, where it is: `true`, or `false` and nothing changed when the list is not exactly `X.size` long (0.19.0) |
 
 What `bytes()` gives is a `list[u8]` like any other, so it goes
 straight to `files.write_bytes` or a serial port. A `list[u8, N]`
 field is copied in and out, never shared. With no collector the list
 and the object `from_bytes` makes belong to the caller.
+
+`set_bytes` changes the object where it is, so a `let` at the top of
+the file takes new settings whole, in every build, where a function
+could not give it a new object with no collector:
+
+```zeno
+let settings = Settings(target = 12000, limit = 8000, address = 1)
+
+function load(saved: list[u8]) -> bool {
+    return settings.set_bytes(saved)
+}
+```
+
+After `x.set_bytes(b)` gives `true`, `x.bytes() == b`: a field such as
+`spare` takes what the bytes say, as `from_bytes` does, and a packed
+class or a `list[u8, N]` inside is written item by item, where it is.
+It is written into the program only when the program calls it, so a
+program that does not is what it was, byte for byte. A class that has
+a method of its own called `set_bytes` keeps it, and is given none.
 
 ## What is refused, and what to write instead
 
@@ -166,7 +186,8 @@ the same, byte for byte, as before. A list of three hundred bytes is a
 loop, not three hundred lines. `zeno format` keeps the order where it
 is written; the editor offers `low first` and `high first` after a
 packed class's name, shows the type of what `X.from_bytes` gives, and
-renames a field where it is written.
+renames a field where it is written. It offers `set_bytes` after the
+dot with the other five, before a line calls it.
 
 ## Left for later
 

@@ -287,6 +287,11 @@ pub struct Types {
     /// `Program::with_times` writes it as `(value).unit` (decisions 75.5,
     /// 78.4).
     times: HashMap<(usize, usize, usize), String>,
+    /// Each `xs.extend(ys)`, by the file, line and column of the call:
+    /// `Program::with_extends` writes it as a loop of `append` (79.4).
+    /// With the type of the list, as written, for a list that is not a
+    /// place and is kept in a variable of its own first.
+    pub extends: HashMap<(usize, usize, usize), Option<Type>>,
     /// What each packed class is given, by where the class is written:
     /// its methods and the functions put after it (decision 72).
     packed: HashMap<(usize, usize), crate::packed::Made>,
@@ -808,11 +813,12 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     // again, so that what follows works on what the steps hold
     // (decision 71.3).
     let (program, errors, types) = match errors.is_empty()
-        && (!types.steps.is_empty() || !types.packed.is_empty() || !types.times.is_empty())
+        && (!types.steps.is_empty() || !types.packed.is_empty() || !types.times.is_empty() || !types.extends.is_empty())
     {
         true => {
             let program =
-                program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times);
+                program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
+                    .with_extends(types.extends);
             let (errors, types) = check_by(&program, rules);
             (program, errors, types)
         }
@@ -858,6 +864,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     let files_part = program.modules.iter().position(|file| file.path == "library/files.zeno").map(|place| place + 1);
     let tasks_part = program.modules.iter().position(|file| file.path == "library/tasks.zeno").map(|place| place + 1);
     let bench_part = program.modules.iter().position(|file| file.path == "library/bench.zeno").map(|place| place + 1);
+    let set_bytes_called = calls_set_bytes(program);
     let library_parts: Rc<HashSet<usize>> = Rc::new(
         program.modules.iter().enumerate().filter(|(_, file)| file.asked.is_some()).map(|(place, _)| place + 1).collect(),
     );
@@ -885,6 +892,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
+        checker.set_bytes_called = set_bytes_called;
         checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
@@ -933,6 +941,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
+        checker.set_bytes_called = set_bytes_called;
         checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
@@ -2401,6 +2410,19 @@ fn fresh_id() -> usize {
 
 type Env = Rc<Scope>;
 
+/// An owned variable reached from a function written elsewhere: what
+/// `Checker::reached` keeps of it until the end of the run.
+struct Reached {
+    id: usize,
+    name: String,
+    ty: Ty,
+    top: bool,
+    /// Where the error goes among the others, so that they stay in the
+    /// order of their lines: the number of errors before it.
+    at: usize,
+    places: Vec<Span>,
+}
+
 #[derive(Clone)]
 struct Variable {
     ty: Ty,
@@ -2935,6 +2957,13 @@ struct Checker {
     /// program: the one file that may call the built-ins of the bench
     /// (decision 78.1).
     bench_part: Option<usize>,
+    /// Does the program call a `set_bytes` anywhere? Then each packed
+    /// class is given one (decision 79.3).
+    set_bytes_called: bool,
+    /// The call `xs.extend(ys)` that is the statement being checked, by
+    /// its place: whether its list is one `extend` can add to, and
+    /// whether `len` and `range` are Zeno's own there (decision 79.4).
+    extend_here: Option<(Span, bool, bool)>,
     /// The numbers of the files that are parts of Zeno's library written
     /// in Zeno: a quantity one of their functions takes is taken in any
     /// unit of its kind (decision 78.4).
@@ -2990,6 +3019,12 @@ struct Checker {
     /// What this pass worked out, kept for the compiler.
     types: Types,
     errors: Vec<Error>,
+    /// Each owned variable that a function written elsewhere reached,
+    /// by its id, said once at the end of the run at its first place,
+    /// with how many more there are (decision 79.1).
+    reached_elsewhere: Vec<Reached>,
+    /// The variables the program gives a new value somewhere, by id.
+    reassigned: HashSet<usize>,
     frames: Vec<Frame>,
     /// The function bodies being checked right now, outermost first.
     early: Vec<Early>,
@@ -3095,6 +3130,8 @@ impl Checker {
             files_part: None,
             tasks_part: None,
             bench_part: None,
+            set_bytes_called: false,
+            extend_here: None,
             library_parts: Rc::default(),
             task_vars: Vec::new(),
             one_owner: false,
@@ -3117,6 +3154,8 @@ impl Checker {
             enums: HashMap::new(),
             types: Types::default(),
             errors: Vec::new(),
+            reached_elsewhere: Vec::new(),
+            reassigned: HashSet::new(),
             frames: vec![Frame { declared_return: None, returns: Vec::new(), loops: 0, unsafe_blocks: 0, takes_self: None, task: false, no_wait: Vec::new(), waited: HashSet::new(), used_from: 0 }],
             raised: vec![Vec::new()],
             cut_ints: 0,
@@ -3176,6 +3215,7 @@ impl Checker {
         }
         self.statements(&program.statements, &env);
         self.finish_generics();
+        self.say_reached();
         // Say what each function that was used takes and gives back, as
         // its first line says it: `function(n: int) -> int`.
         for (place, function) in std::mem::take(&mut self.functions_used) {
@@ -3257,6 +3297,11 @@ impl Checker {
                     .filter(|(name, _)| open(name))
                     .map(|(name, method)| (name.clone(), Ty::BoundMethod(method.clone()), ItemKind::Method))
                     .collect();
+                // A packed object's `set_bytes` is made only where it is
+                // called (79.3), and offered before it is.
+                if class.layout.borrow().is_some() && !functions.iter().any(|(name, ..)| name == "set_bytes") {
+                    functions.push(("set_bytes".to_string(), Ty::BuiltinMethod(Box::new(bare.clone()), Rc::from("set_bytes")), ItemKind::Method));
+                }
                 functions.sort_by(|a, b| a.0.cmp(&b.0));
                 noted.extend(functions);
                 noted
@@ -3372,6 +3417,49 @@ impl Checker {
         }
         self.errors.push(error);
         Ty::Invalid
+    }
+
+    /// An owned variable used by a function written elsewhere: noted,
+    /// and said once for the name at the end of the run (79.1).
+    fn reached_from_elsewhere(&mut self, name: &str, variable: &Variable, span: Span) -> Ty {
+        let at = self.errors.len();
+        match self.reached_elsewhere.iter_mut().find(|reached| reached.id == variable.id) {
+            Some(reached) => {
+                if !reached.places.contains(&span) {
+                    reached.places.push(span);
+                }
+            }
+            None => self.reached_elsewhere.push(Reached {
+                id: variable.id,
+                name: name.to_string(),
+                ty: variable.ty.clone(),
+                top: variable.top,
+                at,
+                places: vec![span],
+            }),
+        }
+        Ty::Invalid
+    }
+
+    /// The errors `reached_from_elsewhere` kept, each in its place among
+    /// the others, worded by whether the program gives the name a new
+    /// value.
+    fn say_reached(&mut self) {
+        for reached in std::mem::take(&mut self.reached_elsewhere).into_iter().rev() {
+            let given = self.reassigned.contains(&reached.id);
+            let more = match reached.places.len() - 1 {
+                0 => String::new(),
+                1 => " (and 1 more place)".to_string(),
+                n => format!(" (and {n} more places)"),
+            };
+            let message = format!(
+                "{}{}{more}",
+                elsewhere(&reached.name, &reached.ty, reached.top, given),
+                why_a_block(&reached.ty)
+            );
+            let error = Error::new(message, reached.places[0]);
+            self.errors.insert(reached.at.min(self.errors.len()), error);
+        }
     }
 
     fn frame(&mut self) -> &mut Frame {
@@ -4859,7 +4947,10 @@ impl Checker {
             }
         }
         let Some(layout) = self.layout_of(info, span, inside) else { return };
-        let made = crate::packed::made(&layout, span);
+        // `set_bytes` is made only for a program that calls one, and
+        // not when the class has its own (79.3).
+        let own_set_bytes = decl.methods.iter().any(|method| method.name == "set_bytes");
+        let made = crate::packed::made(&layout, span, self.set_bytes_called && !own_set_bytes);
         let self_type = match info.owned {
             true => Ty::Borrowed(Box::new(Ty::Instance(info.clone()))),
             false => Ty::Instance(info.clone()),
@@ -5446,6 +5537,20 @@ impl Checker {
                 false
             }
             StmtKind::Expr(expr) => {
+                // `xs.extend(ys)` is a statement of its own (79.4).
+                self.extend_here = match &expr.kind {
+                    ExprKind::Call { callee, args } => match &callee.kind {
+                        ExprKind::Field { object, name, .. } if name == "extend" => {
+                            // A list written out is added an item at a
+                            // time, with no loop.
+                            let written = matches!(args.first().map(|arg| &arg.value.kind), Some(ExprKind::List(_)));
+                            let zenos = |name: &str| env.get(name).is_some_and(|variable| matches!(variable.ty, Ty::Builtin(_)));
+                            Some((expr.span, ast::extended_place(object), written || (zenos("len") && zenos("range"))))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 // An owned value made here and kept by nobody is freed on
                 // the spot. The compiler needs to know to do that.
                 if self.expr(expr, env).is_owned() {
@@ -6153,6 +6258,11 @@ impl Checker {
                 self.used(name, &variable, span);
             }
         }
+        if let ExprKind::Name(name) = &target.kind {
+            if let Some(variable) = env.get(name) {
+                self.reassigned.insert(variable.id);
+            }
+        }
         let ty = match &target.kind {
             ExprKind::Name(name) => match (env.get(name), self.too_early(name, env.get(name).as_ref(), env, span)) {
                 (_, Some(mistake)) => mistake,
@@ -6160,6 +6270,16 @@ impl Checker {
                     format!("`{name}` is not declared. Create it with `let` or `var` first"),
                     span,
                 ),
+                // With no collector a list or an object at the top of the
+                // file is one for the whole program: `var` would not let a
+                // function reach it, so the way out is to change what it
+                // holds (79.2).
+                (Some(variable), None) if !variable.mutable && self.one_owner && variable.top && variable.function != env.function => {
+                    match stays_the_same(name, &variable.ty) {
+                        Some(message) => self.error(message, span),
+                        None => self.error(format!("`{name}` cannot be changed. Declare it with `var` to allow that"), span),
+                    }
+                }
                 (Some(variable), None) if !variable.mutable => self.error(
                     format!("`{name}` cannot be changed. Declare it with `var` to allow that"),
                     span,
@@ -6168,7 +6288,7 @@ impl Checker {
                     self.error(shared(name), span)
                 }
                 (Some(variable), None) if variable.ty.is_owned() && variable.function != env.function => {
-                    self.error(format!("{}{}", elsewhere(name, false), why_a_block(&variable.ty)), span)
+                    self.reached_from_elsewhere(name, &variable, span)
                 }
                 // A new value frees the old one, items and all, and the
                 // loop is still looking at one of those items.
@@ -7278,7 +7398,7 @@ impl Checker {
                     }
                     lent(&variable.ty)
                 }
-                None => self.error(format!("{}{}", elsewhere(name, variable.top), why_a_block(&variable.ty)), span),
+                None => self.reached_from_elsewhere(name, &variable, span),
             };
         }
         if let Some((_, at)) = self.owned.moved.get(&variable.id) {
@@ -7774,7 +7894,7 @@ impl Checker {
         let Some(length) = length else {
             return true;
         };
-        if !matches!(name, "append" | "pop" | "insert" | "clear") {
+        if !matches!(name, "append" | "extend" | "pop" | "insert" | "clear") {
             return true;
         }
         self.error(
@@ -8979,7 +9099,7 @@ impl Checker {
                                 }
                             }
                             None => {
-                                self.error(elsewhere(&capture.name, false), span);
+                                self.error(elsewhere(&capture.name, &Ty::Invalid, false, false), span);
                             }
                         }
                         continue;
@@ -11471,6 +11591,49 @@ impl Checker {
                 Ty::None
             }
 
+            // `xs.extend(ys)`: written as a loop of `append` before any
+            // engine sees it, so it is refused here wherever that loop
+            // could not stand, and nowhere else (79.4).
+            (Ty::List(item), "extend") => {
+                let here = self.extend_here.filter(|(at, ..)| *at == span);
+                let Some((_, place, zenos)) = here else {
+                    return self.error("`extend` gives nothing back: write it on a line of its own, as in `xs.extend(ys)`", span);
+                };
+                if !place {
+                    return self.error(
+                        "`extend` adds to a list that has a name: a variable, a field of one, as in `settings.rows`, or \
+                         an item of one at a position that is a name or a number, as in `rows[i]`. Give this list a name first",
+                        span,
+                    );
+                }
+                if !zenos {
+                    return self.error(
+                        "`extend` is a loop over Zeno's `len` and `range`, and this program has its own of one of them. \
+                         Write the loop with `append`",
+                        span,
+                    );
+                }
+                if !self.arity(name, arguments, 1, 1, span) {
+                    return Ty::None;
+                }
+                let list = Ty::List(item.clone());
+                if owns_items(&list) {
+                    return self.error(
+                        "`extend` would put each item of the list it is given in a second list, and each has one owner. \
+                         Move the items across one at a time with `pop()` and `append`",
+                        span,
+                    );
+                }
+                let added = &arguments[0];
+                let given = unfixed(self.adapted(added.written.clone(), added.place, added.ty.clone(), &list, added.span).looked_at());
+                let mistakes = self.errors.len();
+                self.expect(&given, &list, "the list given to `extend`", added.span);
+                if self.errors.len() == mistakes {
+                    let written = self.written_type(&list);
+                    self.types.extends.insert((span.file(), span.line, span.col), written);
+                }
+                Ty::None
+            }
             (Ty::List(item), "append") => {
                 if self.arity(name, arguments, 1, 1, span) {
                     let added = &arguments[0];
@@ -13131,7 +13294,7 @@ fn made_ty(made: units::Made) -> Ty {
 const STR_METHODS: &[&str] =
     &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
 const LIST_METHODS: &[&str] = &[
-    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join",
+    "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -13374,17 +13537,86 @@ fn shared(name: &str) -> String {
 
 /// The error for an owned variable used from another function's body.
 /// `top` says it is a `var` at the top of the file: a `let` there could
-/// be reached.
-fn elsewhere(name: &str, top: bool) -> String {
-    let instead = match top {
-        true => ". Or declare it with `let`, if it is never given a new value: every function can look at a `let` \
-                 at the top of the file",
-        false => "",
+/// be reached. `given` says the program gives it a new value somewhere:
+/// then the way out says how to change it where it is (79.1).
+fn elsewhere(name: &str, ty: &Ty, top: bool, given: bool) -> String {
+    let instead = match (top, held(ty), given) {
+        (false, _, _) => String::new(),
+        (true, Held::List | Held::Object | Held::Packed, false) => ". Or declare it with `let`: every function can look at a `let` at the top of the file, \
+                                     and change what it holds"
+            .to_string(),
+        (true, Held::List, true) => format!(
+            ". Or declare it with `let`: it stays the same list for the whole program, and every function can change \
+             what it holds. Where it is given a new list, empty it and fill it: `{name}.clear()`, then `{name}.extend(...)`"
+        ),
+        (true, Held::Object, true) => {
+            ". Or declare it with `let`, and where it is given a new object, change its fields one by one".to_string()
+        }
+        (true, Held::Packed, true) => format!(
+            ". Or declare it with `let`, and where it is given a new object, change its fields one by one, or all at \
+             once: `{name}.set_bytes(other.bytes())`"
+        ),
+        (true, _, _) => ". Or declare it with `let`, if it is never given a new value: every function can look at a `let` \
+                         at the top of the file"
+            .to_string(),
     };
     format!(
         "`{name}` holds an owned value, which belongs to the block that declares it. \
          A function written elsewhere cannot reach it. Pass it to the function: a parameter looks at what it is given{instead}"
     )
+}
+
+/// Does the program name a `set_bytes` of anything? Read from the names
+/// only, before any type is known (decision 79.3).
+fn calls_set_bytes(program: &Program) -> bool {
+    let mut statements = program.statements.clone();
+    let mut found = false;
+    ast::visit(&mut statements, &mut |node| {
+        if let ast::Node::Expr(expr) = node {
+            if matches!(&expr.kind, ExprKind::Field { name, .. } if name == "set_bytes") {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+/// What a variable at the top of the file holds, for the words of the
+/// way out: a list, an object, an object of a packed class, or another
+/// kind (a dict, an enum kept in a block).
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    List,
+    Object,
+    Packed,
+    Other,
+}
+
+fn held(ty: &Ty) -> Held {
+    match ty.clone().looked_at() {
+        Ty::List(_) => Held::List,
+        Ty::Instance(class) if class.packed.is_some() => Held::Packed,
+        Ty::Instance(_) => Held::Object,
+        _ => Held::Other,
+    }
+}
+
+/// The error for a function that gives a new list or object to a `let`
+/// at the top of the file, in a build with no collector (79.2), or
+/// nothing for another kind, which keeps the words of a `let`.
+fn stays_the_same(name: &str, ty: &Ty) -> Option<String> {
+    let start = |what: &str| {
+        format!("`{name}` stays the same {what} for the whole program in a build with no collector, so it cannot be given a new one")
+    };
+    match held(ty) {
+        Held::List => Some(format!("{}. Empty it and fill it: `{name}.clear()`, then `{name}.extend(...)`", start("list"))),
+        Held::Object => Some(format!("{}. Change its fields one by one", start("object"))),
+        Held::Packed => Some(format!(
+            "{}. Change its fields one by one, or all at once: `{name}.set_bytes(other.bytes())`",
+            start("object")
+        )),
+        Held::Other => None,
+    }
 }
 
 /// For a value of an enum that is kept in a block because a case of it
@@ -15892,7 +16124,10 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             owned_error("function outer() -> int {\n let p = make()\n function peek() -> int { return p.id }\n return peek()\n}"),
             format!("`p` {elsewhere}")
         );
-        assert_eq!(owned_error("var p = make()\nfunction swap() { p = make() }"), format!("`p` {elsewhere}"));
+        assert_eq!(
+            owned_error("var p = make()\nfunction swap() { p = make() }"),
+            format!("`p` {elsewhere}. Or declare it with `let`, and where it is given a new object, change its fields one by one")
+        );
         // A `let` at the top of the file is the exception: it is there
         // until the program ends, so every function may look at it.
         owned_ok("let p = make()\nfunction peek() -> int { return p.id }\nprint(peek())");
@@ -16312,6 +16547,83 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         found.remove(0)
     }
 
+    /// A variable at the top of the file that functions reach, with no
+    /// collector, is one error with a count of the other places, and not
+    /// one for each place (79.1). The words fit what it holds.
+    #[test]
+    fn a_top_variable_reached_from_functions_is_one_error_with_a_count() {
+        let source = "var readings: list[int] = []\nfunction add(x: int) {\n    readings.append(x)\n}\n\
+                      function total() -> int {\n    print(len(readings))\n    return readings[0]\n}\nadd(1)\nprint(total())\n";
+        let found = one_owner_error(source);
+        assert!(found.starts_with("`readings` holds an owned value"), "{found}");
+        assert!(found.contains("Pass it to the function: "), "{found}");
+        assert!(found.contains("Or declare it with `let`: every function can look at a `let` at the top of the file"), "{found}");
+        assert!(found.ends_with(" (and 2 more places)"), "{found}");
+        // Two names, two errors, in the order of their lines.
+        let two = "var a: list[int] = []\nvar b: list[int] = []\nfunction f() {\n    b.append(1)\n    a.append(1)\n}\nf()\n";
+        let found = one_owner(two);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with("`b`") && found[1].starts_with("`a`"), "{found:?}");
+        assert!(!found[0].contains("more place"), "{found:?}");
+        // Given a new list at the top: empty it and fill it.
+        let given = "var xs: list[int] = []\nxs = [1]\nfunction f() {\n    xs.append(1)\n}\nf()\n";
+        let found = one_owner_error(given);
+        assert!(found.contains("Where it is given a new list, empty it and fill it: `xs.clear()`, then `xs.extend(...)`"), "{found}");
+        // An object given a new one, and a packed object.
+        let class = "class P {\n    x: int\n}\nvar p = P(x = 1)\np = P(x = 2)\nfunction f() {\n    print(p.x)\n}\nf()\n";
+        let found = one_owner_error(class);
+        assert!(found.ends_with("Or declare it with `let`, and where it is given a new object, change its fields one by one"), "{found}");
+        let packed = class.replace("class P {", "packed class P high first {").replace("x: int", "x: u8").replace("P(x = 1)", "P(x = u8(1))").replace("P(x = 2)", "P(x = u8(2))");
+        let found = one_owner_error(&packed);
+        assert!(found.ends_with("change its fields one by one, or all at once: `p.set_bytes(other.bytes())`"), "{found}");
+    }
+
+    /// With no collector, a function that gives a list or an object at
+    /// the top of the file a new one is told what to do instead (79.2).
+    #[test]
+    fn a_top_let_given_a_new_value_in_a_function_says_what_to_do() {
+        let source = "let readings: list[int] = [1]\nfunction reset() {\n    readings = []\n}\nreset()\n";
+        assert_eq!(
+            one_owner_error(source),
+            "`readings` stays the same list for the whole program in a build with no collector, so it cannot be given a new \
+             one. Empty it and fill it: `readings.clear()`, then `readings.extend(...)`"
+        );
+        let class = "class P {\n    x: int\n}\nlet p = P(x = 1)\nfunction f() {\n    p = P(x = 2)\n}\nf()\n";
+        assert!(one_owner_error(class).ends_with("Change its fields one by one"));
+        // With a collector, today's words.
+        assert!(error(source).contains("Declare it with `var`"), "{}", error(source));
+    }
+
+    /// `xs.extend(ys)` is refused wherever its loop could not stand, with
+    /// words that say what it may be (79.4).
+    #[test]
+    fn extend_is_refused_where_its_loop_could_not_stand() {
+        assert_eq!(error("var xs = [1]\nlet n = xs.extend([2])\n"), "`extend` gives nothing back: write it on a line of its own, as in `xs.extend(ys)`");
+        let place = "`extend` adds to a list that has a name: a variable, a field of one, as in `settings.rows`, or an item of \
+                     one at a position that is a name or a number, as in `rows[i]`. Give this list a name first";
+        assert_eq!(error("function rows() -> list[int] { return [1] }\nrows().extend([3])\n"), place);
+        assert_eq!(error("var grid = [[1]]\ngrid[0 + 0].extend([1])\n"), place);
+        assert_eq!(
+            error("var f: list[int, 3] = [1, 2, 3]\nf.extend([4])\n"),
+            "`extend` would change how many items this list has, and a list of a fixed length always has 3. Give an item a new value instead, as in `list[0] = 7`"
+        );
+        assert_eq!(error("var xs = [1]\nxs.extend([\"a\"])\n"), "the list given to `extend` should be list[int], but this is list[str]");
+        assert_eq!(
+            error("function len(x: list[int]) -> int { return 0 }\nvar xs = [1]\nxs.extend(xs)\n"),
+            "`extend` is a loop over Zeno's `len` and `range`, and this program has its own of one of them. Write the loop with `append`"
+        );
+        // A list written out needs no loop.
+        assert_eq!(errors("function len(x: list[int]) -> int { return 0 }\nvar xs = [1]\nxs.extend([2])\n"), Vec::<String>::new());
+        assert_eq!(
+            one_owner_error("var ls = [[1]]\nls.extend([[2]])\n"),
+            "`extend` would put each item of the list it is given in a second list, and each has one owner. Move the items across one at a time with `pop()` and `append`"
+        );
+        // Each place it may add to.
+        let fine = "class B {\n    rows: list[list[int]]\n}\nlet b = B(rows = [[1], [2]])\nvar i = 1\nvar xs = [1]\n\
+                    xs.extend(xs)\nb.rows[i].extend([7])\nb.rows[0].extend(b.rows[1])\nlet bytes: list[u8] = []\nbytes.extend([1, 2])\n";
+        assert_eq!(errors(fine), Vec::<String>::new());
+    }
+
     #[test]
     fn with_one_owner_a_list_and_an_object_need_no_word() {
         const POINT: &str = "class Point {\n x: int\n y: int\n}\n\
@@ -16710,7 +17022,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             one_owner_error("var table = [1, 2]\nfunction first() -> int { return table[0] }"),
             "`table` holds an owned value, which belongs to the block that declares it. A function written \
              elsewhere cannot reach it. Pass it to the function: a parameter looks at what it is given. Or declare \
-             it with `let`, if it is never given a new value: every function can look at a `let` at the top of the file"
+             it with `let`: every function can look at a `let` at the top of the file, and change what it holds"
         );
         // The same holds for an `owned` value where there is a collector.
         owned_ok("let window: owned list[int] = [1, 2]\nfunction first() -> int { return window[0] }\nprint(first())");
