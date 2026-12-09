@@ -151,3 +151,33 @@ bench.advance(1 ms)               # the clock, see question 3
    imports the bench.
 
 I rule on H after G is built; answer H's questions when G's are done.
+
+## Changes
+
+**Changes 1 (2026-12-09, the planner's rulings on the answers in
+`answers-part-g.md`).**
+1. Plain is decided in a second pass, as a fixed point; an enum that
+   reaches itself stays a block. Whatever asks "is this a block" asks
+   it of the type, a parameter of a plain enum is a copy, and a task
+   keeps one as it keeps a number.
+2. By value in C and LLVM; a field holds the struct itself; a list or
+   dict item is boxed. The C for `supply/m3.zeno` was written by hand
+   first.
+3. One layout in every build; decision 77.3 names the programs of
+   `tools/same.py` whose C and IR differ, and nothing printed does.
+4. Nothing changes in the fifteen other runtimes; one program tries
+   every engine, build and target.
+5. `mohm` beside `Mohm`, ohm the base; the hint for the library's
+   modules only; both in one commit of their own.
+6. Lists stay boxed, and the page says so.
+
+**Changes 2 (2026-12-09).** A plain enum that may be `none` is the
+flag struct that `int or none` uses, not a tag that means `none`, and
+a list's items use the same box helpers: the code for `is not none`
+and the use after it is the code a number has, and no case's number
+is taken. Building it showed three more things, done the same way: a
+case that carries nothing is no box in a list (each points at the
+value the program keeps for it), so a list costs no more than when
+the enum was a block; a dict keeps its values in boxes of its own,
+freed as a dict that owns its values frees them; and `State or none`
+in a list is a box or NULL.

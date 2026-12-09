@@ -1,0 +1,147 @@
+# An enum whose cases carry only numbers, bools, quantities and such enums is
+# copied like a number, in every build (decision 77.3): kept at the top of the
+# file and given a new value by a function, passed, returned, compared, printed,
+# matched, kept in an object, a list, a dict, `or none` and a generic enum.
+# A list or dict keeps each in a box of its own, and a case that carries
+# nothing in none: the memory a program uses is what it was.
+enum Level {
+    Low
+    High
+}
+enum Reading {
+    Quiet
+    Volts(v: V, at: ms)
+    Count(n: int, level: Level)
+}
+enum State {
+    Off
+    Ramp(step: int)
+    Fault(code: u8, last: Reading)
+}
+enum Maybe[T] {
+    Nothing
+    Just(item: T)
+}
+enum Pair {
+    Two(a: int, b: int)
+}
+class Machine {
+    state: State
+    seen: int
+}
+class Bag {
+    items: list[Level]
+    table: dict[int, Reading]
+}
+var state = State.Off
+var last: Reading or none = none
+
+function step() {
+    match state {
+        case Off { state = Ramp(1) }
+        case Ramp(n) {
+            if n < 3 { state = Ramp(n + 1) } else { state = Fault(7, Volts(3.3 V, 5 ms)) }
+        }
+        case Fault(code, r) { print("fault:", code, r) }
+    }
+}
+
+function describe(s: State) -> str {
+    match s {
+        case Off { return "off" }
+        case Ramp(n) { return "ramp " + str(n) }
+        case Fault(code, Volts(v, at)) { return f"fault {code} at {v} {at}" }
+        case Fault(code, _) { return f"fault {code}" }
+    }
+}
+
+function keep(r: Reading) -> Reading {
+    return r
+}
+
+function find(n: int) -> Reading or none {
+    if n > 0 { return Count(n, High) }
+    return none
+}
+
+function main() {
+    for i in range(5) { step() }
+    print(state, describe(state))
+    let copy = state
+    state = Off
+    print(copy, state, copy == Fault(7, Volts(3.3 V, 5 ms)), copy != state)
+    last = find(2)
+    if last is not none {
+        print("found", last, keep(last))
+    }
+    print(find(0), find(1))
+    let m = Machine(Ramp(2), 0)
+    m.state = Fault(1, Quiet)
+    print(m.state, describe(m.state))
+    var many: list[Reading] = [Quiet, Volts(1 V, 1 ms), Count(3, Low)]
+    many.append(Count(4, High))
+    print(many, len(many), many[1], Count(3, Low) in many)
+    let first = many.pop(0)
+    print(first, many)
+    for r in many {
+        match r {
+            case Count(n, level) { print("count", n, level) }
+            case _ { print("other", r) }
+        }
+    }
+    let part = many.slice(1, 3)
+    print(part)
+    many[0] = Count(9, Low)
+    print(many, part)
+    var table: dict[str, State] = ["a": Off, "b": Ramp(5)]
+    table["c"] = Fault(2, Count(1, Low))
+    print(table["b"], table["c"], len(table))
+    let j: Maybe[int] = Just(4)
+    let k: Maybe[State] = Just(Ramp(8))
+    print(j, k)
+    many.clear()
+    print(many)
+}
+function more() {
+    var t: dict[str, State] = ["a": Off, "b": Ramp(1)]
+    t["a"] = Ramp(4)
+    t["b"] = Off
+    t["c"] = Ramp(7)
+    print(t.get("a"), t.get("z"), t.get("z", Ramp(0)), t.pop("c"), len(t), t.values())
+    let vs = t.values()
+    t.clear()
+    print(t, vs, "c" in t)
+    var pairs: list[Pair] = [Two(1, 2), Two(3, 4)]
+    pairs.append(Two(5, 6))
+    pairs.insert(0, Two(0, 0))
+    print(pairs.pop(1), pairs, pairs.find(Two(5, 6)))
+    var b = Bag([Low, High], [1: Quiet, 2: Count(2, Low)])
+    b.items.append(High)
+    b.table[3] = Volts(4 V, 1 ms)
+    b.table[1] = Count(9, High)
+    print(b.items, b.table, b.table.keys())
+    for k in b.table.keys() {
+        print(k, b.table[k])
+    }
+    var maybes: list[State or none] = [Off, none, Ramp(1)]
+    maybes.append(none)
+    maybes.append(Ramp(4))
+    maybes[0] = none
+    maybes[1] = Off
+    let gone = maybes.pop()
+    print(gone, maybes.pop(0), maybes, len(maybes))
+    for m in maybes {
+        if m is not none {
+            print("some", m, describe(m))
+        } else {
+            print("none")
+        }
+    }
+    var rows: list[list[Level]] = [[Low, High], [High]]
+    rows[0].append(Low)
+    rows[1] = [Low]
+    print(rows, [len(row) for row in rows])
+}
+
+main()
+more()

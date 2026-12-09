@@ -23232,3 +23232,76 @@ in Zeno declares (`clamp` of `math`, `every` of `tasks`: the names of
 `library.rs`), is named with its module, and with `import` in front
 when the file has not imported it. The modules written in Rust (`time`,
 `board`, `program`) are left out: their names are not in one list.
+
+### 77.3 An enum whose cases carry only numbers is a value
+
+An enum is **plain** when every value its cases carry is an `int`, a
+sized number, `u64`, `float`, `f32`, `bool`, a quantity, an enum that
+carries nothing, or another plain enum. The checker decides it from
+the types as written, before any class is filled in, as the least
+fixed point: an enum that reaches itself (`Chain`) is never plain,
+and a copy of a generic enum (`Maybe[int]`) is plain when what its
+slots stand for is. No word asks for it: it is what the type is, as
+for an enum that carries nothing (the planner's ruling 1).
+
+A plain enum has no owner in any build. A parameter is a copy, a
+variable at the top of the file is set from any function, a `match`
+copies the numbers out, and a task keeps one across `wait` as it keeps
+a number; its placeholder before the first value is the first case,
+with zeros.
+
+**One layout in every build** (ruling 3). In C it is `struct z_State
+{ int tag; union { ... } as; }`, passed, returned and kept in a field
+as itself; a case that carries nothing is a `static const` value.
+The structs are written first, each after the plain enums it carries.
+In LLVM it is `{ [K x i64] }`, K words being the most any case needs
+(the tag and one word for each number), so every case's own struct
+fits in it and is read through it from a slot of the stack. A plain
+enum that may be `none` is the struct that `int or none` uses, a flag
+and the value (`zeno_opt_State`, `{ i1, %plain.State }`), not a tag
+that means `none`: then `is not none`, `still` and the use after it
+are the code a number that may be `none` has, and no case's number
+is taken (the planner's Changes 2).
+
+**In a list or a dict, a box.** A slot of a list is one word, so an
+item is kept in a box of the list's own, with the helpers of `int or
+none` (56.14): made when it goes in, freed when it leaves. A case
+that carries nothing is no box: each list points at the one value the
+program keeps for it, and the free leaves it alone, so a list of
+`Maybe[int]` half `Nothing` costs what it did when the enum was a
+block (`edge-generic-enum.zeno`, which once overflowed the pool when
+every item had a box, uses fewer blocks than 0.16.0). A dict keeps
+its values the same way, as a dict that owns its values does (56.12);
+`values()` gives a list with boxes of its own. `State or none` in a
+list is a box, or NULL for `none`. Lists stay boxed (ruling 6): items
+in place would change every list function of sixteen runtimes.
+
+**Nothing changes in the other fifteen runtimes** (ruling 4): the
+interpreter, the VM and the thirteen targets never changed an enum
+value in place, so a copy and a shared value cannot be told apart
+there. `tools/targets/edge-plain-enum.zeno` copies, compares, prints
+and matches such enums, keeps them in fields, lists, dicts, `or none`
+and generic enums, and every engine, build and target prints what
+`zeno run` prints; with no collector C and LLVM report the same
+memory, line for line, and nothing is left.
+
+`tools/same.py` against 0.16.0 (7680 builds by each): the C and IR of
+ten programs with such an enum differ, `examples/tour.zeno`,
+`edge-bounds`, `edge-dict-owned`, `edge-generic-enum`,
+`edge-generic-owned`, and the samples `03-tour#4`, `12-enums#4`, `#5`,
+`#10` and `13-none#12` of the book, in every way that writes C or IR;
+their bytecode is the same, and each prints what it printed. The two
+new programs, `edge-plain-enum` and `edge-units-mohm`, were refused
+before.
+
+### 77.4 Why a variable at the top of the file is refused
+
+When a function gives a variable at the top of the file a new value,
+and the variable is refused because its enum is kept in a block, the
+message says which case makes it one and that an enum whose cases
+carry only numbers is not: "A value of `State` is kept in a block of
+its own because `Fault` carries a `str`. An enum whose cases carry
+only numbers, `bool`, quantities and such enums is copied like a
+number, and every function can give a variable at the top of the file
+a new one". For a firmware program the way out is `Fault(code:
+Reason)`, which is what such a program writes anyway.
