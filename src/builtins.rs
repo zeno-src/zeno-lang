@@ -931,6 +931,7 @@ pub fn has_method(receiver: &Value, name: &str) -> bool {
         Value::Interrupt(_) => name == "wait" || name == "edges",
         Value::Serial(_) => matches!(name, "write" | "write_bytes" | "read_byte" | "has_byte" | "ended"),
         Value::I2C(_) => matches!(name, "write" | "read" | "write_read" | "answers"),
+        Value::SPI(_) => matches!(name, "transfer" | "write" | "read"),
         Value::Storage(_) => matches!(name, "read" | "write" | "erase"),
         Value::AnalogPin(_) => name == "voltage" || name == "count",
         Value::PwmPin(_) => name == "duty" || name == "pulse",
@@ -1442,6 +1443,30 @@ pub fn call_method(
             }
             Ok(if reads { Value::None } else { Value::Bool(false) })
         }
+        // An SPI bus of the simulated board (decision 82): nothing is on
+        // it, so every byte back is 255, as a line pulled high reads; each
+        // call is a line.
+        Value::SPI(bus) => {
+            let bus = *bus;
+            arity(name, &args, 1, 1, span)?;
+            let (sent, read) = match name {
+                "read" => {
+                    let Value::Int(count) = args[0] else { return wrong_type(name, "an int", &args[0], span) };
+                    spi_count(count, span)?;
+                    (vec![255u8; count as usize], true)
+                }
+                _ => (byte_list(name, &args[0], span)?, false),
+            };
+            let back = vec![255u8; sent.len()];
+            if !crate::board::bench_on() {
+                let shown = (name != "write").then_some(back.as_slice());
+                machine.write_line(&crate::board::spi_line(bus, &sent, read, shown));
+            }
+            Ok(match name {
+                "write" => Value::None,
+                _ => Value::list(back.into_iter().map(|byte| Value::Int(i64::from(byte))).collect()),
+            })
+        }
         // The board's storage (decision 80): what is read and written must
         // lie wholly inside the bytes that were opened.
         Value::Storage(size) => {
@@ -1827,6 +1852,10 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("i2c", Value::Builtin(Builtin { name: "i2c", call: i2c })),
                 ("bench_i2c_check", Value::Builtin(Builtin { name: "bench_i2c_check", call: bench_i2c_check })),
                 ("bench_i2c_wrong", Value::Builtin(Builtin { name: "bench_i2c_wrong", call: bench_i2c_wrong })),
+                ("spi", Value::Builtin(Builtin { name: "spi", call: spi })),
+                ("bench_spi_check", Value::Builtin(Builtin { name: "bench_spi_check", call: bench_spi_check })),
+                ("bench_spi_wrong", Value::Builtin(Builtin { name: "bench_spi_wrong", call: bench_spi_wrong })),
+                ("bench_rises", Value::Builtin(Builtin { name: "bench_rises", call: bench_rises })),
                 ("analog_pin", Value::Builtin(Builtin { name: "analog_pin", call: analog_pin })),
                 ("pwm_pin", Value::Builtin(Builtin { name: "pwm_pin", call: pwm_pin })),
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
@@ -2495,6 +2524,75 @@ fn bench_i2c_wrong(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result 
         *number = *value;
     }
     raise("ValueError", crate::board::bench_i2c_words(numbers), span)
+}
+
+/// How many bytes `read` of an SPI bus sends and reads (decision 82.1).
+fn spi_count(count: i64, span: Span) -> Result<()> {
+    if !(0..=65_535).contains(&count) {
+        return raise("IndexError", format!("a count of bytes read on an SPI bus is 0 to 65535, and this one is {count}"), span);
+    }
+    Ok(())
+}
+
+/// `spi(0, 400 kHz, mode)`: an SPI bus of the board, at that speed, in
+/// that mode. The checker has put the mode third, 0 where the program
+/// left it out (decision 82.1).
+fn spi(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("spi", &args, 3, 3, span)?;
+    let number = match &args[0] {
+        Value::Int(number) if (0..board::SPI_BUSES).contains(number) => *number,
+        Value::Int(number) => {
+            return raise("ValueError", format!("this board has no SPI bus {number}. Its buses are 0 to {}", board::SPI_BUSES - 1), span)
+        }
+        other => return wrong_type("spi", "an int", other, span),
+    };
+    let hertz = match &args[1] {
+        Value::Quantity(rate, unit) => match crate::units::convert(unit, "Hz") {
+            Some(scale) => scale.apply(*rate),
+            None => return wrong_type("spi", "a frequency, such as `400 kHz`", &args[1], span),
+        },
+        other => return wrong_type("spi", "a frequency, such as `400 kHz`", other, span),
+    };
+    if !(hertz > 0.0) {
+        return raise("ValueError", "the speed of an SPI bus must be above 0 Hz".to_string(), span);
+    }
+    match &args[2] {
+        Value::Int(0..=3) => {}
+        Value::Int(mode) => {
+            return raise("ValueError", format!("the mode of an SPI bus is 0, 1, 2 or 3, as data sheets number them, and this one is {mode}"), span)
+        }
+        other => return wrong_type("spi", "an int", other, span),
+    }
+    Ok(Value::SPI(number))
+}
+
+/// `board.bench_spi_check(count)`: what `read` checks of its count, for
+/// the bench's bus, in the same words.
+fn bench_spi_check(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_spi_check", &args, 1, 1, span)?;
+    let Value::Int(count) = args[0] else { return wrong_type("bench_spi_check", "an int", &args[0], span) };
+    spi_count(count, span)?;
+    Ok(Value::None)
+}
+
+/// `board.bench_spi_wrong(case, bus, pin, given, asked)`: a ValueError of
+/// the bench's SPI devices (decision 82.3), its words made from numbers.
+fn bench_spi_wrong(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_spi_wrong", &args, 5, 5, span)?;
+    let mut numbers = [0i64; 5];
+    for (number, arg) in numbers.iter_mut().zip(&args) {
+        let Value::Int(value) = arg else { return wrong_type("bench_spi_wrong", "an int", arg, span) };
+        *number = *value;
+    }
+    raise("ValueError", crate::board::bench_spi_words(numbers), span)
+}
+
+/// `board.bench_rises(pin)`: how many times the program drove the pin
+/// from low to high (decision 82.3).
+fn bench_rises(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_rises", &args, 1, 1, span)?;
+    let pin = bench_pin("bench_rises", &args[0], span)?;
+    Ok(Value::Int(machine.board().rises(pin)))
 }
 
 /// `board.bench_hold(pin, level)`: the outside holds the pin there.

@@ -23799,3 +23799,145 @@ and on a board serves for ever.
 SPI (QEMU has an SD card and a display on this board's SSI), a ten-bit
 address, a bus on two pins of the program's own, a device answering as
 a slave.
+
+## 82. The SPI bus
+
+Part L, [`plan-spi.md`](plan-spi.md) ("Ruled, 2026-12-09 22:20Z"),
+from the builder's answers in `answers-part-l.md`. Version 0.22.0.
+Found by an SD card reader written on the LM3S6965's raw registers:
+after I2C, SPI is the bus of a board's cards, displays and flash
+memories, and reaching the card took the SSI's registers by hand. The
+page is [`spi.md`](spi.md).
+
+### 82.1 A bus, three calls, and the mode by name
+
+`from board import spi`; `spi(0, 400 kHz)` gives an `SPI`, a type, in
+mode 0; `spi(0, 1 MHz, mode = 3)` in another. `transfer(bytes) ->
+list[u8]` as long as what was sent, `write(bytes)`, `read(count)`
+(sends 255s), and `number`. Nothing is `or none`: SPI has no answer,
+and a bus with nothing on it gives back what the line holds.
+
+The mode is the first named parameter of a built-in. A built-in may
+have one where a bare value would not say what it is: `spi(0, 1 MHz,
+3)` reads as a third speed, a count, a pin. It is the checker's alone.
+The checker takes `mode` by name only, last, 0 when it is left out,
+and notes the call by its place; after the first check the call is
+rewritten to three plain arguments (`spi(0, 1 MHz, 3)`, the third
+marked as made so the second check takes it), so no runtime knows a
+named argument of a built-in. A third number written alone is refused
+with the reason, and so is any other name. `spi` written in Zeno, as
+a library part, stays turned down: the built-in is what the runtimes
+already have for every other part of `board`.
+
+Two calls can begin at one place: `spi(0, 1 MHz).read(4)` begins where
+`spi(...)` does. The checker notes how many arguments the call it
+means was written with, and the modes are rewritten before the bus
+calls are made the bench's, whose calls have as many arguments as
+`spi` may.
+
+The mode is 0 to 3, as data sheets number them; another is a
+`ValueError`, and so are a speed of 0 or less and a bus the board does
+not have. Opening a bus again sets its speed and mode again: a card is
+started at 400 kHz and read fast. Bytes are eight bits, the highest
+first, always. A `read` count follows I2C's rule (an `IndexError`
+outside 0 to 65535).
+
+**The select line is a `pin` of the program.** A card must be clocked
+with its select high before it starts, a flash memory wants it held
+across several transfers, and every board wires its lines its own way,
+so the bus cannot own it.
+
+### 82.2 The simulated board
+
+Four buses, and nothing on them: every byte back is 255, as a line
+pulled high reads. Each call prints a line with the bytes sent and
+those that came back, cut short after 16 bytes with the count; a read
+is shown as how many bytes of ff were sent. None with a bench.
+
+### 82.3 The bench is the whole bus
+
+As for I2C (81.3): the devices live in `library/bench.zeno`, and with
+a bench in use every call of a bus is rewritten by its place into
+`bench.spi_transfer`, `spi_write` or `spi_read`, with the bus first.
+`bench.reset()` becomes `spi_reset()`, or `buses_reset()` in a program
+with both buses, which takes every device off.
+
+`bench.spi_function(bus, select, respond)`, respond being
+`function(list[u8], bool) -> list[u8]`: called once for each call of
+the bus made while pin `select` is low, with the bytes sent and
+whether this is the first call since the pin went low; it gives as
+many bytes back. While no device's pin is low the bytes are 255 and no
+function is called. Another count back is a `ValueError` naming the
+bus, the pin and both counts; two devices selected at once is a
+`ValueError`, because on a board that is two chips driving one wire.
+The same bus and pin again gives the new function (the old one is
+turned off, as 81.3 keeps every device).
+
+"First since the select" is a count: the hidden built-in
+`board.bench_rises(pin)` says how many times the program drove the pin
+from low to high, in `board.rs` and in the runtime's simulated
+`zeno_board_write`. A device remembers the count at its last call; a
+new count is a new select. Only `bench.zeno` can call it.
+
+No device of bytes in a row: SPI devices share no such custom.
+
+### 82.4 On a board: a count, an open, one transfer
+
+```c
+#define ZENO_SPI_BUSES 1
+static void zeno_board_spi_open(int bus, double hertz, int mode);
+static void zeno_board_spi_transfer(int bus, const uint8_t *send, uint8_t *back, size_t count);
+```
+
+`send` NULL sends 255 for each byte; `back` NULL lets them go. A
+transfer of no bytes is not asked of the board. A header without the
+count gets Zeno's `#error`, the rest under its `#else` (80.3).
+
+The LM3S6965's header drives SSI0 (clock gate bit 4 of 0x400F_E104;
+PA2, PA4, PA5 given to it; PA3, its own frame line, left alone). The
+speed is the slowest prescale pair that is not faster than asked.
+Each byte has a deadline of 1 ms or 32 bit-times, whichever is longer,
+on the board's clock; past it the bytes back are 255, for the rest of
+that transfer, as a line nobody drives reads. Its pins have a table in
+[`board-build.md`](board-build.md): `pin(n)` is bit `n % 8` of port
+`n / 8`, the LED is 13, the card's select is 24 (PD0).
+
+### 82.5 The example
+
+`examples/card/`: `card.zeno` starts a card (80 clocks with the select
+high, CMD0, CMD8, ACMD41 with the capacity bit, CMD58 for how it is
+addressed, CMD16 for a small card), reads a block (CMD17) and writes
+one (CMD24). QEMU's card answers CMD58 still saying it is idle; the
+four bytes of its register follow any answer but 255, so the driver
+reads them whatever the first byte said. `main.zeno` prints block 1's
+text or `no card`; `tests.zeno` is a card of the bench, enough of the
+protocol for the driver's own commands, small and large. `tests/spi.rs`
+writes the image `make-image.py` makes and checks block 0 (it begins
+`[3, 10, 17, 24, 31, 38]` and sums to 65280), block 1, block 2000,
+a block written in the file at its place with nothing else changed,
+and `no card` with no drive.
+
+### 82.6 The runtimes
+
+Three, as for I2C (81.5): `board.rs` with `builtins.rs`, and
+`runtime.c` for C and LLVM. In C a bus is its number.
+
+### 82.7 Not in this part
+
+An uncaught error raised inside a part of the library written in Zeno
+naming the program's line: small in the interpreter and the VM, large
+in C and LLVM. It stays on the list as a part of its own, for when a
+program needs it.
+
+### 82.8 A list and a list that may be `none`
+
+`==` and `!=` between a `list[u8] or none` and a list of ints written
+out (or the other way round) built in `zeno run` only. Both emitters
+now compare them with the runtime's `zeno_maybe_bytes_eq_ints`: `none`
+is equal to no list, and bytes equal ints alike (36.2).
+
+### 82.9 Not yet
+
+The board's display (QEMU's SSD0323 on the same bus), bits other than
+eight, the lowest bit first, a select the bus drives itself, DMA, a
+device answering as a slave.

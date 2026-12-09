@@ -47,6 +47,7 @@ Zeno. This page is about how both of those work.
 | | `ticker(10 ms)` | a steady beat a loop waits for, which says when the loop was late ([`ticker.md`](ticker.md)) |
 | | `storage(64)` | the first bytes of the board's storage, which outlast a reset ([`storage.md`](storage.md)) |
 | | `i2c(0, 100 kHz)` | the I2C bus with that number, at that speed: the sensors and memories on its two wires ([`i2c.md`](i2c.md)) |
+| | `spi(0, 1 MHz)` | the SPI bus with that number, at that speed, in mode 0; `mode = 3` by name for another: cards, displays and flash memories ([`spi.md`](spi.md)) |
 | | `button.interrupt(falling)` | the edges of an input pin, counted by the board; `rising`, `falling` and `either` say which ([`interrupts.md`](interrupts.md)) |
 | `time` | `sleep(500 ms)` | wait. The time must have a unit |
 | | `now()` | the reading of a clock that only goes forward, in `ms` |
@@ -177,10 +178,10 @@ knows about hardware. A program that reads a pin needs a fifth,
 needs four more, one that reads a voltage two, one that makes a
 PWM signal one, one that counts a pin's edges three, and one that keeps
 bytes two and `ZENO_STORAGE_BYTES`, one with an I2C bus two and
-`ZENO_I2C_BUSES`, by the same
+`ZENO_I2C_BUSES`, one with an SPI bus two and `ZENO_SPI_BUSES`, by the same
 rule ([`serial.md`](serial.md), [`analog.md`](analog.md),
 [`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md), [`storage.md`](storage.md),
-[`i2c.md`](i2c.md)). What the program calls is written on top of them
+[`i2c.md`](i2c.md), [`spi.md`](spi.md)). What the program calls is written on top of them
 once, for every board:
 
 ```c
@@ -426,12 +427,12 @@ as `now() - start >= 200 ms` after sleeping that long.
   the simulated board has no way to: the only edges it counts are the
   ones the program drives itself ([`interrupts.md`](interrupts.md)).
 - **Everything else on a microcontroller**: a function of the program
-  run by an interrupt, the time of an edge, SPI.
+  run by an interrupt, the time of an edge.
   (A serial port, reading a voltage, a PWM signal, a steady beat,
-  counted edges, bytes that outlast a reset and an I2C bus are there:
-  [`serial.md`](serial.md), [`analog.md`](analog.md), [`pwm.md`](pwm.md),
+  counted edges, bytes that outlast a reset, an I2C bus and an SPI bus
+  are there: [`serial.md`](serial.md), [`analog.md`](analog.md), [`pwm.md`](pwm.md),
   [`ticker.md`](ticker.md), [`interrupts.md`](interrupts.md),
-  [`storage.md`](storage.md), [`i2c.md`](i2c.md).) Each would be a few more functions in the board
+  [`storage.md`](storage.md), [`i2c.md`](i2c.md), [`spi.md`](spi.md).) Each would be a few more functions in the board
   layer. Until then a program can reach the hardware itself, through
   registers at the addresses the data sheet gives
   ([`unsafe.md`](unsafe.md)).

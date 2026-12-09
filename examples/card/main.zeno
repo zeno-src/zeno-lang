@@ -1,0 +1,32 @@
+# Reads an SD card on SPI bus 0: the text of block 1, up to its first
+# line's end, or `no card`.
+#
+#     zeno run examples/card/main.zeno
+#     zeno test examples/card
+#     zeno build --board boards/lm3s6965evb examples/card/main.zeno
+#
+# Nothing is on the simulated board's bus, so there the card never
+# answers. `tests.zeno` puts one on with the bench, and QEMU's
+# lm3s6965evb has one on its SSI0 with `-drive file=sd.img,if=sd,format=raw`
+# (docs/spi.md). Its select is pin 24.
+from board import pin
+import card
+
+let reader = card.start(0, pin(24), 10 MHz)
+if reader is none {
+    print("no card")
+} else {
+    let block = card.read_block(reader, 1)
+    if block is none {
+        print("the card did not give block 1")
+    } else {
+        var text = ""
+        for byte in block {
+            if byte == 10 or byte == 0 {
+                break
+            }
+            text += char(byte)
+        }
+        print(text)
+    }
+}

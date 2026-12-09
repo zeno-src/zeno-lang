@@ -267,3 +267,108 @@ function i2c_reset() {
         responder.on = false
     }
 }
+
+# ------------------------------------------------------------ SPI devices
+#
+# With the bench in use, the bench is the whole of every SPI bus as it
+# is of every I2C bus: each call of a bus in the program is made a call
+# of one of the functions below where it is written. A device is a
+# function of the test, on a bus and a select pin, and hears only while
+# the program holds that pin low, as a chip does. With no device
+# selected every byte back is 255, as on the simulated board.
+
+# A device that is a function of the test.
+private class Listener {
+    bus: int
+    select: int
+    on: bool
+    called: bool
+    seen: int
+    respond: function(list[u8], bool) -> list[u8]
+}
+
+private let listeners: list[Listener] = []
+
+# Puts a device on bus `bus` whose select is pin `select`: `respond` is
+# called once for each transfer while that pin is low, with the bytes
+# the program sent (255s for a read) and whether this is the first
+# transfer since the pin went low, and gives exactly as many bytes back.
+# Another count is a ValueError, and so are two devices selected at
+# once. Setting the same bus and pin again gives the new function.
+function spi_function(bus: int, select: int, respond: take function(list[u8], bool) -> list[u8]) {
+    board.spi(bus, 1 MHz)
+    board.bench_level(select)
+    for at in range(len(listeners)) {
+        if listeners[at].bus == bus and listeners[at].select == select {
+            listeners[at].on = false
+        }
+    }
+    listeners.append(Listener(bus=bus, select=select, on=true, called=false, seen=0, respond=respond))
+}
+
+# One transfer of `sent` on bus `bus`: what the selected device gives
+# back, or 255s when none is selected.
+private function exchange(bus: int, sent: list[u8]) -> list[u8] {
+    var chosen = -1
+    for at in range(len(listeners)) {
+        if listeners[at].on and listeners[at].bus == bus and not board.bench_level(listeners[at].select) {
+            if chosen >= 0 {
+                board.bench_spi_wrong(1, bus, listeners[chosen].select, listeners[at].select, 0)
+            }
+            chosen = at
+        }
+    }
+    if chosen < 0 {
+        let back: list[u8] = []
+        for step in range(len(sent)) {
+            back.append(255)
+        }
+        return back
+    }
+    let rises = board.bench_rises(listeners[chosen].select)
+    let first = not listeners[chosen].called or listeners[chosen].seen != rises
+    listeners[chosen].called = true
+    listeners[chosen].seen = rises
+    let back = listeners[chosen].respond(sent, first)
+    if len(back) != len(sent) {
+        board.bench_spi_wrong(0, bus, listeners[chosen].select, len(back), len(sent))
+    }
+    return back
+}
+
+# What `bus.transfer(bytes)` is made with the bench in use.
+function spi_transfer(bus: SPI, bytes: list[u8]) -> list[u8] {
+    return exchange(bus.number, bytes)
+}
+
+# What `bus.write(bytes)` is made: the bytes back are dropped.
+function spi_write(bus: SPI, bytes: list[u8]) {
+    exchange(bus.number, bytes)
+}
+
+# What `bus.read(count)` is made: `count` bytes of 255 are sent.
+function spi_read(bus: SPI, count: int) -> list[u8] {
+    board.bench_spi_check(count)
+    let sent: list[u8] = []
+    for step in range(count) {
+        sent.append(255)
+    }
+    return exchange(bus.number, sent)
+}
+
+# What `bench.reset()` is made in a program with an SPI bus: the pins,
+# and every device taken off.
+function spi_reset() {
+    reset()
+    for listener in listeners {
+        listener.on = false
+    }
+}
+
+# What `bench.reset()` is made in a program with both buses.
+function buses_reset() {
+    i2c_reset()
+    for listener in listeners {
+        listener.on = false
+    }
+}
