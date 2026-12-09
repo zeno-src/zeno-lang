@@ -219,6 +219,12 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_serial_read_byte", "declare i64 @zeno_serial_read_byte(i64)"),
     ("zeno_serial_has_byte", "declare zeroext i1 @zeno_serial_has_byte(i64)"),
     ("zeno_str_serial", "declare ptr @zeno_str_serial(i64)"),
+    // A storage is how many bytes the program opened (decision 80).
+    ("zeno_storage", "declare i64 @zeno_storage(i64, i32 signext, i32 signext)"),
+    ("zeno_storage_read", "declare ptr @zeno_storage_read(i64, i64, i64, i32 signext, i32 signext)"),
+    ("zeno_storage_write", "declare void @zeno_storage_write(i64, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_storage_erase", "declare void @zeno_storage_erase(i64, i32 signext, i32 signext)"),
+    ("zeno_str_storage", "declare ptr @zeno_str_storage(i64)"),
     // A register is its address, and the `i32` is how many bits it has.
     ("zeno_register_read", "declare i64 @zeno_register_read(i64, i32 signext)"),
     ("zeno_register_write", "declare void @zeno_register_write(i64, i32 signext, i64)"),
@@ -1412,6 +1418,7 @@ fn described(kind: &Kind) -> String {
         Kind::Pin => "a pin".to_string(),
         Kind::InputPin => "an input pin".to_string(),
         Kind::Serial => "a serial port".to_string(),
+        Kind::Storage => "a storage".to_string(),
         Kind::AnalogPin => "an analog pin".to_string(),
         Kind::PwmPin => "a PWM pin".to_string(),
         Kind::Ticker => "a ticker".to_string(),
@@ -1454,7 +1461,7 @@ fn is_pointer(kind: &Kind) -> bool {
 /// the collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
-        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
         Kind::Optional(inner) => holds_pointer(inner),
         _ => true,
     }
@@ -1520,6 +1527,7 @@ fn key(kind: &Kind) -> String {
         Kind::Pin => "pin".to_string(),
         Kind::InputPin => "input_pin".to_string(),
         Kind::Serial => "serial".to_string(),
+        Kind::Storage => "storage".to_string(),
         Kind::AnalogPin => "analog_pin".to_string(),
         Kind::PwmPin => "pwm_pin".to_string(),
         Kind::Ticker => "ticker".to_string(),
@@ -1586,7 +1594,7 @@ fn read_kind(item: &Kind) -> Kind {
 fn ir_type(kind: &Kind, span: Span) -> Result<&'static str, Error> {
     Ok(match kind {
         // A pin of the board is its number, and a register its address.
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i64",
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i64",
         // A u64 is the same 64 bits; the operations on it are the
         // unsigned ones (decision 42.8).
         Kind::U64 => "i64",
@@ -1617,7 +1625,7 @@ fn ir_type(kind: &Kind, span: Span) -> Result<&'static str, Error> {
         // a bool cannot, so it travels as a pair with a flag in front.
         Kind::Optional(inner) => match &**inner {
             inner if is_pointer(inner) => "ptr",
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "{ i1, i64 }",
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "{ i1, i64 }",
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "{ i1, double }",
             Kind::Bool => "{ i1, i1 }",
             Kind::Enum(name, true) => interned(format!("{{ i1, {} }}", plain_type(name))),
@@ -1674,7 +1682,7 @@ fn zero(ty: &str) -> &'static str {
 /// Which of the three flagged kinds holds an optional `inner`.
 fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
     match inner {
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => Ok("float"),
         Kind::Bool => Ok("bool"),
         _ => Err(cannot(emit_c::optional_named(inner), span)),
@@ -2874,6 +2882,7 @@ impl Emitter<'_> {
             ("Pin", []) => Kind::Pin,
             ("InputPin", []) => Kind::InputPin,
             ("Serial", []) => Kind::Serial,
+            ("Storage", []) => Kind::Storage,
             ("AnalogPin", []) => Kind::AnalogPin,
             ("PwmPin", []) => Kind::PwmPin,
             ("Ticker", []) => Kind::Ticker,
@@ -6703,10 +6712,11 @@ impl Emitter<'_> {
                 Ok(Val::new(self.set(format!("load ptr, ptr {at}")), Kind::Str))
             }
             // `led.number`: a pin is its number already.
-            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
+            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
                 Ok(Val { kind: Kind::Int, ..val })
             }
             Kind::AnalogPin if name == "max_count" => Ok(Val::new(self.call("i64", "zeno_analog_max", ""), Kind::Int)),
+            Kind::Storage if name == "size" => Ok(Val { kind: Kind::Int, ..val }),
             Kind::Ticker if name == "period" => {
                 let period = self.call("double", "zeno_ticker_period", format!("i64 {}", val.code));
                 Ok(Val::new(period, Kind::Quantity("ms".to_string())))
@@ -6730,7 +6740,7 @@ impl Emitter<'_> {
     /// as a whole number, `ptrtoint` does the same for an address.
     fn to_slot(&mut self, val: &Val, span: Span) -> Result<String, Error> {
         Ok(match &val.kind {
-            Kind::Int | Kind::Byte | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => val.code.clone(),
+            Kind::Int | Kind::Byte | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => val.code.clone(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => self.set(format!("bitcast double {} to i64", val.code)),
             // "Zero extend": the one bit, with 63 zeros in front.
             Kind::Bool => self.set(format!("zext i1 {} to i64", val.code)),
@@ -6768,7 +6778,7 @@ impl Emitter<'_> {
     fn from_slot(&mut self, kind: &Kind, slot: &str, span: Span) -> Result<Val, Error> {
         let code = match kind {
             Kind::Byte => return Ok(Val::new(slot.to_string(), Kind::Int)),
-            Kind::Int | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => slot.to_string(),
+            Kind::Int | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => slot.to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => self.set(format!("bitcast i64 {slot} to double")),
             // "Truncate": keep the lowest bit.
             Kind::Bool => self.set(format!("trunc i64 {slot} to i1")),
@@ -7506,6 +7516,13 @@ impl Emitter<'_> {
                 let made = format!("i64 {}, double {}, {}", number.code, speed.code, at(span));
                 Ok(Val::new(self.call("i64", "zeno_serial", made), Kind::Serial))
             }
+            // `storage(64)`. Opening it may read the file named in the
+            // environment, whose name is text the statement made.
+            ("board", "storage", [size]) if size.kind == Kind::Int => {
+                let made = format!("i64 {}, {}", size.code, at(span));
+                self.code.built = !self.collector;
+                Ok(Val::new(self.call("i64", "zeno_storage", made), Kind::Storage))
+            }
             // `input_pin(2, pull_up)`: the pull is the str of its name,
             // or null when nothing pulls the pin.
             ("board", "input_pin", [number, rest @ ..]) if number.kind == Kind::Int && rest.len() < 2 => {
@@ -8145,6 +8162,35 @@ impl Emitter<'_> {
                         Ok(Val::new(whole, Kind::Optional(Box::new(Kind::Int))))
                     }
                     _ => Err(cannot(format!("`{name}` on a serial port called this way"), span)),
+                }
+            }
+            // The board's storage: `read` gives a new list[u8], which is
+            // nobody's yet; `write` lends its list for the call.
+            Kind::Storage => {
+                let storage = format!("i64 {}", receiver.code);
+                match (name, args) {
+                    ("read", [Arg { name: None, value: at_, .. }, Arg { name: None, value: count, .. }]) => {
+                        let (at_, count) = (self.expr(at_)?, self.expr(count)?);
+                        if at_.kind != Kind::Int || count.kind != Kind::Int {
+                            return Err(cannot(format!("`{name}` on a storage called this way"), span));
+                        }
+                        let made = format!("{storage}, i64 {}, i64 {}, {}", at_.code, count.code, at(span));
+                        let bytes = Val::new(self.call("ptr", "zeno_storage_read", made), Kind::List(Box::new(Kind::Byte)));
+                        Ok(self.came_back(bytes).made())
+                    }
+                    ("write", [Arg { name: None, value: at_, .. }, Arg { name: None, value: bytes, .. }]) => {
+                        let (at_, bytes) = (self.expr(at_)?, self.expr(bytes)?);
+                        if at_.kind != Kind::Int || bytes.kind != Kind::List(Box::new(Kind::Byte)) {
+                            return Err(cannot(format!("`{name}` on a storage called this way"), span));
+                        }
+                        self.run("zeno_storage_write", format!("{storage}, i64 {}, ptr {}, {}", at_.code, bytes.code, at(span)));
+                        Ok(Val::nothing())
+                    }
+                    ("erase", []) => {
+                        self.run("zeno_storage_erase", format!("{storage}, {}", at(span)));
+                        Ok(Val::nothing())
+                    }
+                    _ => Err(cannot(format!("`{name}` on a storage called this way"), span)),
                 }
             }
             // `button.interrupt(falling)`: the edge is the str of its name.
@@ -9519,6 +9565,7 @@ impl Emitter<'_> {
             Kind::Pin => self.call("ptr", "zeno_str_pin", format!("i64 {}", val.code)),
             Kind::InputPin => self.call("ptr", "zeno_str_input_pin", format!("i64 {}", val.code)),
             Kind::Serial => self.call("ptr", "zeno_str_serial", format!("i64 {}", val.code)),
+            Kind::Storage => self.call("ptr", "zeno_str_storage", format!("i64 {}", val.code)),
             Kind::AnalogPin => self.call("ptr", "zeno_str_analog_pin", format!("i64 {}", val.code)),
             Kind::PwmPin => self.call("ptr", "zeno_str_pwm_pin", format!("i64 {}", val.code)),
             Kind::Interrupt => self.call("ptr", "zeno_str_interrupt", format!("i64 {}", val.code)),
@@ -9592,7 +9639,7 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => self.set(format!("icmp eq i64 {a}, {b}")),
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => self.set(format!("icmp eq i64 {a}, {b}")),
             Kind::Byte | Kind::U64 => self.set(format!("icmp eq i64 {a}, {b}")),
             // Two pointers are equal when they point at the same item.
             Kind::Pointer(_) => self.set(format!("icmp eq ptr {a}, {b}")),
@@ -9750,7 +9797,7 @@ impl Emitter<'_> {
                 FormatPart::Value { value, format } => {
                     let val = self.expr(value)?;
                     match val.kind {
-                        Kind::Int | Kind::Float | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::Str => {
+                        Kind::Int | Kind::Float | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::Str => {
                             Piece::Waiting(val, format)
                         }
                         _ => Piece::Text(self.shown(&val, format, span)?),

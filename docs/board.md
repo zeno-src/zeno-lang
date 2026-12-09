@@ -45,6 +45,7 @@ Zeno. This page is about how both of those work.
 | | `analog_pin(0)` | the pin with that number, as one whose voltage is read ([`analog.md`](analog.md)) |
 | | `pwm_pin(9, 1 kHz)` | the pin with that number, switched at that frequency and on for a share of the time ([`pwm.md`](pwm.md)) |
 | | `ticker(10 ms)` | a steady beat a loop waits for, which says when the loop was late ([`ticker.md`](ticker.md)) |
+| | `storage(64)` | the first bytes of the board's storage, which outlast a reset ([`storage.md`](storage.md)) |
 | | `button.interrupt(falling)` | the edges of an input pin, counted by the board; `rising`, `falling` and `either` say which ([`interrupts.md`](interrupts.md)) |
 | `time` | `sleep(500 ms)` | wait. The time must have a unit |
 | | `now()` | the reading of a clock that only goes forward, in `ms` |
@@ -173,9 +174,10 @@ knows about hardware. A program that reads a pin needs a fifth,
 `zeno_board_input(pin, pull)`, and only such a program calls it
 ([`inputs.md`](inputs.md), decision 45.4). One with a serial port
 needs four more, one that reads a voltage two, one that makes a
-PWM signal one, and one that counts a pin's edges three, by the same
+PWM signal one, one that counts a pin's edges three, and one that keeps
+bytes two and `ZENO_STORAGE_BYTES`, by the same
 rule ([`serial.md`](serial.md), [`analog.md`](analog.md),
-[`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md)). What the program calls is written on top of them
+[`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md), [`storage.md`](storage.md)). What the program calls is written on top of them
 once, for every board:
 
 ```c
@@ -422,10 +424,11 @@ as `now() - start >= 200 ms` after sleeping that long.
   ones the program drives itself ([`interrupts.md`](interrupts.md)).
 - **Everything else on a microcontroller**: a function of the program
   run by an interrupt, the time of an edge, I2C and SPI.
-  (A serial port, reading a voltage, a PWM signal, a steady beat and
-  counted edges are there: [`serial.md`](serial.md),
-  [`analog.md`](analog.md), [`pwm.md`](pwm.md),
-  [`ticker.md`](ticker.md), [`interrupts.md`](interrupts.md).) Each would be a few more functions in the board
+  (A serial port, reading a voltage, a PWM signal, a steady beat,
+  counted edges and bytes that outlast a reset are there:
+  [`serial.md`](serial.md), [`analog.md`](analog.md), [`pwm.md`](pwm.md),
+  [`ticker.md`](ticker.md), [`interrupts.md`](interrupts.md),
+  [`storage.md`](storage.md).) Each would be a few more functions in the board
   layer. Until then a program can reach the hardware itself, through
   registers at the addresses the data sheet gives
   ([`unsafe.md`](unsafe.md)).

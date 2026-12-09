@@ -120,6 +120,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_FILES_PIECES", "zeno_files_handle_open"),
     ("ZENO_WHOLE_CLOCK", "zeno_micros"),
     ("ZENO_BENCH", "zeno_bench_start"),
+    ("ZENO_STORAGE_PIECE", "zeno_storage"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -1944,7 +1945,7 @@ pub fn for_a_page(span: Span) -> Error {
 fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
     Ok(match kind {
         // A pin is its number.
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
         // Only ever an item of a list; read, it is an int.
         Kind::Byte => "uint8_t ".to_string(),
         // A register is its address.
@@ -1973,7 +1974,7 @@ fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
         // bool cannot, so it is paired with a flag.
         Kind::Optional(inner) => match &**inner {
             inner if is_pointer(inner) => c_type(inner, span)?,
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "zeno_opt_float ".to_string(),
             Kind::Bool => "zeno_opt_bool ".to_string(),
             Kind::Enum(name, true) => format!("zeno_opt_{} ", ident(name)),
@@ -2026,7 +2027,7 @@ fn is_pointer(kind: &Kind) -> bool {
 fn nothing(inner: &Kind, span: Span) -> Result<String, Error> {
     Ok(match inner {
         inner if is_pointer(inner) => "NULL".to_string(),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => "(zeno_opt_float){false, 0.0}".to_string(),
         Kind::Bool => "(zeno_opt_bool){false, false}".to_string(),
         Kind::Enum(name, true) => format!("((zeno_opt_{}){{.present = false}})", ident(name)),
@@ -2066,7 +2067,7 @@ fn joined(a: &Kind, b: &Kind) -> Option<Kind> {
 /// collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
-        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
         // Memory from `allocate` is not the collector's.
         Kind::Pointer(_) | Kind::Register(_) => false,
         // Nor is what C gave.
@@ -2210,6 +2211,7 @@ fn key(kind: &Kind) -> String {
         Kind::Pin => "pin".to_string(),
         Kind::InputPin => "input_pin".to_string(),
         Kind::Serial => "serial".to_string(),
+        Kind::Storage => "storage".to_string(),
         Kind::AnalogPin => "analog_pin".to_string(),
         Kind::PwmPin => "pwm_pin".to_string(),
         Kind::Ticker => "ticker".to_string(),
@@ -2238,7 +2240,7 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
     let member = match kind {
         // A list of bytes holds bytes, not slots (decision 36.2).
         Kind::Byte => return Ok(format!("((int64_t)({code}))")),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
         // A u64 is kept as the int with the same bits.
         Kind::U64 => return Ok(format!("(zeno_slot){{.i = (int64_t)({code})}}")),
         // In a slot an f32 is kept as the float it is exactly.
@@ -2298,7 +2300,7 @@ fn read_kind(item: &Kind) -> Kind {
 fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
     Ok(match kind {
         Kind::Byte => format!("((int64_t){slot})"),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
         Kind::Float | Kind::Quantity(_) => format!("{slot}.f"),
         Kind::F32 => format!("((float){slot}.f)"),
         Kind::U64 => format!("((uint64_t){slot}.i)"),
@@ -2327,7 +2329,7 @@ fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
 /// Which of the runtime's three flagged kinds holds an optional `inner`.
 fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
     match inner {
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => Ok("float"),
         Kind::Bool => Ok("bool"),
         _ => Err(cannot(optional_named(inner), span)),
@@ -5085,6 +5087,7 @@ impl Emitter<'_> {
             ("Pin", []) => Kind::Pin,
             ("InputPin", []) => Kind::InputPin,
             ("Serial", []) => Kind::Serial,
+            ("Storage", []) => Kind::Storage,
             ("AnalogPin", []) => Kind::AnalogPin,
             ("PwmPin", []) => Kind::PwmPin,
             ("Ticker", []) => Kind::Ticker,
@@ -6497,7 +6500,7 @@ impl Emitter<'_> {
             (Kind::None, Kind::Optional(inner)) => nothing(inner, span)?,
             (from, Kind::Optional(inner)) if from == &**inner => match from {
                 from if is_pointer(from) => val.code.clone(),
-                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
+                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
                 Kind::Float | Kind::F32 | Kind::Quantity(_) => format!("(zeno_opt_float){{true, {}}}", val.code),
                 Kind::Bool => format!("(zeno_opt_bool){{true, {}}}", val.code),
                 Kind::Enum(name, true) => format!("((zeno_opt_{}){{true, {}}})", ident(name), val.code),
@@ -6551,7 +6554,7 @@ impl Emitter<'_> {
         let code = match (&inner, changeable) {
             (inner, false) if is_pointer(inner) => val.code.clone(),
             (_, false) => format!("{}.value", val.code),
-            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
+            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
             (Kind::Float | Kind::F32 | Kind::Quantity(_), true) => format!("zeno_still_float({}, {again})", val.code),
             (Kind::Bool, true) => format!("zeno_still_bool({}, {again})", val.code),
             (Kind::Enum(name, true), true) => format!("zeno_still_{}({}, {again})", ident(name), val.code),
@@ -7732,6 +7735,16 @@ impl Emitter<'_> {
                 let call = format!("zeno_serial({}, {}, {})", number.code, speed.code, self.at(span));
                 Ok(self.called(call, &vals, Kind::Serial).failing_if(!self.minimal))
             }
+            // `storage(64)`: the board's one storage, of which the program
+            // uses that many bytes (decision 80). A piece of the runtime.
+            ("board", "storage", [size]) if size.kind == Kind::Int => {
+                self.uses_piece("ZENO_STORAGE_PIECE");
+                // Opening it may read the file named in the environment,
+                // whose name is text the statement made.
+                self.built = !self.collector;
+                let call = format!("zeno_storage({}, {})", size.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::Storage).failing_if(!self.minimal))
+            }
             // `input_pin(2, pull_up)`. Making a pin an input is done to
             // the board, so it is a call, and is not worked out twice.
             ("board", "input_pin", [number, rest @ ..]) if number.kind == Kind::Int && rest.len() < 2 => {
@@ -8465,6 +8478,33 @@ impl Emitter<'_> {
                     _ => Err(cannot(format!("`{name}` on a serial port called this way"), span)),
                 }
             }
+            // The board's storage: `memory.read(at, count)`, a new
+            // list[u8] that is nobody's yet; `memory.write(at, bytes)`,
+            // which only looks at the list; `memory.erase()` (decision 80).
+            Kind::Storage => {
+                // Also for a function that is handed one and opens none.
+                self.uses_piece("ZENO_STORAGE_PIECE");
+                let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
+                let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let checked = !self.minimal;
+                match (name, vals.as_slice()) {
+                    ("read", [storage, at, count]) if at.kind == Kind::Int && count.kind == Kind::Int => {
+                        let call = format!("zeno_storage_read({}, {}, {}, {})", storage.code, at.code, count.code, self.at(span));
+                        let mut bytes = self.called(call, &vals, Kind::List(Box::new(Kind::Byte))).failing_if(checked);
+                        bytes.made = true;
+                        Ok(bytes)
+                    }
+                    ("write", [storage, at, bytes]) if at.kind == Kind::Int && bytes.kind == Kind::List(Box::new(Kind::Byte)) => {
+                        let call = format!("zeno_storage_write({}, {}, {}, {})", storage.code, at.code, bytes.code, self.at(span));
+                        Ok(self.called(call, &vals, Kind::None))
+                    }
+                    ("erase", [storage]) => {
+                        let call = format!("zeno_storage_erase({}, {})", storage.code, self.at(span));
+                        Ok(self.called(call, &vals, Kind::None))
+                    }
+                    _ => Err(cannot(format!("`{name}` on a storage called this way"), span)),
+                }
+            }
             // `button.is_low()`: what the pin reads now. The board can
             // change it at any time, so it is read each time it is asked.
             // `button.interrupt(falling)`: the board is told to count,
@@ -8715,7 +8755,7 @@ impl Emitter<'_> {
                     // number that may be `none` travels with a flag.
                     ("get", [dict, wanted]) => {
                         let which = match &*value {
-                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
+                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
                             Kind::Float | Kind::F32 | Kind::Quantity(_) => "float",
                             Kind::Bool => "bool",
                             Kind::Str => "str",
@@ -8924,8 +8964,10 @@ impl Emitter<'_> {
             Kind::Error if matches!(name, "message" | "kind") => {
                 Ok(Val::from(format!("{}->{name}", val.code), Kind::Str, &[&val]))
             }
+            // `memory.size`: a storage is how many bytes it was opened with.
+            Kind::Storage if name == "size" => Ok(Val { kind: Kind::Int, ..val }),
             // `led.number`: a pin is its number already.
-            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
+            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
                 Ok(Val { kind: Kind::Int, ..val })
             }
             // `beat.period`, in milliseconds.
@@ -8996,6 +9038,10 @@ impl Emitter<'_> {
             Kind::Pin => format!("zeno_str_pin({})", val.code),
             Kind::InputPin => format!("zeno_str_input_pin({})", val.code),
             Kind::Serial => format!("zeno_str_serial({})", val.code),
+            Kind::Storage => {
+                self.uses_piece("ZENO_STORAGE_PIECE");
+                format!("zeno_str_storage({})", val.code)
+            }
             Kind::AnalogPin => format!("zeno_str_analog_pin({})", val.code),
             Kind::PwmPin => format!("zeno_str_pwm_pin({})", val.code),
             Kind::Interrupt => format!("zeno_str_interrupt({})", val.code),
@@ -9046,7 +9092,7 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
+            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
                 format!("({a} == {b})")
             }
             // Two pointers are equal when they point at the same item.
@@ -23164,6 +23210,111 @@ print("done")
              try {\n    serial(1, 0 baud)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
              serial(-1, 9600 baud)\n",
         );
+    }
+
+    /// The board's storage (decision 80): 255 where nothing was written,
+    /// a line for each run of bytes a write changed and none for a write
+    /// that changes nothing, one opened twice is the same bytes, a run
+    /// longer than the runtime's piece of 32 is one line, and an erase.
+    const STORAGE: &str = "from board import storage\nimport board\n\
+        let memory = storage(64)\nlet again = board.storage(64)\n\
+        print(memory, memory.size, f\"{again}\", memory == again)\n\
+        print(memory.read(0, 4), len(memory.read(64, 0)))\n\
+        memory.write(2, [1, 2, 255, 3])\nmemory.write(2, [1, 2, 255, 3])\nmemory.write(3, [9])\n\
+        print(memory.read(0, 8))\n\
+        function keep(into: Storage, at: int, bytes: list[u8]) {\n    into.write(at, bytes)\n}\n\
+        keep(again, 10, [5, 6])\nprint(memory.read(8, 4))\n\
+        let zeros: list[u8] = [0] * 40\nmemory.write(20, zeros)\nprint(memory.read(58, 6))\n\
+        memory.erase()\nmemory.erase()\nprint(memory.read(0, 64) == [255] * 64)\n\
+        var spare: Storage or none = none\nprint(spare)\nspare = memory\nif spare is not none {\n    print(spare.size)\n}\n";
+
+    #[test]
+    fn the_storage_of_the_board_matches() {
+        let printed = interpreted(STORAGE);
+        let zeros = " 00".repeat(40);
+        assert_eq!(
+            printed,
+            format!(
+                "Storage(64) 64 Storage(64) true\n[255, 255, 255, 255] 0\nstorage 2 = 01 02\nstorage 5 = 03\nstorage 3 = 09\n\
+                 [255, 255, 1, 9, 255, 3, 255, 255]\nstorage 10 = 05 06\n[255, 255, 5, 6]\nstorage 20 ={zeros}\n\
+                 [0, 0, 255, 255, 255, 255]\nstorage 0 to 63 erased\nstorage 0 to 63 erased\ntrue\nnone\n64\n"
+            )
+        );
+        same_as_interpreter("storage", STORAGE);
+        no_collector_as_interpreter("storage", STORAGE);
+        // What is refused: a size the board does not keep, and bytes not
+        // wholly inside, each with its numbers.
+        let refused = "from board import storage\nlet memory = storage(8)\n\
+             try {\n    storage(0)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    storage(65537)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    memory.read(6, 3)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    memory.write(-1, [1])\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             print(memory.read(0, 1))\n";
+        let printed = interpreted(refused);
+        assert!(printed.starts_with(
+            "no: this board keeps 65536 bytes, so `storage` opens 1 to that many, and was asked for 0\n\
+             no: this board keeps 65536 bytes, so `storage` opens 1 to that many, and was asked for 65537\n\
+             no: 3 bytes at position 6 are not all inside the storage, which has 8 bytes: 0 to 7\n\
+             no: 1 bytes at position -1 are not all inside the storage, which has 8 bytes: 0 to 7\n[255]\n"
+        ), "{printed}");
+        same_as_interpreter("storage-refused", refused);
+        same_as_interpreter("storage-outside", "from board import storage\nlet memory = storage(8)\nmemory.write(8, [1])\n");
+        // A program with no storage asks the board for none.
+        let c = compile("print(1)\n").expect("it builds");
+        assert!(!c.contains("zeno_board_storage") && !c.contains("ZENO_STORAGE"));
+        // With a bench the bench reads the board: no lines (78.3).
+        let benched = "import bench\nfrom board import storage\nbench.advance(1 ms)\nlet memory = storage(4)\nmemory.write(0, [1, 2])\nmemory.erase()\nprint(memory.read(0, 2))\n";
+        assert_eq!(interpreted(benched), "[255, 255]\n");
+        same_as_interpreter("storage-bench", benched);
+    }
+
+    /// A board of its own with 8 bytes of storage, which says what it is
+    /// asked: the runtime reads before it writes, and writes only the
+    /// runs that differ. A header that keeps no storage stops the build
+    /// with words that name what it lacks.
+    #[test]
+    fn the_storage_of_a_board_of_its_own() {
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_STORAGE_BYTES 8\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static uint8_t my_cells[8] = {255, 255, 255, 255, 255, 255, 255, 255};\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count) {\n\
+                      \x20   for (size_t i = 0; i < count; i++) bytes[i] = my_cells[at + i];\n\
+                      }\n\
+                      static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t count) {\n\
+                      \x20   printf(\"cells %zu:\", at);\n\
+                      \x20   for (size_t i = 0; i < count; i++) { printf(\" %02x\", bytes[i]); my_cells[at + i] = bytes[i]; }\n\
+                      \x20   printf(\"\\n\");\n\
+                      }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-storage", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import storage\nlet memory = storage(8)\nmemory.write(1, [1, 2, 3])\nmemory.write(1, [1, 9, 3])\n\
+                      memory.erase()\nprint(memory.read(0, 4))\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("storage-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "cells 1: 01 02 03\ncells 2: 09\ncells 0: ff ff ff ff ff ff ff ff\n[255, 255, 255, 255]\n");
+        }
+        // The same header with no storage.
+        let without: String = header.lines().filter(|line| !line.contains("ZENO_STORAGE_BYTES")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES"), "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A board of its own whose serial port 1 is wired back to itself: what

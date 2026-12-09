@@ -22,6 +22,9 @@ pub const PINS: i64 = 64;
 /// the terminal (decision 46.6).
 pub const SERIALS: i64 = 4;
 
+/// How many bytes of storage the simulated board keeps (decision 80).
+pub const STORAGE_BYTES: i64 = 65_536;
+
 /// How many bits the converter of the simulated board counts with, and
 /// the voltage its largest count stands for (decision 47.3).
 pub const ANALOG_BITS: u32 = 12;
@@ -65,11 +68,21 @@ pub struct Board {
     /// For each analog pin the bench set (decision 78): the count its
     /// converter gives from then on, or -1 to read by its level.
     counts: [i64; PINS as usize],
+    /// The storage (decision 80), from the first `storage( )` on.
+    storage: Option<Kept>,
+}
+
+/// The bytes of the simulated board's storage, 255 where nothing was
+/// written, and the file named in the environment as `ZENO_STORAGE`, if
+/// one is, where they are kept from one run to the next.
+struct Kept {
+    bytes: Vec<u8>,
+    file: Option<std::ffi::OsString>,
 }
 
 impl Board {
     pub fn new() -> Board {
-        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize] }
+        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], storage: None }
     }
 
     /// What the register at `address` holds.
@@ -146,6 +159,100 @@ impl Board {
     pub fn ticker_restart(&mut self, ticker: i64, now: f64) {
         let period = self.tickers[ticker as usize].0;
         self.tickers[ticker as usize].1 = now + period;
+    }
+
+    /// Open the storage: the first time, its bytes are 255, and the
+    /// named file's where there is one. What is wrong with the file, if
+    /// anything is: the words of a `FileError`.
+    pub fn storage_open(&mut self) -> Result<(), String> {
+        if self.storage.is_some() {
+            return Ok(());
+        }
+        let mut bytes = vec![255u8; STORAGE_BYTES as usize];
+        // A page in the browser has no files: the bytes last for the run.
+        let file = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("ZENO_STORAGE").filter(|name| !name.is_empty()) };
+        let kept = Kept { bytes: Vec::new(), file: file.clone() };
+        self.storage = Some(kept);
+        if let Some(name) = &file {
+            match std::fs::read(name) {
+                Ok(read) => {
+                    let n = read.len().min(bytes.len());
+                    bytes[..n].copy_from_slice(&read[..n]);
+                }
+                // Not there: all 255, and made at the first write.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(format!("cannot read `{}`, the file named in ZENO_STORAGE", name.to_string_lossy())),
+            }
+        }
+        self.storage.as_mut().expect("just made").bytes = bytes;
+        Ok(())
+    }
+
+    /// `count` bytes of the storage from `at` on, all inside.
+    pub fn storage_read(&self, at: usize, count: usize) -> Vec<u8> {
+        self.storage.as_ref().map_or_else(|| vec![255; count], |kept| kept.bytes[at..at + count].to_vec())
+    }
+
+    /// Write the bytes from `at` on. Only the runs of them that differ
+    /// from what is there are written, and each is a line to print, as
+    /// a logic analyser on the chip's bus would show it; none with a
+    /// bench (78.3). Each run goes to the named file at once; the words
+    /// of a `FileError` when one could not, after every run is written.
+    pub fn storage_write(&mut self, at: usize, given: &[u8]) -> (Vec<String>, Option<String>) {
+        let mut lines = Vec::new();
+        let mut wrong = None;
+        let mut run: Option<usize> = None;
+        for i in 0..=given.len() {
+            let differs = i < given.len() && self.storage_read(at + i, 1)[0] != given[i];
+            match (differs, run) {
+                (true, None) => run = Some(i),
+                (false, Some(from)) => {
+                    if let Err(why) = self.storage_put(at + from, &given[from..i]) {
+                        wrong.get_or_insert(why);
+                    }
+                    if !bench_on() {
+                        let shown: Vec<String> = given[from..i].iter().map(|byte| format!(" {byte:02x}")).collect();
+                        lines.push(format!("storage {} ={}", at + from, shown.concat()));
+                    }
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+        (lines, wrong)
+    }
+
+    /// Every byte of the first `size` is 255 again: writes of 255, and a
+    /// line of its own (none with a bench).
+    pub fn storage_erase(&mut self, size: usize) -> (Option<String>, Option<String>) {
+        let mut wrong = None;
+        for at in (0..size).step_by(32) {
+            let piece = (size - at).min(32);
+            if self.storage_read(at, piece).iter().any(|byte| *byte != 255) {
+                if let Err(why) = self.storage_put(at, &[255; 32][..piece]) {
+                    wrong.get_or_insert(why);
+                }
+            }
+        }
+        ((!bench_on()).then(|| format!("storage 0 to {} erased", size - 1)), wrong)
+    }
+
+    /// The bytes go in at `at`, and to the named file at their place. A
+    /// file shorter than `at` is first made longer with 255.
+    fn storage_put(&mut self, at: usize, bytes: &[u8]) -> Result<(), String> {
+        let Some(kept) = self.storage.as_mut() else { return Ok(()) };
+        kept.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+        let Some(name) = kept.file.clone() else { return Ok(()) };
+        let wrong = || format!("cannot write `{}`, the file named in ZENO_STORAGE", name.to_string_lossy());
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&name).map_err(|_| wrong())?;
+        let end = file.seek(SeekFrom::End(0)).map_err(|_| wrong())? as usize;
+        if end < at {
+            file.write_all(&vec![255u8; at - end]).map_err(|_| wrong())?;
+        }
+        file.seek(SeekFrom::Start(at as u64)).map_err(|_| wrong())?;
+        file.write_all(bytes).map_err(|_| wrong())?;
+        Ok(())
     }
 
     /// The frequency the pin's PWM signal was made with, in hertz.

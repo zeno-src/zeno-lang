@@ -3132,6 +3132,99 @@ static int zeno_board_serial_read(int port) {
 }
 #endif /* ZENO_SERIAL_PORTS */
 
+#ifdef ZENO_STORAGE_PIECE
+/* The storage of the simulated board (decision 80): 65,536 bytes, all
+ * 255 at the start, as erased flash and a new EEPROM read, kept for the
+ * run. To keep them from one run to the next, name a file in the
+ * environment as ZENO_STORAGE: the bytes are then that file's, raw, from
+ * position 0, and 255 past its end, and each write goes to the file at
+ * once, at its place, so that a program that is stopped has kept what a
+ * chip would have kept. A file that is not there is made at the first
+ * write. A minimal build keeps the bytes for the run only. A chip with
+ * no header of its own that has less memory than that names fewer, as
+ * `-DZENO_STORAGE_BYTES=1024`. */
+#ifndef ZENO_STORAGE_BYTES
+#define ZENO_STORAGE_BYTES 65536
+#endif
+
+static uint8_t zeno_storage_kept[ZENO_STORAGE_BYTES];
+static bool zeno_storage_begun = false;
+#ifndef ZENO_MINIMAL
+static const char *zeno_program_environment(const char *name);
+/* The name of the file, copied out of the environment, or nothing. */
+static char zeno_storage_path[4096];
+/* What went wrong with the file at the last write, or NULL. */
+static const char *zeno_storage_wrong = NULL;
+#endif /* ZENO_MINIMAL */
+
+/* The bytes as they are at the start. NULL, or what is wrong with the
+ * file named. */
+static const char *zeno_storage_begin(void) {
+    if (zeno_storage_begun) return NULL;
+    zeno_storage_begun = true;
+    memset(zeno_storage_kept, 255, sizeof zeno_storage_kept);
+#ifndef ZENO_MINIMAL
+    const char *path = zeno_program_environment("ZENO_STORAGE");
+    if (path == NULL || path[0] == '\0') return NULL;
+    if (strlen(path) >= sizeof zeno_storage_path) return "the name of the file in ZENO_STORAGE is too long";
+    strcpy(zeno_storage_path, path);
+    errno = 0;
+    FILE *file = fopen(zeno_storage_path, "rb");
+    if (file == NULL) {
+        if (errno == ENOENT) return NULL; /* made at the first write */
+        return zeno_join(3, "cannot read `", zeno_storage_path, "`, the file named in ZENO_STORAGE");
+    }
+    size_t got = fread(zeno_storage_kept, 1, ZENO_STORAGE_BYTES, file);
+    bool failed = got < ZENO_STORAGE_BYTES && ferror(file) != 0;
+    (void)fclose(file);
+    if (failed) return zeno_join(3, "cannot read `", zeno_storage_path, "`, the file named in ZENO_STORAGE");
+#endif /* ZENO_MINIMAL */
+    return NULL;
+}
+
+static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count) {
+    memcpy(bytes, zeno_storage_kept + at, count);
+}
+
+/* In binary, so that no byte is turned into another. A file shorter than
+ * `at` is first made longer with 255, which is what it reads there. */
+static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t count) {
+    memcpy(zeno_storage_kept + at, bytes, count);
+#ifndef ZENO_MINIMAL
+    if (zeno_storage_path[0] == '\0') return;
+    errno = 0;
+    FILE *file = fopen(zeno_storage_path, "r+b");
+    if (file == NULL && errno == ENOENT) file = fopen(zeno_storage_path, "w+b");
+    bool done = file != NULL && fseek(file, 0, SEEK_END) == 0;
+    long end = done ? ftell(file) : -1;
+    done = done && end >= 0;
+    for (; done && (size_t)end < at; end++) done = fputc(255, file) != EOF;
+    done = done && fseek(file, (long)at, SEEK_SET) == 0 && fwrite(bytes, 1, count, file) == count;
+    if (file != NULL && fclose(file) != 0) done = false;
+    if (!done) zeno_storage_wrong = zeno_join(3, "cannot write `", zeno_storage_path, "`, the file named in ZENO_STORAGE");
+#endif /* ZENO_MINIMAL */
+}
+
+/* A line for each run of bytes a write changed, from the first of them,
+ * as a logic analyser on the chip's bus would show them, and one for an
+ * erase. None with a bench, which reads the board itself (78.3). */
+static void zeno_storage_show(size_t at, const uint8_t *bytes, size_t count) {
+#ifdef ZENO_BENCH
+    return;
+#endif /* ZENO_BENCH */
+    printf("storage %lu =", (unsigned long)at);
+    for (size_t i = 0; i < count; i++) printf(" %02x", bytes[i]);
+    printf("\n");
+}
+
+static void zeno_storage_show_erase(int64_t size) {
+#ifdef ZENO_BENCH
+    return;
+#endif /* ZENO_BENCH */
+    printf("storage 0 to %ld erased\n", (long)(size - 1));
+}
+
+#endif /* ZENO_STORAGE_PIECE */
 #ifdef ZENO_INTERRUPTS
 /* Nothing is wired to the simulated board, so the only edges an
  * interrupt can count are the ones the program drives itself, on a pin
@@ -4552,6 +4645,141 @@ static bool zeno_serial_has_byte(int64_t port) {
 }
 #endif /* ZENO_SERIAL_PORTS */
 
+#ifdef ZENO_STORAGE_PIECE
+/* ----------------------------------------------------------------- Storage
+ *
+ * `storage(64)`, `memory.read(at, count)`, `memory.write(at, bytes)` and
+ * `memory.erase()`, over the two functions of the board layer for its
+ * storage (see "The board" and docs/storage.md, decision 80). A board has
+ * one storage, so a `Storage` is how many bytes of it the program uses.
+ * Only a program that opens one keeps this part. */
+
+#ifndef ZENO_STORAGE_BYTES
+#error "this program keeps bytes with `storage`, and the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES and write zeno_board_storage_read and zeno_board_storage_write (docs/storage.md)"
+#endif
+
+static int64_t zeno_storage(int64_t size, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (size < 1 || size > ZENO_STORAGE_BYTES) {
+        zeno_fail("ValueError",
+                  zeno_join(4, "this board keeps ", zeno_str_int(ZENO_STORAGE_BYTES),
+                            " bytes, so `storage` opens 1 to that many, and was asked for ", zeno_str_int(size)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+#ifndef ZENO_BOARD
+    const char *wrong = zeno_storage_begin();
+#ifndef ZENO_MINIMAL
+    if (wrong != NULL) zeno_fail("FileError", wrong, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)wrong;
+#endif
+    (void)line;
+    (void)col;
+    return size;
+}
+
+/* `count` bytes from `at` on, and every one of them inside. */
+static void zeno_storage_inside(int64_t size, int64_t at, int64_t count, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (at < 0 || count < 0 || at > size || count > size - at) {
+        zeno_fail("IndexError",
+                  zeno_join(7, zeno_str_int(count), " bytes at position ", zeno_str_int(at),
+                            " are not all inside the storage, which has ", zeno_str_int(size), " bytes: 0 to ",
+                            zeno_str_int(size - 1)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)size;
+    (void)at;
+    (void)count;
+    (void)line;
+    (void)col;
+}
+
+static zeno_list *zeno_storage_read(int64_t size, int64_t at, int64_t count, int line, int col) {
+    zeno_storage_inside(size, at, count, line, col);
+    zeno_list *bytes = zeno_bytes_new(count);
+    if (count > 0) zeno_board_storage_read((size_t)at, ZENO_BYTES(bytes), (size_t)count);
+    bytes->len = count;
+    return bytes;
+}
+
+/* The bytes there are read first, and only the runs of them that differ
+ * are written: a cell of flash or EEPROM lasts a counted number of
+ * writes, and saving what did not change should cost none. */
+static void zeno_storage_put(int64_t at, const uint8_t *given, int64_t count) {
+    uint8_t there[32];
+    int64_t run = -1; /* where the bytes that differ begin, or none */
+    for (int64_t i = 0; i < count; i++) {
+        if (i % 32 == 0) {
+            int64_t piece = count - i < 32 ? count - i : 32;
+            zeno_board_storage_read((size_t)(at + i), there, (size_t)piece);
+        }
+        bool differs = there[i % 32] != given[i];
+        if (differs && run < 0) run = i;
+        if (!differs && run >= 0) {
+            zeno_board_storage_write((size_t)(at + run), given + run, (size_t)(i - run));
+#ifndef ZENO_BOARD
+            zeno_storage_show((size_t)(at + run), given + run, (size_t)(i - run));
+#endif
+            run = -1;
+        }
+    }
+    if (run >= 0) {
+        zeno_board_storage_write((size_t)(at + run), given + run, (size_t)(count - run));
+#ifndef ZENO_BOARD
+        zeno_storage_show((size_t)(at + run), given + run, (size_t)(count - run));
+#endif
+    }
+}
+
+#ifndef ZENO_BOARD
+/* A write to the file named in ZENO_STORAGE that failed. */
+static void zeno_storage_written(int line, int col) {
+#ifndef ZENO_MINIMAL
+    const char *wrong = zeno_storage_wrong;
+    zeno_storage_wrong = NULL;
+    if (wrong != NULL) zeno_fail("FileError", wrong, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+}
+#endif
+
+static void zeno_storage_write(int64_t size, int64_t at, zeno_list *bytes, int line, int col) {
+    zeno_storage_inside(size, at, bytes->len, line, col);
+    zeno_storage_put(at, ZENO_BYTES(bytes), bytes->len);
+#ifndef ZENO_BOARD
+    zeno_storage_written(line, col);
+#endif
+}
+
+/* Every byte of it is 255 again: writes of 255. */
+static void zeno_storage_erase(int64_t size, int line, int col) {
+    static const uint8_t erased[32] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                       255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                       255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    uint8_t there[32];
+    for (int64_t at = 0; at < size; at += 32) {
+        size_t piece = size - at < 32 ? (size_t)(size - at) : 32;
+        zeno_board_storage_read((size_t)at, there, piece);
+        if (memcmp(there, erased, piece) != 0) zeno_board_storage_write((size_t)at, erased, piece);
+    }
+#ifndef ZENO_BOARD
+    zeno_storage_show_erase(size);
+    zeno_storage_written(line, col);
+#endif
+    (void)line;
+    (void)col;
+}
+
+/* A storage as `print` shows it. */
+static const char *zeno_str_storage(int64_t size) {
+    return zeno_join(3, "Storage(", zeno_str_int(size), ")");
+}
+
+#endif /* ZENO_STORAGE_PIECE */
 /* ------------------------------------------------------------- Analog pins
  *
  * `analog_pin(0)`, `sensor.voltage()`, `sensor.count()` and

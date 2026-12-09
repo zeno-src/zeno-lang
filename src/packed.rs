@@ -342,7 +342,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool) -> Made {
     if set_bytes {
         let _ = writeln!(
             methods,
-            "    function set_bytes(self, b: list[u8]) -> bool {{\n        if len(b) != {size} {{\n            return false\n        }}\n        let v = {at}(b, 0)"
+            "    function set_bytes(self, bytes: list[u8]) -> bool {{\n        if len(bytes) != {size} {{\n            return false\n        }}\n        let v = {at}(bytes, 0)"
         );
         for (name, part) in &layout.fields {
             match part {

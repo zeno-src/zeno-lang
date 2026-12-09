@@ -24,6 +24,9 @@
  * `serial(1, ...)` is UART1 (pins PD2 and PD3) and `serial(2, ...)` is
  * UART2 (PG0 and PG1).
  *
+ * The storage is 256 bytes kept in memory, which do not outlast a
+ * reset (see "Storage" below).
+ *
  * There is no analog pin, PWM pin or interrupt here yet: a program
  * that asks for one is not built for this board. */
 
@@ -174,6 +177,35 @@ static bool zeno_board_serial_ready(int port) {
 
 static int zeno_board_serial_read(int port) {
     return board_uart_next(board_uarts[port]);
+}
+
+/* ----------------------------------------------------------------- Storage */
+
+/* 256 bytes, kept in memory: they do NOT outlast a reset. QEMU does not
+ * emulate this chip's flash controller, so this is here only so that a
+ * program with `storage` runs on the emulated chip (decision 80). A
+ * real board writes its flash or its EEPROM in these two functions,
+ * erasing a page first where the chip needs it: docs/storage.md. */
+#define ZENO_STORAGE_BYTES 256
+
+static uint8_t board_storage[ZENO_STORAGE_BYTES];
+static bool board_storage_begun = false;
+
+/* Never written, a byte reads 255, as erased flash does. */
+static void board_storage_begin(void) {
+    if (board_storage_begun) return;
+    board_storage_begun = true;
+    for (size_t i = 0; i < ZENO_STORAGE_BYTES; i++) board_storage[i] = 255;
+}
+
+static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count) {
+    board_storage_begin();
+    for (size_t i = 0; i < count; i++) bytes[i] = board_storage[at + i];
+}
+
+static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t count) {
+    board_storage_begin();
+    for (size_t i = 0; i < count; i++) board_storage[at + i] = bytes[i];
 }
 
 /* ------------------------------------------- Printing, reading, stopping */
