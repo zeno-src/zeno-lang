@@ -310,7 +310,7 @@ const Z = (function () {
     Hz: ["frequency", 1], kHz: ["frequency", 1e3], MHz: ["frequency", 1e6],
     uV: ["voltage", 1], mV: ["voltage", 1e3], V: ["voltage", 1e6], kV: ["voltage", 1e9],
     uA: ["current", 1], mA: ["current", 1e3], A: ["current", 1e6],
-    ohm: ["resistance", 1], kohm: ["resistance", 1e3], Mohm: ["resistance", 1e6],
+    mohm: ["resistance", 1e-3], ohm: ["resistance", 1], kohm: ["resistance", 1e3], Mohm: ["resistance", 1e6],
     mW: ["power", 1], W: ["power", 1e3], kW: ["power", 1e6],
     J: ["energy", 1], Wh: ["energy", 3600], kWh: ["energy", 3600e3],
     degC: ["temperature in Celsius", 1], K: ["temperature in kelvin", 1],

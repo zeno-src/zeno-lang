@@ -769,7 +769,7 @@ class Z {
     units("frequency", ["Hz", 1, "kHz", 1e3, "MHz", 1e6]);
     units("voltage", ["uV", 1, "mV", 1e3, "V", 1e6, "kV", 1e9]);
     units("current", ["uA", 1, "mA", 1e3, "A", 1e6]);
-    units("resistance", ["ohm", 1, "kohm", 1e3, "Mohm", 1e6]);
+    units("resistance", ["mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6]);
     units("power", ["mW", 1, "W", 1e3, "kW", 1e6]);
     units("energy", ["J", 1, "Wh", 3600, "kWh", 3600e3]);
     units("temperature in Celsius", ["degC", 1]);

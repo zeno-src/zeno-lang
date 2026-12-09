@@ -641,7 +641,7 @@ static class Z
         add("frequency", "Hz", 1, "kHz", 1e3, "MHz", 1e6);
         add("voltage", "uV", 1, "mV", 1e3, "V", 1e6, "kV", 1e9);
         add("current", "uA", 1, "mA", 1e3, "A", 1e6);
-        add("resistance", "ohm", 1, "kohm", 1e3, "Mohm", 1e6);
+        add("resistance", "mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6);
         add("power", "mW", 1, "W", 1e3, "kW", 1e6);
         add("energy", "J", 1, "Wh", 3600, "kWh", 3600e3);
         add("temperature in Celsius", "degC", 1);
