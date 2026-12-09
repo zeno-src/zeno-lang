@@ -158,6 +158,30 @@ taken off. \verb|byte| and \verb|short| say less: how long is a
 \verb|short|? (Decision 2.8.)
 \end{why}
 
+\subsection{Any number of bits}
+
+A field of a register is often three bits, or twelve. \verb|u1| to
+\verb|u63| are sizes as \verb|u8| is (new in 0.13): \verb|u3(n)|
+checks that \verb|n| fits in three bits, \verb|u3.wrap(n)| keeps the
+low three, and \verb|u3.max| is 7. Each is a type anywhere a
+\verb|u8| is:
+
+\begin{zeno}[file=sizes.zeno]
+let mode: u3 = 5
+let channel: u12 = 4000
+print(mode, channel, u3.max, u12.max, u3.wrap(9))
+let asked = 8
+try {
+    print(u3(asked))
+} except OverflowError as e {
+    print(e.message)
+}
+\end{zeno}
+
+A file that declares a \verb|u12| of its own means its own, as always.
+Only sizes with no sign are added: \verb|i8|, \verb|i16| and
+\verb|i32| stay the signed ones.
+
 \subsection{Arithmetic gives an int}
 
 Sums, products, shifts and the rest on sized numbers give an
@@ -354,6 +378,12 @@ around a sum cuts it to 64 bits instead, which is what a hash means.
 \verb|raises OverflowError|; \verb|int(x)| goes back and fails past
 \verb|int.max|.
 
+One way back cannot fail, and is not counted as failing:
+\verb|int(h & 0xffff)| and \verb|int(h >> 8)|, with the mask or the
+shift written out, are always below \verb|int.max|, so a function with
+only such lines need not say \verb|raises OverflowError| (new in
+0.13).
+
 A number written beside a \verb|u64|, as in \verb|h * 3| or
 \verb|h > 1000|, becomes one. An \verb|int| value beside it is
 refused:
@@ -417,6 +447,71 @@ try {
 }
 \end{zeno}
 
+\section{A class whose bytes are promised}
+
+The frame above is built and read with shifts and masks by hand. A
+\verb|packed class| is written as the sensor's data sheet draws the
+frame, and Zeno writes the shifts (new in 0.13):
+
+\begin{zeno}[file=packed.zeno]
+packed class Frame high first {
+    start: u8 = 0x02
+    reading: u16
+    check: u8
+}
+
+packed class Control low first {
+    enable: bool
+    mode: u3
+    spare: u4 = 0
+}
+
+let frame = Frame(reading = 931, check = 0x08)
+print(frame.bytes(), Frame.size)
+
+let back = Frame.from_bytes([0x02, 0x03, 0xA3, 0x08])
+if back is not none {
+    print(back.reading)
+}
+print(Frame.from_bytes([1, 2]))
+
+let control = Control(enable = true, mode = 5)
+print(f"{control.number():02x}", Control.from_number(0x0b).mode)
+\end{zeno}
+
+The fields follow each other in the order written, with no gaps. The
+class says which end comes first, and there is no default:
+\verb|high first| puts the first field in the highest bits and sends
+the highest byte first, as a protocol's page draws a frame;
+\verb|low first| puts it in the lowest bits, as a register is drawn
+from bit 0. A packed class gives \verb|bytes()|, \verb|X.from_bytes|,
+which is \verb|none| when the list is not \verb|X.size| bytes long,
+\verb|X.size|, and for a class of 8, 16, 32 or 64 bits \verb|number()|
+and \verb|X.from_number|, which is what a register reads and writes.
+
+A field is a whole number of a size, a \verb|bool| (one bit), a
+\verb|list[u8, N]|, or another packed class, which keeps its own
+order: a frame high first can carry a check low first. Bits that are
+not a whole number of bytes are refused, with the number of bits left
+over, and a field for them is written by hand: padding is never
+guessed.
+
+\begin{zeno}[fails=yes]
+packed class Status low first {
+    ready: bool
+    mode: u3
+}
+\end{zeno}
+
+\begin{why}
+C's bit fields leave the order of the bits and the gaps between
+fields to each compiler, so a struct laid over a frame is right on one
+machine and wrong on the next. A packed class promises the bytes, not
+the memory: it is an ordinary class with two functions that shift and
+mask, written by the compiler in plain Zeno, so it means the same in
+every engine, build and target. (Chapter 72 of the decisions.)
+\end{why}
+
 \begin{summary}
 Whole numbers can be written in \verb|0x|, \verb|0b| and \verb|0o|.
 \verb|&|, \verb!|!, \verb|^|, \verb|~|, \verb|<<| and \verb|>>| work
@@ -431,7 +526,9 @@ meets a \verb|float| value without \verb|f32( )| or \verb|float( )|.
 \verb|u64| holds 64 bits with no sign; its sums stay \verb|u64| and
 are checked, \verb|u64.wrap| cuts them instead, and it meets only a
 \verb|u64| or a written number. \verb|u8.max|, \verb|int.min| and
-the rest are the ends of each type.
+the rest are the ends of each type. \verb|u1| to \verb|u63| are sizes
+of any number of bits. A \verb|packed class| promises its bytes, in
+the order it says.
 \end{summary}
 
 \begin{tryit}
@@ -444,5 +541,8 @@ the rest are the ends of each type.
   \verb|>>|.
 \item Change the checksum in the frame example to an exclusive or of
   the bytes. Does it still need \verb|wrap|? Why not?
+\item Write the first byte of an IPv4 header, a \verb|u4| version and
+  a \verb|u4| length, as a packed class \verb|high first|, and check
+  that version 4 and length 5 give \verb|0x45|.
 \end{enumerate}
 \end{tryit}

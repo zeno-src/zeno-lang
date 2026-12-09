@@ -21,6 +21,8 @@ Command & Does \\
 \verb|zeno fetch| & get the packages a program needs \\
 \verb|zeno search|, \verb|zeno publish| & look through the registry of
   packages, and put one of yours in it \\
+\verb|zeno repl| & type Zeno a line at a time, each line run as it is
+  typed (new in 0.10) \\
 \verb|zeno lsp| & the language server, which an editor starts \\
 \verb|zeno tokens|, \verb|parse|, \verb|join|, \verb|bytecode| & show what the compiler sees \\
 \verb|zeno --version|, \verb|zeno --help| & the version, and a list of all this \\
@@ -125,6 +127,100 @@ formatter only decides spaces and indents between tokens it leaves
 alone, it cannot change what a program means. (Decisions 9.1 to 9.9.)
 \end{why}
 
+\section{A line at a time: zeno repl}
+
+\verb|zeno repl| runs each line as soon as it is typed. It is for
+trying a function, seeing what a value is, or finding out what a part
+of the library does, without writing a file first. At a terminal it
+writes \verb|> | before each line, and \verb|. | while an entry of
+several lines is open. Here the lines come from a file, which is the
+same thing without the prompts:
+
+\begin{zeno}[file=session.txt, cmd=zeno repl < {file}]
+1 + 2
+let names = ["Ada", "Bo"]
+names
+function greet(name: str) -> str {
+    return f"Hi {name}"
+}
+
+greet("Ada")
+import math
+math.sqrt(2.0)
+\end{zeno}
+
+A line that leaves no bracket open is an \emph{entry}, and runs at
+once. A line that leaves a \verb|{|, a \verb|(| or a \verb|[| open
+begins an entry of several lines, which ends at the first empty line
+once the brackets are closed. An entry that is an expression shows its
+value as a list shows its items, so a text has its quotes, and
+\verb|none| shows nothing. The end of the input ends the REPL: Ctrl-D,
+or Ctrl-Z and Enter on Windows.
+
+Each entry is checked together with every entry kept before it, by the
+same checker \verb|zeno run| uses. An entry with a mistake leaves
+nothing behind. An error while an entry runs is shown, and the REPL
+goes on, keeping what the entry did before the error.
+
+\subsection{The one rule where it differs from a file}
+
+A name declared again takes the place of the old one for every entry
+after it. A function entered before goes on meaning the old one, since
+that is what it was checked against:
+
+\begin{zeno}[file=again.txt, cmd=zeno repl < {file}]
+let rate = 2
+function cost(n: int) -> int {
+    return n * rate
+}
+
+let rate = 3
+cost(10)
+rate
+\end{zeno}
+
+In a file, \verb|rate| declared twice at the top is a mistake. A
+function can also call only what was entered before it, so two
+functions that call each other go in one entry.
+
+\begin{why}
+Each line of a REPL is seen before the next is written, so a name
+cannot wait for the rest of the file to be known. Keeping what was
+checked as it was checked is the reading that never changes the
+meaning of an entry already run. (Decisions 67.25 to 67.31.)
+\end{why}
+
+\section{Stepping through the lines: --debug}
+
+\verb|zeno build --debug| writes a program that a debugger steps
+through a line of the \verb|.zeno| file at a time: gdb on a computer,
+and gdb with QEMU or a probe on a board. Without the flag a build
+writes the C it always wrote, to the byte. With it, two things change:
+the C carries a \verb|#line| mark in front of each statement, naming
+the \verb|.zeno| file and its line, and the C compiler is asked for
+\verb|-g -Og| in place of \verb|-O2|. What the program prints, and the
+checks it has, are those of the build without the flag; it goes with
+\verb|--release|, \verb|--fast| and \verb|--minimal| too.
+
+\begin{zenofrag}[lang=shell]
+$ zeno build --debug blink.zeno
+$ gdb -q ./blink
+(gdb) break blink.zeno:10
+(gdb) run
+Breakpoint 1, zeno_program () at blink.zeno:10
+10          count = count + twice(i)
+(gdb) print z_i
+$1 = 0
+(gdb) step
+z_twice (z_n=0) at blink.zeno:3
+3       function twice(n: int) -> int {
+\end{zenofrag}
+
+A name of the program is the name in the C with \verb|z_| in front:
+\verb|i| is \verb|z_i|, \verb|twice| is \verb|z_twice|, and a function
+of the module \verb|shapes| is \verb|z_shapes_area|. The statements at
+the top of a file are in a C function called \verb|zeno_program|.
+
 \section{Seeing what the compiler sees}
 
 Four commands show a program at each stage of the compiler. They are
@@ -165,7 +261,17 @@ you save, jumps to where a name was declared, and shows a name's type
 when you rest on it. Resting on a field or a method says what it is
 too: on the \verb|x| of \verb|p.x|, \verb|x: int|, and on
 \verb|queue.put|, what \verb|put| takes and gives. What it underlines is exactly what
-\verb|zeno check| would print, because it runs the same checker. VS
+\verb|zeno check| would print, because it runs the same checker.
+
+Since 0.10 it also completes what is being typed, and knows every use
+of a name. After \verb|p.| it offers the fields and methods of
+\verb|p|'s class; after \verb|shapes.|, what the module gives; and
+anywhere else, the names that can stand there, nearest first. ``Find
+all references'' lists every place a name is used, in every file of
+the program, and ``rename symbol'' renames it in all of them, refusing
+a new name that would mean something else somewhere. Each answer comes
+from the checker, so a parameter called \verb|count| is never mistaken
+for a variable of the same name further out. VS
 Code, Neovim, Helix, Zed and Emacs all speak the protocol.
 
 The \verb|editors| folder of the Zeno repository has what each editor
@@ -204,8 +310,12 @@ on the \verb|PATH| (\hyperref[ch-getting-zeno]{Getting Zeno}).
 both report every mistake they are sure of. \verb|zeno format| lays a
 file out the one way, changing only spaces. \verb|tokens|,
 \verb|parse|, \verb|join| and \verb|bytecode| show the compiler's view.
-\verb|zeno lsp| brings the checker and the formatter into any editor
-that speaks the Language Server Protocol.
+\verb|zeno repl| runs a line at a time, and a name declared again
+takes the old one's place for the entries after it.
+\verb|zeno build --debug| lets gdb step through the \verb|.zeno| file.
+\verb|zeno lsp| brings the checker, the formatter, completion, every
+use of a name and renaming into any editor that speaks the Language
+Server Protocol.
 \end{summary}
 
 \begin{tryit}
@@ -217,5 +327,10 @@ that speaks the Language Server Protocol.
 \item Run \verb|zeno parse| on \verb|a or b and c|, and on
   \verb|not a == b|. What does each tree say about which goes first?
 \item Set up your editor, make a mistake, and watch it underlined.
+\item In \verb|zeno repl|, declare \verb|let x = 1|, a function that
+  gives \verb|x|, and then \verb|let x = "one"|. What does the function
+  give now, and why?
+\item Build a program of two functions with \verb|--debug|, and use
+  gdb's \verb|step| and \verb|finish| to go into one and back.
 \end{enumerate}
 \end{tryit}
