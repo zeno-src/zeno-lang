@@ -23216,3 +23216,19 @@ differently (`tools/same.py`: all 7650 the same); the test
 `with_no_collector_an_enum_value_that_carries_values_has_one_owner`
 runs it with no collector against `zeno run`.
 
+
+### 77.2 `mohm`, and the module a name belongs to
+
+`mohm` is a thousandth of an ohm, written as SI writes it, beside
+`Mohm`; `ohm` stays the unit the others are counted from, so no program
+that uses ohms changes. It is a row in `units.rs` (the checker, both
+engines, C and LLVM) and in each of the thirteen runtimes of the
+targets, which convert by name. `A * mohm` gives volts through the
+plain unit, as `A * kohm` does. `tools/targets/edge-units-mohm.zeno`
+tries it on every target.
+
+A name that is not defined, and that a part of Zeno's library written
+in Zeno declares (`clamp` of `math`, `every` of `tasks`: the names of
+`library.rs`), is named with its module, and with `import` in front
+when the file has not imported it. The modules written in Rust (`time`,
+`board`, `program`) are left out: their names are not in one list.

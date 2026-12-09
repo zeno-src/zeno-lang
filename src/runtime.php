@@ -495,7 +495,7 @@ final class Z {
         "Hz" => ["frequency", 1.0], "kHz" => ["frequency", 1e3], "MHz" => ["frequency", 1e6],
         "uV" => ["voltage", 1.0], "mV" => ["voltage", 1e3], "V" => ["voltage", 1e6], "kV" => ["voltage", 1e9],
         "uA" => ["current", 1.0], "mA" => ["current", 1e3], "A" => ["current", 1e6],
-        "ohm" => ["resistance", 1.0], "kohm" => ["resistance", 1e3], "Mohm" => ["resistance", 1e6],
+        "mohm" => ["resistance", 1e-3], "ohm" => ["resistance", 1.0], "kohm" => ["resistance", 1e3], "Mohm" => ["resistance", 1e6],
         "mW" => ["power", 1.0], "W" => ["power", 1e3], "kW" => ["power", 1e6],
         "J" => ["energy", 1.0], "Wh" => ["energy", 3600.0], "kWh" => ["energy", 3600e3],
         "degC" => ["temperature in Celsius", 1.0], "K" => ["temperature in kelvin", 1.0],

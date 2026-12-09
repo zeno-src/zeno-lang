@@ -8591,9 +8591,24 @@ impl Checker {
                                 "False" | "FALSE" => Some("false"),
                                 _ => None,
                             };
-                            match zeno {
-                                Some(zeno) => self.error(format!("`{name}` is not defined. Zeno spells it `{zeno}`"), span),
-                                None => self.error(format!("`{name}` is not defined"), span),
+                            // A name that a module of Zeno's library has,
+                            // as `clamp` of `math`.
+                            let module = crate::library::PARTS.iter().find(|part| part.names.contains(&name.as_str()));
+                            match (zeno, module) {
+                                (Some(zeno), _) => self.error(format!("`{name}` is not defined. Zeno spells it `{zeno}`"), span),
+                                (None, Some(part)) => {
+                                    let module = part.module;
+                                    // A part written in Zeno is joined in under
+                                    // its full names, as `tasks.every`.
+                                    let imported = matches!(env.get(module).map(|variable| variable.ty), Some(Ty::Module(_)))
+                                        || env.get(&format!("{module}.{name}")).is_some();
+                                    let how = match imported {
+                                        true => format!("write `{module}.{name}`"),
+                                        false => format!("`import {module}`, then write `{module}.{name}`"),
+                                    };
+                                    self.error(format!("`{name}` is not defined. The module `{module}` has one: {how}"), span)
+                                }
+                                (None, None) => self.error(format!("`{name}` is not defined"), span),
                             }
                         }
                     },
@@ -13863,6 +13878,14 @@ try {
     #[test]
     fn names_must_exist() {
         assert_eq!(error("print(missing)"), "`missing` is not defined");
+        assert_eq!(
+            error("print(clamp(3, 0, 2))"),
+            "`clamp` is not defined. The module `math` has one: `import math`, then write `math.clamp`"
+        );
+        assert_eq!(
+            error("import math\nprint(clamp(3, 0, 2))"),
+            "`clamp` is not defined. The module `math` has one: write `math.clamp`"
+        );
         assert_eq!(error("x = 1"), "`x` is not declared. Create it with `let` or `var` first");
         assert_eq!(error("let x = 1\nlet x = 2"), "`x` is already declared in this block");
         assert_eq!(error("if true {\n let inner = 1\n}\nprint(inner)"), "`inner` is not defined");

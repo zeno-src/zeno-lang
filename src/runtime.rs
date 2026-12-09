@@ -636,6 +636,7 @@ mod z {
             "uA" => ("current", 1.0),
             "mA" => ("current", 1e3),
             "A" => ("current", 1e6),
+            "mohm" => ("resistance", 1e-3),
             "ohm" => ("resistance", 1.0),
             "kohm" => ("resistance", 1e3),
             "Mohm" => ("resistance", 1e6),

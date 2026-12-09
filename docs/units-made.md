@@ -22,7 +22,7 @@ The reasons for each choice are in chapter 43 of
 | Write | Gives | For example |
 |---|---|---|
 | voltage `*` current | power | `5 V * 2 A` is `10 W` |
-| current `*` resistance | voltage | `2 mA * 4.7 kohm` is `9.4 V` |
+| current `*` resistance | voltage | `2 mA * 4.7 kohm` is `9.4 V`; a shunt, `10 A * 5 mohm`, is `0.05 V` |
 | power `*` time | energy | `5 W * 2 h` is `36000 J` |
 | voltage `/` current | resistance | `5 V / 2 mA` is `2500 ohm` |
 | voltage `/` resistance | current | `12 V / 4.7 kohm` is about `0.00255 A` |
