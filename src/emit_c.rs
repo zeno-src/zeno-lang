@@ -17325,6 +17325,12 @@ print(maybe)
         if let (Some(hundred), Some(thousands)) = (most("turns_wanted = 100"), most("turns_wanted = 10000")) {
             assert_eq!(hundred, thousands, "the loop's memory grows with its turns");
         }
+        // Nor on a pass that waits: the loop walks its list by index,
+        // and never copies it (a `for` over it would).
+        let c = compile_no_collector(board).expect("it builds");
+        let start = c.find("static void z_tasks_run(void) {").expect("the loop is there");
+        let body = &c[start..start + c[start..].find("\n}\n").expect("it ends")];
+        assert!(!body.contains("zeno_list_copy") && !body.contains("zeno_alloc"), "the loop makes something:\n{body}");
         // Tasks made once and started again; a `stop()` with no run
         // going does nothing.
         same_as_interpreter(
