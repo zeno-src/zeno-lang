@@ -616,6 +616,7 @@ mod tests {
                      out.write(\"one\\n\")\n    }}\n    let source = files.read_from(\"{at}/pieces.txt\")\n    \
                      assert source.read_line() == \"one\"\n}}\n"
                 ),
+                "ZENO_WHOLE_CLOCK" => "import tasks\nfunction done() {\n}\ntest \"a task\" {\n    tasks.after(0 ms, done)\n    tasks.run()\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

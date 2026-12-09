@@ -1625,6 +1625,21 @@ impl Lowerer {
                 out.push(Stmt::Fatal { message: format!("`{name}` does not take a named argument `{}`", names[0]), line: at });
                 return Ok(Expr::None);
             }
+            // The whole clock and sleep of library/tasks.zeno, written
+            // from `time.now` and `time.sleep`, which every target has
+            // (decision 73): `int(time.now() / 1 us)`, and
+            // `time.sleep(n us)`. A counter truncates, and never goes back.
+            if name == "time.micros" && values.is_empty() {
+                let now = Expr::CallBuiltin { name: "time.now".to_string(), args: Vec::new(), line: at };
+                let one = Expr::Rt { name: "unit", args: vec![Expr::Int(1), Expr::Text("us".to_string())], line: at };
+                let ratio = Expr::Rt { name: "div", args: vec![now, one], line: at };
+                return Ok(Expr::CallBuiltin { name: "int".to_string(), args: vec![ratio], line: at });
+            }
+            if let ("time.sleep_micros", [value]) = (name.as_str(), values.as_slice()) {
+                let value = self.expr(value, out)?;
+                let time = Expr::Rt { name: "unit", args: vec![value, Expr::Text("us".to_string())], line: at };
+                return Ok(Expr::CallBuiltin { name: "time.sleep".to_string(), args: vec![time], line: at });
+            }
             // `u3(n)` and `u3.wrap(n)`: a size no runtime has by name is
             // written out here, for every target (decision 72.2).
             let (size, wraps) = match name.strip_suffix(".wrap") {

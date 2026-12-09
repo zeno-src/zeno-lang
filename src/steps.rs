@@ -324,7 +324,8 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
         Stmt { kind: StmtKind::While { condition: Expr { kind: ExprKind::Bool(true), span }, body: chain }, span },
         give(call("tasks.over", Vec::new(), span), span),
     ];
-    let ms = named("ms", span);
+    // The loop of `tasks` counts in whole microseconds (decision 73).
+    let ms = named("int", span);
     let method = Function {
         span,
         name: step.clone(),
@@ -357,7 +358,7 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
     };
 
     // `function blink(period: ms) -> tasks.Task { let made = blink..task(period, 0, 0)
-    //  return tasks.steps(function(now: ms, going: bool) -> ms { return made.step(now, going) }) }`
+    //  return tasks.steps(function(now: int, going: bool) -> int { return made.step(now, going) }) }`
     let mut wrapper_names: HashSet<String> = params.iter().map(|name| name.to_string()).collect();
     wrapper_names.insert("now".to_string());
     wrapper_names.insert("going".to_string());

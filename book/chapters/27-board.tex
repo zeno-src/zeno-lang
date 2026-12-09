@@ -557,6 +557,15 @@ One with an interrupt needs three: \verb|zeno_board_interrupt|,
 \verb|zeno_board_edges| and \verb|zeno_board_edges_wait|. Only a program that uses them calls them, so a header
 with four still builds every other program.
 
+A clock under a chip is a whole number, and on a chip with no float
+unit a \verb|double| costs a call for every sum. So a header may give
+its clock whole instead: \verb|#define ZENO_BOARD_MICROS|, with
+\verb|zeno_board_micros()|, the microseconds since the reset, and
+\verb|zeno_board_sleep_micros(us)|. Such a header gives that pair and
+not \verb|zeno_board_now| and \verb|zeno_board_sleep|, which the
+runtime then makes from it. The loop of \verb|tasks| counts in the
+whole microseconds (\hyperref[ch-tasks]{Tasks That Take Turns}).
+
 The simulated board is these four, written for a computer. For a real
 microcontroller they are written once, over the vendor's library, in a
 header, and the C compiler is told where it is.
