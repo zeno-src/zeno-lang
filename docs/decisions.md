@@ -23087,3 +23087,144 @@ theirs, where it said "there is no target ``"; and the list of targets
 in "there is no target `cobol`" names each once in quotes, where each
 was in two.
 
+
+## 76. A board for the Arduino UNO Q
+
+Partha has an Arduino UNO Q, and its microcontroller is the first chip
+Zeno is to run on that is not emulated. The UNO Q has two halves: a
+Linux computer (a Qualcomm QRB2210) and an STM32U585 (an ARM
+Cortex-M33 with a float unit, 2 MB of flash, 768 KB of RAM). This
+chapter is about the second. `boards/arduino-uno-q` is a folder like
+`boards/lm3s6965evb` (chapter 51): `zeno.board`, `board.h`,
+`startup.c`, `link.ld`. Nothing in the compiler or the runtime
+changed: a program that does not name the board builds as before.
+(Chapter 75 is held for the part being built on `next-0.16.0`.)
+
+### 76.1 The microcontroller, and not the Linux side
+
+**The rule.** The board is the STM32U585. The QRB2210 is a computer
+with Debian on it, and Zeno already runs there as on any Linux
+computer, `board` simulated.
+
+**Why.** The microcontroller is the half a firmware engineer means by
+"run on the board", and the half nothing in Zeno has run on yet.
+
+### 76.2 Pins are the chip's: 16 times the port, plus the bit
+
+**The rule.** PA0 is 0, PB0 is 16, and so to PI15, 143. The header's
+Arduino names (D0 to D21, A0 to A5) are a table in `board.h` and in
+[`board-uno-q.md`](board-uno-q.md). The LED, pin 13 to every Zeno
+program, is the green of the first RGB LED (PH11), and `led.on()`
+lights it although that LED is lit by a low pin. The six colours of
+the two RGB LEDs, as plain pins 122 to 127, are lit by a low pin.
+
+**Why.** Arduino's numbers cover only the header. The chip's reach
+every pin a program on this board may want (the LEDs, the LED matrix
+on port F, the pins of the board's other connectors) with one rule,
+and they are the numbers of the data sheet and of
+`boards/lm3s6965evb`. Pin 13 is PA13 by the rule, which is one of the
+two pins the Linux side programs the chip through: no program may
+touch it, so giving its number to the LED takes nothing away. Arduino's
+D13 is a plain pin of the header, and taking it for the LED would.
+`led.on()` is what the program means, so the LED's sense is the
+board's business; a plain pin is a level, so `on()` is high.
+
+### 76.3 `print` goes to the Linux side
+
+**The rule.** `serial(0, ...)` is LPUART1 (PG7, PG8), which is wired
+to the QRB2210, where it is `/dev/ttyHS1`. `print`, warnings and the
+message of an error go there, at 115200 baud until the program opens
+port 0 at another speed. `serial(1, ...)` is USART1 on D1/D0 and
+`serial(2, ...)` is USART3 on D21/D20. Each is 8N1 with the chip's
+8-byte queue on, and a byte that finds the queue full is dropped
+without stopping the port. PG6, the port's "ready to receive" to the
+Linux side, is held low.
+
+**Why.** The UNO Q has no USB serial port of its own on the
+microcontroller: Arduino's own `Monitor` goes over this wire. Reading
+it needs nothing but the board. The other two ports need a USB serial
+adapter on the header pins. Arduino runs this wire at 1 Mbit/s for its
+router; 115200 is what every terminal starts at, and what
+`examples/console.zeno` opens. The queue is on because the chip has
+one, and it gives a program that reads now and then 8 bytes of room.
+Past that a byte is lost either way; stopping the port on an overrun
+(the chip's default) would also lose every byte after it, until
+something cleared the fault.
+
+### 76.4 The clock stays at 4 MHz
+
+**The rule.** The chip runs on its own oscillator (MSIS) at 4 MHz, as
+it starts after a reset. No PLL, no change of the core's voltage, no
+wait in reading flash. SysTick interrupts once a millisecond and the
+board gives `ZENO_BOARD_MICROS` (chapter 73); the milliseconds are a
+64-bit count read with interrupts held off, so the clock never goes
+back.
+
+**Why.** The first run on a real chip should touch as few registers as
+it can: a wrong PLL setting stops the chip with nothing to show, and
+4 MHz is plenty for blink, print and a console. The speed is one
+number in `startup.c` and `board.h`, and a later change. The
+oscillator is trimmed in the factory to well within what a UART
+needs; the crystal of 32 kHz on the board could trim it further.
+
+### 76.5 Only the first 192 KB of RAM
+
+**The rule.** `link.ld` gives the program SRAM1, 192 KB at
+0x20000000.
+
+**Why.** SRAM1 is on after every reset with nothing to switch on, and
+192 KB is far beyond what a Zeno program for a chip has needed
+(`examples/` take under 40 KB). The other 576 KB is one line of the
+script away when a program needs it.
+
+### 76.6 An error lights the red LED
+
+**The rule.** A program that stops with a status other than 0 (an
+error, or `program.exit(n)`) lights the red of LED3 and sleeps. One
+that ends well leaves the LEDs as they are.
+
+**Why.** On a board nobody may be watching the serial port. A board
+that went dark and one that stopped with an error should look
+different.
+
+### 76.7 The program is written into the chip by the Linux side
+
+**The rule.** The `run` line of `zeno.board` is the OpenOCD that comes
+on the UNO Q, at `/opt/openocd`, with Arduino's own configuration
+(`openocd_gpiod.cfg`, the chip's debug pins on the QRB2210's GPIO):
+`program`, `verify`, `reset run`. It is typed on the Linux side. This
+writes over Arduino's sketch loader at 0x08000000; uploading any
+sketch from Arduino App Lab or `arduino-cli` writes it back (their
+upload checks the loader and rewrites it if it differs), and
+`arduino-cli burn-bootloader -b arduino:zephyr:unoq -P jlink` does too.
+
+**Why.** It is the tool Arduino's own upload uses (`remoteocd` runs
+this OpenOCD over adb or ssh), so it needs nothing installed. Loading
+the program after the loader, as a sketch, would tie a Zeno program to
+the loader's format and to Arduino's Zephyr; a plain image at the
+chip's start is what every other board of Zeno is.
+
+### 76.8 How it was checked without the board
+
+**The rule.** Every address and bit in `startup.c` and `board.h` was
+compiled against ST's own header of the chip (`stm32u585xx.h`, from
+`cmsis-device-u5`) as static assertions, and every pin's alternate
+function against the STM32U585's pin table in Zephyr's `hal_stm32`.
+`tools/uno-q.py` builds the programs of `examples/uno-q` and runs each
+on a stand-in for the chip (Unicorn emulating the Cortex-M33, and the
+registers the board uses answering as the manual says), and holds what
+they print and how the LEDs change to what they should.
+
+**Why.** There is no QEMU machine with this chip. The assertions catch
+a wrong address; the stand-in catches a program that does not start,
+a wrong order of steps and a wrong sense of the LED. Neither shows
+that the chip does what the manual says: Partha's board is the test of
+that, and what it shows goes in [`board-uno-q.md`](board-uno-q.md).
+
+### 76.9 Left
+
+Analog pins, PWM (the RGB LEDs are on TIM5), interrupts on pins, the
+LED matrix, the PLL to 160 MHz, the RAM past 192 KB, a `.bin` for
+other tools, and talking to the Linux side the way Arduino's Bridge
+does. The C2000 LaunchPad (TMS320F28P559SJ) is the next board: its
+16-bit `char` and `int` are a change to the runtime, not only a folder.

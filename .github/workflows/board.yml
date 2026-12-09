@@ -30,6 +30,8 @@ on:
       - "boards/**"
       - "tools/board.py"
       - "tools/debug.py"
+      - "tools/uno-q.py"
+      - "examples/uno-q/**"
       - "tests/debug.rs"
       - "tools/targets/**"
       - ".github/workflows/board.yml"
@@ -64,6 +66,11 @@ jobs:
         run: |
           cargo test --release --test debug
           python3 tools/debug.py
+
+      - name: The Arduino UNO Q's programs, on a stand-in for its chip
+        run: |
+          pip install unicorn
+          python3 tools/uno-q.py
 
       - name: Every program, built for the board and for the computer
         run: python3 tools/board.py

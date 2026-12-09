@@ -1,0 +1,41 @@
+# The Arduino UNO Q, its microcontroller: an STM32U585 (an ARM
+# Cortex-M33 with a float unit, 2 MB of flash, 768 KB of RAM), with a
+# header of its own. The program drives the chip's real pins, its
+# three serial ports and its clock, and prints through the board, with
+# no `printf` under it.
+#
+#     zeno build --board boards/arduino-uno-q examples/blink.zeno
+#
+# The board's other half, its Linux computer (a Qualcomm QRB2210),
+# holds the chip's debug pins, and its OpenOCD writes a program into
+# the chip's flash. That replaces Arduino's sketch loader; uploading
+# any sketch from Arduino App Lab puts the loader back.
+# docs/board-uno-q.md has the steps.
+
+about "The Arduino UNO Q's STM32U585 (ARM Cortex-M33), on its own pins and serial ports"
+
+# The C compiler for ARM chips with no system on them, the processor,
+# and its float unit: single precision in hardware, double in code.
+compiler "arm-none-eabi-gcc"
+flags "-mcpu=cortex-m33" "-mthumb" "-mfloat-abi=hard" "-mfpu=fpv5-sp-d16"
+
+# Each function in a part of its own, so that the linker can leave out
+# the ones the program never calls.
+flags "-ffunction-sections" "-fdata-sections"
+
+# What stands between a Zeno program and this chip (docs/board.md).
+header "board.h"
+
+# What runs before `main`.
+sources "startup.c"
+
+# Where the flash and the RAM of the chip are.
+script "link.ld"
+
+# The start is startup.c, not the one that comes with the compiler.
+link "-nostartfiles" "-Wl,--gc-sections"
+
+# Writing the program into the chip and starting it. This is the
+# OpenOCD that comes on the board's Linux side, so the command is typed
+# there (in `adb shell`, over ssh, or in the board's own terminal).
+run "/opt/openocd/bin/openocd" "-s" "/opt/openocd" "-s" "/opt/openocd/share/openocd/scripts" "-f" "openocd_gpiod.cfg" "-c" "reset_config srst_only srst_nogate srst_push_pull connect_assert_srst" "-c" "init; reset halt; program {program} verify; reset run; shutdown"

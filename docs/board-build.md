@@ -207,6 +207,15 @@ the minimal build for a board either, and a number with a fraction is
 made into text by the runtime itself (decision 53): `primes.zeno`,
 which shows one, was 33,032 bytes when `snprintf` did that.
 
+## A real board: the Arduino UNO Q
+
+[`boards/arduino-uno-q`](../boards/arduino-uno-q) is the STM32U585 on
+the Arduino UNO Q, an ARM Cortex-M33, written as `lm3s6965evb` below
+is: a header on the chip's registers, `print` through the board. Its
+Linux half writes the program into the chip with its own OpenOCD,
+which is the board's `run` line. [`board-uno-q.md`](board-uno-q.md)
+has its pins and the steps.
+
 ## The same chip, on its own registers
 
 `boards/qemu-cortex-m3` leans on two things a real board may not
