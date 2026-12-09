@@ -22539,6 +22539,11 @@ an `if`. The lines of each state carry the places they were written
 at, so a fault names the line as written and `--debug` steps through
 the program as written.
 
+A `for` with a `wait` in it goes over Zeno's own `range`: a program's
+function called `range` is a list like any other, and such a `for` is
+refused as one over something else (found by the planner's review:
+the check of the steps spoke of it otherwise).
+
 ### 71.5 What a `wait` is given
 
 **The rule.** A time below zero ends the program, as `tasks.after`

@@ -5235,7 +5235,10 @@ impl Checker {
                 // `range(stop)` or `range(start, stop)` (71.4).
                 let counts = second.is_none()
                     && matches!(&iterable.kind, ExprKind::Call { callee, args }
-                        if matches!(&callee.kind, ExprKind::Name(name) if name == "range") && (1..=2).contains(&args.len()));
+                        if matches!(&callee.kind, ExprKind::Name(name) if name == "range") && (1..=2).contains(&args.len()))
+                    // Zeno's own `range`, and not a function of the
+                    // program's of that name.
+                    && matches!(env.get("range"), Some(Variable { ty: Ty::Builtin("range"), .. }));
                 self.frame().no_wait.push(if counts { "" } else { "for" });
                 let entry = self.enter_loop();
                 let exits = self.statements(body, &scope);
