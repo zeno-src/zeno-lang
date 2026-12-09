@@ -1,0 +1,136 @@
+# Packed classes (decision 72): bytes known from outside the compiler,
+# each there and back, in both orders, with a class inside of the other
+# order, a list of bytes, a bool, signed numbers, a u64, and a class of
+# 64 bits whose number() is a u64.
+
+packed class Request high first {      # a Modbus request: read ten registers from station 1
+    station: u8
+    code: u8
+    start: u16
+    count: u16
+}
+
+packed class Crc low first {           # the CRC of a Modbus frame goes low byte first
+    value: u16
+}
+
+packed class Frame high first {        # the frame with its CRC, each in its own order
+    ask: Request
+    check: Crc
+}
+
+packed class Ip high first {           # the first byte of an IPv4 header
+    version: u4
+    length: u4
+}
+
+packed class Control low first {       # a register, bit 0 first
+    enable: bool
+    mode: u3
+    spare: u28 = 0
+}
+
+packed class Mac high first {          # a list of bytes, as the list holds them
+    kind: u8
+    address: list[u8, 6]
+    flags: u2
+    level: u6
+}
+
+packed class Signed low first {
+    small: i8
+    middle: i16
+    big: i32
+    rest: u8
+}
+
+packed class Entry low first {         # 64 bits: where u64 and int meet
+    value: u48
+    kind: u15
+    valid: bool
+}
+
+packed class Wide high first {
+    whole: u64
+}
+
+packed class Odd high first {          # fields that cross the bytes
+    a: u3
+    b: u7
+    c: u11
+    d: u3
+}
+
+function hex(bytes: list[u8]) -> str {
+    var out = ""
+    for b in bytes {
+        out = out + f"{b:02x}"
+    }
+    return out
+}
+
+let ask = Request(station = 1, code = 3, start = 0, count = 10)
+print(hex(ask.bytes()))                               # 01030000000a
+let frame = Frame(ask = ask, check = Crc(value = 0xCDC5))
+print(hex(frame.bytes()), Frame.size)                 # 01030000000ac5cd 8
+let read = Frame.from_bytes(frame.bytes())
+if read is not none {
+    print(read.ask.count, f"{read.check.value:04x}")   # 10 cdc5
+}
+print(Frame.from_bytes([1, 2, 3]) is none, Request.from_bytes([]) is none)
+
+let ip = Ip(version = 4, length = 5)
+print(hex(ip.bytes()), ip.number())                   # 45 69
+let ip_back = Ip.from_number(0x45)
+print(ip_back.version, ip_back.length)
+
+var control = Control.from_number(0)
+control.enable = true
+control.mode = 5
+print(f"{control.number():08x}", hex(control.bytes()))   # 0000000b 0b000000
+let full = Control(enable = true, mode = 7, spare = u28.max)
+print(f"{full.number():08x}", full.number() == u32.max)
+let control_back = Control.from_bytes(full.bytes())
+if control_back is not none {
+    print(control_back.enable, control_back.mode, control_back.spare)
+}
+
+let mac = Mac(kind = 2, address = [0x00, 0x1b, 0x63, 0x84, 0x45, 0xe6], flags = 3, level = 17)
+print(hex(mac.bytes()), Mac.size)
+let mac_back = Mac.from_bytes(mac.bytes())
+if mac_back is not none {
+    print(mac_back.address, mac_back.flags, mac_back.level)
+}
+
+let signed = Signed(small = -1, middle = -2, big = -3, rest = 4)
+print(hex(signed.bytes()))
+let signed_back = Signed.from_bytes(signed.bytes())
+if signed_back is not none {
+    print(signed_back.small, signed_back.middle, signed_back.big, signed_back.rest)
+}
+let lowest = Signed(small = i8.min, middle = i16.min, big = i32.min, rest = 0)
+let lowest_back = Signed.from_bytes(lowest.bytes())
+if lowest_back is not none {
+    print(lowest_back.small, lowest_back.middle, lowest_back.big)
+}
+
+let entry = Entry(value = 0x123456789abc, kind = 0x7ffe, valid = true)
+print(f"{entry.number():016x}", hex(entry.bytes()))    # fffe123456789abc bc9a78563412feff
+let entry_back = Entry.from_number(entry.number())
+print(f"{entry_back.value:x}", f"{entry_back.kind:x}", entry_back.valid)
+let top = Entry.from_number(u64.max)
+print(top.value == u48.max, top.kind == u15.max, top.valid)
+
+let wide = Wide(whole = 0x0102030405060708)
+print(hex(wide.bytes()), wide.number() == wide.whole)
+let wide_back = Wide.from_bytes([0xff, 0xfe, 0xfd, 0xfc, 0xfb, 0xfa, 0xf9, 0xf8])
+if wide_back is not none {
+    print(f"{wide_back.whole:x}")
+}
+
+let odd = Odd(a = 5, b = 100, c = 2000, d = 6)
+print(hex(odd.bytes()), Odd.size)
+let odd_back = Odd.from_bytes(odd.bytes())
+if odd_back is not none {
+    print(odd_back.a, odd_back.b, odd_back.c, odd_back.d)
+}

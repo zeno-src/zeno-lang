@@ -22720,3 +22720,132 @@ and `tools/targets/edge-sizes.zeno`, the table of sizes 1, 3, 7, 8, 9,
 12, 31, 33 and 63 with zero, the largest, one above, numbers below zero
 and a large one, through every target.
 
+
+### 72.3 `packed class X low first` and `high first`: the word and the order
+
+**The rule.** `packed` before `class`, and `low first` or `high first`
+between the class's name and its `{` or `is`, make a class whose
+`bytes()` and `number()` are promised (points 1 to 4 of
+`plan-layout.md`). The fields follow each other in the order written,
+with no gaps, the first at the start of the first byte. The class is
+one long number: `low first` puts the first field in its lowest bits
+and sends the lowest byte first; `high first` the highest. The order
+is always said, and a class with no order is refused with both written
+out. Not generic. Declared at the top of a file only.
+
+**Why.** No word is taken: `packed`, `low`, `high` and `first` stay
+names anywhere else, and each of the new places is a mistake today.
+One word for bits and bytes alike, because a register is drawn bit 0
+first and sent low byte first, and a frame is drawn and sent the other
+way; a class that mixed them would be a third thing no page draws.
+No default, since half the frames of the world are each way.
+
+**How.** `ast::Class.packed: Option<Order>`, read in `parser.rs`
+(`packed_class`); `printer.rs` and `zeno format` write it back as
+written. The editor offers `low first` and `high first` after a packed
+class's name (`lsp.rs`, as a keyword).
+
+### 72.4 What a field may be, and what is refused
+
+**The rule.** A field is a whole number of a size (`u1` to `u64`, `i8`,
+`i16`, `i32`), a `bool` (one bit), a `list[u8, N]` (N bytes in the
+order of the list, in both orders) or another packed class (its bytes,
+in its own order). A list or a class inside begins at a whole byte. A
+class's bits are a whole number of bytes. A field's default is a number
+written out. Everything else is refused at the field, in words of its
+own that say what to write instead: an `int` (say how many bits), a
+float, a str, a list that can grow, a list of anything but `u8`, `or
+none`, an enum, a class that is not packed; and a class that holds
+itself, one with no fields, a method named `bytes`, `number`,
+`from_bytes`, `from_number` or `size`.
+
+**Why.** Each refused kind has no fixed number of bits, or bits that
+mean something a pattern cannot say (`none`). Padding is written,
+never guessed, so the message of a class of 4 bits names the 4 bits
+left and how to write them. An enum is left for later: it needs its
+size said, and `Kind(frame.kind)` makes the case today.
+
+**How.** `layout_of` in `checker.rs` works out a `packed::Layout` from
+the field types, once per class, the classes inside first. The test
+`a_packed_class_is_the_same_in_every_build` tries every refusal in an
+ordinary build and with no collector, at its line and column, and that
+no message speaks of the made code.
+
+### 72.5 What a packed class is given
+
+**The rule.** `x.bytes()`, a `list[u8]` of exactly `X.size` items;
+`X.from_bytes(b)`, an `X or none`, `none` only when `b` is not exactly
+`X.size` long; `X.size`, a number known when the program is built; for
+a class of 8, 16, 32 or 64 bits `x.number()`, a `u8`, `u16`, `u32` or
+`u64`, and `X.from_number(n)`. On any other size `number()` and
+`from_number` are refused, saying the size.
+
+**Why.** Every pattern of bits is a value of the class, so a wrong
+length is the only way bytes can be wrong. `number()` is what a
+register reads and writes, and the four sizes are those a register
+has.
+
+**How.** The checker knows the names before the made code exists:
+`bytes` and `number` are methods of the class and `from_bytes` and
+`from_number` statics, each a stub whose body is not checked in the
+first check (as an interface's). `X.size` is rewritten to its number,
+and `X.from_bytes` to the made function's name, by place
+(`types.packed_names`).
+
+### 72.6 How it is built: plain Zeno written after checking
+
+**The rule.** After the first check the compiler writes, for each
+packed class, plain Zeno: `X..put(x, out, at)`, which writes each byte
+with shifts, masks and `u8.wrap`; `X..at(b, at)`, which reads them
+back; `X..from_bytes`, `bytes()`, and for the four sizes `number()`
+and `X..from_number`. The class loses its word and gains the methods;
+the program is checked again. No engine, target or runtime learns the
+word.
+
+**Why.** As for a task function (71.3): one piece of code, the same in
+`zeno run`, `--vm`, C, LLVM, `--firmware`, `--no-collector`,
+`--minimal`, on a board and in every target, with nothing to keep in
+step in sixteen places. A program with no packed class is the same
+byte for byte (`tools/same.py`).
+
+**How.** `src/packed.rs` writes the text, which is read with every
+place moved onto the class's line, past any column a line has, so a
+message or a debugger points at the class. A class of numbers and
+bools gets `number()` and `from_number` straight from the fields; one
+with a list or a class inside goes through its bytes. A list of more
+than eight bytes is a loop, so the code does not grow with the list
+(tested at 30 and 300 bytes). Each `u8.wrap` of a byte cuts nothing,
+and the made code says why beside it: each field is in range by its
+type, the pieces of a byte do not overlap, and together they fill
+eight bits. A `u64` field is worked in u64s and each of its bytes made
+an int by the rule of 72.1. A file with a `len`, `range`, `int`, `u8`,
+`u16`, `u32` or `u64` of its own has its packed classes refused, since
+the made code calls Zeno's.
+
+### 72.7 With no collector, and on a board
+
+**The rule.** With no collector `bytes()` gives a list the caller owns
+and `from_bytes` an object the caller owns; nothing else is made. A
+`list[u8, N]` field is copied in and out, never shared.
+
+**Why.** The rules of chapter 47, unchanged: the made code is checked
+as any program is.
+
+**How.** Tested in `resources_as_interpreter` and
+`no_collector_as_interpreter`, tried by hand in sixteen builds with
+both boards among them, and in `tools/targets/edge-packed.zeno`
+through every target:
+a Modbus request `01 03 00 00 00 0A` with its CRC `C5 CD` in a class of
+the other order, the first byte of an IPv4 header `0x45`, a register
+`0x0000000b`, a MAC address in a `list[u8, 6]`, signed numbers at
+their smallest, a class of 64 bits, and the largest value of each size
+from 1 to 64 bits there and back.
+
+### 72.8 Left for later
+
+A register that reads and writes a class directly (it would teach the
+board a type); an enum as a field, with its size said; `f32` and
+`float` as their bits; a field that is there only when another says
+so; a check or a length worked out by the class; signed numbers of any
+size; reading a class out of the middle of a longer list without a
+slice.

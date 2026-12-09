@@ -1005,6 +1005,14 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
     `wait` and `until` are not taken. See
     [`docs/tasks.md`](docs/tasks.md) and chapter 71 of
     [`docs/decisions.md`](docs/decisions.md))
+78. The layout of a class (done, for 0.13.0: `packed class Request
+    high first { station: u8 ... }` promises its bytes, field after
+    field with no gaps, in the order it says; `bytes()`,
+    `Request.from_bytes`, `Request.size`, and `number()` for a
+    register. Fields of any number of bits, `u1` to `u64`, which are
+    types anywhere. `packed`, `low`, `high` and `first` are not taken.
+    See [`docs/packed.md`](docs/packed.md) and chapter 72 of
+    [`docs/decisions.md`](docs/decisions.md))
 
 What Zeno still does not have, in the order it will be built, with
 the reason for each: [`docs/missing.md`](docs/missing.md).

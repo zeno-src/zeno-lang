@@ -290,6 +290,19 @@ impl Parser {
                 declared.kind
             }
             TokenKind::Class => self.class(false)?,
+            // `packed class Request high first { ... }`. `packed` is no
+            // word of the language: it means this only straight before
+            // `class` at the start of a statement, where today's Zeno
+            // finds a mistake (decision 72.3).
+            TokenKind::Ident(word) if word == "packed" && *self.peek_at(1) == TokenKind::Class => {
+                if self.depth > 0 {
+                    return self.error(
+                        "a packed class is declared at the top of a file, as every class is. Move it out of this block",
+                    );
+                }
+                self.advance(); // packed
+                self.packed_class(false, true)?
+            }
             TokenKind::Interface => self.interface(false)?,
             // `owned class`. The word is reserved (decision 5.19c): it
             // stands here and in front of a type, and nowhere else.
@@ -1004,14 +1017,48 @@ impl Parser {
             private: Vec::new(),
             is: Vec::new(),
             interface: true,
+            packed: None,
         }))
     }
 
     /// `class Name { fields and methods }`, or `owned class Name { ... }`
     fn class(&mut self, owned: bool) -> Result<StmtKind, Error> {
+        self.packed_class(owned, false)
+    }
+
+    /// A class, `packed` or not. After a packed class's name comes its
+    /// order, `low first` or `high first`, which is a mistake after any
+    /// other class's name, so no program changes (decision 72.3).
+    fn packed_class(&mut self, owned: bool, is_packed: bool) -> Result<StmtKind, Error> {
         self.advance(); // class
         let name = self.name("a name for the class")?;
         let type_params = self.type_params()?;
+        let packed = match is_packed {
+            false => None,
+            true => {
+                if !type_params.is_empty() {
+                    return self.error(
+                        "a packed class is not generic: what its bytes are must be known from the class alone. \
+                         Write a packed class for each type",
+                    );
+                }
+                let order = match (self.peek(), self.peek_at(1)) {
+                    (TokenKind::Ident(word), TokenKind::Ident(first)) if word == "low" && first == "first" => Order::LowFirst,
+                    (TokenKind::Ident(word), TokenKind::Ident(first)) if word == "high" && first == "first" => Order::HighFirst,
+                    _ => {
+                        return self.error(format!(
+                            "a packed class says the order of its bits after its name: `packed class {name} low \
+                             first {{` puts the first field in the lowest bits and sends the lowest byte first, as a \
+                             register is drawn; `packed class {name} high first {{` puts the first field in the \
+                             highest bits and sends the highest byte first, as a frame of a protocol is drawn"
+                        ));
+                    }
+                };
+                self.advance();
+                self.advance();
+                Some(order)
+            }
+        };
         // `class Circle is Shape, Named`: the interfaces it is, each with
         // its types if it has them: `is Source[int]` (decision 58.6).
         let mut is = Vec::new();
@@ -1057,7 +1104,7 @@ impl Parser {
             self.end_of_statement()?;
         }
         self.advance(); // the }
-        Ok(StmtKind::Class(Class { name, type_params, owned, fields, methods, private, is, interface: false }))
+        Ok(StmtKind::Class(Class { name, type_params, owned, fields, methods, private, is, interface: false, packed }))
     }
 
     /// An interface after `is` on a class: `Shape`, `shapes.Shape`, or

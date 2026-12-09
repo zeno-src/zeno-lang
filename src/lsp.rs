@@ -564,6 +564,25 @@ impl Server {
             return Vec::new();
         };
         let col = 1 + chars_in(&text.chars().collect::<Vec<_>>(), character);
+        // After the name of a packed class comes its order (decision 72),
+        // which is no name a scope holds.
+        let before: String = text.chars().take(col - 1).collect();
+        let words: Vec<&str> = before.split_whitespace().collect();
+        let typing = !before.ends_with(char::is_whitespace);
+        let order_next = match (words.as_slice(), typing) {
+            (["packed", "class", _], false) | (["packed", "class", _, "low" | "high"], true) => true,
+            (["packed", "class", _, word], true) => "low".starts_with(word) || "high".starts_with(word),
+            _ => false,
+        };
+        if order_next {
+            return [
+                ("low first", "the first field in the lowest bits, the lowest byte first: a register"),
+                ("high first", "the first field in the highest bits, the highest byte first: a frame"),
+            ]
+            .into_iter()
+            .map(|(name, ty)| checker::Item { name: name.to_string(), kind: checker::ItemKind::Keyword, ty: ty.to_string() })
+            .collect();
+        }
         let read = |path: &str| self.read(path);
         // First the file as it is, with only the name put in: a bracket
         // the line leaves open may be closed on a line below. Only if that
@@ -707,6 +726,7 @@ fn protocol_kind(kind: checker::ItemKind) -> usize {
         Module => 9,
         Enum => 13,
         EnumMember => 20,
+        Keyword => 14,
     }
 }
 
@@ -1228,6 +1248,22 @@ mod tests {
     }
 
     #[test]
+    fn a_field_of_a_packed_class_is_renamed_as_written_and_what_it_is_given_is_shown() {
+        let mut server = Server::default();
+        let text = "packed class Request high first {\n    station: u8\n    count: u16\n}\nlet ask = Request(station = 1, count = 10)\nprint(ask.count, ask.bytes(), Request.size)\nlet back = Request.from_bytes(ask.bytes())\nprint(back is not none)\n";
+        open(&mut server, "main.zeno", text);
+        let before = printed(&server);
+        let renamed = rename(&mut server, "main.zeno", 2, "count", "many").unwrap();
+        assert_eq!(renamed["main.zeno"], text.replace("count", "many"));
+        assert_eq!(printed(&server), before);
+        let hover = |server: &mut Server, line: usize, word: &str| {
+            ask(server, "textDocument/hover", "main.zeno", line, word).at(&["contents", "value"]).and_then(Json::as_str).map(str::to_string)
+        };
+        assert_eq!(hover(&mut server, 5, "bytes").as_deref(), Some("bytes: a function"));
+        assert_eq!(hover(&mut server, 7, "back").as_deref(), Some("back: Request or none"));
+    }
+
+    #[test]
     fn every_kind_of_place_a_name_stands_is_renamed() {
         let mut server = Server::default();
         let source = "\
@@ -1623,6 +1659,25 @@ print(f\"{x} and {p.x}\")
         assert_eq!(kinds, [20, 6]);
         assert_eq!(methods(&mut server, "enum State {\n    Idle\n    Off\n}\nlet s = State.|\n"), "Idle Off cases");
         assert_eq!(methods(&mut server, "enum State {\n    Idle\n    cases\n}\nlet s = State.|\n"), "Idle cases");
+    }
+
+    #[test]
+    fn a_packed_class_offers_its_order_its_size_and_what_it_is_given() {
+        let mut server = Server::default();
+        let methods = |server: &mut Server, text: &str| names(&complete(server, "main.zeno", text)).join(" ");
+        assert_eq!(methods(&mut server, "packed class Frame |\n"), "low first high first");
+        assert_eq!(methods(&mut server, "packed class Frame hi|\n"), "low first high first");
+        let kinds: Vec<usize> = complete(&mut server, "main.zeno", "packed class Frame |\n").iter().map(|item| item.1).collect();
+        assert_eq!(kinds, [14, 14]);
+        // Not after a class that is not packed, nor after the order.
+        assert_eq!(methods(&mut server, "class Frame |\n"), "");
+        let class = "packed class Frame high first {\n    kind: u8\n    count: u8\n}\n";
+        assert_eq!(methods(&mut server, &format!("{class}let n = Frame.|\n")), "size from_bytes from_number");
+        assert_eq!(methods(&mut server, &format!("{class}let f = Frame(kind = 1, count = 2)\nf.|\n")), "kind count bytes number");
+        // Three bytes: no `number`, no `from_number`.
+        let odd = "packed class Odd low first {\n    a: u8\n    b: u16\n}\n";
+        assert_eq!(methods(&mut server, &format!("{odd}let n = Odd.|\n")), "size from_bytes");
+        assert_eq!(methods(&mut server, &format!("{odd}let o = Odd(a = 1, b = 2)\no.|\n")), "a b bytes");
     }
 
     #[test]

@@ -1,0 +1,502 @@
+//! `packed class` (decision 72): a class whose `bytes()` and `number()`
+//! are promised, field after field with no gaps, in the order the class
+//! says (`low first` or `high first`).
+//!
+//! The checker works out each packed class's layout (`Layout`) from the
+//! types of its fields, and refuses what cannot be one, in words of its
+//! own. This file then writes what the class is given, as Zeno: a method
+//! `bytes()` (and `number()` for 8, 16, 32 or 64 bits), and functions of
+//! the file `X..put`, `X..at`, `X..from_bytes` (and `X..from_number`).
+//! They are written as text, read by the lexer and the parser, and put in
+//! the tree in place of the class's stubs, as a task function is made
+//! into steps (decision 71.3), so that every engine and target runs them
+//! as any other code: no engine, target or runtime learns the word.
+//!
+//! The text is read with every place moved onto the line of the class,
+//! each at a column of its own past any column a line has: a message or
+//! a line of a debugger then points at the class, and no two nodes share
+//! a place (the checker keeps notes by place).
+
+use crate::ast::{self, Expr, ExprKind, Function, Node, Order, Stmt, StmtKind, Type};
+use crate::token::Span;
+use std::fmt::Write;
+use std::sync::Arc;
+
+/// What one field of a packed class is, as bits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    /// A whole number of `bits` bits, of the type named `of`: `u3`, `u16`,
+    /// `i8`. `signed` for `i8`, `i16` and `i32`.
+    Number { bits: u32, signed: bool, of: String },
+    /// A `u64`: 64 bits, worked in u64s.
+    Wide,
+    /// A `bool`: one bit.
+    Bool,
+    /// A `list[u8, N]`: N bytes, in the order of the list.
+    Bytes(usize),
+    /// Another packed class, by its name, and how many bytes it has. Its
+    /// bytes are its own, in its own order.
+    Class(String, usize),
+}
+
+impl Part {
+    pub fn bits(&self) -> u64 {
+        match self {
+            Part::Number { bits, .. } => u64::from(*bits),
+            Part::Wide => 64,
+            Part::Bool => 1,
+            Part::Bytes(n) | Part::Class(_, n) => 8 * *n as u64,
+        }
+    }
+
+    /// A list or a class inside: a run of whole bytes, not bits.
+    fn whole_bytes(&self) -> bool {
+        matches!(self, Part::Bytes(_) | Part::Class(..))
+    }
+}
+
+/// A packed class, as the checker found it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    /// As the program declares it: `Request`, or `frames.Request` for one
+    /// of another file.
+    pub name: String,
+    pub order: Order,
+    pub fields: Vec<(String, Part)>,
+}
+
+impl Layout {
+    pub fn bits(&self) -> u64 {
+        self.fields.iter().map(|(_, part)| part.bits()).sum()
+    }
+
+    pub fn size(&self) -> usize {
+        (self.bits() / 8) as usize
+    }
+
+    /// The type `number()` gives, for a class of 8, 16, 32 or 64 bits.
+    pub fn number_type(&self) -> Option<&'static str> {
+        match self.bits() {
+            8 => Some("u8"),
+            16 => Some("u16"),
+            32 => Some("u32"),
+            64 => Some("u64"),
+            _ => None,
+        }
+    }
+
+    /// Only numbers and bools: `number()` and `from_number` are worked
+    /// out from the fields straight away, with no list made on the way.
+    fn scalar(&self) -> bool {
+        self.fields.iter().all(|(_, part)| !part.whole_bytes())
+    }
+
+    /// Where each field lies in the class seen as one long number: its
+    /// lowest bit. `low first`: the first field is the lowest bits.
+    /// `high first`: the first field is the highest.
+    fn lowest_bits(&self) -> Vec<u64> {
+        let total = self.bits();
+        let mut before = 0;
+        self.fields
+            .iter()
+            .map(|(_, part)| {
+                let low = match self.order {
+                    Order::LowFirst => before,
+                    Order::HighFirst => total - before - part.bits(),
+                };
+                before += part.bits();
+                low
+            })
+            .collect()
+    }
+
+    /// The bits of the long number that byte `k` of `bytes()` holds: its
+    /// lowest. The bytes go out lowest first, or highest first.
+    fn byte_low(&self, k: usize) -> u64 {
+        match self.order {
+            Order::LowFirst => 8 * k as u64,
+            Order::HighFirst => self.bits() - 8 * (k as u64 + 1),
+        }
+    }
+
+    /// The first byte of a list or a class inside: in both orders, the
+    /// bits of the fields before it, over eight.
+    fn first_byte(&self, index: usize) -> usize {
+        (self.fields[..index].iter().map(|(_, part)| part.bits()).sum::<u64>() / 8) as usize
+    }
+}
+
+/// The names the made code is written with, and what each stands for in
+/// the tree: a name written with `..`, or one of another file
+/// (`frames.Request`), cannot be written in text.
+struct Names {
+    pairs: Vec<(String, String)>,
+}
+
+impl Names {
+    fn of(&mut self, real: &str) -> String {
+        if let Some((written, _)) = self.pairs.iter().find(|(_, to)| to == real) {
+            return written.clone();
+        }
+        let written = format!("zeno_made_{}", self.pairs.len());
+        self.pairs.push((written.clone(), real.to_string()));
+        written
+    }
+}
+
+fn mask(bits: u64) -> String {
+    format!("0x{:x}", if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 })
+}
+
+/// The value of field `name` of `x` as an int, ready for shifts: a bool
+/// is 0 or 1 (made first, in `f_name`), a number is itself. A signed
+/// number is cut to its bits by the masks below.
+fn as_int(name: &str, part: &Part) -> String {
+    match part {
+        Part::Bool => format!("f_{name}"),
+        _ => format!("x.{name}"),
+    }
+}
+
+/// `x >> s & m << t`, with the parts that do nothing left out.
+fn piece(value: &str, shift_down: u64, bits: u64, shift_up: u64, masked: bool) -> String {
+    let mut out = value.to_string();
+    if shift_down > 0 {
+        out = format!("{out} >> {shift_down}");
+    }
+    if masked {
+        out = format!("({out} & {})", mask(bits));
+    } else if shift_down > 0 && shift_up > 0 {
+        out = format!("({out})");
+    }
+    if shift_up > 0 {
+        out = format!("{out} << {shift_up}");
+    }
+    out
+}
+
+/// The made code for one packed class: the methods its class gets, and
+/// the functions of the file put after it.
+pub struct Made {
+    pub methods: Vec<Arc<Function>>,
+    pub functions: Vec<Stmt>,
+}
+
+/// What is written for `layout`, and the layouts of the classes inside
+/// it by name (for their sizes). `span` is where the class is written.
+pub fn made(layout: &Layout, span: Span) -> Made {
+    let mut names = Names { pairs: Vec::new() };
+    let class = names.of(&layout.name);
+    let put = names.of(&format!("{}..put", layout.name));
+    let at = names.of(&format!("{}..at", layout.name));
+    let from_bytes = names.of(&format!("{}..from_bytes", layout.name));
+    let from_number = names.of(&format!("{}..from_number", layout.name));
+    let size = layout.size();
+    let lows = layout.lowest_bits();
+    let mut text = String::new();
+
+    // ---- put: every byte of the class into `out`, from `at` on.
+    let _ = writeln!(text, "function {put}(x: {class}, out: list[u8], at: int) {{");
+    text.push_str(
+        "    # Each field is in range by its type: a u3 holds 0 to 7, a bool is\n\
+         \x20   # made 0 or 1, and a signed number is cut to its bits by its mask.\n\
+         \x20   # Each piece below is a run of those bits shifted into place in\n\
+         \x20   # its byte, the pieces of a byte do not overlap, and together they\n\
+         \x20   # fill eight bits. So each byte is below 256, and `u8.wrap` cuts\n\
+         \x20   # nothing: it only says that the int is a byte (decision 72).\n",
+    );
+    for (name, part) in &layout.fields {
+        if *part == Part::Bool {
+            let _ = writeln!(text, "    var f_{name} = 0\n    if x.{name} {{\n        f_{name} = 1\n    }}");
+        }
+    }
+    let mut k = 0;
+    while k < size {
+        // A list or a class inside takes its bytes whole.
+        if let Some(index) = layout.fields.iter().enumerate().position(|(index, (_, part))| part.whole_bytes() && layout.first_byte(index) == k) {
+            let (name, part) = &layout.fields[index];
+            match part {
+                Part::Bytes(n) if *n <= 8 => {
+                    for j in 0..*n {
+                        let _ = writeln!(text, "    out[at + {}] = x.{name}[{j}]", k + j);
+                    }
+                }
+                Part::Bytes(n) => {
+                    let _ = writeln!(text, "    for j in range({n}) {{\n        out[at + {k} + j] = x.{name}[j]\n    }}");
+                }
+                Part::Class(inner, _) => {
+                    let inner_put = names.of(&format!("{inner}..put"));
+                    let _ = writeln!(text, "    {inner_put}(x.{name}, out, at + {k})");
+                }
+                _ => {}
+            }
+            k += (part.bits() / 8) as usize;
+            continue;
+        }
+        let low = layout.byte_low(k);
+        let mut pieces = Vec::new();
+        for (index, (name, part)) in layout.fields.iter().enumerate() {
+            let (field_low, bits) = (lows[index], part.bits());
+            let (from, to) = (field_low.max(low), (field_low + bits).min(low + 8));
+            if from >= to || part.whole_bytes() {
+                continue;
+            }
+            let (down, up, run) = (from - field_low, from - low, to - from);
+            let value = as_int(name, part);
+            pieces.push(match part {
+                // A u64 is worked in u64s, and its run of at most eight
+                // bits made an int (decision 72.1: it cannot fail).
+                Part::Wide => {
+                    let cut = piece(&value, down, run, 0, true);
+                    let cut = cut.trim_start_matches('(').trim_end_matches(')').to_string();
+                    let int = format!("int({cut})");
+                    if up > 0 { format!("{int} << {up}") } else { int }
+                }
+                Part::Number { signed, .. } => piece(&value, down, run, up, *signed || down + run < bits),
+                _ => piece(&value, down, run, up, down + run < bits),
+            });
+        }
+        let _ = writeln!(text, "    out[at + {k}] = u8.wrap({})", pieces.join(" | "));
+        k += 1;
+    }
+    text.push_str("}\n");
+
+    // ---- at: the object whose bytes begin at `at` in `b`. The caller
+    // knows there are enough.
+    let _ = writeln!(text, "function {at}(b: list[u8], at: int) -> {class} {{");
+    let mut made_fields = Vec::new();
+    for (index, (name, part)) in layout.fields.iter().enumerate() {
+        let local = format!("v{index}");
+        match part {
+            Part::Bytes(n) => {
+                let k = layout.first_byte(index);
+                if *n <= 8 {
+                    let items: Vec<String> = (0..*n).map(|j| format!("b[at + {}]", k + j)).collect();
+                    let _ = writeln!(text, "    let {local}: list[u8, {n}] = [{}]", items.join(", "));
+                } else {
+                    let _ = writeln!(
+                        text,
+                        "    var {local}: list[u8, {n}] = [0] * {n}\n    for j in range({n}) {{\n        {local}[j] = b[at + {k} + j]\n    }}"
+                    );
+                }
+            }
+            Part::Class(inner, _) => {
+                let inner_at = names.of(&format!("{inner}..at"));
+                let _ = writeln!(text, "    let {local} = {inner_at}(b, at + {})", layout.first_byte(index));
+            }
+            _ => {
+                let (field_low, bits) = (lows[index], part.bits());
+                let mut pieces = Vec::new();
+                for k in 0..size {
+                    let low = layout.byte_low(k);
+                    let (from, to) = (field_low.max(low), (field_low + bits).min(low + 8));
+                    if from >= to {
+                        continue;
+                    }
+                    let (down, up, run) = (from - low, from - field_low, to - from);
+                    let byte = format!("b[at + {k}]");
+                    pieces.push(match part {
+                        Part::Wide => {
+                            let cut = piece(&byte, down, run, 0, down + run < 8);
+                            let wide = format!("u64.wrap({cut})");
+                            if up > 0 { format!("{wide} << {up}") } else { wide }
+                        }
+                        _ => piece(&byte, down, run, up, down + run < 8),
+                    });
+                }
+                let joined = pieces.join(" | ");
+                let value = match part {
+                    Part::Bool => format!("{joined} != 0"),
+                    Part::Wide => joined,
+                    Part::Number { of, .. } => format!("{of}.wrap({joined})"),
+                    _ => unreachable!("lists and classes are above"),
+                };
+                let _ = writeln!(text, "    let {local} = {value}");
+            }
+        }
+        made_fields.push(format!("{name} = {local}"));
+    }
+    let _ = writeln!(text, "    return {class}({})\n}}", made_fields.join(", "));
+
+    // ---- from_bytes: an object, or none for a list of another length.
+    let _ = writeln!(
+        text,
+        "function {from_bytes}(b: list[u8]) -> {class} or none {{\n    if len(b) != {size} {{\n        return none\n    }}\n    return {at}(b, 0)\n}}"
+    );
+
+    // ---- number and from_number, for 8, 16, 32 or 64 bits.
+    let number_type = layout.number_type();
+    let mut methods = String::new();
+    let _ = writeln!(methods, "class {class} {{");
+    let _ = writeln!(
+        methods,
+        "    function bytes(self) -> list[u8] {{\n        var out: list[u8] = [0] * {size}\n        {put}(self, out, 0)\n        return out\n    }}"
+    );
+    if let Some(number) = number_type {
+        let wide = number == "u64";
+        let _ = writeln!(methods, "    function number(self) -> {number} {{");
+        let mut pieces = Vec::new();
+        if layout.scalar() {
+            for (index, (name, part)) in layout.fields.iter().enumerate() {
+                if *part == Part::Bool {
+                    let _ = writeln!(methods, "        var f_{name} = 0\n        if self.{name} {{\n            f_{name} = 1\n        }}");
+                }
+                let value = match part {
+                    Part::Bool => format!("f_{name}"),
+                    _ => format!("self.{name}"),
+                };
+                let low = lows[index];
+                let value = match part {
+                    Part::Wide => value,
+                    Part::Number { signed: true, bits, .. } => format!("({value} & {})", mask(u64::from(*bits))),
+                    _ => value,
+                };
+                pieces.push(match (wide, part) {
+                    (true, Part::Wide) => value,
+                    (true, _) if low > 0 => format!("u64.wrap({value}) << {low}"),
+                    (true, _) => format!("u64.wrap({value})"),
+                    (false, _) if low > 0 => format!("{value} << {low}"),
+                    (false, _) => value,
+                });
+            }
+        } else {
+            // A list or a class inside: through the bytes.
+            let _ = writeln!(methods, "        let b = self.bytes()");
+            for k in 0..layout.size() {
+                let low = layout.byte_low(k);
+                let byte = if wide { format!("u64.wrap(b[{k}])") } else { format!("b[{k}]") };
+                pieces.push(if low > 0 { format!("{byte} << {low}") } else { byte });
+            }
+        }
+        let joined = pieces.join(" | ");
+        match wide {
+            true => {
+                let _ = writeln!(methods, "        return {joined}\n    }}");
+            }
+            false => {
+                let _ = writeln!(methods, "        return {number}.wrap({joined})\n    }}");
+            }
+        }
+
+        let _ = writeln!(text, "function {from_number}(n: {number}) -> {class} {{");
+        if layout.scalar() {
+            let mut made_fields = Vec::new();
+            for (index, (name, part)) in layout.fields.iter().enumerate() {
+                let (low, bits) = (lows[index], part.bits());
+                let shifted = if low > 0 { format!("n >> {low}") } else { "n".to_string() };
+                let value = match (wide, part) {
+                    (_, Part::Wide) => "n".to_string(),
+                    (true, Part::Bool) => format!("{shifted} & 1 != 0"),
+                    (false, Part::Bool) => format!("{shifted} & 1 != 0"),
+                    // A run of at most 63 bits of a u64, made an int: it
+                    // cannot fail (decision 72.1).
+                    (true, Part::Number { of, .. }) => format!("{of}.wrap(int({shifted} & {}))", mask(bits)),
+                    (false, Part::Number { of, .. }) => format!("{of}.wrap({shifted})"),
+                    _ => unreachable!("a class of numbers and bools"),
+                };
+                made_fields.push(format!("{name} = {value}"));
+            }
+            let _ = writeln!(text, "    return {class}({})\n}}", made_fields.join(", "));
+        } else {
+            let _ = writeln!(text, "    var b: list[u8] = [0] * {size}");
+            for k in 0..size {
+                let low = layout.byte_low(k);
+                let shifted = if low > 0 { format!("n >> {low}") } else { "n".to_string() };
+                let byte = match wide {
+                    true => format!("u8.wrap(int({shifted} & 0xff))"),
+                    false => format!("u8.wrap({shifted})"),
+                };
+                let _ = writeln!(text, "    b[{k}] = {byte}");
+            }
+            let _ = writeln!(text, "    return {at}(b, 0)\n}}");
+        }
+    }
+    methods.push_str("}\n");
+    text.push_str(&methods);
+
+    let mut statements = read(&text, span);
+    rename(&mut statements, &names.pairs);
+    // The made class holds the methods; its name is the class's own.
+    let mut methods = Vec::new();
+    let mut functions = Vec::new();
+    for statement in statements {
+        match statement.kind {
+            StmtKind::Class(made) => methods = made.methods,
+            _ => functions.push(statement),
+        }
+    }
+    let _ = from_number;
+    Made { methods, functions }
+}
+
+/// The made text, read with each place moved onto the class's line.
+fn read(text: &str, span: Span) -> Vec<Stmt> {
+    let mut tokens = crate::lexer::lex(text).unwrap_or_else(|errors| panic!("the made text of a packed class reads: {}\n{text}", errors[0].message));
+    for token in &mut tokens {
+        token.span = Span { line: span.line, col: PAST_ANY_LINE + token.span.line * 1000 + token.span.col };
+    }
+    match crate::parser::parse(tokens) {
+        Ok(program) => program.statements,
+        Err(error) => panic!("the made text of a packed class reads: {}\n{text}", error.message),
+    }
+}
+
+/// The columns of made code begin here: no line of a file is this long.
+pub const PAST_ANY_LINE: usize = 100_000;
+
+/// Each name the text was written with, made the name it stands for.
+fn rename(statements: &mut Vec<Stmt>, pairs: &[(String, String)]) {
+    let real = |name: &str| pairs.iter().find(|(written, _)| written == name).map(|(_, real)| real.clone());
+    let retype = |ty: &mut Option<Type>| {
+        if let Some(ty) = ty {
+            rename_type(ty, &real);
+        }
+    };
+    for statement in statements.iter_mut() {
+        let functions: Vec<&mut Arc<Function>> = match &mut statement.kind {
+            StmtKind::Function(function) => vec![function],
+            StmtKind::Class(class) => {
+                if let Some(name) = real(&class.name) {
+                    class.name = name;
+                }
+                class.methods.iter_mut().collect()
+            }
+            _ => Vec::new(),
+        };
+        for function in functions {
+            let function = Arc::make_mut(function);
+            if let Some(name) = real(&function.name) {
+                function.name = name;
+            }
+            for param in &mut function.params {
+                retype(&mut param.ty);
+            }
+            retype(&mut function.return_type);
+        }
+    }
+    let mut visit = |node: Node| match node {
+        Node::Expr(Expr { kind: ExprKind::Name(name), .. }) => {
+            if let Some(to) = real(name) {
+                *name = to;
+            }
+        }
+        Node::Stmt(Stmt { kind: StmtKind::Let { ty, .. }, .. }) => retype(ty),
+        _ => {}
+    };
+    ast::visit_statements(statements, &mut visit);
+}
+
+fn rename_type(ty: &mut Type, real: &dyn Fn(&str) -> Option<String>) {
+    match ty {
+        Type::Named { name, args, .. } => {
+            if let Some(to) = real(name) {
+                *name = to;
+            }
+            for arg in args.iter_mut() {
+                rename_type(arg, real);
+            }
+        }
+        Type::Optional(inner) => rename_type(inner, real),
+        _ => {}
+    }
+}

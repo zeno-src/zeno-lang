@@ -63,6 +63,7 @@ mod lsp;
 mod minimal;
 mod modules;
 mod ops;
+mod packed;
 mod package;
 mod page;
 mod parser;

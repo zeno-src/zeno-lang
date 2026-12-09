@@ -249,6 +249,36 @@ case and throws the `switch` away. A board that reaches its registers
 some other way defines `ZENO_BOARD_REGISTERS` in its header and brings
 its own two functions.
 
+### The same register, as a packed class
+
+A register's bits are fields, and the data sheet draws them. Written
+with masks, `1 << 3` is "bit 3", and nothing says which field that is.
+A packed class names them ([`packed.md`](packed.md), coming in
+0.13.0):
+
+```zeno
+from board import register
+
+packed class Control low first {       # bit 0 first, as the data sheet draws it
+    enable: bool
+    mode: u3
+    spare: u28 = 0
+}
+
+let control = register(u32, 0x4000_4400)
+unsafe {
+    var now = Control.from_number(control.read())
+    now.enable = true
+    now.mode = 5
+    control.write(now.number())        # register 0x40004400 = 0x0000000b
+}
+```
+
+The read and the write are the same two lines of C as before. What
+changed is between them: `mode = 8` is refused when the program is
+built, since `mode` is a `u3`, where `| 8 << 1` would have set the
+bit above it without a word.
+
 ## The driver, piece by piece
 
 The queue keeps its bytes behind a pointer, with the count beside it,

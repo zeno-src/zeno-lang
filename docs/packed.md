@@ -1,0 +1,177 @@
+# Packed classes: a class whose bytes are promised
+
+*Coming in 0.13.0 (decisions chapter 72).*
+
+A frame of a protocol and the bits of a register are drawn on their
+data sheet as fields, one after another, each of a few bits or bytes.
+Written by hand they become shifts and masks, and one wrong digit costs
+a day. A packed class is written as the page draws it, and Zeno does
+the shifts:
+
+```zeno
+packed class Request high first {      # a Modbus request, as its page draws it
+    station: u8
+    code: u8
+    start: u16
+    count: u16
+}
+
+let ask = Request(station = 1, code = 3, start = 0, count = 10)
+print(ask.bytes())                     # [1, 3, 0, 0, 0, 10]
+print(Request.size)                    # 6
+
+let back = Request.from_bytes([1, 3, 0, 0, 0, 10])
+if back is not none {
+    print(back.count)                  # 10
+}
+print(Request.from_bytes([1, 3]))      # none
+```
+
+A packed class is a class like any other: it is made, read, changed,
+printed and compared as one. `packed` says only what its `bytes()` and
+`number()` give. How the object lies in memory is promised nowhere, as
+for every class, so a packed class means the same on every processor,
+in every engine and every target.
+
+`packed` is not a reserved word. It means this only straight before
+`class`, and `low first` and `high first` only between the class's
+name and its `{`. A variable called `packed` or `low` is still a
+variable.
+
+## The order, said once for bits and bytes
+
+The fields follow each other in the order written, with no gaps. The
+class is one long number, and the class says which end of it comes
+first:
+
+- **`low first`**: the first field is the lowest bits, and the bytes
+  go out lowest first. This is how a register is drawn, bit 0 first;
+  a `u16` has its low byte first.
+- **`high first`**: the first field is the highest bits, and the bytes
+  go out highest first. This is how a protocol's page draws a frame;
+  a `u16` has its high byte first.
+
+There is no default. Half the world's frames are one and half the
+other, so a default would be a silent mistake for one half. A class
+with no order is refused, and the message shows both.
+
+## A register
+
+```zeno
+from board import register
+
+packed class Control low first {       # bit 0 first, as the data sheet draws it
+    enable: bool
+    mode: u3
+    spare: u28 = 0
+}
+
+let control = register(u32, 0x4000_4400)
+unsafe {
+    var now = Control.from_number(control.read())
+    now.enable = true
+    now.mode = 5
+    control.write(now.number())
+}
+```
+
+```
+register 0x40004400 = 0x0000000b
+```
+
+`enable` is bit 0, `mode` bits 1 to 3, and the 28 bits above are
+`spare`. A class of 8, 16, 32 or 64 bits has `number()`, a `u8`,
+`u16`, `u32` or `u64`, and `X.from_number(n)`: what a register reads
+and writes. `mode = 8` is refused when the program is built, as for
+any `u3`.
+
+## What a field may be
+
+| Field | Bits |
+|---|---|
+| `u1` to `u64`, `i8`, `i16`, `i32` | that many |
+| `bool` | one |
+| `list[u8, N]` | N bytes, in the order of the list, in both orders |
+| another packed class | its own bytes, in **its own** order |
+
+`u3` is to three bits what `u8` is to eight, and it is a type anywhere,
+not only in a packed class ([`sized-ints.md`](sized-ints.md)): `u3(n)`
+checks, `u3.wrap(n)` keeps the low three bits, `u3.max` is 7.
+
+A class inside keeps its own order. That is how a frame of one order
+carries a check of the other, as Modbus does:
+
+```zeno
+packed class Crc low first {
+    value: u16
+}
+
+packed class Frame high first {
+    ask: Request
+    check: Crc
+}
+
+let frame = Frame(ask = Request(station = 1, code = 3, start = 0, count = 10), check = Crc(value = 0xCDC5))
+print(frame.bytes())                   # [1, 3, 0, 0, 0, 10, 197, 205]
+```
+
+A list or a class inside begins at a whole byte. A field may have a
+default only if it is a number written out, as `spare: u28 = 0`, so
+that the padding need not be said where an object is made.
+
+## What a packed class is given
+
+| | |
+|---|---|
+| `x.bytes()` | its bytes, a `list[u8]` of exactly `X.size` items |
+| `X.from_bytes(bytes)` | an `X or none`: `none` when the list is not exactly `X.size` long. Every pattern of bits is a value, so nothing else can be wrong |
+| `X.size` | how many bytes, known when the program is built |
+| `x.number()` | for a class of 8, 16, 32 or 64 bits: a `u8`, `u16`, `u32` or `u64` |
+| `X.from_number(n)` | for the same sizes: an `X` |
+
+What `bytes()` gives is a `list[u8]` like any other, so it goes
+straight to `files.write_bytes` or a serial port. A `list[u8, N]`
+field is copied in and out, never shared. With no collector the list
+and the object `from_bytes` makes belong to the caller.
+
+## What is refused, and what to write instead
+
+Each in words of its own, in every build:
+
+- a class whose bits are not a whole number of bytes: `` `Status` has
+  4 bits, and a packed class is a whole number of bytes. Write the 4
+  bits that are left as a field of their own, as `spare: u4 = 0` at
+  the end``. Padding is written, never guessed;
+- an `int` (say how many bits), a `float`, a `str`, a list that can
+  grow, a `list` of anything but `u8`, `or none`, an enum (keep its
+  number, and make the case with `Kind(frame.kind)`), a class that is
+  not packed;
+- a list or class inside that does not begin at a whole byte;
+- a method called `bytes`, `number`, `from_bytes`, `from_number` or
+  `size`;
+- `number()` and `from_number` on a class that is not 8, 16, 32 or 64
+  bits long, saying its size;
+- a generic packed class, one with no fields, one that holds itself,
+  and a packed class inside a function or a block.
+
+## How it is built
+
+After checking, the compiler writes the functions of each packed class
+in plain Zeno (shifts, masks and `u8.wrap`) and puts them into the
+program, which is then checked again. No engine, target or runtime
+learns the word, so a packed class runs the same under `zeno run`,
+`--vm`, C, LLVM, `--firmware`, `--no-collector`, `--minimal`, on a
+board and in every target language. A program with no packed class is
+the same, byte for byte, as before. A list of three hundred bytes is a
+loop, not three hundred lines. `zeno format` keeps the order where it
+is written; the editor offers `low first` and `high first` after a
+packed class's name, shows the type of what `X.from_bytes` gives, and
+renames a field where it is written.
+
+## Left for later
+
+A register that reads and writes a class directly; an enum as a field,
+with its size said; `f32` and `float` as their bits; a field that is
+there only when another says so; a check or a length worked out by the
+class; signed numbers of any size; reading a class out of the middle of
+a longer list without a slice.

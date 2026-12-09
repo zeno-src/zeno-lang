@@ -277,6 +277,12 @@ pub struct Types {
     /// class and the function that `Program::with_steps` puts in its
     /// place (decision 71.3).
     steps: HashMap<(usize, usize), Vec<Stmt>>,
+    /// What each packed class is given, by where the class is written:
+    /// its methods and the functions put after it (decision 72).
+    packed: HashMap<(usize, usize), crate::packed::Made>,
+    /// `Request.size` and `Request.from_bytes`, by where each is
+    /// written: the number, or the name of the made function.
+    packed_names: HashMap<(usize, usize), ExprKind>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -423,6 +429,9 @@ pub enum ItemKind {
     Module,
     Enum,
     EnumMember,
+    /// Words of the language where they are read: `low first` after the
+    /// name of a packed class (decision 72).
+    Keyword,
 }
 
 /// Where something stands, told apart in each copy of a generic: the
@@ -777,9 +786,9 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     // A task function is made into steps first, and the program checked
     // again, so that what follows works on what the steps hold
     // (decision 71.3).
-    let (program, errors, types) = match errors.is_empty() && !types.steps.is_empty() {
+    let (program, errors, types) = match errors.is_empty() && (!types.steps.is_empty() || !types.packed.is_empty()) {
         true => {
-            let program = program.with_steps(types.steps);
+            let program = program.with_steps(types.steps).with_packed(types.packed, types.packed_names);
             let (errors, types) = check_by(&program, rules);
             (program, errors, types)
         }
@@ -1214,6 +1223,12 @@ struct ClassInfo {
     origin: Option<(Rc<Generic>, Vec<Ty>)>,
     /// For a copy, the words that say so under an error found inside it.
     copy_note: Option<String>,
+    /// `packed class X low first`: its order, and once its fields are
+    /// known its layout and what the class itself gives: `from_bytes`,
+    /// `from_number` (decision 72).
+    packed: Option<ast::Order>,
+    layout: RefCell<Option<Rc<crate::packed::Layout>>>,
+    statics: RefCell<HashMap<String, Rc<FunctionInfo>>>,
 }
 
 struct EnumInfo {
@@ -2922,6 +2937,10 @@ struct Checker {
     /// raise nothing, and still count as an OverflowError for the rule
     /// on a `raises` that nothing in a firmware function raises (72.1).
     cut_ints: usize,
+    /// The made functions and methods of packed classes: their first
+    /// lines are what callers see, and their bodies are checked once
+    /// they are in the tree (decision 72).
+    made: HashSet<usize>,
     /// Which owned values have been given away, in the function body being
     /// checked. See the section "Owned values".
     owned: Ownership,
@@ -3035,6 +3054,7 @@ impl Checker {
             frames: vec![Frame { declared_return: None, returns: Vec::new(), loops: 0, unsafe_blocks: 0, takes_self: None, task: false, no_wait: Vec::new(), waited: HashSet::new(), used_from: 0 }],
             raised: vec![Vec::new()],
             cut_ints: 0,
+            made: HashSet::new(),
             owned: Ownership::default(),
             reached: HashMap::new(),
             given_top: HashMap::new(),
@@ -3213,6 +3233,19 @@ impl Checker {
                 if *of == "u64" || ints::width(of).is_some() {
                     noted.push(("wrap".to_string(), Ty::Builtin("u64..of"), ItemKind::Function));
                 }
+                noted
+            }
+            // A packed class: its size, and what makes one (decision 72).
+            Ty::Class(class) if class.layout.borrow().is_some() => {
+                let mut noted = vec![("size".to_string(), Ty::Int, ItemKind::Variable)];
+                let mut made: Vec<(String, Ty, ItemKind)> = class
+                    .statics
+                    .borrow()
+                    .iter()
+                    .map(|(name, function)| (name.clone(), Ty::Function(function.clone()), ItemKind::Function))
+                    .collect();
+                made.sort_by(|a, b| a.0.cmp(&b.0));
+                noted.extend(made);
                 noted
             }
             Ty::Error(_) => ["message", "kind"].into_iter().map(|name| (name.to_string(), Ty::Str, ItemKind::Field)).collect(),
@@ -4554,8 +4587,43 @@ impl Checker {
         }
 
         // Then what is inside them.
-        for (decl, info, span) in classes {
-            self.fill_class(decl, &info, env, span);
+        for (decl, info, span) in &classes {
+            self.fill_class(decl, info, env, *span);
+        }
+        // A packed class's layout needs the fields of the classes inside
+        // it, so it comes once every class has its fields (decision 72).
+        if classes.iter().any(|(decl, _, _)| decl.packed.is_some()) {
+            // The made code calls these by name: a program's own of one of
+            // them, at the top of the file, would be called in their place.
+            let mut own: HashSet<String> = lets.iter().cloned().collect();
+            for statement in &statements {
+                match &statement.kind {
+                    StmtKind::Function(decl) => drop(own.insert(decl.name.clone())),
+                    StmtKind::Class(decl) => drop(own.insert(decl.name.clone())),
+                    StmtKind::Enum(decl) => drop(own.insert(decl.name.clone())),
+                    _ => {}
+                }
+            }
+            for (decl, info, span) in &classes {
+                if decl.packed.is_none() {
+                    continue;
+                }
+                let hidden: Vec<&str> = ["len", "range", "int", "u8", "u16", "u32", "u64"]
+                    .into_iter()
+                    .filter(|name| own.contains(*name))
+                    .collect();
+                if let Some(name) = hidden.first() {
+                    self.error(
+                        format!(
+                            "this file has a `{name}` of its own, and the functions a packed class is given use Zeno's \
+                             `{name}`. Give yours another name"
+                        ),
+                        *span,
+                    );
+                    continue;
+                }
+                self.packed_class(decl, info, env, *span, &mut Vec::new());
+            }
         }
         for (decl, info, span) in enums {
             // The cases of a generic enum are names in the file as any
@@ -4681,6 +4749,185 @@ impl Checker {
     /// Work out the fields of a class and note its methods. For a class
     /// written in the program this is part of `hoist`. For a copy of a
     /// generic class it happens when the copy is first asked for.
+    /// A packed class (decision 72): what its fields are as bits, refused
+    /// in words of its own where a field cannot be one, and then what it
+    /// is given: `bytes()` and `number()` as methods, `from_bytes` and
+    /// `from_number` on the class. The made code is checked once it is in
+    /// the tree; here only its first lines are seen.
+    fn packed_class(&mut self, decl: &ast::Class, info: &Rc<ClassInfo>, env: &Env, span: Span, inside: &mut Vec<String>) {
+        let given = ["bytes", "number", "from_bytes", "from_number", "size"];
+        for method in &decl.methods {
+            if given.contains(&method.name.as_str()) {
+                self.error(
+                    format!(
+                        "a packed class is given `{}` (decision 72), so it cannot declare a function of that name. \
+                         Give yours another name",
+                        method.name
+                    ),
+                    method.span,
+                );
+            }
+        }
+        for field in &decl.fields {
+            let Some(default) = &field.default else { continue };
+            let number = match &default.kind {
+                ExprKind::Int(_) => true,
+                ExprKind::Unary { op: ast::UnaryOp::Neg, operand } => matches!(operand.kind, ExprKind::Int(_)),
+                _ => false,
+            };
+            if !number {
+                self.error(
+                    format!(
+                        "a field of a packed class has no default but a number written out, as in `{}: u4 = 0`. \
+                         Give `{}` its value where the object is made",
+                        field.name, field.name
+                    ),
+                    default.span,
+                );
+            }
+        }
+        let Some(layout) = self.layout_of(info, span, inside) else { return };
+        let made = crate::packed::made(&layout, span);
+        let self_type = match info.owned {
+            true => Ty::Borrowed(Box::new(Ty::Instance(info.clone()))),
+            false => Ty::Instance(info.clone()),
+        };
+        for method in &made.methods {
+            self.made.insert(Arc::as_ptr(method) as usize);
+            let function = FunctionInfo {
+                decl: method.clone(),
+                env: env.clone(),
+                span,
+                self_type: Some(self_type.clone()),
+                state: RefCell::new(State::NotChecked),
+                above: info.above.clone(),
+                copy_note: None,
+            };
+            info.methods.borrow_mut().insert(method.name.clone(), Rc::new(function));
+        }
+        for statement in &made.functions {
+            let StmtKind::Function(function) = &statement.kind else { continue };
+            let Some(own) = function.name.strip_prefix(&format!("{}..", layout.name)) else { continue };
+            if matches!(own, "from_bytes" | "from_number") {
+                self.made.insert(Arc::as_ptr(function) as usize);
+                let made = FunctionInfo {
+                    decl: function.clone(),
+                    env: env.clone(),
+                    span,
+                    self_type: None,
+                    state: RefCell::new(State::NotChecked),
+                    above: info.above.clone(),
+                    copy_note: None,
+                };
+                info.statics.borrow_mut().insert(own.to_string(), Rc::new(made));
+            }
+        }
+        self.types.packed.insert((span.line, span.col), made);
+    }
+
+    /// The layout of a packed class, from the types of its fields, or
+    /// `None` when a field cannot be one (and that is said). `inside` holds
+    /// the classes whose layout is being worked out, to find a class that
+    /// holds itself.
+    fn layout_of(&mut self, info: &Rc<ClassInfo>, span: Span, inside: &mut Vec<String>) -> Option<Rc<crate::packed::Layout>> {
+        use crate::packed::{Layout, Part};
+        if let Some(layout) = info.layout.borrow().clone() {
+            return Some(layout);
+        }
+        let order = info.packed?;
+        if inside.contains(&info.name) {
+            self.error(format!("the packed class `{}` holds itself, and so has no size", info.name), span);
+            return None;
+        }
+        inside.push(info.name.clone());
+        let fields = info.fields.borrow().clone();
+        let mut parts = Vec::new();
+        let mut bits: u64 = 0;
+        let mut sound = true;
+        let kinds = "a whole number of a size (`u1` to `u64`, `i8`, `i16`, `i32`), a `bool`, a `list[u8, N]` or \
+                     another packed class";
+        for slot in &fields {
+            let at = slot.at.unwrap_or(span);
+            let name = &slot.name;
+            let part = match slot.ty.clone().looked_at() {
+                Ty::Sized(width) => Some(Part::Number { bits: width.bits, signed: width.signed, of: width.name.to_string() }),
+                Ty::U64 => Some(Part::Wide),
+                Ty::Bool => Some(Part::Bool),
+                Ty::Fixed(item, n) if matches!(*item, Ty::Sized(width) if width.name == "u8") => Some(Part::Bytes(n as usize)),
+                Ty::Instance(inner) if inner.packed.is_some() => {
+                    // A class inside is laid out first; a mistake in it is
+                    // said once, at the class.
+                    match self.layout_of(&inner, span, inside) {
+                        Some(layout) => Some(Part::Class(inner.name.clone(), layout.size())),
+                        None => {
+                            sound = false;
+                            None
+                        }
+                    }
+                }
+                Ty::Invalid => {
+                    sound = false;
+                    None
+                }
+                other => {
+                    let why = match &other {
+                        Ty::Int => format!("`{name}` is an int, which has no size of its own. Say how many bits, as in `{name}: u16`, or `u3` for three"),
+                        Ty::Float | Ty::F32 => format!("`{name}` is a {other}, and a packed class holds no floats in this version. Keep its bits in a `u32` or a `u64`"),
+                        Ty::Str => format!("`{name}` is a str, whose length is not fixed. Keep its bytes in a `list[u8, N]`"),
+                        Ty::List(_) => format!("`{name}` is a list that can grow, and a packed class has a size known before the program runs. Write `list[u8, N]` with its length"),
+                        Ty::Fixed(..) => format!("`{name}` is {other}, and the only list a packed class holds is one of bytes, `list[u8, N]`"),
+                        Ty::Optional(_) => format!("`{name}` may be `none`, and no pattern of bits says `none`. Keep a `bool` that says whether it is there"),
+                        Ty::EnumValue(_) | Ty::Enum(_) => format!("`{name}` is an enum, which is not a field of a packed class in this version. Keep its number in a field of a size, as `{name}: u8`, and make the case from it"),
+                        Ty::Instance(inner) => format!("`{name}` is a `{0}`, which is not a packed class, so its bytes are not promised. Write `packed class {0} low first` or `high first`", inner.name),
+                        _ => format!("`{name}` is {other}, which a packed class cannot hold"),
+                    };
+                    self.error(format!("{why}. A field of a packed class is {kinds}"), at);
+                    sound = false;
+                    None
+                }
+            };
+            if let Some(part) = part {
+                if matches!(part, Part::Bytes(_) | Part::Class(..)) && bits % 8 != 0 {
+                    self.error(
+                        format!(
+                            "`{name}` begins {} bits into a byte. A list or a class inside a packed class begins at a \
+                             whole byte: move it, or add bits before it, as `spare: u{}`",
+                            bits % 8,
+                            8 - bits % 8
+                        ),
+                        at,
+                    );
+                    sound = false;
+                }
+                bits += part.bits();
+                parts.push((name.clone(), part));
+            }
+        }
+        inside.pop();
+        if !sound {
+            return None;
+        }
+        if fields.is_empty() {
+            self.error(format!("the packed class `{}` has no fields, so it has no bytes", info.name), span);
+            return None;
+        }
+        if bits % 8 != 0 {
+            let missing = 8 - bits % 8;
+            self.error(
+                format!(
+                    "`{}` has {bits} bits, and a packed class is a whole number of bytes. Write the {missing} bits that \
+                     are left as a field of their own, as `spare: u{missing} = 0` at the end",
+                    info.name
+                ),
+                span,
+            );
+            return None;
+        }
+        let layout = Rc::new(Layout { name: info.name.clone(), order, fields: parts });
+        *info.layout.borrow_mut() = Some(layout.clone());
+        Some(layout)
+    }
+
     fn fill_class(&mut self, decl: &ast::Class, info: &Rc<ClassInfo>, env: &Env, span: Span) {
         {
             let fields: Vec<Slot> =
@@ -7832,7 +8079,8 @@ impl Checker {
         // A function of an interface is all first line: there is no
         // body to check, and nothing to work out.
         let of_interface =
-            matches!(function.self_type.clone().map(Ty::looked_at), Some(Ty::Instance(class)) if class.interface);
+            matches!(function.self_type.clone().map(Ty::looked_at), Some(Ty::Instance(class)) if class.interface)
+                || self.made.contains(&(Arc::as_ptr(&function.decl) as usize));
         if of_interface {
             // A default is a plain value, of the parameter's type
             // (decision 58.20). What a class writes is compared with it
@@ -9089,6 +9337,31 @@ impl Checker {
             return ty;
         }
         match object {
+            // `Request.size`, `Request.from_bytes`, `Request.from_number`
+            // (decision 72): the number, and the made functions.
+            Ty::Class(info) if info.packed.is_some() && matches!(name, "size" | "from_bytes" | "from_number") => {
+                let Some(layout) = info.layout.borrow().clone() else { return Ty::Invalid };
+                if name == "size" {
+                    self.types.packed_names.insert((span.line, span.col), ExprKind::Int(layout.size() as u64));
+                    return Ty::Int;
+                }
+                let made = info.statics.borrow().get(name).cloned();
+                match made {
+                    Some(function) => {
+                        self.types.packed_names.insert((span.line, span.col), ExprKind::Name(function.decl.name.clone()));
+                        Ty::Function(function)
+                    }
+                    None => self.error(
+                        format!(
+                            "`{0}.from_number` and `number()` are for a packed class of 8, 16, 32 or 64 bits, the \
+                             sizes of a register, and `{0}` has {1}. Use `{0}.from_bytes` and `bytes()`",
+                            info.name,
+                            layout.bits()
+                        ),
+                        span,
+                    ),
+                }
+            }
             Ty::CLibrary(library) => match library.functions.iter().position(|function| function.name == name) {
                 // `hal.GPIO_PIN_5`: a value, read where it is named.
                 Some(at) if library.functions[at].value => c_given(&library.functions[at].gives.1),
@@ -9138,6 +9411,18 @@ impl Checker {
                 }
                 if let Some(method) = class.methods.borrow().get(name) {
                     return Ty::BoundMethod(method.clone());
+                }
+                let layout = class.layout.borrow().clone();
+                if let (Some(layout), "number") = (layout, name) {
+                    return self.error(
+                        format!(
+                            "`number()` and `{0}.from_number` are for a packed class of 8, 16, 32 or 64 bits, the sizes \
+                             of a register, and `{0}` has {1}. Use `bytes()` and `{0}.from_bytes`",
+                            class.name,
+                            layout.bits()
+                        ),
+                        span,
+                    );
                 }
                 if class.interface {
                     // The object has more than its interface says, and
@@ -12858,6 +13143,9 @@ fn class_info(
         defaults,
         origin,
         copy_note,
+        packed: decl.packed,
+        layout: RefCell::new(None),
+        statics: RefCell::new(HashMap::new()),
     })
 }
 
