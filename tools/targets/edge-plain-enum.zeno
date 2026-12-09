@@ -12,6 +12,7 @@ enum Reading {
     Quiet
     Volts(v: V, at: ms)
     Count(n: int, level: Level)
+    Flag(on: bool, n: i16)
 }
 enum State {
     Off
@@ -80,6 +81,8 @@ function main() {
     print(m.state, describe(m.state))
     var many: list[Reading] = [Quiet, Volts(1 V, 1 ms), Count(3, Low)]
     many.append(Count(4, High))
+    let flag = Flag(true, i16(-3))
+    print(flag, flag == Flag(true, i16(-3)), flag == Flag(false, i16(-3)))
     print(many, len(many), many[1], Count(3, Low) in many)
     let first = many.pop(0)
     print(first, many)
@@ -119,6 +122,7 @@ function more() {
     b.items.append(High)
     b.table[3] = Volts(4 V, 1 ms)
     b.table[1] = Count(9, High)
+    b.table[4] = Flag(false, i16(7))
     print(b.items, b.table, b.table.keys())
     for k in b.table.keys() {
         print(k, b.table[k])
