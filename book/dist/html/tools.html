@@ -95,7 +95,7 @@
 <header class="bar">
   <button class="menu" aria-label="Contents" onclick="document.body.classList.toggle('open')">☰</button>
   <a class="brand" href="index.html">The Zeno Book</a>
-  <span class="version">Zeno 0.9</span>
+  <span class="version">Zeno 0.15</span>
   <a class="site" href="https://zeno-lang.org">zeno-lang.org</a>
 </header>
 <div class="layout">
@@ -182,27 +182,29 @@ a Machine</a>
 <ul>
 <li><a href="board.html" id="toc-ch-board"><span
 class="number">34</span> The Board</a></li>
+<li><a href="tasks.html" id="toc-ch-tasks"><span
+class="number">35</span> Tasks That Take Turns</a></li>
 <li><a href="compiling.html" id="toc-ch-compiling"><span
-class="number">35</span> Compiling</a></li>
+class="number">36</span> Compiling</a></li>
 <li><a href="memory.html" id="toc-ch-memory"><span
-class="number">36</span> Memory</a></li>
+class="number">37</span> Memory</a></li>
 <li><a href="ownership.html" id="toc-ch-ownership"><span
-class="number">37</span> Ownership</a></li>
+class="number">38</span> Ownership</a></li>
 <li><a href="firmware.html" id="toc-ch-firmware"><span
-class="number">38</span> Firmware</a></li>
+class="number">39</span> Firmware</a></li>
 <li><a href="no-collector.html" id="toc-ch-no-collector"><span
-class="number">39</span> Building with No Collector</a></li>
+class="number">40</span> Building with No Collector</a></li>
 <li><a href="unsafe.html" id="toc-ch-unsafe"><span
-class="number">40</span> Unsafe Code</a></li>
+class="number">41</span> Unsafe Code</a></li>
 <li><a href="web.html" id="toc-ch-web"><span
-class="number">41</span> A Program in a Web Page</a></li>
+class="number">42</span> A Program in a Web Page</a></li>
 </ul></li>
 <li><a href="inside-zeno.html" id="toc-inside-zeno">Inside Zeno</a>
 <ul>
 <li><a href="inside.html" id="toc-ch-inside"><span
-class="number">42</span> Inside Zeno</a></li>
+class="number">43</span> Inside Zeno</a></li>
 <li><a href="design.html" id="toc-ch-design"><span
-class="number">43</span> Why Zeno Is as It Is</a></li>
+class="number">44</span> Why Zeno Is as It Is</a></li>
 <li><a href="keywords.html" id="toc-app-keywords"><span
 class="number">A</span> Keywords</a></li>
 <li><a href="operators.html" id="toc-app-operators"><span
@@ -284,16 +286,21 @@ href="packages.html#ch-packages">Packages</a>)</td>
 put one of yours in it</td>
 </tr>
 <tr class="odd">
+<td style="text-align: left;"><code>zeno repl</code></td>
+<td style="text-align: left;">type Zeno a line at a time, each line run
+as it is typed (new in 0.10)</td>
+</tr>
+<tr class="even">
 <td style="text-align: left;"><code>zeno lsp</code></td>
 <td style="text-align: left;">the language server, which an editor
 starts</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td style="text-align: left;"><code>zeno tokens</code>,
 <code>parse</code>, <code>join</code>, <code>bytecode</code></td>
 <td style="text-align: left;">show what the compiler sees</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td style="text-align: left;"><code>zeno --version</code>,
 <code>zeno --help</code></td>
 <td style="text-align: left;">the version, and a list of all this</td>
@@ -421,8 +428,102 @@ formatter only decides spaces and indents between tokens it leaves
 alone, it cannot change what a program means. (Decisions 9.1 to
 9.9.)</p>
 </div>
+<h3 class="unnumbered" id="a-line-at-a-time-zeno-repl"><span
+class="number">33.4</span> A line at a time: zeno repl</h3>
+<p><code>zeno repl</code> runs each line as soon as it is typed. It is
+for trying a function, seeing what a value is, or finding out what a
+part of the library does, without writing a file first. At a terminal it
+writes <code>&gt; </code> before each line, and <code>. </code> while an
+entry of several lines is open. Here the lines come from a file, which
+is the same thing without the prompts:</p>
+<div class="zenofile">
+<p>session.txt</p>
+</div>
+<pre class="Output" data-language="Output" style="outputstyle"><code>1 + 2
+let names = [&quot;Ada&quot;, &quot;Bo&quot;]
+names
+function greet(name: str) -&gt; str {
+    return f&quot;Hi {name}&quot;
+}
+
+greet(&quot;Ada&quot;)
+import math
+math.sqrt(2.0)</code></pre>
+<pre class="Output" data-language="Output" style="outputstyle"><code>$ zeno repl &lt; session.txt
+3
+[&quot;Ada&quot;, &quot;Bo&quot;]
+&quot;Hi Ada&quot;
+1.4142135623730951</code></pre>
+<p>A line that leaves no bracket open is an <em>entry</em>, and runs at
+once. A line that leaves a <code>{</code>, a <code>(</code> or a
+<code>[</code> open begins an entry of several lines, which ends at the
+first empty line once the brackets are closed. An entry that is an
+expression shows its value as a list shows its items, so a text has its
+quotes, and <code>none</code> shows nothing. The end of the input ends
+the REPL: Ctrl-D, or Ctrl-Z and Enter on Windows.</p>
+<p>Each entry is checked together with every entry kept before it, by
+the same checker <code>zeno run</code> uses. An entry with a mistake
+leaves nothing behind. An error while an entry runs is shown, and the
+REPL goes on, keeping what the entry did before the error.</p>
+<h4 class="unnumbered"
+id="the-one-rule-where-it-differs-from-a-file">The one rule where it
+differs from a file</h4>
+<p>A name declared again takes the place of the old one for every entry
+after it. A function entered before goes on meaning the old one, since
+that is what it was checked against:</p>
+<div class="zenofile">
+<p>again.txt</p>
+</div>
+<pre class="Output" data-language="Output" style="outputstyle"><code>let rate = 2
+function cost(n: int) -&gt; int {
+    return n * rate
+}
+
+let rate = 3
+cost(10)
+rate</code></pre>
+<pre class="Output" data-language="Output" style="outputstyle"><code>$ zeno repl &lt; again.txt
+20
+3</code></pre>
+<p>In a file, <code>rate</code> declared twice at the top is a mistake.
+A function can also call only what was entered before it, so two
+functions that call each other go in one entry.</p>
+<div class="why">
+<p>Each line of a REPL is seen before the next is written, so a name
+cannot wait for the rest of the file to be known. Keeping what was
+checked as it was checked is the reading that never changes the meaning
+of an entry already run. (Decisions 67.25 to 67.31.)</p>
+</div>
+<h3 class="unnumbered" id="stepping-through-the-lines-debug"><span
+class="number">33.5</span> Stepping through the lines: –debug</h3>
+<p><code>zeno build --debug</code> writes a program that a debugger
+steps through a line of the <code>.zeno</code> file at a time: gdb on a
+computer, and gdb with QEMU or a probe on a board. Without the flag a
+build writes the C it always wrote, to the byte. With it, two things
+change: the C carries a <code>#line</code> mark in front of each
+statement, naming the <code>.zeno</code> file and its line, and the C
+compiler is asked for <code>-g -Og</code> in place of <code>-O2</code>.
+What the program prints, and the checks it has, are those of the build
+without the flag; it goes with <code>--release</code>,
+<code>--fast</code> and <code>--minimal</code> too.</p>
+<pre class="Output" data-language="Output" style="outputstyle"><code>$ zeno build --debug blink.zeno
+$ gdb -q ./blink
+(gdb) break blink.zeno:10
+(gdb) run
+Breakpoint 1, zeno_program () at blink.zeno:10
+10          count = count + twice(i)
+(gdb) print z_i
+$1 = 0
+(gdb) step
+z_twice (z_n=0) at blink.zeno:3
+3       function twice(n: int) -&gt; int {</code></pre>
+<p>A name of the program is the name in the C with <code>z_</code> in
+front: <code>i</code> is <code>z_i</code>, <code>twice</code> is
+<code>z_twice</code>, and a function of the module <code>shapes</code>
+is <code>z_shapes_area</code>. The statements at the top of a file are
+in a C function called <code>zeno_program</code>.</p>
 <h3 class="unnumbered" id="seeing-what-the-compiler-sees"><span
-class="number">33.4</span> Seeing what the compiler sees</h3>
+class="number">33.6</span> Seeing what the compiler sees</h3>
 <p>Four commands show a program at each stage of the compiler. They are
 for curiosity and for learning how a compiler works, which <a
 href="inside.html#ch-inside">Inside Zeno</a> is about.</p>
@@ -431,9 +532,9 @@ into:</p>
 <div class="zenofile">
 <p>tiny.zeno</p>
 </div>
-<div class="sourceCode" id="cb5" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> total = <span class="dv">2</span> + <span class="dv">3</span> * <span class="dv">4</span></span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>print(total)</span></code></pre></div>
+<div class="sourceCode" id="cb10" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> total = <span class="dv">2</span> + <span class="dv">3</span> * <span class="dv">4</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>print(total)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>$ zeno tokens tiny.zeno
    1:1   Let
    1:5   Ident(&quot;total&quot;)
@@ -455,9 +556,9 @@ where <code>3 * 4</code> already sits below the <code>+</code>:</p>
 <div class="zenofile">
 <p>tiny.zeno</p>
 </div>
-<div class="sourceCode" id="cb7" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> total = <span class="dv">2</span> + <span class="dv">3</span> * <span class="dv">4</span></span>
-<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>print(total)</span></code></pre></div>
+<div class="sourceCode" id="cb12" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> total = <span class="dv">2</span> + <span class="dv">3</span> * <span class="dv">4</span></span>
+<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a>print(total)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>$ zeno parse tiny.zeno
 let total = (2 + (3 * 4))
 print(total)</code></pre>
@@ -469,9 +570,9 @@ href="modules.html#ch-modules">Programs in Several Files</a>), and
 <div class="zenofile">
 <p>tiny.zeno</p>
 </div>
-<div class="sourceCode" id="cb9" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> total = <span class="dv">2</span> + <span class="dv">3</span> * <span class="dv">4</span></span>
-<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>print(total)</span></code></pre></div>
+<div class="sourceCode" id="cb14" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> total = <span class="dv">2</span> + <span class="dv">3</span> * <span class="dv">4</span></span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>print(total)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>$ zeno bytecode tiny.zeno
 == main() ==
 0000    1  Const        0          ; 2
@@ -485,7 +586,7 @@ style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><sp
 0008    |  Pop          1
 0009    |  Const        4          ; none
 0010    |  Return</code></pre>
-<h3 class="unnumbered" id="your-editor"><span class="number">33.5</span>
+<h3 class="unnumbered" id="your-editor"><span class="number">33.7</span>
 Your editor</h3>
 <p><code>zeno lsp</code> is a <em>language server</em>: a program that
 an editor starts and talks to in a fixed way, the Language Server
@@ -495,8 +596,18 @@ name’s type when you rest on it. Resting on a field or a method says
 what it is too: on the <code>x</code> of <code>p.x</code>,
 <code>x: int</code>, and on <code>queue.put</code>, what
 <code>put</code> takes and gives. What it underlines is exactly what
-<code>zeno check</code> would print, because it runs the same checker.
-VS Code, Neovim, Helix, Zed and Emacs all speak the protocol.</p>
+<code>zeno check</code> would print, because it runs the same
+checker.</p>
+<p>Since 0.10 it also completes what is being typed, and knows every use
+of a name. After <code>p.</code> it offers the fields and methods of
+<code>p</code>’s class; after <code>shapes.</code>, what the module
+gives; and anywhere else, the names that can stand there, nearest first.
+“Find all references” lists every place a name is used, in every file of
+the program, and “rename symbol” renames it in all of them, refusing a
+new name that would mean something else somewhere. Each answer comes
+from the checker, so a parameter called <code>count</code> is never
+mistaken for a variable of the same name further out. VS Code, Neovim,
+Helix, Zed and Emacs all speak the protocol.</p>
 <p>The <code>editors</code> folder of the Zeno repository has what each
 editor needs: an extension for VS Code with colours and the few lines
 that start <code>zeno lsp</code>, and a syntax file for Vim and Neovim.
@@ -525,9 +636,12 @@ href="getting-zeno.html#ch-getting-zeno">Getting Zeno</a>).</p>
 checks, and both report every mistake they are sure of.
 <code>zeno format</code> lays a file out the one way, changing only
 spaces. <code>tokens</code>, <code>parse</code>, <code>join</code> and
-<code>bytecode</code> show the compiler’s view. <code>zeno lsp</code>
-brings the checker and the formatter into any editor that speaks the
-Language Server Protocol.</p>
+<code>bytecode</code> show the compiler’s view. <code>zeno repl</code>
+runs a line at a time, and a name declared again takes the old one’s
+place for the entries after it. <code>zeno build --debug</code> lets gdb
+step through the <code>.zeno</code> file. <code>zeno lsp</code> brings
+the checker, the formatter, completion, every use of a name and renaming
+into any editor that speaks the Language Server Protocol.</p>
 </div>
 <div class="tryit">
 <ol>
@@ -540,6 +654,12 @@ with a unit and a comment. Which of them are tokens?</p></li>
 first?</p></li>
 <li><p>Set up your editor, make a mistake, and watch it
 underlined.</p></li>
+<li><p>In <code>zeno repl</code>, declare <code>let x = 1</code>, a
+function that gives <code>x</code>, and then <code>let x = "one"</code>.
+What does the function give now, and why?</p></li>
+<li><p>Build a program of two functions with <code>--debug</code>, and
+use gdb’s <code>step</code> and <code>finish</code> to go into one and
+back.</p></li>
 </ol>
 </div>
 </article>

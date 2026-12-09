@@ -95,7 +95,7 @@
 <header class="bar">
   <button class="menu" aria-label="Contents" onclick="document.body.classList.toggle('open')">☰</button>
   <a class="brand" href="index.html">The Zeno Book</a>
-  <span class="version">Zeno 0.9</span>
+  <span class="version">Zeno 0.15</span>
   <a class="site" href="https://zeno-lang.org">zeno-lang.org</a>
 </header>
 <div class="layout">
@@ -182,27 +182,29 @@ a Machine</a>
 <ul>
 <li><a href="board.html" id="toc-ch-board"><span
 class="number">34</span> The Board</a></li>
+<li><a href="tasks.html" id="toc-ch-tasks"><span
+class="number">35</span> Tasks That Take Turns</a></li>
 <li><a href="compiling.html" id="toc-ch-compiling"><span
-class="number">35</span> Compiling</a></li>
+class="number">36</span> Compiling</a></li>
 <li><a href="memory.html" id="toc-ch-memory"><span
-class="number">36</span> Memory</a></li>
+class="number">37</span> Memory</a></li>
 <li><a href="ownership.html" id="toc-ch-ownership"><span
-class="number">37</span> Ownership</a></li>
+class="number">38</span> Ownership</a></li>
 <li><a href="firmware.html" id="toc-ch-firmware"><span
-class="number">38</span> Firmware</a></li>
+class="number">39</span> Firmware</a></li>
 <li><a href="no-collector.html" id="toc-ch-no-collector"><span
-class="number">39</span> Building with No Collector</a></li>
+class="number">40</span> Building with No Collector</a></li>
 <li><a href="unsafe.html" id="toc-ch-unsafe"><span
-class="number">40</span> Unsafe Code</a></li>
+class="number">41</span> Unsafe Code</a></li>
 <li><a href="web.html" id="toc-ch-web"><span
-class="number">41</span> A Program in a Web Page</a></li>
+class="number">42</span> A Program in a Web Page</a></li>
 </ul></li>
 <li><a href="inside-zeno.html" id="toc-inside-zeno">Inside Zeno</a>
 <ul>
 <li><a href="inside.html" id="toc-ch-inside"><span
-class="number">42</span> Inside Zeno</a></li>
+class="number">43</span> Inside Zeno</a></li>
 <li><a href="design.html" id="toc-ch-design"><span
-class="number">43</span> Why Zeno Is as It Is</a></li>
+class="number">44</span> Why Zeno Is as It Is</a></li>
 <li><a href="keywords.html" id="toc-app-keywords"><span
 class="number">A</span> Keywords</a></li>
 <li><a href="operators.html" id="toc-app-operators"><span
@@ -453,15 +455,39 @@ style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><sp
 noise taken off. <code>byte</code> and <code>short</code> say less: how
 long is a <code>short</code>? (Decision 2.8.)</p>
 </div>
+<h4 class="unnumbered" id="any-number-of-bits">Any number of bits</h4>
+<p>A field of a register is often three bits, or twelve. <code>u1</code>
+to <code>u63</code> are sizes as <code>u8</code> is (new in 0.13):
+<code>u3(n)</code> checks that <code>n</code> fits in three bits,
+<code>u3.wrap(n)</code> keeps the low three, and <code>u3.max</code> is
+7. Each is a type anywhere a <code>u8</code> is:</p>
+<div class="zenofile">
+<p>sizes.zeno</p>
+</div>
+<div class="sourceCode" id="cb15" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> mode: u3 = <span class="dv">5</span></span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> channel: u12 = <span class="dv">4000</span></span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>print(mode, channel, u3.max, u12.max, u3.wrap(<span class="dv">9</span>))</span>
+<span id="cb15-4"><a href="#cb15-4" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> asked = <span class="dv">8</span></span>
+<span id="cb15-5"><a href="#cb15-5" aria-hidden="true" tabindex="-1"></a><span class="kw">try</span> {</span>
+<span id="cb15-6"><a href="#cb15-6" aria-hidden="true" tabindex="-1"></a>    print(u3(asked))</span>
+<span id="cb15-7"><a href="#cb15-7" aria-hidden="true" tabindex="-1"></a>} <span class="kw">except</span> OverflowError <span class="kw">as</span> e {</span>
+<span id="cb15-8"><a href="#cb15-8" aria-hidden="true" tabindex="-1"></a>    print(e.message)</span>
+<span id="cb15-9"><a href="#cb15-9" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<pre class="Output" data-language="Output" style="outputstyle"><code>5 4000 7 4095 1
+8 does not fit in a u3 (0 to 7)</code></pre>
+<p>A file that declares a <code>u12</code> of its own means its own, as
+always. Only sizes with no sign are added: <code>i8</code>,
+<code>i16</code> and <code>i32</code> stay the signed ones.</p>
 <h4 class="unnumbered" id="arithmetic-gives-an-int">Arithmetic gives an
 int</h4>
 <p>Sums, products, shifts and the rest on sized numbers give an
 <code>int</code>, so the middle of a calculation never overflows at
 255:</p>
-<div class="sourceCode" id="cb15" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> a: <span class="dt">u8</span> = <span class="dv">200</span></span>
-<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> b: <span class="dt">u8</span> = <span class="dv">100</span></span>
-<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>print(a + b, (a + b) // <span class="dv">2</span>)</span></code></pre></div>
+<div class="sourceCode" id="cb17" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> a: <span class="dt">u8</span> = <span class="dv">200</span></span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> b: <span class="dt">u8</span> = <span class="dv">100</span></span>
+<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a>print(a + b, (a + b) // <span class="dv">2</span>)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>300 150</code></pre>
 <p>The one place a number may not fit is where it is stored, and there
 the program says what it wants.</p>
@@ -485,27 +511,27 @@ and they must not look alike:</p>
 <code>u8.wrap(300)</code> is 44, and <code>i8.wrap(200)</code> is <span
 class="math inline"> − 56</span>.</p></li>
 </ul>
-<div class="sourceCode" id="cb17" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> a: <span class="dt">u8</span> = <span class="dv">200</span></span>
-<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> b: <span class="dt">u8</span> = <span class="dv">100</span></span>
-<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a>print(<span class="dt">u8</span>.wrap(a + b), <span class="dt">i8</span>.wrap(<span class="dv">200</span>), <span class="dt">u16</span>(a + b))</span></code></pre></div>
+<div class="sourceCode" id="cb19" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> a: <span class="dt">u8</span> = <span class="dv">200</span></span>
+<span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> b: <span class="dt">u8</span> = <span class="dv">100</span></span>
+<span id="cb19-3"><a href="#cb19-3" aria-hidden="true" tabindex="-1"></a>print(<span class="dt">u8</span>.wrap(a + b), <span class="dt">i8</span>.wrap(<span class="dv">200</span>), <span class="dt">u16</span>(a + b))</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>44 -56 300</code></pre>
 <p>A checksum is <em>meant</em> to lose its top bits, so it wraps:</p>
-<div class="sourceCode" id="cb19" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> checksum(data: <span class="dt">list</span>[<span class="dt">u8</span>]) -&gt; <span class="dt">u8</span> {</span>
-<span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">var</span> total = <span class="dv">0</span></span>
-<span id="cb19-3"><a href="#cb19-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">for</span> byte <span class="kw">in</span> data {</span>
-<span id="cb19-4"><a href="#cb19-4" aria-hidden="true" tabindex="-1"></a>        total += byte</span>
-<span id="cb19-5"><a href="#cb19-5" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb19-6"><a href="#cb19-6" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> <span class="dt">u8</span>.wrap(total)</span>
-<span id="cb19-7"><a href="#cb19-7" aria-hidden="true" tabindex="-1"></a>}</span>
-<span id="cb19-8"><a href="#cb19-8" aria-hidden="true" tabindex="-1"></a>print(checksum([<span class="dv">0xFF</span>, <span class="dv">0x02</span>, <span class="dv">0x10</span>]))</span></code></pre></div>
+<div class="sourceCode" id="cb21" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> checksum(data: <span class="dt">list</span>[<span class="dt">u8</span>]) -&gt; <span class="dt">u8</span> {</span>
+<span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">var</span> total = <span class="dv">0</span></span>
+<span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">for</span> byte <span class="kw">in</span> data {</span>
+<span id="cb21-4"><a href="#cb21-4" aria-hidden="true" tabindex="-1"></a>        total += byte</span>
+<span id="cb21-5"><a href="#cb21-5" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb21-6"><a href="#cb21-6" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> <span class="dt">u8</span>.wrap(total)</span>
+<span id="cb21-7"><a href="#cb21-7" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-8"><a href="#cb21-8" aria-hidden="true" tabindex="-1"></a>print(checksum([<span class="dv">0xFF</span>, <span class="dv">0x02</span>, <span class="dv">0x10</span>]))</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>17</code></pre>
 <p>A length that does not fit in its field is a bug, so it is
 checked:</p>
-<div class="sourceCode" id="cb21" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> length = <span class="dv">300</span></span>
-<span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> field = <span class="dt">u8</span>(length)</span></code></pre></div>
+<div class="sourceCode" id="cb23" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> length = <span class="dv">300</span></span>
+<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> field = <span class="dt">u8</span>(length)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>error: uncaught OverflowError: 300 does not fit in a u8 (0 to 255)
  --&gt; main.zeno:2:13
   |
@@ -521,11 +547,11 @@ wrapping is a word that a reviewer can search for. (Decision 2.8b.)</p>
 <code>count = u8(count + 1)</code>: the sum is an int, and it is checked
 where it is stored. A counter that passes 255 without anybody deciding
 it should is a bug:</p>
-<div class="sourceCode" id="cb23" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="kw">var</span> count: <span class="dt">u8</span> = <span class="dv">254</span></span>
-<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a>count += <span class="dv">1</span></span>
-<span id="cb23-3"><a href="#cb23-3" aria-hidden="true" tabindex="-1"></a>print(count)</span>
-<span id="cb23-4"><a href="#cb23-4" aria-hidden="true" tabindex="-1"></a>count += <span class="dv">1</span></span></code></pre></div>
+<div class="sourceCode" id="cb25" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="kw">var</span> count: <span class="dt">u8</span> = <span class="dv">254</span></span>
+<span id="cb25-2"><a href="#cb25-2" aria-hidden="true" tabindex="-1"></a>count += <span class="dv">1</span></span>
+<span id="cb25-3"><a href="#cb25-3" aria-hidden="true" tabindex="-1"></a>print(count)</span>
+<span id="cb25-4"><a href="#cb25-4" aria-hidden="true" tabindex="-1"></a>count += <span class="dv">1</span></span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>255
 error: uncaught OverflowError: 256 does not fit in a u8 (0 to 255)
  --&gt; main.zeno:4:1
@@ -544,9 +570,9 @@ wanted, and a <code>u8</code> does not go where a <code>u16</code> is
 wanted. Each needs <code>u8(...)</code> or
 <code>u16(...)</code>.</p></li>
 </ul>
-<div class="sourceCode" id="cb25" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> reading = <span class="dv">5</span></span>
-<span id="cb25-2"><a href="#cb25-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> level: <span class="dt">u8</span> = reading</span></code></pre></div>
+<div class="sourceCode" id="cb27" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> reading = <span class="dv">5</span></span>
+<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> level: <span class="dt">u8</span> = reading</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>error: `level` should be u8, but this is int. Convert it with `u8(...)`, which checks that it fits
  --&gt; main.zeno:2:17
   |
@@ -574,16 +600,16 @@ Cortex-M4F or an ESP32, have one of 32, and on those a
 <code>float</code> sum is done in software, many times slower.
 <code>f32</code> is a float of 32 bits, as C’s <code>float</code>: about
 7 digits, the board’s own instructions, and four bytes in a field.</p>
-<div class="sourceCode" id="cb27" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> gain: <span class="dt">f32</span> = <span class="dv">0.1</span></span>
-<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a><span class="kw">var</span> total: <span class="dt">f32</span> = <span class="dv">0.0</span></span>
-<span id="cb27-3"><a href="#cb27-3" aria-hidden="true" tabindex="-1"></a><span class="kw">for</span> i <span class="kw">in</span> range(<span class="dv">10</span>) {</span>
-<span id="cb27-4"><a href="#cb27-4" aria-hidden="true" tabindex="-1"></a>    total += gain</span>
-<span id="cb27-5"><a href="#cb27-5" aria-hidden="true" tabindex="-1"></a>}</span>
-<span id="cb27-6"><a href="#cb27-6" aria-hidden="true" tabindex="-1"></a>print(gain, total)       <span class="co"># 0.1 1.0000001</span></span>
-<span id="cb27-7"><a href="#cb27-7" aria-hidden="true" tabindex="-1"></a>print(<span class="dt">float</span>(gain))       <span class="co"># 0.10000000149011612</span></span>
-<span id="cb27-8"><a href="#cb27-8" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> readings: <span class="dt">list</span>[<span class="dt">f32</span>] = [<span class="dv">0.5</span>, <span class="dv">1.25</span>, -<span class="dv">2.0</span>]</span>
-<span id="cb27-9"><a href="#cb27-9" aria-hidden="true" tabindex="-1"></a>print(sum(readings), max(readings), gain * <span class="dv">3</span>)</span></code></pre></div>
+<div class="sourceCode" id="cb29" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb29-1"><a href="#cb29-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> gain: <span class="dt">f32</span> = <span class="dv">0.1</span></span>
+<span id="cb29-2"><a href="#cb29-2" aria-hidden="true" tabindex="-1"></a><span class="kw">var</span> total: <span class="dt">f32</span> = <span class="dv">0.0</span></span>
+<span id="cb29-3"><a href="#cb29-3" aria-hidden="true" tabindex="-1"></a><span class="kw">for</span> i <span class="kw">in</span> range(<span class="dv">10</span>) {</span>
+<span id="cb29-4"><a href="#cb29-4" aria-hidden="true" tabindex="-1"></a>    total += gain</span>
+<span id="cb29-5"><a href="#cb29-5" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb29-6"><a href="#cb29-6" aria-hidden="true" tabindex="-1"></a>print(gain, total)       <span class="co"># 0.1 1.0000001</span></span>
+<span id="cb29-7"><a href="#cb29-7" aria-hidden="true" tabindex="-1"></a>print(<span class="dt">float</span>(gain))       <span class="co"># 0.10000000149011612</span></span>
+<span id="cb29-8"><a href="#cb29-8" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> readings: <span class="dt">list</span>[<span class="dt">f32</span>] = [<span class="dv">0.5</span>, <span class="dv">1.25</span>, -<span class="dv">2.0</span>]</span>
+<span id="cb29-9"><a href="#cb29-9" aria-hidden="true" tabindex="-1"></a>print(sum(readings), max(readings), gain * <span class="dv">3</span>)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>0.1 1.0000001
 0.10000000149011612
 -0.25 1.25 0.3</code></pre>
@@ -599,10 +625,10 @@ an <code>f32</code> is that the sum is done in 32 bits. An
 every <code>f32</code> is exactly a float, and the functions of
 <code>math</code> take it and give a <code>float</code>. But an
 <code>f32</code> beside a <code>float</code> value is refused:</p>
-<div class="sourceCode" id="cb29" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb29-1"><a href="#cb29-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> gain: <span class="dt">f32</span> = <span class="dv">0.5</span></span>
-<span id="cb29-2"><a href="#cb29-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> offset = <span class="dv">1.5</span></span>
-<span id="cb29-3"><a href="#cb29-3" aria-hidden="true" tabindex="-1"></a>print(gain + offset)</span></code></pre></div>
+<div class="sourceCode" id="cb31" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb31-1"><a href="#cb31-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> gain: <span class="dt">f32</span> = <span class="dv">0.5</span></span>
+<span id="cb31-2"><a href="#cb31-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> offset = <span class="dv">1.5</span></span>
+<span id="cb31-3"><a href="#cb31-3" aria-hidden="true" tabindex="-1"></a>print(gain + offset)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>error: `+` between f32 and float would have to choose between 32 bits and 64. Write `f32( )` around the float to work in 32, or `float( )` around the f32 to work in 64
  --&gt; main.zeno:3:7
   |
@@ -632,18 +658,18 @@ microseconds since the board started wants all 64 bits and no sign. An
 <code>int</code> has a sign, so it stops at about <span
 class="math inline">9.2 × 10<sup>18</sup></span>. <code>u64</code> holds
 0 to 18 446 744 073 709 551 615, as C’s <code>uint64_t</code>.</p>
-<div class="sourceCode" id="cb31" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb31-1"><a href="#cb31-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> fnv(text: <span class="dt">str</span>) -&gt; u64 <span class="kw">raises</span> OverflowError {</span>
-<span id="cb31-2"><a href="#cb31-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">var</span> h: u64 = <span class="dv">0xcbf29ce484222325</span></span>
-<span id="cb31-3"><a href="#cb31-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">for</span> c <span class="kw">in</span> text {</span>
-<span id="cb31-4"><a href="#cb31-4" aria-hidden="true" tabindex="-1"></a>        h = h ^ u64(c.code())</span>
-<span id="cb31-5"><a href="#cb31-5" aria-hidden="true" tabindex="-1"></a>        h = u64.wrap(h * <span class="dv">0x100000001b3</span>)</span>
-<span id="cb31-6"><a href="#cb31-6" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb31-7"><a href="#cb31-7" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> h</span>
-<span id="cb31-8"><a href="#cb31-8" aria-hidden="true" tabindex="-1"></a>}</span>
-<span id="cb31-9"><a href="#cb31-9" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> hash = fnv(<span class="st">&quot;hello&quot;</span>)</span>
-<span id="cb31-10"><a href="#cb31-10" aria-hidden="true" tabindex="-1"></a>print(<span class="st">f&quot;{hash:016x}&quot;</span>)      <span class="co"># a430d84680aabd0b</span></span>
-<span id="cb31-11"><a href="#cb31-11" aria-hidden="true" tabindex="-1"></a>print(hash, u64.max)</span></code></pre></div>
+<div class="sourceCode" id="cb33" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb33-1"><a href="#cb33-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> fnv(text: <span class="dt">str</span>) -&gt; u64 <span class="kw">raises</span> OverflowError {</span>
+<span id="cb33-2"><a href="#cb33-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">var</span> h: u64 = <span class="dv">0xcbf29ce484222325</span></span>
+<span id="cb33-3"><a href="#cb33-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">for</span> c <span class="kw">in</span> text {</span>
+<span id="cb33-4"><a href="#cb33-4" aria-hidden="true" tabindex="-1"></a>        h = h ^ u64(c.code())</span>
+<span id="cb33-5"><a href="#cb33-5" aria-hidden="true" tabindex="-1"></a>        h = u64.wrap(h * <span class="dv">0x100000001b3</span>)</span>
+<span id="cb33-6"><a href="#cb33-6" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb33-7"><a href="#cb33-7" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> h</span>
+<span id="cb33-8"><a href="#cb33-8" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb33-9"><a href="#cb33-9" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> hash = fnv(<span class="st">&quot;hello&quot;</span>)</span>
+<span id="cb33-10"><a href="#cb33-10" aria-hidden="true" tabindex="-1"></a>print(<span class="st">f&quot;{hash:016x}&quot;</span>)      <span class="co"># a430d84680aabd0b</span></span>
+<span id="cb33-11"><a href="#cb33-11" aria-hidden="true" tabindex="-1"></a>print(hash, u64.max)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>a430d84680aabd0b
 11831194018420276491 18446744073709551615</code></pre>
 <p>A sum of <code>u64</code>s is a <code>u64</code>, and it is checked:
@@ -653,13 +679,18 @@ what a hash means. <code>u64(n)</code> makes one from an
 <code>int</code> and fails when the <code>int</code> is below 0, which
 is why <code>fnv</code> says <code>raises OverflowError</code>;
 <code>int(x)</code> goes back and fails past <code>int.max</code>.</p>
+<p>One way back cannot fail, and is not counted as failing:
+<code>int(h &amp; 0xffff)</code> and <code>int(h &gt;&gt; 8)</code>,
+with the mask or the shift written out, are always below
+<code>int.max</code>, so a function with only such lines need not say
+<code>raises OverflowError</code> (new in 0.13).</p>
 <p>A number written beside a <code>u64</code>, as in <code>h * 3</code>
 or <code>h &gt; 1000</code>, becomes one. An <code>int</code> value
 beside it is refused:</p>
-<div class="sourceCode" id="cb33" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb33-1"><a href="#cb33-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> count: u64 = <span class="dv">5</span></span>
-<span id="cb33-2"><a href="#cb33-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> step = -<span class="dv">3</span></span>
-<span id="cb33-3"><a href="#cb33-3" aria-hidden="true" tabindex="-1"></a>print(count + step)</span></code></pre></div>
+<div class="sourceCode" id="cb35" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb35-1"><a href="#cb35-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> count: u64 = <span class="dv">5</span></span>
+<span id="cb35-2"><a href="#cb35-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> step = -<span class="dv">3</span></span>
+<span id="cb35-3"><a href="#cb35-3" aria-hidden="true" tabindex="-1"></a>print(count + step)</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>error: `+` between u64 and int would have to choose between a u64 and an int. Write `u64( )` around the int to work in u64s, or `int( )` around the u64
  --&gt; main.zeno:3:7
   |
@@ -684,44 +715,116 @@ This program builds one and reads it back:</p>
 <div class="zenofile">
 <p>frame.zeno</p>
 </div>
-<div class="sourceCode" id="cb35" data-language="Zeno"
-style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb35-1"><a href="#cb35-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> checksum(data: <span class="dt">list</span>[<span class="dt">u8</span>]) -&gt; <span class="dt">u8</span> {</span>
-<span id="cb35-2"><a href="#cb35-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">var</span> total = <span class="dv">0</span></span>
-<span id="cb35-3"><a href="#cb35-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">for</span> byte <span class="kw">in</span> data {</span>
-<span id="cb35-4"><a href="#cb35-4" aria-hidden="true" tabindex="-1"></a>        total += byte</span>
-<span id="cb35-5"><a href="#cb35-5" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb35-6"><a href="#cb35-6" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> <span class="dt">u8</span>.wrap(total)</span>
-<span id="cb35-7"><a href="#cb35-7" aria-hidden="true" tabindex="-1"></a>}</span>
-<span id="cb35-8"><a href="#cb35-8" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb35-9"><a href="#cb35-9" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> make_frame(reading: <span class="dt">u16</span>) -&gt; <span class="dt">list</span>[<span class="dt">u8</span>] {</span>
-<span id="cb35-10"><a href="#cb35-10" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> frame: <span class="dt">list</span>[<span class="dt">u8</span>] = [<span class="dv">0x02</span>, <span class="dt">u8</span>(reading &gt;&gt; <span class="dv">8</span>), <span class="dt">u8</span>(reading &amp; <span class="dv">0xFF</span>)]</span>
-<span id="cb35-11"><a href="#cb35-11" aria-hidden="true" tabindex="-1"></a>    frame.append(checksum(frame))</span>
-<span id="cb35-12"><a href="#cb35-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> frame</span>
-<span id="cb35-13"><a href="#cb35-13" aria-hidden="true" tabindex="-1"></a>}</span>
-<span id="cb35-14"><a href="#cb35-14" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb35-15"><a href="#cb35-15" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> read_frame(frame: <span class="dt">list</span>[<span class="dt">u8</span>]) -&gt; <span class="dt">u16</span> <span class="kw">raises</span> ValueError {</span>
-<span id="cb35-16"><a href="#cb35-16" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> frame[<span class="dv">0</span>] != <span class="dv">0x02</span> {</span>
-<span id="cb35-17"><a href="#cb35-17" aria-hidden="true" tabindex="-1"></a>        <span class="kw">raise</span> ValueError(<span class="st">&quot;a frame starts with 0x02&quot;</span>)</span>
-<span id="cb35-18"><a href="#cb35-18" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb35-19"><a href="#cb35-19" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> checksum(frame.slice(<span class="dv">0</span>, <span class="dv">3</span>)) != frame[<span class="dv">3</span>] {</span>
-<span id="cb35-20"><a href="#cb35-20" aria-hidden="true" tabindex="-1"></a>        <span class="kw">raise</span> ValueError(<span class="st">&quot;the checksum does not match&quot;</span>)</span>
-<span id="cb35-21"><a href="#cb35-21" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb35-22"><a href="#cb35-22" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> <span class="dt">u16</span>(frame[<span class="dv">1</span>] &lt;&lt; <span class="dv">8</span> | frame[<span class="dv">2</span>])</span>
-<span id="cb35-23"><a href="#cb35-23" aria-hidden="true" tabindex="-1"></a>}</span>
-<span id="cb35-24"><a href="#cb35-24" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb35-25"><a href="#cb35-25" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> frame = make_frame(<span class="dv">931</span>)</span>
-<span id="cb35-26"><a href="#cb35-26" aria-hidden="true" tabindex="-1"></a>print([<span class="st">f&quot;{b:02X}&quot;</span> <span class="kw">for</span> b <span class="kw">in</span> frame])</span>
-<span id="cb35-27"><a href="#cb35-27" aria-hidden="true" tabindex="-1"></a>print(read_frame(frame))</span>
-<span id="cb35-28"><a href="#cb35-28" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb35-29"><a href="#cb35-29" aria-hidden="true" tabindex="-1"></a>frame[<span class="dv">2</span>] = <span class="dv">0x00</span></span>
-<span id="cb35-30"><a href="#cb35-30" aria-hidden="true" tabindex="-1"></a><span class="kw">try</span> {</span>
-<span id="cb35-31"><a href="#cb35-31" aria-hidden="true" tabindex="-1"></a>    read_frame(frame)</span>
-<span id="cb35-32"><a href="#cb35-32" aria-hidden="true" tabindex="-1"></a>} <span class="kw">except</span> ValueError <span class="kw">as</span> e {</span>
-<span id="cb35-33"><a href="#cb35-33" aria-hidden="true" tabindex="-1"></a>    print(<span class="st">&quot;refused:&quot;</span>, e.message)</span>
-<span id="cb35-34"><a href="#cb35-34" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<div class="sourceCode" id="cb37" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> checksum(data: <span class="dt">list</span>[<span class="dt">u8</span>]) -&gt; <span class="dt">u8</span> {</span>
+<span id="cb37-2"><a href="#cb37-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">var</span> total = <span class="dv">0</span></span>
+<span id="cb37-3"><a href="#cb37-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">for</span> byte <span class="kw">in</span> data {</span>
+<span id="cb37-4"><a href="#cb37-4" aria-hidden="true" tabindex="-1"></a>        total += byte</span>
+<span id="cb37-5"><a href="#cb37-5" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb37-6"><a href="#cb37-6" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> <span class="dt">u8</span>.wrap(total)</span>
+<span id="cb37-7"><a href="#cb37-7" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb37-8"><a href="#cb37-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb37-9"><a href="#cb37-9" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> make_frame(reading: <span class="dt">u16</span>) -&gt; <span class="dt">list</span>[<span class="dt">u8</span>] {</span>
+<span id="cb37-10"><a href="#cb37-10" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> frame: <span class="dt">list</span>[<span class="dt">u8</span>] = [<span class="dv">0x02</span>, <span class="dt">u8</span>(reading &gt;&gt; <span class="dv">8</span>), <span class="dt">u8</span>(reading &amp; <span class="dv">0xFF</span>)]</span>
+<span id="cb37-11"><a href="#cb37-11" aria-hidden="true" tabindex="-1"></a>    frame.append(checksum(frame))</span>
+<span id="cb37-12"><a href="#cb37-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> frame</span>
+<span id="cb37-13"><a href="#cb37-13" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb37-14"><a href="#cb37-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb37-15"><a href="#cb37-15" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> read_frame(frame: <span class="dt">list</span>[<span class="dt">u8</span>]) -&gt; <span class="dt">u16</span> <span class="kw">raises</span> ValueError {</span>
+<span id="cb37-16"><a href="#cb37-16" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> frame[<span class="dv">0</span>] != <span class="dv">0x02</span> {</span>
+<span id="cb37-17"><a href="#cb37-17" aria-hidden="true" tabindex="-1"></a>        <span class="kw">raise</span> ValueError(<span class="st">&quot;a frame starts with 0x02&quot;</span>)</span>
+<span id="cb37-18"><a href="#cb37-18" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb37-19"><a href="#cb37-19" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> checksum(frame.slice(<span class="dv">0</span>, <span class="dv">3</span>)) != frame[<span class="dv">3</span>] {</span>
+<span id="cb37-20"><a href="#cb37-20" aria-hidden="true" tabindex="-1"></a>        <span class="kw">raise</span> ValueError(<span class="st">&quot;the checksum does not match&quot;</span>)</span>
+<span id="cb37-21"><a href="#cb37-21" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb37-22"><a href="#cb37-22" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> <span class="dt">u16</span>(frame[<span class="dv">1</span>] &lt;&lt; <span class="dv">8</span> | frame[<span class="dv">2</span>])</span>
+<span id="cb37-23"><a href="#cb37-23" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb37-24"><a href="#cb37-24" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb37-25"><a href="#cb37-25" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> frame = make_frame(<span class="dv">931</span>)</span>
+<span id="cb37-26"><a href="#cb37-26" aria-hidden="true" tabindex="-1"></a>print([<span class="st">f&quot;{b:02X}&quot;</span> <span class="kw">for</span> b <span class="kw">in</span> frame])</span>
+<span id="cb37-27"><a href="#cb37-27" aria-hidden="true" tabindex="-1"></a>print(read_frame(frame))</span>
+<span id="cb37-28"><a href="#cb37-28" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb37-29"><a href="#cb37-29" aria-hidden="true" tabindex="-1"></a>frame[<span class="dv">2</span>] = <span class="dv">0x00</span></span>
+<span id="cb37-30"><a href="#cb37-30" aria-hidden="true" tabindex="-1"></a><span class="kw">try</span> {</span>
+<span id="cb37-31"><a href="#cb37-31" aria-hidden="true" tabindex="-1"></a>    read_frame(frame)</span>
+<span id="cb37-32"><a href="#cb37-32" aria-hidden="true" tabindex="-1"></a>} <span class="kw">except</span> ValueError <span class="kw">as</span> e {</span>
+<span id="cb37-33"><a href="#cb37-33" aria-hidden="true" tabindex="-1"></a>    print(<span class="st">&quot;refused:&quot;</span>, e.message)</span>
+<span id="cb37-34"><a href="#cb37-34" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
 <pre class="Output" data-language="Output" style="outputstyle"><code>[&quot;02&quot;, &quot;03&quot;, &quot;A3&quot;, &quot;A8&quot;]
 931
 refused: the checksum does not match</code></pre>
+<h3 class="unnumbered" id="a-class-whose-bytes-are-promised"><span
+class="number">18.9</span> A class whose bytes are promised</h3>
+<p>The frame above is built and read with shifts and masks by hand. A
+<code>packed class</code> is written as the sensor’s data sheet draws
+the frame, and Zeno writes the shifts (new in 0.13):</p>
+<div class="zenofile">
+<p>packed.zeno</p>
+</div>
+<div class="sourceCode" id="cb39" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb39-1"><a href="#cb39-1" aria-hidden="true" tabindex="-1"></a>packed <span class="kw">class</span> Frame high first {</span>
+<span id="cb39-2"><a href="#cb39-2" aria-hidden="true" tabindex="-1"></a>    start: <span class="dt">u8</span> = <span class="dv">0x02</span></span>
+<span id="cb39-3"><a href="#cb39-3" aria-hidden="true" tabindex="-1"></a>    reading: <span class="dt">u16</span></span>
+<span id="cb39-4"><a href="#cb39-4" aria-hidden="true" tabindex="-1"></a>    check: <span class="dt">u8</span></span>
+<span id="cb39-5"><a href="#cb39-5" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb39-6"><a href="#cb39-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb39-7"><a href="#cb39-7" aria-hidden="true" tabindex="-1"></a>packed <span class="kw">class</span> Control low first {</span>
+<span id="cb39-8"><a href="#cb39-8" aria-hidden="true" tabindex="-1"></a>    enable: <span class="dt">bool</span></span>
+<span id="cb39-9"><a href="#cb39-9" aria-hidden="true" tabindex="-1"></a>    mode: u3</span>
+<span id="cb39-10"><a href="#cb39-10" aria-hidden="true" tabindex="-1"></a>    spare: u4 = <span class="dv">0</span></span>
+<span id="cb39-11"><a href="#cb39-11" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb39-12"><a href="#cb39-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb39-13"><a href="#cb39-13" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> frame = Frame(reading = <span class="dv">931</span>, check = <span class="dv">0x08</span>)</span>
+<span id="cb39-14"><a href="#cb39-14" aria-hidden="true" tabindex="-1"></a>print(frame.bytes(), Frame.size)</span>
+<span id="cb39-15"><a href="#cb39-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb39-16"><a href="#cb39-16" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> back = Frame.from_bytes([<span class="dv">0x02</span>, <span class="dv">0x03</span>, <span class="dv">0xA3</span>, <span class="dv">0x08</span>])</span>
+<span id="cb39-17"><a href="#cb39-17" aria-hidden="true" tabindex="-1"></a><span class="kw">if</span> back <span class="kw">is</span> <span class="kw">not</span> <span class="cn">none</span> {</span>
+<span id="cb39-18"><a href="#cb39-18" aria-hidden="true" tabindex="-1"></a>    print(back.reading)</span>
+<span id="cb39-19"><a href="#cb39-19" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb39-20"><a href="#cb39-20" aria-hidden="true" tabindex="-1"></a>print(Frame.from_bytes([<span class="dv">1</span>, <span class="dv">2</span>]))</span>
+<span id="cb39-21"><a href="#cb39-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb39-22"><a href="#cb39-22" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> control = Control(enable = <span class="cn">true</span>, mode = <span class="dv">5</span>)</span>
+<span id="cb39-23"><a href="#cb39-23" aria-hidden="true" tabindex="-1"></a>print(<span class="st">f&quot;{control.number():02x}&quot;</span>, Control.from_number(<span class="dv">0x0b</span>).mode)</span></code></pre></div>
+<pre class="Output" data-language="Output" style="outputstyle"><code>[2, 3, 163, 8] 4
+931
+none
+0b 5</code></pre>
+<p>The fields follow each other in the order written, with no gaps. The
+class says which end comes first, and there is no default:
+<code>high first</code> puts the first field in the highest bits and
+sends the highest byte first, as a protocol’s page draws a frame;
+<code>low first</code> puts it in the lowest bits, as a register is
+drawn from bit 0. A packed class gives <code>bytes()</code>,
+<code>X.from_bytes</code>, which is <code>none</code> when the list is
+not <code>X.size</code> bytes long, <code>X.size</code>, and for a class
+of 8, 16, 32 or 64 bits <code>number()</code> and
+<code>X.from_number</code>, which is what a register reads and
+writes.</p>
+<p>A field is a whole number of a size, a <code>bool</code> (one bit), a
+<code>list[u8, N]</code>, or another packed class, which keeps its own
+order: a frame high first can carry a check low first. Bits that are not
+a whole number of bytes are refused, with the number of bits left over,
+and a field for them is written by hand: padding is never guessed.</p>
+<div class="sourceCode" id="cb41" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb41-1"><a href="#cb41-1" aria-hidden="true" tabindex="-1"></a>packed <span class="kw">class</span> Status low first {</span>
+<span id="cb41-2"><a href="#cb41-2" aria-hidden="true" tabindex="-1"></a>    ready: <span class="dt">bool</span></span>
+<span id="cb41-3"><a href="#cb41-3" aria-hidden="true" tabindex="-1"></a>    mode: u3</span>
+<span id="cb41-4"><a href="#cb41-4" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<pre class="Output" data-language="Output" style="outputstyle"><code>error: `Status` has 4 bits, and a packed class is a whole number of bytes. Write the 4 bits that are left as a field of their own, as `spare: u4 = 0` at the end
+ --&gt; main.zeno:1:1
+  |
+1 | packed class Status low first {
+  | ^
+
+1 error found. Nothing was run.</code></pre>
+<div class="why">
+<p>C’s bit fields leave the order of the bits and the gaps between
+fields to each compiler, so a struct laid over a frame is right on one
+machine and wrong on the next. A packed class promises the bytes, not
+the memory: it is an ordinary class with two functions that shift and
+mask, written by the compiler in plain Zeno, so it means the same in
+every engine, build and target. (Chapter 72 of the decisions.)</p>
+</div>
 <div class="summary">
 <p>Whole numbers can be written in <code>0x</code>, <code>0b</code> and
 <code>0o</code>. <code>&amp;</code>, <code>|</code>, <code>^</code>,
@@ -739,7 +842,9 @@ it goes where a <code>float</code> is wanted, and never meets a
 sums stay <code>u64</code> and are checked, <code>u64.wrap</code> cuts
 them instead, and it meets only a <code>u64</code> or a written number.
 <code>u8.max</code>, <code>int.min</code> and the rest are the ends of
-each type.</p>
+each type. <code>u1</code> to <code>u63</code> are sizes of any number
+of bits. A <code>packed class</code> promises its bytes, in the order it
+says.</p>
 </div>
 <div class="tryit">
 <ol>
@@ -752,6 +857,9 @@ first, and join them again.</p></li>
 and <code>&gt;&gt;</code>.</p></li>
 <li><p>Change the checksum in the frame example to an exclusive or of
 the bytes. Does it still need <code>wrap</code>? Why not?</p></li>
+<li><p>Write the first byte of an IPv4 header, a <code>u4</code> version
+and a <code>u4</code> length, as a packed class <code>high first</code>,
+and check that version 4 and length 5 give <code>0x45</code>.</p></li>
 </ol>
 </div>
 </article>

@@ -95,7 +95,7 @@
 <header class="bar">
   <button class="menu" aria-label="Contents" onclick="document.body.classList.toggle('open')">☰</button>
   <a class="brand" href="index.html">The Zeno Book</a>
-  <span class="version">Zeno 0.9</span>
+  <span class="version">Zeno 0.15</span>
   <a class="site" href="https://zeno-lang.org">zeno-lang.org</a>
 </header>
 <div class="layout">
@@ -182,27 +182,29 @@ a Machine</a>
 <ul>
 <li><a href="board.html" id="toc-ch-board"><span
 class="number">34</span> The Board</a></li>
+<li><a href="tasks.html" id="toc-ch-tasks"><span
+class="number">35</span> Tasks That Take Turns</a></li>
 <li><a href="compiling.html" id="toc-ch-compiling"><span
-class="number">35</span> Compiling</a></li>
+class="number">36</span> Compiling</a></li>
 <li><a href="memory.html" id="toc-ch-memory"><span
-class="number">36</span> Memory</a></li>
+class="number">37</span> Memory</a></li>
 <li><a href="ownership.html" id="toc-ch-ownership"><span
-class="number">37</span> Ownership</a></li>
+class="number">38</span> Ownership</a></li>
 <li><a href="firmware.html" id="toc-ch-firmware"><span
-class="number">38</span> Firmware</a></li>
+class="number">39</span> Firmware</a></li>
 <li><a href="no-collector.html" id="toc-ch-no-collector"><span
-class="number">39</span> Building with No Collector</a></li>
+class="number">40</span> Building with No Collector</a></li>
 <li><a href="unsafe.html" id="toc-ch-unsafe"><span
-class="number">40</span> Unsafe Code</a></li>
+class="number">41</span> Unsafe Code</a></li>
 <li><a href="web.html" id="toc-ch-web"><span
-class="number">41</span> A Program in a Web Page</a></li>
+class="number">42</span> A Program in a Web Page</a></li>
 </ul></li>
 <li><a href="inside-zeno.html" id="toc-inside-zeno">Inside Zeno</a>
 <ul>
 <li><a href="inside.html" id="toc-ch-inside"><span
-class="number">42</span> Inside Zeno</a></li>
+class="number">43</span> Inside Zeno</a></li>
 <li><a href="design.html" id="toc-ch-design"><span
-class="number">43</span> Why Zeno Is as It Is</a></li>
+class="number">44</span> Why Zeno Is as It Is</a></li>
 <li><a href="keywords.html" id="toc-app-keywords"><span
 class="number">A</span> Keywords</a></li>
 <li><a href="operators.html" id="toc-app-operators"><span
@@ -557,6 +559,35 @@ same: a number nobody wrote down, as C counts them, would change when a
 case is added above it. A case is still not a number:
 <code>Ack == 6</code> is refused, and <code>int(Ack) == 6</code> says
 what is meant.</p>
+<h3 class="unnumbered" id="every-case-as-a-list"><span
+class="number">12.9</span> Every case, as a list</h3>
+<p><code>Speed.cases</code> is every case of the enum, in the order they
+are written, as a <code>list[Speed]</code> (new in 0.11):</p>
+<div class="zenofile">
+<p>cases.zeno</p>
+</div>
+<div class="sourceCode" id="cb27" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> Speed {</span>
+<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a>    Slow</span>
+<span id="cb27-3"><a href="#cb27-3" aria-hidden="true" tabindex="-1"></a>    Fast</span>
+<span id="cb27-4"><a href="#cb27-4" aria-hidden="true" tabindex="-1"></a>    Fastest</span>
+<span id="cb27-5"><a href="#cb27-5" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb27-6"><a href="#cb27-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb27-7"><a href="#cb27-7" aria-hidden="true" tabindex="-1"></a><span class="kw">var</span> number = <span class="dv">1</span></span>
+<span id="cb27-8"><a href="#cb27-8" aria-hidden="true" tabindex="-1"></a><span class="kw">for</span> speed <span class="kw">in</span> Speed.cases {</span>
+<span id="cb27-9"><a href="#cb27-9" aria-hidden="true" tabindex="-1"></a>    print(<span class="st">f&quot;{number}. {speed}&quot;</span>)</span>
+<span id="cb27-10"><a href="#cb27-10" aria-hidden="true" tabindex="-1"></a>    number += <span class="dv">1</span></span>
+<span id="cb27-11"><a href="#cb27-11" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb27-12"><a href="#cb27-12" aria-hidden="true" tabindex="-1"></a>print(len(Speed.cases), Speed.cases[<span class="dv">0</span>])</span></code></pre></div>
+<pre class="Output" data-language="Output" style="outputstyle"><code>1. Slow
+2. Fast
+3. Fastest
+3 Slow</code></pre>
+<p>It reads as <code>u8.max</code> does: a name after a type’s name,
+with no brackets. Each use is a new list, so a program may change it.
+Only an enum whose cases carry nothing has it, since a case that carries
+values is not a value until it is given them, and a case called
+<code>cases</code> is that case and not the list.</p>
 <div class="summary">
 <p>An enum lists the cases a value can be, and a case can carry values
 of its own. <code>match</code> runs the block of the case that fits,
@@ -565,7 +596,8 @@ either by name or with a final <code>case _</code>. A <code>match</code>
 on numbers or text always needs <code>case _</code>, and a plain name as
 the last case gives the value a name. A case that carries nothing can
 stand for a number written beside it: <code>int(Ack)</code> gives it,
-and <code>Reply(6)</code> gives the case or <code>none</code>.</p>
+and <code>Reply(6)</code> gives the case or <code>none</code>.
+<code>Speed.cases</code> is every case, in the order written.</p>
 </div>
 <div class="tryit">
 <ol>

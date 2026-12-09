@@ -1,6 +1,6 @@
 # Packed classes: a class whose bytes are promised
 
-*Coming in 0.13.0 (decisions chapter 72).*
+*New in 0.13.0 (decisions chapter 72).*
 
 A frame of a protocol and the bits of a register are drawn on their
 data sheet as fields, one after another, each of a few bits or bytes.

@@ -95,7 +95,7 @@
 <header class="bar">
   <button class="menu" aria-label="Contents" onclick="document.body.classList.toggle('open')">☰</button>
   <a class="brand" href="index.html">The Zeno Book</a>
-  <span class="version">Zeno 0.9</span>
+  <span class="version">Zeno 0.15</span>
   <a class="site" href="https://zeno-lang.org">zeno-lang.org</a>
 </header>
 <div class="layout">
@@ -182,27 +182,29 @@ a Machine</a>
 <ul>
 <li><a class="here" href="board.html" id="toc-ch-board"><span
 class="number">34</span> The Board</a></li>
+<li><a href="tasks.html" id="toc-ch-tasks"><span
+class="number">35</span> Tasks That Take Turns</a></li>
 <li><a href="compiling.html" id="toc-ch-compiling"><span
-class="number">35</span> Compiling</a></li>
+class="number">36</span> Compiling</a></li>
 <li><a href="memory.html" id="toc-ch-memory"><span
-class="number">36</span> Memory</a></li>
+class="number">37</span> Memory</a></li>
 <li><a href="ownership.html" id="toc-ch-ownership"><span
-class="number">37</span> Ownership</a></li>
+class="number">38</span> Ownership</a></li>
 <li><a href="firmware.html" id="toc-ch-firmware"><span
-class="number">38</span> Firmware</a></li>
+class="number">39</span> Firmware</a></li>
 <li><a href="no-collector.html" id="toc-ch-no-collector"><span
-class="number">39</span> Building with No Collector</a></li>
+class="number">40</span> Building with No Collector</a></li>
 <li><a href="unsafe.html" id="toc-ch-unsafe"><span
-class="number">40</span> Unsafe Code</a></li>
+class="number">41</span> Unsafe Code</a></li>
 <li><a href="web.html" id="toc-ch-web"><span
-class="number">41</span> A Program in a Web Page</a></li>
+class="number">42</span> A Program in a Web Page</a></li>
 </ul></li>
 <li><a href="inside-zeno.html" id="toc-inside-zeno">Inside Zeno</a>
 <ul>
 <li><a href="inside.html" id="toc-ch-inside"><span
-class="number">42</span> Inside Zeno</a></li>
+class="number">43</span> Inside Zeno</a></li>
 <li><a href="design.html" id="toc-ch-design"><span
-class="number">43</span> Why Zeno Is as It Is</a></li>
+class="number">44</span> Why Zeno Is as It Is</a></li>
 <li><a href="keywords.html" id="toc-app-keywords"><span
 class="number">A</span> Keywords</a></li>
 <li><a href="operators.html" id="toc-app-operators"><span
@@ -223,7 +225,7 @@ class="number">G</span> What Zeno Does Not Have Yet</a></li>
 <main>
 <nav class="pager top">
 <a class="prev" href="zeno-on-a-machine.html" rel="previous">← Zeno on a Machine</a>
-<a class="next" href="compiling.html" rel="next"><span class="number">35</span> Compiling →</a>
+<a class="next" href="tasks.html" rel="next"><span class="number">35</span> Tasks That Take Turns →</a>
 </nav>
 <article>
 <h2 class="chapter unnumbered" id="ch-board"><span
@@ -974,6 +976,15 @@ duty. One with an interrupt needs three:
 <code>zeno_board_interrupt</code>, <code>zeno_board_edges</code> and
 <code>zeno_board_edges_wait</code>. Only a program that uses them calls
 them, so a header with four still builds every other program.</p>
+<p>A clock under a chip is a whole number, and on a chip with no float
+unit a <code>double</code> costs a call for every sum. So a header may
+give its clock whole instead: <code>#define ZENO_BOARD_MICROS</code>,
+with <code>zeno_board_micros()</code>, the microseconds since the reset,
+and <code>zeno_board_sleep_micros(us)</code>. Such a header gives that
+pair and not <code>zeno_board_now</code> and
+<code>zeno_board_sleep</code>, which the runtime then makes from it. The
+loop of <code>tasks</code> counts in the whole microseconds (<a
+href="tasks.html#ch-tasks">Tasks That Take Turns</a>).</p>
 <p>The simulated board is these four, written for a computer. For a real
 microcontroller they are written once, over the vendor’s library, in a
 header, and the C compiler is told where it is. <a
@@ -1048,7 +1059,7 @@ than half a second.</p></li>
 </article>
 <nav class="pager bottom">
 <a class="prev" href="zeno-on-a-machine.html" rel="previous">← Zeno on a Machine</a>
-<a class="next" href="compiling.html" rel="next"><span class="number">35</span> Compiling →</a>
+<a class="next" href="tasks.html" rel="next"><span class="number">35</span> Tasks That Take Turns →</a>
 </nav>
 <footer>Every program in this book was run with Zeno while the book was built. Every journey is halfway done. Forever.</footer>
 </main>
