@@ -20134,7 +20134,8 @@ try {
                 "Returning or keeping what a parameter only looks at",
                 "function same(row: list[int]) -> list[int] {\n    return row\n}\nprint(same([1, 2]))\n",
                 "`row` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-                 If it is a parameter, write `take` in front of its type to take the value over",
+                 If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
+                 `row.slice(0, len(row))`",
             ),
             (
                 "`filter` on a list of lists or of objects",

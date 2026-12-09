@@ -15544,7 +15544,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
     fn a_value_that_is_only_looked_at_cannot_be_kept() {
         // A list says how to keep a copy of it.
         assert_eq!(
-            owned_error("function keep(body: list[u8]) -> list[u8] {\n var out = body\n out.append(1)\n return out\n}"),
+            one_owner_error("function keep(body: list[u8]) -> list[u8] {\n var out = body\n out.append(1)\n return out\n}"),
             "`body` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: `body.slice(0, len(body))`"
         );
         assert_eq!(
@@ -16100,7 +16100,10 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         // (decision 56.11): this `same` returns what it only looks at.
         let looks = "`x` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
                      If it is a parameter, write `take` in front of its type to take the value over";
-        assert_eq!(error("function same[T](x: T) -> T { return x }\nlet xs = same([1, 2])"), looks);
+        assert_eq!(
+            error("function same[T](x: T) -> T { return x }\nlet xs = same([1, 2])"),
+            format!("{looks}, or keep a copy: `x.slice(0, len(x))`")
+        );
         assert_eq!(error("function same[T](x: T) -> T { return x }\nlet p = same(Point(1, 2))"), looks);
         ok("function same[T](x: take T) -> T { return x }\nlet xs = same([1, 2])\nlet p = same(Point(1, 2))\nprint(xs, p.x)");
     }
@@ -16300,7 +16303,8 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             error("var xs = [1, 2]\nprint(apply(function(n: int) -> int { return n + send(xs) }, 1))"),
             "`xs` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over"
+             If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
+             `xs.slice(0, len(xs))`"
         );
         // A function of the program still cannot reach a `var`.
         assert_eq!(
@@ -16410,7 +16414,8 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             one_owner_error(&format!("{TABLE}function all() -> list[int] {{ return table }}")),
             "`table` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over"
+             If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
+             `table.slice(0, len(table))`"
         );
         assert_eq!(
             one_owner_error(&format!("{TABLE}function last() -> Task {{ return tasks.pop() }}")),
