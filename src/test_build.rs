@@ -617,6 +617,8 @@ mod tests {
                      assert source.read_line() == \"one\"\n}}\n"
                 ),
                 "ZENO_WHOLE_CLOCK" => "import tasks\nfunction done() {\n}\ntest \"a task\" {\n    tasks.after(0 ms, done)\n    tasks.run()\n}\n".to_string(),
+                "ZENO_BENCH" => "import bench\nimport time\ntest \"on a bench\" {\n    bench.advance(2 ms)\n    time.sleep(1 ms)\n    \
+                                 assert time.now() == 3 ms\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

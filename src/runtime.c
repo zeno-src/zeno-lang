@@ -2987,6 +2987,33 @@ static void zeno_board_sleep(double seconds) {
 #define ZENO_PINS 64
 
 static bool zeno_levels[ZENO_PINS];
+#ifdef ZENO_BENCH
+
+/* The bench (decision 78): a program that imports `bench` is tried
+ * against an outside it sets itself. Its clock is the bench's, in whole
+ * microseconds from 0, and moves only when the program sleeps or waits,
+ * which return at once having moved it, and by `bench.advance`. Each
+ * analog pin reads the count the bench set, kept here one higher, so
+ * that 0 means none: the pin reads by its level. */
+static int64_t zeno_bench_micros = 0;
+static int zeno_bench_counts[ZENO_PINS];
+
+/* The clock moves on by `us`, and never past the largest int. */
+static void zeno_bench_advance(int64_t us) {
+    if (us <= 0) return;
+    zeno_bench_micros = us > INT64_MAX - zeno_bench_micros ? INT64_MAX : zeno_bench_micros + us;
+}
+
+/* A time in seconds as the whole microseconds the clock moves by:
+ * rounded up, so that nothing is short, after a millionth of a
+ * microsecond is taken off, so that `3 us`, a hair over three once in
+ * seconds, is three. Not past 2^62. */
+static int64_t zeno_bench_whole(double seconds) {
+    double us = ceil(seconds * 1e6 - 1e-6);
+    if (!(us > 0.0)) return 0;
+    return us < 4611686018427387904.0 ? (int64_t)us : (int64_t)4611686018427387904;
+}
+#endif /* ZENO_BENCH */
 
 static bool zeno_board_read(int pin) {
     return zeno_levels[pin];
@@ -3016,6 +3043,9 @@ static bool zeno_board_analog(int pin) {
 }
 
 static int zeno_board_analog_read(int pin) {
+#ifdef ZENO_BENCH
+    if (zeno_bench_counts[pin] > 0) return zeno_bench_counts[pin] - 1;
+#endif /* ZENO_BENCH */
     return zeno_levels[pin] ? (1 << ZENO_ANALOG_BITS) - 1 : 0;
 }
 #endif /* ZENO_ANALOG_PINS */
@@ -3135,6 +3165,9 @@ static void zeno_board_write(int pin, bool level) {
 #ifdef ZENO_INTERRUPTS
     if (zeno_watched[pin] & (level ? 1 : 2)) zeno_edges[pin]++;
 #endif /* ZENO_INTERRUPTS */
+#ifdef ZENO_BENCH
+    return; /* the bench reads the pins: nothing is printed */
+#endif /* ZENO_BENCH */
     if (pin == ZENO_LED) {
         printf("led %s\n", level ? "on" : "off");
     } else {
@@ -3155,6 +3188,9 @@ static bool zeno_board_pwm(int pin, double hertz, double duty) {
     bool changed = duty != zeno_pwm_duties[pin] || (duty > 0.0 && hertz != zeno_pwm_rates[pin]);
     zeno_pwm_rates[pin] = hertz;
     zeno_pwm_duties[pin] = duty;
+#ifdef ZENO_BENCH
+    return true; /* the bench reads the pins: nothing is printed */
+#endif /* ZENO_BENCH */
     if (changed) {
         if (pin == ZENO_LED) {
             printf("led pwm %s at %s\n", zeno_str_float(duty), zeno_str_quantity(hertz, "Hz"));
@@ -3186,6 +3222,10 @@ __declspec(dllimport) int __stdcall QueryPerformanceCounter(int64_t *count);
 __declspec(dllimport) int __stdcall QueryPerformanceFrequency(int64_t *counts_a_second);
 
 static void zeno_board_sleep(double seconds) {
+#ifdef ZENO_BENCH
+    zeno_bench_advance(zeno_bench_whole(seconds));
+    return;
+#endif /* ZENO_BENCH */
     /* What has been printed so far should be seen before the wait, also
      * when the output goes to a file or another program. */
     fflush(stdout);
@@ -3193,6 +3233,9 @@ static void zeno_board_sleep(double seconds) {
 }
 
 static double zeno_board_now(void) {
+#ifdef ZENO_BENCH
+    return (double)zeno_bench_micros / 1000.0;
+#endif /* ZENO_BENCH */
     int64_t count, counts_a_second;
     QueryPerformanceCounter(&count);
     QueryPerformanceFrequency(&counts_a_second);
@@ -3202,6 +3245,10 @@ static double zeno_board_now(void) {
 #else
 
 static void zeno_board_sleep(double seconds) {
+#ifdef ZENO_BENCH
+    zeno_bench_advance(zeno_bench_whole(seconds));
+    return;
+#endif /* ZENO_BENCH */
     /* What has been printed so far should be seen before the wait, also
      * when the output goes to a file or another program. */
     fflush(stdout);
@@ -3212,6 +3259,9 @@ static void zeno_board_sleep(double seconds) {
 }
 
 static double zeno_board_now(void) {
+#ifdef ZENO_BENCH
+    return (double)zeno_bench_micros / 1000.0;
+#endif /* ZENO_BENCH */
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6;
@@ -3553,6 +3603,9 @@ static void zeno_sleep_micros(int64_t us) {
 }
 #elif defined(_WIN32)
 static int64_t zeno_micros(void) {
+#ifdef ZENO_BENCH
+    return zeno_bench_micros;
+#endif /* ZENO_BENCH */
     int64_t count, counts_a_second;
     QueryPerformanceCounter(&count);
     QueryPerformanceFrequency(&counts_a_second);
@@ -3560,6 +3613,10 @@ static int64_t zeno_micros(void) {
 }
 
 static void zeno_sleep_micros(int64_t us) {
+#ifdef ZENO_BENCH
+    zeno_bench_advance(us);
+    return;
+#endif /* ZENO_BENCH */
     if (us <= 0) return;
     if (us > 4000000000000) us = 4000000000000; /* what an unsigned long of ms holds */
     fflush(stdout);
@@ -3567,12 +3624,19 @@ static void zeno_sleep_micros(int64_t us) {
 }
 #else
 static int64_t zeno_micros(void) {
+#ifdef ZENO_BENCH
+    return zeno_bench_micros;
+#endif /* ZENO_BENCH */
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (int64_t)now.tv_sec * 1000000 + (int64_t)now.tv_nsec / 1000;
 }
 
 static void zeno_sleep_micros(int64_t us) {
+#ifdef ZENO_BENCH
+    zeno_bench_advance(us);
+    return;
+#endif /* ZENO_BENCH */
     if (us <= 0) return;
     if (us > 1000000000000000) us = 1000000000000000;
     fflush(stdout);
@@ -4584,6 +4648,93 @@ static void zeno_pwm_pulse(int64_t pin, double seconds, int line, int col) {
     zeno_board_pwm((int)pin, hertz, share);
 }
 #endif /* ZENO_PWM_PINS */
+#ifdef ZENO_BENCH
+
+/* ------------------------------------------------------------------ Bench
+ *
+ * The built-ins under `board` and `time` that library/bench.zeno is made
+ * of (decision 78); nothing else can call them. Each raises a ValueError
+ * for what it cannot take, as `pin()` and `serial` do. Only a program
+ * that imports `bench` has them, and only on a computer: a build for a
+ * board refuses the import. */
+
+static void zeno_bench_start(void) {
+    zeno_bench_micros = 0;
+}
+
+static void zeno_bench_voltage(int64_t pin, double volts, int line, int col) {
+    pin = zeno_pin(pin, line, col);
+    if (!(volts >= 0.0 && volts <= 3.3)) {
+        zeno_fail("ValueError",
+                  zeno_join(2, "the converter of the simulated board reads 0 V to 3.3 V, and was given ",
+                            zeno_str_quantity(volts, "V")),
+                  line, col);
+    }
+    zeno_bench_counts[pin] = (int)(volts / 3.3 * 4095.0 + 0.5) + 1;
+}
+
+/* The outside holds the pin at that level. An interrupt that watches it
+ * counts the edge, as when the program drives it. */
+static void zeno_bench_hold(int64_t pin, bool level, int line, int col) {
+    pin = zeno_pin(pin, line, col);
+    if (zeno_levels[pin] == level) return;
+    zeno_levels[pin] = level;
+#ifdef ZENO_INTERRUPTS
+    if (zeno_watched[pin] & (level ? 1 : 2)) zeno_edges[pin]++;
+#endif /* ZENO_INTERRUPTS */
+}
+
+static bool zeno_bench_level(int64_t pin, int line, int col) {
+    return zeno_levels[zeno_pin(pin, line, col)];
+}
+
+/* The pin, which must be a PWM pin. */
+static int64_t zeno_bench_pwm_pin(int64_t pin, int line, int col) {
+    pin = zeno_pin(pin, line, col);
+    bool pwm = false;
+#ifdef ZENO_PWM_PINS
+    pwm = zeno_pwm_rates[pin] > 0.0;
+#endif /* ZENO_PWM_PINS */
+    if (!pwm) {
+        zeno_fail("ValueError",
+                  zeno_join(5, "pin ", zeno_str_int(pin), " is not a PWM pin: make it one with `pwm_pin(", zeno_str_int(pin),
+                            ", ...)` first"),
+                  line, col);
+    }
+    return pin;
+}
+
+/* What its PWM signal was last set to, as a share of the time. */
+static double zeno_bench_duty(int64_t pin, int line, int col) {
+    pin = zeno_bench_pwm_pin(pin, line, col);
+#ifdef ZENO_PWM_PINS
+    return zeno_pwm_duties[pin];
+#endif /* ZENO_PWM_PINS */
+    return 0.0;
+}
+
+/* Its frequency, in hertz. */
+static double zeno_bench_hertz(int64_t pin, int line, int col) {
+    pin = zeno_bench_pwm_pin(pin, line, col);
+#ifdef ZENO_PWM_PINS
+    return zeno_pwm_rates[pin];
+#endif /* ZENO_PWM_PINS */
+    return 0.0;
+}
+
+static void zeno_bench_reset(void) {
+    for (int pin = 0; pin < ZENO_PINS; pin++) zeno_bench_counts[pin] = 0;
+}
+
+/* `bench.advance(1 ms)`, the time in milliseconds. */
+static void zeno_bench_advance_ms(double ms, int line, int col) {
+    if (!(ms >= 0.0)) {
+        zeno_fail("ValueError", zeno_join(2, "the clock only goes forward, and was asked to move by ", zeno_str_quantity(ms, "ms")),
+                  line, col);
+    }
+    zeno_bench_advance(zeno_bench_whole(ms / 1000.0));
+}
+#endif /* ZENO_BENCH */
 
 /* ----------------------------------------------------------------- Tickers
  *

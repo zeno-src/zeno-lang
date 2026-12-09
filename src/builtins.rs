@@ -25,12 +25,12 @@ pub const ERROR_TYPES: &[&str] =
     &["Error", "ValueError", "IndexError", "KeyError", "ZeroDivisionError", "OverflowError", "FileError"];
 
 /// The end of the message for an `import` of a module there is not.
-pub const MODULES: &str = "So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c` and `tasks`";
+pub const MODULES: &str = "So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `bench`";
 
 /// True for the name of a module that comes with Zeno. Any other module
 /// is a file of the program: see `modules.rs`.
 pub fn comes_with_zeno(name: &str) -> bool {
-    matches!(name, "math" | "time" | "board" | "files" | "program" | "json" | "web" | "python" | "node" | "java" | "random" | "ruby" | "php" | "lua" | "csharp" | "c" | "tasks")
+    matches!(name, "math" | "time" | "board" | "files" | "program" | "json" | "web" | "python" | "node" | "java" | "random" | "ruby" | "php" | "lua" | "csharp" | "c" | "tasks" | "bench")
 }
 
 /// True for a module that came with Zeno after programs could already
@@ -1616,6 +1616,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("now", Value::Builtin(Builtin { name: "now", call: now })),
                 ("micros", Value::Builtin(Builtin { name: "micros", call: micros })),
                 ("sleep_micros", Value::Builtin(Builtin { name: "sleep_micros", call: sleep_micros })),
+                ("bench_advance", Value::Builtin(Builtin { name: "bench_advance", call: bench_advance })),
             ],
         ),
         "files" => (
@@ -1743,6 +1744,13 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("analog_pin", Value::Builtin(Builtin { name: "analog_pin", call: analog_pin })),
                 ("pwm_pin", Value::Builtin(Builtin { name: "pwm_pin", call: pwm_pin })),
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
+                // What library/bench.zeno does to the board (decision 78).
+                ("bench_voltage", Value::Builtin(Builtin { name: "bench_voltage", call: bench_voltage })),
+                ("bench_hold", Value::Builtin(Builtin { name: "bench_hold", call: bench_hold })),
+                ("bench_duty", Value::Builtin(Builtin { name: "bench_duty", call: bench_duty })),
+                ("bench_hertz", Value::Builtin(Builtin { name: "bench_hertz", call: bench_hertz })),
+                ("bench_level", Value::Builtin(Builtin { name: "bench_level", call: bench_level })),
+                ("bench_reset", Value::Builtin(Builtin { name: "bench_reset", call: bench_reset })),
                 // How an input is held: the str of its name, as in a
                 // compiled program (decision 45.3).
                 ("pull_up", Value::Str(Rc::from("pull_up"))),
@@ -2245,6 +2253,11 @@ fn sleep(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         },
         other => return wrong_type("sleep", "a time with a unit, such as `500 ms`", other, span),
     };
+    // With a bench the clock is moved on, never short, and the sleep
+    // returns at once (decision 78.2).
+    if seconds > 0.0 && board::bench_advance(board::bench_micros(seconds.min(1e9))) {
+        return Ok(Value::None);
+    }
     // Zero, a negative time and "not a number" wait for nothing. A time
     // too long to count is cut to about thirty years.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2276,7 +2289,7 @@ fn now(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 /// library/tasks.zeno can call it (decision 73).
 fn micros(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("micros", &args, 0, 0, span)?;
-    Ok(Value::Int((board::now() * 1000.0) as i64))
+    Ok(Value::Int(board::now_micros()))
 }
 
 /// `time.sleep_micros(n)`: `sleep` of `n` whole microseconds, for
@@ -2284,7 +2297,101 @@ fn micros(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 fn sleep_micros(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("sleep_micros", &args, 1, 1, span)?;
     let Value::Int(n) = args[0] else { return wrong_type("sleep_micros", "an int", &args[0], span) };
+    if n > 0 && board::bench_advance(n) {
+        return Ok(Value::None);
+    }
     sleep(machine, vec![Value::Quantity(n as f64, Rc::from("us"))], span)
+}
+
+// ---------------------------------------------------------------- The bench
+//
+// What library/bench.zeno is made of, and no program can name (decision
+// 78). Each says in a ValueError what is wrong with what it was given,
+// as `serial` does, so that no function that uses the bench has to
+// say that it raises (78.3).
+
+/// The pin of a bench built-in: one the board has, as `pin()` says.
+fn bench_pin(name: &str, value: &Value, span: Span) -> Result<i64> {
+    match value {
+        Value::Int(pin) if (0..board::PINS).contains(pin) => Ok(*pin),
+        Value::Int(pin) => raise("ValueError", format!("this board has no pin {pin}. Its pins are 0 to {}", board::PINS - 1), span),
+        other => wrong_type(name, "an int", other, span),
+    }
+}
+
+/// The pin of one that reads a PWM pin, which it must be.
+fn bench_pwm_pin(machine: &mut dyn Machine, name: &str, value: &Value, span: Span) -> Result<i64> {
+    let pin = bench_pin(name, value, span)?;
+    if machine.board().bench_duty(pin).is_none() {
+        return raise("ValueError", format!("pin {pin} is not a PWM pin: make it one with `pwm_pin({pin}, ...)` first"), span);
+    }
+    Ok(pin)
+}
+
+/// `board.bench_voltage(pin, volts)`: the pin's converter counts the
+/// nearest step to this from now on.
+fn bench_voltage(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_voltage", &args, 2, 2, span)?;
+    let pin = bench_pin("bench_voltage", &args[0], span)?;
+    let Value::Float(volts) = args[1] else { return wrong_type("bench_voltage", "a float", &args[1], span) };
+    let top = board::ANALOG_REFERENCE;
+    if !(0.0..=top).contains(&volts) {
+        let given = Value::Quantity(volts, Rc::from("V"));
+        return raise("ValueError", format!("the converter of the simulated board reads 0 V to {top} V, and was given {given}"), span);
+    }
+    let steps = board::analog_max() as f64;
+    machine.board().bench_count(pin, (volts / top * steps + 0.5) as i64);
+    Ok(Value::None)
+}
+
+/// `board.bench_hold(pin, level)`: the outside holds the pin there.
+fn bench_hold(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_hold", &args, 2, 2, span)?;
+    let pin = bench_pin("bench_hold", &args[0], span)?;
+    let Value::Bool(level) = args[1] else { return wrong_type("bench_hold", "a bool", &args[1], span) };
+    machine.board().bench_hold(pin, level);
+    Ok(Value::None)
+}
+
+/// `board.bench_duty(pin)`: the share the PWM pin is on.
+fn bench_duty(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_duty", &args, 1, 1, span)?;
+    let pin = bench_pwm_pin(machine, "bench_duty", &args[0], span)?;
+    Ok(Value::Float(machine.board().bench_duty(pin).unwrap_or(0.0)))
+}
+
+/// `board.bench_hertz(pin)`: the frequency of the PWM pin, a float.
+fn bench_hertz(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_hertz", &args, 1, 1, span)?;
+    let pin = bench_pwm_pin(machine, "bench_hertz", &args[0], span)?;
+    Ok(Value::Float(machine.board().pwm_hertz(pin)))
+}
+
+/// `board.bench_level(pin)`: is the pin high now?
+fn bench_level(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_level", &args, 1, 1, span)?;
+    let pin = bench_pin("bench_level", &args[0], span)?;
+    Ok(Value::Bool(machine.board().read(pin)))
+}
+
+/// `board.bench_reset()`: what the bench set is undone.
+fn bench_reset(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_reset", &args, 0, 0, span)?;
+    machine.board().bench_reset();
+    Ok(Value::None)
+}
+
+/// `time.bench_advance(ms)`: the bench's clock moves on by so many
+/// milliseconds, rounded up to a whole microsecond as a sleep is.
+fn bench_advance(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_advance", &args, 1, 1, span)?;
+    let Value::Float(ms) = args[0] else { return wrong_type("bench_advance", "a float", &args[0], span) };
+    if !(ms >= 0.0) {
+        let given = Value::Quantity(ms, Rc::from("ms"));
+        return raise("ValueError", format!("the clock only goes forward, and was asked to move by {given}"), span);
+    }
+    board::bench_advance(board::bench_micros(ms / 1000.0));
+    Ok(Value::None)
 }
 
 /// `pin(7)`: the pin with that number.

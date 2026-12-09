@@ -281,10 +281,12 @@ pub struct Types {
     /// class and the function that `Program::with_steps` puts in its
     /// place (decision 71.3).
     steps: HashMap<(usize, usize), Vec<Stmt>>,
-    /// Each time given to `tasks.every` or `tasks.after` in another unit
-    /// than `ms`, by the file, line and column of the argument:
-    /// `Program::with_times` writes it as `(time).ms` (decision 75.5).
-    times: HashSet<(usize, usize, usize)>,
+    /// Each quantity given to a function of a library part of Zeno's in
+    /// another unit of its kind than the parameter's, by the file, line
+    /// and column of the argument, with the parameter's unit:
+    /// `Program::with_times` writes it as `(value).unit` (decisions 75.5,
+    /// 78.4).
+    times: HashMap<(usize, usize, usize), String>,
     /// What each packed class is given, by where the class is written:
     /// its methods and the functions put after it (decision 72).
     packed: HashMap<(usize, usize), crate::packed::Made>,
@@ -855,6 +857,10 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     // the files of the program.
     let files_part = program.modules.iter().position(|file| file.path == "library/files.zeno").map(|place| place + 1);
     let tasks_part = program.modules.iter().position(|file| file.path == "library/tasks.zeno").map(|place| place + 1);
+    let bench_part = program.modules.iter().position(|file| file.path == "library/bench.zeno").map(|place| place + 1);
+    let library_parts: Rc<HashSet<usize>> = Rc::new(
+        program.modules.iter().enumerate().filter(|(_, file)| file.asked.is_some()).map(|(place, _)| place + 1).collect(),
+    );
     let strict_files: Vec<bool> =
         std::iter::once(program.strict).chain(program.modules.iter().map(|module| module.strict)).collect();
     let one_owner = rules.one_owner;
@@ -878,6 +884,8 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.strict_files = strict_files.clone();
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
+        checker.bench_part = bench_part;
+        checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
         checker.taken = taken.clone();
@@ -924,6 +932,8 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.strict_files = strict_files.clone();
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
+        checker.bench_part = bench_part;
+        checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
         checker.types.one_owner = one_owner;
@@ -2673,6 +2683,15 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     // counts in, in microseconds, and no program can name (decision 73).
     ("time", "micros", Ty::Builtin("time.micros")),
     ("time", "sleep_micros", Ty::Builtin("time.sleep_micros")),
+    // What library/bench.zeno is made of, and no program can name
+    // (decision 78.1).
+    ("time", "bench_advance", Ty::Builtin("time.bench_advance")),
+    ("board", "bench_voltage", Ty::Builtin("board.bench_voltage")),
+    ("board", "bench_hold", Ty::Builtin("board.bench_hold")),
+    ("board", "bench_duty", Ty::Builtin("board.bench_duty")),
+    ("board", "bench_hertz", Ty::Builtin("board.bench_hertz")),
+    ("board", "bench_level", Ty::Builtin("board.bench_level")),
+    ("board", "bench_reset", Ty::Builtin("board.bench_reset")),
     ("files", "read", Ty::Builtin("files.read")),
     ("files", "write", Ty::Builtin("files.write")),
     ("files", "read_bytes", Ty::Builtin("files.read_bytes")),
@@ -2789,6 +2808,9 @@ impl Checker {
             return None;
         }
         if module == "time" && matches!(name, "micros" | "sleep_micros") && Some(span.file()) != self.tasks_part {
+            return None;
+        }
+        if name.starts_with("bench_") && matches!(module, "time" | "board") && Some(span.file()) != self.bench_part {
             return None;
         }
         module_member(module, name)
@@ -2909,6 +2931,14 @@ struct Checker {
     /// The number of the file library/tasks.zeno, if it is joined to the
     /// program: its `when` is refused with no collector (decision 68.9).
     tasks_part: Option<usize>,
+    /// The number of the file library/bench.zeno, if it is joined to the
+    /// program: the one file that may call the built-ins of the bench
+    /// (decision 78.1).
+    bench_part: Option<usize>,
+    /// The numbers of the files that are parts of Zeno's library written
+    /// in Zeno: a quantity one of their functions takes is taken in any
+    /// unit of its kind (decision 78.4).
+    library_parts: Rc<HashSet<usize>>,
     /// Each name the body of the task function being checked declares,
     /// with its type, once for each time (decision 71.2).
     task_vars: Vec<(String, (usize, usize), Ty)>,
@@ -3064,6 +3094,8 @@ impl Checker {
             strict_files: Vec::new(),
             files_part: None,
             tasks_part: None,
+            bench_part: None,
+            library_parts: Rc::default(),
             task_vars: Vec::new(),
             one_owner: false,
             firmware: false,
@@ -10029,9 +10061,13 @@ impl Checker {
     /// `ms`. What is not a time is refused here, in words that say a
     /// time is wanted. Only the library's own `every` and `after`.
     fn any_time(&mut self, decl: &ast::Function, signature: &Signature, arguments: &mut [Argument]) {
-        if Some(decl.span.file()) != self.tasks_part || !matches!(decl.name.as_str(), "tasks.every" | "tasks.after") {
+        if !self.library_parts.contains(&decl.span.file()) {
             return;
         }
+        // Only `tasks.every` and `tasks.after` say in words that what
+        // they were given is not a time; for the others the plain check
+        // of the argument speaks.
+        let timer = Some(decl.span.file()) == self.tasks_part && matches!(decl.name.as_str(), "tasks.every" | "tasks.after");
         let mut next = 0;
         for argument in arguments.iter_mut() {
             let index = match &argument.name {
@@ -10045,17 +10081,15 @@ impl Checker {
                 },
             };
             let Some(slot) = signature.params.get(index) else { continue };
-            if !matches!(&slot.ty, Ty::Quantity(unit) if &**unit == "ms") {
-                continue;
-            }
+            let Ty::Quantity(wanted) = &slot.ty else { continue };
             match argument.ty.clone().looked_at() {
-                Ty::Quantity(unit) if &*unit == "ms" => {}
-                Ty::Quantity(unit) if units::convert(&unit, "ms").is_some() => {
+                Ty::Quantity(unit) if unit == *wanted => {}
+                Ty::Quantity(unit) if units::convert(&unit, wanted).is_some() => {
                     let span = argument.span;
-                    self.types.times.insert((span.file(), span.line, span.col));
+                    self.types.times.insert((span.file(), span.line, span.col), wanted.to_string());
                     argument.ty = slot.ty.clone();
                 }
-                _ if argument.ty.is_loose() => {}
+                _ if argument.ty.is_loose() || !timer => {}
                 other => {
                     self.error(
                         format!("`{}` of `{}` should be a time, such as `500 ms`, but this is {other}", slot.name, signature.name),
@@ -10879,6 +10913,31 @@ impl Checker {
                 if self.arity("sleep_micros", arguments, 1, 1, span) {
                     self.expect(&first, &Ty::Int, "what `time.sleep_micros` is given", arguments[0].span);
                 }
+                Ty::None
+            }
+            // Only library/bench.zeno reaches these (decision 78.1).
+            "board.bench_duty" | "board.bench_hertz" | "board.bench_level" => {
+                if self.arity(&name["board.".len()..], arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Int, &format!("the pin `{name}` is given"), arguments[0].span);
+                }
+                if name == "board.bench_level" { Ty::Bool } else { Ty::Float }
+            }
+            "time.bench_advance" => {
+                if self.arity("bench_advance", arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Float, "what `time.bench_advance` is given", arguments[0].span);
+                }
+                Ty::None
+            }
+            "board.bench_voltage" | "board.bench_hold" => {
+                if self.arity(&name["board.".len()..], arguments, 2, 2, span) {
+                    self.expect(&first, &Ty::Int, &format!("the pin `{name}` is given"), arguments[0].span);
+                    let wanted = if name == "board.bench_hold" { Ty::Bool } else { Ty::Float };
+                    self.expect(&arguments[1].ty, &wanted, &format!("what `{name}` is given"), arguments[1].span);
+                }
+                Ty::None
+            }
+            "board.bench_reset" => {
+                self.arity("bench_reset", arguments, 0, 0, span);
                 Ty::None
             }
             // `u64(n)` checks that `n` is not below 0 (42.4); `u64.wrap(n)`,
@@ -14361,7 +14420,7 @@ try {
         ok("let a: list[int or none] = [none]\nlet b = [1] + a\nvar c = []\nc += [1]\nlet d = [1, \"x\"] + [2]\nprint(b, c, d)");
         assert_eq!(
             error("import radio"),
-            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c` and `tasks`"
+            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `bench`"
         );
         assert_eq!(error("from math import nope"), "module `math` has no `nope`");
         // A name of the part of `math` that is written in Zeno, which

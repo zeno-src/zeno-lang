@@ -1,0 +1,111 @@
+# The supply of `supply.zeno` on a bench (decision 78), against a model
+# of the converter: 24 V in, a first-order output with a time constant
+# of 10 ms, and a load of 2 ohm. Every 100 us the model turns the duty
+# the loop set into the next output voltage, and the bench puts that,
+# through the divider and the current amplifier, on the two analog
+# pins. The clock is the bench's: 200 ms of the supply's time pass in
+# a moment of the computer's, the same every time.
+#
+#     zeno test examples/supply
+import supply
+import bench
+import tasks
+
+let input = 24 V
+let tau = 10 ms
+let load = 2 ohm
+let step_time = 100 us
+
+var output = 0 V
+
+# One step of the model, then what the sensors see of it.
+function step() {
+    output = output + (bench.duty(9) * input - output) * (step_time / tau)
+    bench.voltage(0, output / supply.divider)
+    bench.voltage(1, output / load * supply.shunt * supply.gain)
+}
+
+# The model moves first, then the loop reads it: so the tasks are made
+# in that order, and the ones that end a run after them.
+let plant = tasks.every(step_time, step)
+let control = tasks.every(supply.period, supply.control)
+let short = tasks.after(10 ms, tasks.stop)
+let long = tasks.after(200 ms, tasks.stop)
+plant.stop()
+control.stop()
+short.stop()
+long.stop()
+
+# Each test begins from a cold supply: Off, nothing on the bench.
+function begin() {
+    supply.clear()
+    bench.reset()
+    bench.high(2)
+    output = 0 V
+    step()
+}
+
+# Turned on, and run for 200 ms.
+function bring_up() {
+    bench.low(2)
+    plant.start()
+    control.start()
+    long.start()
+    tasks.run()
+    plant.stop()
+    control.stop()
+}
+
+test "with the duty held at a half the output rises as the model says" {
+    begin()
+    supply.switch.duty(0.5)
+    plant.start()
+    short.start()
+    tasks.run()
+    plant.stop()
+    # 12 V * (1 - 0.99^100), after 100 steps of 100 us.
+    assert abs(output - 7.6076 V) < 0.0001 V
+    # The converter gives the nearest of its 4096 steps under it.
+    let count = int(output / supply.divider / 3.3 V * 4095.0 + 0.5)
+    assert supply.sense_voltage.count() == count
+    assert supply.sense_voltage.voltage() == float(count) / 4095.0 * 3.3 V
+}
+
+test "turned on it starts softly and holds 12 V" {
+    begin()
+    bring_up()
+    assert supply.state == supply.State.Running
+    assert abs(output - 12 V) < 0.12 V
+    assert abs(supply.output_voltage() - 12 V) < 0.12 V
+}
+
+test "too much current stops the switch at the next pass" {
+    begin()
+    bring_up()
+    bench.voltage(1, 9 A * supply.shunt * supply.gain)
+    supply.control()
+    match supply.state {
+        case supply.Fault(reason, seen, drawn) {
+            assert reason == supply.Reason.TooMuch
+            assert abs(drawn - 9 A) < 0.01 A
+        }
+        case _ { assert false, f"the supply is {supply.state}" }
+    }
+    assert bench.duty(9) == 0.0
+    assert bench.is_high(13)
+}
+
+test "too high a voltage stops it too" {
+    begin()
+    bring_up()
+    bench.voltage(0, 14.6 V / supply.divider)
+    supply.control()
+    match supply.state {
+        case supply.Fault(reason, seen, drawn) {
+            assert reason == supply.Reason.TooHigh
+            assert abs(seen - 14.6 V) < 0.01 V
+        }
+        case _ { assert false, f"the supply is {supply.state}" }
+    }
+    assert bench.duty(9) == 0.0
+}

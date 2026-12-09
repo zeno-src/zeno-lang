@@ -1,0 +1,120 @@
+# The module `supply`: the control loop of a buck converter.
+#
+# Every 100 us `control()` reads the output voltage and the inductor
+# current, a PI controller sets the duty of the switch, and a state
+# machine watches for faults: too high a voltage, too much current.
+# `main.zeno` runs it; `tests.zeno` tries it on a bench, against a
+# model of the converter (decision 78).
+from board import analog_pin, pwm_pin, led, input_pin, pull_up
+import math
+
+enum State {
+    Off
+    SoftStart
+    Running
+    Fault(reason: Reason, seen: V, drawn: A)
+}
+
+enum Reason {
+    TooHigh
+    TooMuch
+}
+
+let sense_voltage = analog_pin(0)
+let sense_current = analog_pin(1)
+let switch = pwm_pin(9, 100 kHz)
+let enable = input_pin(2, pull_up)  # low turns the supply on
+
+let divider = 11.0                  # 100k over 10k
+let shunt = 0.01 ohm
+let gain = 20.0                     # the current amplifier
+
+let target = 12 V
+let limit = 8 A
+let too_high = 14.5 V
+
+let kp = 0.02
+let ki = 4.0
+let period = 100 us
+
+var state = State.Off
+var integral = 0.0
+var duty = 0.0
+var setpoint = 0 V
+
+function output_voltage() -> V {
+    return sense_voltage.voltage() * divider
+}
+
+function inductor_current() -> A {
+    return sense_current.voltage() / gain / shunt
+}
+
+function stop(reason: Reason) {
+    switch.duty(0.0)
+    duty = 0.0
+    integral = 0.0
+    state = State.Fault(reason, output_voltage(), inductor_current())
+    led.on()
+}
+
+# One pass of the loop.
+function control() {
+    let v = output_voltage()
+    let i = inductor_current()
+    match state {
+        case Off {
+            if enable.is_low() {
+                setpoint = 0 V
+                state = State.SoftStart
+            }
+        }
+        case SoftStart {
+            setpoint = setpoint + 0.5 V
+            if setpoint >= target {
+                setpoint = target
+                state = State.Running
+            }
+        }
+        case Running {
+            if enable.is_high() {
+                switch.duty(0.0)
+                state = State.Off
+                return
+            }
+        }
+        case Fault(reason, seen, drawn) {
+            return
+        }
+    }
+    if v > too_high {
+        stop(Reason.TooHigh)
+        return
+    }
+    if i > limit {
+        stop(Reason.TooMuch)
+        return
+    }
+    let error = (setpoint - v) / 1 V
+    integral = math.clamp(integral + error * ki * (period / 1 s), 0.0, 0.95)
+    duty = math.clamp(error * kp + integral, 0.0, 0.95)
+    switch.duty(duty)
+}
+
+# A fault holds until it is cleared, as by a button on the front: the
+# supply is Off again, and starts when the enable pin is low.
+function clear() {
+    switch.duty(0.0)
+    duty = 0.0
+    integral = 0.0
+    setpoint = 0 V
+    state = State.Off
+    led.off()
+}
+
+function report() {
+    match state {
+        case Fault(reason, seen, drawn) { print("fault:", reason, seen, drawn) }
+        case _ { print(state, output_voltage(), inductor_current(), f"{duty * 100:.1f} %") }
+    }
+}

@@ -559,6 +559,11 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         Some(folder) => Some((folder.as_str(), read_board(folder)?)),
         None => None,
     };
+    if let Some(error) = library::refused_on_a_board(&program).filter(|_| board.is_some()) {
+        report(&files, &error);
+        eprintln!("1 error found. No test of {path} was run.");
+        return None;
+    }
     let built = test_build::TestBuild {
         tests: tests.clone(),
         sources: files.iter().map(|file| file.source.clone()).collect(),
@@ -924,6 +929,11 @@ fn build(
     // always checks in strict mode. A build with no collector also
     // checks that every list and object has one owner.
     let (files, program) = load(path)?;
+    if let Some(error) = library::refused_on_a_board(&program).filter(|_| board.is_some()) {
+        report(&files, &error);
+        eprintln!("1 error found. Nothing was built.");
+        return None;
+    }
     let (program, errors, types) = checker::checked(program.without_tests(), kind.rules());
     for error in &errors {
         report(&files, error);
@@ -1472,6 +1482,10 @@ fn build_target(path: &str, target: &str, output: Option<&str>) -> Option<()> {
     };
     let (files, program) = load(path)?;
     if let Some(error) = library::refused_on_a_page(&program).filter(|_| target == "html") {
+        report(&files, &error);
+        return None;
+    }
+    if let Some(error) = library::refused_for_a_target(&program) {
         report(&files, &error);
         return None;
     }
