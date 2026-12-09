@@ -33,8 +33,8 @@ function hello() {
     print("hello, between two blinks")
 }
 
-tasks.every(20 ms, blink)
-tasks.after(50 ms, hello)
+tasks.every(200 ms, blink)
+tasks.after(500 ms, hello)
 tasks.run()
 print("the loop ended")
 \end{zeno}
@@ -56,7 +56,7 @@ it:
 \begin{zeno}[file=queue.zeno]
 import tasks
 
-let readings: tasks.Queue[int] = tasks.queue(4)
+let readings: tasks.Queue[int] = tasks.queue(8)
 var made = 0
 
 function measure() {
@@ -85,7 +85,8 @@ tasks.run()
 \end{zeno}
 
 \verb|put| answers \verb|false| on a full queue and puts nothing:
-nothing grows. \verb|get| gives the oldest item, or \verb|none|. The
+nothing grows. This queue holds eight, more than the six readings, so
+none is lost however late \verb|show| runs. \verb|get| gives the oldest item, or \verb|none|. The
 queue is a \verb|let| at the top of the file, where both tasks reach
 it. This is the firmware way, and it works in every build, with no
 collector too.
@@ -159,23 +160,25 @@ task function waiter() {
 }
 
 task function starter() {
-    wait 25 ms
+    wait 500 ms
     ready = true
 }
 
-blink(10 ms, 2)
+blink(200 ms, 2)
 waiter()
 starter()
 tasks.run()
 \end{zeno}
 
 A call of a task function runs none of it. It makes the task, a
-\verb|tasks.Task|, and the loop runs it. \verb|wait 10 ms| gives the
+\verb|tasks.Task|, and the loop runs it. \verb|wait 200 ms| gives the
 other tasks their turns, and the task goes on after the time, counted
 from the clock at the \verb|wait|. \verb|wait until ready| gives turns
 until the condition is true. Each \verb|wait| gives the others a turn,
-even \verb|wait 0 ms|. The lines printed do not depend on how fast the
-machine is, only on the order of the waits.
+even \verb|wait 0 ms|. The lines come in the order in which the waits
+end. Here those times are a tenth of a second apart or more, so a slow
+or busy machine prints the same lines; times a few milliseconds apart
+can come in either order there.
 
 \subsection{What a task keeps across a wait}
 
@@ -269,7 +272,7 @@ other tasks their turns. Tasks are made once and started again.
 \begin{tryit}
 \begin{enumerate}
 \item Add a third task to \verb|blink.zeno| that prints the count
-  every 30 ms. In which order do the lines come, and why?
+  every 300 ms. In which order do the lines come, and why?
 \item Make the queue of \verb|queue.zeno| hold two items. What is
   printed now?
 \item Write a traffic light as one task function: red, wait, green,
