@@ -30,11 +30,11 @@ function blink() {
 }
 
 function hello() {
-    print("hello, between two blinks")
+    print("hello, before the first blink")
 }
 
+tasks.after(0 ms, hello)
 tasks.every(200 ms, blink)
-tasks.after(500 ms, hello)
 tasks.run()
 print("the loop ended")
 \end{zeno}
@@ -45,7 +45,10 @@ The time has a unit and comes first, as in \verb|sleep|.
 \verb|tasks.current()| is the task that is running, and
 \verb|stop()| keeps it from being called again. \verb|tasks.run()|
 returns when \verb|tasks.stop()| is called, or when no task is left
-that can ever be due, as here.
+that can ever be due, as here. Each pass of the loop goes through the
+tasks in the order they were made, and calls each one that is due.
+\verb|hello| was made first and is due at once, so it comes first
+however slow the machine is.
 
 \section{Queues between tasks}
 
@@ -142,43 +145,40 @@ the button, act. Write \verb|task| before \verb|function|, and
 import tasks
 from board import led
 
+var rounds = 0
+
 task function blink(period: ms, times: int) {
     for turn in range(times) {
         led.on()
         wait period
         led.off()
         wait period
+        rounds += 1
     }
     print("blinked", times, "times")
 }
 
-var ready = false
-
 task function waiter() {
-    wait until ready
-    print("ready, and on my way")
+    wait until rounds == 1
+    print("one round done, and on my way")
 }
 
-task function starter() {
-    wait 500 ms
-    ready = true
-}
-
-blink(200 ms, 2)
 waiter()
-starter()
+blink(200 ms, 2)
 tasks.run()
 \end{zeno}
 
 A call of a task function runs none of it. It makes the task, a
 \verb|tasks.Task|, and the loop runs it. \verb|wait 200 ms| gives the
 other tasks their turns, and the task goes on after the time, counted
-from the clock at the \verb|wait|. \verb|wait until ready| gives turns
-until the condition is true. Each \verb|wait| gives the others a turn,
-even \verb|wait 0 ms|. The lines come in the order in which the waits
-end. Here those times are a tenth of a second apart or more, so a slow
-or busy machine prints the same lines; times a few milliseconds apart
-can come in either order there.
+from the clock at the \verb|wait|. \verb|wait until rounds == 1| gives
+turns until the condition is true. Each \verb|wait| gives the others a
+turn, even \verb|wait 0 ms|. A step of \verb|blink| runs from one
+\verb|wait| to the next, so the step that counts the first round also
+turns the LED on again; the waiter, made first, goes on in the pass
+after it, before \verb|blink| can. The lines are the same on a slow
+machine or a busy one. Two waits that end at nearly the same time,
+in two tasks, can come in either order there.
 
 \subsection{What a task keeps across a wait}
 
