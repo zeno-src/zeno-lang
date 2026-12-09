@@ -1,0 +1,72 @@
+# The module `bench`: the outside of the simulated board, for a test.
+#
+# A program that imports `bench` can say what an analog pin reads and
+# hold an input pin high or low, as a power supply and a switch on the
+# bench would, ask what a PWM pin was set to, as an oscilloscope would,
+# and move the clock. The clock is the bench's from the program's first
+# line: it starts at 0 and moves only when the program sleeps or waits,
+# which return at once having moved it, and by `advance`. So a control
+# loop of a hundred microseconds is tried for a second of its time in a
+# moment of the computer's, and the same every time. The bench reads
+# the pins, so the board prints no line for them (decision 78).
+#
+# Only the simulated board has a bench: a build for a board refuses
+# the import. What is here is made of built-ins under `board` and
+# `time` that only this file can call. Each raises a ValueError for a
+# pin the board does not have, as `pin()` does (decision 78.1).
+
+strict
+
+import board
+import time
+
+# Analog pin `pin` reads this from now on, as the nearest count of the
+# converter: `voltage()` gives back that step. The converter reads 0 V
+# to 3.3 V.
+function voltage(pin: int, value: V) {
+    board.bench_voltage(pin, value / 1 V)
+}
+
+# The outside holds pin `pin` high. An interrupt that watches the pin
+# counts the edge, as when the program drives it.
+function high(pin: int) {
+    board.bench_hold(pin, true)
+}
+
+# The outside holds pin `pin` low.
+function low(pin: int) {
+    board.bench_hold(pin, false)
+}
+
+# Is pin `pin` high now: what the program last drove it to, or what the
+# bench holds it at?
+function is_high(pin: int) -> bool {
+    return board.bench_level(pin)
+}
+
+# The share of the time PWM pin `pin` is on, as the program last set
+# it: 0.0 for one made and never set. A pin that is not a PWM pin has
+# none, and that is a ValueError.
+function duty(pin: int) -> float {
+    return board.bench_duty(pin)
+}
+
+# The frequency PWM pin `pin` was made with.
+function frequency(pin: int) -> Hz {
+    return board.bench_hertz(pin) * 1 Hz
+}
+
+# The clock moves on by `by`, rounded up to a whole microsecond as a
+# sleep is. Every task, ticker and `time.now()` sees it. A time below
+# zero is a ValueError: the clock only goes forward.
+function advance(by: ms) {
+    time.bench_advance(by / 1 ms)
+}
+
+# What the bench set is undone: every analog pin reads by its level
+# again, and the levels it held are let go, staying where they are as a
+# pin nothing drives does. The clock is not moved back, and nothing the
+# program itself set is touched.
+function reset() {
+    board.bench_reset()
+}

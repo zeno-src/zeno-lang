@@ -62,11 +62,14 @@ pub struct Board {
     edges: [i64; PINS as usize],
     levels: [bool; PINS as usize],
     registers: std::collections::HashMap<i64, i64>,
+    /// For each analog pin the bench set (decision 78): the count its
+    /// converter gives from then on, or -1 to read by its level.
+    counts: [i64; PINS as usize],
 }
 
 impl Board {
     pub fn new() -> Board {
-        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new() }
+        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize] }
     }
 
     /// What the register at `address` holds.
@@ -159,14 +162,57 @@ impl Board {
         let low = self.write(pin, false);
         let (old_hertz, old_duty) = self.pwm[pin as usize];
         self.pwm[pin as usize] = (hertz, duty);
-        (low, duty != old_duty || (duty > 0.0 && hertz != old_hertz))
+        // With a bench nothing is printed: the bench reads the pins.
+        (low, !bench_on() && (duty != old_duty || (duty > 0.0 && hertz != old_hertz)))
     }
 
     /// What the converter counts on the pin. Nothing is wired to the
     /// simulated board, so a pin that is high reads the whole reference
     /// and one that is low reads nothing (decision 47.4).
     pub fn analog_read(&self, pin: i64) -> i64 {
-        if self.levels[pin as usize] { analog_max() } else { 0 }
+        match self.counts[pin as usize] {
+            -1 if self.levels[pin as usize] => analog_max(),
+            -1 => 0,
+            count => count,
+        }
+    }
+
+    // ------------------------------------------------------------ The bench
+    //
+    // What `import bench` can do to the board from outside (decision 78).
+    // Only library/bench.zeno can call these.
+
+    /// The converter of the pin gives this count from now on; -1 lets
+    /// it read by the pin's level again.
+    pub fn bench_count(&mut self, pin: i64, count: i64) {
+        self.counts[pin as usize] = count;
+    }
+
+    /// The outside holds the pin at this level. A watched edge is
+    /// counted as when the program drives the pin; no line is printed,
+    /// since the program did not drive it.
+    pub fn bench_hold(&mut self, pin: i64, level: bool) {
+        if self.levels[pin as usize] == level {
+            return;
+        }
+        self.levels[pin as usize] = level;
+        if self.watched[pin as usize] & (if level { RISING } else { FALLING }) != 0 {
+            self.edges[pin as usize] += 1;
+        }
+    }
+
+    /// The share of the time the pin's PWM signal is on, or `None` for
+    /// a pin that was never made a PWM pin.
+    pub fn bench_duty(&self, pin: i64) -> Option<f64> {
+        let (hertz, duty) = self.pwm[pin as usize];
+        (hertz > 0.0).then_some(duty)
+    }
+
+    /// What the bench set is undone: every analog pin reads by its level
+    /// again. The levels it held stay where they are, as a pin nothing
+    /// drives keeps the level it had.
+    pub fn bench_reset(&mut self) {
+        self.counts = [-1; PINS as usize];
     }
 
     /// Is the pin high?
@@ -187,7 +233,9 @@ impl Board {
         if self.watched[pin as usize] & (if level { RISING } else { FALLING }) != 0 {
             self.edges[pin as usize] += 1;
         }
-        Some(format!("{} {}", name(pin), if level { "on" } else { "off" }))
+        // With a bench nothing is printed: the bench reads the pins
+        // (decision 78.3).
+        (!bench_on()).then(|| format!("{} {}", name(pin), if level { "on" } else { "off" }))
     }
 }
 
@@ -204,16 +252,77 @@ pub fn name(pin: i64) -> String {
     if pin == LED { "led".to_string() } else { format!("pin {pin}") }
 }
 
+thread_local! {
+    /// The clock of the bench, in whole microseconds, or `None` when the
+    /// program has no bench (decision 78.2). It is set where the program
+    /// starts, before its first line, from whether it imports `bench`,
+    /// and only goes forward.
+    static BENCH_CLOCK: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Does the program import `bench`? Then its clock is the bench's from
+/// its first line (decision 78.2).
+pub fn has_bench(program: &crate::ast::Program) -> bool {
+    program.modules.iter().any(|file| file.path == "library/bench.zeno")
+}
+
+/// The clock is the bench's from now on, at 0, or the computer's again.
+/// Called where a program starts to run, on the thread that runs it.
+pub fn bench_clock(on: bool) {
+    BENCH_CLOCK.with(|clock| clock.set(on.then_some(0)));
+}
+
+/// A time in seconds as the whole microseconds the bench's clock moves
+/// by: rounded up, so that nothing is short, after a millionth of a
+/// microsecond is taken off, so that `3 us`, a hair over three once in
+/// seconds, is three. Not past 2^62.
+pub fn bench_micros(seconds: f64) -> i64 {
+    (seconds * 1e6 - 1e-6).ceil().clamp(0.0, 4611686018427387904.0) as i64
+}
+
+/// Does the running program have a bench?
+pub fn bench_on() -> bool {
+    BENCH_CLOCK.with(|clock| clock.get().is_some())
+}
+
+/// Moves the bench's clock on by `micros`, and says whether there is
+/// one: with a bench, a sleep or a wait moves it and returns at once.
+pub fn bench_advance(micros: i64) -> bool {
+    BENCH_CLOCK.with(|clock| match clock.get() {
+        Some(now) => {
+            clock.set(Some(now.saturating_add(micros.max(0))));
+            true
+        }
+        None => false,
+    })
+}
+
 /// A clock that only goes forward, in milliseconds. Only the difference
-/// between two readings means anything.
-#[cfg(not(target_arch = "wasm32"))]
+/// between two readings means anything. With a bench it is the bench's.
 pub fn now() -> f64 {
+    if let Some(micros) = BENCH_CLOCK.with(|clock| clock.get()) {
+        return micros as f64 / 1000.0;
+    }
+    machine_now()
+}
+
+/// The clock of `now` in whole microseconds: the bench's as it is, so
+/// that no microsecond is lost to a double.
+pub fn now_micros() -> i64 {
+    if let Some(micros) = BENCH_CLOCK.with(|clock| clock.get()) {
+        return micros;
+    }
+    (machine_now() * 1000.0) as i64
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn machine_now() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
 /// In a browser the clock is the page's.
 #[cfg(target_arch = "wasm32")]
-pub fn now() -> f64 {
+fn machine_now() -> f64 {
     crate::web_host::now()
 }

@@ -66,6 +66,13 @@ pub const PARTS: &[Part] = &[
         names: &["Queue", "Task", "every", "after", "queue", "when", "when_edge", "current", "stop", "run"],
         built_in_too: false,
     },
+    Part {
+        module: "bench",
+        path: "library/bench.zeno",
+        source: include_str!("../library/bench.zeno"),
+        names: &["voltage", "high", "low", "is_high", "duty", "frequency", "advance", "reset"],
+        built_in_too: false,
+    },
 ];
 
 /// The part of `module` that is written in Zeno, if it has one.
@@ -84,6 +91,34 @@ pub fn refused_on_a_page(program: &crate::ast::Program) -> Option<crate::error::
          A page has a loop of its own: `web.every(10 ms, ...)` and `web.after(500 ms, ...)` call a function later",
         tasks.asked?,
     ))
+}
+
+/// The mistake of a build for a board (`--board`, a board header) whose
+/// program imports `bench`: the bench is the outside of the simulated
+/// board, and a real board has real pins and a real clock (decision
+/// 78.5). Said at the `import` line.
+pub fn refused_on_a_board(program: &crate::ast::Program) -> Option<crate::error::Error> {
+    bench_refused(
+        program,
+        "a build for a board cannot have `bench`: the bench is the outside of the simulated board, for `zeno run` and \
+         `zeno test`, and a real board has real pins and a real clock. Keep the bench in a test file of its own",
+    )
+}
+
+/// The same for a build for another language (`--target`), which has
+/// no simulated board: said at the program's own `import bench`, not at
+/// the `import board` inside the part.
+pub fn refused_for_a_target(program: &crate::ast::Program) -> Option<crate::error::Error> {
+    bench_refused(
+        program,
+        "a program built for another language cannot use `bench`. The bench is the outside of the simulated board, \
+         which `zeno run`, `zeno test` and `zeno build` have: build it without `--target`",
+    )
+}
+
+fn bench_refused(program: &crate::ast::Program, message: &str) -> Option<crate::error::Error> {
+    let bench = program.modules.iter().find(|file| file.path == "library/bench.zeno")?;
+    Some(crate::error::Error::new(message, bench.asked?))
 }
 
 /// True for a module that is written in Zeno and nothing else, such as

@@ -23450,3 +23450,123 @@ only numbers, `bool`, quantities and such enums is copied like a
 number, and every function can give a variable at the top of the file
 a new one". For a firmware program the way out is `Fault(code:
 Reason)`, which is what such a program writes anyway.
+
+## 78. A bench for the simulated board
+
+Part H, [`plan-state-and-bench.md`](plan-state-and-bench.md) ("Part H,
+ruled"), from the builder's answers in `answers-part-h.md`. Version
+0.18.0. Found by writing a program: the control loop of a buck
+converter (77) could be built, but not tried, since nothing could say
+what its analog pins read, and its loop of 100 us ran on the machine's
+clock. The page is [`bench.md`](bench.md).
+
+### 78.1 A library module on built-ins only it can call
+
+`import bench` is a part of the library written in Zeno
+(`library/bench.zeno`, as `files` and `tasks` are, 59.6 and 73.1). It
+is made of built-ins under `board` and `time` (`bench_voltage`,
+`bench_hold`, `bench_level`, `bench_duty`, `bench_hertz`,
+`bench_reset`, `bench_advance`) that the checker shows to that file
+alone. No word is taken.
+
+Each built-in checks what it is given and raises a `ValueError` of its
+own, as `pin()` and `serial` do: a pin the board does not have, a
+voltage outside the converter's 0 V to 3.3 V, `duty` or `frequency` of
+a pin that is not a PWM pin, a time below zero. A `raise` written in
+the library would make every function of the program that uses the
+bench say `raises ValueError` in a build, where every type is
+written; a test's helpers should not have to. In a firmware build such
+an error stops the program, as `pin(64)` does.
+
+### 78.2 The clock is the bench's from the first line
+
+In a program that imports the module, time begins at 0 and moves only
+when the program sleeps or waits (which return at once having moved
+it) and by `bench.advance`. It is decided where the program starts,
+from whether `library/bench.zeno` is joined to it, so time never jumps
+in the middle of a run, and it only goes forward: `bench.reset()` does
+not touch it.
+
+In the interpreter and the VM the clock is a value of the thread that
+runs the program, set before its first line (`board::bench_clock`), so
+two programs run at once by the tests do not share one. `time.now()`,
+`time.micros()` of `tasks` and the tickers read it; `time.sleep`,
+`time.sleep_micros` and the tickers' waits move it. In C it is a
+static of the piece `ZENO_BENCH`, and the computer's
+`zeno_board_now`, `zeno_board_sleep`, `zeno_micros` and
+`zeno_sleep_micros` read and move it; `zeno_bench_start()` is the first
+line of the program in C and LLVM.
+
+A sleep moves the clock by whole microseconds, rounded up after a
+millionth of a microsecond is taken off, so that `3 us`, a hair over
+three once in seconds, is three; `bench.advance` rounds the same way.
+`tasks.run()` is not changed (ruling 2): a time it waits for is one
+microsecond after the period, as on every clock (73.2), and with a
+clock that is exact that microsecond shows: 100 ticks of 100 us end
+at 10.001 ms.
+
+### 78.3 The bench reads the pins, so the board prints no line for them
+
+The simulated board prints a line when a pin or a PWM signal changes
+(45, 48.5), as a scope would show it. A control loop sets its duty on
+every pass: 2000 lines for 200 ms. With a bench the pins are read with
+`bench.duty` and `bench.is_high`, so the board prints none, in every
+engine and build: `board.rs` gives no line back, and in C the piece's
+lines return before the `printf`. A program without a bench prints what
+it printed. (This was not in the ruling; the example could not be read
+without it.)
+
+### 78.4 A quantity a library module takes is taken in any unit of its kind
+
+The rule of 75.5, made general (ruling 4): at a call of a function
+declared in a part of Zeno's library written in Zeno, an argument that
+is a quantity of another unit of the parameter's kind is taken, noted
+by its place with the parameter's unit, and written as `(value).unit`
+before any engine or build sees the tree (`Program::with_times`, now
+keyed by place to a unit). `bench.voltage(0, 1090 mV)` is
+`bench.voltage(0, (1090 mV).V)`. What is not of the kind is left to the
+plain check of the argument, which refuses it in the first check, so
+the second check of the rewritten tree has nothing to say; only
+`tasks.every` and `tasks.after` keep their own words ("should be a
+time"). A program's own functions keep 1.15. No program that built
+before changes (`tools/same.py`).
+
+### 78.5 Refused for a board and for another language
+
+A build for a board (`--board`, with or without a header) refuses the
+module at the program's own `import bench` line, in `zeno build` and
+`zeno test --build`: a real board has real pins and a real clock. A
+build for another language (`--target`) refuses it there too, rather
+than at the `import board` inside the part. The playground takes it:
+it shares `board.rs`, so its clock is the bench's and a sleep moves it
+instead of waiting.
+
+### 78.6 One piece of the runtime, and parts inside parts
+
+All of the C is the piece `ZENO_BENCH` (56.19), written only for a
+program that imports the module: every other program's C is what it
+was, byte for byte. Some of its lines stand inside the whole clock of
+73 (`ZENO_WHOLE_CLOCK`), so `with_marked` now keeps a line when every
+part it is inside is used; a runtime with no part inside another is
+read as before.
+
+### 78.7 The example and its numbers
+
+`examples/supply/`: the loop of 77 as a module (`supply.zeno`, with a
+`clear()` for a fault, as a button on the front would), the firmware
+(`main.zeno`, which stops after its first report so that the examples
+can be run), and `tests.zeno` with a model of the converter: 24 V in,
+a first-order output of 10 ms into 2 ohm, one step every 100 us. The
+current amplifier has a gain of 20, not 50: with 50 and a shunt of
+10 mohm the converter reads no more than 6.6 A, below the limit of
+8 A, and 9 A would be a voltage the bench refuses. The four tests of
+the ruling pass in `zeno test` and `zeno test --build` (C and
+`--llvm`, with and without a collector, `--firmware`), each in well
+under a second.
+
+### 78.8 Left
+
+Serial ports, registers and tickers get nothing from the bench
+(ruling 6). An error raised in the bench names its line in
+`library/bench.zeno`, as one in any part of the library does. With
+`--minimal` a pin is not checked, as nowhere in that build.

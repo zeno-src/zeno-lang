@@ -230,6 +230,15 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_now", "declare double @zeno_now()"),
     ("zeno_micros", "declare i64 @zeno_micros()"),
     ("zeno_sleep_micros", "declare void @zeno_sleep_micros(i64)"),
+    // The built-ins of library/bench.zeno (decision 78).
+    ("zeno_bench_start", "declare void @zeno_bench_start()"),
+    ("zeno_bench_advance_ms", "declare void @zeno_bench_advance_ms(double, i32 signext, i32 signext)"),
+    ("zeno_bench_voltage", "declare void @zeno_bench_voltage(i64, double, i32 signext, i32 signext)"),
+    ("zeno_bench_hold", "declare void @zeno_bench_hold(i64, i1 zeroext, i32 signext, i32 signext)"),
+    ("zeno_bench_level", "declare zeroext i1 @zeno_bench_level(i64, i32 signext, i32 signext)"),
+    ("zeno_bench_duty", "declare double @zeno_bench_duty(i64, i32 signext, i32 signext)"),
+    ("zeno_bench_hertz", "declare double @zeno_bench_hertz(i64, i32 signext, i32 signext)"),
+    ("zeno_bench_reset", "declare void @zeno_bench_reset()"),
     ("zeno_abs", "declare i64 @zeno_abs(i64, i32 signext, i32 signext)"),
     ("zeno_shl", "declare i64 @zeno_shl(i64, i64, i32 signext, i32 signext)"),
     ("zeno_fit", "declare i64 @zeno_fit(i64, i64, i64, ptr, i32 signext, i32 signext)"),
@@ -1925,6 +1934,10 @@ fn emit_all(
 
     // The top of the file becomes one function, `zeno_program`. Each
     // function it passes on the way is put aside, and written afterwards.
+    // With a bench the clock is the bench's from the first line (78.2).
+    if crate::board::has_bench(program) {
+        emitter.run("zeno_bench_start", "");
+    }
     for statement in &program.statements {
         emitter.statement(statement)?;
     }
@@ -7428,6 +7441,31 @@ impl Emitter<'_> {
             ("time", "micros", []) => Ok(Val::new(self.call("i64", "zeno_micros", ""), Kind::Int)),
             ("time", "sleep_micros", [us]) if us.kind == Kind::Int => {
                 self.run("zeno_sleep_micros", format!("i64 {}", us.code));
+                Ok(Val::nothing())
+            }
+            ("time", "bench_advance", [ms]) if ms.kind == Kind::Float => {
+                self.run("zeno_bench_advance_ms", format!("double {}, {}", ms.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_voltage", [pin, volts]) if pin.kind == Kind::Int && volts.kind == Kind::Float => {
+                self.run("zeno_bench_voltage", format!("i64 {}, double {}, {}", pin.code, volts.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_hold", [pin, level]) if pin.kind == Kind::Int && level.kind == Kind::Bool => {
+                self.run("zeno_bench_hold", format!("i64 {}, i1 zeroext {}, {}", pin.code, level.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_level", [pin]) if pin.kind == Kind::Int => {
+                Ok(Val::new(self.call("i1", "zeno_bench_level", format!("i64 {}, {}", pin.code, at(span))), Kind::Bool))
+            }
+            ("board", "bench_duty", [pin]) if pin.kind == Kind::Int => {
+                Ok(Val::new(self.call("double", "zeno_bench_duty", format!("i64 {}, {}", pin.code, at(span))), Kind::Float))
+            }
+            ("board", "bench_hertz", [pin]) if pin.kind == Kind::Int => {
+                Ok(Val::new(self.call("double", "zeno_bench_hertz", format!("i64 {}, {}", pin.code, at(span))), Kind::Float))
+            }
+            ("board", "bench_reset", []) => {
+                self.run("zeno_bench_reset", "");
                 Ok(Val::nothing())
             }
             ("board", "pin", [number]) if number.kind == Kind::Int => {

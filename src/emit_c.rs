@@ -119,6 +119,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_FILES_MAKE_FOLDER", "zeno_files_make_folder"),
     ("ZENO_FILES_PIECES", "zeno_files_handle_open"),
     ("ZENO_WHOLE_CLOCK", "zeno_micros"),
+    ("ZENO_BENCH", "zeno_bench_start"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -152,17 +153,20 @@ pub fn pieces_in_ir(ir: &str) -> Vec<&'static str> {
 /// out when it does not.
 fn with_marked(runtime: &str, names: &[&str], used: &[&str]) -> String {
     let mut text = String::with_capacity(runtime.len());
-    let mut inside: Option<&str> = None;
+    // A part may lie inside another, as the bench's lines inside the
+    // whole clock (decision 78.6): a line is kept when every part it is
+    // inside is used.
+    let mut inside: Vec<&str> = Vec::new();
     for line in runtime.lines() {
         let trimmed = line.trim();
         let part = |prefix: &str, suffix: &str| {
             names.iter().copied().find(|part| trimmed.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(suffix)) == Some(part))
         };
         if let Some(part) = part("#ifdef ", "") {
-            inside = Some(part);
+            inside.push(part);
         } else if part("#endif /* ", " */").is_some() {
-            inside = None;
-        } else if inside.is_none_or(|part| used.contains(&part)) {
+            inside.pop();
+        } else if inside.iter().all(|part| used.contains(part)) {
             text += line;
             text.push('\n');
         }
@@ -583,6 +587,11 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         names_in_functions(statement, false, &mut emitter.shared);
     }
     emitter.has_try = has_try(&program.statements);
+    // With a bench the clock is the bench's from the first line (78.2).
+    if crate::board::has_bench(program) {
+        emitter.uses_piece("ZENO_BENCH");
+        emitter.line("zeno_bench_start();");
+    }
     for statement in &program.statements {
         emitter.stmt(statement)?;
     }
@@ -7650,6 +7659,33 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_WHOLE_CLOCK");
                 let call = format!("zeno_sleep_micros({})", us.code);
                 Ok(self.called(call, &vals, Kind::None))
+            }
+            // The built-ins of library/bench.zeno (decision 78). Each
+            // raises a ValueError of its own for what it cannot take.
+            ("time", "bench_advance", [ms]) if ms.kind == Kind::Float => {
+                self.uses_piece("ZENO_BENCH");
+                let call = format!("zeno_bench_advance_ms({}, {})", ms.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None))
+            }
+            ("board", "bench_voltage", [pin, volts]) if pin.kind == Kind::Int && volts.kind == Kind::Float => {
+                self.uses_piece("ZENO_BENCH");
+                let call = format!("zeno_bench_voltage({}, {}, {})", pin.code, volts.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None))
+            }
+            ("board", "bench_hold", [pin, level]) if pin.kind == Kind::Int && level.kind == Kind::Bool => {
+                self.uses_piece("ZENO_BENCH");
+                let call = format!("zeno_bench_hold({}, {}, {})", pin.code, level.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None))
+            }
+            ("board", name @ ("bench_level" | "bench_duty" | "bench_hertz"), [pin]) if pin.kind == Kind::Int => {
+                self.uses_piece("ZENO_BENCH");
+                let kind = if name == "bench_level" { Kind::Bool } else { Kind::Float };
+                let call = format!("zeno_{name}({}, {})", pin.code, self.at(span));
+                Ok(self.called(call, &vals, kind))
+            }
+            ("board", "bench_reset", []) => {
+                self.uses_piece("ZENO_BENCH");
+                Ok(self.called("zeno_bench_reset()".to_string(), &vals, Kind::None))
             }
             ("board", "pin", [number]) if number.kind == Kind::Int => {
                 Ok(Val::from(format!("zeno_pin({}, {})", number.code, self.at(span)), Kind::Pin, &[number]).failing_if(!self.minimal))
@@ -17720,6 +17756,33 @@ print(maybe)
     /// one without. A time the program gives is cut once, where it comes
     /// in, rounded up, and held below 2^62 µs.
     #[test]
+    fn a_bench_is_the_same_in_every_build() {
+        // The program of the interpreter's test, built: the clock, the
+        // pins and the loop agree to the microsecond (decision 78).
+        let source = crate::interpreter::tests::ON_A_BENCH;
+        same_as_interpreter("bench", source);
+        let c = compile(source).expect("it builds");
+        assert!(c.contains("zeno_bench_start();") && c.contains("static int64_t zeno_bench_micros"), "{c}");
+        // A program without one has not a line of it.
+        let plain = compile("from board import led\nled.on()\nimport time\ntime.sleep(1 ms)\n").expect("it builds");
+        assert!(!plain.contains("bench"), "{plain}");
+        // What it cannot take ends the program with the same words.
+        same_as_interpreter("bench-too-high", "import bench\nbench.voltage(0, 4 V)\n");
+        same_as_interpreter("bench-not-pwm", "import bench\nprint(bench.duty(3))\n");
+        same_as_interpreter("bench-backwards", "import bench\nbench.advance(-2 us)\n");
+    }
+
+    #[test]
+    fn a_marked_part_may_lie_inside_another() {
+        let runtime = "a\n#ifdef ONE\nb\n#ifdef TWO\nc\n#endif /* TWO */\nd\n#endif /* ONE */\ne\n";
+        let names = ["ONE", "TWO"];
+        assert_eq!(with_marked(runtime, &names, &[]), "a\ne\n");
+        assert_eq!(with_marked(runtime, &names, &["ONE"]), "a\nb\nd\ne\n");
+        assert_eq!(with_marked(runtime, &names, &["TWO"]), "a\ne\n");
+        assert_eq!(with_marked(runtime, &names, &["ONE", "TWO"]), "a\nb\nc\nd\ne\n");
+    }
+
+    #[test]
     fn the_loop_of_tasks_counts_in_whole_microseconds() {
         let source = "import tasks\nvar n = 0\nfunction blink() {\n    n += 1\n    if n == 3 {\n        tasks.stop()\n    }\n}\n\
                       function once() {\n    print(\"once\")\n}\ntask function walker() {\n    wait 2 ms\n    print(\"walked\")\n}\n\
@@ -20785,8 +20848,12 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // And each piece is there for a program that uses it, through C
         // and through LLVM, and not for one that does not.
         for (name, function) in PIECES {
-            let all = RUNTIME.lines().filter(|line| line.trim() == format!("#ifdef {name}")).count();
-            assert_eq!(all, 1, "`#ifdef {name}` is in runtime.c once");
+            // Once, or in several places for a piece whose lines go
+            // inside functions of the runtime, as the bench's do (78.6);
+            // each opened is closed.
+            let opened = RUNTIME.lines().filter(|line| line.trim() == format!("#ifdef {name}")).count();
+            let closed = RUNTIME.lines().filter(|line| line.trim() == format!("#endif /* {name} */")).count();
+            assert!(opened >= 1 && opened == closed, "`#ifdef {name}` is in runtime.c, and closed each time");
             let with = with_pieces(&runtime_for(false, true, false), &[name]);
             assert!(with.contains(&format!("{function}(")) && !with.contains(name), "{name}");
         }
