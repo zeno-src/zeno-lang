@@ -4656,7 +4656,7 @@ static bool zeno_serial_has_byte(int64_t port) {
 
 #ifndef ZENO_STORAGE_BYTES
 #error "this program keeps bytes with `storage`, and the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES and write zeno_board_storage_read and zeno_board_storage_write (docs/storage.md)"
-#endif
+#else
 
 static int64_t zeno_storage(int64_t size, int line, int col) {
 #ifndef ZENO_MINIMAL
@@ -4682,10 +4682,17 @@ static int64_t zeno_storage(int64_t size, int line, int col) {
 /* `count` bytes from `at` on, and every one of them inside. */
 static void zeno_storage_inside(int64_t size, int64_t at, int64_t count, int line, int col) {
 #ifndef ZENO_MINIMAL
-    if (at < 0 || count < 0 || at > size || count > size - at) {
+    if (count < 0) {
+        zeno_fail("IndexError", zeno_join(2, "a count of bytes is 0 or more, and this one is ", zeno_str_int(count)),
+                  line, col);
+    }
+    if (at < 0 || at > size || count > size - at) {
+        const char *what = count == 0   ? zeno_join(3, "position ", zeno_str_int(at), " is not inside")
+                           : count == 1 ? zeno_join(3, "1 byte at position ", zeno_str_int(at), " is not inside")
+                                        : zeno_join(4, zeno_str_int(count), " bytes at position ", zeno_str_int(at),
+                                                    " are not all inside");
         zeno_fail("IndexError",
-                  zeno_join(7, zeno_str_int(count), " bytes at position ", zeno_str_int(at),
-                            " are not all inside the storage, which has ", zeno_str_int(size), " bytes: 0 to ",
+                  zeno_join(5, what, " the storage, which has ", zeno_str_int(size), " bytes: 0 to ",
                             zeno_str_int(size - 1)),
                   line, col);
     }
@@ -4708,30 +4715,28 @@ static zeno_list *zeno_storage_read(int64_t size, int64_t at, int64_t count, int
 /* The bytes there are read first, and only the runs of them that differ
  * are written: a cell of flash or EEPROM lasts a counted number of
  * writes, and saving what did not change should cost none. */
-static void zeno_storage_put(int64_t at, const uint8_t *given, int64_t count) {
+static bool zeno_storage_put(int64_t at, const uint8_t *given, int64_t count, bool shown) {
     uint8_t there[32];
+    bool changed = false;
     int64_t run = -1; /* where the bytes that differ begin, or none */
-    for (int64_t i = 0; i < count; i++) {
-        if (i % 32 == 0) {
+    for (int64_t i = 0; i <= count; i++) {
+        if (i < count && i % 32 == 0) {
             int64_t piece = count - i < 32 ? count - i : 32;
             zeno_board_storage_read((size_t)(at + i), there, (size_t)piece);
         }
-        bool differs = there[i % 32] != given[i];
+        bool differs = i < count && there[i % 32] != given[i];
         if (differs && run < 0) run = i;
         if (!differs && run >= 0) {
             zeno_board_storage_write((size_t)(at + run), given + run, (size_t)(i - run));
 #ifndef ZENO_BOARD
-            zeno_storage_show((size_t)(at + run), given + run, (size_t)(i - run));
+            if (shown) zeno_storage_show((size_t)(at + run), given + run, (size_t)(i - run));
 #endif
+            changed = true;
             run = -1;
         }
     }
-    if (run >= 0) {
-        zeno_board_storage_write((size_t)(at + run), given + run, (size_t)(count - run));
-#ifndef ZENO_BOARD
-        zeno_storage_show((size_t)(at + run), given + run, (size_t)(count - run));
-#endif
-    }
+    (void)shown;
+    return changed;
 }
 
 #ifndef ZENO_BOARD
@@ -4749,27 +4754,28 @@ static void zeno_storage_written(int line, int col) {
 
 static void zeno_storage_write(int64_t size, int64_t at, zeno_list *bytes, int line, int col) {
     zeno_storage_inside(size, at, bytes->len, line, col);
-    zeno_storage_put(at, ZENO_BYTES(bytes), bytes->len);
+    zeno_storage_put(at, ZENO_BYTES(bytes), bytes->len, true);
 #ifndef ZENO_BOARD
     zeno_storage_written(line, col);
 #endif
 }
 
-/* Every byte of it is 255 again: writes of 255. */
+/* Every byte of it is 255 again: writes of 255, of only the bytes that
+ * differ, as for `write`, and a line of its own when any did. */
 static void zeno_storage_erase(int64_t size, int line, int col) {
     static const uint8_t erased[32] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
                                        255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
                                        255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
-    uint8_t there[32];
+    bool changed = false;
     for (int64_t at = 0; at < size; at += 32) {
-        size_t piece = size - at < 32 ? (size_t)(size - at) : 32;
-        zeno_board_storage_read((size_t)at, there, piece);
-        if (memcmp(there, erased, piece) != 0) zeno_board_storage_write((size_t)at, erased, piece);
+        int64_t piece = size - at < 32 ? size - at : 32;
+        if (zeno_storage_put(at, erased, piece, false)) changed = true;
     }
 #ifndef ZENO_BOARD
-    zeno_storage_show_erase(size);
+    if (changed) zeno_storage_show_erase(size);
     zeno_storage_written(line, col);
 #endif
+    (void)changed;
     (void)line;
     (void)col;
 }
@@ -4778,6 +4784,7 @@ static void zeno_storage_erase(int64_t size, int line, int col) {
 static const char *zeno_str_storage(int64_t size) {
     return zeno_join(3, "Storage(", zeno_str_int(size), ")");
 }
+#endif /* ZENO_STORAGE_BYTES */
 
 #endif /* ZENO_STORAGE_PIECE */
 /* ------------------------------------------------------------- Analog pins
