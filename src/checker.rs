@@ -12693,6 +12693,12 @@ impl Checker {
     /// a `bool`, a unit, or an enum declared before that is a number or
     /// plain? The program's own declaration of the name wins.
     fn plain_written(&self, name: &str, env: &Env) -> bool {
+        // The names of the plain types themselves, whatever else the
+        // name stands for where a value is written: `bool` is also the
+        // function that makes one.
+        if matches!(name, "int" | "float" | "f32" | "bool" | "u64") {
+            return true;
+        }
         match env.get(name).map(|variable| variable.ty) {
             Some(Ty::Enum(info)) => !info.carries || info.plain.get(),
             Some(Ty::Builtin(of)) => matches!(of, "int" | "float" | "f32" | "bool" | "u64") || ints::width(of).is_some(),
@@ -15855,6 +15861,10 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             "{STATE}var state = State.Off\nfunction step() {{ state = Fault(1, Volts(3 V, 2 ms)) }}\n\
              step()\nlet a = state\nlet b = state\nprint(a, b, a == b)"
         ));
+        // A `bool` is carried as a number is.
+        one_owner_ok(
+            "enum State {\n Off\n On(a: bool)\n}\nvar state = State.Off\nfunction set(s: State) { state = s }\nset(On(true))\nprint(state)",
+        );
         // One whose case carries text is kept in a block of its own, and
         // the message says which case makes it one.
         let error = one_owner_error(

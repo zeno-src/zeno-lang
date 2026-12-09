@@ -23276,6 +23276,10 @@ its values the same way, as a dict that owns its values does (56.12);
 list is a box, or NULL for `none`. Lists stay boxed (ruling 6): items
 in place would change every list function of sixteen runtimes.
 
+Left: a case that carries `int or none` (or any value that may be
+`none`) keeps its enum a block; a flag inside the union would be a
+second layout for one field.
+
 **Nothing changes in the other fifteen runtimes** (ruling 4): the
 interpreter, the VM and the thirteen targets never changed an enum
 value in place, so a copy and a shared value cannot be told apart
