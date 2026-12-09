@@ -809,10 +809,12 @@ fn check_built(path: &str, kind: emit_c::Build) -> Option<()> {
 
 /// `zeno bytecode <file>`: print the bytecode the program compiles to.
 fn bytecode(path: &str) -> Option<()> {
-    let (_, program) = load(path)?;
-    // What `zeno run --vm` runs. By then `count += 1` on a sized number
-    // is `count = u8(count + 1)`, which only the checker can tell.
-    let program = checker::checked(program, checker::Rules::default()).0;
+    // What `zeno run --vm` runs, from the tree the checker passed: by
+    // then `count += 1` on a sized number is `count = u8(count + 1)`,
+    // and a task function is made into steps. A program the checker
+    // refuses has no bytecode, and is told so as `zeno run --vm` tells
+    // it (decision 74.5).
+    let (_, program) = check(path, checker::Rules::default())?;
     bytecode::print(&emit_bytecode::compile(&program)).lines().for_each(value::print_line);
     Some(())
 }
@@ -1198,6 +1200,11 @@ fn output_refused(path: &str, output: &str, target: Option<&str>, web: bool) -> 
     if same {
         return Some(format!("zeno: `-o {output}` is the program's own file, which the build reads. Name another file"));
     }
+    // A build never writes a file of Zeno, whether it is there or not,
+    // and whether or not the program imports it.
+    if output.ends_with(".zeno") {
+        return Some(format!("zeno: `-o {output}` names a file of Zeno, which a build never writes. Name the file to build"));
+    }
     if web && !output.ends_with(".html") {
         return Some(format!("zeno: `build --web` writes a page, so the name `-o` gives it ends in `.html` (not `{output}`)"));
     }
@@ -1459,7 +1466,7 @@ const TARGETS: &[(&str, &str, &str)] =
 /// runtime, which is a port of ops.rs and builtins.rs.
 fn build_target(path: &str, target: &str, output: Option<&str>) -> Option<()> {
     let Some((_, extension, how)) = TARGETS.iter().find(|(name, _, _)| *name == target) else {
-        let names: Vec<String> = TARGETS.iter().map(|(name, _, _)| format!("`{name}`")).collect();
+        let names: Vec<String> = TARGETS.iter().map(|(name, _, _)| name.to_string()).collect();
         eprintln!("zeno: there is no target `{target}`. The targets are {}", modules::listed(&names));
         return None;
     };
@@ -1817,6 +1824,29 @@ fn main() -> ExitCode {
         eprintln!("{why}");
         return ExitCode::FAILURE;
     }
+    // The options with a value are taken first, so that a word that
+    // starts with `-` after one is not taken from its place.
+    // `--target js` writes the program in another language (docs/targets.md).
+    let mut target: Option<String> = None;
+    if let Some(at) = args.iter().position(|arg| arg == "--target" || arg.starts_with("--target=")) {
+        let option = args.remove(at);
+        target = match option.strip_prefix("--target=") {
+            Some(named) => Some(named.to_string()),
+            None if at < args.len() => Some(args.remove(at)),
+            None => Some(String::new()),
+        };
+    }
+    // `--board boards/mine` builds for a board, as the `zeno.board` in
+    // that folder says (docs/board-build.md).
+    let mut board: Option<String> = None;
+    if let Some(at) = args.iter().position(|arg| arg == "--board" || arg.starts_with("--board=")) {
+        let option = args.remove(at);
+        board = match option.strip_prefix("--board=") {
+            Some(named) => Some(named.to_string()),
+            None if at < args.len() => Some(args.remove(at)),
+            None => Some(String::new()),
+        };
+    }
     // `--strict` may appear anywhere after the command.
     let strict = args.iter().any(|arg| arg == "--strict");
     args.retain(|arg| arg != "--strict");
@@ -1841,27 +1871,6 @@ fn main() -> ExitCode {
     // `--web` builds a page for a browser.
     let web = args.iter().any(|arg| arg == "--web");
     args.retain(|arg| arg != "--web");
-    // `--target js` writes the program in another language (docs/targets.md).
-    let mut target: Option<String> = None;
-    if let Some(at) = args.iter().position(|arg| arg == "--target" || arg.starts_with("--target=")) {
-        let option = args.remove(at);
-        target = match option.strip_prefix("--target=") {
-            Some(named) => Some(named.to_string()),
-            None if at < args.len() => Some(args.remove(at)),
-            None => Some(String::new()),
-        };
-    }
-    // `--board boards/mine` builds for a board, as the `zeno.board` in
-    // that folder says (docs/board-build.md).
-    let mut board: Option<String> = None;
-    if let Some(at) = args.iter().position(|arg| arg == "--board" || arg.starts_with("--board=")) {
-        let option = args.remove(at);
-        board = match option.strip_prefix("--board=") {
-            Some(named) => Some(named.to_string()),
-            None if at < args.len() => Some(args.remove(at)),
-            None => Some(String::new()),
-        };
-    }
     // `-o build/blink`: the name of what `zeno build` writes (decision
     // 74.3). Only `build` takes it, and once, which is checked above.
     let mut output: Option<String> = None;
@@ -2198,6 +2207,11 @@ fn main() -> ExitCode {
                 eprintln!("zeno: `build` needs a file, e.g. `zeno build examples/hello.zeno`");
                 return ExitCode::FAILURE;
             };
+            if target.as_deref().is_some_and(|target| target.is_empty() || target.starts_with('-')) {
+                eprintln!("zeno: `--target` is followed by the language to write the program in, e.g.");
+                eprintln!("        zeno build --target js examples/hello.zeno");
+                return ExitCode::FAILURE;
+            }
             if let Some(why) = output.as_deref().and_then(|output| output_refused(path, output, target.as_deref(), web)) {
                 eprintln!("{why}");
                 return ExitCode::FAILURE;

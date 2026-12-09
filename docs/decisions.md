@@ -23045,8 +23045,9 @@ extension: `-o build/blink` writes `build/blink` and `build/blink.c`,
 through LLVM `build/blink.ll` and `build/blink_runtime.c`, for a board
 `-o out/fw.elf` writes `out/fw.elf` and `out/fw.c`. Refused before
 anything is built: `-o` twice, with no name or a `-word` after it, a
-folder that is not there (none is made), a folder itself, the
-program's own `.zeno`, a file `c.library` names, the program's own
+folder that is not there (none is made), a folder itself, any
+file ending in `.zeno` (a build never writes a file of Zeno, whether it
+is there or not and whether or not the program imports it), a file `c.library` names, the program's own
 page; for `--web` a name not ending `.html`; for `--target` a name not
 ending in the target's extension, and for Go a name `go run` would not
 run (beginning with `_` or `.`, or ending `_test.go`), said in words
@@ -23062,4 +23063,27 @@ beside it.
 **The rule.** `zeno test --build -o x` is refused: `-o` names what
 `zeno build` writes, and `zeno test --build` builds each file it tests,
 on a computer in a folder of its own that it throws away.
+
+### 74.5 `zeno bytecode` stops on the checker's errors
+
+**The rule.** `zeno bytecode` of a program the checker refuses reports
+its errors and ends as `zeno run --vm` does, with the same words and
+status, and shows no bytecode.
+
+**Why.** Bytecode is made from a checked tree: by then a task function
+is made into steps, and a `+=` on a sized number has its check. Made
+from a refused tree, a `wait` the checker had refused reached the
+compiler of bytecode, which stopped as an error inside Zeno. Found by
+`tools/same.py` on a sample of the book that is refused on purpose. A
+refused program is not a program, so the bytecode way of `same.py`
+leaves out what the checker refuses: the bytecode of 88 such samples
+was shown before.
+
+### 74.6 Two messages of `--target`
+
+`--target` with no language after it (or an option after it) says
+that it is followed by the language, as `--board` and `--pool` say of
+theirs, where it said "there is no target ``"; and the list of targets
+in "there is no target `cobol`" names each once in quotes, where each
+was in two.
 

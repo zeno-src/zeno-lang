@@ -164,7 +164,8 @@ fn not_taken(command: &str, option: &str, takes: &Takes, building: bool) -> Stri
         0 => format!("zeno: `zeno {command}` has no option `{option}`: it takes none"),
         _ => {
             let named: Vec<String> = own.iter().map(|known| format!("`{known}`")).collect();
-            format!("zeno: `zeno {command}` has no option `{option}`. Its options are {}", listed(&named))
+            let (word, are) = if named.len() == 1 { ("option", "is") } else { ("options", "are") };
+            format!("zeno: `zeno {command}` has no option `{option}`. Its {word} {are} {}", listed(&named))
         }
     }
 }
@@ -209,7 +210,7 @@ mod tests {
         assert_eq!(said("build --minimla x.zeno").unwrap(), "zeno: `zeno build` has no option `--minimla`. Did you mean `--minimal`?");
         assert_eq!(said("check x.zeno --frobnicate").unwrap(), "zeno: `zeno check` has no option `--frobnicate`. Its options are `--strict`, `--firmware`, `--no-collector`, `--owned` and `--collector`");
         assert_eq!(said("tokens x.zeno --frob").unwrap(), "zeno: `zeno tokens` has no option `--frob`: it takes none");
-        assert_eq!(said("format --frob x.zeno").unwrap(), "zeno: `zeno format` has no option `--frob`. Its options are `--check`");
+        assert_eq!(said("format --frob x.zeno").unwrap(), "zeno: `zeno format` has no option `--frob`. Its option is `--check`");
         assert_eq!(said("lsp --stdio"), None);
         assert_eq!(said("playground --frob").unwrap(), "zeno: `zeno playground` has no option `--frob`: it takes none");
     }
