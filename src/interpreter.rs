@@ -553,6 +553,15 @@ impl Machine for Interpreter {
         }
     }
 
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        match &mut self.output {
+            // What a test keeps is text; a byte that is not is shown as
+            // the sign that stands for it there, and only there.
+            Some(buffer) => buffer.push_str(&String::from_utf8_lossy(bytes)),
+            None => print_bytes(bytes),
+        }
+    }
+
     fn warn(&mut self, text: &str) {
         match &mut self.output {
             // Kept apart from what is printed, as the shell keeps it.
