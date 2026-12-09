@@ -27,7 +27,8 @@ to be built is in [`docs/missing.md`](docs/missing.md).
 - [**Zeno 0.6.0**](#zeno-060), 19 November 2026, 33 commits: the release for firmware, and the libraries of five more languages
 - [**Zeno 0.7.0**](#zeno-070), 19 November 2026, 18 commits: from a `.zeno` file to a chip in one step
 - [**Zeno 0.8.0**](#zeno-080), 20 November 2026, 103 commits: several values, generic enums, and a block that puts back what it opened
-- [**Unreleased**](#unreleased), on `main` now, 2 commits: what has come since 0.8.0
+- [**Zeno 0.9.0**](#zeno-090), 8 December 2026, 27 commits: another language's code in a .zeno file, and zeno convert
+- [**Unreleased**](#unreleased), on `main` now, 1 commit: what has come since 0.9.0
 
 ## Zeno 0.1.0
 
@@ -814,15 +815,53 @@ timed for it, and nothing of it has run on a real board.
 - [`facfa27`](https://github.com/zeno-src/zeno-lang/commit/facfa27964b9f9925b85f7d289d3fa5dff913d8e) The notes of 0.8.0 are finished, the install lines name 0.8.0, and the page on targets gives the counts of this version.
 - [`bc9f25b`](https://github.com/zeno-src/zeno-lang/commit/bc9f25b982cc67383ecd027af164889253106c51) The notes of 0.8.0 say how many tests ran on each system. **This commit is Zeno 0.8.0.**
 
-## Unreleased
+## Zeno 0.9.0
 
-*Not in a release yet · 2 commits · 20 November 2026*
+*Released 8 December 2026 · 27 commits · [the release on GitHub](https://github.com/zeno-src/zeno-lang/releases/tag/v0.9.0)*
 
-What is on `main` since 0.8.0 was released.
+Zeno 0.9.0 is for code that is already written in another language. An
+`inline` block holds C, Python, JavaScript or Java as it was written,
+and the program calls it; assembly goes inside a block of C. `zeno
+convert` writes a file of Python, C, JavaScript, TypeScript or Java
+again as Zeno, keeping what has no Zeno in an inline block of its own
+language, and the converted program prints what the original printed.
 
 - [`68e021c`](https://github.com/zeno-src/zeno-lang/commit/68e021c8a947d179dc8a50f3721b181ac3a3022f) The Homebrew, pacman and winget recipes for 0.8.0, with its checksums.
 - [`3ae9202`](https://github.com/zeno-src/zeno-lang/commit/3ae920251654b0a45b2acaeaf53bbd977bf35c7d) The plan: 0.8.0 is out, and the plan for items 9 to 13 is closed.
+- [`2aaf4b4`](https://github.com/zeno-src/zeno-lang/commit/2aaf4b47c16f7098891a1bf228a54c45ec77888a) The version on main is 0.9.0, and its notes are begun.
+- [`de542fe`](https://github.com/zeno-src/zeno-lang/commit/de542fe4189e52076e6853c40f8f6e76c982d80a) Inline blocks: another language's code in a .zeno file.
+- [`5b97bdf`](https://github.com/zeno-src/zeno-lang/commit/5b97bdf5a0cb0458c025d860b05211b059ccd9e9) Editors colour an inline block as its own language.
+- [`b43ddda`](https://github.com/zeno-src/zeno-lang/commit/b43ddda18a677728b37eb93f2d2b544778c11947) Inline blocks: the walkthrough, and decisions chapter 61.
+- [`7ebfe34`](https://github.com/zeno-src/zeno-lang/commit/7ebfe3468231a570e1ff8f428ec16c37c00ee870) The book: a chapter on inline blocks.
+- [`4bbb0f1`](https://github.com/zeno-src/zeno-lang/commit/4bbb0f1434ea892d91e773bf3894dc6f7e204677) zeno convert: a file of Python written again as Zeno.
+- [`dd4c72c`](https://github.com/zeno-src/zeno-lang/commit/dd4c72c240ef9e141ce867de278c59ecb5948b3f) zeno convert: more of Python written as Zeno.
+- [`8753010`](https://github.com/zeno-src/zeno-lang/commit/8753010ec6dc6e713f551959e9196f1a04c068a0) A check on GitHub that converts the programs in tools/convert and compares what they print.
+- [`f68d0f3`](https://github.com/zeno-src/zeno-lang/commit/f68d0f301010ef9ae326d030a1dc3e07408be37c) docs/convert.md and decisions chapter 62: zeno convert for Python.
+- [`aedd255`](https://github.com/zeno-src/zeno-lang/commit/aedd2555ea2301eefd88116ad3f32257fef78ec3) The book: a chapter on zeno convert, and the command in the appendix.
+- [`e0ccf92`](https://github.com/zeno-src/zeno-lang/commit/e0ccf9200c07542457343a088a55b6f34eab875a) zeno convert for C: a file of C written again as Zeno.
+- [`b666eb0`](https://github.com/zeno-src/zeno-lang/commit/b666eb0d91cf1e49e4949ea9278b1e0cca4cdfd0) The book: a chapter on zeno convert for C, and the command in the appendix.
+- [`b3c5c69`](https://github.com/zeno-src/zeno-lang/commit/b3c5c69581e51b30c1b8c52ceda18e69e7c1b192) zeno convert for C: uint64_t is a u64 that goes round, and a value given back through a pointer inside printf is put back in time.
+- [`b6c9ef7`](https://github.com/zeno-src/zeno-lang/commit/b6c9ef7d89ac00d4b536a6a934df3ecafdabff6e) The book: uint64_t in the chapter on zeno convert for C.
+- [`e621296`](https://github.com/zeno-src/zeno-lang/commit/e6212961ed83272bdfa1dad4dcb9c5247e422275) The register example prints 0x00000008, and zeno help names C for zeno convert.
+- [`5dfdb3b`](https://github.com/zeno-src/zeno-lang/commit/5dfdb3ba24d1725ee8e6adc3880b9df393cb9d1e) zeno convert for JavaScript and TypeScript, with what has no Zeno kept in an inline node block.
+- [`4732f9e`](https://github.com/zeno-src/zeno-lang/commit/4732f9eeff2ad60e640413847e59f4442a2571b9) zeno convert for JavaScript: export lists over many lines, a keyword after a dot, and unnamed default exports.
+- [`9a26da8`](https://github.com/zeno-src/zeno-lang/commit/9a26da8f62768696f75783ee1b0f02a46a9941b8) zeno convert for Java, and an inline java block.
+- [`ff53425`](https://github.com/zeno-src/zeno-lang/commit/ff534259acba6a78d4e9ff0b9f6263937d6c04c3) The plan after the converters: 0.9.0 made ready, the tools, then tasks.
+- [`8ece7d8`](https://github.com/zeno-src/zeno-lang/commit/8ece7d80f4fbb563a39418b75502a04e8ab17152) The plan: the release of 0.9.0 is approved, once it is green.
+- [`e597a3a`](https://github.com/zeno-src/zeno-lang/commit/e597a3a40bea64f57509ed55fa12d0ce7f8e572c) The plan: six things 13.3 asked, and no tag for 0.9.0 before the trials.
+- [`6a1ffe6`](https://github.com/zeno-src/zeno-lang/commit/6a1ffe6c9ce4dd4363bb0caf7517ed13203208f6) The notes of 0.9.0 are finished, with JavaScript, TypeScript and Java; the install lines and the book name 0.9.0.
+- [`66e90be`](https://github.com/zeno-src/zeno-lang/commit/66e90be6043a0402282f79f5c977c7fd61f33e02) The book is built for 0.9.0.
+- [`9067a73`](https://github.com/zeno-src/zeno-lang/commit/9067a7398fe2e6791c598817b80215f112024007) The notes of 0.9.0: what was compared and checked.
+- [`032c44b`](https://github.com/zeno-src/zeno-lang/commit/032c44bede792ab94948d90a17dab434a7fe5477) The notes of 0.9.0: the test suite on macOS and Windows. **This commit is Zeno 0.9.0.**
+
+## Unreleased
+
+*Not in a release yet · 1 commit · 9 December 2026*
+
+What is on `main` since 0.9.0 was released.
+
+- [`0d0b513`](https://github.com/zeno-src/zeno-lang/commit/0d0b5130fe0b2038854c4ecdf3a8eac03afe6f83) The Homebrew, pacman and winget recipes for 0.9.0, with its checksums.
 
 ---
 
-This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 440 commits, up to `3ae9202` of 20 November 2026. A commit that only brings this file or its notes up to date is not listed.
+This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 466 commits, up to `0d0b513` of 9 December 2026. A commit that only brings this file or its notes up to date is not listed.

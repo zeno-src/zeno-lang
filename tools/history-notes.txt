@@ -670,9 +670,45 @@ c81708d The plan: folders on Windows and macOS, found by the trial; the tag wait
 facfa27 The notes of 0.8.0 are finished, the install lines name 0.8.0, and the page on targets gives the counts of this version.
 bc9f25b The notes of 0.8.0 say how many tests ran on each system.
 
-= Unreleased: what has come since 0.8.0
+= 0.9.0: another language's code in a .zeno file, and zeno convert
 
-What is on `main` since 0.8.0 was released.
+Zeno 0.9.0 is for code that is already written in another language. An
+`inline` block holds C, Python, JavaScript or Java as it was written,
+and the program calls it; assembly goes inside a block of C. `zeno
+convert` writes a file of Python, C, JavaScript, TypeScript or Java
+again as Zeno, keeping what has no Zeno in an inline block of its own
+language, and the converted program prints what the original printed.
 
 68e021c The Homebrew, pacman and winget recipes for 0.8.0, with its checksums.
 3ae9202 The plan: 0.8.0 is out, and the plan for items 9 to 13 is closed.
+2aaf4b4 The version on main is 0.9.0, and its notes are begun.
+de542fe Inline blocks: another language's code in a .zeno file.
+5b97bdf Editors colour an inline block as its own language.
+b43ddda Inline blocks: the walkthrough, and decisions chapter 61.
+7ebfe34 The book: a chapter on inline blocks.
+4bbb0f1 zeno convert: a file of Python written again as Zeno.
+dd4c72c zeno convert: more of Python written as Zeno.
+8753010 A check on GitHub that converts the programs in tools/convert and compares what they print.
+f68d0f3 docs/convert.md and decisions chapter 62: zeno convert for Python.
+aedd255 The book: a chapter on zeno convert, and the command in the appendix.
+e0ccf92 zeno convert for C: a file of C written again as Zeno.
+b666eb0 The book: a chapter on zeno convert for C, and the command in the appendix.
+b3c5c69 zeno convert for C: uint64_t is a u64 that goes round, and a value given back through a pointer inside printf is put back in time.
+b6c9ef7 The book: uint64_t in the chapter on zeno convert for C.
+e621296 The register example prints 0x00000008, and zeno help names C for zeno convert.
+5dfdb3b zeno convert for JavaScript and TypeScript, with what has no Zeno kept in an inline node block.
+4732f9e zeno convert for JavaScript: export lists over many lines, a keyword after a dot, and unnamed default exports.
+9a26da8 zeno convert for Java, and an inline java block.
+ff53425 The plan after the converters: 0.9.0 made ready, the tools, then tasks.
+8ece7d8 The plan: the release of 0.9.0 is approved, once it is green.
+e597a3a The plan: six things 13.3 asked, and no tag for 0.9.0 before the trials.
+6a1ffe6 The notes of 0.9.0 are finished, with JavaScript, TypeScript and Java; the install lines and the book name 0.9.0.
+66e90be The book is built for 0.9.0.
+9067a73 The notes of 0.9.0: what was compared and checked.
+032c44b The notes of 0.9.0: the test suite on macOS and Windows.
+
+= Unreleased: what has come since 0.9.0
+
+What is on `main` since 0.9.0 was released.
+
+0d0b513 The Homebrew, pacman and winget recipes for 0.9.0, with its checksums.
