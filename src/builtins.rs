@@ -1397,7 +1397,7 @@ pub fn call_method(
             "write_bytes" => {
                 arity(name, &args, 1, 1, span)?;
                 let bytes = byte_list("write_bytes", &args[0], span)?;
-                machine.write(&String::from_utf8_lossy(&bytes));
+                machine.write_bytes(&bytes);
                 Ok(Value::None)
             }
             "read_byte" => {

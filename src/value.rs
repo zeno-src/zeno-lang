@@ -326,6 +326,10 @@ pub trait Machine {
     /// Print text with no line end after it: the question `input` asks.
     fn write(&mut self, text: &str);
 
+    /// Send bytes as they are, with no line end: what a serial port of
+    /// the simulated board sends. Any byte goes out as itself, 255 too.
+    fn write_bytes(&mut self, bytes: &[u8]);
+
     /// Write one line on the error stream (`program.warn`), which the
     /// shell keeps apart from what is printed.
     fn warn(&mut self, text: &str);
@@ -698,6 +702,22 @@ pub fn print_text(text: &str) {
         use std::io::Write;
         let mut out = std::io::stdout();
         if write!(out, "{text}").and_then(|_| out.flush()).is_err() {
+            std::process::exit(0);
+        }
+    }
+}
+
+/// Write bytes as they are and push them out at once: a serial port of
+/// the simulated board is the terminal, and a byte that is not text
+/// (255, say) is sent as that one byte, never as a sign that stands for it.
+pub fn print_bytes(bytes: &[u8]) {
+    #[cfg(target_arch = "wasm32")]
+    crate::web_host::print(&String::from_utf8_lossy(bytes));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        if out.write_all(bytes).and_then(|_| out.flush()).is_err() {
             std::process::exit(0);
         }
     }
