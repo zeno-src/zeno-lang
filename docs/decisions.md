@@ -22975,3 +22975,91 @@ every build and target (`tools/targets/edge-tasks-whole.zeno`).
 A quantity as a whole number (1.15 stands); a timer interrupt that
 wakes the loop instead of a sleep; `time.now()` as a whole number for
 programs.
+
+## 74. The command line refuses what it does not know
+
+Part E, [`plan-command-line.md`](plan-command-line.md) with its
+Changes, from the builder's answers in
+[`plan-command-line-answers.md`](plan-command-line-answers.md).
+Version 0.15.0. No program changes: only what `zeno` does with the
+words it is started with.
+
+### 74.1 Each command refuses a word it does not take
+
+**The rule.** Before anything is read, built, checked, formatted or
+run, each word of the command line is held against what its command
+uses (`src/command_line.rs`). A word that starts with `-` and is not
+one of them is refused, with the status a wrong command line has had
+since 0.1: the nearest option of that command when one is a letter or
+two away (`--no-colector`: did you mean `--no-collector`?), the
+commands it belongs to when it is another command's option (`zeno run`
+has no option `--firmware`: it is an option of `zeno check` and `zeno
+build`), and otherwise the options the command has. A second file
+where one is taken is refused too. `new`, `search`, `publish`,
+`registry`, `convert` and `repl` already said what they take, and keep
+their words.
+
+**Why.** `main` pulled each option out wherever it stood, for every
+command, and read what was left by place. A word no command knew was
+dropped: `zeno build --no-colector` built with a collector and said
+nothing, and `zeno check x.zeno --frobnicate` said "No errors found."
+For a firmware image that is a build made another way than its writer
+believes. The principle of the language, that nothing is ambiguous,
+holds for its command line too.
+
+**What a command takes.** `run`: `--strict --vm --owned --collector`.
+`check`: `--strict --firmware --no-collector --owned --collector`.
+`tokens`, `parse`, `join`, `bytecode`, `playground`: none. `build`:
+every build option, `--board --target --pool --text-room -o`, and
+`--strict`, which changes nothing there (a build is always strict) but
+which the help long said may stand after any command. `test`:
+`--strict --build --only`, and the build options only with `--build`.
+`format`: `--check`. `fetch`: `--update`. `lsp`: `--stdio`, which some
+editors add by habit, and which is what it does anyway.
+
+**Where the file of `run` is.** The first word that does not start
+with `-`; the words before it are Zeno's and are checked, the words
+after it are the program's, whatever they look like, as since 6.19.
+
+### 74.2 `zeno check --firmware`
+
+**The rule.** `check --firmware` checks as `zeno build --firmware`
+would and builds nothing: the checker with the build's rules, then
+what the writing of the C refuses, as `check --no-collector` has done
+since 13.1.
+
+**Why.** It used to be taken and do nothing: the check ran without
+the firmware rules, and said "No errors found." of a program the build
+then refused. An editor and a CI line want exactly that check without
+a build, and it is the same function as `check --no-collector`, with
+the kind of build as its argument.
+
+### 74.3 `zeno build -o <name>`
+
+**The rule.** `-o P`, before or after the file, names what the build
+says it built, as written, from the folder `zeno` runs in: the program
+(with `.exe` added on Windows, as `cc -o` adds it there), the `.elf`
+of `--board`, the page of `--web`, the file of `--target`. The other
+files it writes go beside it, named from `P` without the build's own
+extension: `-o build/blink` writes `build/blink` and `build/blink.c`,
+through LLVM `build/blink.ll` and `build/blink_runtime.c`, for a board
+`-o out/fw.elf` writes `out/fw.elf` and `out/fw.c`. Refused before
+anything is built: `-o` twice, with no name or a `-word` after it, a
+folder that is not there (none is made), a folder itself, the
+program's own `.zeno`, a file `c.library` names, the program's own
+page; for `--web` a name not ending `.html`; for `--target` a name not
+ending in the target's extension, and for Go a name `go run` would not
+run (beginning with `_` or `.`, or ending `_test.go`), said in words
+and not renamed. Without `-o` every build writes what it wrote before,
+byte for byte and name for name.
+
+**Why.** Every compiler a firmware engineer has used takes `-o`, and a
+build folder needs it. One way to say it: no `--output`, no short form
+beside it.
+
+### 74.4 `-o` and `zeno test`
+
+**The rule.** `zeno test --build -o x` is refused: `-o` names what
+`zeno build` writes, and `zeno test --build` builds each file it tests,
+on a computer in a folder of its own that it throws away.
+

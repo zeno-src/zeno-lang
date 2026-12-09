@@ -1,0 +1,199 @@
+//! The command line of `zeno` (decisions chapter 74): a word a command
+//! does not take is refused before anything is written, and
+//! `zeno build -o <name>` names what the build writes.
+//!
+//! These tests run the `zeno` that cargo built, in a folder of their
+//! own, and list the folder before and after. A build that needs a tool
+//! this machine does not have (a C compiler, clang, Python, the ARM
+//! compiler) says so and is left out.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const ZENO: &str = env!("CARGO_BIN_EXE_zeno");
+
+/// A folder for one test, with these files in it.
+fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("zeno-command-line-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("the folder can be made");
+    for (path, text) in files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("the folder can be made");
+        fs::write(path, text).expect("the file can be written");
+    }
+    root
+}
+
+/// `zeno` with these words, in this folder: whether it ended well, and
+/// what it printed and said.
+fn zeno(dir: &Path, words: &[&str]) -> (bool, String) {
+    let done = Command::new(ZENO).args(words).current_dir(dir).output().expect("zeno runs");
+    (done.status.success(), format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)))
+}
+
+/// Every file under `dir`, with its text, as a set of lines.
+fn listed(dir: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(here) = folders.pop() {
+        for entry in fs::read_dir(&here).expect("the folder is read").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let text = fs::read(&path).map(|bytes| bytes.len()).unwrap_or(0);
+                found.insert(format!("{} {text}", path.strip_prefix(dir).expect("inside").display()));
+            }
+        }
+    }
+    found
+}
+
+/// The program a C build makes, as this system names it.
+fn program(name: &str) -> String {
+    if cfg!(windows) { format!("{name}.exe") } else { name.to_string() }
+}
+
+const PLAIN: &str = "print(\"hi\")\n";
+const UNTIDY: &str = "print( \"hi\" )\n";
+
+#[test]
+fn a_word_a_command_does_not_take_is_refused_and_nothing_is_written() {
+    let dir = folder("unknown", &[("plain.zeno", PLAIN), ("untidy.zeno", UNTIDY), ("zeno.package", "package app\n")]);
+    let before = listed(&dir);
+    let refused: &[(&[&str], &str)] = &[
+        (&["build", "plain.zeno", "--frobnicate"], "zeno: `zeno build` has no option `--frobnicate`. Its options are"),
+        (&["build", "plain.zeno", "--no-colector"], "zeno: `zeno build` has no option `--no-colector`. Did you mean `--no-collector`?"),
+        (&["build", "--minimla", "plain.zeno"], "zeno: `zeno build` has no option `--minimla`. Did you mean `--minimal`?"),
+        (&["build", "plain.zeno", "untidy.zeno"], "zeno: `zeno build` takes one file"),
+        (&["build", "--vm", "plain.zeno"], "zeno: `zeno build` has no option `--vm`: it is an option of `zeno run`"),
+        (&["check", "plain.zeno", "--frobnicate"], "zeno: `zeno check` has no option `--frobnicate`"),
+        (&["check", "--llvm", "plain.zeno"], "zeno: `zeno check` has no option `--llvm`: it is an option of `zeno build` and `zeno test --build`"),
+        (&["run", "--frobnicate", "plain.zeno"], "zeno: `zeno run` has no option `--frobnicate`"),
+        (&["run", "--firmware", "plain.zeno"], "zeno: `zeno run` has no option `--firmware`: it is an option of `zeno check`, `zeno build` and `zeno test --build`"),
+        (&["run", "-o", "x", "plain.zeno"], "zeno: `zeno run` has no option `-o`: it is an option of `zeno build`"),
+        (&["tokens", "plain.zeno", "--llvm"], "zeno: `zeno tokens` has no option `--llvm`"),
+        (&["parse", "--strict", "plain.zeno"], "zeno: `zeno parse` has no option `--strict`"),
+        (&["join", "plain.zeno", "--frob"], "zeno: `zeno join` has no option `--frob`: it takes none"),
+        (&["bytecode", "plain.zeno", "--frob"], "zeno: `zeno bytecode` has no option `--frob`"),
+        (&["test", "--frob", "plain.zeno"], "zeno: `zeno test` has no option `--frob`"),
+        (&["test", "--release", "plain.zeno"], "zeno: `zeno test` takes `--release` only with `--build`"),
+        (&["test", "--build", "-o", "x", "plain.zeno"], "zeno: `-o` names what `zeno build` writes"),
+        (&["format", "--frob", "untidy.zeno"], "zeno: `zeno format` has no option `--frob`"),
+        (&["format", "--llvm", "untidy.zeno"], "zeno: `zeno format` has no option `--llvm`: it is an option of `zeno build` and `zeno test --build`"),
+        (&["fetch", "--frob"], "zeno: `zeno fetch` has no option `--frob`"),
+        (&["playground", "--frob"], "zeno: `zeno playground` has no option `--frob`: it takes none"),
+        (&["lsp", "--frob"], "zeno: `zeno lsp` has no option `--frob`. Its options are `--stdio`"),
+        (&["build", "-o", "a", "-o", "b", "plain.zeno"], "zeno: `-o` names the one file a build writes, so it is given once"),
+        (&["build", "plain.zeno", "-o"], "zeno: `-o` is followed by the name of the file to build"),
+        (&["build", "-o", "missing/app", "plain.zeno"], "zeno: `-o missing/app` names a file in the folder `missing`, which is not there"),
+        (&["build", "-o", "plain.zeno", "plain.zeno"], "zeno: `-o plain.zeno` is the program's own file"),
+        (&["build", "--target", "py", "-o", "app.txt", "plain.zeno"], "zeno: `--target py` writes a `.py` file"),
+        (&["build", "--target", "go", "-o", "app_test.go", "plain.zeno"], "zeno: `go run` does not run a file named `app_test.go`"),
+        (&["build", "--web", "-o", "page.htm", "plain.zeno"], "zeno: `build --web` writes a page"),
+    ];
+    for (words, said) in refused {
+        let (ok, printed) = zeno(&dir, words);
+        assert!(!ok, "{words:?} ended well:\n{printed}");
+        assert!(printed.starts_with(said), "{words:?}:\n{printed}");
+        assert_eq!(listed(&dir), before, "{words:?} wrote something");
+    }
+}
+
+#[test]
+fn what_follows_the_file_of_run_is_the_programs() {
+    let dir = folder("run", &[("words.zeno", "import program\nprint(program.arguments())\n")]);
+    let (ok, printed) = zeno(&dir, &["run", "--vm", "words.zeno", "--frobnicate", "-o", "x"]);
+    assert!(ok, "{printed}");
+    assert_eq!(printed, "[\"--frobnicate\", \"-o\", \"x\"]\n");
+    // `zeno lsp --stdio`, as some editors start it, ends with its input.
+    let lsp = Command::new(ZENO).args(["lsp", "--stdio"]).stdin(std::process::Stdio::null()).output().expect("zeno runs");
+    assert!(String::from_utf8_lossy(&lsp.stderr).is_empty(), "{}", String::from_utf8_lossy(&lsp.stderr));
+}
+
+#[test]
+fn check_firmware_says_what_build_firmware_says() {
+    let dir = folder("firmware", &[("home.zeno", "import program\nprint(program.environment(\"HOME\"))\n")]);
+    let (ok, printed) = zeno(&dir, &["check", "home.zeno"]);
+    assert!(ok, "{printed}");
+    let (ok, printed) = zeno(&dir, &["check", "--firmware", "home.zeno"]);
+    assert!(!ok);
+    assert!(printed.contains("a firmware build cannot use `program.environment`"), "{printed}");
+    assert!(printed.ends_with("1 error found. Nothing was run.\n"), "{printed}");
+    let (ok, built) = zeno(&dir, &["build", "--firmware", "home.zeno"]);
+    assert!(!ok);
+    assert!(built.contains("a firmware build cannot use `program.environment`"), "{built}");
+}
+
+/// `-o` names the program, and the C goes beside it; without `-o` the
+/// names are the ones every earlier version wrote.
+#[test]
+fn o_names_what_a_build_writes() {
+    let dir = folder("o", &[("plain.zeno", PLAIN), ("out/.keep", "")]);
+    let no_compiler = |printed: &str| printed.contains("no C compiler found") || printed.contains("no clang found");
+    // A C build, and one with no collector.
+    for (words, name) in [(&["build", "-o", "out/app", "plain.zeno"][..], "out/app"), (&["build", "plain.zeno", "--no-collector", "-o", "out/small"][..], "out/small")] {
+        let (ok, printed) = zeno(&dir, words);
+        if no_compiler(&printed) {
+            eprintln!("no C compiler here: the C builds are left out");
+            return;
+        }
+        assert!(ok, "{printed}");
+        assert!(dir.join(format!("{name}.c")).exists() && dir.join(program(name)).exists(), "{words:?}: {:?}", listed(&dir));
+        let ran = Command::new(dir.join(program(name))).output().expect("the program runs");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "hi\n");
+    }
+    assert!(!dir.join("plain.c").exists() && !dir.join(program("plain")).exists(), "{:?}", listed(&dir));
+    // Without `-o`: `plain.c` and `plain`, where `zeno` is run.
+    let (ok, printed) = zeno(&dir, &["build", "plain.zeno"]);
+    assert!(ok, "{printed}");
+    assert!(dir.join("plain.c").exists() && dir.join(program("plain")).exists(), "{:?}", listed(&dir));
+    // Through LLVM: the IR and the runtime beside the program.
+    let (ok, printed) = zeno(&dir, &["build", "--llvm", "-o", "out/ll", "plain.zeno"]);
+    if no_compiler(&printed) {
+        eprintln!("no clang here: the LLVM build is left out");
+    } else {
+        assert!(ok, "{printed}");
+        for file in ["out/ll.ll", "out/ll_runtime.c", &program("out/ll")] {
+            assert!(dir.join(file).exists(), "{file}: {:?}", listed(&dir));
+        }
+    }
+    // A page, and a file of another language.
+    let (ok, printed) = zeno(&dir, &["build", "--web", "-o", "out/page.html", "plain.zeno"]);
+    if !printed.contains("zeno.wasm") {
+        assert!(ok, "{printed}");
+        assert!(dir.join("out/page.html").exists() && !dir.join("plain.web.html").exists(), "{:?}", listed(&dir));
+    }
+    let (ok, printed) = zeno(&dir, &["build", "--target", "js", "plain.zeno", "-o", "out/app.js"]);
+    assert!(ok, "{printed}");
+    assert!(printed.starts_with("Wrote out/app.js. Run it with `node out/app.js`"), "{printed}");
+    assert!(dir.join("out/app.js").exists() && !dir.join("plain.js").exists(), "{:?}", listed(&dir));
+    let (ok, printed) = zeno(&dir, &["build", "--target", "kotlin", "plain.zeno", "-o", "out/k.kt"]);
+    assert!(ok, "{printed}");
+    assert!(printed.contains("kotlinc out/k.kt -include-runtime -d out/k.jar && java -jar out/k.jar"), "{printed}");
+}
+
+/// For a board `-o` names the `.elf`, and the C goes beside it.
+#[test]
+fn o_names_the_elf_of_a_board() {
+    let there = Command::new("arm-none-eabi-gcc").arg("--version").output().is_ok();
+    if !there {
+        eprintln!("no arm-none-eabi-gcc here: the board build is left out");
+        return;
+    }
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards").join("lm3s6965evb");
+    let dir = folder("board", &[("plain.zeno", PLAIN), ("out/.keep", "")]);
+    let board = board.to_string_lossy().into_owned();
+    let (ok, printed) = zeno(&dir, &["build", "--board", &board, "-o", "out/fw.elf", "plain.zeno"]);
+    assert!(ok, "{printed}");
+    assert!(dir.join("out/fw.elf").exists() && dir.join("out/fw.c").exists(), "{:?}", listed(&dir));
+    assert!(!dir.join("plain.elf").exists() && !dir.join("plain.c").exists());
+    // A name without `.elf` is the name of the file, as `cc -o` takes it.
+    let (ok, printed) = zeno(&dir, &["build", "--board", &board, "-o", "out/image", "plain.zeno"]);
+    assert!(ok, "{printed}");
+    assert!(dir.join("out/image").exists() && dir.join("out/image.c").exists(), "{:?}", listed(&dir));
+}
+
