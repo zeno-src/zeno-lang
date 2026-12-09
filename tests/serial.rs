@@ -73,3 +73,193 @@ fn a_serial_port_sends_every_byte_as_it_is() {
         }
     }
 }
+
+const SLOW: &str = "import time\n\
+    from board import serial\n\
+    \n\
+    let port = serial(1, 9600 baud)\n\
+    var asked = 0\n\
+    var seen = 0\n\
+    while seen < 3 {\n\
+    \x20   asked += 1\n\
+    \x20   if port.has_byte() {\n\
+    \x20       let byte = port.read_byte()\n\
+    \x20       port.write(f\"seen {byte}\\n\")\n\
+    \x20       seen += 1\n\
+    \x20   }\n\
+    \x20   time.sleep(1 ms)\n\
+    }\n\
+    print(f\"asked {asked}\")\n";
+
+/// Feed `command` three bytes 300 ms apart, through a pipe that stays
+/// open, and give what it printed. Each byte must have been seen before
+/// the next is sent: `has_byte()` answered without waiting for more.
+fn fed_slowly(command: &mut Command, how: &str) -> String {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("it starts");
+    let printed = Arc::new(Mutex::new(Vec::new()));
+    let mut out = child.stdout.take().expect("a pipe");
+    let reader = {
+        let printed = Arc::clone(&printed);
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 256];
+            while let Ok(count) = out.read(&mut chunk) {
+                if count == 0 {
+                    break;
+                }
+                printed.lock().unwrap().extend_from_slice(&chunk[..count]);
+            }
+        })
+    };
+    let mut pipe = child.stdin.take().expect("a pipe");
+    for byte in [b'A', b'B', b'C'] {
+        std::thread::sleep(Duration::from_millis(300));
+        pipe.write_all(&[byte]).expect("the byte is sent");
+        pipe.flush().expect("the byte is sent");
+        let line = format!("seen {byte}\n");
+        let started = Instant::now();
+        while !String::from_utf8_lossy(&printed.lock().unwrap()).contains(&line) {
+            if started.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                panic!("{how}: byte {byte} was not seen, and so `has_byte` waited:\n{}", String::from_utf8_lossy(&printed.lock().unwrap()));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let status = child.wait().expect("it ends");
+    drop(pipe);
+    reader.join().expect("the reader ends");
+    let printed = String::from_utf8_lossy(&printed.lock().unwrap()).into_owned();
+    assert!(status.success(), "{how}: {printed}");
+    printed
+}
+
+#[test]
+fn has_byte_does_not_wait_for_a_slow_writer() {
+    let dir = folder("slow", &[("slow.zeno", SLOW)]);
+    let mut kinds: Vec<(String, Command)> = Vec::new();
+    for vm in [false, true] {
+        let mut command = Command::new(ZENO);
+        command.arg("run").args(if vm { &["--vm"][..] } else { &[][..] }).arg("slow.zeno").current_dir(&dir);
+        kinds.push((format!("zeno run{}", if vm { " --vm" } else { "" }), command));
+    }
+    for (words, name) in [(&[][..], "slow"), (&["--llvm", "-o", "slow_ir"][..], "slow_ir")] {
+        if let Some(program) = built(&dir, words, "slow.zeno", name) {
+            kinds.push((format!("zeno build {words:?}"), Command::new(program)));
+        }
+    }
+    for (how, mut command) in kinds {
+        let printed = fed_slowly(&mut command, &how);
+        assert!(printed.starts_with("seen 65\nseen 66\nseen 67\nasked "), "{how}: {printed}");
+        let asked: u64 = printed.trim_end().rsplit(' ').next().and_then(|it| it.parse().ok()).expect("a count");
+        assert!(asked > 10, "{how}: `has_byte` was asked only {asked} times in about a second, so it waited:\n{printed}");
+    }
+}
+
+/// Eight requests to station 1 as a master sends them, one after the
+/// other with no silence between (a file): write 3 to register 1, read
+/// two from 0, write ABCD and 1234 to 2 and 3, read four from 0, a
+/// function it does not have (7), a register it does not have (0x10), a
+/// request for station 2, and one with a wrong check. Worked out
+/// outside Zeno, with the two frames every page on Modbus shows.
+const FRAMES: &str = "010600010003980b010300000002c40b01100002000204abcd1234ceda0103000000044409\
+                      010700000000b40a01030010000185cf0203000000018439010300000001ffff";
+
+/// What the slave answers: the five it serves and the two it refuses;
+/// nothing for the other station or the broken frame.
+const ANSWERS: &str = "010600010003980b01030400000003ba32011000020002e00801030800000003abcd12346d7b\
+                       0187018230018302c0f1";
+
+fn from_hex(text: &str) -> Vec<u8> {
+    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()
+}
+
+/// Start `command` with `fed` on its standard input as a file, take what
+/// it writes until `wanted` bytes have come or ten seconds have gone,
+/// and stop it: a slave serves for ever.
+fn answers_of(command: &mut Command, dir: &Path, fed: &[u8], wanted: usize) -> Vec<u8> {
+    use std::io::Read;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let file = dir.join("frames.bin");
+    fs::write(&file, fed).expect("the frames are written");
+    let mut child = command
+        .stdin(Stdio::from(fs::File::open(&file).expect("the frames are there")))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("it starts");
+    let mut out = child.stdout.take().expect("a pipe");
+    let (sender, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 256];
+        while let Ok(count) = out.read(&mut chunk) {
+            if count == 0 || sender.send(chunk[..count].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut got = Vec::new();
+    while got.len() < wanted {
+        match received.recv_timeout(Duration::from_secs(10)) {
+            Ok(bytes) => got.extend(bytes),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    got
+}
+
+fn modbus_folder(name: &str) -> PathBuf {
+    folder(name, &[("modbus_slave.zeno", include_str!("../examples/modbus_slave.zeno"))])
+}
+
+#[test]
+fn the_modbus_slave_answers_a_file_of_frames() {
+    let dir = modbus_folder("modbus");
+    let answers = from_hex(ANSWERS);
+    for words in [&["run"][..], &["run", "--vm"][..]] {
+        let got = answers_of(Command::new(ZENO).args(words).arg("modbus_slave.zeno").current_dir(&dir), &dir, &from_hex(FRAMES), answers.len());
+        assert_eq!(got, answers, "zeno {words:?}");
+    }
+    for (words, name) in [
+        (&["-o", "slave"][..], "slave"),
+        (&["--no-collector", "-o", "slave_owned"][..], "slave_owned"),
+        (&["--firmware", "-o", "slave_firmware"][..], "slave_firmware"),
+        (&["--llvm", "-o", "slave_ir"][..], "slave_ir"),
+    ] {
+        if let Some(program) = built(&dir, words, "modbus_slave.zeno", name) {
+            assert_eq!(answers_of(&mut Command::new(&program), &dir, &from_hex(FRAMES), answers.len()), answers, "zeno build {words:?}");
+        }
+    }
+}
+
+/// The same frames, to UART1 of the emulated board (QEMU's second
+/// serial port), and the same answers back.
+#[test]
+fn the_modbus_slave_answers_on_the_emulated_board() {
+    let there = |tool: &str| Command::new(tool).arg("--version").output().is_ok();
+    if !there("arm-none-eabi-gcc") || !there("qemu-system-arm") {
+        eprintln!("left out: this machine has no arm-none-eabi-gcc or no qemu-system-arm");
+        return;
+    }
+    let dir = modbus_folder("modbus-board");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards").join("lm3s6965evb");
+    let done = Command::new(ZENO)
+        .args(["build", "--board"])
+        .arg(&board)
+        .arg("modbus_slave.zeno")
+        .current_dir(&dir)
+        .output()
+        .expect("zeno runs");
+    assert!(done.status.success(), "{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    let answers = from_hex(ANSWERS);
+    let mut qemu = Command::new("qemu-system-arm");
+    qemu.args(["-M", "lm3s6965evb", "-nographic", "-semihosting", "-monitor", "none", "-serial", "null", "-serial", "stdio"])
+        .arg("-kernel")
+        .arg(dir.join("modbus_slave.elf"));
+    assert_eq!(answers_of(&mut qemu, &dir, &from_hex(FRAMES), answers.len()), answers);
+}

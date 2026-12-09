@@ -41,7 +41,9 @@ print("the loop ended")
 
 \verb|tasks.every(period, do)| calls \verb|do| that often, the first
 time one period from now. \verb|tasks.after(delay, do)| calls it once.
-The time has a unit and comes first, as in \verb|sleep|.
+The time has a unit and comes first, as in \verb|sleep|, and any unit
+of time will do: \verb|tasks.every(1 s, blink)|, or \verb|wait 250 us|
+in a task function (new in 0.16).
 \verb|tasks.current()| is the task that is running, and
 \verb|stop()| keeps it from being called again. \verb|tasks.run()|
 returns when \verb|tasks.stop()| is called, or when no task is left
@@ -263,6 +265,42 @@ A period of \verb|0 ms| or less, a delay below \verb|0 ms|,
 \verb|tasks.current()| outside a task and \verb|tasks.run()| inside
 one have no meaning, and end the program with a message that says what
 was asked.
+
+\section{A port served by tasks}
+
+The commonest firmware there is reads bytes from a serial port, cuts a
+frame out of them and answers it, while other work goes on. Two task
+functions do it, sharing the frame being received:
+
+\begin{zenofrag}[file=slave.zeno]
+task function listen() {
+    while true {
+        wait until port.has_byte()
+        let byte = port.read_byte()
+        if byte is not none {
+            frame.append(byte)
+            last_byte = time.now()
+        }
+    }
+}
+
+task function frames() {
+    while true {
+        wait until len(frame) > 0 and time.now() - last_byte > 2 ms
+        serve(frame.slice(0, len(frame)))
+        frame.clear()
+    }
+}
+\end{zenofrag}
+
+\verb|has_byte()| never waits, on a board or on a computer (new in
+0.16), so \verb|frames| has its turns between the bytes and sees the
+silence that ends a frame. On a computer the port is the terminal, so
+the same program answers a file of frames piped in:
+\verb|zeno run slave.zeno < frames.bin|. The whole of it, a Modbus RTU
+slave with a packed class for each frame and the check written in Zeno,
+is \verb|examples/modbus_slave.zeno|, and \verb|docs/modbus.md| walks
+through it.
 
 \section{Where it runs}
 

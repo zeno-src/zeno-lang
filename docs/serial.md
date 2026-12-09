@@ -80,8 +80,19 @@ the end of a file piped in) is the end of the port: `read_byte` gives
 printf 'on\nstatus\n' | zeno run examples/console.zeno
 ```
 
-A terminal hands over a line at a time, so on a computer `has_byte`
-waits for the next line.
+`has_byte` does not wait there either (new in 0.16): it says whether
+a byte can be read now. A program with tasks that serves a port, as a
+board's firmware does, can so be tried on a computer before it goes on
+the board: [`examples/modbus_slave.zeno`](../examples/modbus_slave.zeno)
+answers a file of Modbus frames piped in ([`modbus.md`](modbus.md)). A
+terminal hands over a line when Enter is pressed: until then
+`has_byte` is `false`, and then every byte of the line is there.
+
+On Windows, a program reading the console itself (no pipe, no file)
+still waits in `has_byte` for the line: what the console holds of a
+line is out of reach of any call that does not wait. Feed it from a
+pipe or a file there, `type frames.bin | zeno run slave.zeno` or
+`zeno run slave.zeno < frames.bin`, and `has_byte` is exact.
 
 ## On a board
 

@@ -14786,7 +14786,8 @@ serial monitor: the window where a firmware engineer reads what a
 board says and types back. The end of what was typed is the end of the
 port: `read_byte` gives `none` and `has_byte` is `false`. A terminal
 hands over a line at a time, so on a computer `has_byte` waits for the
-next line, where on a board it never waits.
+next line, where on a board it never waits. (Changed in 0.16 by 75.2:
+on a computer too `has_byte` does not wait.)
 
 **Turned down: a line for each write, as the pins have** (`pin 7 on`).
 A pin's level is an event a logic analyser shows; the bytes of a port
@@ -23087,3 +23088,108 @@ theirs, where it said "there is no target ``"; and the list of targets
 in "there is no target `cobol`" names each once in quotes, where each
 was in two.
 
+## 75. A serial program with tasks, tried on a computer
+
+Part F, [`plan-serial-on-a-computer.md`](plan-serial-on-a-computer.md)
+with its Changes, from the builder's answers in
+[`plan-serial-answers.md`](plan-serial-answers.md). Version 0.16.0.
+Found by writing a program, not from a list: a Modbus RTU slave, now
+[`examples/modbus_slave.zeno`](../examples/modbus_slave.zeno) with its
+page [`modbus.md`](modbus.md).
+
+### 75.1 A port sends every byte as it is
+
+**The rule.** Under `zeno run`, `port.write_bytes(bytes)` writes each
+byte as itself. It wrote the bytes as text, and a byte that is not
+text (255) went out as the three bytes of the sign that stands for
+one, `EF BF BD`. Every build always wrote it as it is. A fault, mended
+first and on its own.
+
+### 75.2 On a computer `has_byte()` does not wait
+
+**The rule.** `port.has_byte()` answers whether a byte can be read
+now, on a computer as on a board. At the end of what was piped or
+typed it is `false`, and `read_byte()` is `none`, as before.
+`read_byte()` waits, as before. No flag: it is the simulated board
+made like a board.
+
+**Why.** 46.6 was decided before `tasks`. With tasks, one task that
+says `wait until port.has_byte()` held every other task until the next
+line came: the slave never saw the silence that ends a frame, and the
+commonest firmware there is, a program that serves a port, could not be
+tried under `zeno run` at all. A program whose input is all there when
+it starts reads the same bytes in the same order as before.
+
+**How.** `zeno run` keeps the bytes it has read from the system in a
+store of its own, and `input()`, `read_byte()` and `has_byte()` all
+take from it first; when it is empty, the system is asked whether a
+read would wait (`poll` with no time; on Windows `PeekNamedPipe` for a
+pipe, and a file never waits). All that a read gives goes in the store,
+so the system's own buffer is empty after it and a byte that came in
+the same write as the one before is never missed. A compiled program
+with a serial port reads the keyboard unbuffered from before its first
+read, asks the system the same way, and notes a byte that `has_byte`
+put back. No new crate, and nothing changes for a program with no
+serial port.
+
+### 75.3 The tests type through a file
+
+The tests give a built program what they type as a file, which is all
+there before the program starts, where they wrote it into a pipe from
+a thread: a `has_byte()` that does not wait could have asked before
+the thread wrote, on a slow machine. The test of a slow writer sends
+three bytes 300 ms apart, and holds only that `has_byte()` was asked
+more than ten times and that each byte was seen before the next was
+sent.
+
+### 75.4 A console of Windows
+
+A console of Windows hands over a line after Enter, and keeps the rest
+of the line where no call that does not wait can see it. There, and
+only there, `has_byte()` waits for the line, as it did; pipes and files
+are exact on Windows too. `serial.md` says how to feed a program there,
+and `missing.md` has the row. No console code that no workflow can try.
+A terminal of Linux or macOS gives nothing until Enter, and then every
+byte of the line: `has_byte()` is `false` until then, which is not
+waiting.
+
+### 75.5 Any unit of time for `tasks` and `wait`
+
+**The rule.** `tasks.every`, `tasks.after` and `wait` take a time in
+any unit of time, as `time.sleep` does: `tasks.every(1 s, blink)`,
+`wait 250 us`, `tasks.after(delay = 2 min, f)`. What is not a time is
+refused in the first check, in words that say a time is wanted:
+`` `period` of `tasks.every` should be a time, such as `500 ms`, but
+this is a quantity in V ``. A program's own `function f(t: ms)` still
+wants `ms` (1.15).
+
+**How.** The checker, at a call of the library's own `every` or
+`after` (as it knows `library/tasks.zeno`), takes any time for a
+parameter in `ms`, notes where the argument is, and the argument is
+written as `(time).ms` before any engine or build sees the tree, as the
+packed rewrite is (`Program::with_times`). The steps of a task
+function wait `(time).ms`. `.ms` of a time is a conversion every engine,
+build and target already has, and of a time in `ms` it is the time
+itself, so nothing is added to any runtime. The first check refused
+everything but times, so the second check of the rewritten tree has
+nothing to say. A named argument works the same. `tasks.every` kept in
+a variable is the same function and takes any time too; called through
+a parameter whose function type is written, it wants what that type
+says.
+
+No other part of the library has a parameter that is a quantity.
+
+### 75.6 A time in another unit may gain a microsecond
+
+`us` to `ms` and back is a division and a multiplication on doubles,
+and 456 of the whole numbers of microseconds below 100,000 come back a
+hair above themselves (the first is `4001 us`): the cut (73.3) rounds
+them up, a microsecond late and never early. Left as it is, with a line
+in `tasks.md`; no second way into the cut.
+
+### 75.7 Not built
+
+`xs.copy()`: `xs.slice(0, len(xs))` does it, and a new method is a row
+in sixteen runtimes. `read_line`, a timeout on `read_byte`, many bytes
+at once (46.7); a second serial port on a computer that is not the
+terminal.
