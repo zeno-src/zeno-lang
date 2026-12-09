@@ -223,8 +223,8 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
                 return Err(Error::new(
                     format!(
                         "`{shown}` is kept by the task across a `wait`, and with no collector a task cannot keep {}: \
-                         the loop of `tasks` holds the task, and only an owner may give what it owns a new value \
-                         (decision 71.2). Keep it in a `let` at the top of the file, or keep numbers and texts across \
+                         the loop of `tasks` holds the task, and only an owner may give what it owns a new value. \
+                         Keep it in a `let` at the top of the file, or keep numbers and texts across \
                          the `wait`",
                         a_type(ty)
                     ),
