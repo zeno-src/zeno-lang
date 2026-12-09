@@ -17453,6 +17453,32 @@ print(maybe)
         }
     }
 
+    /// `int( )` of a u64 cut below `int.max` with a number written out
+    /// raises nothing (72.1): `x & m` with `m` at most `int.max`, and
+    /// `x >> n` with `n` at least 1. A `raises` said only for such a line
+    /// still builds in a firmware build, as before.
+    #[test]
+    fn an_int_of_a_u64_cut_below_int_max_raises_nothing() {
+        let cut = "function low(n: u64) -> int {\n    return int(n & 0xff)\n}\n\
+                   function high(n: u64) -> int {\n    return int(n >> 1)\n}\n\
+                   function also(n: u64) -> int {\n    return int(0x7fffffffffffffff & n)\n}\n\
+                   function said(n: u64) -> int raises OverflowError {\n    return int(n >> 32)\n}\n\
+                   var total = 0\ntry {\n    total = said(u64.max)\n} except OverflowError {\n    total = -2\n}\n\
+                   print(low(u64.max), high(u64.max), also(u64.max), total)\n";
+        resources_as_interpreter("int-of-a-cut-u64", cut);
+        // Anything else is as it was: it may be past the largest int.
+        for body in ["int(n)", "int(n & 0x8000000000000000)", "int(n >> 0)", "int(n >> k)", "int(n & m)", "int((n & 0xff) + 1)", "int(n % 256)"] {
+            let source = format!("let m: u64 = 0xff\nlet k: u64 = 8\nfunction f(n: u64) -> int {{\n    return {body}\n}}\nprint(f(u64.max))\n");
+            for program in [crate::modules::testing::load(&source).program.expect("it reads"), crate::modules::testing::built(&source)] {
+                for build in [Build::Ordinary, Build::Firmware, Build::NoCollector] {
+                    let (errors, _) = crate::checker::check_by(&program, build.rules());
+                    assert_eq!(errors.len(), 1, "{build:?}: {body}");
+                    assert!(errors[0].message.starts_with("`f` can raise OverflowError here but does not say so"), "{}", errors[0].message);
+                }
+            }
+        }
+    }
+
     /// No message ever comes from the second check, of the steps a task
     /// function is made into (71.9): what it would find is refused first,
     /// in the words of the lines as written, or the program runs. Each

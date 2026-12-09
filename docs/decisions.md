@@ -22639,3 +22639,41 @@ A function written inside a task function still cannot use a variable
 the task keeps across a `wait` (71.2): the advice is to copy it into a
 `let` on the line before. With a collector it could be let through
 later, by giving the function the object's field.
+
+## 72. The layout of a class: `packed class`
+
+What part C of [`plan-after-tasks.md`](plan-after-tasks.md) left to a
+page of its own, [`plan-layout.md`](plan-layout.md), and its Changes:
+a class whose `bytes()` and `number()` are promised, field after field
+with no gaps, in an order the class says. Version 0.13.0.
+
+### 72.1 `int( )` of a u64 cut below the largest int raises nothing
+
+**The rule.** `int(x & m)` (or `int(m & x)`) of a u64 `x`, with `m` a
+number written out and at most `int.max`, and `int(x >> n)`, with `n` a
+number written out and at least 1, raise nothing: a function with one
+need not say `raises OverflowError`. Only these written forms: nothing
+is worked out from a variable or from a longer sum. Every other `int( )`
+of a u64 is as before. A function that says `raises OverflowError` only
+because of such a line still builds in a firmware build: the rule that
+refuses a `raises` with nothing in it to raise counts these lines as
+able to raise, so no program that built before is refused now.
+
+**Why.** It is true: after `& m` the bits above `m` are gone, and after
+`>> 1` the top bit is. A program that splits a u64 into its parts, a
+hash or a 64-bit register, wrote `raises OverflowError` for an error
+that cannot happen, and every caller after it. The made functions of a
+packed class of 64 bits do the same (`from_number`), and the builder
+found by trying (`c-by-hand.zeno`) that every strict build refused
+them. A rule of the checker, not a pass for made code, so that the
+program a person writes and the one the compiler writes obey one rule.
+
+**How.** `below_int_max` in `checker.rs` reads the argument; after the
+first check a number written where a u64 is wanted is `u64..of(n)`,
+and that is read too, since a build checks the changed tree again.
+`cut_ints` counts these lines for the firmware rule. The runtime check
+stays in every engine: it costs one compare, and can never fire. Test
+`an_int_of_a_u64_cut_below_int_max_raises_nothing` in `emit_c.rs`:
+interpreter, VM, C and LLVM in the three builds, and seven forms that
+still raise.
+

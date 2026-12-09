@@ -1977,6 +1977,34 @@ impl Plain {
     }
 }
 
+/// `x & m` (or `m & x`) with `m` written out and at most `int.max`, and
+/// `x >> n` with `n` written out and at least 1: what `int( )` of a u64
+/// cut so can never be past the largest int (decision 72.1). Only these
+/// written forms: nothing is worked out from a variable.
+fn below_int_max(expr: &Expr) -> bool {
+    // A number written where a u64 is wanted is `u64..of(n)` once the
+    // tree is checked, and the tree of a build is checked again.
+    fn number(expr: &Expr) -> Option<u64> {
+        match &expr.kind {
+            ExprKind::Int(n) => Some(*n),
+            ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Name(name) if name == "u64..of") => {
+                match args.as_slice() {
+                    [only] if only.name.is_none() => number(&only.value),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    match &expr.kind {
+        ExprKind::Binary { op: BinaryOp::BitAnd, left, right } => {
+            [number(left), number(right)].into_iter().flatten().any(|m| m <= i64::MAX as u64)
+        }
+        ExprKind::Binary { op: BinaryOp::Shr, right, .. } => number(right).is_some_and(|n| n >= 1),
+        _ => false,
+    }
+}
+
 fn written(expr: &Expr) -> Option<Written> {
     match &expr.kind {
         ExprKind::Int(n) => Some(Written::Number(*n as i128, expr.span)),
@@ -2747,6 +2775,9 @@ struct Argument {
     place: usize,
     /// Where the name of a named argument is written (13.6).
     at: Option<Span>,
+    /// The argument is `x & m` or `x >> n` with the number written out,
+    /// so that no int it gives is past `int.max` (decision 72.1).
+    below_int_max: bool,
 }
 
 struct Checker {
@@ -2876,6 +2907,10 @@ struct Checker {
     /// `try` body or function body last. Each entry is an error kind and
     /// where it comes from.
     raised: Vec<Vec<(String, Span)>>,
+    /// How many `int( )` of a u64 cut below `int.max` were read: they
+    /// raise nothing, and still count as an OverflowError for the rule
+    /// on a `raises` that nothing in a firmware function raises (72.1).
+    cut_ints: usize,
     /// Which owned values have been given away, in the function body being
     /// checked. See the section "Owned values".
     owned: Ownership,
@@ -2988,6 +3023,7 @@ impl Checker {
             errors: Vec::new(),
             frames: vec![Frame { declared_return: None, returns: Vec::new(), loops: 0, unsafe_blocks: 0, takes_self: None, task: false, no_wait: Vec::new(), waited: HashSet::new(), used_from: 0 }],
             raised: vec![Vec::new()],
+            cut_ints: 0,
             owned: Ownership::default(),
             reached: HashMap::new(),
             given_top: HashMap::new(),
@@ -7933,6 +7969,7 @@ impl Checker {
             self.task_vars.clear();
         }
         self.raised.push(Vec::new());
+        let cut_ints = self.cut_ints;
         self.worked_out.push(worked_out);
         // How many mistakes there were before the body was read.
         let mistakes = self.errors.len();
@@ -8053,7 +8090,8 @@ impl Checker {
                     "ValueError" => "a value that a built-in function has no answer for, such as `char(0)`,",
                     _ => continue,
                 };
-                if !raised.iter().any(|(kind, _)| kind == declared || kind == "Error") {
+                let cut = declared == "OverflowError" && self.cut_ints > cut_ints;
+                if !cut && !raised.iter().any(|(kind, _)| kind == declared || kind == "Error") {
                     self.error(
                         format!(
                             "`{name}` says `raises {declared}`, but nothing in it raises one itself. In a firmware \
@@ -8742,6 +8780,7 @@ impl Checker {
                                     written: None,
                                     place: &arg.value as *const Expr as usize,
                                     at: arg.at.span(),
+                                    below_int_max: false,
                                 });
                                 continue;
                             }
@@ -8791,6 +8830,7 @@ impl Checker {
                         written: written(&arg.value),
                         place: &arg.value as *const Expr as usize,
                         at: arg.at.span(),
+                        below_int_max: below_int_max(&arg.value),
                     });
                 }
                 // Which parameter a plain argument is for is counted from
@@ -9298,7 +9338,7 @@ impl Checker {
         let found = self.errors.len();
         let callee = function.ty.clone().looked_at();
         let arguments = |types: Vec<Ty>| -> Vec<Argument> {
-            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None }).collect()
+            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false }).collect()
         };
         // `on` hands the event to a function that asks for it, and
         // nothing to one that does not.
@@ -9965,6 +10005,12 @@ impl Checker {
                 if self.arity(name, arguments, 1, 1, span) {
                     match first {
                         Ty::Int | Ty::Float | Ty::F32 => {}
+                        // `int(x & 0xffff)` and `int(x >> 8)`, with the
+                        // number written out, are never past the largest
+                        // int, so they raise nothing (decision 72.1). The
+                        // firmware rule on a `raises` with nothing in it
+                        // still counts them, so no older program changes.
+                        Ty::U64 if name == "int" && arguments[0].below_int_max => self.cut_ints += 1,
                         // Half the u64s are past the largest int.
                         Ty::U64 if name == "int" => self.can_raise("OverflowError", span),
                         Ty::U64 => {}
@@ -10614,7 +10660,7 @@ impl Checker {
         let apply = |checker: &mut Checker, function: &Argument, types: Vec<Ty>| {
             let arguments = types
                 .into_iter()
-                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None })
+                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false })
                 .collect();
             // Several values are not a value (decision 57): `map` would
             // have nothing to put in its list.
@@ -11508,7 +11554,7 @@ impl Checker {
                 || self.callable(&argument.ty).is_some_and(|(slots, _)| slots.len() == takes.len());
             if fits {
                 let takes =
-                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None }).collect();
+                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false }).collect();
                 let returns = self.call(&argument.ty, takes, argument.span);
                 self.bind(&pattern.returns, &returns, &mut found);
             }
