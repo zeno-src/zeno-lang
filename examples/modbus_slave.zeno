@@ -174,15 +174,16 @@ task function frames() {
     }
 }
 
-# A slave on a wire serves for as long as it has power. This one ends
-# after a second in which nothing came, so that it ends on a computer
-# when the frames piped in are over. On a board, leave out `quiet()`.
-task function quiet() {
-    wait until time.now() - last_byte > 1 s
+# A slave on a wire serves for as long as it has power. On a computer
+# the frames piped in come to an end, and so does this one, once the
+# last of them is served. A board's port never ends, and nor does the
+# slave there.
+task function over() {
+    wait until port.ended() and len(frame) == 0
     tasks.stop()
 }
 
 listen()
 frames()
-quiet()
+over()
 tasks.run()

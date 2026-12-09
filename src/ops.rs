@@ -815,6 +815,7 @@ pub fn field(object: Value, name: &str, span: Span) -> Result {
         Value::Pin(number)
         | Value::InputPin(number)
         | Value::Serial(number)
+        | Value::I2C(number)
         | Value::AnalogPin(number)
         | Value::PwmPin(number)
         | Value::Interrupt(number)

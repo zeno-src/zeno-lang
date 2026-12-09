@@ -1,0 +1,38 @@
+# A TMP105 temperature sensor on an I2C bus, from its data sheet: the
+# temperature in register 0, its settings in register 1. The pointer
+# byte written first says which register the bytes after it, or the
+# bytes read next, belong to.
+
+# Where the sensor answers with its address pins tied low.
+let address = 0x48
+
+let temperature = 0
+let settings = 1
+
+# 12 bits: a sixteenth of a degree, a reading every 220 ms at most.
+let twelve_bits = 0x60
+
+# The sensor reads to a sixteenth of a degree. False when it does not
+# answer.
+function begin(bus: I2C) -> bool {
+    return bus.write(address, [u8(settings), u8(twelve_bits)])
+}
+
+# Degrees Celsius from the two bytes of register 0: twelve bits, two's
+# complement, a sixteenth of a degree each, high byte first.
+function celsius(bytes: list[u8]) -> float {
+    let raw = (int(bytes[0]) << 4) | (int(bytes[1]) >> 4)
+    if raw >= 2048 {
+        return float(raw - 4096) / 16.0
+    }
+    return float(raw) / 16.0
+}
+
+# The temperature now, or none when the sensor does not answer.
+function read(bus: I2C) -> float or none {
+    let bytes = bus.write_read(address, [u8(temperature)], 2)
+    if bytes is none {
+        return none
+    }
+    return celsius(bytes)
+}

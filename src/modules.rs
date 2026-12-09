@@ -519,6 +519,10 @@ impl Loader<'_> {
                         // A class is joined only if it is reached, as a
                         // function is: `files.Reader` (decision 59.6).
                         StmtKind::Class(class) => drop(by_function.insert(class.name.clone(), names)),
+                        // So is a value kept at the top of the part, by
+                        // the functions that use it: the bench's devices
+                        // are in no program that has no bus (decision 81.3).
+                        StmtKind::Let { name, .. } => drop(by_function.insert(name.clone(), names)),
                         _ => by_part.entry(unit.module.clone()).or_default().add(names),
                     }
                 }
@@ -540,6 +544,16 @@ impl Loader<'_> {
             let tasks = unit.program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.task));
             if !is_part && tasks {
                 named.extend(["tasks.steps", "tasks.waited", "tasks.holds", "tasks.asks", "tasks.over"].map(String::from));
+            }
+            // A call of an I2C bus is made the bench's where the bench
+            // is in use, and `bench.reset()` with it (decision 81.3): a
+            // file that spells `i2c` may have one. Where the bench is not
+            // joined these name nothing.
+            if !is_part && self.files[number].source.contains("i2c") {
+                named.extend(
+                    ["bench.i2c_write", "bench.i2c_read", "bench.i2c_write_read", "bench.i2c_answers", "bench.i2c_reset"]
+                        .map(String::from),
+                );
             }
             errors.extend(renamer.errors);
             // The imports of files have done their work. So has the
@@ -619,6 +633,7 @@ impl Loader<'_> {
             unit.program.statements.retain(|statement| match &statement.kind {
                 StmtKind::Function(function) => reached.contains(&function.name),
                 StmtKind::Class(class) => reached.contains(&class.name),
+                StmtKind::Let { name, .. } => reached.contains(name),
                 _ => is_in,
             });
         }

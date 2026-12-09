@@ -70,3 +70,200 @@ function advance(by: ms) {
 function reset() {
     board.bench_reset()
 }
+
+# ------------------------------------------------------------ I2C devices
+#
+# With the bench in use, the bench is the whole of every I2C bus: each
+# call of a bus in the program, in every file, is made a call of one of
+# the functions below where it is written (decision 81.3). A place with
+# no device of the bench does not answer, as on the simulated board.
+#
+# A device keeps its place for the program's life, as a task does: with
+# no collector nothing at the top of a file is let go while the program
+# may still reach it. `i2c_device` and `i2c_function` again for the same
+# place set what it holds, and `reset()` takes every device off.
+
+# A device of bytes in a row: the first byte the program writes to it
+# says where in the row it is, and the rest are stored from there on.
+# A read gives the bytes from where it is. Each byte stored or read
+# moves it one on, and past the last byte it goes round to the first,
+# as many sensors and memories do.
+private class Registers {
+    bus: int
+    address: int
+    on: bool
+    bytes: list[u8]
+    position: int
+}
+
+# A device that is a function of the test.
+private class Responder {
+    bus: int
+    address: int
+    on: bool
+    respond: function(list[u8], int) -> list[u8] or none
+}
+
+private let devices: list[Registers] = []
+private let responders: list[Responder] = []
+
+# The place of the device of bytes at this address of this bus, on or
+# off; -1 when there has never been one.
+private function registers_at(bus: int, address: int) -> int {
+    for at in range(len(devices)) {
+        if devices[at].bus == bus and devices[at].address == address {
+            return at
+        }
+    }
+    return -1
+}
+
+# The newest function at this place: one set again is a new one, and
+# the one before is kept, off, as nothing at the top is let go.
+private function responder_at(bus: int, address: int) -> int {
+    var at = len(responders) - 1
+    while at >= 0 {
+        if responders[at].bus == bus and responders[at].address == address {
+            return at
+        }
+        at -= 1
+    }
+    return -1
+}
+
+# The bus and the address are checked as the bus checks them, and
+# whatever was at that place is taken off.
+private function place(bus: int, address: int) {
+    board.i2c(bus, 100 kHz)
+    board.bench_i2c_check(address, 0)
+    let held = registers_at(bus, address)
+    if held >= 0 {
+        devices[held].on = false
+    }
+    let responder = responder_at(bus, address)
+    if responder >= 0 {
+        responders[responder].on = false
+    }
+}
+
+# Puts a device at `address` on bus `bus` that holds a copy of these
+# bytes, at the first of them. A device of no bytes is a ValueError.
+function i2c_device(bus: int, address: int, registers: list[u8]) {
+    place(bus, address)
+    if len(registers) == 0 {
+        board.bench_i2c_wrong(3, bus, address, 0, 0)
+    }
+    var at = registers_at(bus, address)
+    if at < 0 {
+        devices.append(Registers(bus=bus, address=address, on=true, bytes=[], position=0))
+        at = len(devices) - 1
+    }
+    devices[at].bytes.clear()
+    for byte in registers {
+        devices[at].bytes.append(byte)
+    }
+    devices[at].position = 0
+    devices[at].on = true
+}
+
+# Puts a device at `address` on bus `bus` that is `respond`: it is
+# called once for each transfer with the bytes the program sent (`[]`
+# when none) and how many it asks for, and gives exactly that many, or
+# `none` for no answer. A write and `answers` ask for 0, so `[]` answers
+# them. Another count is a ValueError.
+function i2c_function(bus: int, address: int, respond: take function(list[u8], int) -> list[u8] or none) {
+    place(bus, address)
+    responders.append(Responder(bus=bus, address=address, on=true, respond=respond))
+}
+
+# A copy of the bytes the device at `address` on bus `bus` holds now.
+# A place with no device, or a device that is a function, is a
+# ValueError.
+function i2c_registers(bus: int, address: int) -> list[u8] {
+    board.i2c(bus, 100 kHz)
+    board.bench_i2c_check(address, 0)
+    let at = registers_at(bus, address)
+    if at >= 0 and devices[at].on {
+        let copy: list[u8] = []
+        for byte in devices[at].bytes {
+            copy.append(byte)
+        }
+        return copy
+    }
+    let responder = responder_at(bus, address)
+    if responder >= 0 and responders[responder].on {
+        board.bench_i2c_wrong(1, bus, address, 0, 0)
+    } else {
+        board.bench_i2c_wrong(2, bus, address, 0, 0)
+    }
+    return []
+}
+
+# One transfer: `sent` to the device, then `count` bytes from it. `none`
+# when nothing at that place answers.
+private function transfer(bus: int, address: int, sent: list[u8], count: int) -> list[u8] or none {
+    let at = registers_at(bus, address)
+    if at >= 0 and devices[at].on {
+        let size = len(devices[at].bytes)
+        for step in range(len(sent)) {
+            if step == 0 {
+                devices[at].position = int(sent[0]) % size
+            } else {
+                devices[at].bytes[devices[at].position] = sent[step]
+                devices[at].position = (devices[at].position + 1) % size
+            }
+        }
+        let got: list[u8] = []
+        for step in range(count) {
+            got.append(devices[at].bytes[devices[at].position])
+            devices[at].position = (devices[at].position + 1) % size
+        }
+        return got
+    }
+    let responder = responder_at(bus, address)
+    if responder >= 0 and responders[responder].on {
+        let got = responders[responder].respond(sent, count)
+        if got is not none and len(got) != count {
+            board.bench_i2c_wrong(0, bus, address, len(got), count)
+        }
+        return got
+    }
+    return none
+}
+
+# What `bus.write(address, bytes)` is made with the bench in use.
+function i2c_write(bus: I2C, address: int, bytes: list[u8]) -> bool {
+    board.bench_i2c_check(address, 0)
+    return transfer(bus.number, address, bytes, 0) is not none
+}
+
+# What `bus.read(address, count)` is made.
+function i2c_read(bus: I2C, address: int, count: int) -> list[u8] or none {
+    board.bench_i2c_check(address, count)
+    return transfer(bus.number, address, [], count)
+}
+
+# What `bus.write_read(address, bytes, count)` is made: one transfer,
+# as a device sees a repeated start.
+function i2c_write_read(bus: I2C, address: int, bytes: list[u8], count: int) -> list[u8] or none {
+    board.bench_i2c_check(address, count)
+    return transfer(bus.number, address, bytes, count)
+}
+
+# What `bus.answers(address)` is made. It moves nothing in the device.
+function i2c_answers(bus: I2C, address: int) -> bool {
+    board.bench_i2c_check(address, 0)
+    return transfer(bus.number, address, [], 0) is not none
+}
+
+# What `bench.reset()` is made in a program with an I2C bus: the pins,
+# and every device taken off.
+function i2c_reset() {
+    reset()
+    for device in devices {
+        device.on = false
+    }
+    for responder in responders {
+        responder.on = false
+    }
+}

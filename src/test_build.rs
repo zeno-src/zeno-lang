@@ -621,6 +621,12 @@ mod tests {
                                  assert time.now() == 3 ms\n}\n".to_string(),
                 "ZENO_STORAGE_PIECE" => "from board import storage\ntest \"kept\" {\n    let memory = storage(4)\n    \
                                          memory.write(1, [7])\n    assert memory.read(0, 2) == [255, 7]\n}\n".to_string(),
+                "ZENO_I2C_PIECE" => "from board import i2c\nimport bench\ntest \"a device\" {\n    let bus = i2c(0, 100 kHz)\n    \
+                                     bench.i2c_device(0, 0x48, [1, 2, 3])\n    let got = bus.write_read(0x48, [1], 2)\n    \
+                                     assert got is not none\n    if got is not none {\n        assert got == [2, 3]\n    }\n    \
+                                     assert bus.read(0x49, 1) is none\n}\n".to_string(),
+                "ZENO_SERIAL_ENDED" => "from board import serial\ntest \"no line\" {\n    let port = serial(0, 9600 baud)\n    \
+                                        let over = port.ended()\n    assert over or not over\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

@@ -96,6 +96,7 @@ Samples, none of them final:
 - [`examples/doorbell.zeno`](examples/doorbell.zeno): a button on an input pin with a pull-up rings a bell, once for each press.
 - [`examples/console.zeno`](examples/console.zeno): a command line over a serial port that drives the LED.
 - [`examples/supply_settings.zeno`](examples/supply_settings.zeno): the settings console of a power supply, which saves its settings in the board's storage with a checksum and loads them after a reset.
+- [`examples/thermometer/`](examples/thermometer/): a TMP105 temperature sensor on the I2C bus, read every second, with tests that put a sensor on the bench; under QEMU it reads the emulated one.
 - [`examples/battery.zeno`](examples/battery.zeno): a battery read through a divider on an analog pin, in volts, with the LED on when it is low.
 - [`examples/dimmer.zeno`](examples/dimmer.zeno): a lamp faded up and down and a servo swept, with a PWM signal on two pins.
 - [`examples/steady.zeno`](examples/steady.zeno): a loop that runs at a steady rate on a ticker, and notices the round that took too long.

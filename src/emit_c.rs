@@ -121,6 +121,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_WHOLE_CLOCK", "zeno_micros"),
     ("ZENO_BENCH", "zeno_bench_start"),
     ("ZENO_STORAGE_PIECE", "zeno_storage"),
+    ("ZENO_I2C_PIECE", "zeno_i2c"),
+    ("ZENO_SERIAL_ENDED", "zeno_serial_ended"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -136,6 +138,13 @@ pub fn handle_arguments(name: &str, kinds: &[&Kind]) -> bool {
         _ => false,
     }
 }
+
+/// The arguments of built-ins that are a `list[u8]`, by what has the
+/// built-in (a module, or the kind of a method's object), its name, and
+/// the argument's place, a method's object counted first. A `[]` written
+/// there is a list of bytes (decision 81.7).
+pub const BYTE_ARGUMENTS: &[(&str, &str, usize)] =
+    &[("files", "write_bytes", 1), ("serial", "write_bytes", 1), ("storage", "write", 2), ("i2c", "write", 2), ("i2c", "write_read", 2)];
 
 /// `runtime` with each piece of `PIECES` that `used` names, and no other.
 pub fn with_pieces(runtime: &str, used: &[&str]) -> String {
@@ -1945,7 +1954,7 @@ pub fn for_a_page(span: Span) -> Error {
 fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
     Ok(match kind {
         // A pin is its number.
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
         // Only ever an item of a list; read, it is an int.
         Kind::Byte => "uint8_t ".to_string(),
         // A register is its address.
@@ -1974,7 +1983,7 @@ fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
         // bool cannot, so it is paired with a flag.
         Kind::Optional(inner) => match &**inner {
             inner if is_pointer(inner) => c_type(inner, span)?,
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "zeno_opt_float ".to_string(),
             Kind::Bool => "zeno_opt_bool ".to_string(),
             Kind::Enum(name, true) => format!("zeno_opt_{} ", ident(name)),
@@ -2027,7 +2036,7 @@ fn is_pointer(kind: &Kind) -> bool {
 fn nothing(inner: &Kind, span: Span) -> Result<String, Error> {
     Ok(match inner {
         inner if is_pointer(inner) => "NULL".to_string(),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => "(zeno_opt_float){false, 0.0}".to_string(),
         Kind::Bool => "(zeno_opt_bool){false, false}".to_string(),
         Kind::Enum(name, true) => format!("((zeno_opt_{}){{.present = false}})", ident(name)),
@@ -2067,7 +2076,7 @@ fn joined(a: &Kind, b: &Kind) -> Option<Kind> {
 /// collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
-        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
         // Memory from `allocate` is not the collector's.
         Kind::Pointer(_) | Kind::Register(_) => false,
         // Nor is what C gave.
@@ -2212,6 +2221,7 @@ fn key(kind: &Kind) -> String {
         Kind::InputPin => "input_pin".to_string(),
         Kind::Serial => "serial".to_string(),
         Kind::Storage => "storage".to_string(),
+        Kind::I2C => "i2c".to_string(),
         Kind::AnalogPin => "analog_pin".to_string(),
         Kind::PwmPin => "pwm_pin".to_string(),
         Kind::Ticker => "ticker".to_string(),
@@ -2240,7 +2250,7 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
     let member = match kind {
         // A list of bytes holds bytes, not slots (decision 36.2).
         Kind::Byte => return Ok(format!("((int64_t)({code}))")),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
         // A u64 is kept as the int with the same bits.
         Kind::U64 => return Ok(format!("(zeno_slot){{.i = (int64_t)({code})}}")),
         // In a slot an f32 is kept as the float it is exactly.
@@ -2300,7 +2310,7 @@ fn read_kind(item: &Kind) -> Kind {
 fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
     Ok(match kind {
         Kind::Byte => format!("((int64_t){slot})"),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
         Kind::Float | Kind::Quantity(_) => format!("{slot}.f"),
         Kind::F32 => format!("((float){slot}.f)"),
         Kind::U64 => format!("((uint64_t){slot}.i)"),
@@ -2329,7 +2339,7 @@ fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
 /// Which of the runtime's three flagged kinds holds an optional `inner`.
 fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
     match inner {
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => Ok("float"),
         Kind::Bool => Ok("bool"),
         _ => Err(cannot(optional_named(inner), span)),
@@ -5088,6 +5098,7 @@ impl Emitter<'_> {
             ("InputPin", []) => Kind::InputPin,
             ("Serial", []) => Kind::Serial,
             ("Storage", []) => Kind::Storage,
+            ("I2C", []) => Kind::I2C,
             ("AnalogPin", []) => Kind::AnalogPin,
             ("PwmPin", []) => Kind::PwmPin,
             ("Ticker", []) => Kind::Ticker,
@@ -6500,7 +6511,7 @@ impl Emitter<'_> {
             (Kind::None, Kind::Optional(inner)) => nothing(inner, span)?,
             (from, Kind::Optional(inner)) if from == &**inner => match from {
                 from if is_pointer(from) => val.code.clone(),
-                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
+                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
                 Kind::Float | Kind::F32 | Kind::Quantity(_) => format!("(zeno_opt_float){{true, {}}}", val.code),
                 Kind::Bool => format!("(zeno_opt_bool){{true, {}}}", val.code),
                 Kind::Enum(name, true) => format!("((zeno_opt_{}){{true, {}}})", ident(name), val.code),
@@ -6554,7 +6565,7 @@ impl Emitter<'_> {
         let code = match (&inner, changeable) {
             (inner, false) if is_pointer(inner) => val.code.clone(),
             (_, false) => format!("{}.value", val.code),
-            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
+            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
             (Kind::Float | Kind::F32 | Kind::Quantity(_), true) => format!("zeno_still_float({}, {again})", val.code),
             (Kind::Bool, true) => format!("zeno_still_bool({}, {again})", val.code),
             (Kind::Enum(name, true), true) => format!("zeno_still_{}({}, {again})", ident(name), val.code),
@@ -7637,6 +7648,7 @@ impl Emitter<'_> {
         }
         let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
         let vals = self.sequence(&exprs)?;
+        let vals = self.empty_as_bytes(module, name, vals, span)?;
         match (module, name, vals.as_slice()) {
             // The board counts in seconds, whatever unit the program wrote.
             ("time", "sleep", [time]) => {
@@ -7690,6 +7702,22 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_BENCH");
                 Ok(self.called("zeno_bench_reset()".to_string(), &vals, Kind::None))
             }
+            // What library/bench.zeno asks of a bus's checks (81.3).
+            ("board", "bench_i2c_check", [address, count]) if address.kind == Kind::Int && count.kind == Kind::Int => {
+                self.uses_piece("ZENO_I2C_PIECE");
+                let call = format!("zeno_bench_i2c_check({}, {}, {})", address.code, count.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            ("board", "bench_i2c_wrong", [which, bus, address, given, asked])
+                if [which, bus, address, given, asked].iter().all(|val| val.kind == Kind::Int) =>
+            {
+                self.uses_piece("ZENO_I2C_PIECE");
+                let call = format!(
+                    "zeno_bench_i2c_wrong({}, {}, {}, {}, {}, {})",
+                    which.code, bus.code, address.code, given.code, asked.code, self.at(span)
+                );
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
             ("board", "pin", [number]) if number.kind == Kind::Int => {
                 Ok(Val::from(format!("zeno_pin({}, {})", number.code, self.at(span)), Kind::Pin, &[number]).failing_if(!self.minimal))
             }
@@ -7734,6 +7762,20 @@ impl Emitter<'_> {
                 self.uses_board_part("ZENO_SERIAL_PORTS");
                 let call = format!("zeno_serial({}, {}, {})", number.code, speed.code, self.at(span));
                 Ok(self.called(call, &vals, Kind::Serial).failing_if(!self.minimal))
+            }
+            // `i2c(0, 100 kHz)`: an I2C bus of the board (decision 81). A
+            // piece of the runtime.
+            ("board", "i2c", [number, rate]) if number.kind == Kind::Int => {
+                let scale = match &rate.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "Hz"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`i2c` with something that is not a frequency", span));
+                };
+                self.uses_piece("ZENO_I2C_PIECE");
+                let call = format!("zeno_i2c({}, {}, {})", number.code, scaled(&rate.code, scale), self.at(span));
+                Ok(self.called(call, &vals, Kind::I2C).failing_if(!self.minimal))
             }
             // `storage(64)`: the board's one storage, of which the program
             // uses that many bytes (decision 80). A piece of the runtime.
@@ -8116,6 +8158,21 @@ impl Emitter<'_> {
     }
 
     /// Write the piece `piece` of the runtime (see `PIECES`).
+    /// `[]` written out where a built-in wants a `list[u8]` (decision
+    /// 81.7): the list of bytes it is, as `let xs: list[u8] = []` makes
+    /// it. `owner` and `name` say which built-in; `BYTE_ARGUMENTS` says
+    /// which of its arguments, counting a method's object, is the list.
+    fn empty_as_bytes(&mut self, owner: &str, name: &str, mut vals: Vec<Val>, span: Span) -> Result<Vec<Val>, Error> {
+        let nothing_yet = Kind::List(Box::new(Kind::Other("nothing yet".to_string())));
+        for (_, _, at) in BYTE_ARGUMENTS.iter().filter(|(of, called, _)| *of == owner && *called == name) {
+            if vals.get(*at).is_some_and(|val| val.kind == nothing_yet) {
+                let val = vals[*at].clone();
+                vals[*at] = self.coerce(val, &Kind::List(Box::new(Kind::Byte)), span)?;
+            }
+        }
+        Ok(vals)
+    }
+
     fn uses_piece(&mut self, piece: &'static str) {
         debug_assert!(PIECES.iter().any(|(name, _)| *name == piece), "`{piece}` is not in PIECES");
         if !self.pieces.contains(&piece) {
@@ -8458,6 +8515,7 @@ impl Emitter<'_> {
                 self.uses_board_part("ZENO_SERIAL_PORTS");
                 let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
                 let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let vals = self.empty_as_bytes("serial", name, vals, span)?;
                 match (name, vals.as_slice()) {
                     ("write", [port, text]) if text.kind == Kind::Str => {
                         let call = format!("zeno_serial_write({}, {})", port.code, text.code);
@@ -8475,7 +8533,54 @@ impl Emitter<'_> {
                         let call = format!("zeno_serial_has_byte({})", port.code);
                         Ok(self.called(call, &vals, Kind::Bool))
                     }
+                    ("ended", [port]) => {
+                        self.uses_piece("ZENO_SERIAL_ENDED");
+                        let call = format!("zeno_serial_ended({})", port.code);
+                        Ok(self.called(call, &vals, Kind::Bool))
+                    }
                     _ => Err(cannot(format!("`{name}` on a serial port called this way"), span)),
+                }
+            }
+            // An I2C bus: `bus.write(address, bytes)` and
+            // `bus.answers(address)`, a bool; `bus.read(address, count)` and
+            // `bus.write_read(address, bytes, count)`, a new list[u8] that is
+            // nobody's yet, or none (decision 81).
+            Kind::I2C => {
+                // Also for a function that is handed a bus and opens none.
+                self.uses_piece("ZENO_I2C_PIECE");
+                let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
+                let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let vals = self.empty_as_bytes("i2c", name, vals, span)?;
+                let checked = !self.minimal;
+                let bytes_kind = Kind::List(Box::new(Kind::Byte));
+                let read = Kind::Optional(Box::new(bytes_kind.clone()));
+                match (name, vals.as_slice()) {
+                    ("write", [bus, address, bytes]) if address.kind == Kind::Int && bytes.kind == bytes_kind => {
+                        let call = format!("zeno_i2c_write({}, {}, {}, {})", bus.code, address.code, bytes.code, self.at(span));
+                        Ok(self.called(call, &vals, Kind::Bool).failing_if(checked))
+                    }
+                    ("read", [bus, address, count]) if address.kind == Kind::Int && count.kind == Kind::Int => {
+                        let call = format!("zeno_i2c_read({}, {}, {}, {})", bus.code, address.code, count.code, self.at(span));
+                        let mut got = self.called(call, &vals, read).failing_if(checked);
+                        got.made = true;
+                        Ok(got)
+                    }
+                    ("write_read", [bus, address, bytes, count])
+                        if address.kind == Kind::Int && bytes.kind == bytes_kind && count.kind == Kind::Int =>
+                    {
+                        let call = format!(
+                            "zeno_i2c_write_read({}, {}, {}, {}, {})",
+                            bus.code, address.code, bytes.code, count.code, self.at(span)
+                        );
+                        let mut got = self.called(call, &vals, read).failing_if(checked);
+                        got.made = true;
+                        Ok(got)
+                    }
+                    ("answers", [bus, address]) if address.kind == Kind::Int => {
+                        let call = format!("zeno_i2c_answers({}, {}, {})", bus.code, address.code, self.at(span));
+                        Ok(self.called(call, &vals, Kind::Bool).failing_if(checked))
+                    }
+                    _ => Err(cannot(format!("`{name}` on an I2C bus called this way"), span)),
                 }
             }
             // The board's storage: `memory.read(at, count)`, a new
@@ -8486,6 +8591,7 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_STORAGE_PIECE");
                 let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
                 let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let vals = self.empty_as_bytes("storage", name, vals, span)?;
                 let checked = !self.minimal;
                 match (name, vals.as_slice()) {
                     ("read", [storage, at, count]) if at.kind == Kind::Int && count.kind == Kind::Int => {
@@ -8755,7 +8861,7 @@ impl Emitter<'_> {
                     // number that may be `none` travels with a flag.
                     ("get", [dict, wanted]) => {
                         let which = match &*value {
-                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
+                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
                             Kind::Float | Kind::F32 | Kind::Quantity(_) => "float",
                             Kind::Bool => "bool",
                             Kind::Str => "str",
@@ -8967,7 +9073,7 @@ impl Emitter<'_> {
             // `memory.size`: a storage is how many bytes it was opened with.
             Kind::Storage if name == "size" => Ok(Val { kind: Kind::Int, ..val }),
             // `led.number`: a pin is its number already.
-            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
+            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
                 Ok(Val { kind: Kind::Int, ..val })
             }
             // `beat.period`, in milliseconds.
@@ -9042,6 +9148,10 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_STORAGE_PIECE");
                 format!("zeno_str_storage({})", val.code)
             }
+            Kind::I2C => {
+                self.uses_piece("ZENO_I2C_PIECE");
+                format!("zeno_str_i2c({})", val.code)
+            }
             Kind::AnalogPin => format!("zeno_str_analog_pin({})", val.code),
             Kind::PwmPin => format!("zeno_str_pwm_pin({})", val.code),
             Kind::Interrupt => format!("zeno_str_interrupt({})", val.code),
@@ -9092,7 +9202,7 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
+            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
                 format!("({a} == {b})")
             }
             // Two pointers are equal when they point at the same item.
@@ -23319,6 +23429,161 @@ print("done")
             assert!(!built.status.success());
             assert!(said.contains("the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES"), "{said}");
             // One error, Zeno's: none of the C compiler's after it.
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const I2C_BUS: &str = "from board import i2c\nimport board\n\
+        let bus = i2c(0, 100 kHz)\nlet other = board.i2c(3, 0.4 MHz)\n\
+        print(bus, bus.number, other.number, bus == other)\n\
+        print(bus.write(0x50, [1, 0x60]), bus.write(0x50, []))\nprint(bus.read(0x48, 2))\n\
+        print(bus.write_read(0x48, [0], 2))\nprint(bus.answers(0x49))\n\
+        function ask(on: I2C) -> bool {\n    return on.answers(0x10)\n}\nprint(ask(other))\n\
+        let got = bus.write_read(0x48, [0], 1)\nif got is none {\n    print(\"none\")\n}\n";
+
+    #[test]
+    fn the_i2c_bus_of_the_board_matches() {
+        assert_eq!(
+            interpreted(I2C_BUS),
+            "I2C(0) 0 3 false\ni2c 0 to 0x50: 01 60, no answer\ni2c 0 to 0x50, no answer\nfalse false\n\
+             i2c 0 from 0x48, no answer\nnone\ni2c 0 to 0x48: 00, then from 0x48, no answer\nnone\n\
+             i2c 0 at 0x49, no answer\nfalse\ni2c 3 at 0x10, no answer\nfalse\n\
+             i2c 0 to 0x48: 00, then from 0x48, no answer\nnone\n"
+        );
+        same_as_interpreter("i2c", I2C_BUS);
+        no_collector_as_interpreter("i2c", I2C_BUS);
+        // What is refused, each with its numbers.
+        let refused = "from board import i2c\nlet bus = i2c(0, 100 kHz)\n\
+             try {\n    i2c(4, 100 kHz)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    i2c(0, 0 Hz)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.write(128, [1])\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.read(-1, 1)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.read(0x48, -1)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.write_read(0x48, [0], 65536)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n";
+        let printed = interpreted(refused);
+        assert_eq!(
+            printed,
+            "no: this board has no I2C bus 4. Its buses are 0 to 3\nno: the speed of an I2C bus must be above 0 Hz\n\
+             no: an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is 128\n\
+             no: an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is -1\n\
+             no: a count of bytes read on an I2C bus is 0 to 65535, and this one is -1\n\
+             no: a count of bytes read on an I2C bus is 0 to 65535, and this one is 65536\n"
+        );
+        same_as_interpreter("i2c-refused", refused);
+        // A program with no bus asks the board for none, and a bench
+        // program with no bus has none of the bench's devices.
+        let c = compile("print(1)\n").expect("it builds");
+        assert!(!c.contains("zeno_board_i2c") && !c.contains("ZENO_I2C"));
+        let c = compile("import bench\nbench.reset()\nbench.advance(1 ms)\n").expect("it builds");
+        assert!(!c.contains("i2c") && !c.contains("devices"), "{c}");
+    }
+
+    /// The bench's devices are the whole bus: a device of bytes in a row,
+    /// and one that is a function of the test, the same in every build.
+    const I2C_BENCH: &str = "from board import i2c\nimport bench\n\
+        var kept = 0\n\
+        function sensor(sent: list[u8], count: int) -> list[u8] or none {\n    if len(sent) > 0 {\n        kept = int(sent[0])\n    }\n    \
+        let out: list[u8] = []\n    for i in range(count) {\n        out.append(u8(kept + i))\n    }\n    return out\n}\n\
+        function silent(sent: list[u8], count: int) -> list[u8] or none {\n    return none\n}\n\
+        let bus = i2c(0, 100 kHz)\n\
+        bench.i2c_device(0, 0x48, [0x19, 0x80, 0, 0])\nprint(bus.write_read(0x48, [0], 2))\n\
+        print(bus.write(0x48, [1, 0x60]), bench.i2c_registers(0, 0x48))\nprint(bus.read(0x48, 5))\n\
+        print(bus.write(0x48, [7, 1, 2, 3]), bench.i2c_registers(0, 0x48))\n\
+        print(bus.answers(0x48), bus.answers(0x49), bus.read(0x49, 1), bus.write(0x48, []))\n\
+        bench.i2c_function(0, 0x50, sensor)\nprint(bus.write_read(0x50, [7], 3), bus.read(0x50, 2), bus.answers(0x50))\n\
+        bench.i2c_function(0, 0x50, silent)\nprint(bus.read(0x50, 1), bus.answers(0x50))\n\
+        bench.i2c_device(0, 0x50, [9])\nprint(bus.read(0x50, 3))\n\
+        bench.reset()\nprint(bus.answers(0x48), bus.answers(0x50))\n";
+
+    #[test]
+    fn the_bench_is_the_whole_i2c_bus() {
+        assert_eq!(
+            interpreted(I2C_BENCH),
+            "[25, 128]\ntrue [25, 96, 0, 0]\n[0, 0, 25, 96, 0]\ntrue [2, 3, 0, 1]\ntrue false none true\n\
+             [7, 8, 9] [7, 8] true\nnone false\n[9, 9, 9]\nfalse false\n"
+        );
+        same_as_interpreter("i2c-bench", I2C_BENCH);
+        no_collector_as_interpreter("i2c-bench", I2C_BENCH);
+        // What the bench refuses: its own mistakes, and the bus's.
+        for (asked, said) in [
+            ("bench.i2c_function(0, 0x51, wrong)\nbus.read(0x51, 3)\n", "the bench's device at 0x51 on I2C bus 0 gave 2 bytes, and 3 were asked for"),
+            ("bench.i2c_function(0, 0x51, wrong)\nbench.i2c_registers(0, 0x51)\n", "the bench's device at 0x51 on I2C bus 0 is a function of the test, and has no registers to read"),
+            ("bench.i2c_registers(0, 0x52)\n", "there is no device of the bench at 0x52 on I2C bus 0"),
+            ("bench.i2c_device(0, 0x52, [])\n", "the bench's device at 0x52 on I2C bus 0 must hold at least one byte"),
+            ("bench.i2c_device(4, 0x52, [1])\n", "this board has no I2C bus 4. Its buses are 0 to 3"),
+            ("bus.read(0x80, 1)\n", "an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is 128"),
+        ] {
+            let source = format!(
+                "from board import i2c\nimport bench\nfunction wrong(sent: list[u8], count: int) -> list[u8] or none {{\n    \
+                 return [1, 2]\n}}\nlet bus = i2c(0, 100 kHz)\n{asked}"
+            );
+            let program = crate::modules::testing::program(&source);
+            let (_, result) = crate::vm::run_both(&program, &source);
+            let error = result.expect_err("the bench refuses it").message;
+            assert!(error.contains(said), "{source}\n{error}");
+            same_as_interpreter("i2c-bench-refused", &source);
+        }
+        // With a bench a bus method is not a value.
+        let source = "from board import i2c\nimport bench\nlet bus = i2c(0, 100 kHz)\nlet send = bus.write\n";
+        let loaded = crate::modules::testing::load(source).program.unwrap_or_else(|errors| panic!("{}", errors[0].message));
+        let (_, errors, _) = crate::checker::checked(loaded, crate::checker::Rules::default());
+        assert!(
+            errors.iter().any(|error| error.message.contains("with the bench in use, the bench is the whole I2C bus")),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+    }
+
+    /// A board of its own with one bus and a device at 0x48 that holds
+    /// four bytes, which says what it is asked. A header with no bus stops
+    /// the build with one error, whose words name what it lacks.
+    #[test]
+    fn an_i2c_bus_on_a_board_of_its_own() {
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_I2C_BUSES 1\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static uint8_t my_device[4] = {10, 20, 30, 40};\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_i2c_open(int bus, double hertz) { printf(\"open %d %g\\n\", bus, hertz); }\n\
+                      static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, size_t sent, uint8_t *read, size_t count) {\n\
+                      \x20   printf(\"bus %d at %02x sent %zu asked %zu\\n\", bus, address, sent, count);\n\
+                      \x20   if (address != 0x48) return false;\n\
+                      \x20   size_t at = sent > 0 ? send[0] % 4 : 0;\n\
+                      \x20   for (size_t i = 1; i < sent; i++) my_device[(at + i - 1) % 4] = send[i];\n\
+                      \x20   for (size_t i = 0; i < count; i++) read[i] = my_device[(at + i) % 4];\n\
+                      \x20   return true;\n\
+                      }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-i2c", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import i2c\nlet bus = i2c(0, 400 kHz)\nprint(bus.write(0x48, [1, 99]))\n\
+                      print(bus.write_read(0x48, [0], 3))\nprint(bus.read(0x49, 2), bus.answers(0x48))\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("i2c-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(
+                printed,
+                "open 0 400000\nbus 0 at 48 sent 2 asked 0\ntrue\nbus 0 at 48 sent 1 asked 3\n[10, 99, 30]\n\
+                 bus 0 at 49 sent 0 asked 2\nbus 0 at 48 sent 0 asked 0\nnone true\n"
+            );
+        }
+        // The same header with no bus.
+        let without: String = header.lines().filter(|line| !line.contains("ZENO_I2C_BUSES")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("the board's header does not say how many it has: #define ZENO_I2C_BUSES"), "{said}");
             assert_eq!(said.matches("error:").count(), 1, "{said}");
         }
         let _ = std::fs::remove_dir_all(&dir);

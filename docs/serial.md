@@ -42,6 +42,7 @@ A port the board does not have, or a speed of 0 or below, is a
 | `port.write_bytes(frame)` | sends a `list[u8]` as it is |
 | `port.read_byte()` | the next byte, waiting for it: a `u8 or none` |
 | `port.has_byte()` | has a byte come that has not been read? It does not wait |
+| `port.ended()` | can no more bytes ever come? It does not wait, and takes nothing |
 | `port.number` | which port it is |
 
 `read_byte` gives `none` only when no more bytes can ever come. On a
@@ -75,6 +76,12 @@ monitor is. What is sent is written out as it is, and what is read is
 what is typed, a byte at a time. The end of what was typed (Ctrl-D, or
 the end of a file piped in) is the end of the port: `read_byte` gives
 `none` and `has_byte` is `false`.
+
+`ended()` says so: `true` once the end has come and every byte before
+it was read, and on a board never. A program that serves a port with
+tasks ends there, as the Modbus slave does:
+`wait until port.ended()`. (`has_byte()` is `false` at the end too,
+so a task waiting on it alone waits for ever.)
 
 ```sh
 printf 'on\nstatus\n' | zeno run examples/console.zeno

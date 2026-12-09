@@ -48,9 +48,10 @@ qemu-system-arm -M lm3s6965evb -nographic -semihosting -monitor none \
 ```
 
 `serial(1, 19200 baud)` is UART1, QEMU's second serial port. About
-12 KB of flash. On a board of your own, take out the call `quiet()`,
-which ends the program after a second with nothing on the line so that
-a file piped in on a computer ends it too.
+12 KB of flash. The task `over()` ends the program once the port has
+ended (`port.ended()`, [`serial.md`](serial.md)) and the last frame is
+served: a file piped in on a computer ends. A board's port never ends,
+so there the slave serves for as long as it has power.
 
 ## How it is made
 
