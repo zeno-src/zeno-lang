@@ -1,0 +1,39 @@
+# Packed classes (decision 72): each name the class is given, X.size,
+# X.from_bytes and X.from_number, in front of a field, a method, an
+# index, an operator, inside brackets and as an argument; and printed.
+
+packed class W high first {
+    all: u16
+    more: u16
+}
+
+packed class B low first {
+    data: list[u8, 2]
+}
+
+enum Reply {
+    Yes
+    No
+}
+
+function twice(n: int) -> int {
+    return n * 2
+}
+
+print(W.from_number(5).all)
+print(W.from_number(0x00050007).more, (W.from_number(0x00050007)).all)
+print(W.from_number(0x00050007).all + 1, -W.from_number(0x00050007).more)
+print(W.from_number(0x00050007).bytes(), W.from_number(0x00050007).bytes()[1])
+print(W.from_number(0x00050007).number() == 0x00050007)
+print(B.from_number(0x0201).data[0], B.from_number(0x0201).data)
+print(W.size + 1, twice(W.size), [W.size][0], (W.size), [W.size, B.size])
+print(twice(W.from_number(3).more), twice(W.from_number(3).all + W.size))
+print(W.from_bytes([0, 1, 0, 2]) is none, W.from_bytes([1]) is none)
+let found = W.from_bytes(W.from_number(9).bytes())
+if found is not none {
+    print(found.more)
+}
+print(Reply.cases[1], len(Reply.cases))
+print(W.from_number)
+let make = W.from_number
+print(make(0x00010002).more, W.from_bytes)

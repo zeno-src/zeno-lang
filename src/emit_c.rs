@@ -17547,6 +17547,16 @@ print(maybe)
         }
         resources_as_interpreter("packed", source);
         no_collector_as_interpreter("packed", source);
+        // Each name the class is given, with more written after it: only
+        // the name is rewritten, never what begins at the same place.
+        let places = include_str!("../tools/targets/edge-packed-places.zeno");
+        assert_eq!(
+            interpreted(places),
+            "0\n7 5\n6 -7\n[0, 5, 0, 7] 5\ntrue\n1 [1, 2]\n5 8 4 4 [4, 2]\n6 8\nfalse true\n9\nNo 2\n\
+             <function W.from_number>\n2 <function W.from_bytes>\n"
+        );
+        resources_as_interpreter("packed-places", places);
+        no_collector_as_interpreter("packed-places", places);
         let largest = largest_of_each_size();
         assert_eq!(interpreted(&largest).matches(" true ").count(), 128);
         resources_as_interpreter("packed-largest", &largest);

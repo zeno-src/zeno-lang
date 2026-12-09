@@ -479,7 +479,7 @@ impl Program {
     pub fn with_packed(
         mut self,
         mut made: HashMap<(usize, usize), crate::packed::Made>,
-        names: HashMap<(usize, usize), ExprKind>,
+        names: HashMap<(usize, usize), (String, ExprKind)>,
     ) -> Program {
         if made.is_empty() {
             return self;
@@ -502,8 +502,10 @@ impl Program {
         }
         let mut visit = |node: Node| {
             if let Node::Expr(expr) = node {
-                if let Some(kind) = names.get(&(expr.span.line, expr.span.col)) {
-                    if matches!(expr.kind, ExprKind::Field { .. }) {
+                // `W.from_number(5).all` begins where `W.from_number` does:
+                // only the field of that name is the one the checker saw.
+                if let Some((name, kind)) = names.get(&(expr.span.line, expr.span.col)) {
+                    if matches!(&expr.kind, ExprKind::Field { name: field, .. } if field == name) {
                         expr.kind = kind.clone();
                     }
                 }

@@ -282,7 +282,7 @@ pub struct Types {
     packed: HashMap<(usize, usize), crate::packed::Made>,
     /// `Request.size` and `Request.from_bytes`, by where each is
     /// written: the number, or the name of the made function.
-    packed_names: HashMap<(usize, usize), ExprKind>,
+    packed_names: HashMap<(usize, usize), (String, ExprKind)>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -4760,7 +4760,7 @@ impl Checker {
             if given.contains(&method.name.as_str()) {
                 self.error(
                     format!(
-                        "a packed class is given `{}` (decision 72), so it cannot declare a function of that name. \
+                        "a packed class is given `{}`, so it cannot declare a function of that name. \
                          Give yours another name",
                         method.name
                     ),
@@ -4807,7 +4807,7 @@ impl Checker {
         }
         for statement in &made.functions {
             let StmtKind::Function(function) = &statement.kind else { continue };
-            let Some(own) = function.name.strip_prefix(&format!("{}..", layout.name)) else { continue };
+            let Some(own) = function.name.strip_prefix(&format!("{}.", layout.name)) else { continue };
             if matches!(own, "from_bytes" | "from_number") {
                 self.made.insert(Arc::as_ptr(function) as usize);
                 let made = FunctionInfo {
@@ -9342,13 +9342,13 @@ impl Checker {
             Ty::Class(info) if info.packed.is_some() && matches!(name, "size" | "from_bytes" | "from_number") => {
                 let Some(layout) = info.layout.borrow().clone() else { return Ty::Invalid };
                 if name == "size" {
-                    self.types.packed_names.insert((span.line, span.col), ExprKind::Int(layout.size() as u64));
+                    self.types.packed_names.insert((span.line, span.col), (name.to_string(), ExprKind::Int(layout.size() as u64)));
                     return Ty::Int;
                 }
                 let made = info.statics.borrow().get(name).cloned();
                 match made {
                     Some(function) => {
-                        self.types.packed_names.insert((span.line, span.col), ExprKind::Name(function.decl.name.clone()));
+                        self.types.packed_names.insert((span.line, span.col), (name.to_string(), ExprKind::Name(function.decl.name.clone())));
                         Ty::Function(function)
                     }
                     None => self.error(
