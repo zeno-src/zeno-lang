@@ -200,6 +200,7 @@ class Range[T is Ordered] {
 | **Pages made from the comments of a program** | Rust, Go, Java, Python | Later, when packages exist that need them |
 | **Compiling one file at a time** (7.11) | C, C++, Rust, Go, Java | Leave until a program is large enough to wait for |
 | **The registry is empty**, and no package has been published through its form | | Publish the first one. `examples/filters` is ready-made |
+| **`zeno build x.zeno -o name` takes `-o name` in silence** and builds `x` (found 2026-12-08) | All | Refuse a word it does not know, or take `-o` as the others do |
 
 ## 6. Where a program can run
 

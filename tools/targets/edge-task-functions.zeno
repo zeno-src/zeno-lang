@@ -157,6 +157,94 @@ task function late() {
     late_set = pass
 }
 
+# A test for `none` holds up to the next `wait` (71.9): in `if`,
+# `else`, `while` and `match`, and for a kept variable that may be
+# `none`, inside each turn. Two variables of one name are two (71.10).
+let queue_of: list[int] = [3, 2, 1]
+
+function maybe(n: int) -> int or none {
+    if n > 0 {
+        return n
+    }
+    return none
+}
+
+function taken() -> int or none {
+    if len(queue_of) == 0 {
+        return none
+    }
+    return queue_of.pop()
+}
+
+task function tested(n: int) {
+    let seen = maybe(n)
+    if seen is not none {
+        let sure = seen
+        wait 0 ms
+        print("tested:", sure + 1)
+    }
+    let other = maybe(0)
+    if other is none {
+        print("tested: none")
+    } else {
+        let sure = other
+        wait 0 ms
+        print("never", sure)
+    }
+    var x = taken()
+    while x is not none {
+        print("tested: took", x * 10)
+        wait 0 ms
+        x = taken()
+    }
+    var last: int or none = none
+    var name: str or none = none
+    for i in range(4) {
+        if last is not none {
+            print("tested: step", i - last)
+        }
+        last = i * i
+        if name is none {
+            name = "kept"
+        }
+        wait 0 ms
+    }
+    if name is not none {
+        print("tested:", name + "!")
+    }
+    let k = n % 2
+    match k {
+        case 1 {
+            let found = maybe(k)
+            if found is not none {
+                wait 0 ms
+                print("tested: odd")
+            }
+        }
+        case _ {
+            print("tested: even")
+        }
+    }
+    for i in range(2) {
+        wait 0 ms
+        print("tested: first loop", i)
+    }
+    for i in range(2) {
+        wait 0 ms
+        print("tested: second loop", i)
+    }
+    if k == 1 {
+        let y = 5
+        wait 0 ms
+        print("tested:", y + 1)
+    } else {
+        let y = "five"
+        wait 0 ms
+        print("tested:", y + "!")
+    }
+}
+
+tested(7)
 counter()
 early()
 sees_early()

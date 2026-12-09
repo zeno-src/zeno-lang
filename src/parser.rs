@@ -227,6 +227,15 @@ impl Parser {
             Ok(())
         } else if matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
             Ok(())
+        } else if self.pos > 0
+            && matches!(&self.tokens[self.pos - 1].kind, TokenKind::Ident(word) if word == "wait")
+            && matches!(self.peek(), TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str { .. } | TokenKind::Ident(_))
+        {
+            // `let x = wait 5 ms`: a `wait` stands on a line of its own.
+            Err(Error::new(
+                "`wait` is a statement of a task function, and gives nothing: write it on a line of its own",
+                self.tokens[self.pos - 1].span,
+            ))
         } else {
             self.unexpected("the end of the line")
         }
@@ -1032,6 +1041,11 @@ impl Parser {
                 if hidden {
                     private.push(methods[methods.len() - 1].name.clone());
                 }
+            } else if matches!(self.peek(), TokenKind::Ident(word) if word == "task") && *self.peek_at(1) == TokenKind::Function {
+                return self.error(
+                    "a task function is not a method: the loop of `tasks` makes its task from a call of a function at \
+                     the top of a file. Declare it there, and give it the object as a parameter",
+                );
             } else if matches!(self.peek(), TokenKind::Ident(_)) {
                 fields.push(self.field()?);
                 if hidden {

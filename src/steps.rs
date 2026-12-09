@@ -52,12 +52,23 @@ pub enum Keep {
     /// ever reads that value: the variable's own line runs first.
     Kept { ty: Type, start: Expr },
     /// A type that has no value to start as (an object, a pin, a
-    /// function): how a message names it.
-    Cannot(String),
+    /// function): how a message names it, and whether it can be kept as
+    /// `or none`.
+    Cannot { shown: String, or_none: bool },
     /// With no collector, a value that has one owner: a list or a dict.
     /// The task could not give it a new value, since the loop of `tasks`
     /// holds the task and only an owner may replace what it owns.
     Owned(String),
+}
+
+/// One declaration of the function's own lines: a `let`, a `var`, the
+/// variable of a `for`, a name a `case` or an `except` binds.
+pub struct Declared {
+    pub name: String,
+    /// Where the checker placed it, which is where each use of it says
+    /// it was declared.
+    pub at: (usize, usize),
+    pub keep: Keep,
 }
 
 /// A task function, with what the checker found.
@@ -66,17 +77,41 @@ pub struct Task<'a> {
     /// Each parameter's type, for its field: the parameter's own type,
     /// with `take` taken off.
     pub params: Vec<(String, Type)>,
-    /// Each name the function's own lines declare, once for each time
-    /// it is declared.
-    pub vars: &'a HashMap<String, Vec<Keep>>,
+    /// Each declaration of the function's own lines, in the order they
+    /// are written.
+    pub declarations: Vec<Declared>,
+    /// What a name used at a place means: the place of its declaration.
+    pub means: HashMap<((usize, usize), String), (usize, usize)>,
 }
 
 /// The statements a task function becomes: the class and the function
 /// of the same name, placed where the task function was.
 pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
-    let function = task.function;
+    // A name declared twice (two loops `for i`, a `let x` in each branch
+    // of an `if`) is two variables: each declaration after the first is
+    // given a name of its own, and so is each use that means it (71.10).
+    let mut renamed_function = task.function.clone();
+    let mut taken = identifiers(task.function);
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut renamed: HashMap<((usize, usize), String), String> = HashMap::new();
+    let mut vars: HashMap<String, Vec<&Keep>> = HashMap::new();
+    for declared in &task.declarations {
+        let name = match seen.insert(&declared.name) {
+            true => declared.name.clone(),
+            false => {
+                let new = fresh(&format!("{}_2", declared.name), &taken);
+                taken.insert(new.clone());
+                renamed.insert((declared.at, declared.name.clone()), new.clone());
+                new
+            }
+        };
+        vars.entry(name).or_default().push(&declared.keep);
+    }
+    if !renamed.is_empty() {
+        rename(&mut renamed_function.body, &renamed, &task.means);
+    }
+    let function = &renamed_function;
     let span = function.span;
-    let mut taken = identifiers(function);
     let going = fresh("going", &taken);
     taken.insert(going.clone());
     let now = fresh("now", &taken);
@@ -116,7 +151,7 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
     // Only what the checker saw declared is a variable: a bare name in
     // a pattern may be a case (`case Idle`).
     for (name, (states, _)) in &declared {
-        if !task.vars.contains_key(name) {
+        if !vars.contains_key(name) {
             continue;
         }
         if used.get(name).is_some_and(|uses| uses.iter().any(|state| !states.contains(state))) || states.len() > 1 {
@@ -154,38 +189,44 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
     locals.sort();
     for name in locals {
         let at = declared.get(name).map_or(span, |(_, at)| *at);
+        let shown = original(name, &renamed);
         if let Some(at) = inside.get(name) {
             return Err(Error::new(
                 format!(
-                    "`{name}` is kept by the task across a `wait`, so a function written inside the task function \
-                     cannot use it. Give the function what it needs as an argument, or keep it in a `let` at the top \
-                     of the file"
+                    "`{shown}` is kept by the task across a `wait`, so a function written inside the task function \
+                     cannot use it. Copy it into a `let` on the line before the function, and use that"
                 ),
                 *at,
             ));
         }
-        match task.vars.get(name).map(Vec::as_slice) {
+        match vars.get(name).map(Vec::as_slice) {
             Some([Keep::Kept { ty, start }]) => fields.push((name.clone(), ty.clone(), start.clone())),
-            Some([Keep::Cannot(shown)]) => {
+            Some([Keep::Cannot { shown: ty, or_none }]) => {
+                let instead = match !or_none {
+                    true => format!("Make `{shown}` a parameter of `{}`, or a `let` at the top of the file", task.function.name),
+                    false => format!(
+                        "Make `{shown}` a parameter of `{}`, or declare it `var {shown}: {ty} or none = none`, and \
+                         test it with `is not none` after each `wait` before using it",
+                        task.function.name
+                    ),
+                };
                 return Err(Error::new(
                     format!(
-                        "`{name}` is kept by the task across a `wait`, and a task holds its variables from the call on, \
-                         before this line has run: {} has no value to stand there until then. Make `{name}` a \
-                         parameter of `{}`, or declare it `{name}: {shown} or none` and check it with `is not none`",
-                        a_type(shown),
-                        function.name
+                        "`{shown}` is kept by the task across a `wait`, and a task holds its variables from the call on, \
+                         before this line has run: {} has no value to stand there until then. {instead}",
+                        a_type(ty)
                     ),
                     at,
                 ))
             }
-            Some([Keep::Owned(shown)]) => {
+            Some([Keep::Owned(ty)]) => {
                 return Err(Error::new(
                     format!(
-                        "`{name}` is kept by the task across a `wait`, and with no collector a task cannot keep {}: \
+                        "`{shown}` is kept by the task across a `wait`, and with no collector a task cannot keep {}: \
                          the loop of `tasks` holds the task, and only an owner may give what it owns a new value \
                          (decision 71.2). Keep it in a `let` at the top of the file, or keep numbers and texts across \
                          the `wait`",
-                        a_type(shown)
+                        a_type(ty)
                     ),
                     at,
                 ))
@@ -193,13 +234,13 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
             Some([_, _, ..]) => {
                 return Err(Error::new(
                     format!(
-                        "`{name}` is declared more than once in this task function, and is kept across a `wait`, \
-                         so the task would hold two variables of one name. Give the second another name"
+                        "`{shown}` is declared more than once in this task function at one place, and is kept \
+                         across a `wait`. Give the second another name"
                     ),
                     at,
                 ))
             }
-            _ => return Err(Error::new(format!("the type of `{name}` is not known here. Write it, as in `let {name}: int = ...`"), at)),
+            _ => return Err(Error::new(format!("the type of `{shown}` is not known here. Write it, as in `let {shown}: int = ...`"), at)),
         }
     }
     // The counters were given names no word of the function has, so
@@ -210,17 +251,34 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
     names.insert(at.clone());
     let step = fresh("step", &names);
 
+    // A kept variable that may be `none` is read, in each state, from a
+    // variable of its own name that the state starts with, and each line
+    // that sets it sets its field too: so a test of it holds in the step
+    // as it holds in the lines as written (71.9). Every other kept
+    // variable is read and set as a field.
+    let optional: HashSet<String> =
+        fields.iter().filter(|(_, ty, _)| matches!(ty, Type::Optional(_))).map(|(name, _, _)| name.clone()).collect();
+    let fields_of = |name: &str| !optional.contains(name);
+
     // The states, with every kept variable read and set as a field.
     let end = steps.states.len();
     let mut states = std::mem::take(&mut steps.states);
     for statements in &mut states {
-        keep(statements, &kept);
+        keep(statements, &kept, &optional);
+        let mut named: Vec<String> = Vec::new();
+        look(&mut statements.clone(), &mut |seen| {
+            if let Seen::Declared(name, _) | Seen::Used(name) = seen {
+                if optional.contains(&name) && !named.contains(&name) {
+                    named.push(name);
+                }
+            }
+        });
         crate::ast::visit(statements, &mut |node| match node {
             crate::ast::Node::Stmt(statement) => {
                 let span = statement.span;
                 match &mut statement.kind {
                     StmtKind::Let { name, value, .. } if kept.contains(name.as_str()) => {
-                        let target = field(name, span);
+                        let target = if fields_of(name) { field(name, span) } else { self::name(name, span) };
                         let value = std::mem::replace(value, Expr { kind: ExprKind::None, span });
                         statement.kind = StmtKind::Assign { target, op: None, value };
                     }
@@ -230,7 +288,8 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
                         *declare = None;
                         for place in places.iter_mut() {
                             if let crate::ast::Place::Name { name, .. } = place {
-                                *place = crate::ast::Place::Target(field(name, span));
+                                let target = if fields_of(name) { field(name, span) } else { self::name(name, span) };
+                                *place = crate::ast::Place::Target(target);
                             }
                         }
                     }
@@ -238,7 +297,7 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
                 }
             }
             crate::ast::Node::Expr(expr) => match &expr.kind {
-                ExprKind::Name(name) if kept.contains(name.as_str()) => *expr = field(name, expr.span),
+                ExprKind::Name(name) if kept.contains(name.as_str()) && fields_of(name) => *expr = field(name, expr.span),
                 ExprKind::Name(name) if name == AT => *expr = field(&at, expr.span),
                 ExprKind::Name(name) if name == END_NAME => expr.kind = ExprKind::Int(end as u64),
                 ExprKind::Name(name) if name.starts_with(GIVEN) => expr.kind = ExprKind::Name(name[GIVEN.len()..].to_string()),
@@ -246,6 +305,13 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
             },
             crate::ast::Node::Block(_) => {}
         });
+        through(statements, &optional);
+        named.sort();
+        let starts: Vec<Stmt> = named
+            .iter()
+            .map(|name| Stmt { kind: StmtKind::Let { mutable: true, name: name.clone(), ty: None, value: field(name, span) }, span })
+            .collect();
+        statements.splice(0..0, starts);
     }
 
     // `if self.at == 0 { ... } else if self.at == 1 { ... } else { return tasks.over() }`
@@ -463,52 +529,26 @@ impl Steps {
                     state = next;
                 }
                 StmtKind::If { condition, then_block, else_block } => {
-                    let then = self.state();
-                    let otherwise = else_block.as_ref().map(|_| self.state());
                     let after = self.state();
-                    let branch = Stmt {
-                        kind: StmtKind::If {
-                            condition: condition.clone(),
-                            then_block: vec![self.set(then, span)],
-                            else_block: Some(vec![self.set(otherwise.unwrap_or(after), span)]),
-                        },
-                        span,
-                    };
+                    let then_block = self.branch(then_block, after, span)?;
+                    let else_block = self.branch(else_block.as_deref().unwrap_or(&[]), after, span)?;
+                    let branch = Stmt { kind: StmtKind::If { condition: condition.clone(), then_block, else_block: Some(else_block) }, span };
                     self.states[state].push(branch);
-                    if let Some(last) = self.seq(then, then_block)? {
-                        let set = self.set(after, span);
-                        self.states[last].push(set);
-                    }
-                    if let (Some(otherwise), Some(block)) = (otherwise, else_block) {
-                        if let Some(last) = self.seq(otherwise, block)? {
-                            let set = self.set(after, span);
-                            self.states[last].push(set);
-                        }
-                    }
                     state = after;
                 }
                 StmtKind::While { condition, body } => {
                     let head = self.state();
-                    let inside = self.state();
                     let after = self.state();
                     let set = self.set(head, span);
                     self.states[state].push(set);
+                    self.loops.push(Loop { next: head, after });
+                    let inside = self.branch(body, head, span);
+                    self.loops.pop();
                     let test = Stmt {
-                        kind: StmtKind::If {
-                            condition: condition.clone(),
-                            then_block: vec![self.set(inside, span)],
-                            else_block: Some(vec![self.set(after, span)]),
-                        },
+                        kind: StmtKind::If { condition: condition.clone(), then_block: inside?, else_block: Some(vec![self.set(after, span)]) },
                         span,
                     };
                     self.states[head].push(test);
-                    self.loops.push(Loop { next: head, after });
-                    let last = self.seq(inside, body)?;
-                    self.loops.pop();
-                    if let Some(last) = last {
-                        let set = self.set(head, span);
-                        self.states[last].push(set);
-                    }
                     state = after;
                 }
                 // `for i in range(a, b)`: `i` and where it stops are
@@ -528,7 +568,6 @@ impl Steps {
                     self.counters.push((stop_name.clone(), named("int", span), int(0, span)));
                     self.forced.insert(stop_name.clone());
                     let head = self.state();
-                    let inside = self.state();
                     let count = self.state();
                     let after = self.state();
                     let first = vec![
@@ -537,22 +576,18 @@ impl Steps {
                         self.set(head, span),
                     ];
                     self.states[state].extend(first);
+                    self.loops.push(Loop { next: count, after });
+                    let inside = self.branch(body, count, span);
+                    self.loops.pop();
                     let test = Stmt {
                         kind: StmtKind::If {
                             condition: compare(name(variable, span), BinaryOp::Lt, name(&stop_name, span), span),
-                            then_block: vec![self.set(inside, span)],
+                            then_block: inside?,
                             else_block: Some(vec![self.set(after, span)]),
                         },
                         span,
                     };
                     self.states[head].push(test);
-                    self.loops.push(Loop { next: count, after });
-                    let last = self.seq(inside, body)?;
-                    self.loops.pop();
-                    if let Some(last) = last {
-                        let set = self.set(count, span);
-                        self.states[last].push(set);
-                    }
                     let on = vec![
                         Stmt { kind: StmtKind::Assign { target: name(variable, span), op: Some(BinaryOp::Add), value: int(1, span) }, span },
                         self.set(head, span),
@@ -564,19 +599,14 @@ impl Steps {
                     let after = self.state();
                     let mut made = Vec::new();
                     for arm in arms {
-                        let inside = self.state();
                         let mut body: Block = Vec::new();
                         let mut bound = Vec::new();
                         binds(&arm.pattern, &mut bound);
                         for binding in bound {
                             body.push(Stmt { kind: StmtKind::Expr(name(&format!("{BINDS}{binding}"), span)), span });
                         }
-                        body.push(self.set(inside, span));
+                        body.extend(self.branch(&arm.body, after, span)?);
                         made.push(Arm { pattern: arm.pattern.clone(), body });
-                        if let Some(last) = self.seq(inside, &arm.body)? {
-                            let set = self.set(after, span);
-                            self.states[last].push(set);
-                        }
                     }
                     self.states[state].push(Stmt { kind: StmtKind::Match { subject: subject.clone(), arms: made }, span });
                     state = after;
@@ -586,6 +616,32 @@ impl Steps {
             }
         }
         Ok(Some(state))
+    }
+
+    /// What a branch (of an `if`, a loop's body, an arm) holds where its
+    /// test is: its lines up to its first `wait`, as written, so that
+    /// what the test found holds there, and then the state the rest
+    /// begins in. The rest goes on to `after`.
+    fn branch(&mut self, block: &[Stmt], after: usize, span: Span) -> Result<Block, Error> {
+        let first = block.iter().position(holds_wait).unwrap_or(block.len());
+        let mut out = Vec::new();
+        for statement in &block[..first] {
+            out.extend(self.plain(statement.clone(), 0));
+            if matches!(statement.kind, StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue) {
+                return Ok(out);
+            }
+        }
+        if first == block.len() {
+            out.push(self.set(after, span));
+            return Ok(out);
+        }
+        let rest = self.state();
+        out.push(self.set(rest, span));
+        if let Some(last) = self.seq(rest, &block[first..])? {
+            let set = self.set(after, span);
+            self.states[last].push(set);
+        }
+        Ok(out)
     }
 
     /// A statement with no `wait` in it, as it was written, but for
@@ -641,7 +697,7 @@ impl Steps {
 /// The markers a `case` with a `wait` in it leaves for each name it
 /// binds: the field set from the name where the name is kept, nothing
 /// where it is not.
-fn keep(statements: &mut Block, kept: &HashSet<String>) {
+fn keep(statements: &mut Block, kept: &HashSet<String>, optional: &HashSet<String>) {
     for statement in statements.iter_mut() {
         let span = statement.span;
         let StmtKind::Match { arms, .. } = &mut statement.kind else { continue };
@@ -653,7 +709,10 @@ fn keep(statements: &mut Block, kept: &HashSet<String>) {
                         let binding = &marker[BINDS.len()..];
                         kept.contains(binding).then(|| Stmt {
                             kind: StmtKind::Assign {
-                                target: name(binding, span),
+                                // A variable read from its own name in the
+                                // state is set in its field here: the name
+                                // is the arm's.
+                                target: if optional.contains(binding) { field(binding, span) } else { name(binding, span) },
                                 op: None,
                                 value: name(&format!("{GIVEN}{binding}"), span),
                             },
@@ -664,6 +723,54 @@ fn keep(statements: &mut Block, kept: &HashSet<String>) {
                 })
                 .collect();
         }
+    }
+}
+
+/// After each line that sets a kept variable that may be `none`, its
+/// field is set from it: `self.x = x`.
+fn through(statements: &mut Block, optional: &HashSet<String>) {
+    let mut out = Vec::with_capacity(statements.len());
+    for mut statement in std::mem::take(statements) {
+        let span = statement.span;
+        let mut set: Vec<String> = Vec::new();
+        match &mut statement.kind {
+            StmtKind::Assign { target, .. } => set.extend(root(target)),
+            StmtKind::Receive { places, .. } => {
+                for place in places.iter() {
+                    if let crate::ast::Place::Target(target) = place {
+                        set.extend(root(target));
+                    }
+                }
+            }
+            StmtKind::If { then_block, else_block, .. } => {
+                through(then_block, optional);
+                if let Some(other) = else_block {
+                    through(other, optional);
+                }
+            }
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } | StmtKind::Unsafe(body) => through(body, optional),
+            StmtKind::Scoped { body, .. } => through(body, optional),
+            StmtKind::Match { arms, .. } => arms.iter_mut().for_each(|arm| through(&mut arm.body, optional)),
+            StmtKind::Try { body, handlers } => {
+                through(body, optional);
+                handlers.iter_mut().for_each(|handler| through(&mut handler.body, optional));
+            }
+            _ => {}
+        }
+        out.push(statement);
+        for name in set.into_iter().filter(|name| optional.contains(name)) {
+            out.push(Stmt { kind: StmtKind::Assign { target: field(&name, span), op: None, value: self::name(&name, span) }, span });
+        }
+    }
+    *statements = out;
+}
+
+/// The variable a place is part of: `x` of `x`, `x[i]` and `x.f`.
+fn root(target: &Expr) -> Option<String> {
+    match &target.kind {
+        ExprKind::Name(name) => Some(name.clone()),
+        ExprKind::Index { object, .. } | ExprKind::Field { object, .. } => root(object),
+        _ => None,
     }
 }
 
@@ -785,8 +892,98 @@ fn fresh(base: &str, taken: &HashSet<String>) -> String {
     (2..).map(|n| format!("{base}_{n}")).find(|name| !taken.contains(name)).expect("a name is free")
 }
 
+/// The name a variable was written with, before it was given one of its
+/// own (71.10).
+fn original(name: &str, renamed: &HashMap<((usize, usize), String), String>) -> String {
+    renamed.iter().find(|(_, new)| *new == name).map_or(name.to_string(), |((_, written), _)| written.clone())
+}
+
+/// Each declaration after the first of a name, and each use that means
+/// it, given the declaration's name of its own.
+fn rename(body: &mut Block, renamed: &HashMap<((usize, usize), String), String>, means: &HashMap<((usize, usize), String), (usize, usize)>) {
+    let new = |at: Span, name: &str| renamed.get(&((at.line, at.col), name.to_string())).cloned();
+    crate::ast::visit(body, &mut |node| match node {
+        crate::ast::Node::Stmt(statement) => {
+            let span = statement.span;
+            match &mut statement.kind {
+                StmtKind::Let { name, .. } | StmtKind::Const { name, .. } => {
+                    if let Some(given) = new(span, name) {
+                        *name = given;
+                    }
+                }
+                StmtKind::Receive { places, .. } => {
+                    for place in places.iter_mut() {
+                        if let crate::ast::Place::Name { name, .. } = place {
+                            if let Some(given) = new(span, name) {
+                                *name = given;
+                            }
+                        }
+                    }
+                }
+                StmtKind::For { variable, second, .. } => {
+                    if let Some(given) = new(span, variable) {
+                        *variable = given;
+                    }
+                    if let Some(second) = second {
+                        if let Some(given) = new(span, second) {
+                            *second = given;
+                        }
+                    }
+                }
+                StmtKind::Match { arms, .. } => {
+                    fn pattern(written: &mut Pattern, span: Span, new: &dyn Fn(Span, &str) -> Option<String>) {
+                        match written {
+                            Pattern::Name(name, at) => {
+                                if let Some(given) = new(at.span().unwrap_or(span), name) {
+                                    *name = given;
+                                }
+                            }
+                            Pattern::Variant { fields, .. } => fields.iter_mut().for_each(|field| pattern(field, span, new)),
+                            Pattern::Wildcard | Pattern::Literal(_) => {}
+                        }
+                    }
+                    arms.iter_mut().for_each(|arm| pattern(&mut arm.pattern, span, &new));
+                }
+                StmtKind::Try { handlers, .. } => {
+                    for handler in handlers.iter_mut() {
+                        let at = handler.at.span().unwrap_or(span);
+                        if let Some(binding) = &mut handler.binding {
+                            if let Some(given) = new(at, binding) {
+                                *binding = given;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        crate::ast::Node::Expr(expr) => {
+            let span = expr.span;
+            match &mut expr.kind {
+                ExprKind::Name(name) => {
+                    if let Some(declared) = means.get(&((span.line, span.col), name.clone())) {
+                        if let Some(given) = renamed.get(&(*declared, name.clone())) {
+                            *name = given.clone();
+                        }
+                    }
+                }
+                ExprKind::ListComp { variable, .. } => {
+                    if let Some(given) = new(span, variable) {
+                        *variable = given;
+                    }
+                }
+                _ => {}
+            }
+        }
+        crate::ast::Node::Block(_) => {}
+    });
+}
+
 /// "a Point", "an Interrupt": a type, as a message names one.
 fn a_type(shown: &str) -> String {
+    if shown.starts_with("a ") || shown.starts_with("an ") {
+        return shown.to_string();
+    }
     match shown.chars().next() {
         Some('a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U') => format!("an {shown}"),
         _ => format!("a {shown}"),

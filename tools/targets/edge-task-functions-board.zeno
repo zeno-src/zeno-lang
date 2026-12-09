@@ -12,8 +12,18 @@ let turns_wanted = 10000
 # Counts a blink every turn, until the others are done. (A board's
 # pins print on a computer, so this one only counts.)
 var blinks = 0
+# It keeps a number and a text that may be `none` from turn to turn,
+# tested in each turn (71.9): nothing of them grows with the turns.
 task function blink(period: ms) {
+    var last: int or none = none
+    var label: str or none = none
     while true {
+        if last is not none and label is not none {
+            blinks += blinks - last + len(label) - 2
+        } else {
+            label = "on"
+        }
+        last = blinks
         blinks += 1
         wait period
     }

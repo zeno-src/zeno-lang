@@ -175,6 +175,28 @@ How values look:
 
 Nothing is installed into gdb to show a value as Zeno writes it.
 
+### Inside a task function
+
+A task function is made into the method `step` of an object (decision
+71.3), so gdb stops in `z_count_task_step` for a task function
+`count`, on the lines of `count` as written. What the task keeps across
+a `wait` (its parameters, and each variable used after a `wait`) is a
+field of that object, not a local: `info locals` says "No locals".
+Look at the object instead:
+
+```
+(gdb) break counting.zeno:5
+(gdb) run
+(gdb) print *z_self
+$1 = {z_times = 3, z_i = 0, z_total = 0, z_i_stop = 3, z_at = 1}
+(gdb) print z_self->z_total
+$2 = 0
+```
+
+`z_at` is the step the task is at, and a name such as `z_i_stop` is
+where a `for` with a `wait` in it stops. A variable used only between
+two `wait`s is a local, and `print z_name` shows it as anywhere else.
+
 ## What to expect
 
 - **A line with no code.** A line that writes no C (a `function` or a
