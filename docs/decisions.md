@@ -23800,3 +23800,143 @@ has the C it had, byte for byte (`tools/same.py`).
 More than one area; wear levelling; a promise about power lost in the
 middle of a write; Zeno's own words for a header that lacks the serial
 functions (the C compiler's error still says it).
+
+## 81. The I2C bus
+
+Part K, [`plan-i2c.md`](plan-i2c.md) ("Ruled, 2026-12-09 19:40Z"),
+from the builder's answers in `answers-part-k.md`. Version 0.21.0.
+Found by a thermometer written on the LM3S6965's raw registers: a
+TMP105 is the first part on most boards after the UART, and reaching
+it took sixty lines of `register` and `unsafe` that knew one chip. The
+page is [`i2c.md`](i2c.md).
+
+### 81.1 A bus and four calls
+
+`from board import i2c`; `i2c(0, 100 kHz)` gives an `I2C`, a type, as
+`Serial` is. `write(address, bytes) -> bool`, `read(address, count) ->
+list[u8] or none`, `write_read(address, bytes, count) -> list[u8] or
+none`, `answers(address) -> bool`, and `number`. `write_read` is one
+transfer, because a sensor's register is read that way, with a
+repeated start, and two calls would let another call in between.
+
+A device that does not answer is `false` or `none`, never an error: a
+sensor unplugged or still waking is what firmware expects and handles,
+and an exception for it would be caught on every line. What the
+program wrote wrongly is an error, as for an index: an address outside
+0 to 127 is a `ValueError` (the seven bits a data sheet gives; `0x90`,
+shifted with the read bit, is refused rather than guessed at), a count
+outside 0 to 65535 an `IndexError`. The speed is a frequency in any
+unit (78's rule for the library's quantities); 0 or less is a
+`ValueError`, and so is a bus the board does not have.
+
+### 81.2 The simulated board
+
+Four buses, and nothing on them: no device answers. Each call prints
+a line, as a pin that changes does, naming what was sent and asked
+(`i2c 0 to 0x48: 00, then from 0x48, no answer`). A device made up by
+the runtime would be a device nobody asked for; a test puts one there
+with the bench.
+
+### 81.3 The bench is the whole bus
+
+The bench's devices live in `library/bench.zeno`, in Zeno: a device of
+bytes in a row with a position (`i2c_device`, `i2c_registers`), and a
+device that is a function of the test (`i2c_function`, respond:
+`function(list[u8], int) -> list[u8] or none`). With a bench in use,
+every call of a bus in every file of the program is rewritten by its
+place, after the first check, into a call of `bench.i2c_write`,
+`i2c_read`, `i2c_write_read` or `i2c_answers` with the bus first; so is
+`bench.reset()` (into `bench.i2c_reset()`, which also takes the devices
+off). No runtime holds a device: the same Zeno runs in the interpreter,
+the VM, C, LLVM, with no collector and in `zeno test --build`.
+
+- The checks of the address and the count are the bus's own built-in
+  (`board.bench_i2c_check`), so their words are the same both ways.
+  The bench's own mistakes come from `board.bench_i2c_wrong`, which
+  takes numbers and makes the words in the runtime, so that no build
+  makes text for an error it might not raise (a made string on the way
+  to an error would leak with no collector).
+- An error the bench raises is said at its line in `bench.zeno`, not at
+  the program's call: the call is no longer there. The page says so.
+- A method of a bus taken as a value is refused with a bench: there is
+  no bus to hold it, only the calls, each made the bench's in its
+  place.
+- A device keeps its place for the program's life, as a task does
+  (68.10): with no collector nothing at the top of a file is let go
+  while the program may reach it. A place set again turns the old
+  device off; a function device set again is a new entry, found first.
+- A library part's top-level `let` is now joined only when a function
+  that is joined reaches it, as functions and classes are (59.6). So a
+  bench program with no bus has none of the devices, and its C is the
+  C it had (`tools/same.py`: every program, every way, the same).
+- The bench's functions for the bus are reached when a file of the
+  program spells `i2c`; where the bench is not joined the names reach
+  nothing.
+
+The function device was ruled in on one condition: that a function of
+that type can be kept with no collector without bending the language.
+It can (a field of a class in a list, as a task keeps its function),
+so it came.
+
+### 81.4 On a board: a count, an open, one transfer
+
+```c
+#define ZENO_I2C_BUSES 1
+static void zeno_board_i2c_open(int bus, double hertz);
+static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, size_t sent,
+                                    uint8_t *read, size_t count);
+```
+
+One transfer function, not one per call: every call is a case of it,
+and a header writes the bus's sequence once. `sent` and `count` both 0
+asks whether the device answers. A program with a bus over a header
+without the count stops with Zeno's `#error`, and the rest of the piece
+is under its `#else` (80.3).
+
+A transfer must come back: each wait in a header has a deadline on the
+board's clock, which does not depend on the chip's speed as a count of
+polls would. The LM3S6965's header uses 25 ms, about two hundred bytes
+at 100 kHz, then sends STOP and says false. Two things it does in its
+own way, in its comments and on the page: QEMU's model of the master
+makes no repeated start, so it stops between the halves of a
+`write_read`; and the chip has no "quick command", so `answers()` and a
+write of no bytes read one byte there (an EEPROM's position moves on
+by one). The bench's `answers` moves nothing. QEMU's `tmp105`,
+`at24c-eeprom` (with a drive file, the bytes kept in it) and the
+temperature set over its machine protocol are tried by `tests/i2c.rs`.
+
+### 81.5 The runtimes
+
+Three, as for storage (80.4): `board.rs` with `builtins.rs`, and
+`runtime.c` for C and LLVM. In C a bus is its number. The 13 target
+languages refuse `board` at the import already.
+
+### 81.6 A hint for `board` and `time`
+
+`pin(3)` with no import said only that `pin` is not defined. It now
+says what `clamp` says of `math`: "The module `board` has one: `import
+board`, then write `board.pin`". The bench's built-ins are not named.
+
+### 81.7 `[]` where a built-in wants bytes
+
+`[]` written out where a `list[u8]` is wanted had no kind of its own,
+and matched no built-in's row. The table of such arguments
+(`files.write_bytes`, a port's `write_bytes`, storage's `write`, a
+bus's `write` and `write_read`) gives it that kind in both emitters, as
+a call of the program's own function already did. `xs + []` stays as
+it is: it is not an argument of a built-in.
+
+### 81.8 `port.ended()`
+
+Can no more bytes ever come? On a computer, after the end of what was
+typed or piped in and once every byte before it was read; on a board
+never. It does not wait and takes nothing. `examples/modbus_slave.zeno`
+ended a second after the last byte, which a loaded debug build could
+mistake; it now ends at `port.ended()` once the last frame is served,
+and on a board serves for ever.
+
+### 81.9 Not yet
+
+SPI (QEMU has an SD card and a display on this board's SSI), a ten-bit
+address, a bus on two pins of the program's own, a device answering as
+a slave.

@@ -3225,6 +3225,31 @@ static void zeno_storage_show_erase(int64_t size) {
 }
 
 #endif /* ZENO_STORAGE_PIECE */
+#ifdef ZENO_I2C_PIECE
+/* The I2C buses of the simulated board (decision 81.2): four, and nothing
+ * is on them, so no device ever answers. A program that wants a device
+ * there puts one on with the bench (`bench.i2c_device`), which is then
+ * the whole bus. What each call sent and asked is a line, printed by the
+ * runtime's own functions, which know which call it was. */
+#define ZENO_I2C_BUSES 4
+
+static void zeno_board_i2c_open(int bus, double hertz) {
+    (void)bus;
+    (void)hertz;
+}
+
+static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, size_t sent, uint8_t *read,
+                                    size_t count) {
+    (void)bus;
+    (void)address;
+    (void)send;
+    (void)sent;
+    (void)read;
+    (void)count;
+    return false;
+}
+
+#endif /* ZENO_I2C_PIECE */
 #ifdef ZENO_INTERRUPTS
 /* Nothing is wired to the simulated board, so the only edges an
  * interrupt can count are the ones the program drives itself, on a pin
@@ -4643,6 +4668,30 @@ static int64_t zeno_serial_read_byte(int64_t port) {
 static bool zeno_serial_has_byte(int64_t port) {
     return zeno_board_serial_ready((int)port);
 }
+#ifdef ZENO_SERIAL_ENDED
+
+/* `port.ended()`: can no more bytes ever come (decision 81.8)? On a board
+ * never. On a computer, after the end of what was typed or piped in:
+ * only a read that would not wait is made to find out, and a byte it
+ * finds is put back, as `has_byte` does. */
+static bool zeno_serial_ended(int64_t port) {
+    (void)port;
+#ifndef ZENO_BOARD
+    fflush(stdout);
+    zeno_keyboard_start();
+    if (zeno_keyboard_put_back) return false;
+    if (feof(stdin)) return true;
+    if (!zeno_keyboard_would_not_wait()) return false;
+    int byte = getchar();
+    if (byte == EOF) return true;
+    ungetc(byte, stdin);
+    zeno_keyboard_put_back = true;
+    return false;
+#else
+    return false;
+#endif
+}
+#endif /* ZENO_SERIAL_ENDED */
 #endif /* ZENO_SERIAL_PORTS */
 
 #ifdef ZENO_STORAGE_PIECE
@@ -4787,6 +4836,180 @@ static const char *zeno_str_storage(int64_t size) {
 #endif /* ZENO_STORAGE_BYTES */
 
 #endif /* ZENO_STORAGE_PIECE */
+#ifdef ZENO_I2C_PIECE
+/* ------------------------------------------------------------- I2C buses
+ *
+ * `i2c(0, 100 kHz)`, `bus.write(address, bytes)`, `bus.read(address,
+ * count)`, `bus.write_read(address, bytes, count)` and
+ * `bus.answers(address)`, over the two functions of the board layer for
+ * a bus (see "The board" and docs/i2c.md, decision 81). A bus is its
+ * number. A device that does not answer is `false` or `none`, never an
+ * error: a loose wire is an ordinary day for firmware. Only a program
+ * that opens a bus keeps this part. */
+
+#ifndef ZENO_I2C_BUSES
+#error "this program uses an I2C bus, and the board's header does not say how many it has: #define ZENO_I2C_BUSES and write zeno_board_i2c_open and zeno_board_i2c_transfer (docs/i2c.md)"
+#else
+
+/* An address is seven bits, as a data sheet gives it. */
+static void zeno_i2c_address(int64_t address, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (address < 0 || address > 127) {
+        zeno_fail("ValueError",
+                  zeno_join(2, "an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is ",
+                            zeno_str_int(address)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)address;
+    (void)line;
+    (void)col;
+}
+
+/* How many bytes a transfer reads. */
+static void zeno_i2c_count(int64_t count, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (count < 0 || count > 65535) {
+        zeno_fail("IndexError",
+                  zeno_join(2, "a count of bytes read on an I2C bus is 0 to 65535, and this one is ", zeno_str_int(count)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)count;
+    (void)line;
+    (void)col;
+}
+
+static int64_t zeno_i2c(int64_t bus, double hertz, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (bus < 0 || bus >= ZENO_I2C_BUSES) {
+        zeno_fail("ValueError",
+                  zeno_join(4, "this board has no I2C bus ", zeno_str_int(bus), ". Its buses are 0 to ",
+                            zeno_str_int(ZENO_I2C_BUSES - 1)),
+                  line, col);
+    }
+    if (!(hertz > 0.0)) zeno_fail("ValueError", "the speed of an I2C bus must be above 0 Hz", line, col);
+#endif /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+    zeno_board_i2c_open((int)bus, hertz);
+    return bus;
+}
+
+#ifndef ZENO_BOARD
+/* The simulated board's line for a call: what was sent, what was asked,
+ * and what came back, or that nobody answered. None with a bench. */
+static void zeno_i2c_show(int64_t bus, int64_t address, bool writes, const uint8_t *sent, int64_t count_sent,
+                          bool reads, const uint8_t *got, int64_t count_got, bool answered) {
+#ifdef ZENO_BENCH
+    return;
+#endif /* ZENO_BENCH */
+    printf("i2c %ld", (long)bus);
+    if (writes) {
+        printf(" to 0x%02lx", (unsigned long)address);
+        if (count_sent > 0) printf(":");
+        for (int64_t i = 0; i < count_sent; i++) printf(" %02x", sent[i]);
+    }
+    if (reads) printf("%s from 0x%02lx", writes ? ", then" : "", (unsigned long)address);
+    if (!writes && !reads) printf(" at 0x%02lx", (unsigned long)address);
+    if (!answered) {
+        printf(", no answer");
+    } else if (reads) {
+        printf(":");
+        for (int64_t i = 0; i < count_got; i++) printf(" %02x", got[i]);
+    }
+    printf("\n");
+}
+#endif
+
+/* Sends, then reads into a new list[u8], or NULL for no answer. */
+static zeno_list *zeno_i2c_transfer(int64_t bus, int64_t address, bool writes, zeno_list *bytes, bool reads,
+                                    int64_t count, bool *answered, int line, int col) {
+    zeno_i2c_address(address, line, col);
+    if (reads) zeno_i2c_count(count, line, col);
+    const uint8_t *send = writes ? ZENO_BYTES(bytes) : NULL;
+    size_t sent = writes ? (size_t)bytes->len : 0;
+    zeno_list *got = reads ? zeno_bytes_new(count) : NULL;
+    *answered = zeno_board_i2c_transfer((int)bus, (int)address, send, sent, reads ? ZENO_BYTES(got) : NULL,
+                                        reads ? (size_t)count : 0);
+#ifndef ZENO_BOARD
+    zeno_i2c_show(bus, address, writes, send, (int64_t)sent, reads, reads ? ZENO_BYTES(got) : NULL, count, *answered);
+#endif
+    if (!reads) return NULL;
+    if (!*answered) {
+        zeno_list_drop(got);
+        return NULL;
+    }
+    got->len = count;
+    return got;
+}
+
+static bool zeno_i2c_write(int64_t bus, int64_t address, zeno_list *bytes, int line, int col) {
+    bool answered;
+    zeno_i2c_transfer(bus, address, true, bytes, false, 0, &answered, line, col);
+    return answered;
+}
+
+static zeno_list *zeno_i2c_read(int64_t bus, int64_t address, int64_t count, int line, int col) {
+    bool answered;
+    return zeno_i2c_transfer(bus, address, false, NULL, true, count, &answered, line, col);
+}
+
+static zeno_list *zeno_i2c_write_read(int64_t bus, int64_t address, zeno_list *bytes, int64_t count, int line,
+                                      int col) {
+    bool answered;
+    return zeno_i2c_transfer(bus, address, true, bytes, true, count, &answered, line, col);
+}
+
+static bool zeno_i2c_answers(int64_t bus, int64_t address, int line, int col) {
+    bool answered;
+    zeno_i2c_transfer(bus, address, false, NULL, false, 0, &answered, line, col);
+    return answered;
+}
+
+/* A bus as `print` shows it. */
+static const char *zeno_str_i2c(int64_t bus) {
+    return zeno_join(3, "I2C(", zeno_str_int(bus), ")");
+}
+
+/* For library/bench.zeno, whose bus is the bench's (81.3): the checks a
+ * bus makes, in the same words, and a mistake of the test's. */
+static void zeno_bench_i2c_check(int64_t address, int64_t count, int line, int col) {
+    zeno_i2c_address(address, line, col);
+    zeno_i2c_count(count, line, col);
+}
+
+static void zeno_bench_i2c_wrong(int64_t which, int64_t bus, int64_t address, int64_t given, int64_t asked, int line,
+                                 int col) {
+#ifndef ZENO_MINIMAL
+    static const char hex[] = "0123456789abcdef";
+    char at[5] = {'0', 'x', hex[(address >> 4) & 15], hex[address & 15], 0};
+    const char *device = zeno_join(4, "the bench's device at ", at, " on I2C bus ", zeno_str_int(bus));
+    const char *words;
+    if (which == 0) {
+        words = zeno_join(6, device, " gave ", zeno_str_int(given), given == 1 ? " byte, and " : " bytes, and ",
+                          zeno_str_int(asked), asked == 1 ? " was asked for" : " were asked for");
+    } else if (which == 1) {
+        words = zeno_join(2, device, " is a function of the test, and has no registers to read");
+    } else if (which == 2) {
+        words = zeno_join(4, "there is no device of the bench at ", at, " on I2C bus ", zeno_str_int(bus));
+    } else {
+        words = zeno_join(2, device, " must hold at least one byte");
+    }
+    zeno_fail("ValueError", words, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)which;
+    (void)bus;
+    (void)address;
+    (void)given;
+    (void)asked;
+    (void)line;
+    (void)col;
+}
+
+#endif /* ZENO_I2C_BUSES */
+
+#endif /* ZENO_I2C_PIECE */
 /* ------------------------------------------------------------- Analog pins
  *
  * `analog_pin(0)`, `sensor.voltage()`, `sensor.count()` and

@@ -208,6 +208,109 @@ static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t cou
     for (size_t i = 0; i < count; i++) board_storage[at + i] = bytes[i];
 }
 
+/* ----------------------------------------------------------- The I2C bus */
+
+/* I2C0, its master, on PB2 (clock) and PB3 (data). One transfer is
+ * the address, the bytes sent, then the bytes read; a byte the device
+ * does not take, or an address nobody answers, is false (decision 81.4).
+ *
+ * Two things this chip, or QEMU's model of it, cannot do as the
+ * runtime asks, and what is done instead:
+ *
+ * - QEMU's model of this master does not make a repeated start: a
+ *   START while it holds the bus is not sent. So between the bytes sent
+ *   and the bytes read this sends a STOP and then a fresh START. Most
+ *   sensors keep the register they were told across a STOP; a device
+ *   that needs the repeated start needs a real chip, where the second
+ *   START is made without the STOP by leaving the STOP bit out of the
+ *   last byte sent.
+ * - The master cannot send an address alone (no "quick command": that
+ *   came with the later Tiva parts). So `answers()` and a write of no
+ *   bytes read one byte and let it go. Most devices do not mind; an
+ *   EEPROM's position moves on by one.
+ *
+ * Every wait has a deadline of 25 ms on the board's clock, about two
+ * hundred bytes at 100 kHz. A bus held low that long is not answering:
+ * the transfer is stopped and is false. */
+#define ZENO_I2C_BUSES 1
+
+#define BOARD_CLOCK_I2C BOARD_REGISTER(0x400FE104u)
+#define BOARD_I2C_ADDRESS BOARD_REGISTER(0x40020000u)
+#define BOARD_I2C_CONTROL BOARD_REGISTER(0x40020004u)
+#define BOARD_I2C_DATA BOARD_REGISTER(0x40020008u)
+#define BOARD_I2C_PERIOD BOARD_REGISTER(0x4002000Cu)
+#define BOARD_I2C_MASTER BOARD_REGISTER(0x40020020u)
+#define BOARD_PIN_OPEN_DRAIN(port) BOARD_REGISTER((port) + 0x50Cu)
+/* What is written to BOARD_I2C_CONTROL, and what it reads. */
+#define BOARD_I2C_RUN 0x01u
+#define BOARD_I2C_START 0x02u
+#define BOARD_I2C_STOP 0x04u
+#define BOARD_I2C_ACK 0x08u
+#define BOARD_I2C_BUSY 0x01u
+#define BOARD_I2C_ERROR 0x02u
+#define BOARD_I2C_LOST 0x10u
+
+/* The clock is the processor's over 20 x (1 + the period): six low and
+ * four high, twice. The period is the smallest that is not faster than
+ * asked. */
+static void zeno_board_i2c_open(int bus, double hertz) {
+    (void)bus;
+    uint32_t bit, where = board_pin(10, &bit);
+    BOARD_PIN_OTHER_USE(where) |= bit * 3u;
+    BOARD_PIN_DIGITAL(where) |= bit * 3u;
+    BOARD_PIN_OPEN_DRAIN(where) |= bit * 2u;
+    BOARD_CLOCK_I2C |= 1u << 12;
+    BOARD_I2C_MASTER = 0x10u;
+    double period = (double)BOARD_CLOCK_HZ / (20.0 * hertz) - 1.0;
+    uint32_t whole = period <= 0.0 ? 0u : (uint32_t)period;
+    if ((double)whole < period) whole++;
+    BOARD_I2C_PERIOD = whole > 127u ? 127u : whole;
+}
+
+/* One step of the master: `control` written, then waited on. False if
+ * the device did not answer or the deadline passed; the bus is let go
+ * then, unless another master took it. */
+static bool board_i2c_step(uint32_t control, uint64_t deadline) {
+    BOARD_I2C_CONTROL = control;
+    while (BOARD_I2C_CONTROL & BOARD_I2C_BUSY) {
+        if (zeno_board_micros() > deadline) {
+            BOARD_I2C_CONTROL = BOARD_I2C_STOP;
+            return false;
+        }
+    }
+    uint32_t status = BOARD_I2C_CONTROL;
+    if (status & BOARD_I2C_ERROR) {
+        if (!(status & BOARD_I2C_LOST) && !(control & BOARD_I2C_STOP)) BOARD_I2C_CONTROL = BOARD_I2C_STOP;
+        return false;
+    }
+    return true;
+}
+
+static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, size_t sent, uint8_t *read,
+                                    size_t count) {
+    (void)bus;
+    uint64_t deadline = zeno_board_micros() + 25000u;
+    for (size_t i = 0; i < sent; i++) {
+        BOARD_I2C_ADDRESS = (uint32_t)address << 1;
+        BOARD_I2C_DATA = send[i];
+        uint32_t control = BOARD_I2C_RUN | (i == 0 ? BOARD_I2C_START : 0u) | (i + 1 == sent ? BOARD_I2C_STOP : 0u);
+        if (!board_i2c_step(control, deadline)) return false;
+    }
+    uint8_t ignored;
+    if (sent == 0 && count == 0) {
+        read = &ignored;
+        count = 1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        BOARD_I2C_ADDRESS = ((uint32_t)address << 1) | 1u;
+        uint32_t control = BOARD_I2C_RUN | (i == 0 ? BOARD_I2C_START : 0u) |
+                           (i + 1 == count ? BOARD_I2C_STOP : BOARD_I2C_ACK);
+        if (!board_i2c_step(control, deadline)) return false;
+        read[i] = (uint8_t)BOARD_I2C_DATA;
+    }
+    return true;
+}
+
 /* ------------------------------------------- Printing, reading, stopping */
 
 /* What the program prints goes out of UART0 (startup.c set it up). */

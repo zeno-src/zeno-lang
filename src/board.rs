@@ -25,6 +25,52 @@ pub const SERIALS: i64 = 4;
 /// How many bytes of storage the simulated board keeps (decision 80).
 pub const STORAGE_BYTES: i64 = 65_536;
 
+/// How many I2C buses the simulated board has: 0 to 3. Nothing is on
+/// them (decision 81.2).
+pub const I2C_BUSES: i64 = 4;
+
+/// The words of a mistake of a test with the bench's I2C devices
+/// (decision 81.3): `[case, bus, address, given, asked]`.
+pub fn bench_i2c_words([case, bus, address, given, asked]: [i64; 5]) -> String {
+    let device = format!("the bench's device at 0x{address:02x} on I2C bus {bus}");
+    match case {
+        0 => format!("{device} gave {given} {}, and {asked} {} asked for", bytes(given), if asked == 1 { "was" } else { "were" }),
+        1 => format!("{device} is a function of the test, and has no registers to read"),
+        2 => format!("there is no device of the bench at 0x{address:02x} on I2C bus {bus}"),
+        _ => format!("{device} must hold at least one byte"),
+    }
+}
+
+fn bytes(count: i64) -> &'static str {
+    if count == 1 { "byte" } else { "bytes" }
+}
+
+/// The line the simulated board prints for a transfer on an I2C bus: what
+/// was sent to the device, what was asked of it, and what it answered,
+/// or that it did not (decision 81.2). `writes` and `reads` say which
+/// halves the call has; with neither the address alone was sent.
+pub fn i2c_line(bus: i64, address: i64, writes: Option<&[u8]>, reads: bool, answer: Option<&[u8]>) -> String {
+    let bytes = |bytes: &[u8]| bytes.iter().map(|byte| format!(" {byte:02x}")).collect::<String>();
+    let mut line = format!("i2c {bus}");
+    if let Some(sent) = writes {
+        line += &format!(" to 0x{address:02x}");
+        if !sent.is_empty() {
+            line += &format!(":{}", bytes(sent));
+        }
+    }
+    if reads {
+        line += &format!("{} from 0x{address:02x}", if writes.is_some() { ", then" } else { "" });
+    }
+    if writes.is_none() && !reads {
+        line += &format!(" at 0x{address:02x}");
+    }
+    match answer {
+        Some(got) if reads => line + &format!(":{}", bytes(got)),
+        Some(_) => line,
+        None => line + ", no answer",
+    }
+}
+
 /// How many bits the converter of the simulated board counts with, and
 /// the voltage its largest count stands for (decision 47.3).
 pub const ANALOG_BITS: u32 = 12;

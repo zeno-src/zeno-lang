@@ -929,7 +929,8 @@ pub fn has_method(receiver: &Value, name: &str) -> bool {
         Value::Pin(_) => PIN_METHODS.contains(&name),
         Value::InputPin(_) => matches!(name, "is_high" | "is_low" | "interrupt"),
         Value::Interrupt(_) => name == "wait" || name == "edges",
-        Value::Serial(_) => matches!(name, "write" | "write_bytes" | "read_byte" | "has_byte"),
+        Value::Serial(_) => matches!(name, "write" | "write_bytes" | "read_byte" | "has_byte" | "ended"),
+        Value::I2C(_) => matches!(name, "write" | "read" | "write_read" | "answers"),
         Value::Storage(_) => matches!(name, "read" | "write" | "erase"),
         Value::AnalogPin(_) => name == "voltage" || name == "count",
         Value::PwmPin(_) => name == "duty" || name == "pulse",
@@ -1409,8 +1410,38 @@ pub fn call_method(
                 arity(name, &args, 0, 0, span)?;
                 Ok(Value::Bool(machine.outside().has_byte()))
             }
+            "ended" => {
+                arity(name, &args, 0, 0, span)?;
+                Ok(Value::Bool(machine.outside().ended()))
+            }
             _ => fatal(format!("a serial port has no method `{name}`"), span),
         },
+        // An I2C bus of the simulated board (decision 81): nothing is on
+        // it, so no device answers, and each transfer is a line.
+        Value::I2C(bus) => {
+            let bus = *bus;
+            let takes = match name {
+                "write" | "read" => 2,
+                "write_read" => 3,
+                _ => 1,
+            };
+            arity(name, &args, takes, takes, span)?;
+            let Value::Int(address) = args[0] else { return wrong_type(name, "an int", &args[0], span) };
+            i2c_address(address, span)?;
+            let sent = match name {
+                "write" | "write_read" => Some(byte_list(name, &args[1], span)?),
+                _ => None,
+            };
+            let reads = matches!(name, "read" | "write_read");
+            if reads {
+                let Value::Int(count) = args[takes - 1] else { return wrong_type(name, "an int", &args[takes - 1], span) };
+                i2c_count(count, span)?;
+            }
+            if !crate::board::bench_on() {
+                machine.write_line(&crate::board::i2c_line(bus, address, sent.as_deref(), reads, None));
+            }
+            Ok(if reads { Value::None } else { Value::Bool(false) })
+        }
         // The board's storage (decision 80): what is read and written must
         // lie wholly inside the bytes that were opened.
         Value::Storage(size) => {
@@ -1793,6 +1824,9 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("input_pin", Value::Builtin(Builtin { name: "input_pin", call: input_pin })),
                 ("serial", Value::Builtin(Builtin { name: "serial", call: serial })),
                 ("storage", Value::Builtin(Builtin { name: "storage", call: storage })),
+                ("i2c", Value::Builtin(Builtin { name: "i2c", call: i2c })),
+                ("bench_i2c_check", Value::Builtin(Builtin { name: "bench_i2c_check", call: bench_i2c_check })),
+                ("bench_i2c_wrong", Value::Builtin(Builtin { name: "bench_i2c_wrong", call: bench_i2c_wrong })),
                 ("analog_pin", Value::Builtin(Builtin { name: "analog_pin", call: analog_pin })),
                 ("pwm_pin", Value::Builtin(Builtin { name: "pwm_pin", call: pwm_pin })),
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
@@ -2394,6 +2428,73 @@ fn bench_voltage(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Res
     let steps = board::analog_max() as f64;
     machine.board().bench_count(pin, (volts / top * steps + 0.5) as i64);
     Ok(Value::None)
+}
+
+/// An address on an I2C bus: seven bits, as a data sheet gives it
+/// (decision 81.1). The same words in every build, and from the bench.
+fn i2c_address(address: i64, span: Span) -> Result<()> {
+    if !(0..=127).contains(&address) {
+        return raise("ValueError", format!("an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is {address}"), span);
+    }
+    Ok(())
+}
+
+/// How many bytes a transfer on an I2C bus reads.
+fn i2c_count(count: i64, span: Span) -> Result<()> {
+    if !(0..=65_535).contains(&count) {
+        return raise("IndexError", format!("a count of bytes read on an I2C bus is 0 to 65535, and this one is {count}"), span);
+    }
+    Ok(())
+}
+
+/// `i2c(0, 100 kHz)`: an I2C bus of the board, at that speed (decision
+/// 81.1).
+fn i2c(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("i2c", &args, 2, 2, span)?;
+    let number = match &args[0] {
+        Value::Int(number) if (0..board::I2C_BUSES).contains(number) => *number,
+        Value::Int(number) => {
+            return raise("ValueError", format!("this board has no I2C bus {number}. Its buses are 0 to {}", board::I2C_BUSES - 1), span)
+        }
+        other => return wrong_type("i2c", "an int", other, span),
+    };
+    let hertz = match &args[1] {
+        Value::Quantity(rate, unit) => match crate::units::convert(unit, "Hz") {
+            Some(scale) => scale.apply(*rate),
+            None => return wrong_type("i2c", "a frequency, such as `100 kHz`", &args[1], span),
+        },
+        other => return wrong_type("i2c", "a frequency, such as `100 kHz`", other, span),
+    };
+    if !(hertz > 0.0) {
+        return raise("ValueError", "the speed of an I2C bus must be above 0 Hz".to_string(), span);
+    }
+    Ok(Value::I2C(number))
+}
+
+/// `board.bench_i2c_check(address, count)`: what a bus checks of a call,
+/// for the bench's bus, in the same words.
+fn bench_i2c_check(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_i2c_check", &args, 2, 2, span)?;
+    let (Value::Int(address), Value::Int(count)) = (&args[0], &args[1]) else {
+        return wrong_type("bench_i2c_check", "two ints", &args[0], span);
+    };
+    i2c_address(*address, span)?;
+    i2c_count(*count, span)?;
+    Ok(Value::None)
+}
+
+/// `board.bench_i2c_wrong(case, bus, address, given, asked)`: a
+/// ValueError of the bench's, for a test that asked of it what cannot be
+/// (decision 81.3). The words are made here, from numbers, so that no
+/// build makes text for an error it may not have.
+fn bench_i2c_wrong(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_i2c_wrong", &args, 5, 5, span)?;
+    let mut numbers = [0i64; 5];
+    for (number, arg) in numbers.iter_mut().zip(&args) {
+        let Value::Int(value) = arg else { return wrong_type("bench_i2c_wrong", "an int", arg, span) };
+        *number = *value;
+    }
+    raise("ValueError", crate::board::bench_i2c_words(numbers), span)
 }
 
 /// `board.bench_hold(pin, level)`: the outside holds the pin there.

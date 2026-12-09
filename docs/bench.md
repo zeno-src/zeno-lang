@@ -22,7 +22,10 @@ The reasons for each choice are in chapter 78 of
 | `bench.duty(9)` | the share of the time PWM pin 9 is on, as the program last set it, a `float`; `0.0` for one made and never set |
 | `bench.frequency(9)` | the frequency it was made with, in `Hz` |
 | `bench.advance(1 ms)` | moves the clock on by that much, rounded up to a whole microsecond |
-| `bench.reset()` | undoes what the bench set: analog pins read by their level again, held levels are let go. Never the clock, and never what the program set |
+| `bench.reset()` | undoes what the bench set: analog pins read by their level again, held levels are let go, I2C devices are taken off. Never the clock, and never what the program set |
+| `bench.i2c_device(0, 0x48, [0x19, 0x80])` | a device on I2C bus 0 at that address, which holds these bytes in a row; with the bench in use it is the whole bus ([`i2c.md`](i2c.md)) |
+| `bench.i2c_function(0, 0x48, respond)` | a device that is a function of the test |
+| `bench.i2c_registers(0, 0x48)` | a copy of the bytes a device holds now |
 
 Pins are named by their number, as `analog_pin(0)` and `pwm_pin(9, ..)`
 name them. A time and a voltage may be in any unit of their kind:

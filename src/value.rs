@@ -43,6 +43,9 @@ pub enum Value {
     /// The board's storage, by how many bytes of it were opened:
     /// `storage(64)` (decision 80)
     Storage(i64),
+    /// An I2C bus of the board, by its number: `i2c(0, 100 kHz)`
+    /// (decision 81)
+    I2C(i64),
     /// A pin whose voltage the program reads, by its number: `analog_pin(0)`
     AnalogPin(i64),
     /// A pin that makes a PWM signal, by its number: `pwm_pin(9, 1 kHz)`
@@ -401,6 +404,9 @@ mod keyboard {
         PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Has a read found the end? Then no more can ever come (81.8).
+    static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
     /// Read what the system has, waiting for it if there is none yet,
     /// and keep all of it. `false` at the end.
     fn fill(pending: &mut VecDeque<u8>) -> bool {
@@ -412,8 +418,24 @@ mod keyboard {
                 stdin.consume(count);
                 true
             }
-            _ => false,
+            _ => {
+                ENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+                false
+            }
         }
+    }
+
+    /// Can no more bytes ever come? Only a read that would not wait is
+    /// made to find out, as for `has_byte`, and nothing is taken.
+    pub fn ended() -> bool {
+        let mut pending = pending();
+        if !pending.is_empty() {
+            return false;
+        }
+        if ENDED.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        would_not_wait() && !fill(&mut pending)
     }
 
     pub fn byte() -> Option<u8> {
@@ -597,6 +619,18 @@ impl Outside {
             None => None,
             #[cfg(not(target_arch = "wasm32"))]
             None => keyboard::byte(),
+        }
+    }
+
+    /// Can no more bytes ever come? After the end of what was typed or
+    /// piped in (decision 81.8). It takes nothing.
+    pub fn ended(&mut self) -> bool {
+        match &self.typed {
+            Some(typed) => self.read >= typed.len(),
+            #[cfg(target_arch = "wasm32")]
+            None => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            None => keyboard::ended(),
         }
     }
 
@@ -944,6 +978,7 @@ impl Value {
             Value::InputPin(_) => "an input pin".to_string(),
             Value::Serial(_) => "a serial port".to_string(),
             Value::Storage(_) => "a storage".to_string(),
+            Value::I2C(_) => "an I2C bus".to_string(),
             Value::AnalogPin(_) => "an analog pin".to_string(),
             Value::PwmPin(_) => "a PWM pin".to_string(),
             Value::Ticker(..) => "a ticker".to_string(),
@@ -1111,6 +1146,7 @@ fn equal_other(a: &Value, b: &Value) -> bool {
         (InputPin(a), InputPin(b)) => a == b,
         (Serial(a), Serial(b)) => a == b,
         (Storage(a), Storage(b)) => a == b,
+        (I2C(a), I2C(b)) => a == b,
         (AnalogPin(a), AnalogPin(b)) => a == b,
         (PwmPin(a), PwmPin(b)) => a == b,
         (Ticker(a, _), Ticker(b, _)) => a == b,
@@ -1202,6 +1238,7 @@ impl fmt::Display for Value {
             Value::InputPin(number) => write!(f, "InputPin({number})"),
             Value::Serial(number) => write!(f, "Serial({number})"),
             Value::Storage(size) => write!(f, "Storage({size})"),
+            Value::I2C(number) => write!(f, "I2C({number})"),
             Value::AnalogPin(number) => write!(f, "AnalogPin({number})"),
             Value::PwmPin(number) => write!(f, "PwmPin({number})"),
             Value::Interrupt(number) => write!(f, "Interrupt({number})"),

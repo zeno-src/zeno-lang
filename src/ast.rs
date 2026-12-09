@@ -537,6 +537,51 @@ impl Program {
         self
     }
 
+    /// With the bench in use, each call of an I2C bus's method that the
+    /// checker noted, by its file, line and column, becomes the bench's
+    /// function of that name, given the bus first (decision 81.3):
+    ///
+    /// ```text
+    /// bus.write_read(0x48, [0], 2)   ->   bench.i2c_write_read(bus, 0x48, [0], 2)
+    /// ```
+    ///
+    /// So the bench is the whole bus, in every build, and no runtime
+    /// holds a device. The name made has a place of its own, past any
+    /// column written.
+    pub fn with_buses(mut self, mut buses: HashMap<(usize, usize, usize), String>) -> Program {
+        if buses.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let place = (expr.span.file(), expr.span.line, expr.span.col);
+            let ExprKind::Call { callee, .. } = &mut expr.kind else { return };
+            if matches!(&callee.kind, ExprKind::Name(name) if name == "bench.reset") {
+                if buses.get(&place).is_some_and(|noted| noted == "reset") {
+                    buses.remove(&place);
+                    callee.kind = ExprKind::Name("bench.i2c_reset".to_string());
+                }
+                return;
+            }
+            let ExprKind::Field { name, .. } = &callee.kind else { return };
+            if buses.get(&place) != Some(name) {
+                return;
+            }
+            buses.remove(&place);
+            let ExprKind::Call { callee, args } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a call") };
+            let ExprKind::Field { object, name, .. } = callee.kind else { unreachable!("a method") };
+            let made = Span { line: callee.span.line, col: MADE_COLUMN + callee.span.col * 64 + 1 };
+            let mut given = vec![Arg { name: None, value: *object, at: At::default() }];
+            given.extend(args);
+            expr.kind = ExprKind::Call {
+                callee: Box::new(Expr { kind: ExprKind::Name(format!("bench.i2c_{name}")), span: made }),
+                args: given,
+            };
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
     /// `xs.extend(ys)` becomes a loop of `append` (decision 79.4):
     ///
     /// ```text
