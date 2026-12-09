@@ -216,6 +216,19 @@ worth saving.
 
 `int` is still 64 bits, and still what you get when you write nothing.
 
+**Any size from 1 to 63 bits (0.13.0, decision 72.2).** `u3` is to
+three bits what `u8` is to eight: `u3(n)` checks, `u3.wrap(n)` keeps
+the low bits, `u3.max` is 7, a number written out is checked when the
+program is built, and a sum gives an int. `u1` to `u63`, with no sign;
+`i` sizes other than the three are left for later, and `u64` is the
+type of [`u64.md`](u64.md). A program's own name of that spelling
+wins. A size as a field of a class is kept in the next C type that
+holds it: a `u3` in a `uint8_t`, a `u12` in a `uint16_t`, a `u33` to
+`u63` in a `uint64_t` (LLVM likewise). The six above are the ones each
+target's runtime has by name; the compiler writes the others out for
+the targets as a compare and a raise, or a `&` for `wrap`, so no
+runtime learns a size.
+
 ## The rules
 
 There are four, and the rest of this part is how each is built.

@@ -149,7 +149,7 @@ impl Pointee {
         match name {
             "int" => Some(Pointee::Int),
             "float" => Some(Pointee::Float),
-            _ => ints::width(name).map(Pointee::Sized),
+            _ => ints::width(name).filter(|width| width.in_runtimes()).map(Pointee::Sized),
         }
     }
 
@@ -2415,7 +2415,18 @@ impl Scope {
         if let Some(variable) = self.variables.borrow().get(name) {
             return Some(variable.clone());
         }
-        self.parent.as_ref()?.get(name)
+        match &self.parent {
+            Some(parent) => parent.get(name),
+            // `u3`, `u12`: a size beyond the six is known from the first
+            // time it is named, so that no list of sixty names is offered
+            // where a name is completed (72.2). A program's own wins, in
+            // a scope inside this one.
+            None => {
+                let width = ints::width(name)?;
+                self.declare(width.name, Ty::Builtin(width.name), false);
+                self.get_here(name)
+            }
+        }
     }
 
     fn get_here(&self, name: &str) -> Option<Variable> {
@@ -4336,7 +4347,7 @@ impl Checker {
                     // A register of the board. A class of the program's
                     // own called `Register` was found above.
                     ("Register", [ast::Type::Named { name: size, args, .. }])
-                        if args.is_empty() && ints::width(size).is_some_and(|width| !width.signed) =>
+                        if args.is_empty() && ints::width(size).is_some_and(|width| !width.signed && width.in_runtimes()) =>
                     {
                         ints::width(size).map_or(Ty::Invalid, Ty::Register)
                     }
@@ -9969,7 +9980,7 @@ impl Checker {
                 }
                 self.expect(&arguments[1].ty, &Ty::Int, "the address of a register", arguments[1].span);
                 match &arguments[0].ty {
-                    Ty::Builtin(size) if ints::width(size).is_some_and(|width| !width.signed) => {
+                    Ty::Builtin(size) if ints::width(size).is_some_and(|width| !width.signed && width.in_runtimes()) => {
                         ints::width(size).map_or(Ty::Invalid, Ty::Register)
                     }
                     ty if ty.is_loose() => Ty::Invalid,

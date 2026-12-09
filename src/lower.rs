@@ -1542,6 +1542,27 @@ impl Lowerer {
         })
     }
 
+    /// `u3(n)`: `n` itself, once it is seen to fit, or an OverflowError
+    /// in the words `u8( )` uses. `u3.wrap(n)`: its low bits, `n & 7`.
+    /// The six sizes every runtime has never come here (decision 72.2).
+    fn sized(&mut self, width: crate::ints::Width, wraps: bool, value: Expr, at: usize, out: &mut Vec<Stmt>) -> Expr {
+        let (most, mask) = (width.max(), width.mask());
+        if wraps {
+            return Expr::Rt { name: "bitand", args: vec![value, Expr::Int(mask)], line: at };
+        }
+        let t = self.temp(VarKind::Value);
+        out.push(self.set(t, value));
+        let below = Cond::Test { name: "lt", args: vec![self.read(t), Expr::Int(0)], line: at };
+        let above = Cond::Test { name: "gt", args: vec![self.read(t), Expr::Int(most)], line: at };
+        let shown = Expr::Rt { name: "format", args: vec![self.read(t), Expr::Text(String::new())], line: at };
+        let words = Expr::Str(format!(" does not fit in a {} (0 to {most})", width.name));
+        let message = Expr::Rt { name: "concat", args: vec![Expr::Array(vec![shown, words])], line: at };
+        let error = Expr::CallBuiltin { name: "OverflowError".to_string(), args: vec![message], line: at };
+        let raise = Block { decls: Vec::new(), stmts: vec![Stmt::Raise { value: error, line: at }] };
+        out.push(Stmt::If { condition: Cond::Or(Box::new(below), Box::new(above)), then: raise, otherwise: None });
+        self.read(t)
+    }
+
     /// A name used as a value.
     fn name(&mut self, name: &str, at: usize) -> Expr {
         match self.lookup(name) {
@@ -1603,6 +1624,16 @@ impl Lowerer {
             if !named.is_empty() {
                 out.push(Stmt::Fatal { message: format!("`{name}` does not take a named argument `{}`", names[0]), line: at });
                 return Ok(Expr::None);
+            }
+            // `u3(n)` and `u3.wrap(n)`: a size no runtime has by name is
+            // written out here, for every target (decision 72.2).
+            let (size, wraps) = match name.strip_suffix(".wrap") {
+                Some(size) => (size, true),
+                None => (name.as_str(), false),
+            };
+            if let (Some(width), [value]) = (crate::ints::width(size).filter(|width| !width.in_runtimes()), values.as_slice()) {
+                let value = self.expr(value, out)?;
+                return Ok(self.sized(width, wraps, value, at, out));
             }
             return self.ordered(&values, out, |args| Expr::CallBuiltin { name, args, line: at });
         }
