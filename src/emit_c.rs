@@ -17504,6 +17504,116 @@ print(maybe)
         same_as_interpreter("sizes-own", "class u12 {\n    x: int\n}\nlet u5 = 3\nprint(u12(3).x, u5 + 1, u7(9))\n");
     }
 
+    /// The largest value of each size from 1 to 64 bits, in a packed class
+    /// of each order, the high one with a bool before it so that every
+    /// field crosses its bytes: there and back by `bytes()` (decision 72).
+    fn largest_of_each_size() -> String {
+        let mut classes = String::new();
+        let mut uses = String::new();
+        for bits in 1..=64 {
+            let ty = if bits == 64 { "u64".to_string() } else { format!("u{bits}") };
+            for (order, lead) in [("low first", false), ("high first", true)] {
+                let name = format!("S{bits}{}", if lead { "h" } else { "l" });
+                let pad = (8 - (bits + usize::from(lead)) % 8) % 8;
+                classes += &format!("packed class {name} {order} {{\n");
+                if lead {
+                    classes += "    flag: bool\n";
+                }
+                classes += &format!("    x: {ty}\n");
+                if pad > 0 {
+                    classes += &format!("    spare: u{pad} = 0\n");
+                }
+                classes += "}\n";
+                let flag = if lead { "flag = true, " } else { "" };
+                uses += &format!(
+                    "let o{name} = {name}({flag}x = {ty}.max)\nlet b{name} = {name}.from_bytes(o{name}.bytes())\n\
+                     if b{name} is not none {{\n    print(\"{name}\", b{name}.x == {ty}.max, len(o{name}.bytes()))\n}}\n"
+                );
+            }
+        }
+        classes + &uses
+    }
+
+    /// A packed class (decision 72): the bytes known from outside the
+    /// compiler, each class there and back, in every engine and build;
+    /// what cannot be one is refused in its own words; a list of three
+    /// hundred bytes is a loop, not three hundred lines.
+    #[test]
+    fn a_packed_class_is_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-packed.zeno");
+        let printed = interpreted(source);
+        for known in ["01030000000a\n", "01030000000ac5cd 8\n", "45 69\n", "0000000b 0b000000\n", "fffe123456789abc bc9a78563412feff\n"] {
+            assert!(printed.contains(known), "{known}\n{printed}");
+        }
+        resources_as_interpreter("packed", source);
+        no_collector_as_interpreter("packed", source);
+        let largest = largest_of_each_size();
+        assert_eq!(interpreted(&largest).matches(" true ").count(), 128);
+        resources_as_interpreter("packed-largest", &largest);
+
+        let bytes = |n: usize| {
+            format!(
+                "packed class Big high first {{\n    kind: u8\n    data: list[u8, {n}]\n}}\nvar d: list[u8, {n}] = [0] * {n}\n\
+                 for i in range({n}) {{\n    d[i] = u8.wrap(i * 7)\n}}\nlet big = Big(kind = 1, data = d)\n\
+                 let back = Big.from_bytes(big.bytes())\nif back is not none {{\n    \
+                 print(Big.size, back.data[{n} - 1], back.data == big.data, len(big.bytes()))\n}}\n"
+            )
+        };
+        resources_as_interpreter("packed-300", &bytes(300));
+        let (thirty, three_hundred) = (compile(&bytes(30)).expect("it builds"), compile(&bytes(300)).expect("it builds"));
+        assert!(three_hundred.len() < thirty.len() + 40, "the C grows with the list: {} and {}", thirty.len(), three_hundred.len());
+
+        let fields = "A field of a packed class is a whole number of a size";
+        for (source, at, says) in [
+            ("packed class A low first {\n    x: u5\n}\n", "1:1", "`A` has 5 bits, and a packed class is a whole number of bytes. Write the 3 bits"),
+            ("packed class A low first {\n    x: int\n}\n", "2:5", "`x` is an int, which has no size of its own"),
+            ("packed class A low first {\n    x: float\n}\n", "2:5", "`x` is a float, and a packed class holds no floats"),
+            ("packed class A low first {\n    x: str\n}\n", "2:5", "`x` is a str, whose length is not fixed"),
+            ("packed class A low first {\n    x: list[u8]\n}\n", "2:5", "`x` is a list that can grow"),
+            ("packed class A low first {\n    x: list[u16, 2]\n}\n", "2:5", "`x` is list[u16, 2], and the only list"),
+            ("packed class A low first {\n    x: u8 or none\n}\n", "2:5", "`x` may be `none`"),
+            ("enum K {\n    One\n}\npacked class A low first {\n    x: K\n}\n", "5:5", "`x` is an enum"),
+            ("class P {\n    y: u8\n}\npacked class A low first {\n    x: P\n}\n", "5:5", "`x` is a `P`, which is not a packed class"),
+            ("packed class A low first {\n    f: u3\n    x: list[u8, 2]\n    g: u5\n}\n", "3:5", "`x` begins 3 bits into a byte"),
+            ("packed class A low first {\n    x: u8 = 1 + 2\n}\n", "2:13", "a field of a packed class has no default but a number written out"),
+            ("packed class A low first {\n    x: u8\n    function bytes(self) -> int {\n        return 1\n    }\n}\n", "3:5", "a packed class is given `bytes`"),
+            ("packed class A low first {\n    x: u8\n    y: u16\n}\nprint(A(1, 2).number())\n", "5:7", "`number()` and `A.from_number` are for a packed class of 8, 16, 32 or 64 bits"),
+            ("packed class A low first {\n    x: u8\n    y: u16\n}\nprint(A.from_number(3))\n", "5:7", "`A.from_number` and `number()` are for a packed class of 8, 16, 32 or 64 bits"),
+            ("packed class A low first {\n    b: B\n}\npacked class B low first {\n    a: A\n}\n", "1:1", "the packed class `A` holds itself"),
+            ("packed class A low first {\n}\n", "1:1", "the packed class `A` has no fields"),
+            ("function len(x: int) -> int {\n    return x\n}\npacked class A low first {\n    x: u8\n}\n", "4:1", "this file has a `len` of its own"),
+        ] {
+            let program = crate::modules::testing::load(source).program.expect("it reads");
+            for build in [Build::Ordinary, Build::NoCollector] {
+                let (_, errors, _) = crate::checker::checked(program.clone(), build.rules());
+                let messages: Vec<_> = errors.iter().map(|error| &error.message).collect();
+                assert!(!errors.is_empty(), "{build:?} let it through\n{source}");
+                assert_eq!(crate::modules::testing::place(&program, errors[0].span), format!("test.zeno:{at}"), "{build:?}: {messages:?}");
+                assert!(errors[0].message.starts_with(says), "{build:?}: {}", errors[0].message);
+                // No message of the made code (the rule of part B).
+                for message in &messages {
+                    for word in ["..put", "..at", "zeno_made", "out[", "a function made"] {
+                        assert!(!message.contains(word), "{build:?}: a message of the made code: {message}");
+                    }
+                }
+                if says.starts_with("`x` is") || says.starts_with("`x` may") {
+                    assert!(errors[0].message.contains(fields), "{}", errors[0].message);
+                }
+            }
+        }
+        // What the reader refuses.
+        for (source, says) in [
+            ("packed class A {\n    x: u8\n}\n", "a packed class says the order of its bits after its name"),
+            ("packed class A[T] low first {\n    x: u8\n}\n", "a packed class is not generic"),
+            ("if true {\n    packed class A low first {\n        x: u8\n    }\n}\n", "a packed class is declared at the top of a file"),
+        ] {
+            let error = crate::parser::parse(crate::lexer::lex(source).unwrap()).unwrap_err();
+            assert!(error.message.starts_with(says), "{}", error.message);
+        }
+        // `packed` is still a name anywhere else.
+        same_as_interpreter("packed-a-name", "class packed {\n    x: int\n}\nlet low = packed(3)\nprint(low.x)\n");
+    }
+
     /// No message ever comes from the second check, of the steps a task
     /// function is made into (71.9): what it would find is refused first,
     /// in the words of the lines as written, or the program runs. Each

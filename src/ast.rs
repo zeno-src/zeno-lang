@@ -270,6 +270,7 @@ impl Program {
             private: Vec::new(),
             is: Vec::new(),
             interface: true,
+            packed: None,
         };
         self.statements.insert(0, Stmt { kind: StmtKind::Class(resource), span });
         self
@@ -468,6 +469,47 @@ impl Program {
                 _ => self.statements.push(statement),
             }
         }
+        self
+    }
+
+    /// What the checker made of each packed class (decision 72): its
+    /// methods go into the class, which is a class as any other from
+    /// then on, and its functions after it; `Request.size` becomes the
+    /// number and `Request.from_bytes` the made function's name.
+    pub fn with_packed(
+        mut self,
+        mut made: HashMap<(usize, usize), crate::packed::Made>,
+        names: HashMap<(usize, usize), ExprKind>,
+    ) -> Program {
+        if made.is_empty() {
+            return self;
+        }
+        let statements = std::mem::take(&mut self.statements);
+        for mut statement in statements {
+            let key = (statement.span.line, statement.span.col);
+            match (&mut statement.kind, made.remove(&key)) {
+                (StmtKind::Class(class), Some(made)) => {
+                    class.packed = None;
+                    class.methods.extend(made.methods);
+                    self.statements.push(statement);
+                    self.statements.extend(made.functions);
+                }
+                _ => self.statements.push(statement),
+            }
+        }
+        if names.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            if let Node::Expr(expr) = node {
+                if let Some(kind) = names.get(&(expr.span.line, expr.span.col)) {
+                    if matches!(expr.kind, ExprKind::Field { .. }) {
+                        expr.kind = kind.clone();
+                    }
+                }
+            }
+        };
+        fresh_block(&mut self.statements, &mut visit);
         self
     }
 
@@ -816,6 +858,29 @@ pub struct Class {
     /// class with no fields, whose functions have no bodies: it is a
     /// type that objects of other classes are seen as.
     pub interface: bool,
+    /// `packed class Request high first`: what its bytes are is promised
+    /// (decision 72), in this order.
+    pub packed: Option<Order>,
+}
+
+/// The order of a packed class (decision 72.3): the class is one long
+/// number, and this says where its first field lies in it and which of
+/// its bytes go out first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Order {
+    /// The first field is the lowest bits; the lowest byte goes first.
+    LowFirst,
+    /// The first field is the highest bits; the highest byte goes first.
+    HighFirst,
+}
+
+impl Order {
+    pub fn written(self) -> &'static str {
+        match self {
+            Order::LowFirst => "low first",
+            Order::HighFirst => "high first",
+        }
+    }
 }
 
 impl Function {
@@ -942,6 +1007,12 @@ pub fn visit(block: &mut Block, visit: &mut dyn FnMut(Node)) {
 
 /// Give every function written inside these statements a copy of its own,
 /// and show `visit` each block, statement and expression on the way.
+/// Every node of these statements, and of every block and function inside
+/// them, shown to `visit`, which may change it.
+pub fn visit_statements(block: &mut Block, visit: &mut dyn FnMut(Node)) {
+    fresh_block(block, visit);
+}
+
 fn fresh_block(block: &mut Block, visit: &mut dyn FnMut(Node)) {
     visit(Node::Block(block));
     for statement in block {

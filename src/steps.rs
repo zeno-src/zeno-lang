@@ -353,6 +353,7 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
         private: Vec::new(),
         is: Vec::new(),
         interface: false,
+        packed: None,
     };
 
     // `function blink(period: ms) -> tasks.Task { let made = blink..task(period, 0, 0)
