@@ -92,7 +92,7 @@ error inside the copy. The note names the copy and the line that asked
 for it, as every error inside a copy does:
 
 ```
-error: `x` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over
+error: `x` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: `x.slice(0, len(x))`
  --> keep.zeno:6:12
   |
 6 |     return x
