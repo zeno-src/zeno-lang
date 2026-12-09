@@ -20,6 +20,7 @@ mod bridge_c;
 mod builtins;
 mod bytecode;
 mod checker;
+mod command_line;
 mod convert;
 mod convert_c;
 mod convert_c_lines;
@@ -117,6 +118,8 @@ fn usage() {
     println!("                            files it imports are joined into");
     println!("  zeno bytecode <file.zeno> show the bytecode `zeno run --vm` runs");
     println!("  zeno build <file.zeno>    compile to C, then to a program you can run");
+    println!("  zeno build <file.zeno> -o <name>");
+    println!("                            the same, naming what is built (see -o)");
     println!("  zeno test [file|folder]   run the tests written in a file: each");
     println!("                            `test \"name\" {{ ... }}`. A folder stands for");
     println!("                            the files in it, and no name for this folder");
@@ -134,7 +137,9 @@ fn usage() {
     println!("  zeno repl                 type lines of Zeno, and each runs as it is");
     println!("                            typed, in one program that grows (docs/repl.md)");
     println!("  zeno lsp                  the language server: an editor starts this to");
-    println!("                            show mistakes as you type (docs/lsp.md)");
+    println!("                            show mistakes as you type (docs/lsp.md). It");
+    println!("                            talks over its input and output, and takes");
+    println!("                            --stdio, which some editors add, to say so");
     println!("  zeno playground           write `playground.html`: a page to write Zeno");
     println!("                            programs in and run them, in a browser, with");
     println!("                            nothing installed (docs/playground.md)");
@@ -163,11 +168,17 @@ fn usage() {
     println!("  zeno --help               print this message");
     println!();
     println!("Options:");
+    println!("  Each command takes the options below that name it, before or after its");
+    println!("  file, and refuses any other word that starts with `-`.");
+    println!();
     println!("  --strict                 with check or run: every type must be known");
     println!("                           before the program runs, as firmware needs.");
-    println!("                           `build` always works this way");
+    println!("                           `build` always works this way, and takes the");
+    println!("                           word without it changing anything");
     println!("  --no-collector           with check: check as `build --no-collector`");
     println!("                           would, without building");
+    println!("  --firmware               with check: check as `build --firmware` would,");
+    println!("                           without building");
     println!("  --vm                     with run: compile the program to bytecode and");
     println!("                           run that, in place of walking the syntax tree.");
     println!("                           The program does the same, faster");
@@ -247,6 +258,14 @@ fn usage() {
     println!("                           garbage collector ran. With no collector, a");
     println!("                           write to a block after it was given back");
     println!("                           stops the program (docs/pool-size.md)");
+    println!("  -o <name>                with build: the name of what is built, a path");
+    println!("                           from here: the program, the `.elf` of --board,");
+    println!("                           the page of --web or the file of --target, which");
+    println!("                           then ends as that target's files end. What else");
+    println!("                           is written goes beside it, named from it");
+    println!("                           (`-o build/blink` writes build/blink and");
+    println!("                           build/blink.c). Its folder must be there. Without");
+    println!("                           it, files are named from the program's file, here");
     println!("  --pool <bytes>           with build and --no-collector or --board: the");
     println!("                           size of the pool (32768 when not given)");
     println!("  --text-room <bytes>      with build and --no-collector or --board: the");
@@ -583,7 +602,7 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         before.extend(how.defines.iter().cloned());
         let libraries = declared.iter().filter(|word| !word.starts_with("-Wl,-rpath,")).cloned();
         let after: Vec<String> = libraries.chain(emit_c::LIBRARIES.iter().map(|library| library.to_string())).collect();
-        build_for_board(folder, board, &name, &c_file, &before, &after)?;
+        build_for_board(folder, board, &format!("{name}.elf"), &c_file, &before, &after)?;
         return Some(Tally { tests: 0, failed: 0 });
     }
 
@@ -761,16 +780,16 @@ fn check(path: &str, rules: checker::Rules) -> Option<(Vec<modules::File>, ast::
     }
 }
 
-/// `zeno check --no-collector <file>`: say what `zeno build
-/// --no-collector` would say, and build nothing.
+/// `zeno check --no-collector <file>` and `zeno check --firmware
+/// <file>`: say what `zeno build` would say with the same option, and
+/// build nothing.
 ///
 /// Most of what such a build refuses the checker finds: a type that is
 /// not known, a list with two owners. A few things only the compiler
 /// meets, as it works out where each value is kept (a list of numbers
 /// that may be `none` is one). So this runs the compiler too and throws
 /// the C away. "No errors found" then means the build will go through.
-fn check_no_collector(path: &str) -> Option<()> {
-    let kind = emit_c::Build::NoCollector;
+fn check_built(path: &str, kind: emit_c::Build) -> Option<()> {
     let (files, program) = load(path)?;
     let (program, mut errors, types) = checker::checked(program.without_tests(), kind.rules());
     if errors.is_empty() {
@@ -881,7 +900,15 @@ fn how_built(
 /// `hello.zeno` becomes `hello.c` and `hello`, in the folder you are in. The
 /// C file is kept, because reading it is the best way to see what the
 /// compiler did.
-fn build(path: &str, memory_report: bool, kind: emit_c::Build, options: emit_c::Options, board: Option<&str>, defines: &[String]) -> Option<()> {
+fn build(
+    path: &str,
+    memory_report: bool,
+    kind: emit_c::Build,
+    options: emit_c::Options,
+    board: Option<&str>,
+    defines: &[String],
+    output: Option<&str>,
+) -> Option<()> {
     // A mistake in the board's own file is said before anything is built.
     let board = match board {
         Some(folder) => Some((folder, read_board(folder)?)),
@@ -922,17 +949,23 @@ fn build(path: &str, memory_report: bool, kind: emit_c::Build, options: emit_c::
             return None;
         }
     };
-    let name = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or("program");
+    let (name, program_file) = match board {
+        Some(_) => built_names(path, output, ".elf"),
+        None => built_names(path, output, ""),
+    };
+    let name = name.as_str();
     let c_file = format!("{name}.c");
-    // The C a build writes must not take the place of a file of C the
+    // What a build writes must not take the place of a file of C the
     // program builds with.
-    let same = |arg: &String| fs::canonicalize(arg).ok().is_some_and(|known| fs::canonicalize(&c_file).ok() == Some(known));
-    if declared.iter().any(same) {
-        eprintln!(
-            "zeno: `zeno build` writes the program's C to `{c_file}`, which is a file `c.library` names. \
-             Give one of the two another name"
-        );
-        return None;
+    for written in [&c_file, &program_file] {
+        let same = |arg: &String| fs::canonicalize(arg).ok().is_some_and(|known| fs::canonicalize(written).ok() == Some(known));
+        if declared.iter().any(same) {
+            eprintln!(
+                "zeno: `zeno build` writes `{written}`, which is a file `c.library` names. \
+                 Give one of the two another name"
+            );
+            return None;
+        }
     }
     if let Err(err) = fs::write(&c_file, c) {
         eprintln!("zeno: cannot write `{c_file}`: {err}");
@@ -948,7 +981,7 @@ fn build(path: &str, memory_report: bool, kind: emit_c::Build, options: emit_c::
         // A chip has no loader to be told where a library is.
         let libraries = declared.iter().filter(|word| !word.starts_with("-Wl,-rpath,")).cloned();
         let after: Vec<String> = libraries.chain(emit_c::LIBRARIES.iter().map(|library| library.to_string())).collect();
-        return build_for_board(folder, board, name, &c_file, &before, &after);
+        return build_for_board(folder, board, &program_file, &c_file, &before, &after);
     }
 
     // `CC` is the usual way to say which C compiler to use. With no
@@ -960,7 +993,6 @@ fn build(path: &str, memory_report: bool, kind: emit_c::Build, options: emit_c::
         Ok(named) => vec![named],
         Err(_) => vec!["cc".to_string(), "gcc".to_string(), "clang".to_string()],
     };
-    let program_file = emit_c::program_file(name);
     for compiler in &compilers {
         let mut command = Command::new(compiler);
         if memory_report && !options.minimal {
@@ -1047,8 +1079,7 @@ fn read_board(folder: &str) -> Option<board_build::Board> {
 /// The last step of `zeno build --board`: the board's own compiler makes
 /// `<name>.elf` of the program's C, the board's files and its linker
 /// script, in one command (decision 51).
-fn build_for_board(folder: &str, board: &board_build::Board, name: &str, c_file: &str, before: &[String], after: &[String]) -> Option<()> {
-    let program_file = format!("{name}.elf");
+fn build_for_board(folder: &str, board: &board_build::Board, program_file: &str, c_file: &str, before: &[String], after: &[String]) -> Option<()> {
     let asks = board.asks(Path::new(folder), before, c_file, &program_file, after);
     let compiler = &board.compiler;
     match Command::new(compiler).args(&asks).status() {
@@ -1121,7 +1152,70 @@ fn optimise(options: emit_c::Options) -> Vec<&'static str> {
 
 /// What to type to run the program a build made, in the folder it is in.
 fn how_to_run(name: &str) -> String {
-    if cfg!(windows) { format!(".\\{name}") } else { format!("./{name}") }
+    match Path::new(name).is_absolute() {
+        true => name.to_string(),
+        false if cfg!(windows) => format!(".\\{name}"),
+        false => format!("./{name}"),
+    }
+}
+
+/// The names a build writes: the one it says it built, and the name
+/// the others it writes beside it are made from. Without `-o`, the
+/// file's own name, in the folder `zeno` is run in. With `-o P`, `P` as
+/// written, and the others from `P` without the extension the build
+/// gives (decision 74.3). `extension` is that extension: `.elf` for a
+/// board, and none for a program, which on Windows gets `.exe`, as
+/// `cc -o` gives it there.
+fn built_names(path: &str, output: Option<&str>, extension: &str) -> (String, String) {
+    let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or("program");
+    match (output, extension) {
+        (None, "") => (stem.to_string(), emit_c::program_file(stem)),
+        (None, _) => (stem.to_string(), format!("{stem}{extension}")),
+        (Some(output), "") => match output.strip_suffix(".exe").filter(|_| cfg!(windows)) {
+            Some(name) => (name.to_string(), output.to_string()),
+            None => (output.to_string(), emit_c::program_file(output)),
+        },
+        (Some(output), _) => (output.strip_suffix(extension).unwrap_or(output).to_string(), output.to_string()),
+    }
+}
+
+/// Why `-o` cannot name this, said before anything is built: a folder
+/// that is not there (none is made), the program's own file, a folder
+/// itself, or for `--target` and `--web` a name that does not end as
+/// the file they write must (decision 74.3).
+fn output_refused(path: &str, output: &str, target: Option<&str>, web: bool) -> Option<String> {
+    let named = Path::new(output);
+    if output.ends_with('/') || output.ends_with('\\') || named.is_dir() {
+        return Some(format!("zeno: `-o {output}` names a folder. It names the file to build, e.g. `-o {}`", named.join("app").display()));
+    }
+    if let Some(folder) = named.parent().filter(|folder| !folder.as_os_str().is_empty() && !folder.is_dir()) {
+        return Some(format!(
+            "zeno: `-o {output}` names a file in the folder `{}`, which is not there. Make the folder first",
+            folder.display()
+        ));
+    }
+    let same = output == path || fs::canonicalize(output).ok().is_some_and(|it| fs::canonicalize(path).ok() == Some(it));
+    if same {
+        return Some(format!("zeno: `-o {output}` is the program's own file, which the build reads. Name another file"));
+    }
+    if web && !output.ends_with(".html") {
+        return Some(format!("zeno: `build --web` writes a page, so the name `-o` gives it ends in `.html` (not `{output}`)"));
+    }
+    let target = target?;
+    let (_, extension, _) = TARGETS.iter().find(|(name, _, _)| *name == target)?;
+    if !output.ends_with(&format!(".{extension}")) {
+        return Some(format!(
+            "zeno: `--target {target}` writes a `.{extension}` file, so the name `-o` gives it ends in `.{extension}` (not `{output}`)"
+        ));
+    }
+    let file = named.file_name().and_then(|file| file.to_str()).unwrap_or(output);
+    if target == "go" && (file.starts_with(['_', '.']) || file.ends_with("_test.go")) {
+        return Some(format!(
+            "zeno: `go run` does not run a file named `{file}`: Go leaves out a file whose name begins with `_` or `.`, \
+             and takes one that ends in `_test.go` for tests. Name it another way"
+        ));
+    }
+    None
 }
 
 /// `zeno build --llvm <file>`: compile the program to LLVM IR, then hand
@@ -1130,7 +1224,14 @@ fn how_to_run(name: &str) -> String {
 /// `hello.zeno` becomes `hello.ll`, `hello_runtime.c` and `hello`. The IR
 /// holds the program. The C file is the runtime the program calls for
 /// text, printing and memory, which a C build has pasted in front of it.
-fn build_llvm(path: &str, memory_report: bool, kind: emit_c::Build, options: emit_c::Options, defines: &[String]) -> Option<()> {
+fn build_llvm(
+    path: &str,
+    memory_report: bool,
+    kind: emit_c::Build,
+    options: emit_c::Options,
+    defines: &[String],
+    output: Option<&str>,
+) -> Option<()> {
     let (files, program) = load(path)?;
     let (program, errors, types) = checker::checked(program.without_tests(), kind.rules());
     for error in &errors {
@@ -1149,7 +1250,8 @@ fn build_llvm(path: &str, memory_report: bool, kind: emit_c::Build, options: emi
             return None;
         }
     };
-    let name = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or("program");
+    let (name, program_file) = built_names(path, output, "");
+    let name = name.as_str();
     let (ir_file, runtime_file) = (format!("{name}.ll"), format!("{name}_runtime.c"));
     // The parts of the runtime for input pins and serial ports, only if
     // the program makes one (decisions 45.4 and 46.5).
@@ -1184,7 +1286,6 @@ fn build_llvm(path: &str, memory_report: bool, kind: emit_c::Build, options: emi
         flags.push("-DZENO_MEMORY_REPORT");
     }
     flags.extend(defines.iter().map(String::as_str));
-    let program_file = emit_c::program_file(name);
     flags.extend(["-o", &program_file, &ir_file, &runtime_file]);
     flags.extend(emit_c::LIBRARIES);
     match Command::new(&compiler).args(&flags).status() {
@@ -1356,7 +1457,7 @@ const TARGETS: &[(&str, &str, &str)] =
 /// The program is checked as `zeno run` checks it, and what is written
 /// does what `zeno run` does: each value is a value of the target's
 /// runtime, which is a port of ops.rs and builtins.rs.
-fn build_target(path: &str, target: &str) -> Option<()> {
+fn build_target(path: &str, target: &str, output: Option<&str>) -> Option<()> {
     let Some((_, extension, how)) = TARGETS.iter().find(|(name, _, _)| *name == target) else {
         let names: Vec<String> = TARGETS.iter().map(|(name, _, _)| format!("`{name}`")).collect();
         eprintln!("zeno: there is no target `{target}`. The targets are {}", modules::listed(&names));
@@ -1396,8 +1497,13 @@ fn build_target(path: &str, target: &str) -> Option<()> {
         _ if name.ends_with("_test") => format!("{name}_program"),
         _ => name.to_string(),
     };
-    let name = go_name.as_str();
-    let file = format!("{name}.{extension}");
+    // `-o out/app.py` names the file, and the run line names the rest
+    // from it (`out/app.jar`, `./out/app`).
+    let (name, file) = match output {
+        Some(output) => (output.strip_suffix(&format!(".{extension}")).unwrap_or(output).to_string(), output.to_string()),
+        None => (go_name.clone(), format!("{go_name}.{extension}")),
+    };
+    let name = name.as_str();
     let text = match target {
         // The page written for the program, if there is one, with the
         // program put in it. Building must not write over that page.
@@ -1464,7 +1570,7 @@ fn command_for(how: &str, file: &str, name: &str) -> String {
 /// Rust is written in a folder of its own and left out; what is kept is
 /// the `.wasm` file (decision 24.19).
 fn build_wasm(rust: &str, name: &str, file: &str, how: &str) -> Option<()> {
-    let folder = env::temp_dir().join(format!("zeno-wasm-{}-{name}", std::process::id()));
+    let folder = env::temp_dir().join(format!("zeno-wasm-{}-{}", std::process::id(), name.replace(['/', '\\'], "_")));
     let source = folder.join("program.rs");
     if fs::create_dir_all(&folder).and_then(|_| fs::write(&source, rust)).is_err() {
         eprintln!("zeno: cannot write the Rust for `{file}` in {}", folder.display());
@@ -1503,7 +1609,7 @@ fn build_wasm(rust: &str, name: &str, file: &str, how: &str) -> Option<()> {
 /// If there is a `counter.html` beside `counter.zeno`, that is the page,
 /// and the three are put at its end. If there is none, the page is an
 /// empty one that shows what the program prints.
-fn build_web(path: &str) -> Option<()> {
+fn build_web(path: &str, output: Option<&str>) -> Option<()> {
     // Checked as `zeno run` checks, since the page runs it as `zeno run`
     // does.
     let (files, program) = load(path)?;
@@ -1528,7 +1634,11 @@ fn build_web(path: &str) -> Option<()> {
         Ok(page) => page,
         Err(_) => DEFAULT_PAGE.replace("NAME", name),
     };
-    let html_file = format!("{name}.web.html");
+    let html_file = output.map(str::to_string).unwrap_or_else(|| format!("{name}.web.html"));
+    if output.is_some() && fs::canonicalize(&own_page).ok().is_some_and(|own| fs::canonicalize(&html_file).ok() == Some(own)) {
+        eprintln!("zeno: `-o {html_file}` is the page written for {path}, which the build reads. Name another file");
+        return None;
+    }
     if let Err(err) = fs::write(&html_file, with_program(&page, &files_of(path)?, &wasm)) {
         eprintln!("zeno: cannot write `{html_file}`: {err}");
         return None;
@@ -1697,9 +1807,15 @@ fn main() -> ExitCode {
     // options go before the file.
     let mut arguments = Vec::new();
     if args.first().is_some_and(|command| command == "run") {
-        if let Some(file) = args.iter().skip(1).position(|arg| !arg.starts_with("--")) {
+        if let Some(file) = args.iter().skip(1).position(|arg| !arg.starts_with('-')) {
             arguments = args.split_off(file + 2);
         }
+    }
+    // A word the command does not take is refused before anything is
+    // read or written (decision 74.1).
+    if let Some(why) = command_line::refused(&args) {
+        eprintln!("{why}");
+        return ExitCode::FAILURE;
     }
     // `--strict` may appear anywhere after the command.
     let strict = args.iter().any(|arg| arg == "--strict");
@@ -1745,6 +1861,13 @@ fn main() -> ExitCode {
             None if at < args.len() => Some(args.remove(at)),
             None => Some(String::new()),
         };
+    }
+    // `-o build/blink`: the name of what `zeno build` writes (decision
+    // 74.3). Only `build` takes it, and once, which is checked above.
+    let mut output: Option<String> = None;
+    if let Some(at) = args.iter().position(|arg| arg == "-o") {
+        args.remove(at);
+        output = (at < args.len()).then(|| args.remove(at));
     }
     // `--owned` and `--collector` say how a program frees its memory,
     // over what its `zeno.package` says (docs/memory-modes.md).
@@ -1861,8 +1984,8 @@ fn main() -> ExitCode {
                 "parse" => parse(path),
                 "join" => join(path),
                 "bytecode" => bytecode(path),
-                "check" if no_collector || memory(path) == Some(package::Memory::Owned) => {
-                    check_no_collector(path).map(|_| println!("No errors found."))
+                "check" if no_collector || firmware || memory(path) == Some(package::Memory::Owned) => {
+                    check_built(path, built(path).0).map(|_| println!("No errors found."))
                 }
                 "check" => check(path, checker::Rules { strict, one_owner: false, firmware: false })
                     .map(|_| println!("No errors found.")),
@@ -2075,6 +2198,11 @@ fn main() -> ExitCode {
                 eprintln!("zeno: `build` needs a file, e.g. `zeno build examples/hello.zeno`");
                 return ExitCode::FAILURE;
             };
+            if let Some(why) = output.as_deref().and_then(|output| output_refused(path, output, target.as_deref(), web)) {
+                eprintln!("{why}");
+                return ExitCode::FAILURE;
+            }
+            let output = output.as_deref();
             // A page is not compiled, so the options that say how to
             // compile have nothing to say about it.
             if web && (llvm || memory_report || firmware || no_collector || owned || release || fast || minimal) {
@@ -2096,7 +2224,7 @@ fn main() -> ExitCode {
                     eprintln!("      `--minimal` and `--memory` are for a program compiled to machine code");
                     return ExitCode::FAILURE;
                 }
-                return match build_target(path, target) {
+                return match build_target(path, target, output) {
                     Some(()) => ExitCode::SUCCESS,
                     None => ExitCode::FAILURE,
                 };
@@ -2119,9 +2247,9 @@ fn main() -> ExitCode {
             }
             let defines = sizes.defines();
             let built = match (web, llvm) {
-                (true, _) => build_web(path),
-                (false, true) => build_llvm(path, memory_report, kind, options, &defines),
-                (false, false) => build(path, memory_report, kind, options, board.as_deref(), &defines),
+                (true, _) => build_web(path, output),
+                (false, true) => build_llvm(path, memory_report, kind, options, &defines, output),
+                (false, false) => build(path, memory_report, kind, options, board.as_deref(), &defines, output),
             };
             match built {
                 Some(()) => ExitCode::SUCCESS,
@@ -2341,9 +2469,9 @@ mod tests {
         );
         let at = |name: &str| root.join(name).display().to_string();
         assert!(check(&at("gaps.zeno"), checker::Rules { strict: true, one_owner: true, firmware: true }).is_some());
-        assert!(check_no_collector(&at("gaps.zeno")).is_none());
-        assert!(build(&at("gaps.zeno"), false, emit_c::Build::NoCollector, emit_c::Options::default(), None, &[]).is_none());
-        assert!(check_no_collector(&at("fine.zeno")).is_some());
+        assert!(check_built(&at("gaps.zeno"), emit_c::Build::NoCollector).is_none());
+        assert!(build(&at("gaps.zeno"), false, emit_c::Build::NoCollector, emit_c::Options::default(), None, &[], None).is_none());
+        assert!(check_built(&at("fine.zeno"), emit_c::Build::NoCollector).is_some());
         let _ = fs::remove_dir_all(&root);
     }
 

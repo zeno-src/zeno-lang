@@ -73,7 +73,8 @@ Command & What it does \\
   is typed, checked with every entry before it. It takes no file
   (\hyperref[ch-tools]{The Tools}; new in 0.10) \\
 \verb|zeno lsp| & the language server. An editor starts it, to show
-  mistakes as you type; you do not run it yourself \\
+  mistakes as you type; you do not run it yourself. It takes
+  \verb|--stdio|, which some editors add \\
 \verb|zeno --version| & print the version \\
 \verb|zeno --help| & print the list of commands and options \\
 \bottomrule
@@ -81,7 +82,11 @@ Command & What it does \\
 
 \section{Options}
 
-An option goes after the command and before the file.
+An option goes after the command, before or after the file. A
+command refuses a word it does not take, before it does anything, and
+names the nearest option it has: \verb|zeno build --no-colector x.zeno|
+asks whether \verb|--no-collector| was meant (new in 0.15). For
+\verb|zeno run| the words after the file are the program's own.
 
 \begin{longtable}{llP{6.6cm}}
 \toprule
@@ -90,11 +95,13 @@ Option & With & What it does \\
 \endhead
 \verb|--strict| & \verb|run|, \verb|check| & every type must be known
   before the program runs, as a build needs
-  (\hyperref[ch-types]{Types, Written and Worked Out}). \verb|build| always works so \\
+  (\hyperref[ch-types]{Types, Written and Worked Out}). \verb|build| always works so, and takes the word \\
 \verb|--vm| & \verb|run| & compile to bytecode and run that, in place of
   walking the tree. Same output, about twice as fast \\
 \verb|--no-collector| & \verb|check| & check as
   \verb|build --no-collector| would, without building \\
+\verb|--firmware| & \verb|check| & check as \verb|build --firmware|
+  would, without building (new in 0.15) \\
 \verb|--firmware| & \verb|build| & errors travel as return values, with
   no \verb|setjmp| (\hyperref[ch-firmware]{Firmware}) \\
 \verb|--no-collector| & \verb|build| & no garbage collector and no
@@ -135,6 +142,11 @@ Option & With & What it does \\
 \verb|--target| & \verb|build| & write the program in another language: \verb|js|, \verb|ts|, \verb|html|, \verb|py|, \verb|php|, \verb|go|, \verb|java|, \verb|cs|, \verb|cpp|, \verb|rust| or \verb|wasm| (\hyperref[ch-compiling]{Compiling}; new in 0.5), and since 0.5.2 \verb|lua|, \verb|ruby|, \verb|dart| and \verb|kotlin| \\
 \verb|--memory| & \verb|build| & the program reports, as it ends, how
   much memory it used (\hyperref[ch-memory]{Memory}) \\
+\verb|-o <name>| & \verb|build| & the name of what is built: the
+  program, the \verb|.elf| of \verb|--board|, the page of \verb|--web|
+  or the file of \verb|--target|. The other files go beside it, named
+  from it: \verb|-o build/blink| writes \verb|build/blink| and
+  \verb|build/blink.c|. Its folder must be there (new in 0.15) \\
 \verb|--check| & \verb|format| & change nothing; name the files that are
   not laid out, and fail if there are any \\
 \verb|--package| & \verb|new| & make a package, not a program \\

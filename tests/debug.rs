@@ -244,7 +244,7 @@ fn debug_is_refused_where_it_cannot_be_given() {
         (&["test", "--build", "--llvm", "--debug", "hello.zeno"], "`--llvm` writes LLVM IR in"),
         (&["run", "--debug", "hello.zeno"], "an option of `zeno build` and `zeno test --build`"),
         (&["check", "--debug", "hello.zeno"], "an option of `zeno build` and `zeno test --build`"),
-        (&["test", "--debug", "hello.zeno"], "an option of `zeno build` and `zeno test --build`"),
+        (&["test", "--debug", "hello.zeno"], "`zeno test` takes `--debug` only with `--build`"),
     ] {
         let (done, told) = zeno(&dir, words);
         assert!(!done, "{words:?}");
