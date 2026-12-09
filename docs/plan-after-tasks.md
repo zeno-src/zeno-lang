@@ -218,6 +218,9 @@ bits. It is the next row a board asks for. It is designed when part B
 is accepted, on its own page, and not before: it needs a word on the
 class, and what bytes mean on fifteen targets.
 
+Designed 2026-12-09 on [`plan-layout.md`](plan-layout.md): `packed
+class`, version 0.13.0, decisions chapter 72.
+
 ## Changes to this plan
 
 ### 1. Part B, 2026-12-08: what the tree can hold, and how the loop holds a task function
