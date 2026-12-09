@@ -23550,3 +23550,106 @@ was run.", and `zeno build` "Nothing was built."
 `set_number`; `extend` on a list that is not a place (give it a name
 first); `extend` of a list whose items have one owner, with no
 collector.
+
+## 80. Bytes that outlast a reset
+
+Part J, [`plan-settings.md`](plan-settings.md) ("Part J", and "Ruled,
+2026-12-09 13:45Z"), from the builder's answers in `answers-part-i.md`.
+Version 0.20.0. Found by the same program as chapter 79: the settings
+console of a power supply could change its settings and could not keep
+them, because no part of Zeno reached flash or an EEPROM. The page is
+[`storage.md`](storage.md).
+
+### 80.1 One storage, opened with a size
+
+`from board import storage`, then `storage(n)`: the board's storage, of
+which the program uses the first `n` bytes. A `Storage` has `read(at,
+count)`, `write(at, bytes)`, `erase()` and `size`. It is made as
+`Serial` is: a type found after the program's own names, so a program's
+own `Storage` or `storage` wins, and no word is taken.
+
+- A board has one storage: two `storage(n)` are the same bytes. More
+  than one area, each with its own size, is left until a program needs
+  it.
+- A byte never written reads 255, as erased flash and a new EEPROM do,
+  so a program that checks what it reads has one rule on every board.
+- More than the board keeps, or 0 or fewer, is a `ValueError` at
+  `storage(n)`, as a serial port the board does not have is.
+- A read or a write not wholly inside is an `IndexError`, as an index
+  outside a list is, with the position, the count and the size in its
+  words. In a firmware build it stops the program, as a list's does.
+- `write` compares first and writes only the bytes that differ, in
+  pieces of 32: a cell lasts a counted number of writes, and saving
+  what did not change should cost none. `erase()` is writes of 255 by
+  the same rule.
+- No checksum, no wear levelling, no promise about power lost in the
+  middle of a write: each is a choice a program makes, and a checksum
+  is a few of its lines.
+
+### 80.2 On a computer: the run, or a file named in the environment
+
+The simulated board keeps 65,536 bytes, 255 at the start, for the run.
+It prints a line for each run of bytes a write changes, `storage 2 =
+01 02 03`, and one for an erase, `storage 0 to 63 erased`, beside the
+lines for pins; none with a bench (78.3).
+
+`ZENO_STORAGE=file` keeps them between runs. The environment and not an
+option of `zeno run`, because a built program has no options of
+Zeno's and there should be one way; nothing is written unless it is
+asked for. The file is the bytes, raw, from 0. Not there: 255, made at
+the first write. Shorter: 255 past its end, and a write past its end
+pads with 255 first (on Windows the gap would be zeros, on POSIX a
+hole that reads zeros). Opened in binary, so byte 10 stays one byte. A
+write goes to the file at once. A file that cannot be read or written
+is a `FileError`.
+
+The name is read through `zeno_program_environment`, the one place the
+runtime reads the environment, into a buffer of 4,096 bytes kept by the
+piece, so no heap is used for it. The file is opened with `fopen`, as
+`files` opens one (59.20 holds for both). `--minimal` and the playground
+keep the bytes for the run only: neither reads `ZENO_STORAGE`, and
+`storage.md` says so.
+
+No test sets `ZENO_STORAGE` in its own process: it would reach every
+test running beside it. The tests of the file run `zeno` or the built
+program as a child with the variable in its environment, in a folder of
+their own. The tests that run every example run with none, so the
+interpreter and the VM each start at 255, and the example saves before
+it loads.
+
+### 80.3 On a board: two functions and a count
+
+```c
+#define ZENO_STORAGE_BYTES 256
+static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count);
+static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t count);
+```
+
+The count is `ZENO_STORAGE_BYTES`, as `ZENO_SERIALS` and `ZENO_PINS`
+are counts; `ZENO_STORAGE` is only the environment's name for the file.
+Erasing a page before writing it is the header's business. Only a
+program with storage calls them, so every header there is still builds
+every program without. A program with storage over a header without
+the count stops at the build with Zeno's words from an `#error`, naming
+`ZENO_STORAGE_BYTES` and the two functions, not with the C compiler's.
+
+`boards/lm3s6965evb/board.h` keeps 256 bytes in memory, and says that
+they do not outlast a reset: QEMU does not emulate that chip's flash
+controller. `boards/qemu-cortex-m3` keeps 1,024 the same way. They are
+there so that the path runs on an emulated chip; the test of the
+example saves and loads on the lm3s6965 under QEMU. Real flash comes
+with the UNO Q's header.
+
+### 80.4 The runtimes
+
+Three: `board.rs` with `builtins.rs` (the interpreter, the VM and the
+playground), and `runtime.c` (C and LLVM). The 13 target languages
+refuse `board` at the import already. In C the storage is its size, an
+int: the handle is the board's one storage. A program that uses none
+has the C it had, byte for byte (`tools/same.py`).
+
+### 80.5 Not yet
+
+More than one area; wear levelling; a promise about power lost in the
+middle of a write; Zeno's own words for a header that lacks the serial
+functions (the C compiler's error still says it).

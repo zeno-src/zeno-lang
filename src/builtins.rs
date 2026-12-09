@@ -930,6 +930,7 @@ pub fn has_method(receiver: &Value, name: &str) -> bool {
         Value::InputPin(_) => matches!(name, "is_high" | "is_low" | "interrupt"),
         Value::Interrupt(_) => name == "wait" || name == "edges",
         Value::Serial(_) => matches!(name, "write" | "write_bytes" | "read_byte" | "has_byte"),
+        Value::Storage(_) => matches!(name, "read" | "write" | "erase"),
         Value::AnalogPin(_) => name == "voltage" || name == "count",
         Value::PwmPin(_) => name == "duty" || name == "pulse",
         Value::Ticker(..) => matches!(name, "wait" | "ticks" | "restart"),
@@ -1410,6 +1411,55 @@ pub fn call_method(
             }
             _ => fatal(format!("a serial port has no method `{name}`"), span),
         },
+        // The board's storage (decision 80): what is read and written must
+        // lie wholly inside the bytes that were opened.
+        Value::Storage(size) => {
+            let size = *size;
+            let inside = |at: i64, count: i64, span: Span| -> Result<()> {
+                if at < 0 || count < 0 || at > size || count > size - at {
+                    return raise(
+                        "IndexError",
+                        format!(
+                            "{count} bytes at position {at} are not all inside the storage, which has {size} bytes: 0 to {}",
+                            size - 1
+                        ),
+                        span,
+                    );
+                }
+                Ok(())
+            };
+            match name {
+                "read" => {
+                    arity(name, &args, 2, 2, span)?;
+                    let (Value::Int(at), Value::Int(count)) = (&args[0], &args[1]) else {
+                        return wrong_type("read", "two ints", &args[0], span);
+                    };
+                    inside(*at, *count, span)?;
+                    let bytes = machine.board().storage_read(*at as usize, *count as usize);
+                    Ok(Value::list(bytes.into_iter().map(|byte| Value::Int(i64::from(byte))).collect()))
+                }
+                "write" => {
+                    arity(name, &args, 2, 2, span)?;
+                    let Value::Int(at) = &args[0] else { return wrong_type("write", "an int", &args[0], span) };
+                    let bytes = byte_list("write", &args[1], span)?;
+                    inside(*at, bytes.len() as i64, span)?;
+                    let (lines, wrong) = machine.board().storage_write(*at as usize, &bytes);
+                    for line in &lines {
+                        machine.write_line(line);
+                    }
+                    wrong.map_or(Ok(Value::None), |wrong| file_error(wrong, span))
+                }
+                "erase" => {
+                    arity(name, &args, 0, 0, span)?;
+                    let (line, wrong) = machine.board().storage_erase(size as usize);
+                    if let Some(line) = &line {
+                        machine.write_line(line);
+                    }
+                    wrong.map_or(Ok(Value::None), |wrong| file_error(wrong, span))
+                }
+                _ => fatal(format!("a storage has no method `{name}`"), span),
+            }
+        }
         // `beat.wait()`, `beat.ticks()` and `beat.restart()`, on the
         // clock `now()` reads.
         Value::Ticker(ticker, _) => {
@@ -1741,6 +1791,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("register", Value::Builtin(Builtin { name: "register", call: register })),
                 ("input_pin", Value::Builtin(Builtin { name: "input_pin", call: input_pin })),
                 ("serial", Value::Builtin(Builtin { name: "serial", call: serial })),
+                ("storage", Value::Builtin(Builtin { name: "storage", call: storage })),
                 ("analog_pin", Value::Builtin(Builtin { name: "analog_pin", call: analog_pin })),
                 ("pwm_pin", Value::Builtin(Builtin { name: "pwm_pin", call: pwm_pin })),
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
@@ -2509,6 +2560,30 @@ fn serial(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         other => return wrong_type("serial", "a speed in baud", other, span),
     }
     Ok(Value::Serial(number))
+}
+
+/// `storage(64)`: the board's one storage, of which the program uses
+/// that many bytes (decision 80).
+fn storage(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("storage", &args, 1, 1, span)?;
+    let size = match &args[0] {
+        Value::Int(size) if (1..=board::STORAGE_BYTES).contains(size) => *size,
+        Value::Int(size) => {
+            return raise(
+                "ValueError",
+                format!(
+                    "this board keeps {} bytes, so `storage` opens 1 to that many, and was asked for {size}",
+                    board::STORAGE_BYTES
+                ),
+                span,
+            )
+        }
+        other => return wrong_type("storage", "an int", other, span),
+    };
+    match machine.board().storage_open() {
+        Ok(()) => Ok(Value::Storage(size)),
+        Err(wrong) => file_error(wrong, span),
+    }
 }
 
 /// The bytes of a `list[u8]`.

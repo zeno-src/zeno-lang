@@ -40,6 +40,9 @@ pub enum Value {
     InputPin(i64),
     /// A serial port of the board, by its number: `serial(1, 115200 baud)`
     Serial(i64),
+    /// The board's storage, by how many bytes of it were opened:
+    /// `storage(64)` (decision 80)
+    Storage(i64),
     /// A pin whose voltage the program reads, by its number: `analog_pin(0)`
     AnalogPin(i64),
     /// A pin that makes a PWM signal, by its number: `pwm_pin(9, 1 kHz)`
@@ -940,6 +943,7 @@ impl Value {
             Value::Pin(_) => "a pin".to_string(),
             Value::InputPin(_) => "an input pin".to_string(),
             Value::Serial(_) => "a serial port".to_string(),
+            Value::Storage(_) => "a storage".to_string(),
             Value::AnalogPin(_) => "an analog pin".to_string(),
             Value::PwmPin(_) => "a PWM pin".to_string(),
             Value::Ticker(..) => "a ticker".to_string(),
@@ -1106,6 +1110,7 @@ fn equal_other(a: &Value, b: &Value) -> bool {
         (Pin(a), Pin(b)) => a == b,
         (InputPin(a), InputPin(b)) => a == b,
         (Serial(a), Serial(b)) => a == b,
+        (Storage(a), Storage(b)) => a == b,
         (AnalogPin(a), AnalogPin(b)) => a == b,
         (PwmPin(a), PwmPin(b)) => a == b,
         (Ticker(a, _), Ticker(b, _)) => a == b,
@@ -1196,6 +1201,7 @@ impl fmt::Display for Value {
             Value::Pin(number) => write!(f, "Pin({number})"),
             Value::InputPin(number) => write!(f, "InputPin({number})"),
             Value::Serial(number) => write!(f, "Serial({number})"),
+            Value::Storage(size) => write!(f, "Storage({size})"),
             Value::AnalogPin(number) => write!(f, "AnalogPin({number})"),
             Value::PwmPin(number) => write!(f, "PwmPin({number})"),
             Value::Interrupt(number) => write!(f, "Interrupt({number})"),

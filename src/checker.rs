@@ -102,6 +102,9 @@ pub enum Kind {
     /// A serial port of the board: `serial(1, 115200 baud)`. It is the
     /// port's number (decision 46).
     Serial,
+    /// The board's storage, bytes that outlast a reset: `storage(64)`. It
+    /// is how many bytes the program opened (decision 80).
+    Storage,
     /// A pin whose voltage the program reads: `analog_pin(0)`. It is the
     /// pin's number (decision 47).
     AnalogPin,
@@ -769,6 +772,7 @@ fn plain_kind(ty: &Ty) -> Kind {
         Ty::Pin => Kind::Pin,
         Ty::InputPin => Kind::InputPin,
         Ty::Serial => Kind::Serial,
+        Ty::Storage => Kind::Storage,
         Ty::AnalogPin => Kind::AnalogPin,
         Ty::PwmPin => Kind::PwmPin,
         Ty::Ticker => Kind::Ticker,
@@ -1018,6 +1022,8 @@ enum Ty {
     Pull,
     /// A serial port of the board: `serial(1, 115200 baud)`.
     Serial,
+    /// The board's storage: `storage(64)` (decision 80).
+    Storage,
     /// A pin whose voltage the program reads: `analog_pin(0)`.
     AnalogPin,
     /// A pin that is switched on and off many times a second:
@@ -1330,6 +1336,7 @@ enum Key {
     InputPin,
     Pull,
     Serial,
+    Storage,
     AnalogPin,
     PwmPin,
     Ticker,
@@ -1594,6 +1601,7 @@ impl fmt::Display for Ty {
             Ty::InputPin => write!(f, "InputPin"),
             Ty::Pull => write!(f, "Pull"),
             Ty::Serial => write!(f, "Serial"),
+            Ty::Storage => write!(f, "Storage"),
             Ty::AnalogPin => write!(f, "AnalogPin"),
             Ty::PwmPin => write!(f, "PwmPin"),
             Ty::Ticker => write!(f, "Ticker"),
@@ -1751,6 +1759,7 @@ fn same(a: &Ty, b: &Ty) -> bool {
         | (Ty::InputPin, Ty::InputPin)
         | (Ty::Pull, Ty::Pull)
         | (Ty::Serial, Ty::Serial)
+        | (Ty::Storage, Ty::Storage)
         | (Ty::AnalogPin, Ty::AnalogPin)
         | (Ty::PwmPin, Ty::PwmPin)
         | (Ty::Ticker, Ty::Ticker)
@@ -2623,6 +2632,7 @@ enum Value {
     Ticker,
     AnalogPin,
     Serial,
+    Storage,
     Timer,
     Element,
 }
@@ -2645,6 +2655,7 @@ const VALUE_MEMBERS: &[(Value, &[&str], &[&str], fn() -> Ty)] = &[
     (Value::Ticker, TICKER_METHODS, &["period"], || Ty::Quantity(Rc::from("ms"))),
     (Value::AnalogPin, ANALOG_PIN_METHODS, &["number", "max_count"], || Ty::Int),
     (Value::Serial, SERIAL_METHODS, &["number"], || Ty::Int),
+    (Value::Storage, STORAGE_METHODS, &["size"], || Ty::Int),
     (Value::Timer, &["stop"], &[], || Ty::Invalid),
     (Value::Element, crate::builtins::ELEMENT_METHODS, crate::builtins::ELEMENT_FIELDS, || Ty::Str),
 ];
@@ -2660,6 +2671,7 @@ fn value_row(object: &Ty) -> Option<&'static (Value, &'static [&'static str], &'
         Ty::Ticker => Value::Ticker,
         Ty::AnalogPin => Value::AnalogPin,
         Ty::Serial => Value::Serial,
+        Ty::Storage => Value::Storage,
         Ty::Timer => Value::Timer,
         Ty::Element => Value::Element,
         _ => return None,
@@ -2782,6 +2794,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("board", "pull_up", Ty::Pull),
     ("board", "pull_down", Ty::Pull),
     ("board", "serial", Ty::Builtin("serial")),
+    ("board", "storage", Ty::Builtin("storage")),
     ("board", "analog_pin", Ty::Builtin("analog_pin")),
     ("board", "pwm_pin", Ty::Builtin("pwm_pin")),
     ("board", "ticker", Ty::Builtin("ticker")),
@@ -3926,6 +3939,7 @@ impl Checker {
             Ty::InputPin => Key::InputPin,
             Ty::Pull => Key::Pull,
             Ty::Serial => Key::Serial,
+            Ty::Storage => Key::Storage,
             Ty::AnalogPin => Key::AnalogPin,
             Ty::PwmPin => Key::PwmPin,
             Ty::Ticker => Key::Ticker,
@@ -4005,6 +4019,7 @@ impl Checker {
             Key::InputPin => Ty::InputPin,
             Key::Pull => Ty::Pull,
             Key::Serial => Ty::Serial,
+            Key::Storage => Ty::Storage,
             Key::AnalogPin => Ty::AnalogPin,
             Key::PwmPin => Ty::PwmPin,
             Key::Ticker => Ty::Ticker,
@@ -4501,6 +4516,7 @@ impl Checker {
                         _ if name == "InputPin" => Ty::InputPin,
                         _ if name == "Pull" => Ty::Pull,
                         _ if name == "Serial" => Ty::Serial,
+                        _ if name == "Storage" => Ty::Storage,
                         _ if name == "AnalogPin" => Ty::AnalogPin,
                         _ if name == "PwmPin" => Ty::PwmPin,
                         _ if name == "Ticker" => Ty::Ticker,
@@ -9366,9 +9382,11 @@ impl Checker {
                     // new at each call.
                     self.types.made.insert(expr as *const Expr as usize);
                 }
-                if let (Ty::BuiltinMethod(_, name), Ty::List(_)) = (&callee, &ty) {
-                    if matches!(&**name, "split" | "lines" | "map" | "filter" | "slice" | "keys" | "values") {
-                        // Each of these makes a new list.
+                if let (Ty::BuiltinMethod(receiver, name), Ty::List(_)) = (&callee, &ty) {
+                    // Each of these makes a new list, and so does what is
+                    // read from the board's storage (80.1).
+                    let storage = matches!(**receiver, Ty::Storage) && &**name == "read";
+                    if storage || matches!(&**name, "split" | "lines" | "map" | "filter" | "slice" | "keys" | "values") {
                         self.types.made.insert(expr as *const Expr as usize);
                     }
                 }
@@ -9789,6 +9807,10 @@ impl Checker {
                 format!(
                     "a Serial has no `{name}`. It has `write(text)`, `write_bytes(bytes)`, `read_byte()`, `has_byte()` and `number`"
                 ),
+                span,
+            ),
+            Ty::Storage => self.error(
+                format!("a Storage has no `{name}`. It has `read(at, count)`, `write(at, bytes)`, `erase()` and `size`"),
                 span,
             ),
             Ty::Timer => self.error(format!("a Timer has no `{name}`. It has `stop()`, which calls off what is waiting"), span),
@@ -11163,6 +11185,14 @@ impl Checker {
                 }
                 Ty::AnalogPin
             }
+            // `storage(64)`: the board's storage, of which the program
+            // uses that many bytes (80.1).
+            "storage" => {
+                if self.arity(name, arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Int, "how many bytes of storage", arguments[0].span);
+                }
+                Ty::Storage
+            }
             // `serial(1, 115200 baud)`: a serial port of the board, at
             // that speed (46.1, 46.2).
             "serial" => {
@@ -11394,6 +11424,31 @@ impl Checker {
             (Ty::Serial, _) => {
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Optional(Box::new(Ty::Sized(ints::WIDTHS[0])))
+            }
+            // `memory.read(at, count)`: so many bytes from that position;
+            // `memory.write(at, bytes)`; `memory.erase()` (80.1).
+            (Ty::Storage, "read") => {
+                if self.arity(name, arguments, 2, 2, span) {
+                    self.expect(&arguments[0].ty, &Ty::Int, "the position given to `read`", arguments[0].span);
+                    self.expect(&arguments[1].ty, &Ty::Int, "how many bytes `read` gives", arguments[1].span);
+                }
+                Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])))
+            }
+            (Ty::Storage, "write") => {
+                if self.arity(name, arguments, 2, 2, span) {
+                    self.expect(&arguments[0].ty, &Ty::Int, "the position given to `write`", arguments[0].span);
+                    let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+                    let given = &arguments[1];
+                    let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                    // The storage only looks at the list, as a serial
+                    // port does.
+                    self.expect(&ty.looked_at(), &bytes, "the bytes given to `write`", given.span);
+                }
+                Ty::None
+            }
+            (Ty::Storage, _) => {
+                self.arity(name, arguments, 0, 0, span);
+                Ty::None
             }
             // `button.on("click", pressed)`: the page calls `pressed`
             // with nothing.
@@ -13304,6 +13359,7 @@ const ANALOG_PIN_METHODS: &[&str] = &["voltage", "count"];
 const PWM_PIN_METHODS: &[&str] = &["duty", "pulse"];
 const TICKER_METHODS: &[&str] = &["wait", "ticks", "restart"];
 const SERIAL_METHODS: &[&str] = &["write", "write_bytes", "read_byte", "has_byte"];
+const STORAGE_METHODS: &[&str] = &["read", "write", "erase"];
 const REGISTER_METHODS: &[&str] = &["read", "write"];
 
 /// What is looking at a part of an owner's value, so that the part must
@@ -13774,7 +13830,7 @@ mod tests {
     #[test]
     fn a_value_of_the_board_has_the_names_of_its_row_and_no_others() {
         use super::{value_member, value_row, Ty, VALUE_MEMBERS};
-        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Timer, Ty::Element];
+        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Storage, Ty::Timer, Ty::Element];
         assert_eq!(values.len(), VALUE_MEMBERS.len());
         let names: Vec<&str> = VALUE_MEMBERS.iter().flat_map(|(_, methods, fields, _)| methods.iter().chain(fields.iter()).copied()).collect();
         for value in &values {

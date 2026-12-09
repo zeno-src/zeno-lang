@@ -809,6 +809,8 @@ pub fn field(object: Value, name: &str, span: Span) -> Result {
         },
         // `beat.period`: from one tick to the next, in milliseconds.
         Value::Ticker(_, period) if name == "period" => Ok(Value::Quantity(*period, Rc::from("ms"))),
+        // `memory.size`: how many bytes of storage were opened.
+        Value::Storage(size) if name == "size" => Ok(Value::Int(*size)),
         // `led.number`: which pin this is.
         Value::Pin(number)
         | Value::InputPin(number)

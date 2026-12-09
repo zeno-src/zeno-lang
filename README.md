@@ -95,6 +95,7 @@ Samples, none of them final:
 - [`examples/signal.zeno`](examples/signal.zeno): a traffic light on three pins, as a state machine. It builds for firmware with no collector.
 - [`examples/doorbell.zeno`](examples/doorbell.zeno): a button on an input pin with a pull-up rings a bell, once for each press.
 - [`examples/console.zeno`](examples/console.zeno): a command line over a serial port that drives the LED.
+- [`examples/supply_settings.zeno`](examples/supply_settings.zeno): the settings console of a power supply, which saves its settings in the board's storage with a checksum and loads them after a reset.
 - [`examples/battery.zeno`](examples/battery.zeno): a battery read through a divider on an analog pin, in volts, with the LED on when it is low.
 - [`examples/dimmer.zeno`](examples/dimmer.zeno): a lamp faded up and down and a servo swept, with a PWM signal on two pins.
 - [`examples/steady.zeno`](examples/steady.zeno): a loop that runs at a steady rate on a ticker, and notices the round that took too long.

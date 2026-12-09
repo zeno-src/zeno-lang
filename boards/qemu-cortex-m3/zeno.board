@@ -23,6 +23,10 @@ flags "-ffunction-sections" "-fdata-sections"
 # the clock the POSIX way, and system.c has the two functions for it.
 flags "-D_POSIX_TIMERS=1" "-D_POSIX_MONOTONIC_CLOCK=1"
 
+# The simulated board keeps 65,536 bytes of storage, more than this
+# chip's RAM: here it keeps 1,024 (docs/storage.md).
+flags "-DZENO_STORAGE_BYTES=1024"
+
 # What runs before `main`, and what the C library asks of a system.
 sources "startup.c" "system.c"
 
