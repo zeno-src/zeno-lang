@@ -1,0 +1,280 @@
+\chapter{Tasks That Take Turns}\label{ch-tasks}
+
+Firmware does several jobs at once by taking turns. A loop looks at
+each job, does the ones that are due, and sleeps when none is.
+\verb|import tasks| is that loop, written once (new in 0.11). A task
+is a function of the program together with what it waits for: a time,
+a queue with something in it, or edges that a pin's interrupt counted.
+\verb|tasks.run()| calls each task that is due, one at a time.
+
+One thing runs at a time, and it runs until it returns. Nothing starts
+in the middle of anything else, so nothing is shared at the same
+moment: there is no lock and no \verb|volatile| to learn about. The
+price is that a task that never returns, or sleeps, keeps every other
+task waiting. A task does a little and returns.
+
+\section{Every so often, and once}
+
+\begin{zeno}[file=blink.zeno]
+import tasks
+from board import led
+
+var count = 0
+
+function blink() {
+    led.toggle()
+    count += 1
+    if count == 4 {
+        tasks.current().stop()
+    }
+}
+
+function hello() {
+    print("hello, between two blinks")
+}
+
+tasks.every(20 ms, blink)
+tasks.after(50 ms, hello)
+tasks.run()
+print("the loop ended")
+\end{zeno}
+
+\verb|tasks.every(period, do)| calls \verb|do| that often, the first
+time one period from now. \verb|tasks.after(delay, do)| calls it once.
+The time has a unit and comes first, as in \verb|sleep|.
+\verb|tasks.current()| is the task that is running, and
+\verb|stop()| keeps it from being called again. \verb|tasks.run()|
+returns when \verb|tasks.stop()| is called, or when no task is left
+that can ever be due, as here.
+
+\section{Queues between tasks}
+
+A task that measures and a task that shows what was measured run at
+different rates. A queue holds what one has made until the other takes
+it:
+
+\begin{zeno}[file=queue.zeno]
+import tasks
+
+let readings: tasks.Queue[int] = tasks.queue(4)
+var made = 0
+
+function measure() {
+    made += 1
+    if not readings.put(made * 10) {
+        print("full at", made * 10)
+    }
+    if made == 6 {
+        tasks.current().stop()
+    }
+}
+
+function show() {
+    let reading = readings.get()
+    if reading is not none {
+        print("reading", reading)
+    }
+    if made >= 6 and readings.count() == 0 {
+        tasks.stop()
+    }
+}
+
+tasks.every(2 ms, measure)
+tasks.every(5 ms, show)
+tasks.run()
+\end{zeno}
+
+\verb|put| answers \verb|false| on a full queue and puts nothing:
+nothing grows. \verb|get| gives the oldest item, or \verb|none|. The
+queue is a \verb|let| at the top of the file, where both tasks reach
+it. This is the firmware way, and it works in every build, with no
+collector too.
+
+Where there is a collector, \verb|tasks.when(queue, do)| calls
+\verb|do| with each item as soon as the loop gets to it. A build with
+no collector refuses it at the call: the program holds the queue to
+put into it, and the loop would hold it too, and there a value has
+one owner.
+
+\section{Edges from an interrupt}
+
+\verb|tasks.when_edge(interrupt, do)| calls \verb|do| with the number
+of edges that came, in the loop and never inside the interrupt
+(\hyperref[ch-board]{The Board}). A button bounces, so one press is
+several edges a few milliseconds apart. A task made once and started
+again at each edge runs once, after the last one:
+
+\begin{zenofrag}[file=button.zeno]
+import tasks
+from board import input_pin, pull_up, falling
+
+let button = input_pin(2, pull_up).interrupt(falling)
+
+function settled() {
+    print("pressed")
+}
+
+let quiet = tasks.after(20 ms, settled)
+quiet.stop()
+
+function bounced(edges: int) {
+    quiet.start()
+}
+
+tasks.when_edge(button, bounced)
+tasks.run()
+\end{zenofrag}
+
+A task that is made is never given back, in any build: its place in
+the loop's list stays when it stops. So make the tasks once, at the
+top, and start them again. A program that made a task for every press
+would grow until its memory ran out.
+
+\section{A task that waits}
+
+A job that is a sequence in time is easier to read in one function
+than split over several tasks: on, wait, off, wait; or read, wait for
+the button, act. Write \verb|task| before \verb|function|, and
+\verb|wait| where the job waits (new in 0.12):
+
+\begin{zeno}[file=waits.zeno]
+import tasks
+from board import led
+
+task function blink(period: ms, times: int) {
+    for turn in range(times) {
+        led.on()
+        wait period
+        led.off()
+        wait period
+    }
+    print("blinked", times, "times")
+}
+
+var ready = false
+
+task function waiter() {
+    wait until ready
+    print("ready, and on my way")
+}
+
+task function starter() {
+    wait 25 ms
+    ready = true
+}
+
+blink(10 ms, 2)
+waiter()
+starter()
+tasks.run()
+\end{zeno}
+
+A call of a task function runs none of it. It makes the task, a
+\verb|tasks.Task|, and the loop runs it. \verb|wait 10 ms| gives the
+other tasks their turns, and the task goes on after the time, counted
+from the clock at the \verb|wait|. \verb|wait until ready| gives turns
+until the condition is true. Each \verb|wait| gives the others a turn,
+even \verb|wait 0 ms|. The lines printed do not depend on how fast the
+machine is, only on the order of the waits.
+
+\subsection{What a task keeps across a wait}
+
+The compiler makes each task function into steps on the same loop,
+before any engine or build sees it. What the task needs after a
+\verb|wait| is kept between the steps:
+\begin{itemize}
+\item its parameters, and numbers, sized numbers, quantities,
+  \verb|bool|, \verb|str|, lists, dicts and \verb|or none| of these;
+  with no collector, only numbers, texts, \verb|bool| and
+  \verb|or none| of these;
+\item not an object, a pin or a function declared inside: make it a
+  parameter, or a \verb|let| at the top of the file.
+\end{itemize}
+
+\verb|wait| stands in the task function's own lines: not in a
+function it calls, not inside \verb|try|, and in a \verb|for| only
+over \verb|range|. A test for \verb|none| holds until the next
+\verb|wait|. After the wait the value may have changed, so a use as
+if it were tested is refused, with that reason:
+
+\begin{zeno}[file=tested.zeno, fails=yes]
+import tasks
+
+var latest: int or none = 5
+
+task function show() {
+    if latest is not none {
+        wait 1 ms
+        let sure: int = latest
+        print(sure)
+    }
+}
+
+show()
+tasks.run()
+\end{zeno}
+
+Copy the value into a \verb|let| before the \verb|wait|, or test it
+again after it. \verb|task|, \verb|wait| and \verb|until| are not
+taken: a program's own variables of those names mean what they meant.
+
+\begin{why}
+A task function is a state machine that the compiler writes, with a
+case for each piece between two waits. Written as steps on
+\verb|tasks|, it needs no stack of its own, so it runs the same on a
+board with 2~KB of RAM as under \verb|zeno run|. What a task keeps is
+a field of the machine, and a test for \verb|none| is not carried
+across a \verb|wait| because another task may run in between.
+(Decisions 71.1 to 71.10.)
+\end{why}
+
+\section{The order, and a task that is late}
+
+\begin{itemize}
+\item Tasks that are due together run in the order they were made.
+\item A pass of the loop looks at the tasks that were there when it
+  began. A task made during a pass is first looked at in the next.
+\item A task that is late runs once. \verb|every| is due again one
+  period after it was last due, or at the next such moment still to
+  come. A loop that was held up does not run a task five times in a
+  row to catch up.
+\item When nothing is due, \verb|tasks.run()| sleeps until the next
+  time something is, and at most \verb|1 ms| while a task waits for
+  edges or a condition.
+\end{itemize}
+
+A period of \verb|0 ms| or less, a delay below \verb|0 ms|,
+\verb|tasks.current()| outside a task and \verb|tasks.run()| inside
+one have no meaning, and end the program with a message that says what
+was asked.
+
+\section{Where it runs}
+
+Everywhere a program runs: \verb|zeno run|, every build of
+\verb|zeno build|, a board, and every \verb|--target| but a page, which
+has a loop of its own (\verb|web.every|). \verb|tasks| is written in
+Zeno, in \verb|library/tasks.zeno|, and only what a program uses is
+put into it.
+
+\begin{summary}
+\verb|import tasks| is the loop of firmware written once:
+\verb|every|, \verb|after|, \verb|when_edge| and, with a collector,
+\verb|when| make tasks; \verb|tasks.run()| calls each that is due, one
+at a time, until \verb|tasks.stop()|. Queues carry values between
+tasks and never grow. A \verb|task function| waits in the middle with
+\verb|wait 5 ms| or \verb|wait until ready|, and each wait gives the
+other tasks their turns. Tasks are made once and started again.
+\end{summary}
+
+\begin{tryit}
+\begin{enumerate}
+\item Add a third task to \verb|blink.zeno| that prints the count
+  every 30 ms. In which order do the lines come, and why?
+\item Make the queue of \verb|queue.zeno| hold two items. What is
+  printed now?
+\item Write a traffic light as one task function: red, wait, green,
+  wait, amber, wait, three times round.
+\item Put a \verb|wait| inside a function that a task function calls,
+  and read what the checker says.
+\end{enumerate}
+\end{tryit}
