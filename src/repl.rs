@@ -295,7 +295,11 @@ impl Repl {
             .collect();
         let is_new = |statement: &Stmt| {
             statement.span.file() == 0
-                && matches!(joined.origins.get(statement.span.line_in_file() - 1), Some(Origin::Entry { entry, .. }) if *entry == new)
+                // A statement the checker wrote in has no line of its own (0).
+                && matches!(
+                    statement.span.line_in_file().checked_sub(1).and_then(|line| joined.origins.get(line)),
+                    Some(Origin::Entry { entry, .. }) if *entry == new
+                )
         };
         let mut statements: Vec<Stmt> = top.iter().filter(|statement| is_new(statement) && matches!(statement.kind, StmtKind::Import { .. })).cloned().collect();
         statements.extend(innermost(&program.statements, &joined.opens).into_iter().filter(|statement| is_new(statement) && !matches!(statement.kind, StmtKind::Import { .. })));
@@ -390,7 +394,7 @@ impl Repl {
         // The order `Entries::enter` counted in, and where each statement
         // begins in the entry.
         let order: Vec<&Stmt> = statements.iter().filter(|statement| !matches!(statement.kind, StmtKind::Scoped { .. })).collect();
-        let line_of = |statement: &Stmt| match joined.origins.get(statement.span.line_in_file() - 1) {
+        let line_of = |statement: &Stmt| match statement.span.line_in_file().checked_sub(1).and_then(|line| joined.origins.get(line)) {
             Some(Origin::Entry { line, .. }) => *line,
             _ => 1,
         };
