@@ -9209,6 +9209,9 @@ impl Checker {
                         format!("a method of a value that has one owner cannot be kept as a value. Call it here: `.{name}(...)`"),
                         span,
                     ),
+                    // `State.Off` is a case of the enum, not a value kept
+                    // in an object: it is the same as the bare `Off`.
+                    ty if matches!(object, Ty::Enum(_)) => ty,
                     // An owned value in a field stays where it is. This
                     // is a look at it.
                     ty if ty.is_owned() => lent(&ty),

@@ -23193,3 +23193,26 @@ in `tasks.md`; no second way into the cut.
 in sixteen runtimes. `read_line`, a timeout on `read_byte`, many bytes
 at once (46.7); a second serial port on a computer that is not the
 terminal.
+
+## 77. An enum that carries only numbers is copied like a number
+
+Part G, [`plan-state-and-bench.md`](plan-state-and-bench.md) with its
+Changes, from the builder's answers in
+[`plan-state-answers.md`](plan-state-answers.md). Version 0.17.0.
+Found by writing a program, not from a list: the control loop of a buck
+converter, whose state machine (Off, SoftStart, Running, Fault) could
+not be written with no collector.
+
+### 77.1 `State.Off` is the case `Off`
+
+With no collector, for an enum some of whose cases carry values, a
+value of the enum has one owner, and a field read out of an object
+that owns its value is a look at it, which cannot be kept. `State.Off`
+is written as a field and was read as one: `var state = State.Off` was
+refused, where `var state = Off` was taken. A case reached through its
+enum's name is not in any object. The checker now gives it as it gives
+the bare name, in every build. Nothing that built before builds
+differently (`tools/same.py`: all 7650 the same); the test
+`with_no_collector_an_enum_value_that_carries_values_has_one_owner`
+runs it with no collector against `zeno run`.
+

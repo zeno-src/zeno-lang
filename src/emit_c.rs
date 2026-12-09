@@ -15925,7 +15925,36 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
         no_collector_as_interpreter("enum-values", ENUM_VALUES);
         no_collector_as_interpreter("enum-exits", ENUM_EXITS);
         no_collector_as_interpreter("commands", include_str!("../examples/commands.zeno"));
+        no_collector_as_interpreter("enum-named", ENUM_NAMED);
     }
+
+    /// A case written with its enum's name, `State.Off`, is the case,
+    /// as the bare `Off` is: with no collector it was read as a value
+    /// taken out of an object, and refused.
+    const ENUM_NAMED: &str = r##"enum State {
+    Off
+    Fault(code: int)
+}
+var state = State.Off
+function show(s: State) { print("show", s) }
+function main() {
+    let s = State.Off
+    print(s, State.Off, Off)
+    show(State.Off)
+    var many: list[State] = [State.Off, State.Fault(1), Off]
+    many.append(State.Off)
+    print(many)
+    var now = State.Off
+    now = State.Fault(9)
+    print(now == State.Fault(9), now == State.Off)
+    match State.Off {
+        case Off { print("off") }
+        case Fault(c) { print(c) }
+    }
+}
+main()
+print(state)
+"##;
 
     /// `match` on values that may be `none`: an object, a number, an enum
     /// value and a text, each with a `case none` first.
