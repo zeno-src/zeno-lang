@@ -382,18 +382,22 @@ function run() {
             var timed = false
             var edges = false
             var soonest = 0 ms
-            for entry in entries {
-                if not entry.stopped and entry.waiting.waits() {
+            # By index, as above: a `for` over the list would copy it on
+            # every pass that waits, and the loop makes nothing new.
+            var each = 0
+            while each < len(entries) {
+                if not entries[each].stopped and entries[each].waiting.waits() {
                     waits = true
-                    if entry.waiting.timed() {
-                        if not timed or entry.waiting.at() < soonest {
-                            soonest = entry.waiting.at()
+                    if entries[each].waiting.timed() {
+                        if not timed or entries[each].waiting.at() < soonest {
+                            soonest = entries[each].waiting.at()
                         }
                         timed = true
                     } else {
                         edges = true
                     }
                 }
+                each = each + 1
             }
             if not waits {
                 stopping = true
