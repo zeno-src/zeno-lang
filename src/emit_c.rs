@@ -17381,6 +17381,12 @@ print(maybe)
             ("import tasks\ntask function f() {\n    try {\n        wait 5 ms\n    } except {\n    }\n}\n", "4:9", "a `wait` cannot stand inside `try`"),
             ("import tasks\ntask function f() {\n    for x in [1, 2] {\n        wait 5 ms\n    }\n}\n", "4:9", "a `wait` can stand in a `for` over `range(stop)`"),
             ("import tasks\ntask function f() {\n    for i in range(0, 9, 2) {\n        wait 5 ms\n    }\n}\n", "4:9", "a `wait` can stand in a `for` over `range(stop)`"),
+            // A program's own `range` is not Zeno's (71.4).
+            (
+                "import tasks\nfunction range(n: int) -> list[str] {\n    return [\"a\"]\n}\ntask function f() {\n    for x in range(7) {\n        wait 0 ms\n        print(x)\n    }\n}\n",
+                "7:9",
+                "a `wait` can stand in a `for` over `range(stop)`",
+            ),
             ("import tasks\ntask function f() {\n    unsafe {\n        wait 5 ms\n    }\n}\n", "4:9", "a `wait` cannot stand inside `unsafe { }`"),
             ("import tasks\ntask function f() {\n    wait 5\n}\n", "3:10", "after `wait` comes a time"),
             ("import tasks\ntask function f() {\n    wait 1 s\n}\n", "3:10", "after `wait` comes a time"),
