@@ -1,0 +1,19 @@
+# hello.zeno: the first words from the Arduino UNO Q's microcontroller.
+#
+#     zeno build --board boards/arduino-uno-q examples/uno-q/hello.zeno
+#
+# Once a second it prints a line and turns the green LED on or off.
+# The lines come out on the board's Linux side, in /dev/ttyHS1, at
+# 115200 baud (docs/board-uno-q.md). It says hello again and again so
+# that the terminal can be opened at any time.
+
+from board import led
+from time import sleep
+
+var count = 1
+while true {
+    print(f"Hello from Zeno on the UNO Q, {count}")
+    led.toggle()
+    count += 1
+    sleep(1000 ms)
+}

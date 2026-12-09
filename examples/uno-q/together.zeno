@@ -1,0 +1,33 @@
+# together.zeno: two things at once on the UNO Q's microcontroller.
+#
+#     zeno build --board boards/arduino-uno-q examples/uno-q/together.zeno
+#
+# The green LED blinks four times a second, and once a second a line
+# says how long the board has been running. Neither waits for the
+# other: the loop of `tasks` runs each when its time comes
+# (docs/tasks.md).
+
+import tasks
+from board import led
+
+task function blink() {
+    while true {
+        led.on()
+        wait 125 ms
+        led.off()
+        wait 125 ms
+    }
+}
+
+task function report() {
+    var seconds = 0
+    while true {
+        wait 1000 ms
+        seconds += 1
+        print(f"running for {seconds} s")
+    }
+}
+
+blink()
+report()
+tasks.run()
