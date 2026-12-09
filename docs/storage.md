@@ -47,12 +47,15 @@ index outside a list is:
 
 ```
 IndexError: 4 bytes at position 6 are not all inside the storage, which has 8 bytes: 0 to 7
+IndexError: 1 byte at position 8 is not inside the storage, which has 8 bytes: 0 to 7
+IndexError: a count of bytes is 0 or more, and this one is -1
 ```
 
 `write` reads first and writes only the bytes that differ. A cell of
 flash or an EEPROM lasts a counted number of writes, and saving
 settings that did not change costs none. `erase()` is writes of 255,
-and the same holds.
+and the same holds: only the bytes that are not 255 already are
+written.
 
 There is no checksum, no wear levelling, and no promise about power
 lost in the middle of a write. A checksum is a few lines of the
@@ -62,7 +65,7 @@ program; the example has one.
 
 The simulated board keeps the bytes for the run, all 255 at the start.
 It prints a line for each run of bytes a write changes, and one for an
-erase, as it does for a pin that changes:
+erase that changed something, as it does for a pin that changes:
 
 ```
 storage 2 = 01 02 03
@@ -111,7 +114,8 @@ where the chip needs it, is the header's business.
 
 Only a program with storage calls them, so a header written without
 them still builds every program that has none. A program with storage
-over a header without `ZENO_STORAGE_BYTES` stops at the build:
+over a header without `ZENO_STORAGE_BYTES` stops at the build, with this
+one error and none of the C compiler's after it:
 
 ```
 #error "this program keeps bytes with `storage`, and the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES and write zeno_board_storage_read and zeno_board_storage_write (docs/storage.md)"

@@ -1416,15 +1416,16 @@ pub fn call_method(
         Value::Storage(size) => {
             let size = *size;
             let inside = |at: i64, count: i64, span: Span| -> Result<()> {
-                if at < 0 || count < 0 || at > size || count > size - at {
-                    return raise(
-                        "IndexError",
-                        format!(
-                            "{count} bytes at position {at} are not all inside the storage, which has {size} bytes: 0 to {}",
-                            size - 1
-                        ),
-                        span,
-                    );
+                if count < 0 {
+                    return raise("IndexError", format!("a count of bytes is 0 or more, and this one is {count}"), span);
+                }
+                if at < 0 || at > size || count > size - at {
+                    let what = match count {
+                        0 => format!("position {at} is not inside"),
+                        1 => format!("1 byte at position {at} is not inside"),
+                        _ => format!("{count} bytes at position {at} are not all inside"),
+                    };
+                    return raise("IndexError", format!("{what} the storage, which has {size} bytes: 0 to {}", size - 1), span);
                 }
                 Ok(())
             };

@@ -23237,7 +23237,7 @@ print("done")
             format!(
                 "Storage(64) 64 Storage(64) true\n[255, 255, 255, 255] 0\nstorage 2 = 01 02\nstorage 5 = 03\nstorage 3 = 09\n\
                  [255, 255, 1, 9, 255, 3, 255, 255]\nstorage 10 = 05 06\n[255, 255, 5, 6]\nstorage 20 ={zeros}\n\
-                 [0, 0, 255, 255, 255, 255]\nstorage 0 to 63 erased\nstorage 0 to 63 erased\ntrue\nnone\n64\n"
+                 [0, 0, 255, 255, 255, 255]\nstorage 0 to 63 erased\ntrue\nnone\n64\n"
             )
         );
         same_as_interpreter("storage", STORAGE);
@@ -23249,13 +23249,17 @@ print("done")
              try {\n    storage(65537)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
              try {\n    memory.read(6, 3)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
              try {\n    memory.write(-1, [1])\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    memory.read(9, 0)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    memory.read(0, -1)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
              print(memory.read(0, 1))\n";
         let printed = interpreted(refused);
         assert!(printed.starts_with(
             "no: this board keeps 65536 bytes, so `storage` opens 1 to that many, and was asked for 0\n\
              no: this board keeps 65536 bytes, so `storage` opens 1 to that many, and was asked for 65537\n\
              no: 3 bytes at position 6 are not all inside the storage, which has 8 bytes: 0 to 7\n\
-             no: 1 bytes at position -1 are not all inside the storage, which has 8 bytes: 0 to 7\n[255]\n"
+             no: 1 byte at position -1 is not inside the storage, which has 8 bytes: 0 to 7\n\
+             no: position 9 is not inside the storage, which has 8 bytes: 0 to 7\n\
+             no: a count of bytes is 0 or more, and this one is -1\n[255]\n"
         ), "{printed}");
         same_as_interpreter("storage-refused", refused);
         same_as_interpreter("storage-outside", "from board import storage\nlet memory = storage(8)\nmemory.write(8, [1])\n");
@@ -23270,8 +23274,9 @@ print("done")
 
     /// A board of its own with 8 bytes of storage, which says what it is
     /// asked: the runtime reads before it writes, and writes only the
-    /// runs that differ. A header that keeps no storage stops the build
-    /// with words that name what it lacks.
+    /// runs that differ, for an erase as for a write. A header that keeps
+    /// no storage stops the build with one error, whose words name what it
+    /// lacks.
     #[test]
     fn the_storage_of_a_board_of_its_own() {
         let header = "#define ZENO_PINS 2\n\
@@ -23296,13 +23301,13 @@ print("done")
         std::fs::write(&file, header).expect("the header is written");
         let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
         let source = "from board import storage\nlet memory = storage(8)\nmemory.write(1, [1, 2, 3])\nmemory.write(1, [1, 9, 3])\n\
-                      memory.erase()\nprint(memory.read(0, 4))\n";
+                      memory.erase()\nmemory.erase()\nprint(memory.read(0, 4))\n";
         for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
             let Some((printed, errors, finished)) = build_and_run("storage-header", &c, &[&flag]) else {
                 return;
             };
             assert!(finished, "{errors}");
-            assert_eq!(printed, "cells 1: 01 02 03\ncells 2: 09\ncells 0: ff ff ff ff ff ff ff ff\n[255, 255, 255, 255]\n");
+            assert_eq!(printed, "cells 1: 01 02 03\ncells 2: 09\ncells 1: ff ff ff\n[255, 255, 255, 255]\n");
         }
         // The same header with no storage.
         let without: String = header.lines().filter(|line| !line.contains("ZENO_STORAGE_BYTES")).map(|line| format!("{line}\n")).collect();
@@ -23313,6 +23318,8 @@ print("done")
             let said = String::from_utf8_lossy(&built.stderr);
             assert!(!built.status.success());
             assert!(said.contains("the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES"), "{said}");
+            // One error, Zeno's: none of the C compiler's after it.
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

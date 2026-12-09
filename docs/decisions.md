@@ -23718,11 +23718,14 @@ own `Storage` or `storage` wins, and no word is taken.
   `storage(n)`, as a serial port the board does not have is.
 - A read or a write not wholly inside is an `IndexError`, as an index
   outside a list is, with the position, the count and the size in its
-  words. In a firmware build it stops the program, as a list's does.
+  words ("1 byte at position 8 is not inside"; a count below 0 says
+  so in words of its own). In a firmware build it stops the program, as
+  a list's does.
 - `write` compares first and writes only the bytes that differ, in
   pieces of 32: a cell lasts a counted number of writes, and saving
   what did not change should cost none. `erase()` is writes of 255 by
-  the same rule.
+  the same rule, through the same runs: a byte that is 255 already is
+  not written.
 - No checksum, no wear levelling, no promise about power lost in the
   middle of a write: each is a choice a program makes, and a checksum
   is a few of its lines.
@@ -23731,7 +23734,8 @@ own `Storage` or `storage` wins, and no word is taken.
 
 The simulated board keeps 65,536 bytes, 255 at the start, for the run.
 It prints a line for each run of bytes a write changes, `storage 2 =
-01 02 03`, and one for an erase, `storage 0 to 63 erased`, beside the
+01 02 03`, and one for an erase that changed something, `storage 0 to
+63 erased`, beside the
 lines for pins; none with a bench (78.3).
 
 `ZENO_STORAGE=file` keeps them between runs. The environment and not an
@@ -23772,7 +23776,9 @@ Erasing a page before writing it is the header's business. Only a
 program with storage calls them, so every header there is still builds
 every program without. A program with storage over a header without
 the count stops at the build with Zeno's words from an `#error`, naming
-`ZENO_STORAGE_BYTES` and the two functions, not with the C compiler's.
+`ZENO_STORAGE_BYTES` and the two functions, and nothing more: the rest
+of the piece is under its `#else`, so the C compiler adds no errors of
+its own about the same lack.
 
 `boards/lm3s6965evb/board.h` keeps 256 bytes in memory, and says that
 they do not outlast a reset: QEMU does not emulate that chip's flash

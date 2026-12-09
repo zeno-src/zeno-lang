@@ -199,7 +199,32 @@ impl Board {
     /// bench (78.3). Each run goes to the named file at once; the words
     /// of a `FileError` when one could not, after every run is written.
     pub fn storage_write(&mut self, at: usize, given: &[u8]) -> (Vec<String>, Option<String>) {
-        let mut lines = Vec::new();
+        let (runs, wrong) = self.storage_runs(at, given);
+        let lines = if bench_on() {
+            Vec::new()
+        } else {
+            runs.into_iter()
+                .map(|(from, to)| {
+                    let shown: Vec<String> = given[from..to].iter().map(|byte| format!(" {byte:02x}")).collect();
+                    format!("storage {} ={}", at + from, shown.concat())
+                })
+                .collect()
+        };
+        (lines, wrong)
+    }
+
+    /// Every byte of the first `size` is 255 again: writes of 255, of
+    /// only the bytes that differ, as for `write`, and a line of its own
+    /// when any did (none with a bench).
+    pub fn storage_erase(&mut self, size: usize) -> (Option<String>, Option<String>) {
+        let (runs, wrong) = self.storage_runs(0, &vec![255; size]);
+        ((!runs.is_empty() && !bench_on()).then(|| format!("storage 0 to {} erased", size - 1)), wrong)
+    }
+
+    /// Write the runs of `given` that differ from what is there, and say
+    /// where each was in `given`, with the first `FileError` if any.
+    fn storage_runs(&mut self, at: usize, given: &[u8]) -> (Vec<(usize, usize)>, Option<String>) {
+        let mut runs = Vec::new();
         let mut wrong = None;
         let mut run: Option<usize> = None;
         for i in 0..=given.len() {
@@ -210,31 +235,13 @@ impl Board {
                     if let Err(why) = self.storage_put(at + from, &given[from..i]) {
                         wrong.get_or_insert(why);
                     }
-                    if !bench_on() {
-                        let shown: Vec<String> = given[from..i].iter().map(|byte| format!(" {byte:02x}")).collect();
-                        lines.push(format!("storage {} ={}", at + from, shown.concat()));
-                    }
+                    runs.push((from, i));
                     run = None;
                 }
                 _ => {}
             }
         }
-        (lines, wrong)
-    }
-
-    /// Every byte of the first `size` is 255 again: writes of 255, and a
-    /// line of its own (none with a bench).
-    pub fn storage_erase(&mut self, size: usize) -> (Option<String>, Option<String>) {
-        let mut wrong = None;
-        for at in (0..size).step_by(32) {
-            let piece = (size - at).min(32);
-            if self.storage_read(at, piece).iter().any(|byte| *byte != 255) {
-                if let Err(why) = self.storage_put(at, &[255; 32][..piece]) {
-                    wrong.get_or_insert(why);
-                }
-            }
-        }
-        ((!bench_on()).then(|| format!("storage 0 to {} erased", size - 1)), wrong)
+        (runs, wrong)
     }
 
     /// The bytes go in at `at`, and to the named file at their place. A
