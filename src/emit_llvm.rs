@@ -228,6 +228,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_release", "declare void @zeno_release(ptr)"),
     ("zeno_sleep", "declare void @zeno_sleep(double)"),
     ("zeno_now", "declare double @zeno_now()"),
+    ("zeno_micros", "declare i64 @zeno_micros()"),
+    ("zeno_sleep_micros", "declare void @zeno_sleep_micros(i64)"),
     ("zeno_abs", "declare i64 @zeno_abs(i64, i32 signext, i32 signext)"),
     ("zeno_shl", "declare i64 @zeno_shl(i64, i64, i32 signext, i32 signext)"),
     ("zeno_fit", "declare i64 @zeno_fit(i64, i64, i64, ptr, i32 signext, i32 signext)"),
@@ -7117,6 +7119,11 @@ impl Emitter<'_> {
                 Ok(Val::nothing())
             }
             ("time", "now", []) => Ok(Val::new(self.call("double", "zeno_now", ""), Kind::Quantity("ms".to_string()))),
+            ("time", "micros", []) => Ok(Val::new(self.call("i64", "zeno_micros", ""), Kind::Int)),
+            ("time", "sleep_micros", [us]) if us.kind == Kind::Int => {
+                self.run("zeno_sleep_micros", format!("i64 {}", us.code));
+                Ok(Val::nothing())
+            }
             ("board", "pin", [number]) if number.kind == Kind::Int => {
                 Ok(Val::new(self.call("i64", "zeno_pin", format!("i64 {}, {}", number.code, at(span))), Kind::Pin))
             }

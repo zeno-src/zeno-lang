@@ -206,6 +206,33 @@ Without that, `./blink | cat` shows nothing for a long time and then
 everything at once, because C saves up output that is not going to a
 terminal.
 
+## A clock in whole microseconds
+
+A clock under a chip is a whole number: ticks, milliseconds, a count
+of a timer. `zeno_board_now()` turns it into a double, and on a chip
+with no float unit every sum on that double is a routine of the C
+library. A board may give its clock whole instead (decision 73):
+
+```c
+#define ZENO_BOARD_MICROS
+static uint64_t zeno_board_micros(void);            /* µs since the reset, only forward */
+static void zeno_board_sleep_micros(uint64_t us);   /* at least that long */
+```
+
+A header that says `ZENO_BOARD_MICROS` gives **these two and not**
+`zeno_board_now` and `zeno_board_sleep`: the runtime makes those two
+from it, and a header that gave both pairs would define them twice.
+A header without it is read as before. The loop of `tasks` counts in
+the whole microseconds on such a board, and does no arithmetic on
+doubles ([`tasks.md`](tasks.md)); `now()` and `sleep()` still work, on
+a double made from the whole clock. On a computer the runtime makes
+the whole clock from the system's own whole numbers
+(`clock_gettime`, `QueryPerformanceCounter`). `boards/lm3s6965evb`
+gives the whole pair, from the milliseconds SysTick counts and the
+part of one it has counted. `boards/qemu-cortex-m3` has no header, so
+its clock comes from the C library under it, whole too; its image
+keeps the doubles of its `printf`, which are not the clock's.
+
 ## Printing, reading and stopping
 
 Pins are one way a program reaches outside itself. There are four

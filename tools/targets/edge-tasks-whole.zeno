@@ -1,0 +1,88 @@
+# The loop of `tasks` counts in whole microseconds (decision 73). A
+# time is cut once, where it comes in: rounded up, so a time below a
+# microsecond is one and not none; and held below 2^62 µs, so a time too
+# long to count (infinity and not-a-number among them) waits for ever.
+#
+# Nothing here waits for the machine to be on time: what is printed
+# depends only on the order of turns.
+import tasks
+import time
+
+# Below a microsecond: a task of after waits, a task function's wait
+# waits, and a task of every is not due for ever at once.
+var counted = 0
+function count() {
+    counted += 1
+    if counted == 5 {
+        tasks.stop()
+    }
+}
+
+function once() {
+    print("once")
+}
+
+task function short() {
+    wait 0.0004 ms
+    print("short")
+}
+
+tasks.after(0.0004 ms, once)
+short()
+tasks.every(0.0004 ms, count)
+tasks.run()
+print("counted", counted)
+
+# Too long to count: none of these is ever due. The stopper ends the run.
+var stops = 0
+function never() {
+    print("never")
+}
+
+function stopper() {
+    stops += 1
+    if stops == 3 {
+        tasks.stop()
+    }
+}
+
+let huge = 1e300 ms
+let endless = huge * 1e300
+let nothing = endless - endless
+
+task function sleeper(d: ms) {
+    wait d
+    print("never either")
+}
+
+let late = tasks.after(huge, never)
+tasks.every(huge, never)
+tasks.after(endless, never)
+tasks.every(endless, never)
+tasks.after(nothing, never)
+sleeper(huge)
+sleeper(endless)
+sleeper(nothing)
+tasks.every(1 ms, stopper)
+tasks.run()
+print("stopped at", stops)
+
+# Started again, a task held at the limit is still held there.
+late.start()
+stops = 0
+tasks.run()
+print("stopped again at", stops)
+
+# A wait counts from when it is reached: never early, by the clock of
+# `time.now()` too, though the loop's clock drops what is below a
+# microsecond.
+var patient_saw = "never woke"
+task function patient() {
+    let before = time.now()
+    wait 3 ms
+    patient_saw = f"{time.now() - before >= 3 ms}"
+    tasks.stop()
+}
+patient()
+tasks.run()
+print("waited at least 3 ms:", patient_saw)

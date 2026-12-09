@@ -2963,6 +2963,23 @@ static double zeno_acos(double x, int line, int col) {
 
 #ifdef ZENO_BOARD
 #include ZENO_BOARD
+#ifdef ZENO_BOARD_CLOCK
+/* A board may give its clock whole (decision 73): `ZENO_BOARD_MICROS`,
+ * with `zeno_board_micros()`, the microseconds since the reset as a
+ * number that only goes forward, and `zeno_board_sleep_micros(us)`, a
+ * sleep of at least that long. Such a board gives only that pair, and
+ * the pair above is made from it here: written twice, it would be two
+ * definitions of one function. */
+#ifdef ZENO_BOARD_MICROS
+static double zeno_board_now(void) {
+    return (double)zeno_board_micros() / 1000.0;
+}
+
+static void zeno_board_sleep(double seconds) {
+    zeno_board_sleep_micros((uint64_t)(seconds * 1e6));
+}
+#endif
+#endif /* ZENO_BOARD_CLOCK */
 #else
 
 #include <time.h>
@@ -3458,6 +3475,61 @@ static void zeno_sleep(double seconds) {
 static double zeno_now(void) {
     return zeno_board_now();
 }
+#ifdef ZENO_WHOLE_CLOCK
+
+/* The clock and the sleep that `tasks` counts in, in whole microseconds,
+ * so that its loop does no arithmetic on doubles (decision 73). A board
+ * that gives its clock whole gives them straight; a computer makes them
+ * from the whole numbers of its system; a board that gives only the
+ * clock in milliseconds has them made from that. */
+#if defined(ZENO_BOARD_MICROS)
+static int64_t zeno_micros(void) {
+    return (int64_t)zeno_board_micros();
+}
+
+static void zeno_sleep_micros(int64_t us) {
+    if (us > 0) zeno_board_sleep_micros((uint64_t)us);
+}
+#elif defined(ZENO_BOARD)
+static int64_t zeno_micros(void) {
+    return (int64_t)(zeno_board_now() * 1000.0);
+}
+
+static void zeno_sleep_micros(int64_t us) {
+    if (us > 0) zeno_sleep((double)us / 1e6);
+}
+#elif defined(_WIN32)
+static int64_t zeno_micros(void) {
+    int64_t count, counts_a_second;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&counts_a_second);
+    return count / counts_a_second * 1000000 + count % counts_a_second * 1000000 / counts_a_second;
+}
+
+static void zeno_sleep_micros(int64_t us) {
+    if (us <= 0) return;
+    if (us > 4000000000000) us = 4000000000000; /* what an unsigned long of ms holds */
+    fflush(stdout);
+    Sleep((unsigned long)((us + 999) / 1000));
+}
+#else
+static int64_t zeno_micros(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000 + (int64_t)now.tv_nsec / 1000;
+}
+
+static void zeno_sleep_micros(int64_t us) {
+    if (us <= 0) return;
+    if (us > 1000000000000000) us = 1000000000000000;
+    fflush(stdout);
+    struct timespec wait;
+    wait.tv_sec = (time_t)(us / 1000000);
+    wait.tv_nsec = (long)(us % 1000000) * 1000;
+    nanosleep(&wait, NULL);
+}
+#endif
+#endif /* ZENO_WHOLE_CLOCK */
 
 /* `int(x)` on a float drops the fraction. Infinity has no int to become. */
 static int64_t zeno_int(double x, int line, int col) {

@@ -96,17 +96,22 @@ static void zeno_board_input(int pin, int pull) {
 
 /* ------------------------------------------------------------- The clock */
 
-/* Milliseconds since the reset. */
-static double zeno_board_now(void) {
+/* The clock is whole: microseconds since the reset, from the
+ * milliseconds SysTick counts and the part of one it has counted. The
+ * runtime makes the clock in milliseconds from it (docs/board.md), so
+ * this board gives only these two. */
+#define ZENO_BOARD_MICROS
+
+static uint64_t zeno_board_micros(void) {
     uint32_t whole, millionths;
     board_time(&whole, &millionths);
-    return (double)whole + (double)millionths / 1e6;
+    return (uint64_t)whole * 1000u + millionths / 1000u;
 }
 
 /* The processor sleeps between the ticks of the clock. */
-static void zeno_board_sleep(double seconds) {
-    double until = zeno_board_now() + seconds * 1000.0;
-    while (zeno_board_now() < until) board_doze();
+static void zeno_board_sleep_micros(uint64_t us) {
+    uint64_t until = zeno_board_micros() + us;
+    while (zeno_board_micros() < until) board_doze();
 }
 
 /* ------------------------------------------------------ The serial ports */

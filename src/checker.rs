@@ -2642,6 +2642,10 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("math", "log10", Ty::Builtin("log10")),
     ("time", "sleep", Ty::Builtin("sleep")),
     ("time", "now", Ty::Builtin("now")),
+    // The whole clock and the whole sleep that library/tasks.zeno
+    // counts in, in microseconds, and no program can name (decision 73).
+    ("time", "micros", Ty::Builtin("time.micros")),
+    ("time", "sleep_micros", Ty::Builtin("time.sleep_micros")),
     ("files", "read", Ty::Builtin("files.read")),
     ("files", "write", Ty::Builtin("files.write")),
     ("files", "read_bytes", Ty::Builtin("files.read_bytes")),
@@ -2755,6 +2759,9 @@ impl Checker {
     /// call: to any other file they are names the module does not have.
     fn member(&self, module: &str, name: &str, span: Span) -> Option<Ty> {
         if module == "files" && name.starts_with("handle_") && Some(span.file()) != self.files_part {
+            return None;
+        }
+        if module == "time" && matches!(name, "micros" | "sleep_micros") && Some(span.file()) != self.tasks_part {
             return None;
         }
         module_member(module, name)
@@ -10738,6 +10745,17 @@ impl Checker {
             "now" => {
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Quantity(Rc::from("ms"))
+            }
+            // Only library/tasks.zeno reaches these (decision 73).
+            "time.micros" => {
+                self.arity("micros", arguments, 0, 0, span);
+                Ty::Int
+            }
+            "time.sleep_micros" => {
+                if self.arity("sleep_micros", arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Int, "what `time.sleep_micros` is given", arguments[0].span);
+                }
+                Ty::None
             }
             // `u64(n)` checks that `n` is not below 0 (42.4); `u64.wrap(n)`,
             // which `checked` names `u64..of`, keeps its 64 bits (42.6).

@@ -1614,6 +1614,8 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
             vec![
                 ("sleep", Value::Builtin(Builtin { name: "sleep", call: sleep })),
                 ("now", Value::Builtin(Builtin { name: "now", call: now })),
+                ("micros", Value::Builtin(Builtin { name: "micros", call: micros })),
+                ("sleep_micros", Value::Builtin(Builtin { name: "sleep_micros", call: sleep_micros })),
             ],
         ),
         "files" => (
@@ -2268,6 +2270,21 @@ fn sleep(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 fn now(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("now", &args, 0, 0, span)?;
     Ok(Value::Quantity(board::now(), Rc::from("ms")))
+}
+
+/// `time.micros()`: the clock of `now`, in whole microseconds. Only
+/// library/tasks.zeno can call it (decision 73).
+fn micros(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("micros", &args, 0, 0, span)?;
+    Ok(Value::Int((board::now() * 1000.0) as i64))
+}
+
+/// `time.sleep_micros(n)`: `sleep` of `n` whole microseconds, for
+/// library/tasks.zeno (decision 73).
+fn sleep_micros(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("sleep_micros", &args, 1, 1, span)?;
+    let Value::Int(n) = args[0] else { return wrong_type("sleep_micros", "an int", &args[0], span) };
+    sleep(machine, vec![Value::Quantity(n as f64, Rc::from("us"))], span)
 }
 
 /// `pin(7)`: the pin with that number.

@@ -4830,6 +4830,22 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
     }
 
     #[test]
+    fn the_whole_clock_is_the_library_of_tasks_own() {
+        // `tasks` counts on a clock and a sleep in whole microseconds,
+        // which no program can name, also one that imports `tasks`
+        // (decision 73.1).
+        let refused = [
+            ("import time\nprint(time.micros())\n", "module `time` has no `micros`"),
+            ("import tasks\nimport time\ntime.sleep_micros(5)\n", "module `time` has no `sleep_micros`"),
+            ("from time import micros\n", "module `time` has no `micros`"),
+        ];
+        for (source, message) in refused {
+            let errors = joined_errors(source);
+            assert!(errors.iter().any(|error| error.starts_with(message)), "{errors:?}\n{source}");
+        }
+    }
+
+    #[test]
     fn a_reader_is_made_and_read_only_as_the_library_says() {
         // The number of the open file is the class's own, and the
         // built-ins under it are no name a program has (59.6).

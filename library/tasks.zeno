@@ -8,10 +8,16 @@
 # anything else, so nothing is shared at the same moment, and there is
 # no lock (decision 68).
 #
-# It is written in Zeno and nothing else, on `time.now()` and
-# `time.sleep`, so it runs the same way under `zeno run`, in a compiled
+# It is written in Zeno and nothing else, on a clock and a sleep of
+# `time`, so it runs the same way under `zeno run`, in a compiled
 # program, on a board, and in every language `zeno build --target`
 # writes, except a page, whose loop is the page's own (`web.every`).
+#
+# It counts in whole microseconds, on `time.micros()` and
+# `time.sleep_micros`, which only this file can call: so its loop does
+# no arithmetic on doubles, and a board with no float unit runs it with
+# none (decision 73). A time the program gives is cut to microseconds
+# once, where it comes in (`cut`).
 #
 # Only what a program uses is put into it: a program that never calls
 # `when_edge` has nothing of `board` in it.
@@ -23,24 +29,24 @@ import time
 # One thing the loop waits for. Each kind of task is a class that is
 # this interface, so the loop holds them all in one list.
 private interface Waiting {
-    # True when the task is to be called at `now`.
-    function due(self, now: ms) -> bool
+    # True when the task is to be called at `now`, in microseconds.
+    function due(self, now: int) -> bool
 
     # Calls the task once.
-    function call(self, now: ms)
+    function call(self, now: int)
 
     # True for a task that is done once it has been called, as a task
     # of `after` is.
     function once(self) -> bool
 
     # Waits again from `now`, for `Task.start()`.
-    function start(self, now: ms)
+    function start(self, now: int)
 
     # True for a task that waits for a time.
     function timed(self) -> bool
 
     # For a task that waits for a time: the time it is next due.
-    function at(self) -> ms
+    function at(self) -> int
 
     # True when the task can still become due without any other task
     # doing something: a time comes, a pin's edges come. The items of a
@@ -50,11 +56,11 @@ private interface Waiting {
 
 # `tasks.every(period, do)`.
 private class Every is Waiting {
-    private period: ms
-    private next: ms
+    private period: int
+    private next: int
     private run: function()
 
-    function due(self, now: ms) -> bool {
+    function due(self, now: int) -> bool {
         return now >= self.next
     }
 
@@ -64,11 +70,11 @@ private class Every is Waiting {
     # is read from the clock now, not from when the pass began: a task
     # before this one may have held the loop since. The time is set
     # before the program's function runs, so a `start()` in it holds.
-    function call(self, now: ms) {
-        let clock = time.now()
+    function call(self, now: int) {
+        let clock = time.micros()
         self.next = self.next + self.period
         if self.next <= clock {
-            let missed = int((clock - self.next) / self.period) + 1
+            let missed = (clock - self.next) // self.period + 1
             self.next = self.next + self.period * missed
         }
         self.run()
@@ -78,15 +84,15 @@ private class Every is Waiting {
         return false
     }
 
-    function start(self, now: ms) {
-        self.next = now + self.period
+    function start(self, now: int) {
+        self.next = later(now, self.period)
     }
 
     function timed(self) -> bool {
         return true
     }
 
-    function at(self) -> ms {
+    function at(self) -> int {
         return self.next
     }
 
@@ -97,15 +103,15 @@ private class Every is Waiting {
 
 # `tasks.after(delay, do)`.
 private class After is Waiting {
-    private delay: ms
-    private next: ms
+    private delay: int
+    private next: int
     private run: function()
 
-    function due(self, now: ms) -> bool {
+    function due(self, now: int) -> bool {
         return now >= self.next
     }
 
-    function call(self, now: ms) {
+    function call(self, now: int) {
         self.run()
     }
 
@@ -113,15 +119,15 @@ private class After is Waiting {
         return true
     }
 
-    function start(self, now: ms) {
-        self.next = now + self.delay
+    function start(self, now: int) {
+        self.next = later(now, self.delay)
     }
 
     function timed(self) -> bool {
         return true
     }
 
-    function at(self) -> ms {
+    function at(self) -> int {
         return self.next
     }
 
@@ -168,13 +174,13 @@ private class When[T] is Waiting {
     private queue: Queue[T]
     private run: function(T)
 
-    function due(self, now: ms) -> bool {
+    function due(self, now: int) -> bool {
         return self.queue.count() > 0
     }
 
     # One item each turn, so the other tasks that are due get their
     # turn between two items (decision 68.4).
-    function call(self, now: ms) {
+    function call(self, now: int) {
         self.run(self.queue.items.pop(0))
     }
 
@@ -183,15 +189,15 @@ private class When[T] is Waiting {
     }
 
     # The items in the queue are the program's, and wait on.
-    function start(self, now: ms) {
+    function start(self, now: int) {
     }
 
     function timed(self) -> bool {
         return false
     }
 
-    function at(self) -> ms {
-        return 0 ms
+    function at(self) -> int {
+        return 0
     }
 
     function waits(self) -> bool {
@@ -207,12 +213,12 @@ private class Edges is Waiting {
     private come: int
     private run: function(int)
 
-    function due(self, now: ms) -> bool {
+    function due(self, now: int) -> bool {
         self.come = self.come + self.interrupt.edges()
         return self.come > 0
     }
 
-    function call(self, now: ms) {
+    function call(self, now: int) {
         let come = self.come
         self.come = 0
         self.run(come)
@@ -223,7 +229,7 @@ private class Edges is Waiting {
     }
 
     # Edges that came before are not counted: the task waits from now.
-    function start(self, now: ms) {
+    function start(self, now: int) {
         self.interrupt.edges()
         self.come = 0
     }
@@ -232,8 +238,8 @@ private class Edges is Waiting {
         return false
     }
 
-    function at(self) -> ms {
-        return 0 ms
+    function at(self) -> int {
+        return 0
     }
 
     function waits(self) -> bool {
@@ -282,7 +288,7 @@ class Task {
     # and a `start()` there, the last one called holds.
     function start(self) {
         entries[self.number - 1].stopped = false
-        entries[self.number - 1].waiting.start(time.now())
+        entries[self.number - 1].waiting.start(time.micros())
     }
 }
 
@@ -292,6 +298,37 @@ class Task {
 private function refuse(message: str) {
     program.warn(f"error: {message}")
     program.exit(1)
+}
+
+# The moment `whole` microseconds after the clock read `now`. The
+# clock counts whole microseconds and drops the rest, so a time above
+# zero counts from the end of the microsecond it read: counted from the
+# reading itself, it could end up to a microsecond before the time it
+# stands for, early by a finer clock such as `time.now()`. A time of
+# zero is due at the next pass, as it was (decision 73).
+private function later(now: int, whole: int) -> int {
+    if whole == 0 {
+        return now
+    }
+    return now + whole + 1
+}
+
+# A time the program gave, in the whole microseconds the loop counts in
+# (decision 73). Rounded up, so that no task is early and no time above
+# zero is zero: `1.1 ms` may be 1101 µs, its double being a hair above
+# 1100. A time not below 2^62 µs (about 146,000 years), infinity and
+# not-a-number among them, is held there, so that `now + period` cannot
+# go past the largest int. Only here does `tasks` touch a double.
+private function cut(given: ms) -> int {
+    let micros = given / 1 us
+    if not (micros < 4611686018427387904.0) {
+        return 4611686018427387904
+    }
+    var whole = int(micros)
+    if float(whole) < micros {
+        whole = whole + 1
+    }
+    return whole
 }
 
 private function add(waiting: take Waiting) -> Task {
@@ -304,7 +341,8 @@ function every(period: ms, do: take function()) -> Task {
     if period <= 0 ms {
         refuse(f"`tasks.every` was given a period of {period}, and a task can only be due again after a time above 0 ms")
     }
-    return add(Every(period, time.now() + period, do))
+    let whole = cut(period)
+    return add(Every(whole, later(time.micros(), whole), do))
 }
 
 # Calls `do` once, `delay` from now. With `0 ms` it is due at once.
@@ -312,7 +350,8 @@ function after(delay: ms, do: take function()) -> Task {
     if delay < 0 ms {
         refuse(f"`tasks.after` was given a delay of {delay}, and a task cannot be due before it is made")
     }
-    return add(After(delay, time.now() + delay, do))
+    let whole = cut(delay)
+    return add(After(whole, later(time.micros(), whole), do))
 }
 
 # A queue that holds at most `size` items:
@@ -361,7 +400,7 @@ function run() {
     }
     looping = true
     while not stopping {
-        let now = time.now()
+        let now = time.micros()
         let count = len(entries)
         var ran = false
         var at = 0
@@ -381,7 +420,7 @@ function run() {
             var waits = false
             var timed = false
             var edges = false
-            var soonest = 0 ms
+            var soonest = 0
             # By index, as above: a `for` over the list would copy it on
             # every pass that waits, and the loop makes nothing new.
             var each = 0
@@ -402,15 +441,15 @@ function run() {
             if not waits {
                 stopping = true
             } else {
-                var pause = 1 ms
+                var pause = 1000
                 if timed {
-                    pause = soonest - time.now()
-                    if edges and pause > 1 ms {
-                        pause = 1 ms
+                    pause = soonest - time.micros()
+                    if edges and pause > 1000 {
+                        pause = 1000
                     }
                 }
-                if pause > 0 ms {
-                    time.sleep(pause)
+                if pause > 0 {
+                    time.sleep_micros(pause)
                 }
             }
         }
@@ -428,28 +467,28 @@ function run() {
 # it stands at: `holds()` or `asks()`. The numbers below zero are named
 # here and nowhere else. They are functions, not `let`s, so that a
 # program with no task function has nothing of them.
-private function holds() -> ms {
-    return 0 ms
+private function holds() -> int {
+    return 0
 }
 
-private function asks() -> ms {
-    return -1 ms
+private function asks() -> int {
+    return -1
 }
 
-private function over() -> ms {
-    return -2 ms
+private function over() -> int {
+    return -2
 }
 
 private class Steps is Waiting {
-    private step: function(ms, bool) -> ms
-    private delay: ms
-    private next: ms
+    private step: function(int, bool) -> int
+    private delay: int
+    private next: int
     private asks: bool
     private over: bool
 
     # A condition is worked out once in each pass, in the task's turn.
     # One that does not hold is not a turn.
-    function due(self, now: ms) -> bool {
+    function due(self, now: int) -> bool {
         if self.over {
             return false
         }
@@ -461,7 +500,7 @@ private class Steps is Waiting {
 
     # The time of a `wait` counts from the clock when it is reached,
     # not from when the pass began (as in 68.5).
-    function call(self, now: ms) {
+    function call(self, now: int) {
         let answer = self.step(now, true)
         if answer == over() {
             self.over = true
@@ -470,7 +509,7 @@ private class Steps is Waiting {
         } else {
             self.asks = false
             self.delay = answer
-            self.next = time.now() + answer
+            self.next = later(time.micros(), answer)
         }
     }
 
@@ -480,9 +519,9 @@ private class Steps is Waiting {
 
     # The `wait` it stands at begins anew: a time from now, a condition
     # from the next pass. A function that has returned stays over.
-    function start(self, now: ms) {
+    function start(self, now: int) {
         if not self.asks {
-            self.next = now + self.delay
+            self.next = later(now, self.delay)
         }
     }
 
@@ -490,7 +529,7 @@ private class Steps is Waiting {
         return not self.asks
     }
 
-    function at(self) -> ms {
+    function at(self) -> int {
         return self.next
     }
 
@@ -504,16 +543,16 @@ private class Steps is Waiting {
 
 # The time of `wait`, held to what a time can be: a `wait` below zero
 # ends the program, as `tasks.after` does.
-private function waited(delay: ms) -> ms {
+private function waited(delay: ms) -> int {
     if delay < 0 ms {
         refuse(f"a task function waited {delay}, and a task cannot go on before it waits")
     }
-    return delay
+    return cut(delay)
 }
 
 # What a call of a `task function` is made into: the task, due at once,
 # so the first lines of the function run in the first pass of
 # `tasks.run()`, in the order the tasks were made.
-private function steps(step: take function(ms, bool) -> ms) -> Task {
-    return add(Steps(step, 0 ms, time.now(), false, false))
+private function steps(step: take function(int, bool) -> int) -> Task {
+    return add(Steps(step, 0, time.micros(), false, false))
 }

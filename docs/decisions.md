@@ -22858,3 +22858,120 @@ board a type); an enum as a field, with its size said; `f32` and
 so; a check or a length worked out by the class; signed numbers of any
 size; reading a class out of the middle of a longer list without a
 slice.
+
+## 73. `tasks` counts in whole microseconds
+
+Part D of the plan after `tasks`, written out in
+[`plan-clock.md`](plan-clock.md) with its Changes, from the builder's
+answers in [`plan-clock-answers.md`](plan-clock-answers.md). A board
+with no float unit that only blinks and waits should do no float
+arithmetic in the loop. Version 0.14.0. A program sees nothing new:
+no name, no word, no flag.
+
+### 73.1 Two builtins that only `library/tasks.zeno` can call
+
+**The rule.** `time.micros()`, an int of microseconds that only goes
+forward, and `time.sleep_micros(us)`. The checker finds them only in
+the library's own file; a program that writes them is told `time` has
+no such member, as for any name it does not have.
+
+**Why.** The rule of 59.6, by which only `library/files.zeno` calls
+the `handle_` builtins: a library written in Zeno needs a door the
+language does not give programs. Giving programs a second clock
+would be a second way to say `now()`, and 1.15 keeps a time a
+quantity.
+
+**How.** As 72.2 was built: Rust for the interpreter and the VM
+(`builtins.rs`), a named piece `ZENO_WHOLE_CLOCK` of `runtime.c` that
+only a program with `tasks` gets, two declarations for LLVM, and
+`lower.rs` writing them from `time.now()` and `time.sleep` for the
+targets, so no target runtime learns them. They are hidden from
+completion because completion asks the checker's `member()`.
+
+### 73.2 Every time in the library is an int of microseconds
+
+**The rule.** Each field that holds a time or a period is an `int`;
+the methods of a kind of task take `now: int`; the loop compares,
+adds and subtracts ints and sleeps with `time.sleep_micros`. The
+checks that end the program (a period of zero or less, a time below
+zero) are made on what the program gave, before the cut, with the
+words they had.
+
+**Why.** On a chip without a float unit every sum on a double is a
+call into the C library. The loop runs for ever; the cut runs once.
+
+### 73.3 The cut: a plain ceiling, held below 2^62
+
+**The rule.** A time is cut where it comes in (`every`, `after`, the
+`wait` of a task function): rounded up to the next whole microsecond,
+so `1.1 ms` may be 1101 µs, its double being a hair above 1100, and a
+time above zero is never zero. A time not below 2^62 µs (about
+146,000 years), infinity and not-a-number among them, is held at
+2^62 µs: never due, as it was never due before.
+
+**Why.** Up, so no task is early and no period of `every` is zero.
+Plain, because anything finer would promise what a double cannot
+hold. Held, so that `now + period` cannot pass the largest int, with
+one compare where the time comes in and nothing in the loop, and no
+message from `int( )` inside the library.
+
+### 73.4 A time above zero counts from the end of the microsecond read
+
+**The rule.** The moment a time ends is `now + whole + 1`, where `now`
+is the clock's reading; a time of zero is due at the next pass, as
+before.
+
+**Why.** Every counter drops what is below its tick, so a time counted
+from the reading itself can end up to a tick before the time it
+stands for. The plan's Changes allowed that ("never early" in ticks
+of the build's clock), but a program that compares with `time.now()`,
+a finer clock, saw `wait 30 ms` end 0.06 µs early. One microsecond
+more on a time above zero makes it never early by any clock; a time
+of zero keeps its meaning, the next pass, which a `+ 1` would have
+made depend on the speed of the machine.
+
+### 73.5 A board may give its clock whole
+
+**The rule.** A header that defines `ZENO_BOARD_MICROS` gives
+`zeno_board_micros()` (µs since reset, 64 bits, only forward) and
+`zeno_board_sleep_micros(us)` (at least that long), and not
+`zeno_board_now` and `zeno_board_sleep`: the runtime makes those from
+it. A header without it is read as before, and the runtime makes the
+whole clock from its double. On a computer the whole clock comes from
+`clock_gettime` or `QueryPerformanceCounter`, in whole numbers.
+`boards/lm3s6965evb` gives the whole pair.
+
+**Why.** Only one pair, because a header with both would define the
+old pair twice, and a board's clock is whole underneath anyway. The
+part that makes the old pair from the new is a board part of
+`runtime.c` (`ZENO_BOARD_CLOCK`), written only in a `--board` build,
+so a program built without a board is the same byte for byte.
+
+`boards/qemu-cortex-m3` has no header: its clock comes from the C
+library under it (its `system.c`), whole. Its image keeps a `printf`
+with doubles, from the simulated board, not from `tasks`.
+
+### 73.6 What is promised, and how it is tested
+
+**The rule.** The loop does whole-number arithmetic only: the C of
+`z_tasks_run` and of each method a pass calls has no `double`, in the
+build with a collector and the one without. The cut may use doubles.
+No page promises an image without double routines.
+
+**How.** `the_loop_of_tasks_counts_in_whole_microseconds` reads that C.
+`a_board_with_a_whole_clock_runs_tasks_with_no_doubles` builds a
+program with one `tasks.every(5 ms, ...)` for the LM3S6965 with
+`--minimal` and finds none of the double routines with `nm`; this
+rests on GCC working out the one cut while it compiles, and may be
+dropped if it moves with the compiler. The same test makes a board
+with the old header text in a temporary folder (the archives carry
+`boards/`, so it is not kept there) and runs the program on it and on
+the board with no header. A time of `0.0004 ms`, and times too long
+to count with a second task that ends the run, behave as before in
+every build and target (`tools/targets/edge-tasks-whole.zeno`).
+
+### 73.7 Left for later
+
+A quantity as a whole number (1.15 stands); a timer interrupt that
+wakes the loop instead of a sleep; `time.now()` as a whole number for
+programs.

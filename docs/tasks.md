@@ -266,6 +266,12 @@ the program with its message.
   not run a task five times in a row to catch up.
 - When nothing is due, `tasks.run()` sleeps until the next time
   something is, and at most `1 ms` while a task waits for edges.
+- **Tasks count in whole microseconds.** A time is rounded up to the
+  next whole microsecond where it comes in, so `1.1 ms` may be 1101 µs
+  (its double is a hair above 1100), and a time below one, such as
+  `0.0004 ms`, is one: never early, and no period is zero. A time too long to count (from about 146,000
+  years, infinity and not-a-number among them) is never due. The loop
+  itself does no arithmetic on doubles (decision 73).
 - `tasks.run()` can be called again after it returned, and goes on
   with the tasks that are there. `tasks.stop()` with no run going does
   nothing.

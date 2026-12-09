@@ -241,7 +241,20 @@ across a \verb|wait| because another task may run in between.
 \item When nothing is due, \verb|tasks.run()| sleeps until the next
   time something is, and at most \verb|1 ms| while a task waits for
   edges or a condition.
+\item Tasks count in whole microseconds. A time is rounded up to the
+  next one where it comes in, so \verb|1.1 ms| may be 1101 microseconds, and a
+  time below a microsecond is one: never early, and no period is zero.
+  A time too long to count is never due.
 \end{itemize}
+
+\begin{why}
+On a chip with no float unit every sum on a \verb|double| is a call
+into the C library, and the loop runs for ever. So the loop counts in
+whole numbers, and a time is turned into one once, where the program
+gives it. A board may give its clock whole too
+(\verb|ZENO_BOARD_MICROS|, chapter~\ref{ch-board}). (Decisions 73.1
+to 73.5.)
+\end{why}
 
 A period of \verb|0 ms| or less, a delay below \verb|0 ms|,
 \verb|tasks.current()| outside a task and \verb|tasks.run()| inside

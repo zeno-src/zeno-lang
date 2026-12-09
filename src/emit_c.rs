@@ -91,7 +91,8 @@ pub fn runtime_for(firmware: bool, collector: bool, grows: bool) -> String {
 /// The parts of the runtime that call a function of the board layer
 /// beyond the first four, each marked `#ifdef` its name: input pins
 /// (decision 45.4) and serial ports (46.5).
-pub const BOARD_PARTS: &[&str] = &["ZENO_INPUT_PINS", "ZENO_SERIAL_PORTS", "ZENO_ANALOG_PINS", "ZENO_PWM_PINS", "ZENO_TICKING", "ZENO_INTERRUPTS"];
+pub const BOARD_PARTS: &[&str] =
+    &["ZENO_INPUT_PINS", "ZENO_SERIAL_PORTS", "ZENO_ANALOG_PINS", "ZENO_PWM_PINS", "ZENO_TICKING", "ZENO_INTERRUPTS", "ZENO_BOARD_CLOCK"];
 
 /// `runtime` with each part of `BOARD_PARTS` kept when the program uses
 /// it (`used`) and left out when it does not. Only those parts call the
@@ -117,6 +118,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_FILES_LIST", "zeno_files_list"),
     ("ZENO_FILES_MAKE_FOLDER", "zeno_files_make_folder"),
     ("ZENO_FILES_PIECES", "zeno_files_handle_open"),
+    ("ZENO_WHOLE_CLOCK", "zeno_micros"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -429,7 +431,9 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         fast: options.fast || options.minimal,
         minimal: options.minimal,
         board_prints: options.board_prints,
-        board_parts: Vec::new(),
+        // For a board, the clock made from a whole one, if its header
+        // gives that (decision 73). Not in the C of any other build.
+        board_parts: if options.board_prints { vec!["ZENO_BOARD_CLOCK"] } else { Vec::new() },
         pieces: Vec::new(),
         in_place: false,
         text_stays: false,
@@ -7384,6 +7388,16 @@ impl Emitter<'_> {
             // The clock moves by itself, so two readings are never one
             // value: it counts as a call, and is not worked out twice.
             ("time", "now", []) => Ok(self.called("zeno_now()".to_string(), &vals, Kind::Quantity("ms".to_string()))),
+            // The whole clock and sleep of library/tasks.zeno (decision 73).
+            ("time", "micros", []) => {
+                self.uses_piece("ZENO_WHOLE_CLOCK");
+                Ok(self.called("zeno_micros()".to_string(), &vals, Kind::Int))
+            }
+            ("time", "sleep_micros", [us]) if us.kind == Kind::Int => {
+                self.uses_piece("ZENO_WHOLE_CLOCK");
+                let call = format!("zeno_sleep_micros({})", us.code);
+                Ok(self.called(call, &vals, Kind::None))
+            }
             ("board", "pin", [number]) if number.kind == Kind::Int => {
                 Ok(Val::from(format!("zeno_pin({}, {})", number.code, self.at(span)), Kind::Pin, &[number]).failing_if(!self.minimal))
             }
@@ -13542,6 +13556,19 @@ function main() -> int raises Refused {
         emit(&program, &types, "test.zeno", Build::NoCollector).map_err(|error| error.message)
     }
 
+    /// The same, as `zeno build --board <name> --no-collector` compiles
+    /// it: with the board's part of the runtime that turns a board's
+    /// clock of whole microseconds into seconds (decision 73).
+    fn compile_for_board(source: &str) -> Result<String, String> {
+        let program = crate::modules::testing::built(source);
+        let (errors, types) = crate::checker::check_by(&program, Build::NoCollector.rules());
+        if let Some(error) = errors.first() {
+            return Err(error.message.clone());
+        }
+        let options = Options { board_prints: true, ..Default::default() };
+        emit_with(&program, &types, "test.zeno", Build::NoCollector, options).map_err(|error| error.message)
+    }
+
     /// A list field with a default: the new object owns the list made
     /// for it, as it owns one written in the call. (The list was freed
     /// when the statement ended, with the object still pointing at it.)
@@ -17349,6 +17376,124 @@ print(maybe)
         ] {
             resources_as_interpreter(name, program);
         }
+    }
+
+    /// The loop of `tasks` counts in whole microseconds (decision 73):
+    /// the C of the loop and of what it calls on each pass does no
+    /// arithmetic on doubles, in the build with a collector and in the
+    /// one without. A time the program gives is cut once, where it comes
+    /// in, rounded up, and held below 2^62 µs.
+    #[test]
+    fn the_loop_of_tasks_counts_in_whole_microseconds() {
+        let source = "import tasks\nvar n = 0\nfunction blink() {\n    n += 1\n    if n == 3 {\n        tasks.stop()\n    }\n}\n\
+                      function once() {\n    print(\"once\")\n}\ntask function walker() {\n    wait 2 ms\n    print(\"walked\")\n}\n\
+                      tasks.every(5 ms, blink)\ntasks.after(1 ms, once)\nwalker()\ntasks.run()\nprint(\"blinks:\", n)\n";
+        // The functions the loop calls on a pass: its own, and the ones
+        // of every kind of task. `cut`, `every`, `after` and `waited`
+        // take the program's time, a double, and are not among them.
+        let pass = |c: &str| -> Vec<(String, String)> {
+            let mut found = Vec::new();
+            for line in c.lines().filter(|line| line.starts_with("static ") && line.ends_with(") {")) {
+                let Some(name) = line.split('(').next().and_then(|head| head.rsplit([' ', '*']).next()) else { continue };
+                let kinds = ["_due", "_call", "_start", "_at", "_timed", "_waits", "_once"];
+                let of_the_loop = name == "z_tasks_run" || name == "z_tasks_later";
+                if !(of_the_loop || (name.starts_with("z_tasks_") && kinds.iter().any(|kind| name.ends_with(kind)))) {
+                    continue;
+                }
+                let start = c.find(&format!("\n{line}\n")).expect("the line is there") + 1;
+                let body = &c[start..start + c[start..].find("\n}\n").expect("it ends")];
+                found.push((name.to_string(), body.to_string()));
+            }
+            found
+        };
+        for (build, c) in [("ordinary", compile(source).expect("it builds")), ("no collector", compile_no_collector(source).expect("it builds"))] {
+            let bodies = pass(&c);
+            for wanted in ["z_tasks_run", "z_tasks_Every_call", "z_tasks_After_due", "z_tasks_Steps_call", "z_tasks_Task_start"] {
+                assert!(bodies.iter().any(|(name, _)| name == wanted), "{build}: no `{wanted}` in the C");
+            }
+            for (name, body) in &bodies {
+                for float in ["double", "zeno_now(", "zeno_sleep(", "zeno_float", "zeno_fdiv"] {
+                    assert!(!body.contains(float), "{build}: `{name}` has `{float}`:\n{body}");
+                }
+            }
+            assert!(c.contains("zeno_micros()") && c.contains("zeno_sleep_micros("), "{build}");
+        }
+        same_as_interpreter("tasks-whole", source);
+        // A time below a microsecond is one, not none: a task of 0.4 µs
+        // waits, and one of every 0.4 µs (0.0004 ms) is not called for
+        // ever at once.
+        same_as_interpreter(
+            "tasks-below-a-microsecond",
+            "import tasks\nvar n = 0\nfunction count() {\n    n += 1\n    if n == 5 {\n        tasks.stop()\n    }\n}\n\
+             function once() {\n    print(\"once\")\n}\ntask function short() {\n    wait 0.0004 ms\n    print(\"short\")\n}\n\
+             tasks.after(0.0004 ms, once)\nshort()\ntasks.every(0.0004 ms, count)\ntasks.run()\nprint(n)\n",
+        );
+        // A time too long to count, infinity and not-a-number among
+        // them, waits for ever, as before: the other task ends the run.
+        resources_as_interpreter(
+            "tasks-too-long",
+            "import tasks\nvar n = 0\nfunction never() {\n    print(\"never\")\n}\nfunction stopper() {\n    n += 1\n    if n == 3 {\n        tasks.stop()\n    }\n}\n\
+             let huge = 1e300 ms\nlet endless = huge * 1e300\nlet nothing = endless - endless\n\
+             task function sleeper(d: ms) {\n    wait d\n    print(\"never either\")\n}\n\
+             tasks.after(huge, never)\ntasks.every(huge, never)\ntasks.after(endless, never)\ntasks.every(endless, never)\n\
+             tasks.after(nothing, never)\nsleeper(huge)\nsleeper(endless)\nsleeper(nothing)\ntasks.every(1 ms, stopper)\ntasks.run()\nprint(\"stopped at\", n)\n",
+        );
+    }
+
+    /// On a board whose clock is whole (`ZENO_BOARD_MICROS`), a program
+    /// that only makes tasks has no double routine in it at all. This
+    /// rests on GCC working out the one cut of `5 ms` while it compiles:
+    /// the library's `cut` is written on doubles, and a time the
+    /// program works out while it runs brings them back. A board that
+    /// gives the clock in milliseconds still runs `tasks` (the runtime
+    /// makes the whole clock from it), and so does the board with no
+    /// header, whose `printf` has doubles of its own.
+    #[test]
+    fn a_board_with_a_whole_clock_runs_tasks_with_no_doubles() {
+        let source = "import tasks\nvar n = 0\nfunction blink() {\n    n += 1\n    if n == 6 {\n        tasks.stop()\n    }\n}\n\
+                      print(\"hello\")\ntasks.every(5 ms, blink)\ntasks.run()\nprint(\"blinks:\", n)\n";
+        let wanted = "hello\nblinks: 6\n";
+        let program = crate::modules::testing::built(source);
+        let (_, types) = crate::checker::check_by(&program, Build::NoCollector.rules());
+        let options = Options { minimal: true, board_prints: true, board_header: true, ..Default::default() };
+        let minimal = emit_with(&program, &types, "test.zeno", Build::NoCollector, options).expect("it builds");
+        let (folder, board) = board_named("lm3s6965evb");
+        let mut symbols = String::new();
+        let nm = |elf: &std::path::Path| {
+            let listed = Command::new("arm-none-eabi-nm").arg(elf).output().expect("the compiler's nm runs");
+            String::from_utf8_lossy(&listed.stdout).into_owned()
+        };
+        let Some((printed, errors, finished)) = on_the_board_in(&folder, &board, "whole-clock", &minimal, &["-Os"], |elf| symbols = nm(elf)) else {
+            return;
+        };
+        assert_eq!((printed.as_str(), finished), (wanted, true), "{errors}");
+        for double in ["__aeabi_dadd", "__aeabi_dsub", "__aeabi_dmul", "__aeabi_ddiv", "__aeabi_dcmp", "__aeabi_d2", "__aeabi_l2d", "__aeabi_i2d", "__aeabi_ui2d"] {
+            assert!(!symbols.contains(double), "`{double}` is in the program:\n{symbols}");
+        }
+        // The board as it was before 0.14, with the clock in
+        // milliseconds as a double: made here, not kept in `boards/`.
+        let header = std::fs::read_to_string(folder.join("board.h")).expect("the board has its header");
+        let whole = header.find("#define ZENO_BOARD_MICROS").expect("the header says its clock is whole");
+        let end = header[whole..].find("/* ---").expect("the clock's part ends") + whole;
+        let old = "static double zeno_board_now(void) {\n    uint32_t whole, millionths;\n    board_time(&whole, &millionths);\n    \
+                   return (double)whole + (double)millionths / 1e6;\n}\n\n\
+                   static void zeno_board_sleep(double seconds) {\n    double until = zeno_board_now() + seconds * 1000.0;\n    \
+                   while (zeno_board_now() < until) board_doze();\n}\n\n";
+        let made = std::env::temp_dir().join(format!("zeno-test-{}-old-clock-board", std::process::id()));
+        std::fs::create_dir_all(&made).expect("a temporary folder");
+        for file in ["link.ld", "startup.c", crate::board_build::FILE] {
+            std::fs::copy(folder.join(file), made.join(file)).expect("the board's file is copied");
+        }
+        std::fs::write(made.join("board.h"), format!("{}{old}{}", &header[..whole], &header[end..])).expect("the header is written");
+        let ran = on_the_board_in(&made, &board, "old-clock", &minimal, &["-Os"], |_| ());
+        let _ = std::fs::remove_dir_all(&made);
+        let (printed, errors, finished) = ran.expect("as above");
+        assert_eq!((printed.as_str(), finished), (wanted, true), "{errors}");
+        // The board with no header of its own.
+        let options = Options { minimal: true, board_prints: true, board_header: false, ..Default::default() };
+        let minimal = emit_with(&program, &types, "test.zeno", Build::NoCollector, options).expect("it builds");
+        let (printed, errors, finished) = on_the_board("qemu-cortex-m3", "whole-clock-plain", &minimal, &["-Os"]).expect("as above");
+        assert_eq!((printed.as_str(), finished), (wanted, true), "{errors}");
     }
 
     /// A task function is made into steps on `tasks` before any build
@@ -21400,6 +21545,19 @@ print(d.value)
     /// has typed (`with_outside`) comes in at its first serial port.
     fn on_the_board(which: &str, name: &str, c: &str, before: &[&str]) -> Option<(String, String, bool)> {
         let (folder, board) = board_named(which);
+        on_the_board_in(&folder, &board, name, c, before, |_| ())
+    }
+
+    /// The same for the board in `folder`, which may be one a test has
+    /// made. `look` is handed the built program before it runs.
+    fn on_the_board_in(
+        folder: &std::path::Path,
+        board: &crate::board_build::Board,
+        name: &str,
+        c: &str,
+        before: &[&str],
+        look: impl FnOnce(&std::path::Path),
+    ) -> Option<(String, String, bool)> {
         let there = |tool: &str| Command::new(tool).arg("--version").output().is_ok();
         if !there(&board.compiler) || !there(&board.run[0]) {
             eprintln!("no `{}` or no `{}` here; skipping the run on the emulated board", board.compiler, board.run[0]);
@@ -21411,10 +21569,11 @@ print(d.value)
         std::fs::write(&c_file, c).expect("the C file is written");
         let before: Vec<String> = before.iter().map(|flag| flag.to_string()).collect();
         let after: Vec<String> = LIBRARIES.iter().map(|library| library.to_string()).collect();
-        let asks = board.asks(&folder, &before, &c_file.to_string_lossy(), &program.to_string_lossy(), &after);
+        let asks = board.asks(folder, &before, &c_file.to_string_lossy(), &program.to_string_lossy(), &after);
         let built = Command::new(&board.compiler).args(&asks).output().expect("the compiler runs");
         let complaints: String = String::from_utf8_lossy(&built.stderr).chars().take(1500).collect();
         assert!(built.status.success(), "the C does not build for the board:\n{complaints}");
+        look(&program);
         let run = board.runs(&program.to_string_lossy()).expect("the board says how a program is run");
         let ran = crate::value::testing::run(Command::new(&run[0]).args(&run[1..])).expect("QEMU runs");
         let _ = std::fs::remove_dir_all(&dir);
@@ -21856,7 +22015,7 @@ while true {
             assert!(wanted.contains("5.684341886080802e-14 0 0.00 0.000000000\n") && wanted.contains("-inf\nNaN\n2.5 2 2.50 2.500000000\n") && wanted.contains(&"no\n".repeat(7)), "{wanted}");
             assert!(wanted.contains("\n5e-324 0 0.00 0.000000000\n1.5e-323 0 0.00 0.000000000\n"), "{wanted}");
             assert_eq!(wanted.lines().count(), typed.len() - 2);
-            let checked = compile_no_collector(source).unwrap();
+            let checked = compile_for_board(source).unwrap();
             let program = crate::modules::testing::built(source);
             let (_, types) = crate::checker::check_by(&program, Build::NoCollector.rules());
             for (which, header) in [("lm3s6965evb", true), ("qemu-cortex-m3", false)] {
@@ -22388,7 +22547,7 @@ print("done")
             (format!("{u64s}4294967295\n4294967295\n0\n1\n"), wanted_u64s.clone(), u64_too_big("a + b")),
             (format!("{u64s}1\n0\n1\n0\n"), wanted_u64s.clone(), u64_too_big("a * b")),
         ];
-        let checked = compile_no_collector(source).unwrap();
+        let checked = compile_for_board(source).unwrap();
         for (at, (last, printed_last, said)) in endings.iter().enumerate() {
             // The first board has no C library under its `print`, and
             // takes every ending. The other takes two.
@@ -22453,7 +22612,7 @@ print("done")
                       1099511627776 -4 18446744073709551615 0.30000000000000004 1e301 true [1, 2, 3] HéLLO\n\
                       name? hi Ada, 25 is a quarter\n";
         crate::value::testing::with_outside("Ada\n", &[], || {
-            let checked = compile_no_collector(&format!("{source}print(half(0))\n")).unwrap();
+            let checked = compile_for_board(&format!("{source}print(half(0))\n")).unwrap();
             let Some((printed, errors, finished)) = on_the_board("lm3s6965evb", "registers", &checked, &["-O2"]) else {
                 return;
             };
