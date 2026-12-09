@@ -22475,7 +22475,9 @@ zeros, `none`, or the first case of an enum whose cases carry nothing.
 An object, a pin or another value of the board, a function, an enum
 value whose case carries values, and a `Resource` cannot be kept, and
 are refused at the line that declares the variable, with "make it a
-parameter, or `T or none`". A parameter is always kept.
+parameter", and, where it can be kept so, "or declare it `var p: P or
+none = none`, and test it after each `wait`" (71.9). A parameter is
+always kept.
 
 With no collector two more are refused, at the declaration of the task
 function's variable or of the function. A kept list, dict or text that
@@ -22590,3 +22592,45 @@ file, and run it with `zeno run`".
 inside a block for the REPL alone. Found by trying the targets program
 in the REPL test: the parser's words, "Move it out of this block",
 named a block the person never wrote.
+
+### 71.9 A test for `none` holds until the next `wait`
+
+**The rule.** The checker reads a task function as written, and forgets
+what each test for `none` found after a statement that holds a `wait`,
+before a loop that holds one (its head and body come again after a
+`wait`), and before the condition of `wait until`. A use that needed
+the test is refused with "`x` was tested for `none` before a `wait`,
+and a task does not carry a test across a `wait`: test it again after
+the `wait`, or copy it into a `let` before the `wait` and use that".
+The rewrite keeps the rest true: the lines of a branch, a loop's body
+or an arm up to their first `wait` stay in the step of their test; and
+a kept variable that may be `none` is read in each step from a local of
+its own name that the step starts with, and each line that sets it sets
+its field too, so a test of it holds inside the step as it holds in the
+lines as written. No message comes from the check of the steps: a test
+runs 117 programs (each kind of test, in `if`, `else`, `while` and
+`match`, before and after a `wait`, for nine kinds of value) and fails
+on any message that names a field, `self` or a name the compiler made.
+
+**Why.** Found by the planner's review: `if seen is not none { let sure
+= seen ... wait ...}` was refused with words about a field the program
+does not have. Keeping the test across the `wait` was weighed: for a
+variable of the task nothing else can change it, but for one at the
+top of the file another task can, and one rule for both is easier to
+learn than two. The test is cheap to write again.
+
+### 71.10 Two variables of one name
+
+**The rule.** Each declaration after the first of a name in a task
+function (two loops `for i`, a `let x` in each branch of an `if`) is
+given a name of its own, and so is each use the checker found means
+it; a message still says the name as written.
+
+**Why.** That is how such functions are written, and the first version
+refused it. The checker already notes, for each use, the declaration
+it means (13.6), so the rewrite needs no rules of scope of its own.
+
+A function written inside a task function still cannot use a variable
+the task keeps across a `wait` (71.2): the advice is to copy it into a
+`let` on the line before. With a collector it could be let through
+later, by giving the function the object's field.

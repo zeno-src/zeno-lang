@@ -17346,7 +17346,7 @@ print(maybe)
     }
 
     /// A task function is made into steps on `tasks` before any build
-    /// sees it, so every build runs it alike (decisions 71.1 to 71.7).
+    /// sees it, so every build runs it alike (decisions 71.1 to 71.10).
     #[test]
     fn task_functions_are_the_same_in_every_build() {
         no_collector_as_interpreter("task-functions", include_str!("../tools/targets/edge-task-functions.zeno"));
@@ -17406,9 +17406,10 @@ print(maybe)
                 "`n` is kept by the task across a `wait`, so a function written inside",
             ),
             (
-                "import tasks\ntask function f(c: bool) {\n    var n = 1\n    if c {\n        let n = 2\n        print(n)\n    }\n    wait 5 ms\n    print(n)\n}\nf(true)\n",
+                "import tasks\ntask function f() {\n    let g = function(n: int) {\n        print(n)\n    }\n    wait 5 ms\n    g(3)\n}\n",
                 "3:5",
-                "`n` is declared more than once in this task function",
+                "`g` is kept by the task across a `wait`, and a task holds its variables from the call on, before this line has run: \
+                 a function(int) has no value",
             ),
         ];
         for (source, at, says) in refused {
@@ -17421,9 +17422,16 @@ print(maybe)
                 assert!(errors[0].message.starts_with(says), "{build:?}: {}", errors[0].message);
             }
         }
-        // A task function in a block is refused by the reader.
-        let error = crate::parser::parse(crate::lexer::lex("if true {\n    task function f() {\n    }\n}\n").unwrap()).unwrap_err();
-        assert!(error.message.starts_with("a task function is declared at the top of a file"), "{}", error.message);
+        // A task function in a block or a class, and a `wait` that is
+        // given a name, are refused by the reader.
+        for (source, says) in [
+            ("if true {\n    task function f() {\n    }\n}\n", "a task function is declared at the top of a file"),
+            ("class C {\n    x: int\n    task function f(self) {\n    }\n}\n", "a task function is not a method"),
+            ("task function f() {\n    let x = wait 5 ms\n}\n", "`wait` is a statement of a task function, and gives nothing"),
+        ] {
+            let error = crate::parser::parse(crate::lexer::lex(source).unwrap()).unwrap_err();
+            assert!(error.message.starts_with(says), "{}", error.message);
+        }
         // With no collector a task keeps no owned value, and makes no
         // task of itself; with a collector both run.
         let owned = "import tasks\ntask function f() {\n    var seen = [1]\n    wait 1 ms\n    seen.append(2)\n    print(seen)\n}\nf()\ntasks.run()\n";
@@ -17436,6 +17444,85 @@ print(maybe)
             assert_eq!(errors.len(), 1, "{messages:?}");
             assert!(errors[0].message.starts_with(says), "{messages:?}\n{source}");
             same_as_interpreter("task-function-collector", source);
+        }
+    }
+
+    /// No message ever comes from the second check, of the steps a task
+    /// function is made into (71.9): what it would find is refused first,
+    /// in the words of the lines as written, or the program runs. Each
+    /// kind of test for `none`, in `if`, `else`, `while` and `match`,
+    /// before and after a `wait`, for each kind of value a task keeps.
+    #[test]
+    fn a_task_function_is_refused_in_its_own_words_or_runs() {
+        let kinds = [
+            ("int", "3"),
+            ("str", "\"a\""),
+            ("float", "1.5"),
+            ("u8", "u8(7)"),
+            ("ms", "5 ms"),
+            ("bool", "true"),
+            ("list[int]", "[1, 2]"),
+            ("dict[str, int]", "[\"a\": 1]"),
+            ("Color", "Color.Red"),
+        ];
+        // The body of the task function, and whether it runs. `T` is the
+        // kind.
+        let bodies = [
+            ("let x = give()\nif x is not none {\n    let sure: T = x\n    wait 0 ms\n    print(sure)\n}", true),
+            ("let x = give()\nif x is not none {\n    wait 0 ms\n    let sure: T = x\n    print(sure)\n}", false),
+            ("var x = give()\nwait 0 ms\nif x is not none {\n    let sure: T = x\n    print(sure)\n}\nx = none\nwait 0 ms\nprint(x is none)", true),
+            (
+                "var x = give()\nvar n = 0\nwhile x is not none {\n    let sure: T = x\n    print(sure)\n    n += 1\n    if n == 2 {\n        x = none\n    }\n    wait 0 ms\n}\nprint(n)",
+                true,
+            ),
+            ("var x = give()\nwhile x is not none {\n    wait 0 ms\n    let sure: T = x\n    x = none\n}", false),
+            ("let x = give()\nif x is none {\n    print(\"none\")\n} else {\n    let sure: T = x\n    wait 0 ms\n    print(sure)\n}", true),
+            ("let x = give()\nif x is none {\n    return\n}\nlet sure: T = x\nwait 0 ms\nprint(sure)", true),
+            ("let x = give()\nif x is none {\n    return\n}\nwait 0 ms\nlet sure: T = x\nprint(sure)", false),
+            ("let x = give()\nif x is none {\n    return\n}\nfor i in range(2) {\n    let sure: T = x\n    print(sure)\n    wait 0 ms\n}", false),
+            (
+                "let k = 1\nlet x = give()\nmatch k {\n    case 1 {\n        if x is not none {\n            let sure: T = x\n            wait 0 ms\n            print(sure)\n        }\n    }\n    case _ {\n    }\n}",
+                true,
+            ),
+            (
+                "let x = give()\nlet y = give()\nif x is not none and y is not none {\n    let a: T = x\n    wait 0 ms\n    let b: T = a\n    print(b, y)\n}",
+                true,
+            ),
+            ("var x = give()\nwait 0 ms\nif x is not none {\n    x = none\n}\nwait until x is none\nprint(x)", true),
+            ("var x = give()\nif x is not none {\n    wait until true\n    let sure: T = x\n}", false),
+        ];
+        for (kind, value) in kinds {
+            for (body, runs) in bodies {
+                let body = body.replace(": T ", &format!(": {kind} ")).replace('\n', "\n    ");
+                let source = format!(
+                    "import tasks\nenum Color {{\n    Red\n    Green\n}}\nfunction give() -> {kind} or none {{\n    return {value}\n}}\n\
+                     task function f() {{\n    {body}\n}}\nf()\ntasks.run()\n"
+                );
+                for build in [Build::Ordinary, Build::NoCollector] {
+                    let written = crate::modules::testing::load(&source).program.expect("it reads");
+                    let (_, errors, _) = crate::checker::checked(written, build.rules());
+                    for error in &errors {
+                        for word in ["field", "self", "..task", "made", "step", "tasks.over", "tasks.waited"] {
+                            assert!(!error.message.contains(word), "{build:?}: a message of the steps: {}\n{source}", error.message);
+                        }
+                    }
+                    let owned = kind.starts_with("list") || kind.starts_with("dict");
+                    match (runs, build) {
+                        (true, Build::NoCollector) if owned => assert!(!errors.is_empty(), "{source}"),
+                        (true, _) => assert!(errors.is_empty(), "{build:?}: {}\n{source}", errors[0].message),
+                        // With no collector an owned value has more to
+                        // say of its own.
+                        (false, Build::NoCollector) if owned => assert!(!errors.is_empty(), "{source}"),
+                        (false, _) => {
+                            assert_eq!(errors.len(), 1, "{build:?}: {:?}\n{source}", errors.iter().map(|error| &error.message).collect::<Vec<_>>());
+                            assert!(errors[0].message.contains("a task does not carry a test across a `wait`"), "{}\n{source}", errors[0].message);
+                        }
+                    }
+                }
+                if runs {
+                    interpreted(&source);
+                }
+            }
         }
     }
 

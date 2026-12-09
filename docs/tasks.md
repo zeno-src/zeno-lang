@@ -107,12 +107,26 @@ tasks.run()
 - **What a task keeps across a `wait`:** its parameters, and numbers,
   sized ints, quantities, `bool`, `str`, lists, dicts and `or none` of
   these. An object, a pin, a function or a `Resource` declared inside
-  is refused: make it a parameter, or a `let` at the top of the file.
+  is refused: make it a parameter, or a `let` at the top of the file
+  (with a collector, also `var p: Point or none = none`, tested after
+  each `wait`).
   **With no collector** a task keeps only numbers, texts, `bool` and
   `or none` of these (a list is a top-level `let`, or a `tasks.queue`),
   and a task function cannot make a task of itself.
 - While a `wait until` waits, `tasks.run()` does not return: it ends
   when `tasks.stop()` is called, or when every task has ended.
+- **A test for `none` holds until the next `wait`.** After
+  `if reading is not none {`, the lines of the block up to its first
+  `wait` use `reading` as there; after the `wait` the task does not
+  carry the test, and a use of it as if it were there is refused with
+  that reason. Copy it into a `let` before the `wait`, or test it again
+  after it. A variable declared `var last: int or none = none` and
+  kept from turn to turn is tested in each turn as any variable is.
+- A name declared twice (two loops `for i`, a `let x` in each branch
+  of an `if`) is two variables, as in any function.
+- A function written inside a task function cannot use a variable the
+  task keeps across a `wait`: copy it into a `let` on the line before
+  the function, and use that.
 - In `zeno repl` a task function runs as in a file, if it is typed
   before any name is declared again (the REPL keeps what follows such
   a name in a block of its own).
