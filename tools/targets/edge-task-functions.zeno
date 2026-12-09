@@ -107,11 +107,14 @@ task function short(n: int) {
     print("short", n, "never")
 }
 
-# A `wait` of a time counts from when it is reached: never early.
+# A `wait` of a time counts from when it is reached: never early. What
+# it saw is printed after the loop, so that the order of the lines does
+# not depend on how fast the machine is.
+var patient_saw = "never woke"
 task function patient() {
     let before = time.now()
     wait 30 ms
-    print("patient waited at least 30 ms:", time.now() - before >= 30 ms)
+    patient_saw = f"{time.now() - before >= 30 ms}"
 }
 
 # Stopped, a task does not go on; started again, its `wait` begins anew.
@@ -280,6 +283,7 @@ keeper()
 
 tasks.run()
 print("done")
+print("patient waited at least 30 ms:", patient_saw)
 
 # A program may still have names of its own called `wait` and `task`.
 let wait = 3
