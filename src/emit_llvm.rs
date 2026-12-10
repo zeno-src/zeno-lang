@@ -6771,7 +6771,12 @@ impl Emitter<'_> {
                 Ok(Val::new(self.set(format!("load ptr, ptr {at}")), Kind::Str))
             }
             // `led.number`: a pin is its number already.
-            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
+            // `bus.number`: a bus holds its speed and mode above its
+            // number (decision 84.2).
+            Kind::I2C | Kind::SPI if name == "number" => {
+                Ok(Val::new(self.set(format!("and i64 {}, 255", val.code)), Kind::Int))
+            }
+            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
                 Ok(Val { kind: Kind::Int, ..val })
             }
             Kind::AnalogPin if name == "max_count" => Ok(Val::new(self.call("i64", "zeno_analog_max", ""), Kind::Int)),

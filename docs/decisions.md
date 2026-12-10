@@ -24167,6 +24167,31 @@ are taken today, and `xs + [0, b]` on a `list[u8]` gives a `list[int]`,
 to which a program may append 300. `extend` is the way to add written
 bytes to a `list[u8]`.
 
+### 84.2 A bus value keeps its speed and mode
+
+`spi(0, 400 kHz)` and then `spi(0, 1 MHz, mode = 3)` gave two values
+that were both "bus 0", and the board ran at whatever was opened last:
+the logger's display was written in mode 0 once the card was started
+(SSI0's CR0 read 0x607, not 0x6C7). Now a bus value holds what it was
+opened as, and a call through it opens the bus again first when the
+bus was last opened otherwise. The board's functions do not change: it
+is `zeno_board_spi_open`, called once more.
+
+It is one `int64_t` still, with no block: the number in bits 0 to 7,
+the mode in bits 8 and 9, the speed in thousandths of a hertz from bit
+10 (53 bits, past 9,000 GHz); an I2C bus has its speed from bit 8. The
+interpreter and the VM hold the same number. `bus.number` takes the low
+eight bits, so `library/bench.zeno` is as it was, and `==` compares the
+whole value: the same bus set the same way. The runtime keeps what each
+bus was last opened as; the simulated board prints `spi 0: now 400
+kHz, mode 0` before a call that sets a bus again, and nothing when a
+bus is first opened, so a program that uses one value of a bus prints
+what it did. Speeds are written with no more digits than they have,
+from the whole thousandths, in Rust and in C alike.
+
+Why not a block: a bus goes in fields, lists and `or none` as a plain
+value now, with no collector too, and keeps doing so.
+
 ### 84.4 An int seen to fit goes where an unsigned number is wanted
 
 Where an unsigned sized number is wanted, an int worked out with `&`

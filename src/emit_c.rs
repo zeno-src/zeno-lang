@@ -9280,8 +9280,11 @@ impl Emitter<'_> {
             }
             // `memory.size`: a storage is how many bytes it was opened with.
             Kind::Storage if name == "size" => Ok(Val { kind: Kind::Int, ..val }),
+            // `bus.number`: a bus holds its speed and mode above its
+            // number (decision 84.2).
+            Kind::I2C | Kind::SPI if name == "number" => Ok(Val::from(format!("({} & 255)", val.code), Kind::Int, &[&val])),
             // `led.number`: a pin is its number already.
-            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
+            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
                 Ok(Val { kind: Kind::Int, ..val })
             }
             // `beat.period`, in milliseconds.
@@ -23832,6 +23835,28 @@ print("done")
         let long: list[u8] = []\nfor i in range(20) {\n    long.append(u8(i))\n}\n\
         print(len(bus.transfer(long)), bus.transfer([1]) == [255], bus.read(1) != [255])\n";
 
+    const TURNS: &str = "from board import spi, i2c\nlet card = spi(0, 400 kHz)\nlet screen = spi(0, 12.5 MHz, mode = 3)\n\
+        print(screen, screen.number, card == screen)\nscreen.write([1])\ncard.write([2])\ncard.write([3])\nscreen.write([4])\n\
+        let other = spi(1, 1 MHz)\nother.write([5])\ncard.write([6])\nlet slow = i2c(0, 100 kHz)\nlet fast = i2c(0, 400 kHz)\n\
+        fast.write(0x48, [1])\nslow.write(0x48, [2])\nprint(slow, slow.number)\nlet odd = spi(2, 1.25 Hz)\n\
+        let odd2 = spi(2, 1234567 Hz, mode = 1)\nodd.write([7])\nodd2.write([8])\n";
+
+    /// Two values of one bus, each with its own speed and mode, take
+    /// turns: the bus is opened again as the one in use says, and the
+    /// simulated board says so; opening one is no line (84.2).
+    #[test]
+    fn two_values_of_one_bus_take_turns() {
+        assert_eq!(
+            interpreted(TURNS),
+            "SPI(0) 0 false\nspi 0: 01\nspi 0: now 400 kHz, mode 0\nspi 0: 02\nspi 0: 03\nspi 0: now 12.5 MHz, mode 3\n\
+             spi 0: 04\nspi 1: 05\nspi 0: now 400 kHz, mode 0\nspi 0: 06\ni2c 0 to 0x48: 01, no answer\ni2c 0: now 100 kHz\n\
+             i2c 0 to 0x48: 02, no answer\nI2C(0) 0\nspi 2: now 1.25 Hz, mode 0\nspi 2: 07\nspi 2: now 1.234567 MHz, mode 1\n\
+             spi 2: 08\n"
+        );
+        same_as_interpreter("turns", TURNS);
+        no_collector_as_interpreter("turns", TURNS);
+    }
+
     #[test]
     fn the_spi_bus_of_the_board_matches() {
         assert_eq!(
@@ -23932,8 +23957,9 @@ print("done")
     }
 
     /// A board of its own with one bus whose device gives each byte plus
-    /// one. A header with no bus stops the build with one error, whose
-    /// words name what it lacks.
+    /// one. Two values of the bus take turns, and the bus is opened again
+    /// each time the other is used (84.2). A header with no bus stops the
+    /// build with one error, whose words name what it lacks.
     #[test]
     fn an_spi_bus_on_a_board_of_its_own() {
         let header = "#define ZENO_PINS 2\n\
@@ -23954,7 +23980,8 @@ print("done")
         std::fs::write(&file, header).expect("the header is written");
         let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
         let source = "from board import spi\nlet bus = spi(0, 400 kHz)\nprint(bus.transfer([1, 99]))\nbus.write([5])\n\
-                      print(bus.read(2))\nlet fast = spi(0, 2 MHz, mode = 2)\nprint(fast.transfer([]))\n";
+                      print(bus.read(2))\nlet fast = spi(0, 2 MHz, mode = 2)\nprint(fast.transfer([]))\n\
+                      print(bus.transfer([7]))\nbus.write([8])\nfast.write([9])\nprint(bus.number, fast.number, fast)\n";
         for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
             let Some((printed, errors, finished)) = build_and_run("spi-header", &c, &[&flag]) else {
                 return;
@@ -23963,7 +23990,8 @@ print("done")
             assert_eq!(
                 printed,
                 "open 0 400000 0\nbus 0 count 2\n[2, 100]\nbus 0 count 1 dropped\nbus 0 count 2 of 255\n[0, 0]\n\
-                 open 0 2e+06 2\n[]\n"
+                 open 0 2e+06 2\n[]\n\
+                 open 0 400000 0\nbus 0 count 1\n[8]\nbus 0 count 1 dropped\nopen 0 2e+06 2\nbus 0 count 1 dropped\n0 0 SPI(0)\n"
             );
         }
         // The same header with no bus.

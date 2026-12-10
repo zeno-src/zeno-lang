@@ -44,12 +44,25 @@ frequency in any unit (`400 kHz`, `10 MHz`). It gives an `SPI` in mode
   ```
 
   The simulated board has four buses.
-- Opening a bus again sets its speed and mode again. An SD card is
-  started at 400 kHz and then read fast:
-  `spi(0, 400 kHz)`, then `spi(0, 10 MHz)`.
+- **An `SPI` keeps its speed and mode.** Each value is the bus as it
+  was opened, and a call through it uses the bus that way: if the bus
+  was last set otherwise, by another value, it is set again first. So
+  an SD card and a display share bus 0, each at its own speed and in
+  its own mode:
+
+  ```zeno
+  let card = spi(0, 400 kHz)
+  let screen = spi(0, 1 MHz, mode = 3)
+  screen.write([0xAF])         # mode 3
+  card.write([0xFF])           # set again: 400 kHz, mode 0
+  ```
+
+  An SD card is started at 400 kHz and then read fast: `spi(0, 400
+  kHz)`, then `spi(0, 10 MHz)`, each used in its turn (decision 84.2).
 - `SPI` is a type, so a function can take a bus (`function read(bus:
   SPI)`), and buses go in lists and fields. `bus.number` is which bus
-  it is.
+  it is. Two values are `==` when they are the same bus set the same
+  way.
 
 ## Using one
 
@@ -82,7 +95,14 @@ spi 0: 3 bytes of ff, back ff ff ff
 ```
 
 A call that sends nothing (`transfer([])`, `read(0)`) prints
-`spi 0: nothing, back nothing`.
+`spi 0: nothing, back nothing`. When a call sets its bus again, as
+another value of it last set it otherwise, a line says how first:
+
+```
+spi 0: now 400 kHz, mode 0
+```
+
+Opening a bus is no line of its own.
 
 ## A device on the bench
 

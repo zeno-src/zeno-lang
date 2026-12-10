@@ -43,10 +43,11 @@ pub enum Value {
     /// The board's storage, by how many bytes of it were opened:
     /// `storage(64)` (decision 80)
     Storage(i64),
-    /// An I2C bus of the board, by its number: `i2c(0, 100 kHz)`
-    /// (decision 81)
+    /// An I2C bus of the board: `i2c(0, 100 kHz)`. Its number, and the
+    /// speed it was set to above it (decisions 81, 84.2)
     I2C(i64),
-    /// An SPI bus of the board, by its number: `spi(0, 400 kHz)`
+    /// An SPI bus of the board: `spi(0, 400 kHz)`. Its number, and its
+    /// mode and speed above it (decision 84.2)
     SPI(i64),
     /// A pin whose voltage the program reads, by its number: `analog_pin(0)`
     AnalogPin(i64),
@@ -1242,8 +1243,8 @@ impl fmt::Display for Value {
             Value::InputPin(number) => write!(f, "InputPin({number})"),
             Value::Serial(number) => write!(f, "Serial({number})"),
             Value::Storage(size) => write!(f, "Storage({size})"),
-            Value::I2C(number) => write!(f, "I2C({number})"),
-            Value::SPI(number) => write!(f, "SPI({number})"),
+            Value::I2C(value) => write!(f, "I2C({})", value & 255),
+            Value::SPI(value) => write!(f, "SPI({})", value & 255),
             Value::AnalogPin(number) => write!(f, "AnalogPin({number})"),
             Value::PwmPin(number) => write!(f, "PwmPin({number})"),
             Value::Interrupt(number) => write!(f, "Interrupt({number})"),

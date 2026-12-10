@@ -32,6 +32,10 @@ frequency in any unit (`100 kHz`, `0.4 MHz`). It gives an `I2C`.
   ```
 
   The simulated board has four.
+- **An `I2C` keeps its speed**, as an `SPI` keeps its speed and mode
+  ([`spi.md`](spi.md)): a call through it sets the bus again first if
+  another value of it last set it otherwise, and the simulated board
+  says so, `i2c 0: now 100 kHz` (decision 84.2).
 - `I2C` is a type, so a function can take a bus (`function read(bus:
   I2C)`), and buses go in lists and fields. `bus.number` is which bus
   it is.
