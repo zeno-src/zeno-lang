@@ -149,6 +149,26 @@ static int zeno_board_serial_read(int port) {
 }
 ```
 
+That sketch reads the UART itself, and the UART holds a byte or a
+few. A program that waits a few milliseconds between reads (a task
+asleep, a `print` of forty characters at 115,200 baud) loses what
+comes meanwhile. What a header owes a port it receives on is to keep
+the bytes that come: the UART's receive interrupt takes them into a
+ring, and `ready` and `read` take them from the ring. No line of the
+program runs in the interrupt. `boards/lm3s6965evb` does so, with a
+ring of 256 for each port (new in 0.27; decision 87.1). Its UARTs hold
+one byte, and the interrupt comes for each: it must come within the
+time of a byte, 87 µs at 115,200 baud, and nothing on that board turns
+interrupts off for longer. When the ring is full, the interrupt leaves
+the byte in the UART and turns itself off, and the read that makes room
+turns it on again, so a byte is lost only when the ring is full and the
+UART holds one. A board with more to do in its interrupts would turn
+the chip's queue on, and take the bytes at a pause too. The header has
+only run on QEMU, which never loses a byte and does not pace bytes at
+the baud rate: what QEMU shows is the time. 5,000 bytes at 115,200
+baud, which took 8.9 s when that board read the UART itself, take
+under a second.
+
 Only a program with a port calls them, so a header written without
 them still builds every program that has none. The test
 `a_serial_port_on_a_board_of_its_own` builds a program over a header

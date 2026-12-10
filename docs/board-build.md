@@ -246,7 +246,18 @@ qemu-system-arm -M lm3s6965evb -nographic -semihosting -kernel hello.elf
   names.
 - **The clock is the SysTick timer**, and `sleep` puts the processor
   to sleep between its ticks.
-- **`serial(0, ...)` to `serial(2, ...)` are UART0 to UART2.**
+- **`serial(0, ...)` to `serial(2, ...)` are UART0 to UART2.** A port
+  the program opens keeps the bytes that come: the UART holds one byte,
+  and its receive interrupt, one for each, moves it into a ring of 256
+  that `has_byte` and `read_byte` read; once `serial(0, ...)` is open,
+  `input` reads UART0's ring too (decision 87.1,
+  [`serial.md`](serial.md#on-a-board)). The interrupt must come within
+  the time of a byte, 87 µs at 115,200 baud. The chip's interrupts
+  after the processor's sixteen are in a table of `board.h` that
+  `link.ld` puts after them, and only a program that opens a port has
+  it, its handlers and its rings: a blink's flash is what it was, byte
+  for byte. A program with a port pays about 500 bytes of flash (a
+  thousand if it calls `input` too) and 816 of RAM.
 - **`i2c(0, ...)` is I2C0 and `spi(0, ...)` is SSI0** ([`i2c.md`](i2c.md),
   [`spi.md`](spi.md)).
 - **`print` goes out of UART0, and the header does it**: the line

@@ -24697,3 +24697,81 @@ a right check on every request. Nothing in the tool waits a fixed time:
 the master's 50 ms are the board's clock, and the slow answer is sent a
 byte at a time with no pause. `examples/modbus_slave.zeno` stays as it
 is.
+
+## 87. A board that keeps the bytes that come, and starts again
+
+Part Q, [`plan-update.md`](plan-update.md) ("Ruled, 2026-12-10 17:50Z"),
+from the builder's answers in `answers-part-q.md`. Version 0.27.0.
+Found by an update of the program received over a serial port: an
+XMODEM receiver with CRC on UART1 that keeps the image in a 24C256 on
+I2C and notes it in the board's storage. Nothing of the language was in
+its way. The board was: it held one byte of what came, its storage did
+not outlast a restart, and there was no word to restart it.
+
+### 87.1 The LM3S6965 keeps the bytes that come
+
+`boards/lm3s6965evb` set its UARTs to hold one byte, and `has_byte()`
+read the flag. When nothing is due, `tasks.run()` sleeps a millisecond,
+so a program took one byte a pass: 5,000 bytes at 115,200 baud took
+8.9 s on QEMU, where they should take half a second. QEMU is kind and
+holds the next byte back until there is room; a real UART is not, and
+would lose all but one byte in twelve at that speed, and every second
+one at the 19,200 baud of `examples/meter`.
+
+So a port the program opens keeps the bytes that come. The UART still
+holds one byte, and its receive interrupt, one for each byte, moves it
+into a ring of 256; `zeno_board_serial_ready` and
+`zeno_board_serial_read` take them from the ring. This is the board
+counting what happened, as chapter 50 has it for a pin's edges: no line
+of the program runs in the interrupt. Nothing changes in the language,
+the library, the board layer's functions, or on a computer. Once
+`serial(0, ...)` is open, `input()` reads UART0's ring too: one
+function reads a UART.
+
+- **When the ring is full**, the interrupt leaves the byte in the UART
+  and turns itself off, and the read that makes room turns it on again.
+  A byte is lost only when the ring is full and the UART holds one, and
+  then by the chip. Why not drop it: QEMU does not pace a line at its
+  baud rate but gives the UART the next byte as soon as there is room,
+  so a ring that always takes what comes lost bytes of a block of 1024
+  that a real line would have sent slowly enough. Found by trying.
+- **The interrupt is cleared before the byte is read, not after.** A
+  byte that came between the read and the clear was left with nothing
+  to ask for it, and the port went silent. Found by trying.
+- **The read that turns the interrupt on again also asks for it** (the
+  processor's register for an interrupt that is pending): the byte
+  waiting in the UART was asked for once, and the UART does not ask
+  again.
+- **A port opened a second time** has its interrupt turned off before
+  its ring is emptied.
+- **One byte held, and one interrupt a byte, not the chip's queue of
+  sixteen.** The queue was tried first, with the interrupt the chip
+  gives at a pause. Two things were against it. QEMU has no interrupt
+  at a pause, so the path a lone byte takes on a real chip would never
+  have run. And QEMU empties the queue when it is turned on, without
+  asking the other end for more: a byte that came before the program
+  opened the port (the frames piped into
+  `the_modbus_slave_answers_on_the_emulated_board`) was lost, and the
+  port fell silent. With one byte held the queue is never turned on,
+  and every line of the header is one that has run. The price is that
+  the interrupt must come within the time of a byte, 87 µs at 115,200
+  baud; nothing on this board turns interrupts off for longer. A board
+  with more to do in its interrupts would turn the queue on.
+- **A program that opens no port pays nothing.** The chip's interrupts
+  after the processor's sixteen are a table in `board.h`, in a section
+  of its own that `link.ld` puts right after them, and only
+  `zeno_board_serial_open` names it: a program that opens no port has
+  neither the table nor the handlers nor the rings, and a blink's flash
+  is what it was, byte for byte. A program with a port pays about 500
+  bytes of flash (a thousand if it calls `input()` too) and 816 of RAM;
+  one that calls `input()` and opens no port pays the 4 bytes of a
+  pointer.
+
+Checked by: the update receiver takes under a second for 5,000 bytes
+(it took 9.9) and about 2 s for 30,000 in blocks of 1024 (55.7); the
+Modbus slave answers on the emulated board the frames that were waiting
+before it opened its port; `examples/meter` prints what it printed; and
+`tools/board.py` has a new check, the flood: 5,000 bytes sent to UART1
+at once while the program sleeps 37 ms a round and takes more than a
+ring holds each time, which come whole and in order, past a full ring
+and the turning on again.
