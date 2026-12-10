@@ -136,13 +136,34 @@ fn input(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         if let Some(question) = args.first() {
             machine.write(text("input", question, span)?);
         }
-        Ok(match machine.outside().line() {
+        let line = machine.outside().line();
+        // A read that waits is looked at when it returns (88.2).
+        watchdog_look(machine, 0, span)?;
+        Ok(match line {
             Some(line) => Value::str(line),
             None => Value::None,
         })
     }
 }
 
+/// The simulated board looks at its watchdog when the program sleeps,
+/// waits or feeds it (decision 88.2): if it bites within the next
+/// `micros`, the board sleeps up to that moment and bites. It would start
+/// again; it has one life, so it says so, and the program ends with 1.
+fn watchdog_look(machine: &mut dyn Machine, micros: i64, span: Span) -> std::result::Result<(), crate::value::Control> {
+    let Some(left) = board::watchdog_bites_within(micros) else {
+        return Ok(());
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if left > 0 {
+        std::thread::sleep(std::time::Duration::from_micros(left as u64));
+    }
+    let time = Value::Quantity(board::watchdog_time() as f64 / 1000.0, Rc::from("ms")).to_string();
+    machine.write_line(&format!(
+        "watchdog: not fed for {time}, so the board would start again. The simulated board has one life, so the program ends here"
+    ));
+    Err(crate::value::bitten_at(&time, span))
+}
 
 /// `program.arguments()`: the words the program was started with, after
 /// its own name. A new list at each call.
@@ -1447,7 +1468,9 @@ pub fn call_method(
             }
             "read_byte" => {
                 arity(name, &args, 0, 0, span)?;
-                Ok(machine.outside().byte().map_or(Value::None, |byte| Value::Int(i64::from(byte))))
+                let byte = machine.outside().byte();
+                watchdog_look(machine, 0, span)?;
+                Ok(byte.map_or(Value::None, |byte| Value::Int(i64::from(byte))))
             }
             "has_byte" => {
                 arity(name, &args, 0, 0, span)?;
@@ -1526,6 +1549,8 @@ pub fn call_method(
             arity(name, &args, 0, 0, span)?;
             match name {
                 "feed" => {
+                    // A late feed bites instead (88.2).
+                    watchdog_look(machine, 0, span)?;
                     board::watchdog_feed();
                     Ok(Value::None)
                 }
@@ -2425,7 +2450,7 @@ fn log10(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 
 /// `sleep(500 ms)`. A time without a unit is refused, because nobody can
 /// tell whether `sleep(500)` means seconds or milliseconds.
-fn sleep(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+fn sleep(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("sleep", &args, 1, 1, span)?;
     let seconds = match &args[0] {
         Value::Quantity(x, unit) => match crate::units::convert(unit, "s") {
@@ -2438,6 +2463,10 @@ fn sleep(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     // returns at once (decision 78.2).
     if seconds > 0.0 && board::bench_advance(board::bench_micros(seconds.min(1e9))) {
         return Ok(Value::None);
+    }
+    // A watchdog that bites in the sleep ends the program there (88.2).
+    if seconds > 0.0 {
+        watchdog_look(machine, board::bench_micros(seconds.min(1e9)), span)?;
     }
     // Zero, a negative time and "not a number" wait for nothing. A time
     // too long to count is cut to about thirty years.

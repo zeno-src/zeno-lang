@@ -2105,6 +2105,25 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
     }
 
     #[test]
+    fn a_test_whose_watchdog_bites_fails() {
+        let program = parser::parse(
+            lexer::lex("import time\nfrom board import watchdog\ntest \"hangs\" {\n    let dog = watchdog(10 ms)\n    time.sleep(1 s)\n}\ntest \"goes on\" {\n    assert 1 == 1\n}")
+                .unwrap(),
+        )
+        .unwrap();
+        let (output, tested) = super::run_tests(&program, true, crate::value::testing::outside(), None);
+        let tested = tested.expect("the tests ran");
+        assert_eq!(
+            output,
+            "watchdog: not fed for 10 ms, so the board would start again. The simulated board has one life, so the program ends here\n  FAILED  hangs\n  ok      goes on\n"
+        );
+        assert_eq!(
+            tested[0].failure.as_ref().map(|error| error.message.as_str()),
+            Some("the program ended here: the watchdog was not fed for 10 ms")
+        );
+    }
+
+    #[test]
     fn a_program_that_is_not_there_is_a_file_error() {
         assert_eq!(
             error("import program\nprogram.run(\"zeno-no-such-program\", [])"),

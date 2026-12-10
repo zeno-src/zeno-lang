@@ -24048,6 +24048,43 @@ print("done")
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The simulated board's watchdog bites (88.2) where the program
+    /// sleeps, waits or feeds it too late: it sleeps up to that moment,
+    /// says it in a line, and the program ends with 1, in every build as
+    /// in `zeno run`. A sleep, a ticker's wait and the pause of
+    /// `tasks.run()` are each looked at. A loop that never sleeps is not:
+    /// a late feed is.
+    #[test]
+    fn the_simulated_boards_watchdog_bites_where_it_is_not_fed() {
+        let line = |time: &str| {
+            format!("watchdog: not fed for {time}, so the board would start again. The simulated board has one life, so the program ends here\n")
+        };
+        let slept = "import time\nfrom board import watchdog, ticker\nlet dog = watchdog(400 ms)\ndog.feed()\nprint(\"fed\")\n\
+                     let beat = ticker(1 ms)\nbeat.wait()\nwatchdog(30 ms)\ntime.sleep(10 s)\nprint(\"never\")\n";
+        let waited = "import tasks\nfrom board import watchdog\nlet dog = watchdog(40 ms)\nvar passes = 0\n\
+                      function work() {\n    passes += 1\n}\ntasks.every(10 ms, work)\ntasks.run()\n";
+        let late = "import time\nfrom board import watchdog\nlet dog = watchdog(20 ms)\nlet began = time.now()\n\
+                    while time.now() - began < 30 ms {\n}\nprint(\"late\")\ndog.feed()\nprint(\"never\")\n";
+        let ticked = "from board import watchdog, ticker\nlet dog = watchdog(20 ms)\nlet beat = ticker(1 h)\nprint(beat.wait())\n";
+        for (name, source, printed) in [
+            ("watchdog-slept", slept, format!("fed\n{}", line("30 ms"))),
+            ("watchdog-waited", waited, line("40 ms")),
+            ("watchdog-late", late, format!("late\n{}", line("20 ms"))),
+            ("watchdog-ticked", ticked, line("20 ms")),
+        ] {
+            assert_eq!(interpreted(source), printed, "{name}");
+            assert_eq!(crate::interpreter::run_ending(&crate::modules::testing::built(source), true, Default::default()).status, 1);
+            // The program ends with 1, and says nothing on its error stream.
+            for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+                let Some((compiled, errors, finished)) = build_and_run(name, &c, &[]) else {
+                    return;
+                };
+                assert_eq!(compiled, printed, "{name}");
+                assert!(!finished && errors.is_empty(), "{name}: {errors}");
+            }
+        }
+    }
+
     /// A board of its own with 8 bytes of storage, which says what it is
     /// asked: the runtime reads before it writes, and writes only the
     /// runs that differ, for an erase as for a write. A header that keeps

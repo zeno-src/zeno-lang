@@ -24788,3 +24788,34 @@ again. It gives a `Watchdog`, which `print` shows as `Watchdog(400 ms)`.
   gate; the divisor's arithmetic between is far more than the three
   clocks. A comment says so; reading every gate of the header against
   the data sheet is a row for later.
+
+### 88.2 On a computer
+
+A program with a watchdog runs on a computer as it does on the board
+while it is fed, and says so when it is not.
+
+- **The simulated board has a watchdog**, and looks at it when the
+  program feeds it and when the program sleeps or waits: `time.sleep`,
+  a ticker's `wait()`, and the pause of `tasks.run()`, so every `wait`,
+  `wait until` and task. If the time has passed, or passes in that
+  sleep, the board sleeps up to that moment and bites, in one line:
+  `watchdog: not fed for 400 ms, so the board would start again. The
+  simulated board has one life, so the program ends here`. The program
+  ends there with 1: nothing asked for this end.
+- **A read that waits** (`input()`, a serial port's `read_byte()`)
+  cannot be cut short, so it is looked at when it returns: if the time
+  passed while it waited, the board bites there, before the program
+  sees what came.
+- **A late feed bites** instead of feeding.
+- **A loop that never sleeps, waits or feeds is not caught** on a
+  computer: only a chip's watchdog catches that. The pages say so.
+- **In a test the test fails there**, in the words `program.exit` has
+  there: the program ended here: the watchdog was not fed for 400 ms.
+  A test build stops there, as it does at `program.exit`.
+- **What a program with no watchdog pays.** In `zeno run` and the VM,
+  one read of a thread's cell per sleep or read. In C nothing: every
+  line is in the piece of the runtime, also the lines inside the sleeps
+  and the reads, as the bench's lines are inside the whole clock, so
+  such a program's C is what 0.27 wrote, to the byte. A board's build
+  has the chip's watchdog instead, and none of these lines.
+
