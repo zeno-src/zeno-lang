@@ -293,48 +293,73 @@ function command(bus: SPI, number: int, argument: int, check: int) -> list[int] 
     return seen
 }
 
+# The card started again from CMD0, with or without CMD16, and block 0
+# asked for: every answer, and how long the data token takes.
+function card(select: Pin, length: bool) {
+    select.on()
+    let slow = spi(0, 400 kHz)
+    slow.read(10)
+    select.off()
+    print(f"CMD0 {command(slow, 0, 0, 0x95)}")
+    print(f"CMD8 {command(slow, 8, 0x1AA, 0x87)} then {slow.read(4)}")
+    var answer: list[int] = []
+    for turn in range(20) {
+        command(slow, 55, 0, 0x65)
+        answer = command(slow, 41, 0x4000_0000, 0xFF)
+        if answer[len(answer) - 1] == 0 {
+            break
+        }
+    }
+    print(f"ACMD41 {answer}")
+    print(f"CMD58 {command(slow, 58, 0, 0xFF)} then {slow.read(4)}")
+    if length {
+        print(f"CMD16 {command(slow, 16, 512, 0xFF)}")
+    }
+    let fast = spi(0, 1 MHz)
+    print(f"CMD17 at 0 {command(fast, 17, 0, 0xFF)}")
+    var waited = 0
+    var got = 0xFF
+    for turn in range(250) {
+        got = exchange(fast, 0xFF)
+        waited += 1
+        if got != 0xFF {
+            break
+        }
+    }
+    print(f"token {got} after {waited}")
+    if got == 0xFE {
+        let block = fast.read(514)
+        print(f"first bytes {block.slice(0, 8)}")
+    } else {
+        print(f"CMD13 {command(fast, 13, 0, 0xFF)} then {exchange(fast, 0xFF)}")
+    }
+    select.on()
+    fast.write([0xFF])
+}
+
 let wire = i2c(0, 100 kHz)
 print(f"i2c answers 0x48 {wire.answers(0x48)} 0x68 {wire.answers(0x68)}")
 print(f"i2c 0x48 config write {wire.write(0x48, [1, 0x60])}")
 print(f"i2c 0x48 read {wire.write_read(0x48, [0], 2)}")
-print(f"i2c 0x48 plain read {wire.read(0x48, 2)}")
 print(f"i2c 0x68 read {wire.write_read(0x68, [0], 7)}")
-print(f"i2c 0x68 plain read {wire.read(0x68, 7)}")
 let select = pin(24)
-select.on()
-let slow = spi(0, 400 kHz)
-slow.read(10)
-select.off()
-print(f"CMD0 {command(slow, 0, 0, 0x95)}")
-print(f"CMD8 {command(slow, 8, 0x1AA, 0x87)} then {slow.read(4)}")
-var answer: list[int] = []
-for turn in range(20) {
-    command(slow, 55, 0, 0x65)
-    answer = command(slow, 41, 0x4000_0000, 0xFF)
-    if answer[len(answer) - 1] == 0 {
-        break
-    }
-}
-print(f"ACMD41 {answer}")
-print(f"CMD58 {command(slow, 58, 0, 0xFF)} then {slow.read(4)}")
-print(f"CMD16 {command(slow, 16, 512, 0xFF)}")
-let fast = spi(0, 1 MHz)
-print(f"CMD17 at 0 {command(fast, 17, 0, 0xFF)}")
-var waited = 0
-var got = 0xFF
-for turn in range(50) {
-    got = exchange(fast, 0xFF)
-    waited += 1
-    if got != 0xFF {
-        break
-    }
-}
-print(f"token {got} after {waited}")
-if got == 0xFE {
-    print(f"first bytes {fast.read(8)}")
-}
+print("with CMD16:")
+card(select, true)
+print("without CMD16:")
+card(select, false)
 print("probed")
+# Kept running, so that QEMU can be asked what it holds.
+while true {
+}
 """
+
+
+# What the probe asks QEMU at its end: its tree of devices, cut to the
+# I2C buses and what is on them.
+def qtree_of(ask):
+    tree = ask("human-monitor-command", **{"command-line": "info qtree"}).get("return", "")
+    kept = [line for line in tree.splitlines() if re.search(r"i2c|tmp105|ds1338|ssd0303|40020|40021|address", line)]
+    return "\n".join(kept)
 
 
 def logger_probe(scratch, devices):
@@ -346,8 +371,22 @@ def logger_probe(scratch, devices):
     binary, said = built(program, folder / "out", ["--board", str(BOARDS / "lm3s6965evb")])
     if binary is None:
         return "the probe was not built:\n" + said
-    _, printed, why = qemu_until(binary, folder, devices, "probed")
-    return printed + (("\n" + why) if why else "")
+    # QEMU's own account of the card, and of what the program did wrong
+    # by its model's lights, goes to its error stream.
+    traced = devices + ["-trace", "sdcard_*", "-trace", "ssi_sd*", "-d", "guest_errors"]
+    tree, printed, why = qemu_until(binary, folder, traced, "probed", at_end=qtree_of)
+    said = (folder / "qemu-said.txt").read_text(errors="replace").splitlines()
+    first = next((at for at, line in enumerate(said) if "CMD16" in line or "CMD 16" in line or "cmd 16" in line.lower()), max(0, len(said) - 150))
+    # A line said many times over is said once, with the count.
+    trace = []
+    for line in said[first:]:
+        if trace and trace[-1][0] == line:
+            trace[-1][1] += 1
+        else:
+            trace.append([line, 1])
+    trace = "\n".join(line + (f"   (x{count})" if count > 1 else "") for line, count in trace[:200])
+    return (printed + (("\n" + why) if why else "") + "\nThe I2C buses in QEMU's tree:\n" + (tree or "(no tree)")
+            + f"\nQEMU's trace from CMD16 on ({len(said)} lines in all):\n" + trace)
 
 
 def logger_check(scratch):
