@@ -3172,9 +3172,9 @@ impl Emitter<'_> {
                 Known::Int(n) => Some(format!("{{.i = INT64_C({n})}}")),
                 _ => None,
             }).collect::<Option<_>>()?,
-            Kind::Float => numbers.iter().map(|n| real(n).map(|x| format!("{{.f = {x:?}}}"))).collect::<Option<_>>()?,
+            Kind::Float => numbers.iter().map(|n| real(n).map(float_cell)).collect::<Option<_>>()?,
             // A list of f32s holds doubles, each rounded to an f32.
-            Kind::F32 => numbers.iter().map(|n| real(n).map(|x| format!("{{.f = {:?}}}", f64::from(x as f32)))).collect::<Option<_>>()?,
+            Kind::F32 => numbers.iter().map(|n| real(n).map(|x| float_cell(f64::from(x as f32)))).collect::<Option<_>>()?,
             Kind::Bool => numbers.iter().map(|n| match n {
                 Known::Bool(b) => Some(format!("{{.b = {b}}}")),
                 _ => None,
@@ -10541,6 +10541,16 @@ fn names_in_expr(expr: &Expr, inside: bool, names: &mut HashSet<String>) {
                 names_in_functions(statement, true, names);
             }
         }
+    }
+}
+
+/// A float in a row of constant data. Infinity and not-a-number have no
+/// number C reads, so they are written by their bits, the bits the LLVM
+/// build writes too (83.1).
+fn float_cell(x: f64) -> String {
+    match x.is_finite() {
+        true => format!("{{.f = {x:?}}}"),
+        false => format!("{{.i = INT64_C({})}}", x.to_bits() as i64),
     }
 }
 
@@ -24001,6 +24011,29 @@ print("done")
         assert_eq!(interpreted(&source), "[1, 2, 3] [0.5] 780 780 32\n[3, 2, 1024, -6, -2, 81] 799\n");
         same_as_interpreter("tables-data", &source);
         no_collector_as_interpreter("tables-data", &source);
+    }
+
+    /// An item that comes to infinity or to not-a-number has no number C
+    /// reads in a row of data, so it is written by its bits, which LLVM
+    /// writes too (83.1). -0.0 keeps its sign. A table, an f32 table and a
+    /// long list, with the collector and without it, in C and in LLVM.
+    #[test]
+    fn infinity_and_not_a_number_are_read_only_data_too() {
+        let halves: Vec<String> = (0..39).map(|n| format!("{n}.5")).collect();
+        let source = format!(
+            "const t: table[float] = [1e308 * 10.0, -1e308 * 10.0, 1e308 * 10.0 - 1e308 * 10.0, -0.0, 0.0 * -1.0]\n\
+             const s: table[f32] = [f32(1e308 * 10.0), f32(-1e308 * 10.0), f32(1e308 * 10.0 - 1e308 * 10.0), f32(-0.0)]\n\
+             let long = [1e308 * 10.0, {}]\nprint(t, s, long[0], long[1], len(long))\n",
+            halves.join(", ")
+        );
+        let c = compile(&source).unwrap();
+        assert!(c.contains("{.i = INT64_C(9218868437227405312)}") && c.contains("{.i = INT64_C(-4503599627370496)}"), "{c}");
+        assert!(c.contains("{.f = -0.0}") && !c.contains("{.f = inf") && !c.contains("{.f = NaN"), "{c}");
+        let ir = crate::emit_llvm::tests::compile(&source).unwrap();
+        assert!(ir.contains("i64 9218868437227405312"), "{ir}");
+        assert_eq!(interpreted(&source), "[inf, -inf, NaN, -0.0, -0.0] [inf, -inf, NaN, -0.0] inf 0.5 40\n");
+        same_as_interpreter("tables-infinity", &source);
+        no_collector_as_interpreter("tables-infinity", &source);
     }
 
     /// `==` and `!=` between a list and a list that may be `none` (82.8):
