@@ -18717,6 +18717,129 @@ print(maybe)
         no_collector_as_interpreter("put-made", source);
     }
 
+    /// Every built-in and every call of the board and the bench that
+    /// takes a list is given one made by a function of the program, a
+    /// method or `bytes()`, at the top of the file and inside a function:
+    /// with no collector each is freed when its statement is over, 0
+    /// blocks left, through C and LLVM. The bytes of a port, a bus and the
+    /// storage were kept until 0.28.0, two blocks for each call.
+    #[test]
+    fn a_list_made_for_any_call_that_takes_one_is_freed_with_no_collector() {
+        let path = scratch("made-bytes.bin");
+        let plain = MADE_FOR_THE_BOARD.replace("PATH", &path);
+        assert!(interpreted(&plain).ends_with("AB\n [65, 66, 10]\n[65, 66, 10, 255]\n"));
+        no_collector_as_interpreter("made-board", &plain);
+        assert!(interpreted(MADE_FOR_THE_BENCH).ends_with("3 6 true none\n3\n[0, 0, 0, 0]\n"));
+        no_collector_as_interpreter("made-bench", MADE_FOR_THE_BENCH);
+    }
+
+    /// What `a_list_made_for_any_call_that_takes_one_is_freed_with_no_collector`
+    /// gives the simulated board, with no bench.
+    const MADE_FOR_THE_BOARD: &str = r#"
+from board import storage, i2c, spi, serial
+import files
+
+function make() -> list[u8] {
+    return [65, 66, 10]
+}
+
+class Notes {
+    text: str
+    function bytes(self) -> list[u8] {
+        return self.text.bytes()
+    }
+}
+
+function inside(kept: Storage, bus: I2C, wire: SPI, line: Serial) {
+    kept.write(0, make())
+    print(bus.write(0x50, make()), bus.write_read(0x50, make(), 2))
+    print(wire.transfer(make()))
+    wire.write(make())
+    line.write_bytes(make())
+}
+
+let kept = storage(8)
+let bus = i2c(0, 100 kHz)
+let wire = spi(0, 1 MHz)
+let line = serial(1, 115200 baud)
+let notes = Notes(text = "ab")
+for n in range(2) {
+    kept.write(0, make())
+    kept.write(1, notes.bytes())
+    kept.write(1, "cd".bytes())
+    print(bus.write(0x50, make()))
+    print(bus.write_read(0x50, notes.bytes(), 2))
+    print(wire.transfer(make()))
+    wire.write(make())
+    line.write_bytes(make())
+    inside(kept, bus, wire, line)
+    files.write_bytes("PATH", make())
+    if true {
+        let out = files.write_to("PATH")
+        out.write_bytes(make())
+    }
+    print(str.from_bytes(make()), files.read_bytes("PATH"))
+}
+print(kept.read(0, 4))
+files.remove("PATH")
+"#;
+
+    /// And with the bench, which the calls of the buses and the port are
+    /// made.
+    const MADE_FOR_THE_BENCH: &str = r#"
+from board import storage, i2c, spi, serial, pin
+import bench
+import files
+
+packed class Pair low first {
+    a: u8
+    b: u8
+}
+
+function make() -> list[u8] {
+    return [1, 2, 3]
+}
+
+function back(sent: list[u8], first: bool) -> list[u8] {
+    return [0] * len(sent)
+}
+
+function echo(sent: list[u8]) -> list[u8] {
+    return []
+}
+
+let bus = i2c(0, 100 kHz)
+let wire = spi(0, 1 MHz)
+let line = serial(1, 115200 baud)
+let select = pin(5)
+select.on()
+bench.spi_function(0, 5, back)
+bench.serial_function(1, echo)
+var xs: list[u8] = [0, 0, 0, 0]
+let pair = Pair(a = 1, b = 2)
+for n in range(3) {
+    bench.i2c_device(0, 0x50, make())
+    bench.serial_receive(1, make())
+    print(bus.write(0x50, make()))
+    print(bus.write_read(0x50, make(), 2))
+    select.off()
+    print(wire.transfer(make()))
+    wire.write(make())
+    select.on()
+    line.write_bytes(make())
+    print(line.read_byte(), line.read_byte(), line.read_byte())
+    print(str.from_bytes(make()) is not none)
+    xs.put(0, make())
+    xs.extend(make())
+    xs.clear()
+    xs.extend([0, 0, 0, 0])
+    pair.set_bytes(make().slice(0, 2))
+    print(len(make()), sum(make()), make() == make(), Pair.from_bytes(make()))
+    print(len(bench.i2c_registers(0, 0x50)))
+}
+print(xs)
+"#;
+
     /// The volume of examples/fat, its own code unchanged, over a disk of
     /// twelve blocks held in memory (the 4 MB of an image would not fit
     /// the pool of a test): a file made, 40 lines added, listed, found

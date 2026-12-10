@@ -10045,11 +10045,13 @@ impl Checker {
                                 ty => ty,
                             }
                         }
-                        // The items `put` copies (85.1) are only looked at:
-                        // a list made in the argument itself, as in
-                        // `xs.put(0, make())`, is lent for the statement,
-                        // which frees it.
-                        _ if position == 1 && matches!(&callee, Ty::BuiltinMethod(_, method) if &**method == "put") => {
+                        // The items `put` copies (85.1), and the bytes a
+                        // board's port, bus or storage sends or keeps, are
+                        // only looked at: a list made in the argument
+                        // itself, as in `xs.put(0, make())` or
+                        // `kept.write(0, notes.bytes())`, is lent for the
+                        // statement, which frees it.
+                        _ if only_looked_at(&callee, position) => {
                             match self.expr(&arg.value, env) {
                                 ty if ty.is_owned() => {
                                     self.types.lent.insert(&arg.value as *const Expr as usize);
@@ -14704,6 +14706,24 @@ fn builtin_wants(callee: &Ty, position: usize) -> Option<Ty> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Does the built-in method `callee` only look at its argument at
+/// `position`, a list it copies from: the items of `put`, and the bytes
+/// of `port.write_bytes`, `storage.write`, and an I2C bus's `write` and
+/// `write_read` or an SPI bus's `transfer` and `write`?
+fn only_looked_at(callee: &Ty, position: usize) -> bool {
+    match callee {
+        Ty::BuiltinMethod(receiver, name) => matches!(
+            (without_owner(receiver), &**name, position),
+            (_, "put", 1)
+                | (Ty::Serial, "write_bytes", 0)
+                | (Ty::SPI, "transfer" | "write", 0)
+                | (Ty::Storage, "write", 1)
+                | (Ty::I2C, "write" | "write_read", 1)
+        ),
+        _ => false,
     }
 }
 

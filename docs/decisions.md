@@ -25008,3 +25008,21 @@ the bench), with `docs/guard.md`.
   at least 300 ms after the work hung (the last feed was at most
   100 ms before). On both QEMUs.
 
+
+### 88.5 Found at review: a list made for a board's bytes is freed
+
+With no collector, a list that a function, a method or `bytes()` gave
+back, written straight into the bytes of a board call
+(`kept.write(0, notes.bytes())`, `bus.write(a, make())`,
+`bus.write_read(a, make(), n)`, `wire.transfer(make())`,
+`wire.write(make())`, `line.write_bytes(make())`), was never freed: two
+blocks each time (`examples/guard` left 8, and on the
+lm3s a loop of `kept.write` filled the pool after about 500 passes).
+These calls only copy the bytes out, as `put` does (85.6), so a list
+made in the argument is now lent to the statement, which frees it.
+With the bench in use the calls were already the bench's functions,
+whose parameters look, and freed. Test: every built-in and every call
+of the board and the bench that takes a list is given one made by a
+function, a method or `bytes()`, at the top of the file and inside a
+function, with and without the bench, through C and LLVM, 0 blocks
+left.
