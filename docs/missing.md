@@ -185,7 +185,7 @@ class Range[T is Ordered] {
 | **Capital letters outside plain English** (3.14) | Settled for the language. A package for programs with the room |
 | **JSON in a compiled program, and straight into a class** (18.5) | Build the first once the library can be written in Zeno. The second waits for generic bounds |
 | **`program.run` in a build** (25.6) | Build as programs ask |
-| **A queue, a heap, a search in a sorted list** | Write in Zeno once item 1 is done |
+| ~~**A queue, a heap, a search in a sorted list**~~ | **Done** (chapter 75, [`order.md`](order.md)): `order.heap()`, `order.place`, `order.has`. The queue is `tasks.Queue`. Left: a heap of objects, which waits for a class that is `Ordered` |
 
 ## 5. Tools
 

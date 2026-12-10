@@ -66,6 +66,13 @@ pub const PARTS: &[Part] = &[
         names: &["Queue", "Task", "every", "after", "queue", "when", "when_edge", "current", "stop", "run"],
         built_in_too: false,
     },
+    Part {
+        module: "order",
+        path: "library/order.zeno",
+        source: include_str!("../library/order.zeno"),
+        names: &["Heap", "heap", "place", "has"],
+        built_in_too: false,
+    },
 ];
 
 /// The part of `module` that is written in Zeno, if it has one.

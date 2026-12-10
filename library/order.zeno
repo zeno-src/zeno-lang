@@ -1,0 +1,111 @@
+# The module `order`: a heap that gives back its smallest item first,
+# and a search in a list that is already in order.
+#
+# Both are for any type `<` compares (`Ordered`): every kind of number,
+# a quantity, and text. A class cannot be `Ordered` yet, so a heap of
+# objects is kept as a heap of their keys, each beside the object in a
+# dict or a list.
+#
+# Written in Zeno and nothing else, so it runs the same way under
+# `zeno run`, in a compiled program, on a board, and in every language
+# `zeno build --target` writes.
+strict
+
+# What `order.heap()` gives: items put in any order and taken out the
+# smallest first. Putting one in and taking one out each look at about
+# as many items as the count has binary digits.
+class Heap[T is Ordered] {
+    private items: list[T]
+
+    # Puts `item` in.
+    function put(self, item: T) {
+        self.items.append(item)
+        var at = len(self.items) - 1
+        while at > 0 {
+            let above = (at - 1) // 2
+            if self.items[at] < self.items[above] {
+                self.swap(at, above)
+                at = above
+            } else {
+                return
+            }
+        }
+    }
+
+    # The smallest item, taken out of the heap, or `none` when it is
+    # empty.
+    function get(self) -> T or none {
+        let last = len(self.items) - 1
+        if last < 0 {
+            return none
+        }
+        self.swap(0, last)
+        let smallest = self.items.pop()
+        var at = 0
+        while true {
+            let left = 2 * at + 1
+            if left >= last {
+                return smallest
+            }
+            var lower = left
+            if left + 1 < last and self.items[left + 1] < self.items[left] {
+                lower = left + 1
+            }
+            if self.items[lower] < self.items[at] {
+                self.swap(at, lower)
+                at = lower
+            } else {
+                return smallest
+            }
+        }
+        return smallest
+    }
+
+    # The smallest item, left in the heap, or `none` when it is empty.
+    function smallest(self) -> T or none {
+        if len(self.items) == 0 {
+            return none
+        }
+        return self.items[0]
+    }
+
+    # How many items are in it now.
+    function count(self) -> int {
+        return len(self.items)
+    }
+
+    private function swap(self, a: int, b: int) {
+        let kept = self.items[a]
+        self.items[a] = self.items[b]
+        self.items[b] = kept
+    }
+}
+
+# An empty heap: `let due: order.Heap[int] = order.heap()`.
+function heap[T is Ordered]() -> Heap[T] {
+    return Heap([])
+}
+
+# Where `item` goes in `items`, which is in order from the smallest:
+# the place of the first item that is not smaller than it, or
+# `len(items)` when every item is smaller. Inserting it there keeps the
+# list in order, and before any item equal to it.
+function place[T is Ordered](items: list[T], item: T) -> int {
+    var low = 0
+    var high = len(items)
+    while low < high {
+        let middle = low + (high - low) // 2
+        if items[middle] < item {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    return low
+}
+
+# True if `items`, which is in order from the smallest, holds `item`.
+function has[T is Ordered](items: list[T], item: T) -> bool {
+    let at = place(items, item)
+    return at < len(items) and not (item < items[at])
+}

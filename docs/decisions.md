@@ -23087,3 +23087,35 @@ theirs, where it said "there is no target ``"; and the list of targets
 in "there is no target `cobol`" names each once in quotes, where each
 was in two.
 
+
+## 75. The module `order`: a heap and a search in a list in order
+
+The row of [`missing.md`](missing.md) "A queue, a heap, a search in a
+sorted list: write in Zeno once item 1 is done". The page is
+[`order.md`](order.md).
+
+### 75.1 One module, written in Zeno
+
+**The rule.** `library/order.zeno` holds `Heap[T is Ordered]`,
+`heap()`, `place` and `has`. No engine, compiler or target runtime
+changes.
+
+**Why.** It is what item 1 was for: written once, and every engine
+runs it. The queue of the row is already `tasks.Queue`, so it is not
+made twice.
+
+### 75.2 The names: `put`, `get`, `smallest`, `count`
+
+**The rule.** A heap's methods are those of `tasks.Queue` (`put`,
+`get`, `count`), with `smallest` to look without taking out.
+
+**Why.** One word for one act in the library. `take`, Python's `pop`
+or Rust's `peek` are not used: `take` is a word of the language, and
+`pop` on a list takes the last item, not the smallest.
+
+### 75.3 `order` came later
+
+**The rule.** As with `tasks` (68.8), a program's own `order.zeno` or
+package `order` still wins over the library's.
+
+**Why.** A program that ran before must not mean something else now.
