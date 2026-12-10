@@ -10004,6 +10004,19 @@ impl Checker {
                                 ty => ty,
                             }
                         }
+                        // The items `put` copies (85.1) are only looked at:
+                        // a list made in the argument itself, as in
+                        // `xs.put(0, make())`, is lent for the statement,
+                        // which frees it.
+                        _ if position == 1 && matches!(&callee, Ty::BuiltinMethod(_, method) if &**method == "put") => {
+                            match self.expr(&arg.value, env) {
+                                ty if ty.is_owned() => {
+                                    self.types.lent.insert(&arg.value as *const Expr as usize);
+                                    lent(&ty)
+                                }
+                                ty => ty,
+                            }
+                        }
                         _ if generic_keeps == Some(true) => self.take(&arg.value, env),
                         _ if generic_keeps == Some(false) => match self.expr(&arg.value, env) {
                             ty if ty.is_owned() => {

@@ -18617,6 +18617,145 @@ print(maybe)
         assert!(!plain.contains("zeno_list_put(") && !plain.contains("zeno_bytes_put("));
     }
 
+    /// A list that a function, a method or a packed object's `bytes()`
+    /// gives back, written straight into `put`, is the statement's, and
+    /// freed when it is over: with no collector, at the top of the file
+    /// and inside a function, through C and LLVM, 0 blocks left.
+    #[test]
+    fn a_list_made_for_put_is_freed_with_no_collector() {
+        let source = "packed class E low first {\n\
+                          a: u8\n\
+                          b: u8\n\
+                      }\n\
+                      class K {\n\
+                          n: int\n\
+                          function two(self) -> list[u8] {\n\
+                              return [u8(self.n), 2]\n\
+                          }\n\
+                      }\n\
+                      function make() -> list[u8] {\n\
+                          return [1, 2]\n\
+                      }\n\
+                      function inside(xs: list[u8], k: K, e: E) {\n\
+                          xs.put(0, make())\n\
+                          xs.put(1, k.two())\n\
+                          xs.put(1, e.bytes())\n\
+                          print(xs)\n\
+                      }\n\
+                      var xs: list[u8] = [0, 0, 0]\n\
+                      let k = K(n = 7)\n\
+                      let e = E(a = 5, b = 6)\n\
+                      xs.put(0, make())\n\
+                      print(xs)\n\
+                      xs.put(1, k.two())\n\
+                      print(xs)\n\
+                      xs.put(1, e.bytes())\n\
+                      print(xs)\n\
+                      inside(xs, k, e)\n\
+                      var ints = [0, 0, 0]\n\
+                      function more() -> list[int] {\n\
+                          return [8, 9]\n\
+                      }\n\
+                      ints.put(1, more())\n\
+                      print(ints)\n\
+                      ";
+        assert_eq!(interpreted(source), "[1, 2, 0]\n[1, 7, 2]\n[1, 5, 6]\n[1, 5, 6]\n[0, 8, 9]\n");
+        no_collector_as_interpreter("put-made", source);
+    }
+
+    /// The volume of examples/fat, its own code unchanged, over a disk of
+    /// twelve blocks held in memory (the 4 MB of an image would not fit
+    /// the pool of a test): a file made, 40 lines added, listed, found
+    /// and read back, with no collector and 0 blocks left, through C and
+    /// LLVM.
+    #[test]
+    fn the_volume_of_examples_fat_leaves_no_block_with_no_collector() {
+        let source = format!("{}{}", include_str!("../examples/fat/fat.zeno"), FAT_ON_A_MEMORY_DISK);
+        assert_eq!(interpreted(&source), "LOG.CSV is 1040 bytes from cluster 2\nLOG.CSV         1040\n1040 50 10\n");
+        no_collector_as_interpreter("fat-memory", &source);
+    }
+
+    /// What `the_volume_of_examples_fat_leaves_no_block_with_no_collector`
+    /// puts after fat.zeno.
+    const FAT_ON_A_MEMORY_DISK: &str = r#"
+# A disk held in memory: the blocks written, each in a slot of its own
+# in one list of bytes, which `put` fills where it is.
+class MemoryDisk is Disk {
+    numbers: list[int]
+    bytes: list[u8]
+
+    function read(self, block: int) -> list[u8] or none {
+        if block < 0 or block >= 8192 {
+            return none
+        }
+        for slot in range(len(self.numbers)) {
+            if self.numbers[slot] == block {
+                return self.bytes.slice(slot * 512, slot * 512 + 512)
+            }
+        }
+        return [0] * 512
+    }
+
+    function write(self, block: int, bytes: list[u8]) -> bool {
+        if block < 0 or block >= 8192 or len(bytes) != 512 {
+            return false
+        }
+        for slot in range(len(self.numbers)) {
+            if self.numbers[slot] == block or self.numbers[slot] == -1 {
+                self.numbers[slot] = block
+                self.bytes.put(slot * 512, bytes)
+                return true
+            }
+        }
+        return false
+    }
+
+    function finish(self) -> bool {
+        return true
+    }
+}
+
+function format(disk: MemoryDisk) {
+    let boot = Boot(jump=[0xEB, 0x3C, 0x90], maker=[32] * 8, sector_bytes=512, cluster_sectors=1,
+        reserved=1, tables=2, root_entries=512, sectors=8192, media=0xF8, table_sectors=32,
+        track=32, heads=64, hidden=0, many_sectors=0)
+    var first: list[u8] = [0] * 512
+    first.put(0, boot.bytes())
+    first[510] = 0x55
+    first[511] = 0xAA
+    disk.write(0, first)
+    var table: list[u8] = [0] * 512
+    table.put(0, [0xF8, 0xFF, 0xFF, 0xFF])
+    disk.write(1, table)
+    disk.write(33, table)
+}
+
+let disk = MemoryDisk(numbers=[-1] * 12, bytes=[0] * 6144)
+format(disk)
+let volume = mount(disk)
+if volume is not none {
+    let log = make(volume, "log.csv")
+    if log is not none {
+        for n in range(40) {
+            if not add(volume, log, f"2026-12-10 08:15:{n:02},{20 + n / 4:.2f}\n".bytes()) {
+                print("full")
+            }
+        }
+        print(f"{log.name} is {log.size} bytes from cluster {log.cluster}")
+    }
+    for file in files_of(volume) {
+        print(f"{file.name:<12} {file.size:>7}")
+    }
+    let found = find(volume, "log.csv")
+    if found is not none {
+        let bytes = read(volume, found)
+        if bytes is not none {
+            print(len(bytes), bytes[0], bytes[len(bytes) - 1])
+        }
+    }
+}
+"#;
+
     /// `X.from_bytes(bytes, at = n)` and `x.set_bytes(bytes, at = n)`
     /// (85.3) in every build: from a list and a table, with a class
     /// inside, the ends that fit and those that do not; and a program
