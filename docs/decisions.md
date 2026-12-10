@@ -24709,6 +24709,11 @@ twice broken, a wrong number). The first life receives, notes and
 restarts; the second prints what it holds, asks again, and is told with
 CAN that there is nothing more. The check holds the six lines, the
 image in the chip's file byte for byte, and nothing after it touched.
-On a QEMU where the chip lands on another controller, or the RAM does
-not outlast the reset, it is left out by name, with the reason
-(`UPDATE_LEFT_OUT`), as the logger is.
+On QEMU 10.2.1 (the board workflow's ubuntu-latest) it is left out by
+name, with the reason (`UPDATE_LEFT_OUT`), as the logger is: that build
+has a second I2C controller at 0x40021000, and the chip lands on its bus
+even when it is named onto `i2c`, as QEMU's tree shows. So
+`tools/board.py` has a second check that needs no chip, the second
+life: a program notes its lives in the storage and restarts until it
+has had three, and the first finds the storage erased. It runs on both
+QEMUs.
