@@ -24382,3 +24382,18 @@ no program of the machine is needed, and reads the image back: both
 tables the same, every chain ending, the file that was there unchanged,
 LOG.CSV the 40 lines. `fsck.vfat` is run where the machine has it. On
 QEMU 10.2.1 it is left out with the logger, for the same card (84.5).
+
+### 85.6 Found at review: a list made for `put` is freed
+
+With no collector, a list that a function, a method or a packed
+object's `bytes()` gave back, written straight into `put`
+(`block.put(n, entry.bytes())`), was never freed: two blocks each time.
+`examples/fat/image.zeno` left 82, and on the lm3s 1500 lines stopped
+the program with a full pool. The checker took `put`'s items as a value
+given to a list, as `append`'s are; they are only looked at, as a
+parameter without `take` looks, so a list made in the argument is now
+lent to the statement, which frees it when it is over, as for `sum` or
+`len`. Tests: each kind, at the top of the file and inside a function,
+through C and LLVM with 0 blocks left; and the volume of
+`examples/fat`, its code unchanged, over a disk of twelve blocks in
+memory (a 4 MB image does not fit a test's pool), 0 blocks left.
