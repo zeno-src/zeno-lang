@@ -24125,6 +24125,13 @@ its 128 by 64 levels to `screen.expected`.
   on the bytes alone; the test waits for the answers or the end of the
   program, a minute being only a guard.
 
+- An item that comes to infinity or to not-a-number (`1e308 * 10.0`)
+  was written into a C row as `inf` or `NaN`, which no C compiler
+  reads, in a table and in a long list (which 0.22.0 built item by
+  item). Such an item is written by its bits, `{.i = INT64_C(...)}`,
+  the bits the LLVM build writes; -0.0 is written as it is and keeps
+  its sign.
+
 ### 83.11 Not yet
 
 A `table[u16]` at two bytes an item; a table inside another type; a
