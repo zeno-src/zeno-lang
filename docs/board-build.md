@@ -266,6 +266,10 @@ screen (an SSD0323 of 128 by 64 points, on SSI0). `tools/board.py`
 runs it in QEMU, waits for the line `drawn`, asks QEMU for a picture of
 the screen and holds it to `examples/display/screen.expected`.
 
+[`examples/logger/`](../examples/logger/) puts four devices on the
+board at once (a TMP105 and a DS1338 on I2C, an SD card and the screen
+on SSI0) and `tools/board.py` checks what it logs ([`logger.md`](logger.md)).
+
 QEMU emulates those registers, so the program runs with no hardware,
 and that is the only place this folder has run. **It has never run on
 the chip itself.** What QEMU does not emulate (a pull-up, the speed of

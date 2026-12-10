@@ -24372,3 +24372,18 @@ change; `a & b` is an int everywhere else (2.8a). `%` was read in the
 16 runtimes: every one floors the quotient, so `a % K` for `K > 0` is 0
 to K - 1. Signed kinds are left out. The rewrite is keyed by where the
 right side starts: a binary's own place is its left side's.
+
+### 84.5 The logger uses the other examples as packages
+
+`examples/logger/` takes its drivers from `examples/card/`,
+`examples/display/` and `examples/thermometer/` with `needs card in
+"../card"` and the like in its `zeno.package`; each of those folders
+has a one-line `zeno.package` (`package card`). Nothing of the
+language changes.
+
+Why not copies: a fix to a driver would have to be made twice, and a
+copy says nothing of where it came from. Why not one folder for all
+drivers: each example stays whole, and runs and is tested on its own.
+`tools/board.py` runs the logger in QEMU with all four devices and
+holds its lines, the card image and SSI0's mode to what it set
+(`logger.md`).

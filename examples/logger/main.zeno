@@ -1,0 +1,151 @@
+# A temperature logger on the LM3S6965 board: every period it reads the
+# TMP105 and the DS1338 clock, shows the reading on the display, and
+# adds a line of text to a block of the SD card. Block 0 says how many
+# blocks of lines the card holds. The card and the display share SPI
+# bus 0, each at its own speed and in its own mode.
+#
+#     zeno run examples/logger/main.zeno
+#     zeno test examples/logger
+#     python3 tools/board.py --only logger      (on QEMU, all four devices)
+#
+# On a computer nothing answers on the buses: it says so and stops. With
+# the four devices it logs 24 lines, says `done`, and keeps its screen.
+
+from board import i2c, pin
+import tasks
+import card
+import display
+import thermometer.tmp105
+import clock
+import logbook
+
+class Log {
+    # The lines of the block being filled, and the block they go to.
+    text: list[u8]
+    next: int
+    lines: int
+    low: float
+    high: float
+    # The last readings, in sixteenths of a degree.
+    history: list[int]
+}
+
+let period = 200 ms
+let wanted = 24
+
+let wire = i2c(0, 100 kHz)
+# The card listens while this is low, the display while it is high.
+let card_select = pin(24)
+card_select.on()
+let screen = display.start(0, pin(3), pin(23))
+let small = display.small()
+let big = display.big()
+let sd = card.start(0, card_select, 1 MHz)
+let log = Log(text=[], next=1, lines=0, low=1000.0, high=-1000.0, history=[])
+
+# The block being filled goes to the card, and block 0 is told.
+function flush() {
+    if sd is none or len(log.text) == 0 {
+        return
+    }
+    if card.write_block(sd, log.next, logbook.filled(log.text)) {
+        card.write_block(sd, 0, logbook.header(log.next))
+        log.next += 1
+    }
+    log.text.clear()
+}
+
+function keep(line: str) {
+    let bytes = line.bytes()
+    if not logbook.room(log.text, bytes) {
+        flush()
+    }
+    log.text.extend(bytes)
+    log.lines += 1
+}
+
+function draw(moment: clock.Moment, celsius: float) {
+    display.box(screen, 0, 0, 128, 64, 0)
+    display.text(screen, small, 0, 0, clock.text(moment), 10)
+    let after = display.text(screen, big, 0, 12, f"{celsius:6.2f}", 15)
+    display.text(screen, small, after + 1, 19, "C", 10)
+    display.text(screen, small, 0, 30, f"{log.low:.2f} to {log.high:.2f}", 8)
+    display.text(screen, small, 0, 40, f"{log.lines} lines, block {log.next}", 8)
+    # The last readings as columns, a point for each sixteenth above the lowest.
+    var floor = log.history[0]
+    for reading in log.history {
+        floor = min(floor, reading)
+    }
+    for at in range(len(log.history)) {
+        let high = min(14, 1 + log.history[at] - floor)
+        display.box(screen, at * 2, 64 - high, 1, high, 12)
+    }
+    display.show(screen, 0, 64)
+}
+
+function sample() {
+    let celsius = thermometer.tmp105.read(wire)
+    let moment = clock.now(wire)
+    if celsius is none or moment is none {
+        print("no answer")
+        tasks.stop()
+        return
+    }
+    log.low = min(log.low, celsius)
+    log.high = max(log.high, celsius)
+    log.history.append(int(celsius * 16.0))
+    if len(log.history) > 64 {
+        log.history.pop(0)
+    }
+    let line = f"{clock.text(moment)},{celsius:.2f}\n"
+    keep(line)
+    print(line.strip())
+    draw(moment, celsius)
+    if log.lines == wanted {
+        flush()
+        # The card had the bus last: the screen is drawn once more, in
+        # its own mode, with the count of blocks the card now holds.
+        draw(moment, celsius)
+        tasks.stop()
+    }
+}
+
+# What the card holds from the last run: the lines of its last block,
+# and the next block is the one after it.
+function last_block() {
+    if sd is none {
+        print("no card")
+        return
+    }
+    let first = card.read_block(sd, 0)
+    if first is none {
+        return
+    }
+    let blocks = logbook.blocks_in(first)
+    if blocks == 0 {
+        print("an empty card")
+        return
+    }
+    print(f"{blocks} blocks on the card; the last:")
+    let bytes = card.read_block(sd, blocks)
+    if bytes is none {
+        return
+    }
+    for line in logbook.lines_in(bytes) {
+        print(line)
+    }
+    log.next = blocks + 1
+}
+
+last_block()
+thermometer.tmp105.begin(wire)
+let sampling = tasks.every(period, sample)
+tasks.run()
+if log.lines < wanted {
+    print("stopped")
+} else {
+    # A logger's screen stays on.
+    print("done")
+    while true {
+    }
+}
