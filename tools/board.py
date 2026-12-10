@@ -67,9 +67,11 @@ import os
 import re
 import shutil
 import subprocess
+import struct
 import sys
 import socket
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -513,6 +515,126 @@ def fat_check(scratch):
     return None
 
 
+METER = targets.REPO / "examples" / "meter"
+# What the meter at station 7 reads, in turn: volts in tenths, amps in
+# hundredths, energy in Wh. The fifth is above the master's 5 A.
+METER_READINGS = [(2305, 125, 123456), (2298, 131, 123457), (2301, 140, 123459), (2290, 250, 123460),
+                  (2287, 612, 123470), (2280, 30, 123471), (2311, 0, 123471), (2400, 65535, 4000000000)]
+# What the meter does with each request that comes, in turn; past the
+# end it answers. A slow answer comes a byte at a time, noise is two
+# bytes more after the reply.
+METER_SCRIPT = ["answer", "answer", "silent", "answer", "broken", "answer", "refuse", "answer",
+                "slow", "answer", "answer", "silent", "silent", "silent", "noise", "answer", "answer"]
+
+
+def meter_crc(data):
+    """The check of Modbus RTU, low byte first."""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return struct.pack("<H", crc)
+
+
+def meter_play(server, seen, wanted):
+    """The meter on UART1's socket: each request is answered by the
+    script, and what the master should print is worked out from it, as
+    the master's rules say (three tries to a round, the trip written once
+    in the round that read more than 5 A)."""
+    talk, _ = server.accept()
+    held, n, r, round_, tries, last = b"", 0, 0, 0, 0, None
+    counts = {"silent": 0, "broken": 0, "refused": 0}
+    trip = 0
+    while True:
+        data = talk.recv(64)
+        if not data:
+            break
+        held += data
+        while len(held) >= 8:
+            request, held = held[:8], held[8:]
+            station, code, start, count = struct.unpack(">BBHH", request[:6])
+            what = METER_SCRIPT[n] if n < len(METER_SCRIPT) else "answer"
+            seen.append((request.hex(), meter_crc(request[:6]) == request[6:], what))
+            n += 1
+            if code == 6:
+                trip = count
+                talk.sendall(request)
+                wanted.append(f"{round_}: tripped")
+                round_, tries = round_ + 1, 0
+                continue
+            volts, amps, energy = METER_READINGS[r % len(METER_READINGS)]
+            body = struct.pack(">BBBHHI", station, 3, 8, volts, amps, energy)
+            whole = body + meter_crc(body)
+            if what == "silent":
+                counts["silent"] += 1
+                last = "Silent"
+            elif what == "broken":
+                talk.sendall(whole[:-1] + bytes([whole[-1] ^ 0x55]))
+                counts["broken"] += 1
+                last = "Broken"
+            elif what == "refuse":
+                body = struct.pack(">BBB", station, 0x83, 2)
+                talk.sendall(body + meter_crc(body))
+                counts["refused"] += 1
+                last = "Refused"
+            else:
+                if what == "slow":
+                    for byte in whole:
+                        talk.sendall(bytes([byte]))
+                elif what == "noise":
+                    talk.sendall(whole + b"\x00\x99")
+                else:
+                    talk.sendall(whole)
+                wanted.append("%d: %.1f V %.2f A %d Wh" % (round_, volts / 10, amps / 100, energy))
+                r += 1
+                if amps > 500 and trip == 0:
+                    tries = 0
+                    continue  # the write comes next, in the same round
+                round_, tries = round_ + 1, 0
+                continue
+            tries += 1
+            if tries == 3:
+                wanted.append(f"{round_}: lost ({last})")
+                round_, tries = round_ + 1, 0
+    wanted.append("silent %d, broken %d, refused %d" % (counts["silent"], counts["broken"], counts["refused"]))
+    wanted.append("done")
+
+
+def meter_check(scratch):
+    """examples/meter on lm3s6965evb, with the meter played here on UART1
+    (decision 86.4): None, or what is wrong. Held: every request has a
+    right check, and the lines printed are those the script makes the
+    master print. Nothing here waits a fixed time: the master's 50 ms are
+    the board's clock, and a slow answer comes a byte at a time."""
+    program = targets.Program("examples/meter", METER, "main.zeno")
+    binary, said = built(program, scratch / "meter", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "uart1.sock"
+    if path.exists():
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    seen, wanted = [], []
+    meter = threading.Thread(target=meter_play, args=(server, seen, wanted), daemon=True)
+    meter.start()
+    _, printed, why = qemu_until(binary, scratch, ["-serial", f"unix:{path}"], "done")
+    # QEMU has ended, so the meter has seen the end of the line.
+    meter.join(timeout=10)
+    server.close()
+    if why:
+        return why + "; it printed:\n" + printed
+    got = [line for line in printed.strip().split("\n") if line]
+    if not seen or not all(right for _, right, _ in seen):
+        return "a request came with a wrong check: " + ", ".join(request for request, right, _ in seen if not right)
+    if got != wanted:
+        return ("it should print:\n" + "\n".join(wanted) + "\nit printed:\n" + printed
+                + "\nthe requests:\n" + "\n".join(f"{request} {what}" for request, _, what in seen))
+    return None
+
+
 def logger_check(scratch):
     """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
     and the display (decision 84.5): None, or what is wrong. Held: 24 lines
@@ -726,6 +848,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the volume of examples/fat\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/meter"):
+        why = meter_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the master: examples/meter asks the meter on UART1, and prints what the meter's script makes it")
+        else:
+            failed_any = True
+            print("\n  FAILED the master of examples/meter\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/logger") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the logger: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")
     elif "lm3s6965evb" in boards and (only is None or only in "examples/logger"):

@@ -6,7 +6,8 @@ registers, the functions that read them (3) and write one (6) or
 several (16), and the two refusals a master meets most, a function the
 slave does not have (1) and a register it does not have (2). It is the
 commonest program of its kind there is: bytes come in on a serial port,
-a frame is cut out of them, worked on, and answered.
+a frame is cut out of them, worked on, and answered. The master that asks
+such a slave is [`meter.md`](meter.md).
 
 The same file runs on a board and on a computer, and gives the same
 bytes on both.

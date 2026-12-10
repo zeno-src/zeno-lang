@@ -1,0 +1,103 @@
+# The exchange of the master, on a computer: the bench plays the meter
+# on serial port 1 (docs/meter.md).
+#
+#     zeno test examples/meter
+#     zeno test --build --no-collector examples/meter
+import bench
+import tasks
+import time
+import link
+
+var requests = 0
+
+function answer(body: list[u8]) -> list[u8] {
+    let crc = link.crc16(body)
+    var out = body.slice(0)
+    out.extend([crc & 0xFF, crc >> 8])
+    return out
+}
+
+# A meter that answers a read of four registers.
+function meter(sent: list[u8]) -> list[u8] {
+    requests += 1
+    return answer([7, 3, 8, 0x09, 0x01, 0x00, 0x7D, 0x00, 0x01, 0xE2, 0x40])
+}
+
+function nobody(sent: list[u8]) -> list[u8] {
+    requests += 1
+    return []
+}
+
+function refusing(sent: list[u8]) -> list[u8] {
+    return answer([7, 0x83, 2])
+}
+
+# A meter that answers a write with the request itself, as Modbus does.
+function echo(sent: list[u8]) -> list[u8] {
+    return sent.slice(0)
+}
+
+function late() {
+    bench.serial_receive(1, answer([7, 3, 8, 0x09, 0x01, 0x00, 0x7D, 0x00, 0x01, 0xE2, 0x40]))
+}
+
+# The run ends when the exchange under way is over.
+function over() {
+    if not link.asking {
+        tasks.stop()
+    }
+}
+
+link.listen()
+link.exchanges()
+tasks.every(1 ms, over)
+
+function exchange(code: int, start: int, count: int) -> link.Outcome {
+    link.ask(code, start, count)
+    tasks.run()
+    return link.outcome
+}
+
+test "the meter answers" {
+    bench.serial_function(1, meter)
+    assert exchange(3, 0, 4) == link.Outcome.Answered
+    assert link.reply.slice(3, 5) == [0x09, 0x01]
+}
+
+test "nobody answers: 50 ms, and one request" {
+    bench.serial_function(1, nobody)
+    requests = 0
+    let before = time.now()
+    assert exchange(3, 0, 4) == link.Outcome.Silent
+    assert time.now() - before >= 50 ms
+    assert time.now() - before < 52 ms
+    assert requests == 1
+}
+
+test "a refusal" {
+    bench.serial_function(1, refusing)
+    assert exchange(3, 0, 4) == link.Outcome.Refused
+}
+
+test "a reply that comes after 30 ms is in time" {
+    bench.serial_function(1, nobody)
+    let coming = tasks.after(30 ms, late)
+    assert exchange(3, 0, 4) == link.Outcome.Answered
+}
+
+function broken(sent: list[u8]) -> list[u8] {
+    var out = answer([7, 3, 8, 0x09, 0x01, 0x00, 0x7D, 0x00, 0x01, 0xE2, 0x40])
+    out[len(out) - 1] = out[len(out) - 1] ^ 0x55
+    return out
+}
+
+test "a broken check" {
+    bench.serial_function(1, broken)
+    assert exchange(3, 0, 4) == link.Outcome.Broken
+}
+
+test "a write of the trip register is answered by its echo" {
+    bench.serial_function(1, echo)
+    assert exchange(6, 4, 1) == link.Outcome.Answered
+    assert link.reply.slice(0, 6) == [7, 6, 0, 4, 0, 1]
+}
