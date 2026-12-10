@@ -1,0 +1,329 @@
+# A FAT16 volume on anything that reads and writes blocks of 512 bytes:
+# the files of its first folder listed, read, made and added to. The
+# volume knows nothing of what the blocks are on: an SD card (main.zeno),
+# an image file (image.zeno), a dict of blocks (tests.zeno). Each is a
+# `Disk`, and `mount` takes the one it is given (decision 85.5).
+#
+# The layout is Microsoft's FAT specification: a boot sector, the tables
+# of clusters (two copies, the same), the first folder of 32-byte
+# entries, then the clusters of the files. One folder, short names
+# (8.3), no long names.
+
+interface Disk {
+    function read(self, block: int) -> list[u8] or none
+    function write(self, block: int, bytes: list[u8]) -> bool
+    function finish(self) -> bool
+}
+
+packed class Boot low first {
+    jump: list[u8, 3]
+    maker: list[u8, 8]
+    sector_bytes: u16
+    cluster_sectors: u8
+    reserved: u16
+    tables: u8
+    root_entries: u16
+    sectors: u16
+    media: u8
+    table_sectors: u16
+    track: u16
+    heads: u16
+    hidden: u32
+    many_sectors: u32
+}
+
+packed class Entry low first {
+    name: list[u8, 11]
+    kind: u8
+    spare: list[u8, 8]
+    high: u16
+    time: u16
+    date: u16
+    cluster: u16
+    size: u32
+}
+
+class Volume {
+    disk: Disk
+    table: int
+    table_sectors: int
+    tables: int
+    root: int
+    root_entries: int
+    data: int
+    cluster_sectors: int
+    clusters: int
+    # The sector of the table read last, and which it is.
+    held: list[u8]
+    held_at: int
+}
+
+class File {
+    name: str
+    size: int
+    cluster: int
+    place: int
+}
+
+let last = 0xFFF8
+let folder = 0x10
+let label = 0x08
+
+function mount(disk: take Disk) -> Volume or none {
+    let first = disk.read(0)
+    if first is none or first[510] != 0x55 or first[511] != 0xAA {
+        return none
+    }
+    let boot = Boot.from_bytes(first, at=0)
+    if boot is none or boot.sector_bytes != 512 or boot.cluster_sectors == 0 {
+        return none
+    }
+    var sectors = int(boot.sectors)
+    if sectors == 0 {
+        sectors = int(boot.many_sectors)
+    }
+    let table = int(boot.reserved)
+    let root = table + boot.tables * boot.table_sectors
+    let data = root + boot.root_entries * 32 // 512
+    let clusters = (sectors - data) // boot.cluster_sectors
+    if clusters < 4085 or clusters >= 65525 {
+        return none
+    }
+    return Volume(disk=disk, table=table, table_sectors=int(boot.table_sectors), tables=int(boot.tables),
+        root=root, root_entries=int(boot.root_entries), data=data,
+        cluster_sectors=int(boot.cluster_sectors), clusters=clusters, held=[0] * 512, held_at=-1)
+}
+
+# "LOG     CSV" as LOG.CSV.
+function shown(name: list[u8]) -> str {
+    let base = str.from_bytes(name.slice(0, 8))
+    let kind = str.from_bytes(name.slice(8, 11))
+    if base is none or kind is none {
+        return "?"
+    }
+    if kind.strip() == "" {
+        return base.strip()
+    }
+    return f"{base.strip()}.{kind.strip()}"
+}
+
+# LOG.CSV as the eleven bytes of an entry, or none for a name that does
+# not fit.
+function kept(name: str) -> list[u8] or none {
+    let parts = name.upper().split(".")
+    if len(parts) > 2 or len(parts[0]) == 0 or len(parts[0]) > 8 {
+        return none
+    }
+    var kind = ""
+    if len(parts) == 2 {
+        kind = parts[1]
+    }
+    if len(kind) > 3 {
+        return none
+    }
+    let bytes = f"{parts[0]:<8}{kind:<3}".bytes()
+    if len(bytes) != 11 {
+        return none
+    }
+    return bytes
+}
+
+function entry_at(volume: Volume, place: int) -> Entry or none {
+    let block = volume.disk.read(volume.root + place // 16)
+    if block is none {
+        return none
+    }
+    return Entry.from_bytes(block, at=place % 16 * 32)
+}
+
+function put_entry(volume: Volume, place: int, entry: Entry) -> bool {
+    let sector = volume.root + place // 16
+    let block = volume.disk.read(sector)
+    if block is none {
+        return false
+    }
+    block.put(place % 16 * 32, entry.bytes())
+    return volume.disk.write(sector, block)
+}
+
+function files_of(volume: Volume) -> list[File] {
+    let found: list[File] = []
+    for place in range(volume.root_entries) {
+        let entry = entry_at(volume, place)
+        if entry is none or entry.name[0] == 0 {
+            break
+        }
+        if entry.name[0] == 0xE5 or entry.kind & (folder | label) != 0 {
+            continue
+        }
+        found.append(File(name=shown(entry.name), size=int(entry.size), cluster=int(entry.cluster), place=place))
+    }
+    return found
+}
+
+function find(volume: Volume, name: str) -> File or none {
+    for file in files_of(volume) {
+        if file.name == name.upper() {
+            return File(name=file.name, size=file.size, cluster=file.cluster, place=file.place)
+        }
+    }
+    return none
+}
+
+# The cluster after this one, as the table says.
+function after(volume: Volume, cluster: int) -> int or none {
+    let sector = volume.table + cluster // 256
+    if volume.held_at != sector {
+        let block = volume.disk.read(sector)
+        if block is none {
+            return none
+        }
+        volume.held.put(0, block)
+        volume.held_at = sector
+    }
+    let at = cluster % 256 * 2
+    return volume.held[at] | volume.held[at + 1] << 8
+}
+
+function set_after(volume: Volume, cluster: int, value: int) -> bool {
+    for copy in range(volume.tables) {
+        let sector = volume.table + copy * volume.table_sectors + cluster // 256
+        let block = volume.disk.read(sector)
+        if block is none {
+            return false
+        }
+        let at = cluster % 256 * 2
+        block[at] = value & 0xFF
+        block[at + 1] = value >> 8 & 0xFF
+        if not volume.disk.write(sector, block) {
+            return false
+        }
+    }
+    volume.held_at = -1
+    return true
+}
+
+function sector_of(volume: Volume, cluster: int) -> int {
+    return volume.data + (cluster - 2) * volume.cluster_sectors
+}
+
+# The bytes of a file, or none when the disk or the table is broken.
+function read(volume: Volume, file: File) -> list[u8] or none {
+    let bytes: list[u8] = []
+    var cluster = file.cluster
+    while len(bytes) < file.size {
+        if cluster < 2 or cluster >= volume.clusters + 2 {
+            return none
+        }
+        for sector in range(volume.cluster_sectors) {
+            let block = volume.disk.read(sector_of(volume, cluster) + sector)
+            if block is none {
+                return none
+            }
+            bytes.extend(block.slice(0, min(512, file.size - len(bytes))))
+            if len(bytes) == file.size {
+                break
+            }
+        }
+        let next = after(volume, cluster)
+        if next is none {
+            return none
+        }
+        cluster = next
+    }
+    return bytes
+}
+
+function free_cluster(volume: Volume) -> int or none {
+    for cluster in range(2, volume.clusters + 2) {
+        let next = after(volume, cluster)
+        if next is none {
+            return none
+        }
+        if next == 0 {
+            return cluster
+        }
+    }
+    return none
+}
+
+# A new empty file in the first folder.
+function make(volume: Volume, name: str) -> File or none {
+    let bytes = kept(name)
+    if bytes is none {
+        return none
+    }
+    for place in range(volume.root_entries) {
+        let entry = entry_at(volume, place)
+        if entry is none {
+            return none
+        }
+        if entry.name[0] == 0 or entry.name[0] == 0xE5 {
+            let fresh = Entry(name=[32] * 11, kind=0x20, spare=[0] * 8, high=0, time=0, date=0x5B8A, cluster=0, size=0)
+            fresh.name.put(0, bytes)
+            if not put_entry(volume, place, fresh) {
+                return none
+            }
+            return File(name=name.upper(), size=0, cluster=0, place=place)
+        }
+    }
+    return none
+}
+
+# Adds bytes at the end of a file. False when the disk is full or broken.
+function add(volume: Volume, file: File, bytes: list[u8]) -> bool {
+    let cluster_bytes = volume.cluster_sectors * 512
+    # The last cluster of the file, or 0 for a file with none.
+    var cluster = file.cluster
+    if cluster != 0 {
+        while true {
+            let next = after(volume, cluster)
+            if next is none {
+                return false
+            }
+            if next >= last {
+                break
+            }
+            cluster = next
+        }
+    }
+    var done = 0
+    while done < len(bytes) {
+        let within = file.size % cluster_bytes
+        if file.size == 0 or within == 0 {
+            let fresh = free_cluster(volume)
+            if fresh is none or not set_after(volume, fresh, 0xFFFF) {
+                return false
+            }
+            if cluster == 0 {
+                file.cluster = fresh
+            } else if not set_after(volume, cluster, fresh) {
+                return false
+            }
+            cluster = fresh
+        }
+        let sector = sector_of(volume, cluster) + within // 512
+        var block: list[u8] = [0] * 512
+        if within % 512 != 0 {
+            let held = volume.disk.read(sector)
+            if held is none {
+                return false
+            }
+            block = held
+        }
+        let room = min(512 - within % 512, len(bytes) - done)
+        block.put(within % 512, bytes.slice(done, done + room))
+        if not volume.disk.write(sector, block) {
+            return false
+        }
+        done += room
+        file.size += room
+    }
+    let entry = entry_at(volume, file.place)
+    if entry is none {
+        return false
+    }
+    entry.size = u32(file.size)
+    entry.cluster = u16(file.cluster)
+    return put_entry(volume, file.place, entry)
+}

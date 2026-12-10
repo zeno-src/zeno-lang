@@ -1,0 +1,155 @@
+# The volume over a disk held in memory: a dict of the blocks written,
+# and a `format` that writes an empty FAT16 volume on it as mkfs.vfat
+# does (one sector to a cluster, two tables, 512 entries in the first
+# folder). Nothing here is in fat.zeno: a volume is made by a tool, not
+# by the program that uses it.
+#
+#     zeno test examples/fat
+import fat
+
+class MemoryDisk is fat.Disk {
+    blocks: dict[int, list[u8]]
+    size: int
+
+    # A copy, as a card's driver gives a block it has just read.
+    function read(self, block: int) -> list[u8] or none {
+        if block < 0 or block >= self.size {
+            return none
+        }
+        if block in self.blocks {
+            return self.blocks[block].slice(0)
+        }
+        return [0] * 512
+    }
+
+    function write(self, block: int, bytes: list[u8]) -> bool {
+        if block < 0 or block >= self.size or len(bytes) != 512 {
+            return false
+        }
+        self.blocks[block] = bytes.slice(0)
+        return true
+    }
+
+    function finish(self) -> bool {
+        return true
+    }
+}
+
+# An empty FAT16 volume of 8192 blocks (4 MB).
+function format(disk: MemoryDisk) {
+    let boot = fat.Boot(jump=[0xEB, 0x3C, 0x90], maker=[32] * 8, sector_bytes=512, cluster_sectors=1,
+        reserved=1, tables=2, root_entries=512, sectors=8192, media=0xF8, table_sectors=32,
+        track=32, heads=64, hidden=0, many_sectors=0)
+    var first: list[u8] = [0] * 512
+    first.put(0, boot.bytes())
+    first.put(3, "ZENO".bytes())
+    first[510] = 0x55
+    first[511] = 0xAA
+    disk.write(0, first)
+    # Clusters 0 and 1 of each table are taken, as the specification says.
+    var table: list[u8] = [0] * 512
+    table.put(0, [0xF8, 0xFF, 0xFF, 0xFF])
+    disk.write(1, table)
+    disk.write(1 + 32, table)
+}
+
+function formatted() -> MemoryDisk {
+    let disk = MemoryDisk(blocks=[:], size=8192)
+    format(disk)
+    return disk
+}
+
+test "a disk with no volume on it is not mounted" {
+    assert fat.mount(MemoryDisk(blocks=[:], size=8192)) is none
+}
+
+test "an empty volume" {
+    let volume = fat.mount(formatted())
+    assert volume is not none
+    if volume is not none {
+        assert volume.clusters == 8095
+        assert volume.root == 65 and volume.data == 97
+        assert len(fat.files_of(volume)) == 0
+        assert fat.find(volume, "log.csv") is none
+    }
+}
+
+test "a name is kept as eleven bytes, or not at all" {
+    assert fat.kept("log.csv") == "LOG     CSV".bytes()
+    assert fat.kept("readme") == "README     ".bytes()
+    assert fat.kept("toolongname.txt") is none
+    assert fat.kept("a.text") is none
+    assert fat.kept("a.b.c") is none
+    assert fat.shown("LOG     CSV".bytes()) == "LOG.CSV"
+    assert fat.shown("README     ".bytes()) == "README"
+}
+
+test "a file made, added to past a cluster, and read back" {
+    let volume = fat.mount(formatted())
+    assert volume is not none
+    if volume is not none {
+        let log = fat.make(volume, "log.csv")
+        assert log is not none
+        if log is not none {
+            var written: list[u8] = []
+            for n in range(40) {
+                let line = f"2026-12-10 08:15:{n:02},{20 + n / 4:.2f}\n".bytes()
+                assert fat.add(volume, log, line)
+                written.extend(line)
+            }
+            assert log.size == 1040 and len(written) == 1040
+            # 1040 bytes in clusters of 512: three clusters, in a chain.
+            assert fat.after(volume, log.cluster) == log.cluster + 1
+            assert fat.after(volume, log.cluster + 1) == log.cluster + 2
+            assert fat.after(volume, log.cluster + 2) == 0xFFFF
+            let found = fat.find(volume, "LOG.CSV")
+            assert found is not none
+            if found is not none {
+                assert found.size == 1040 and found.cluster == log.cluster
+                assert fat.read(volume, found) == written
+            }
+            let names = [file.name for file in fat.files_of(volume)]
+            assert names == ["LOG.CSV"]
+        }
+    }
+}
+
+test "both tables are the same" {
+    let disk = formatted()
+    let volume = fat.mount(disk)
+    assert volume is not none
+    if volume is not none {
+        let one = fat.make(volume, "one.bin")
+        let two = fat.make(volume, "two.bin")
+        assert one is not none and two is not none
+        if one is not none and two is not none {
+            assert fat.add(volume, one, [1] * 700)
+            assert fat.add(volume, two, [2] * 100)
+            assert fat.add(volume, one, [3] * 400)
+            let read = fat.read(volume, one)
+            assert read is not none
+            if read is not none {
+                assert len(read) == 1100 and read[699] == 1 and read[700] == 3
+            }
+        }
+        for sector in range(32) {
+            assert disk.read(1 + sector) == disk.read(33 + sector)
+        }
+    }
+}
+
+test "an entry read from the middle of its sector" {
+    let volume = fat.mount(formatted())
+    assert volume is not none
+    if volume is not none {
+        for n in range(20) {
+            assert fat.make(volume, f"f{n}.txt") is not none
+        }
+        let entry = fat.entry_at(volume, 17)
+        assert entry is not none
+        if entry is not none {
+            assert fat.shown(entry.name) == "F17.TXT"
+        }
+        assert len(fat.files_of(volume)) == 20
+    }
+}
