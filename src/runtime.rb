@@ -1077,7 +1077,7 @@ module Z
     end
 
     STR_METHODS = %w[upper lower strip split lines replace starts_with ends_with find slice code bytes].freeze
-    LIST_METHODS = %w[append pop map filter reduce insert reverse sort clear find slice join].freeze
+    LIST_METHODS = %w[append pop map filter reduce insert reverse sort clear find slice join put].freeze
     DICT_METHODS = %w[get pop keys values clear].freeze
 
     def method?(v, name)
@@ -1634,6 +1634,14 @@ module Z
         at = whole(name, args[0], line)
         raise_("IndexError", "cannot insert at " + at.to_s + " in a list of length " + xs.length.to_s, line) if at < 0 || at > xs.length
         xs.insert(at, args[1])
+        nil
+      when "put"
+        # The items of a list over these, from a position (85.1).
+        arity(name, args, 2, 2, line)
+        at = whole(name, args[0], line)
+        ys = args[1].dup
+        raise_("IndexError", "put " + at.to_s + " to " + (at + ys.length).to_s + " is out of range for a list of length " + xs.length.to_s, line) if at < 0 || at + ys.length > xs.length
+        ys.each_with_index { |y, i| xs[at + i] = y }
         nil
       when "reverse"
         arity(name, args, 0, 0, line)

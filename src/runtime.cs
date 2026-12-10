@@ -1650,7 +1650,7 @@ static class Z
     }
 
     static readonly string[] STR_METHODS = { "upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes" };
-    static readonly string[] LIST_METHODS = { "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join" };
+    static readonly string[] LIST_METHODS = { "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put" };
     static readonly string[] DICT_METHODS = { "get", "pop", "keys", "values", "clear" };
 
     static bool hasMethod(object v, string name) => v switch
@@ -1829,6 +1829,19 @@ static class Z
                         var last = l.items[l.items.Count - 1];
                         l.items.RemoveAt(l.items.Count - 1);
                         return last;
+                    }
+                case "put":
+                    {
+                        // The items of a list over these, from a position (85.1).
+                        arity(name, args, 2, 2, line);
+                        long at = wholeArg(name, args[0], line);
+                        var ys = new System.Collections.Generic.List<object>(((ZList)args[1]).items);
+                        if (at < 0 || at > l.items.Count || ys.Count > l.items.Count - at)
+                        {
+                            throw raiseError("IndexError", "put " + at + " to " + (at + ys.Count) + " is out of range for a list of length " + l.items.Count, line);
+                        }
+                        for (int i = 0; i < ys.Count; i++) l.items[(int)at + i] = ys[i];
+                        return null;
                     }
                 case "insert":
                     {

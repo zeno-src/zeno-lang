@@ -24258,3 +24258,47 @@ the board workflow runs on ubuntu-24.04 (QEMU 8.2.2), where the logger
 check must pass, and on ubuntu-latest, where it is left out on QEMU
 10.2.1 by name, with the reason, in `LOGGER_LEFT_OUT`. Another version
 is tried again. No driver and no board file changed.
+
+## 85. Bytes copied into place
+
+Part O, [`plan-fat.md`](plan-fat.md) ("Ruled, 2026-12-10 11:55Z"),
+from the builder's answers in `answers-part-o.md`. Version 0.25.0.
+Found by a FAT16 driver for the SD card, over an interface `Disk`:
+the one thing in its way, met five times, was bytes that go into a list
+where it is. The page is [`fat.md`](fat.md).
+
+### 85.1 `xs.put(at, ys)`
+
+`xs.put(at, ys)` gives the items `xs[at]` to `xs[at + len(ys) - 1]` the
+values of `ys`, in order, and gives nothing back. No length changes, so
+it goes wherever `xs[i] = v` goes: a list of a fixed length, a field's
+list, a parameter that only looks, a `let` at the top of the file with
+no collector. Items are numbers of any kind or `bool`, as a table's
+(83.2); any other item is refused in one message that says to write the
+loop. `ys` is a `list[T]`, a `list[T, N]` or a `table[T]` of the same
+`T`; a list written out there takes its numbers as `T` (one more row of
+`builtin_wants`, 84.1). Where the items do not fit it raises IndexError
+before anything is written, in the words of `slice`: `put 510 to 514
+is out of range for a list of length 512`. Into a fixed list, at a
+position written as a number, from a list of known length (written
+out, `list[T, N]`, a `const` table), a `put` that cannot fit is refused
+before the program runs. A table is refused in the words a table's
+`t[i] = v` gets: `put` is in `CHANGES_A_LIST`, which only tables read
+(a table's methods, and the refusal); it is not in `GROWS`.
+
+Why it raises: the place and the count are the program's own sums, as
+an index and the ends of a slice are; a `bool` would be dropped unread.
+Why `put`: a list cannot be given a method by a program, so no name is
+taken; `set` reads as one item, `write` is a bus's and a file's, `copy`
+would be expected to give a new list.
+
+How: the interpreter and the VM read `ys` first and then write, so
+`xs.put(0, xs)` does not borrow one list twice. In C and LLVM two
+pieces of the runtime, `zeno_list_put` (8-byte slots) and
+`zeno_bytes_put` (a `list[u8]` and a `table[u8]`, a byte an item), each
+one check and one `memmove`, which allows for `ys` being `xs`; a
+program that does not call `put` has neither, byte for byte. In
+`--minimal` the check goes as `slice`'s does. The 13 targets have it
+as one more of their list methods (`put` there; it cannot meet the
+`files` helper `put` of dart, cs and cpp, which is not a method), and
+copy `ys` first.

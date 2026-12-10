@@ -2221,7 +2221,7 @@ func zSlice(args []ZV, length int, what string, line int) (int, int) {
 }
 
 var zStrMethods = []string{"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"}
-var zListMethods = []string{"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"}
+var zListMethods = []string{"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"}
 var zDictMethods = []string{"get", "pop", "keys", "values", "clear"}
 
 func zHasMethod(v ZV, name string) bool {
@@ -2406,6 +2406,16 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			l.items = append(l.items, nil)
 			copy(l.items[at+1:], l.items[at:])
 			l.items[at] = args[1]
+			return nil
+		case "put":
+			// The items of a list over these, from a position (85.1).
+			zArity(name, args, 2, 2, line)
+			at := zWhole(name, args[0], line)
+			ys := append([]ZV(nil), args[1].(*ZList).items...)
+			if at < 0 || at > int64(len(l.items)) || int64(len(ys)) > int64(len(l.items))-at {
+				zRaise("IndexError", "put "+strconv.FormatInt(at, 10)+" to "+strconv.FormatInt(at+int64(len(ys)), 10)+" is out of range for a list of length "+strconv.Itoa(len(l.items)), line)
+			}
+			copy(l.items[at:], ys)
 			return nil
 		case "reverse":
 			zArity(name, args, 0, 0, line)

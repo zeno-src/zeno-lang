@@ -3101,6 +3101,11 @@ struct Checker {
     /// its place: whether its list is one `extend` can add to, and
     /// whether `len` and `range` are Zeno's own there (decision 79.4).
     extend_here: Option<(Span, bool, bool)>,
+    /// Where `xs.put` is called on a list of a fixed length: that length
+    /// (85.1).
+    put_into: HashMap<(usize, usize, usize), u64>,
+    /// The length of the `const` table given to the `put` being checked.
+    put_count: Option<u64>,
     /// The numbers of the files that are parts of Zeno's library written
     /// in Zeno: a quantity one of their functions takes is taken in any
     /// unit of its kind (decision 78.4).
@@ -3287,6 +3292,8 @@ impl Checker {
             bench_spi: false,
             set_bytes_called: false,
             extend_here: None,
+            put_into: HashMap::new(),
+            put_count: None,
             library_parts: Rc::default(),
             task_vars: Vec::new(),
             one_owner: false,
@@ -9737,6 +9744,11 @@ impl Checker {
                         if !self.keeps_length(name, length, callee.span) {
                             return Ty::Invalid;
                         }
+                        // `name.put(3, [1, 2])` into a list of a fixed length
+                        // is held to that length before the program runs.
+                        if let (Some(length), "put", false) = (length, name.as_str(), table) {
+                            self.put_into.insert((callee.span.file(), callee.span.line, callee.span.col), length);
+                        }
                         if matches!(name.as_str(), "pop" | "clear") && owns_items(&object) {
                             // The item leaves the list, and whoever
                             // receives it is its owner from here. `clear`
@@ -9864,6 +9876,13 @@ impl Checker {
                     // is (84.1).
                     if let (None, Some(wanted)) = (slot, builtin_wants(&callee, position)) {
                         self.expecting(&arg.value, &wanted);
+                    }
+                    // A `const` table given to `put` has a length known
+                    // before the program runs (85.1).
+                    if let (Ty::BuiltinMethod(_, method), 1, ExprKind::Name(given)) = (&callee, position, &arg.value.kind) {
+                        if &**method == "put" {
+                            self.put_count = env.get(given).and_then(|variable| self.table_lengths.get(&variable.id).copied());
+                        }
                     }
                     let ty = match slot {
                         // A parameter that takes an owned value keeps it:
@@ -12544,6 +12563,46 @@ impl Checker {
                 }
                 Ty::None
             }
+            // `block.put(32, entry)`: the items of one list written over
+            // another's from a position, where they are (85.1). Nothing
+            // changes length, so it goes wherever `xs[i] = v` goes.
+            (Ty::List(item), "put") => {
+                if !self.arity(name, arguments, 2, 2, span) {
+                    return Ty::None;
+                }
+                if !table_item(item) {
+                    return self.error(
+                        format!(
+                            "`put` copies numbers and `bool`, and this is a list of {item}. Write the loop: \
+                             `for i in range(len(ys)) {{ xs[at + i] = ys[i] }}`"
+                        ),
+                        span,
+                    );
+                }
+                let (at, given) = (&arguments[0], &arguments[1]);
+                self.expect(&at.ty, &Ty::Int, "the position given to `put`", at.span);
+                let list = Ty::List(item.clone());
+                let read = unfixed(read_table(self.adapted(given.written.clone(), given.place, given.ty.clone(), &list, given.span).looked_at()));
+                self.expect(&read, &list, "the list given to `put`", given.span);
+                // Into a list of a fixed length, at a position written as a
+                // number, a list whose length is known: it must fit.
+                let into = self.put_into.remove(&(span.file(), span.line, span.col));
+                let table_count = self.put_count.take();
+                let count = match (&given.written, given.ty.clone().looked_at()) {
+                    (Some(Written::List(items)), _) => Some(items.len() as u64),
+                    (_, ty) => fixed_length(&ty).or(table_count),
+                };
+                if let (Some(length), Some(Written::Number(at, _)), Some(count)) = (into, &at.written, count) {
+                    let to = *at + count as i128;
+                    if *at < 0 || to > length as i128 {
+                        self.error(
+                            format!("put {at} to {to} is out of range for a list of length {length}"),
+                            arguments[0].span,
+                        );
+                    }
+                }
+                Ty::None
+            }
             (Ty::List(item), "append") => {
                 if self.arity(name, arguments, 1, 1, span) {
                     let added = &arguments[0];
@@ -14206,7 +14265,7 @@ fn made_ty(made: units::Made) -> Ty {
 const STR_METHODS: &[&str] =
     &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
-    "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join",
+    "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -14425,6 +14484,7 @@ fn builtin_wants(callee: &Ty, position: usize) -> Option<Ty> {
             (Ty::Serial, "write_bytes", 0) | (Ty::SPI, "transfer" | "write", 0) => bytes(),
             (Ty::Storage, "write", 1) | (Ty::I2C, "write" | "write_read", 1) => bytes(),
             (Ty::List(item) | Ty::Fixed(item, _), "extend", 0) if matches!(*item, Ty::Sized(_)) => Some(Ty::List(item)),
+            (Ty::List(item) | Ty::Fixed(item, _), "put", 1) if matches!(*item, Ty::Sized(_)) => Some(Ty::List(item)),
             _ => None,
         },
         _ => None,
@@ -14449,7 +14509,7 @@ const NOT_IN_ANOTHER: &str = "for now a table is the whole type of a `const`, a 
                               or `list[table[u8]]`, is not in Zeno yet";
 
 /// The methods of a list that change it, which a table has none of (83.2).
-const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse"];
+const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "put"];
 
 /// `font.columns`, as a message names the place a value is read from: a
 /// name, or fields of one.

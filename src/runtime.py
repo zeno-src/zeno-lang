@@ -1539,7 +1539,7 @@ def _slice(args, length, what, line):
 
 
 _STR_METHODS = ("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes")
-_LIST_METHODS = ("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join")
+_LIST_METHODS = ("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put")
 _DICT_METHODS = ("get", "pop", "keys", "values", "clear")
 
 
@@ -1660,6 +1660,15 @@ def _call_method_of(receiver, name, args, line):
             if at < 0 or at > len(xs):
                 _raise("IndexError", "cannot insert at " + str(at) + " in a list of length " + str(len(xs)), line)
             xs.insert(at, args[1])
+            return None
+        if name == "put":
+            # The items of a list over these, from a position (85.1).
+            _arity(name, args, 2, 2, line)
+            at = _whole(name, args[0], line)
+            ys = list(args[1])
+            if at < 0 or at + len(ys) > len(xs):
+                _raise("IndexError", "put " + str(at) + " to " + str(at + len(ys)) + " is out of range for a list of length " + str(len(xs)), line)
+            xs[at:at + len(ys)] = ys
             return None
         if name == "reverse":
             _arity(name, args, 0, 0, line)

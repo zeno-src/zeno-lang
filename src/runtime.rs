@@ -1940,7 +1940,7 @@ mod z {
     }
 
     const STR_METHODS: &[&str] = &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-    const LIST_METHODS: &[&str] = &["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
+    const LIST_METHODS: &[&str] = &["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
     const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 
     fn has_method(v: &V, name: &str) -> bool {
@@ -2116,6 +2116,26 @@ mod z {
                         return raise_error("IndexError", format!("cannot insert at {at} in a list of length {len}"), line);
                     }
                     l.borrow_mut().insert(at as usize, args[1].clone());
+                    Ok(V::None)
+                }
+                // The items of a list over these, from a position (85.1).
+                // They are read first: a list put into itself is copied.
+                "put" => {
+                    arity(name, &args, 2, 2, line)?;
+                    let at = whole_arg(name, &args[0], line)?;
+                    let ys: Vec<V> = match &args[1] {
+                        V::List(ys) => ys.borrow().clone(),
+                        _ => return fatal("`put` takes a list".to_string(), line),
+                    };
+                    let len = l.borrow().len();
+                    let to = at.saturating_add(ys.len() as i64);
+                    if at < 0 || to > len as i64 {
+                        return raise_error("IndexError", format!("put {at} to {to} is out of range for a list of length {len}"), line);
+                    }
+                    let mut held = l.borrow_mut();
+                    for (i, y) in ys.into_iter().enumerate() {
+                        held[at as usize + i] = y;
+                    }
                     Ok(V::None)
                 }
                 "reverse" => {

@@ -1,0 +1,66 @@
+# `xs.put(at, ys)` (decision 85.1): into a list, a fixed list, a field's
+# list and a packed object's, from a list, a table, a list written out
+# and the list itself; the ends that fit and those that do not.
+const head: table[u8] = [9, 8, 7]
+
+class Entry {
+    name: list[u8, 4]
+    size: int
+}
+
+packed class Named low first {
+    name: list[u8, 4]
+    kind: u8
+}
+
+function fill(into: list[u8], at: int, b: u8) {
+    into.put(at, [b, 0xFF, 1])
+}
+
+var block: list[u8] = [0] * 10
+block.put(2, [1, 2, 3])
+print(block)
+block.put(0, head)
+print(block)
+let more: list[u8] = [5, 6]
+block.put(8, more)
+print(block)
+fill(block, 4, 42)
+print(block)
+block.put(1, block.slice(0, 9))
+print(block)
+var xs = [1, 2, 3, 4, 5]
+xs.put(1, xs.slice(0, 2))
+print(xs)
+xs.put(0, xs)
+print(xs)
+xs.put(5, [])
+print(xs)
+let e = Entry(name=[0] * 4, size=3)
+e.name.put(1, [65, 66])
+print(e.name)
+var fresh = Named(name=[0] * 4, kind=1)
+let letters: list[u8] = [65, 66, 67, 68]
+fresh.name.put(0, letters)
+print(fresh.bytes())
+var fs: list[float] = [0.0, 0.0, 0.0]
+fs.put(1, [1.5, 2.0])
+print(fs)
+var bs = [true, false]
+bs.put(0, [false])
+print(bs)
+try {
+    xs.put(6, [])
+} except IndexError as err {
+    print(err)
+}
+try {
+    block.put(-1, [1])
+} except IndexError as err {
+    print(err)
+}
+try {
+    block.put(9, [1, 2])
+} except IndexError as err {
+    print(err)
+}

@@ -1313,7 +1313,7 @@ final class Z {
     }
 
     const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-    const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
+    const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
     const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
     static function hasMethod($v, string $name): bool {
         if (is_string($v)) return in_array($name, self::STR_METHODS, true);
@@ -1449,6 +1449,15 @@ final class Z {
                     $at = self::whole($name, $args[0], $line);
                     if ($at < 0 || $at > count($xs->v)) self::raise_("IndexError", "cannot insert at " . $at . " in a list of length " . count($xs->v), $line);
                     array_splice($xs->v, $at, 0, [$args[1]]);
+                    return null;
+                }
+                case "put": {
+                    // The items of a list over these, from a position (85.1).
+                    self::arity($name, $args, 2, 2, $line);
+                    $at = self::whole($name, $args[0], $line);
+                    $ys = $args[1]->v;
+                    if ($at < 0 || $at + count($ys) > count($xs->v)) self::raise_("IndexError", "put " . $at . " to " . ($at + count($ys)) . " is out of range for a list of length " . count($xs->v), $line);
+                    foreach ($ys as $i => $y) $xs->v[$at + $i] = $y;
                     return null;
                 }
                 case "reverse": self::arity($name, $args, 0, 0, $line); $xs->v = array_reverse($xs->v); return null;
