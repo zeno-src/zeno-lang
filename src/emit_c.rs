@@ -24109,20 +24109,22 @@ print("done")
 
     /// `watchdog(t)` (88.1): the board's one watchdog, in every build as
     /// in `zeno run`: a second call sets its time and gives the same, and
-    /// a time that is not above 0 is a ValueError that names the longest.
+    /// a time that is not above 0 is a ValueError that says what was
+    /// given, and a board's own names its longest too.
     /// A program with none has none of it. A header with a watchdog builds
     /// it, with the time in whole microseconds; one without stops the
     /// build with one error.
     #[test]
     fn the_watchdog_is_the_boards_one() {
         let source = "from board import watchdog\nlet dog = watchdog(400 ms)\nprint(dog)\ndog.feed()\n\
-                      let again = watchdog(1.5 s)\nprint(dog, again, dog == again)\nprint(watchdog(250 us))\n\
+                      let again = watchdog(1.5 s)\nprint(dog, again, dog == again)\nwatchdog(5000000000000 s)\nprint(watchdog(250 us))\n\
                       function no_time() -> ms {\n    return 0 ms\n}\ntry {\n    watchdog(no_time())\n} except ValueError as e {\n    print(e)\n}\n\
+                      try {\n    watchdog(-2 s)\n} except ValueError as e {\n    print(e)\n}\n\
                       let kept: list[Watchdog] = [dog]\nprint(kept)\n";
         assert_eq!(
             interpreted(source),
             "Watchdog(400 ms)\nWatchdog(1500 ms) Watchdog(1500 ms) true\nWatchdog(0.25 ms)\n\
-             a watchdog's time must be above 0 s and at most 4611686018427.388 s on this board\n[Watchdog(0.25 ms)]\n"
+             a watchdog's time must be above 0 s, not 0 ms\na watchdog's time must be above 0 s, not -2000 ms\n[Watchdog(0.25 ms)]\n"
         );
         same_as_interpreter("watchdog", source);
         // With no collector the ValueError stops the program, as a
@@ -24160,7 +24162,7 @@ print("done")
         let longer = "from board import watchdog\ntry {\n    watchdog(3 s)\n} except ValueError as e {\n    print(e)\n}\n";
         if let Some((printed, errors, finished)) = build_and_run("watchdog-longer", &compile(longer).unwrap(), &[&flag]) {
             assert!(finished, "{errors}");
-            assert_eq!(printed, "a watchdog's time must be above 0 s and at most 2 s on this board\n");
+            assert_eq!(printed, "a watchdog's time must be above 0 s and at most 2 s on this board, not 3000 ms\n");
         }
         // The same header with no watchdog.
         let without: String = header.lines().filter(|line| !line.contains("watchdog") && !line.contains("WATCHDOG")).map(|line| format!("{line}\n")).collect();

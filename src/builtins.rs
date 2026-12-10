@@ -2906,11 +2906,14 @@ fn watchdog(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         },
         other => return wrong_type("watchdog", "a time with a unit, such as `400 ms`", other, span),
     };
-    if !(seconds > 0.0 && seconds * 1e6 <= board::WATCHDOG_LONGEST as f64) {
-        let longest = Value::Quantity(board::WATCHDOG_LONGEST as f64 / 1e6, Rc::from("s"));
-        return raise("ValueError", format!("a watchdog's time must be above 0 s and at most {longest} on this board"), span);
+    // The simulated board's counts to the end of the clock, so only a
+    // time that is not above 0 is refused, and what was given is said in
+    // ms, as every build says it.
+    if !(seconds > 0.0) {
+        let given = Value::Quantity(seconds * 1000.0, Rc::from("ms"));
+        return raise("ValueError", format!("a watchdog's time must be above 0 s, not {given}"), span);
     }
-    board::watchdog_start(board::bench_micros(seconds));
+    board::watchdog_start(board::bench_micros(seconds).clamp(1, board::WATCHDOG_LONGEST));
     Ok(Value::Watchdog)
 }
 

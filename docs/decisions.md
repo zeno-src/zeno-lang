@@ -24882,9 +24882,13 @@ again. It gives a `Watchdog`, which `print` shows as `Watchdog(400 ms)`.
 
 - **The time is in any unit**, counted in whole microseconds, rounded
   up as a sleep is, and never below one. 0 or less, or longer than the
-  board's watchdog can count, is a ValueError that names the longest:
-  `a watchdog's time must be above 0 s and at most 687.194767 s on this
-  board`. With no collector it stops the program, as a ticker's does.
+  board's watchdog can count, is a ValueError that names the longest
+  and what was given: `a watchdog's time must be above 0 s and at most
+  687.194767 s on this board, not 0 ms`. The simulated board's counts to
+  the end of its clock, so there only a time that is not above 0 is
+  refused, and the message does not name the clock's end: `a watchdog's
+  time must be above 0 s, not 0 ms` (changed at review). With no
+  collector it stops the program, as a ticker's does.
 - **It cannot be stopped.** That is what it is for, and what the chips
   do: there is no `stop`.
 - **A board has one.** `watchdog(t)` again sets its time, feeds it and
