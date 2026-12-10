@@ -42,6 +42,13 @@ once, in a folder, and `--board` names the folder.
 what they always mean. `--collector`, `--llvm`, `--web` and `--target`
 are refused, each with its reason.
 
+`zeno check --board <folder> file.zeno` does the first two steps and
+stops before the compiler: it says what the build would say, the same
+messages in the same order, and ends as `zeno check` ends ("1 error
+found." or "No errors found."). It needs no compiler for the board, so
+an editor or a machine with no ARM tools can check a program for a
+board as the board's build will (new in 0.26).
+
 ## A board is a folder
 
 ```
@@ -79,6 +86,7 @@ run "qemu-system-arm" "-M" "lm3s6965evb" "-nographic" "-semihosting" "-kernel"
 | `link "..."` | What the compiler is told only when it links | any number of lines |
 | `run "..." "..."` | The command that runs a built program, or loads it onto the board | once at most |
 | `about "..."` | Which board this is, in one line | once at most |
+| `lacks "files"` | Modules of Zeno's library the board has nothing for: a build for it refuses each at its `import` | any number of lines |
 
 Each word in quotes is one word of the command, so a path with a
 space in it needs nothing special. A file (`header`, `sources`,
@@ -364,6 +372,23 @@ name, and a serial port has no end: a program that reads what is
 typed until there is no more waits there for ever. Zeno does not
 refuse such a program. `files.read` raises its `FileError`, as for a
 file that is not there.
+
+That holds where the board's own C answers the C library's `_open`,
+as `boards/qemu-cortex-m3/system.c` does (no file, every time). A board
+with nothing under it, as `boards/lm3s6965evb`, used to stop the build
+at the linker, with a message about Zeno's C. Its `zeno.board` says
+so instead:
+
+```text
+lacks "files"
+```
+
+and a build for it, and `zeno check --board`, refuse `import files` at
+its line: "a build for this board cannot have `files`: line 39 of
+`boards/lm3s6965evb/zeno.board` says the board lacks it". Only the
+board's file can say it: whether a board's C has `_open` is not known
+until it is linked. A board file without the line builds what it
+built.
 
 A board that prints by itself (`ZENO_BOARD_PRINTS`) has no `printf`
 and no `exit` under the program, and no `snprintf` under a float.

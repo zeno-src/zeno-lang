@@ -24623,3 +24623,40 @@ modelled, and a late reply is sent from a task of the test. `tasks.run`
 with only conditions waiting moves the bench's clock 1 ms a pass, as it
 did before for a pin; no rule stops it, and the page says so. A port
 number the board does not have is the `ValueError` of `serial`.
+
+### 86.3 `zeno check --board`, and what a board lacks
+
+`zeno check` had `--firmware` and `--no-collector`, and said of
+`--board` that it is an option of `zeno build`: so a program for a
+board was checked in the editor as one kind of build and refused by the
+board's build as another. `zeno check --board <folder> file.zeno` now
+does what `zeno build --board` does up to the board's C compiler, and
+stops there: it reads the board's `zeno.board` and says its mistakes,
+refuses `bench`, checks with no collector (as a board is always built),
+and runs the C writer with the board's options (`board_prints`, its
+header) and drops the C. The same messages in the same order, and the
+last line of `zeno check` (79.5). No compiler for the board is needed.
+What only the compiler finds stays out of it: the size of flash and
+RAM, and a library of C the program declares that the board lacks.
+
+Every module of the library was tried in a build for both boards. One
+failed at the linker, not at a message of Zeno's: `files` on
+`boards/lm3s6965evb`, whose C has nothing under the C library's
+`_open`, `_read` and `_lseek`; the build ended with "if it names
+`out.c`, that is a bug in Zeno". On `boards/qemu-cortex-m3`, whose
+`system.c` answers `_open` with no file, it builds and raises
+`FileError` at run, and must go on doing so: only refused programs
+change. Whether a board's C has `_open` is not known until it is
+linked, so it is the board's file that says it: a new line,
+`lacks "files"` (one or more modules of the library), and a build for
+the board, `zeno test --build --board` and `zeno check --board` refuse
+each such module at the program's first `import` of it, in the bench's
+shape: "a build for this board cannot have `files`: line 39 of
+`boards/lm3s6965evb/zeno.board` says the board lacks it. Keep what uses
+`files` in a program for a computer". A name after `lacks` that is no
+module of the library is a mistake in the board's file, said with its
+others. `boards/lm3s6965evb` says `lacks "files"`; qemu-cortex-m3 and a
+board file without the line are what they were. json and the bridges
+to other languages were already refused by `check --no-collector`, with
+their reasons, so they need no line. A board of a branch not yet on
+main (the UNO Q's) adds the line itself if its board needs it.

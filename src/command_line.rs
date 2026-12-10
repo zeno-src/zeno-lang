@@ -50,7 +50,7 @@ const COMMANDS: &[(&str, Takes)] = &[
     ("run", Takes { alone: &["--strict", "--vm", "--owned", "--collector"], valued: &[], files: Files::One }),
     (
         "check",
-        Takes { alone: &["--strict", "--firmware", "--no-collector", "--owned", "--collector"], valued: &[], files: Files::One },
+        Takes { alone: &["--strict", "--firmware", "--no-collector", "--owned", "--collector"], valued: &["--board"], files: Files::One },
     ),
     ("tokens", Takes { alone: &[], valued: &[], files: Files::One }),
     ("parse", Takes { alone: &[], valued: &[], files: Files::One }),
@@ -208,7 +208,7 @@ mod tests {
     fn a_word_no_command_knows_is_refused_with_the_nearest() {
         assert_eq!(said("build x.zeno --no-colector").unwrap(), "zeno: `zeno build` has no option `--no-colector`. Did you mean `--no-collector`?");
         assert_eq!(said("build --minimla x.zeno").unwrap(), "zeno: `zeno build` has no option `--minimla`. Did you mean `--minimal`?");
-        assert_eq!(said("check x.zeno --frobnicate").unwrap(), "zeno: `zeno check` has no option `--frobnicate`. Its options are `--strict`, `--firmware`, `--no-collector`, `--owned` and `--collector`");
+        assert_eq!(said("check x.zeno --frobnicate").unwrap(), "zeno: `zeno check` has no option `--frobnicate`. Its options are `--strict`, `--firmware`, `--no-collector`, `--owned`, `--collector` and `--board`");
         assert_eq!(said("tokens x.zeno --frob").unwrap(), "zeno: `zeno tokens` has no option `--frob`: it takes none");
         assert_eq!(said("format --frob x.zeno").unwrap(), "zeno: `zeno format` has no option `--frob`. Its option is `--check`");
         assert_eq!(said("lsp --stdio"), None);
