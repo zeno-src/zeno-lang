@@ -143,6 +143,7 @@ fn input(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     }
 }
 
+
 /// `program.arguments()`: the words the program was started with, after
 /// its own name. A new list at each call.
 fn program_arguments(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
@@ -946,6 +947,7 @@ pub fn has_method(receiver: &Value, name: &str) -> bool {
         Value::I2C(_) => matches!(name, "write" | "read" | "write_read" | "answers"),
         Value::SPI(_) => matches!(name, "transfer" | "write" | "read"),
         Value::Storage(_) => matches!(name, "read" | "write" | "erase"),
+        Value::Watchdog => name == "feed",
         Value::AnalogPin(_) => name == "voltage" || name == "count",
         Value::PwmPin(_) => name == "duty" || name == "pulse",
         Value::Ticker(..) => matches!(name, "wait" | "ticks" | "restart"),
@@ -1519,6 +1521,17 @@ pub fn call_method(
         }
         // The board's storage (decision 80): what is read and written must
         // lie wholly inside the bytes that were opened.
+        // `dog.feed()`: the time begins again (decision 88.1).
+        Value::Watchdog => {
+            arity(name, &args, 0, 0, span)?;
+            match name {
+                "feed" => {
+                    board::watchdog_feed();
+                    Ok(Value::None)
+                }
+                _ => fatal(format!("a watchdog has no method `{name}`"), span),
+            }
+        }
         Value::Storage(size) => {
             let size = *size;
             let inside = |at: i64, count: i64, span: Span| -> Result<()> {
@@ -1911,6 +1924,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("pwm_pin", Value::Builtin(Builtin { name: "pwm_pin", call: pwm_pin })),
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
                 ("restart", Value::Builtin(Builtin { name: "restart", call: restart })),
+                ("watchdog", Value::Builtin(Builtin { name: "watchdog", call: watchdog })),
                 // What library/bench.zeno does to the board (decision 78).
                 ("bench_voltage", Value::Builtin(Builtin { name: "bench_voltage", call: bench_voltage })),
                 ("bench_hold", Value::Builtin(Builtin { name: "bench_hold", call: bench_hold })),
@@ -2839,6 +2853,28 @@ fn restart(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         machine.write_line(board::RESTART_LINE);
     }
     Err(crate::value::restart_at(span))
+}
+
+/// `watchdog(400 ms)`: the board's watchdog, started: from now on the
+/// board starts again when that long passes with no feed. A board has
+/// one, so a second call sets its time, feeds it, and gives the same
+/// (decision 88.1). The time is counted in whole microseconds, rounded
+/// up as a sleep is.
+fn watchdog(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("watchdog", &args, 1, 1, span)?;
+    let seconds = match &args[0] {
+        Value::Quantity(time, unit) => match crate::units::convert(unit, "s") {
+            Some(scale) => scale.apply(*time),
+            None => return wrong_type("watchdog", "a time with a unit, such as `400 ms`", &args[0], span),
+        },
+        other => return wrong_type("watchdog", "a time with a unit, such as `400 ms`", other, span),
+    };
+    if !(seconds > 0.0 && seconds * 1e6 <= board::WATCHDOG_LONGEST as f64) {
+        let longest = Value::Quantity(board::WATCHDOG_LONGEST as f64 / 1e6, Rc::from("s"));
+        return raise("ValueError", format!("a watchdog's time must be above 0 s and at most {longest} on this board"), span);
+    }
+    board::watchdog_start(board::bench_micros(seconds));
+    Ok(Value::Watchdog)
 }
 
 /// `storage(64)`: the board's one storage, of which the program uses

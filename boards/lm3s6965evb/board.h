@@ -259,6 +259,8 @@ static void zeno_board_serial_open(int port, double baud) {
     BOARD_PIN_DIGITAL(where) |= bit * 3u;
     BOARD_CLOCK_UARTS |= 1u << port;
     uint32_t uart = board_uarts[port];
+    /* The data sheet asks for three clocks after a gate is opened before
+     * its registers are written: the divisor's arithmetic takes more. */
     uint32_t divisor = (uint32_t)((double)BOARD_CLOCK_HZ * 4.0 / baud + 0.5);
     /* A port opened a second time: its interrupt goes off before its
      * ring is emptied, so that the handler does not run over it. */
@@ -553,6 +555,32 @@ static int zeno_board_typed(void) {
 
 static void zeno_board_stop(int status) {
     board_stops(status);
+}
+
+/* The watchdog (decision 88.1): the chip's Watchdog Timer 0, on the
+ * processor's clock. It raises its interrupt at its first time-out and
+ * resets the chip at its second, so it is loaded with half the time,
+ * rounded up: one that bites late is better than one that bites a
+ * program that was fed. Its count is 32 bits, so the longest is twice
+ * 2^32 - 1 ticks of 12.5 MHz. Once on, only a reset turns it off (the
+ * data sheet, at WDTCTL). Its interrupt is never turned on in the NVIC:
+ * nothing runs at the first time-out. */
+#define ZENO_BOARD_WATCHDOG_LONGEST 687194767u /* microseconds */
+#define BOARD_CLOCK_WATCHDOG BOARD_REGISTER(0x400FE100u) /* RCGC0, bit 3 */
+#define BOARD_WATCHDOG_LOAD BOARD_REGISTER(0x40000000u)
+#define BOARD_WATCHDOG_CONTROL BOARD_REGISTER(0x40000008u)
+#define BOARD_WATCHDOG_CLEAR BOARD_REGISTER(0x4000000Cu)
+
+static void zeno_board_watchdog_start(uint64_t microseconds) {
+    uint64_t half = (microseconds * (BOARD_CLOCK_HZ / 1000u) + 1999u) / 2000u;
+    BOARD_CLOCK_WATCHDOG |= 0x08u;
+    (void)BOARD_CLOCK_WATCHDOG; /* its registers answer three clocks after */
+    BOARD_WATCHDOG_LOAD = (uint32_t)(half > 0u ? half : 1u); /* a write starts the count again */
+    BOARD_WATCHDOG_CONTROL = 3u; /* the interrupt, and the reset at the second time-out */
+}
+
+static void zeno_board_watchdog_feed(void) {
+    BOARD_WATCHDOG_CLEAR = 1u; /* any write: the count starts again */
 }
 
 /* `restart()` (decision 87.2): what was sent goes out of every UART

@@ -43,6 +43,9 @@ pub enum Value {
     /// The board's storage, by how many bytes of it were opened:
     /// `storage(64)` (decision 80)
     Storage(i64),
+    /// The board's watchdog: `watchdog(400 ms)`. A board has one, and
+    /// its time is the board's (decision 88.1)
+    Watchdog,
     /// An I2C bus of the board: `i2c(0, 100 kHz)`. Its number, and the
     /// speed it was set to above it (decisions 81, 84.2)
     I2C(i64),
@@ -989,6 +992,7 @@ impl Value {
             Value::InputPin(_) => "an input pin".to_string(),
             Value::Serial(_) => "a serial port".to_string(),
             Value::Storage(_) => "a storage".to_string(),
+            Value::Watchdog => "a watchdog".to_string(),
             Value::I2C(_) => "an I2C bus".to_string(),
             Value::SPI(_) => "an SPI bus".to_string(),
             Value::AnalogPin(_) => "an analog pin".to_string(),
@@ -1158,6 +1162,7 @@ fn equal_other(a: &Value, b: &Value) -> bool {
         (InputPin(a), InputPin(b)) => a == b,
         (Serial(a), Serial(b)) => a == b,
         (Storage(a), Storage(b)) => a == b,
+        (Watchdog, Watchdog) => true,
         (I2C(a), I2C(b)) => a == b,
         (SPI(a), SPI(b)) => a == b,
         (AnalogPin(a), AnalogPin(b)) => a == b,
@@ -1251,6 +1256,7 @@ impl fmt::Display for Value {
             Value::InputPin(number) => write!(f, "InputPin({number})"),
             Value::Serial(number) => write!(f, "Serial({number})"),
             Value::Storage(size) => write!(f, "Storage({size})"),
+            Value::Watchdog => write!(f, "Watchdog({})", Value::Quantity(crate::board::watchdog_time() as f64 / 1000.0, Rc::from("ms"))),
             Value::I2C(value) => write!(f, "I2C({})", value & 255),
             Value::SPI(value) => write!(f, "SPI({})", value & 255),
             Value::AnalogPin(number) => write!(f, "AnalogPin({number})"),

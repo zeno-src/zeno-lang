@@ -24858,3 +24858,74 @@ even when it is named onto `i2c`, as QEMU's tree shows. So
 life: a program notes its lives in the storage and restarts until it
 has had three, and the first finds the storage erased. It runs on both
 QEMUs.
+
+## 88. The watchdog
+
+Part R, [`plan-watchdog.md`](plan-watchdog.md) ("Ruled, 2026-12-10 20:10Z"),
+from the builder's answers in `answers-part-r.md`. Version 0.28.0.
+Found by a pump's controller that must not hang: the work runs every
+10 ms and says that it ran, and a guard feeds the watchdog every
+100 ms only when the work has run since the last feed. Each life leaves
+a mark in the storage, so the next life knows whether the watchdog
+ended the last one, and keeps the pump off. On 0.27.0 it ran right on
+QEMU at the first try, with the chip's watchdog written by hand
+through its registers: seven lines of one chip's addresses in a
+program that was otherwise any board's, which on a computer printed a
+register line ten times a second and guarded nothing.
+
+### 88.1 `watchdog(time)`
+
+`from board import watchdog`; `let dog = watchdog(400 ms)` starts the
+board's watchdog: from then on the board starts again, as from its
+reset pin, when 400 ms pass with no feed. `dog.feed()` begins the time
+again. It gives a `Watchdog`, which `print` shows as `Watchdog(400 ms)`.
+
+- **The time is in any unit**, counted in whole microseconds, rounded
+  up as a sleep is, and never below one. 0 or less, or longer than the
+  board's watchdog can count, is a ValueError that names the longest:
+  `a watchdog's time must be above 0 s and at most 687.194767 s on this
+  board`. With no collector it stops the program, as a ticker's does.
+- **It cannot be stopped.** That is what it is for, and what the chips
+  do: there is no `stop`.
+- **A board has one.** `watchdog(t)` again sets its time, feeds it and
+  gives the same watchdog, as `storage(n)` twice gives the same bytes.
+  Two of them are equal, and both show the board's time.
+- **After a restart it is off**, as after the power comes on: the
+  program starts it again where it starts. On QEMU too: a `restart()`
+  turns it off (tried).
+- **The board layer** gets `zeno_board_watchdog_start(microseconds)` and
+  `zeno_board_watchdog_feed()`, with one line that says both that the
+  board has one and the longest it counts, in microseconds:
+  `#define ZENO_BOARD_WATCHDOG_LONGEST 687194767u`. Only a program with
+  a watchdog calls them (a piece of the runtime), so a header without
+  them builds every other program, and that program stops at the build
+  with one error, as `restart` does. `zeno check --board` does for it
+  what it does for `restart` and `storage`, and no more.
+- **The LM3S6965's** is its Watchdog Timer 0, which counts the
+  processor's clock (12.5 MHz, as the UARTs' divisor does), raises its
+  interrupt at its first time-out and resets the chip at its second. So
+  it is loaded with half the time, rounded up: one that bites late is
+  better than one that bites a program that was fed. Its count is 32
+  bits, so the longest is twice 2^32 - 1 ticks: 687.194767 s. The gate
+  of its clock is read back before its first register is written: the
+  data sheet asks for three clocks between, and QEMU does not model it.
+  Its interrupt is never turned on in the NVIC, so nothing runs at the
+  first time-out. Writing its load starts the count again (chip and
+  QEMU), so `watchdog(t)` again feeds it.
+- **The simulated board's** counts to the clock's own end, 2^62 - 1
+  microseconds: on a computer only 0, below 0 and "not a number" are
+  refused. A program learns a board's longest on that board.
+- **On a chip that runs alone, the end is not the end.** A program that
+  ends, or stops at an error, with its watchdog started, is started
+  again after the time: the board's stop is the debugger's breakpoint,
+  which on a chip with no debugger is a fault, and a fault waits for the
+  watchdog. Under QEMU or a debugger the end is the end. A debugger
+  that halts the chip does not halt the watchdog (a row kept).
+- **`watchdog` and `Watchdog` are not taken.** A program's own are its
+  own.
+- The thirteen other languages refuse `board` at the import, so they
+  need nothing.
+- `zeno_board_serial_open` writes a UART right after opening its clock's
+  gate; the divisor's arithmetic between is far more than the three
+  clocks. A comment says so; reading every gate of the header against
+  the data sheet is a row for later.

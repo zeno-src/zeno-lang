@@ -2992,6 +2992,14 @@ static bool zeno_levels[ZENO_PINS];
  * asks, to know that a device's select was raised (decision 82.3). */
 static int64_t zeno_bench_rises_of[ZENO_PINS];
 #endif /* ZENO_BENCH_RISES */
+#ifdef ZENO_WATCHDOG_PIECE
+/* The simulated board's watchdog (decision 88): its time, 0 until the
+ * program starts it, and the moment it bites if it is not fed before,
+ * in whole microseconds of the clock. */
+static int64_t zeno_watchdog_time = 0;
+static int64_t zeno_watchdog_due = 0;
+static double zeno_board_now(void);
+#endif /* ZENO_WATCHDOG_PIECE */
 #ifdef ZENO_BENCH
 
 /* The bench (decision 78): a program that imports `bench` is tried
@@ -6556,6 +6564,83 @@ ZENO_NORETURN static void zeno_restart(void) {
 #endif /* ZENO_BOARD */
 
 #endif /* ZENO_RESTART_PIECE */
+#ifdef ZENO_WATCHDOG_PIECE
+/* ------------------------------------------------------------ The watchdog
+ *
+ * `watchdog(400 ms)` starts the board's watchdog: from then on the board
+ * starts again, as from its reset pin, when that long passes with no
+ * feed. `dog.feed()` begins the time again. A board has one, so a
+ * second call sets its time, feeds it, and gives the same; nothing stops
+ * it (decision 88.1). A board's header gives it with the line
+ * `#define ZENO_BOARD_WATCHDOG_LONGEST n`, the longest time it counts in
+ * microseconds, and zeno_board_watchdog_start(microseconds) and
+ * zeno_board_watchdog_feed(). The simulated board's counts to the end of
+ * the clock. This piece is written only into a program that has one. */
+#ifdef ZENO_BOARD
+#ifndef ZENO_BOARD_WATCHDOG_LONGEST
+#error "this program starts a watchdog, and the board's header does not say how: #define ZENO_BOARD_WATCHDOG_LONGEST and write zeno_board_watchdog_start and zeno_board_watchdog_feed (docs/board.md)"
+#define ZENO_BOARD_WATCHDOG_LONGEST 1 /* the one error, and none after it */
+#define zeno_board_watchdog_start(microseconds) ((void)(microseconds))
+#define zeno_board_watchdog_feed() ((void)0)
+#endif /* ZENO_BOARD_WATCHDOG_LONGEST */
+#define ZENO_WATCHDOG_LONGEST ((int64_t)ZENO_BOARD_WATCHDOG_LONGEST)
+static int64_t zeno_watchdog_time = 0;
+#else /* ZENO_BOARD */
+#define ZENO_WATCHDOG_LONGEST ((int64_t)4611686018427387903)
+
+/* The clock the simulated board's watchdog counts on: the bench's, or
+ * the computer's, in whole microseconds. */
+static int64_t zeno_watchdog_now(void) {
+#ifdef ZENO_BENCH
+    return zeno_bench_micros;
+#endif /* ZENO_BENCH */
+    return (int64_t)(zeno_board_now() * 1000.0);
+}
+
+/* The time begins again from now. */
+static void zeno_watchdog_begin(void) {
+    int64_t now = zeno_watchdog_now();
+    zeno_watchdog_due = zeno_watchdog_time > INT64_MAX - now ? INT64_MAX : now + zeno_watchdog_time;
+}
+#endif /* ZENO_BOARD */
+
+/* The time is counted in whole microseconds, rounded up as a sleep is,
+ * and never below one. The value is the board's one watchdog: 0. */
+static int64_t zeno_watchdog(double seconds, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (!(seconds > 0.0 && seconds * 1e6 <= (double)ZENO_WATCHDOG_LONGEST)) {
+        zeno_fail("ValueError",
+                  zeno_join(3, "a watchdog's time must be above 0 s and at most ",
+                            zeno_str_quantity((double)ZENO_WATCHDOG_LONGEST / 1e6, "s"), " on this board"),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    double whole = ceil(seconds * 1e6 - 1e-6);
+    zeno_watchdog_time = !(whole >= 1.0) ? 1 : whole < (double)ZENO_WATCHDOG_LONGEST ? (int64_t)whole : ZENO_WATCHDOG_LONGEST;
+#ifdef ZENO_BOARD
+    zeno_board_watchdog_start((uint64_t)zeno_watchdog_time);
+#else
+    zeno_watchdog_begin();
+#endif /* ZENO_BOARD */
+    return 0;
+}
+
+static void zeno_watchdog_feed(int64_t dog) {
+    (void)dog;
+#ifdef ZENO_BOARD
+    zeno_board_watchdog_feed();
+#else
+    zeno_watchdog_begin();
+#endif /* ZENO_BOARD */
+}
+
+/* A watchdog as `print` shows it: `Watchdog(400 ms)`. */
+static const char *zeno_str_watchdog(int64_t dog) {
+    (void)dog;
+    return zeno_join(3, "Watchdog(", zeno_str_quantity((double)zeno_watchdog_time / 1000.0, "ms"), ")");
+}
+
+#endif /* ZENO_WATCHDOG_PIECE */
 #ifdef ZENO_FILES_LIST
 /* ------------------------------------------------------------ A folder's names
  *

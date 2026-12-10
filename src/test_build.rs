@@ -700,6 +700,8 @@ mod tests {
                                         return sent.slice(0)\n}\ntest \"an answer\" {\n    let port = serial(1, 9600 baud)\n    \
                                         bench.serial_function(1, back)\n    port.write(\"ok\")\n    assert port.has_byte()\n    \
                                         assert port.read_byte() == u8(111)\n}\n".to_string(),
+                "ZENO_WATCHDOG_PIECE" => "from board import watchdog\ntest \"fed\" {\n    let dog = watchdog(10 s)\n    dog.feed()\n    \
+                                         assert str(dog) == \"Watchdog(10000 ms)\"\n}\n".to_string(),
                 "ZENO_RESTART_PIECE" => "from board import restart\ntest \"not reached\" {\n    if 1 > 2 {\n        restart()\n    }\n}\n"
                     .to_string(),
                 "ZENO_LIST_PUT" => "test \"put\" {\n    var xs = [1, 2, 3, 4]\n    xs.put(1, [8, 9])\n    assert xs == [1, 8, 9, 4]\n    \

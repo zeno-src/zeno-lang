@@ -569,9 +569,48 @@ pub fn has_bench(program: &crate::ast::Program) -> bool {
 }
 
 /// The clock is the bench's from now on, at 0, or the computer's again.
-/// Called where a program starts to run, on the thread that runs it.
+/// Called where a program starts to run, on the thread that runs it,
+/// so the watchdog is off there too.
 pub fn bench_clock(on: bool) {
     BENCH_CLOCK.with(|clock| clock.set(on.then_some(0)));
+    WATCHDOG.with(|dog| dog.set(None));
+}
+
+/// The simulated board's watchdog (decision 88): its time, and the
+/// moment it bites if it is not fed before, in whole microseconds of
+/// the clock `now_micros` reads. None until the program starts it.
+#[derive(Clone, Copy)]
+struct Dog {
+    time: i64,
+    due: i64,
+}
+
+thread_local! {
+    static WATCHDOG: std::cell::Cell<Option<Dog>> = const { std::cell::Cell::new(None) };
+}
+
+/// The longest time the simulated board's watchdog counts, in
+/// microseconds: the clock's own end (decision 88.1).
+pub const WATCHDOG_LONGEST: i64 = 4_611_686_018_427_387_903;
+
+/// `watchdog(time)`: started, or its time set again, and fed.
+pub fn watchdog_start(time: i64) {
+    WATCHDOG.with(|dog| dog.set(Some(Dog { time, due: now_micros().saturating_add(time) })));
+}
+
+/// `dog.feed()`: the time begins again from now.
+pub fn watchdog_feed() {
+    WATCHDOG.with(|dog| {
+        if let Some(mut started) = dog.get() {
+            started.due = now_micros().saturating_add(started.time);
+            dog.set(Some(started));
+        }
+    });
+}
+
+/// The watchdog's time in microseconds, or 0 before it is started.
+pub fn watchdog_time() -> i64 {
+    WATCHDOG.with(|dog| dog.get().map_or(0, |started| started.time))
 }
 
 /// A time in seconds as the whole microseconds the bench's clock moves
