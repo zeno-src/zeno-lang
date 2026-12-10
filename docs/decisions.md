@@ -23967,10 +23967,19 @@ byte, and `examples/hexdump.zeno` has a list of 18; no program of
 same.py has one longer than 32. At 32 the stack holds 256 bytes, which
 every board has.
 
+What the compiler knows is what 13.4 lets a `const` be written from:
+numbers, `true` and `false`, other `const`s (in any file), `math.pi`
+and `math.e`, every operator, and the conversions. `known.rs` works an
+item out with the interpreter's own operators (`ops.rs`) and the
+built-ins' rules for the conversions, so an item is what `zeno run`
+makes of it. The checker works out every long list, with the `const`s
+it knows, and notes its items for the emitters; what fails, or is not
+the same in every build (83.2), is left to the program, which fails
+where it did.
+
 Found on the way: a `const` list of `f32(0.1)` or of a large `u64`
 written as `u64..of` was taken by the first check and refused by the
-second, as not known. The rule of what is known (now `known.rs`, one
-place for the checker and both emitters) takes the two conversions.
+second, as not known. Both are worked out now.
 
 ### 83.2 `table[T]`, a type
 
@@ -24005,6 +24014,19 @@ too, with no `take` and no copy.
 - **Turned down.** An `inline c` block with a `static const` array,
   the way out before: the table leaves the language and its checks.
 
+**What an item takes.** Everything 13.4 lets a `const` be written
+from, where the answer is a number or a bool (83.1). What would fail
+when the program runs (`1 // 0`, a sum past an int, `u8(300)`) is an
+error of the check, in that error's own words: "working this item out
+raises ZeroDivisionError: division by zero". `//`, `%` and `**` with a
+float on either side are refused: `zeno run`, C and LLVM read the
+table's data, but the targets build it as a list as the program runs,
+and their libraries work these out in other last bits (Python's `//`
+of floats is not `floor(a / b)`, `pow` differs from library to
+library). `+`, `-`, `*` and `/` of floats are the same bits everywhere.
+A `const` that is not known for one of these reasons says so where a
+table names it.
+
 ### 83.3 Reading, and what is refused
 
 Everything that leaves a list as it is reads a table: an index, `len`,
@@ -24025,7 +24047,8 @@ Five places: a top-of-file `const`, a parameter, a field, a `let` or
 `var`, a function's result. Inside another type (an `or none`, a list,
 a dict, a type argument, an enum case, a packed field) it is refused
 as not yet, with a row in `missing.md`: each is a new kind of value in
-sixteen runtimes, and no program has asked.
+sixteen runtimes, and no program has asked. It is said once in a file:
+`function f() -> list[table[u8]]` and its `return [t]` wish one thing.
 
 ### 83.5 Where it is
 
@@ -24088,7 +24111,21 @@ by `bench.is_high(23)`. `tools/board.py` runs the example in QEMU,
 waits for `drawn`, takes the screen with QMP's `screendump` and holds
 its 128 by 64 levels to `screen.expected`.
 
-### 83.10 Not yet
+### 83.10 Found at review
+
+- An item of a table that is only known as the program runs gets
+  13.4's message and no other: not also "should be table[u8], but
+  this item is int" at the same place. A name that is not there, or is
+  declared further down, is told so in its own words and not also as
+  "only known when the program runs".
+- The Modbus slave took a turn of its task that came late for a
+  silence on the line: on a slow, busy machine, the debug build under
+  `cargo test` cut a frame in two once. A byte the port holds is no
+  silence now (`and not port.has_byte()`), so what it answers depends
+  on the bytes alone; the test waits for the answers or the end of the
+  program, a minute being only a guard.
+
+### 83.11 Not yet
 
 A `table[u16]` at two bytes an item; a table inside another type; a
 part of a list given without a copy (`bus.write(frame.slice(a, b))`

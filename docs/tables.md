@@ -48,10 +48,28 @@ const on: table[bool] = [true, false, true]
 const sizes: table[int] = [BLOCK, BLOCK * 2, BLOCK * 4]   # BLOCK is a const
 ```
 
-Every item is a number the compiler knows when the program is built:
-a number written out, another `const` that is a number, operators and
-conversions (`u8(x)`, `f32(0.1)`). Each item must fit in the kind of
-the table. The items may be any kind of number, or `bool`; not `str`.
+Every item is worked out when the program is built, from what a
+`const` may be written from: numbers, `true` and `false`, other
+`const`s, `math.pi` and `math.e`, every operator, and the conversions
+(`int( )`, `float( )`, `f32( )`, `u64( )`, `u8( )` and their kin, and
+`u8.wrap( )`). Each comes to what `zeno run` makes of it: `7 // 2` is 3,
+`-7 % 3` is 2, `7 / 2` is 3.5, `int(2.5)` is 2. Each item must fit in
+the kind of the table. The items may be any kind of number, or `bool`;
+not `str`.
+
+```zeno
+import math
+
+const N = 4
+const steps: table[int] = [N * N, 2 ** 10, 7 // 2, ~5]
+const curve: table[float] = [0.5 * math.pi, 1.5 * 2.0, 7 / 2]
+```
+
+What would fail when the program runs fails when it is checked, in the
+same words: `[1 // 0]` says "working this item out raises
+ZeroDivisionError: division by zero". `//`, `%` and `**` with a float
+on either side are refused: the languages Zeno builds to work them out
+in other last bits, and a table is the same in every build.
 
 Each of these is refused, with the way to write it:
 

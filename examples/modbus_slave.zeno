@@ -157,10 +157,11 @@ task function listen() {
 # A request is served when all of it has come. A line that falls
 # silent for longer than three and a half bytes take at 19200 baud
 # (2 ms) ends what has come, whole or not, so one broken frame does not
-# spoil the next.
+# spoil the next. A byte the port holds and `listen` has not had its
+# turn to read is no silence, however long the turn takes.
 task function frames() {
     while true {
-        wait until len(frame) > 0 and (wanted(frame) > 0 and len(frame) >= wanted(frame) or time.now() - last_byte > 2 ms)
+        wait until len(frame) > 0 and (wanted(frame) > 0 and len(frame) >= wanted(frame) or time.now() - last_byte > 2 ms and not port.has_byte())
         var size = wanted(frame)
         if size == 0 or size > len(frame) {
             size = len(frame)

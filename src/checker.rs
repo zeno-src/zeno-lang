@@ -369,6 +369,10 @@ pub struct Types {
     /// `[Circle(1.0), Square(2.0)]` is a list of `Shape`, and `[1, 2]` a
     /// list of `int or none`, where the place wants one.
     items: HashMap<usize, Kind>,
+    /// Each list written out of more than 32 items the compiler knows, by
+    /// where it is written: its items, which C and LLVM copy from constant data
+    /// (decision 83.1).
+    long_lists: HashMap<(usize, usize, usize), Vec<crate::known::Known>>,
     /// Each list written out, list comprehension and call that makes a
     /// new `list[u8]`, which a compiled program stores a byte an item
     /// (decision 36.2).
@@ -682,6 +686,12 @@ impl Types {
     /// of values that may be `none`, is wanted: the kind of its items.
     pub fn items(&self, expr: &ast::Expr) -> Option<&Kind> {
         self.items.get(&(expr as *const ast::Expr as usize))
+    }
+
+    /// If `expr` is a list written out of more than 32 items the compiler
+    /// knows: the items (decision 83.1).
+    pub fn long_list(&self, expr: &ast::Expr) -> Option<&[crate::known::Known]> {
+        self.long_lists.get(&(expr.span.file(), expr.span.line, expr.span.col)).map(Vec::as_slice)
     }
 
     /// If `expr` is a variable read where a check has narrowed it (`user`
@@ -3123,7 +3133,10 @@ struct Checker {
     consts: std::collections::HashSet<usize>,
     /// The value of each `const` that is a number the compiler knows,
     /// by its variable's number: an item of a table may name one (83.2).
-    const_numbers: HashMap<usize, crate::known::Known>,
+    const_numbers: HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
+    /// The files told that a table inside another type is not there yet:
+    /// once is enough for the one thing that is wished (83.4).
+    told_not_in_another: HashSet<usize>,
     /// How many items each table `const` has, by its variable's number:
     /// a position written as a number is checked on its name (83.2).
     table_lengths: HashMap<usize, u64>,
@@ -3277,6 +3290,7 @@ impl Checker {
             touched: Vec::new(),
             consts: std::collections::HashSet::new(),
             const_numbers: HashMap::new(),
+            told_not_in_another: HashSet::new(),
             table_lengths: HashMap::new(),
             maybe_fields: HashMap::new(),
             maybe_waited: HashMap::new(),
@@ -4586,7 +4600,7 @@ impl Checker {
                             );
                         }
                         if !matches!(inside, Inside::Front) {
-                            return self.error(NOT_IN_ANOTHER, span);
+                            return self.not_in_another(span);
                         }
                         Ty::Table(Box::new(item))
                     }
@@ -4676,7 +4690,7 @@ impl Checker {
                         // Inside a copy, `T` is the type it was made for.
                         // A table is the whole type of a place, for now (83.4).
                         Some(Ty::Alias(ty)) if matches!(*ty, Ty::Table(_)) && !matches!(inside, Inside::Front) => {
-                            return self.error(NOT_IN_ANOTHER, span)
+                            return self.not_in_another(span)
                         }
                         Some(Ty::Alias(ty)) => *ty,
                         Some(Ty::Class(class)) => Ty::Instance(class),
@@ -5568,7 +5582,7 @@ impl Checker {
     fn case_slot(&mut self, field: &ast::Field, owner: &str, env: &Env, span: Span) -> Slot {
         let mut slot = self.slot(field, owner, env, span);
         if matches!(slot.ty, Ty::Table(_)) {
-            slot.ty = self.error(NOT_IN_ANOTHER, span);
+            slot.ty = self.not_in_another(span);
         }
         slot
     }
@@ -5604,6 +5618,8 @@ impl Checker {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Inline { .. } | ExprKind::Bool(_) | ExprKind::None => None,
             ExprKind::Name(name) => match env.get(name) {
                 Some(variable) if self.consts.contains(&variable.id) || variable.case.is_some() => None,
+                // A name that is not there, or not yet: its own message says so.
+                None => None,
                 _ => Some(value),
             },
             ExprKind::Give(_) => Some(value),
@@ -5622,7 +5638,7 @@ impl Checker {
             ExprKind::Take(_) => Some(value),
             // `math.pi` and `Mode.Idle`: a name of a module or an enum.
             ExprKind::Field { object, .. } => match &object.kind {
-                ExprKind::Name(name) if matches!(env.get(name), Some(Variable { ty: Ty::Module(_) | Ty::Enum(_), .. })) => None,
+                ExprKind::Name(name) if matches!(env.get(name), Some(Variable { ty: Ty::Module(_) | Ty::Enum(_), .. }) | None) => None,
                 _ => Some(value),
             },
             // `u8(n)`, `u8.wrap(n)`, `int(x)`, `float(n)`.
@@ -5670,7 +5686,8 @@ impl Checker {
                 let table = matches!(ty, Some(ast::Type::Named { name, .. }) if name == "table" && !self.own_type(name, env));
                 let mistakes = self.errors.len();
                 let written_out = !table || matches!(value.kind, ExprKind::List(_));
-                if let (true, Some(part)) = (written_out, self.not_constant(value, env)) {
+                let not_constant = if written_out { self.not_constant(value, env) } else { None };
+                if let Some(part) = not_constant {
                     self.error(
                         "this is only known when the program runs, and a `const` is fixed when the program is built. \
                          A `const` is written from numbers, text, other `const`s and operators. \
@@ -5678,20 +5695,34 @@ impl Checker {
                         part.span,
                     );
                 }
+                let said = self.errors.len();
                 self.declaration(name, ty, value, false, env, statement);
+                // One mistake, one message: an item of a table that is only
+                // known as the program runs is not also of the wrong kind.
+                if let (true, Some(part)) = (table, not_constant) {
+                    let mut at = 0;
+                    self.errors.retain(|error| {
+                        at += 1;
+                        at <= said || error.span != part.span
+                    });
+                }
                 if let Some(variable) = env.get_here(name) {
                     self.consts.insert(variable.id);
                     match variable.ty.clone() {
                         Ty::Table(item) if env.top && self.errors.len() == mistakes => {
                             self.table_items(name, &item, value, env, statement)
                         }
-                        Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Float | Ty::F32 | Ty::Bool => {
-                            let numbers = &self.const_numbers;
-                            let found = crate::known::known_by(value, &|name| {
-                                env.get(name).and_then(|variable| numbers.get(&variable.id).copied())
-                            });
-                            if let Some(found) = found {
-                                self.const_numbers.insert(variable.id, found);
+                        ty @ (Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Float | Ty::F32 | Ty::Bool) => {
+                            match self.work_out(value, env) {
+                                Ok(found) => {
+                                    self.const_numbers.insert(variable.id, Ok(as_kind(found, &ty)));
+                                }
+                                // Not the same in every build, or it fails:
+                                // a table that names it is told why.
+                                Err(why @ (crate::known::Unknown::NotSame(..) | crate::known::Unknown::Raises(..))) => {
+                                    self.const_numbers.insert(variable.id, Err(why));
+                                }
+                                Err(_) => {}
                             }
                         }
                         _ => {}
@@ -6238,6 +6269,10 @@ impl Checker {
                     // that `[1, "two"]` is caught rather than passing as a
                     // list of mixed, unknown things.
                     (ExprKind::List(items), Some(wanted_item)) => {
+                        // A long list of numbers the compiler knows (83.1).
+                        if items.len() > 32 {
+                            self.long_list_here(value, items, env);
+                        }
                         if matches!(wanted, Ty::Owned(_)) {
                             self.types.fresh.insert(value as *const Expr as usize);
                         }
@@ -6347,34 +6382,41 @@ impl Checker {
     /// out and checked to fit the kind of item, for the C and LLVM builds
     /// (83.2). The checker has seen to their types already.
     fn table_items(&mut self, name: &str, item: &Ty, value: &Expr, env: &Env, statement: &Stmt) {
-        use crate::known::Known;
+        use crate::known::{Known, Unknown};
+        use crate::value::Value;
         let ExprKind::List(items) = &value.kind else { return };
         let mut known = Vec::new();
         for written in items {
-            let numbers = &self.const_numbers;
             let found = match (&written.kind, item) {
                 // A u64 past the largest int is kept as the int with its bits.
-                (ExprKind::Int(n), Ty::U64) => Some(Known::Int(*n as i64)),
-                _ => crate::known::known_by(written, &|name| env.get(name).and_then(|variable| numbers.get(&variable.id).copied())),
+                (ExprKind::Int(n), Ty::U64) => Ok(Value::U64(*n)),
+                _ => self.work_out(written, env),
             };
-            let as_item = match (found, item) {
-                (Some(Known::Int(n)), Ty::Float | Ty::F32) => Some(Known::Real(n as f64)),
-                (Some(Known::Int(n)), Ty::Sized(width)) if !width.holds(n) => {
+            let found = match found {
+                Ok(value) => as_kind(value, item),
+                Err(why) => {
+                    self.error(unknown_item(&why), unknown_at(&why));
+                    return;
+                }
+            };
+            let as_item = match (&found, item) {
+                (Value::Int(n), Ty::Sized(width)) if !width.holds(*n) => {
                     self.error(format!("this item is {n}, which does not fit in a {item}: an item of `{name}` is {item}"), written.span);
                     return;
                 }
-                (Some(Known::Int(n)), Ty::Int | Ty::U64 | Ty::Sized(_)) => Some(Known::Int(n)),
-                (Some(Known::Real(x)), Ty::Float | Ty::F32) => Some(Known::Real(x)),
-                (Some(Known::Bool(b)), Ty::Bool) => Some(Known::Bool(b)),
+                (Value::Int(n), Ty::U64) if *n < 0 => {
+                    self.error(format!("this item is {n}, which does not fit in a {item}: an item of `{name}` is {item}"), written.span);
+                    return;
+                }
+                (Value::Int(_), Ty::Int | Ty::Sized(_) | Ty::U64)
+                | (Value::U64(_), Ty::U64)
+                | (Value::Float(_) | Value::F32(_), Ty::Float | Ty::F32)
+                | (Value::Bool(_), Ty::Bool) => Known::of(&found),
                 _ => None,
             };
             let Some(as_item) = as_item else {
-                // 13.4's words: what the compiler cannot work out.
-                self.error(
-                    "this is only known when the program runs, and a table is fixed when the program is built. \
-                     A table is written from numbers, other `const`s that are numbers, and operators",
-                    written.span,
-                );
+                // Of another kind: the check of kinds has said so.
+                self.error(unknown_item(&Unknown::Runs(written.span)), written.span);
                 return;
             };
             known.push(as_item);
@@ -6384,6 +6426,37 @@ impl Checker {
         if let Some(variable) = env.get_here(name) {
             self.table_lengths.insert(variable.id, items.len() as u64);
         }
+    }
+
+    /// A table inside another type, told once in a file (83.4): each
+    /// further place wishes the same thing.
+    fn not_in_another(&mut self, span: Span) -> Ty {
+        match self.told_not_in_another.insert(span.file()) {
+            true => self.error(NOT_IN_ANOTHER, span),
+            false => Ty::Invalid,
+        }
+    }
+
+    /// What `expr` is when the program is built, every `const` and
+    /// `math.pi` read as the checker knows them (83.2), or why it is not
+    /// known.
+    fn work_out(&self, expr: &Expr, env: &Env) -> Result<crate::value::Value, crate::known::Unknown> {
+        let numbers = &self.const_numbers;
+        crate::known::work_out(expr, &|name: &str| const_value(numbers, env, name))
+    }
+
+    /// A list written out of more than 32 items, each known when the
+    /// program is built: noted, for C and LLVM to copy it from constant
+    /// data (83.1). What fails, or is not the same in every build, is
+    /// left to the program.
+    fn long_list_here(&mut self, expr: &Expr, items: &[Expr], env: &Env) {
+        let numbers = &self.const_numbers;
+        let found = crate::known::long_list(items, &|name: &str| const_value(numbers, env, name));
+        let at = (expr.span.file(), expr.span.line, expr.span.col);
+        match found {
+            Some(found) => self.types.long_lists.insert(at, found),
+            None => self.types.long_lists.remove(&at),
+        };
     }
 
     /// `let q, r = divide(7, 2)`, `var a, b = 1, 2`, `low, high = high,
@@ -8324,7 +8397,7 @@ impl Checker {
     fn item(&mut self, expr: &Expr, env: &Env) -> Ty {
         match self.take(expr, env) {
             // A table is not an item of a list or a dict yet (83.4).
-            Ty::Table(_) => self.error(NOT_IN_ANOTHER, expr.span),
+            Ty::Table(_) => self.not_in_another(expr.span),
             ty => ty,
         }
     }
@@ -9230,6 +9303,10 @@ impl Checker {
             }
 
             ExprKind::List(items) => {
+                // A long list of numbers the compiler knows (83.1).
+                if items.len() > 32 {
+                    self.long_list_here(expr, items, env);
+                }
                 // A place that says more about the items than they say
                 // themselves: each is checked against it, and the list
                 // is a list of what the place wants.
@@ -14146,6 +14223,67 @@ fn read_table(ty: Ty) -> Ty {
 }
 
 /// A type without the `owned` in front or the look around it.
+/// What the checker knows `name` stands for when the program is built:
+/// a `const` it worked out, or `math.pi` and `math.e` (83.2).
+fn const_value(
+    numbers: &HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
+    env: &Env,
+    name: &str,
+) -> Option<Result<crate::value::Value, crate::known::Unknown>> {
+    // A name of a module of the program's own is written with its
+    // module's name in front: `fonts.base`.
+    if let Some(variable) = env.get(name) {
+        return numbers.get(&variable.id).cloned();
+    }
+    match name.split_once('.') {
+        Some((module, member)) => match env.get(module) {
+            Some(Variable { ty: Ty::Module("math"), .. }) => {
+                crate::emit_c::math_constant(member).map(|x| Ok(crate::value::Value::Float(x)))
+            }
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+/// A value worked out when the program is built, as a place of type `ty`
+/// holds it: a whole number written out where a u64 or a float goes is
+/// one, as the checker makes it (42.3, 41.2).
+fn as_kind(value: crate::value::Value, ty: &Ty) -> crate::value::Value {
+    use crate::value::Value;
+    match (value, ty) {
+        (Value::Int(n), Ty::U64) if n >= 0 => Value::U64(n as u64),
+        (Value::Int(n), Ty::Float) => Value::Float(n as f64),
+        (Value::Int(n), Ty::F32) => Value::F32(n as f64 as f32),
+        (Value::Float(x), Ty::F32) => crate::value::to_f32(x).map_or(Value::Float(x), Value::F32),
+        (value, _) => value,
+    }
+}
+
+/// Why an item of a table cannot be worked out when the program is built.
+fn unknown_item(why: &crate::known::Unknown) -> String {
+    use crate::known::Unknown;
+    match why {
+        Unknown::Runs(_) => "this is only known when the program runs, and a table is fixed when the program is built. \
+             An item is worked out from numbers, `true` and `false`, other `const`s, `math.pi` and `math.e`, operators, \
+             and the conversions `int( )`, `float( )`, `f32( )`, `u64( )`, `u8( )` and their kin"
+            .to_string(),
+        Unknown::NotSame(_, op) => format!(
+            "`{op}` with a float comes out in other last bits in some of the languages Zeno builds to, \
+             and a table is the same in every build. Write the number it comes to"
+        ),
+        Unknown::Raises(_, kind, message) => format!("working this item out raises {kind}: {message}"),
+    }
+}
+
+/// Where an item of a table cannot be worked out.
+fn unknown_at(why: &crate::known::Unknown) -> Span {
+    use crate::known::Unknown;
+    match why {
+        Unknown::Runs(span) | Unknown::NotSame(span, _) | Unknown::Raises(span, ..) => *span,
+    }
+}
+
 fn without_owner(ty: &Ty) -> Ty {
     match ty {
         Ty::Owned(inner) | Ty::Borrowed(inner) => without_owner(inner),
@@ -14740,7 +14878,36 @@ try {
         );
         assert_eq!(error("let xs: list[u8] = [1]\nconst z: table[u8] = xs\n"), "a table is written out, item by item: `const z: table[u8] = [...]`");
         assert!(error("let a = 5\nconst z: table[int] = [a, 1]\n").starts_with("this is only known when the program runs"));
-        assert!(error("const A = 0x80\nconst z: table[int] = [A << 60]\n").starts_with("this is only known when the program runs"));
+        // What fails as the program runs fails as it is checked, in its
+        // words; what another language works out in other bits is refused.
+        assert_eq!(
+            error("const A = 0x80\nconst z: table[int] = [A << 60]\n"),
+            "working this item out raises OverflowError: the result is too big for an int"
+        );
+        assert_eq!(error("const z: table[int] = [1, 7 // 0]\n"), "working this item out raises ZeroDivisionError: division by zero");
+        assert!(error("const z: table[float] = [2.0 ** 0.5]\n").starts_with("`**` with a float comes out in other last bits"));
+        assert!(error("const R = 7.5 % 2.0\nconst z: table[float] = [R]\n").starts_with("`%` with a float comes out in other last bits"));
+        // What 13.4 lets a `const` be written from, an item takes.
+        assert_eq!(
+            errors("import math\nconst N = 4\nconst H = 7 // 2\nconst T = 1.5 * 2.0\n\
+                   const w: table[int] = [7 // 2, -7 % 3, 2 ** 10, ~5, int(2.5), H, N * N, u8(N + 1)]\n\
+                   const r: table[float] = [1.5 + 1.0, 7 / 2, math.pi, 2 * math.e, T, float(N)]\n\
+                   const b: table[bool] = [not true, N > 3, 1 < N < 3, true and false]\n\
+                   const u: table[u64] = [u64(1), u64(N) << 61]\n\
+                   print(w, r, b, u)\n"),
+            Vec::<String>::new()
+        );
+        // One mistake, one message.
+        let all = |source: &str| -> Vec<String> {
+            let program = parser::parse(lexer::lex(source).unwrap()).unwrap();
+            let (_, errors, _) = super::checked(program, super::Rules::default());
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        let said = all("var n = 2\nconst t: table[u8] = [1, n, 3]\n");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("this is only known when the program runs"), "{said:?}");
+        assert_eq!(all(&format!("{t}let x = [t, t]\nlet y = [t]\n")), [super::NOT_IN_ANOTHER]);
+        assert_eq!(all(&format!("{t}function f() -> list[table[u8]] {{\n    return [t]\n}}\n")), [super::NOT_IN_ANOTHER]);
         assert_eq!(error("const z: table[u8] = [300]\n"), "300 does not fit in a u8 (0 to 255)");
         assert_eq!(error(&format!("{t}print(t[5])\n")), "5 is outside a table of 3 items, whose positions are 0 to 2");
         assert!(error("const z: table[str] = [\"a\"]\n").starts_with("a table holds numbers or bools"));
