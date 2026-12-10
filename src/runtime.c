@@ -5380,6 +5380,30 @@ static void zeno_bench_spi_wrong(int64_t which, int64_t bus, int64_t pin, int64_
 #endif /* ZENO_SPI_BUSES */
 
 #endif /* ZENO_SPI_PIECE */
+#ifdef ZENO_BENCH_SERIAL
+/* For library/bench.zeno, whose end of a serial port is the bench's
+ * (86.2): a write to the port from inside the function that answers it,
+ * and a read with nothing to read. */
+static void zeno_bench_serial_wrong(int64_t which, int64_t port, int line, int col) {
+#ifndef ZENO_MINIMAL
+    const char *words;
+    if (which == 0) {
+        words = zeno_join(3, "a write to serial port ", zeno_str_int(port),
+                          " from inside the function that answers it: give the bytes back from the function, or send them "
+                          "with `bench.serial_receive`");
+    } else {
+        words = zeno_join(3, "read_byte() on serial port ", zeno_str_int(port),
+                          " would wait for ever: the bench has no byte for it. Ask `has_byte()` first, or send bytes with "
+                          "`bench.serial_receive`");
+    }
+    zeno_fail("ValueError", words, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)which;
+    (void)port;
+    (void)line;
+    (void)col;
+}
+#endif /* ZENO_BENCH_SERIAL */
 /* ------------------------------------------------------------- Analog pins
  *
  * `analog_pin(0)`, `sensor.voltage()`, `sensor.count()` and

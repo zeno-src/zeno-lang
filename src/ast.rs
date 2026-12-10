@@ -595,7 +595,8 @@ impl Program {
     /// bus.write_read(0x48, [0], 2)   ->   bench.i2c_write_read(bus, 0x48, [0], 2)
     /// ```
     ///
-    /// So the bench is the whole bus, in every build, and no runtime
+    /// The same for an SPI bus (82.3) and a serial port (86.2). So the
+    /// bench is the whole bus, in every build, and no runtime
     /// holds a device. The name made has a place of its own, past any
     /// column written.
     pub fn with_buses(mut self, mut buses: HashMap<(usize, usize, usize), String>) -> Program {
@@ -624,16 +625,16 @@ impl Program {
             };
             let function = match noted {
                 noted if noted == name => format!("i2c_{name}"),
-                noted if *noted == format!("spi_{name}") => noted.to_string(),
+                noted if *noted == format!("spi_{name}") || *noted == format!("serial_{name}") => noted.to_string(),
                 _ => return,
             };
             buses.remove(&place);
             let ExprKind::Call { callee, mut args } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a call") };
             let ExprKind::Field { object, .. } = callee.kind else { unreachable!("a method") };
             let made = Span { line: callee.span.line, col: MADE_COLUMN + callee.span.col * 64 + 1 };
-            // The bytes are the first argument of an SPI bus's call, the
-            // second of an I2C bus's.
-            let bytes = if function.starts_with("spi_") { 0 } else { 1 };
+            // The bytes are the first argument of an SPI bus's call and a
+            // serial port's, the second of an I2C bus's.
+            let bytes = if function.starts_with("i2c_") { 1 } else { 0 };
             if copy && bytes < args.len() {
                 let table = std::mem::replace(&mut args[bytes].value, Expr { kind: ExprKind::None, span: made });
                 let at = Span { line: table.span.line, col: MADE_COLUMN + table.span.col * 64 + 2 };

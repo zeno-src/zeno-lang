@@ -240,6 +240,24 @@ fn the_modbus_slave_answers_a_file_of_frames() {
     }
 }
 
+/// With `import bench` and no port given to the bench, a port is still
+/// the terminal (86.2): the slave answers the same frames piped in.
+#[test]
+fn the_modbus_slave_answers_as_before_with_the_bench_imported() {
+    let source = format!("import bench\n{}", include_str!("../examples/modbus_slave.zeno"));
+    let dir = folder("modbus-bench", &[("modbus_slave.zeno", &source)]);
+    let answers = from_hex(ANSWERS);
+    for words in [&["run"][..], &["run", "--vm"][..]] {
+        let got = answers_of(Command::new(ZENO).args(words).arg("modbus_slave.zeno").current_dir(&dir), &dir, &from_hex(FRAMES), answers.len());
+        assert_eq!(got, answers, "zeno {words:?}");
+    }
+    for (words, name) in [(&["-o", "slave"][..], "slave"), (&["--no-collector", "-o", "slave_owned"][..], "slave_owned"), (&["--llvm", "-o", "slave_ir"][..], "slave_ir")] {
+        if let Some(program) = built(&dir, words, "modbus_slave.zeno", name) {
+            assert_eq!(answers_of(&mut Command::new(&program), &dir, &from_hex(FRAMES), answers.len()), answers, "zeno build {words:?}");
+        }
+    }
+}
+
 /// The same frames, to UART1 of the emulated board (QEMU's second
 /// serial port), and the same answers back.
 #[test]

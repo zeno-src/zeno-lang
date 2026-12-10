@@ -62,6 +62,22 @@ pub fn bench_spi_words([case, bus, pin, given, asked]: [i64; 5]) -> String {
     }
 }
 
+/// The words of a mistake of the bench's end of a serial port (decision
+/// 86.2): a write to the port from inside the function that answers it,
+/// and a read with nothing to read, which would wait for ever.
+pub fn bench_serial_words([case, port]: [i64; 2]) -> String {
+    match case {
+        0 => format!(
+            "a write to serial port {port} from inside the function that answers it: give the bytes back from the \
+             function, or send them with `bench.serial_receive`"
+        ),
+        _ => format!(
+            "read_byte() on serial port {port} would wait for ever: the bench has no byte for it. Ask `has_byte()` \
+             first, or send bytes with `bench.serial_receive`"
+        ),
+    }
+}
+
 /// The line the simulated board prints for a call of an SPI bus: the
 /// bytes sent, then those that came back (decision 82.2). `back` is none
 /// for a `write`, which lets them go; `read` says how many 255s were

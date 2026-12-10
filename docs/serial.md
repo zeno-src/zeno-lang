@@ -101,6 +101,13 @@ line is out of reach of any call that does not wait. Feed it from a
 pipe or a file there, `type frames.bin | zeno run slave.zeno` or
 `zeno run slave.zeno < frames.bin`, and `has_byte` is exact.
 
+A program that asks a port, such as a Modbus master, needs the other
+end to answer it. In a test, `bench.serial_function(1, respond)` makes
+the other end of port 1 a function of the test, and
+`bench.serial_receive(1, bytes)` sends bytes to it (new in 0.26;
+[`bench.md`](bench.md#the-other-end-of-a-serial-port)). A port the
+bench has not touched stays the terminal.
+
 ## On a board
 
 A compiled program with a serial port calls four more functions of the

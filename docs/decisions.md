@@ -24577,3 +24577,49 @@ read before the `wait` runs with no collector too, 0 blocks left), and
 a program
 (`tools/targets/edge-none-before-wait.zeno`) that runs alike in every
 build, every target and on the lm3s board.
+
+### 86.2 The bench at the other end of a serial port
+
+On a computer every serial port is the terminal. That serves a slave;
+a master's requests and its `print`s come out as one stream, and what
+is piped in cannot answer a request, stay silent, or come late. Two
+calls of `bench`, in the shape of its bus devices:
+`bench.serial_function(port, respond)`, where `respond` is a
+`function(list[u8]) -> list[u8]` called once for each `write` or
+`write_bytes` with the bytes written, whose bytes back arrive on the
+port (`[]` is silence); and `bench.serial_receive(port, bytes)`, bytes
+that arrive now, after any unread. A port the bench has given either is
+the bench's until `bench.reset()`: `has_byte()` while bytes are unread,
+`read_byte()` in the order they came, `ended()` false.
+
+As for the buses (81.3, 82.3), with the bench in use and a file that
+spells `serial`, each call of a port's five methods is made the bench's
+function where it is written (`port.write(t)` is
+`bench.serial_write(port, t)`), and a port's method is not a value. The
+bench's function calls the port itself when the bench has not touched
+it, so a port that is not the bench's is what it was: the Modbus slave
+answers the frames piped in with `import bench` as without, in every
+build (`tests/serial.rs`). The bench's own calls of a port are not
+made over again. A program that does not import `bench`, or does and
+never spells `serial`, is built byte for byte as before
+(`tools/same.py`). `bench.reset()` becomes one of four functions more
+(`serial_reset`, `i2c_serial_reset`, `spi_serial_reset`,
+`buses_serial_reset`), so a program without a port keeps the names it
+had.
+
+Two mistakes are a `ValueError` in the bench's words, from one new
+built-in, `board.bench_serial_wrong(case, port)`, in the interpreter,
+the VM, the C runtime (a piece of its own) and LLVM. `read_byte()` with
+nothing to read would wait for ever, since only the test could send
+more and the test is the one waiting: the message says to ask
+`has_byte()` first or to send bytes. A write to the same port from
+inside `respond` would answer itself for ever: the message says to give
+the bytes back, or to send them with `serial_receive`. A
+`serial_receive` inside `respond` is taken, and its bytes come before
+the bytes `respond` gives back, in the order they were sent.
+
+Bytes arrive at once: the time of a byte at a baud rate is not
+modelled, and a late reply is sent from a task of the test. `tasks.run`
+with only conditions waiting moves the bench's clock 1 ms a pass, as it
+did before for a pin; no rule stops it, and the page says so. A port
+number the board does not have is the `ValueError` of `serial`.
