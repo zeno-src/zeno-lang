@@ -105,6 +105,42 @@ pub fn refused_on_a_board(program: &crate::ast::Program) -> Option<crate::error:
     )
 }
 
+/// The mistakes of a build for a board whose `zeno.board` says it lacks
+/// a module the program imports (`lacks "files"`, decision 86.3): one for
+/// each, at the program's first `import` of it. `file` is the board's
+/// file as it is shown.
+pub fn lacked_on_a_board(program: &crate::ast::Program, lacks: &[(String, usize)], file: &str) -> Vec<crate::error::Error> {
+    let mut errors = Vec::new();
+    for (module, line) in lacks {
+        let Some(at) = imported_at(program, module) else { continue };
+        errors.push(crate::error::Error::new(
+            format!(
+                "a build for this board cannot have `{module}`: line {line} of `{file}` says the board lacks it. \
+                 Keep what uses `{module}` in a program for a computer"
+            ),
+            at,
+        ));
+    }
+    errors
+}
+
+/// Where the program first imports `module`: the line a part of the
+/// library keeps, or the program's own `import` line.
+fn imported_at(program: &crate::ast::Program, module: &str) -> Option<crate::token::Span> {
+    let part = part(module).map(|part| part.path);
+    if let Some(at) = program.modules.iter().find(|file| Some(file.path.as_str()) == part).and_then(|file| file.asked) {
+        return Some(at);
+    }
+    program
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            crate::ast::StmtKind::Import { module: named, .. } if named.join(".") == module => Some(statement.span),
+            _ => None,
+        })
+        .min_by_key(|span| (span.file(), span.line, span.col))
+}
+
 /// The same for a build for another language (`--target`), which has
 /// no simulated board: said at the program's own `import bench`, not at
 /// the `import board` inside the part.

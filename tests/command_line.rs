@@ -246,3 +246,45 @@ fn bytecode_of_a_refused_program_says_why() {
     assert!(printed.ends_with("1 error found. Nothing was run.\n") && !printed.contains("panicked"), "{printed}");
 }
 
+
+/// `zeno check --board` says what `zeno build --board` would say before
+/// the board's C compiler starts, and needs no compiler for the board
+/// (decision 86.3): the checker with no collector, what the C writer
+/// refuses, and a module the board's file says it lacks.
+#[test]
+fn check_with_a_board_says_what_the_build_would() {
+    let keep = "import tasks\nclass Thing {\n    n: int\n}\ntask function t() {\n    let x = Thing(n=1)\n    wait 1 ms\n    print(x.n)\n}\nt()\ntasks.run()\n";
+    let dir = folder(
+        "check-board",
+        &[
+            ("keep.zeno", keep),
+            ("files.zeno", "import files\nfiles.write(\"a.txt\", \"hi\")\n"),
+            ("bridge.zeno", "import python\nprint(1)\n"),
+            ("odd/zeno.board", "compiler \"gcc\"\nlacks \"filez\"\n"),
+        ],
+    );
+    let boards = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards");
+    let lm3s = boards.join("lm3s6965evb").to_string_lossy().into_owned();
+    let plain = boards.join("qemu-cortex-m3").to_string_lossy().into_owned();
+    for file in ["keep.zeno", "files.zeno", "bridge.zeno"] {
+        let (ok, checked) = zeno(&dir, &["check", "--board", &lm3s, file]);
+        let (built_ok, built) = zeno(&dir, &["build", "--board", &lm3s, file]);
+        assert!(!ok && !built_ok, "{file}: {checked}");
+        assert!(checked.ends_with("\n1 error found.\n"), "{file}: {checked}");
+        let said = |printed: &str| printed.split("\n1 error found.").next().unwrap_or_default().trim_end().to_string();
+        assert_eq!(said(&checked), said(&built), "{file}");
+    }
+    // A board's build has no collector, and says so as `--no-collector` does.
+    let (_, checked) = zeno(&dir, &["check", "--board", &lm3s, "keep.zeno"]);
+    let (_, no_collector) = zeno(&dir, &["check", "--no-collector", "keep.zeno"]);
+    assert_eq!(checked, no_collector);
+    let (_, checked) = zeno(&dir, &["check", "--board", &lm3s, "files.zeno"]);
+    assert!(checked.contains("a build for this board cannot have `files`: line ") && checked.contains("says the board lacks it"), "{checked}");
+    // A board whose file does not say it lacks `files` builds it, as before.
+    let (ok, checked) = zeno(&dir, &["check", "--board", &plain, "files.zeno"]);
+    assert!(ok && checked == "No errors found.\n", "{checked}");
+    let (ok, checked) = zeno(&dir, &["check", "--board", "odd", "files.zeno"]);
+    assert!(!ok && checked.contains("`lacks` names modules of Zeno's library") && checked.contains("`filez` is not one"), "{checked}");
+    let (ok, said) = zeno(&dir, &["run", "--board", &plain, "files.zeno"]);
+    assert!(!ok && said.contains("it is an option of `zeno check`, `zeno build` and `zeno test --build`"), "{said}");
+}

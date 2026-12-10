@@ -227,6 +227,8 @@ fn usage() {
     println!("                           does, as in C. It goes with --firmware,");
     println!("                           --no-collector, --owned, --fast and --memory");
     println!("                           (docs/minimal.md)");
+    println!("  --board <folder>         with check: check as `build --board` would, up to");
+    println!("                           the board's C compiler, which is not needed");
     println!("  --board <folder>         with build: build the program for a board, in one");
     println!("                           step. The `zeno.board` in the folder names the");
     println!("                           board's C compiler, its flags, the files that");
@@ -560,10 +562,14 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         Some(folder) => Some((folder.as_str(), read_board(folder)?)),
         None => None,
     };
-    if let Some(error) = library::refused_on_a_board(&program).filter(|_| board.is_some()) {
-        report(&files, &error);
-        eprintln!("1 error found. No test of {path} was run.");
-        return None;
+    if let Some((folder, board)) = &board {
+        let refused = refused_on(&program, folder, board);
+        if !refused.is_empty() {
+            refused.iter().for_each(|error| report(&files, error));
+            let s = if refused.len() == 1 { "" } else { "s" };
+            eprintln!("{} error{s} found. No test of {path} was run.", refused.len());
+            return None;
+        }
     }
     let built = test_build::TestBuild {
         tests: tests.clone(),
@@ -815,6 +821,35 @@ fn check_built(path: &str, kind: emit_c::Build) -> Option<()> {
     }
 }
 
+/// `zeno check --board <folder> <file>`: what `zeno build --board` would
+/// say, up to where the board's C compiler would start (decision 86.3):
+/// a mistake in the board's folder, `bench` refused, the checker with no
+/// collector, and what the C writer refuses for a board. No compiler for
+/// the board is needed.
+fn check_board(path: &str, folder: &str, kind: emit_c::Build, options: emit_c::Options) -> Option<()> {
+    let board = read_board(folder)?;
+    let options = emit_c::Options { board_prints: true, board_header: board.header.is_some(), ..options };
+    let (files, program) = load(path)?;
+    let mut errors = refused_on(&program, folder, &board);
+    if errors.is_empty() {
+        let (program, found, types) = checker::checked(program.without_tests(), kind.rules());
+        errors = found;
+        if errors.is_empty() {
+            errors.extend(emit_c::emit_with(&program, &types, path, kind, options).err());
+        }
+    }
+    for error in &errors {
+        report(&files, error);
+    }
+    if errors.is_empty() {
+        Some(())
+    } else {
+        let s = if errors.len() == 1 { "" } else { "s" };
+        eprintln!("{} error{s} found.", errors.len());
+        None
+    }
+}
+
 /// `zeno bytecode <file>`: print the bytecode the program compiles to.
 fn bytecode(path: &str) -> Option<()> {
     // What `zeno run --vm` runs, from the tree the checker passed: by
@@ -932,10 +967,14 @@ fn build(
     // always checks in strict mode. A build with no collector also
     // checks that every list and object has one owner.
     let (files, program) = load(path)?;
-    if let Some(error) = library::refused_on_a_board(&program).filter(|_| board.is_some()) {
-        report(&files, &error);
-        eprintln!("1 error found. Nothing was built.");
-        return None;
+    if let Some((folder, board)) = &board {
+        let refused = refused_on(&program, folder, board);
+        if !refused.is_empty() {
+            refused.iter().for_each(|error| report(&files, error));
+            let s = if refused.len() == 1 { "" } else { "s" };
+            eprintln!("{} error{s} found. Nothing was built.", refused.len());
+            return None;
+        }
     }
     let (program, errors, types) = checker::checked(program.without_tests(), kind.rules());
     for error in &errors {
@@ -1062,6 +1101,15 @@ fn build(
 
 /// The `zeno.board` of the folder `--board` names, or `None` after
 /// saying what is wrong with it.
+/// What a build for a board refuses before the checker: `bench`, and
+/// each module the board's file says it lacks (86.3).
+fn refused_on(program: &ast::Program, folder: &str, board: &board_build::Board) -> Vec<error::Error> {
+    let mut refused: Vec<error::Error> = library::refused_on_a_board(program).into_iter().collect();
+    let file = modules::shown(&Path::new(folder).join(board_build::FILE));
+    refused.extend(library::lacked_on_a_board(program, &board.lacks, &file));
+    refused
+}
+
 fn read_board(folder: &str) -> Option<board_build::Board> {
     let file = Path::new(folder).join(board_build::FILE);
     let shown = modules::shown(&file);
@@ -1948,8 +1996,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let Some(folder) = &board {
-        if !builds(&args) {
-            eprintln!("zeno: `--board` is an option of `zeno build`: it says which board a program is built for");
+        if !builds(&args) && args.first().map(String::as_str) != Some("check") {
+            eprintln!(
+                "zeno: `--board` is an option of `zeno build`, `zeno test --build` and `zeno check`: it says which\n      \
+                 board a program is built, or checked, for"
+            );
             return ExitCode::FAILURE;
         }
         if folder.is_empty() || folder.starts_with("--") {
@@ -2010,6 +2061,10 @@ fn main() -> ExitCode {
                 "parse" => parse(path),
                 "join" => join(path),
                 "bytecode" => bytecode(path),
+                "check" if board.is_some() => {
+                    let (kind, options) = built(path);
+                    check_board(path, board.as_deref().unwrap_or_default(), kind, options).map(|_| println!("No errors found."))
+                }
                 "check" if no_collector || firmware || memory(path) == Some(package::Memory::Owned) => {
                     check_built(path, built(path).0).map(|_| println!("No errors found."))
                 }
