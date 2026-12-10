@@ -34,8 +34,8 @@ script "link.ld"
 link "-nostartfiles" "-Wl,--gc-sections"
 
 # Nothing here is under the C library's `_open`, `_read` and `_lseek`:
-# the chip has no files, so `import files` is refused at its line
-# rather than by the linker.
+# the chip has no files. A program that calls `files` stops at the
+# linker, and the build says it is this line, not a bug in Zeno.
 lacks "files"
 
 # QEMU runs the program. What it prints comes out of the first serial

@@ -47,7 +47,9 @@ stops before the compiler: it says what the build would say, the same
 messages in the same order, and ends as `zeno check` ends ("1 error
 found." or "No errors found."). It needs no compiler for the board, so
 an editor or a machine with no ARM tools can check a program for a
-board as the board's build will (new in 0.26).
+board as the board's build will (new in 0.26). What only the compiler
+finds it does not say: the size of flash and RAM, a library of C the
+board lacks, and a module the board's file says it lacks.
 
 ## A board is a folder
 
@@ -86,7 +88,7 @@ run "qemu-system-arm" "-M" "lm3s6965evb" "-nographic" "-semihosting" "-kernel"
 | `link "..."` | What the compiler is told only when it links | any number of lines |
 | `run "..." "..."` | The command that runs a built program, or loads it onto the board | once at most |
 | `about "..."` | Which board this is, in one line | once at most |
-| `lacks "files"` | Modules of Zeno's library the board has nothing for: a build for it refuses each at its `import` | any number of lines |
+| `lacks "files"` | Modules of Zeno's library the board has nothing for: when the link stops, the build says it is this line | any number of lines |
 
 Each word in quotes is one word of the command, so a path with a
 space in it needs nothing special. A file (`header`, `sources`,
@@ -375,20 +377,22 @@ file that is not there.
 
 That holds where the board's own C answers the C library's `_open`,
 as `boards/qemu-cortex-m3/system.c` does (no file, every time). A board
-with nothing under it, as `boards/lm3s6965evb`, used to stop the build
-at the linker, with a message about Zeno's C. Its `zeno.board` says
-so instead:
+with nothing under it, as `boards/lm3s6965evb`, stops the build at the
+linker when the program calls `files`, and the build used to say that
+was a bug in Zeno. Its `zeno.board` says so instead:
 
 ```text
 lacks "files"
 ```
 
-and a build for it, and `zeno check --board`, refuse `import files` at
-its line: "a build for this board cannot have `files`: line 39 of
-`boards/lm3s6965evb/zeno.board` says the board lacks it". Only the
-board's file can say it: whether a board's C has `_open` is not known
-until it is linked. A board file without the line builds what it
-built.
+and when the link stops and the program imports `files`, the build
+says, after the linker's words: "this board has nothing under `files`,
+which is why the link stopped: line 39 of
+`boards/lm3s6965evb/zeno.board` says the board lacks it". A program
+that imports `files` and never calls it, or calls it only in a function
+nothing calls, builds and runs as before: the linker drops what is
+never reached. Only the linker knows which it is, so nothing is said
+before it, and `zeno check --board` says nothing of it.
 
 A board that prints by itself (`ZENO_BOARD_PRINTS`) has no `printf`
 and no `exit` under the program, and no `snprintf` under a float.
