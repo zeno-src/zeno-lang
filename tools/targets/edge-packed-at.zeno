@@ -1,0 +1,41 @@
+# `X.from_bytes(bytes, at = n)` and `x.set_bytes(bytes, at = n)` (decision
+# 85.3): a packed class read from the middle of a list and of a table,
+# and written from one, with a class inside; the ends that fit and
+# those that do not.
+const sector: table[u8] = [0xEB, 0x3C, 0x90, 1, 2, 3, 0x34, 0x12, 1, 7, 8]
+
+packed class Inner low first {
+    kind: u4
+    count: u4
+}
+
+packed class Boot low first {
+    jump: list[u8, 3]
+    sectors: u16
+    flag: bool
+    spare: u7 = 0
+    inner: Inner
+}
+
+function show(x: Boot, raw: list[u8]) {
+    print(x.set_bytes(raw, at = 3), x.jump, x.sectors, x.flag)
+    print(x.set_bytes(raw, at = 5), x.bytes())
+    print(x.set_bytes(raw, at = -1), x.bytes())
+}
+
+let raw: list[u8] = [9, 9, 1, 2, 3, 0x34, 0x12, 1, 7, 8, 0x5A]
+let b = Boot.from_bytes(raw, at = 2)
+if b is not none {
+    print(b.jump, b.sectors, b.flag)
+}
+print(Boot.from_bytes(raw, at = 4) is none)
+print(Boot.from_bytes(raw, at = -1) is none)
+let made = Boot.from_bytes([0, 0, 0, 0, 0, 0, 0])
+if made is not none {
+    show(made, raw)
+}
+let t = Boot.from_bytes(sector, at = 3)
+if t is not none {
+    print(t.jump, t.sectors, t.inner.kind, t.inner.count, t.bytes())
+}
+print(Boot.from_bytes(sector, at = 5) is none, Boot.from_bytes(sector, at = 4) is none)

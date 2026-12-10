@@ -326,6 +326,10 @@ pub struct Types {
     /// `Request.size` and `Request.from_bytes`, by where each is
     /// written: the number, or the name of the made function.
     packed_names: HashMap<(usize, usize), (String, ExprKind)>,
+    /// `X.from_bytes(b, at = n)` and `x.set_bytes(b, at = n)`, by the place
+    /// of the call: the made function it becomes, and whether the object
+    /// goes in front of the bytes (85.3).
+    pub packed_at: HashMap<(usize, usize, usize), (String, bool)>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -869,11 +873,13 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.times.is_empty()
             || !types.extends.is_empty()
             || !types.buses.is_empty()
-            || !types.modes.is_empty())
+            || !types.modes.is_empty()
+            || !types.packed_at.is_empty())
     {
         true => {
             let program =
                 program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
+                    .with_packed_at(types.packed_at)
                     .with_extends(types.extends)
                     // The modes before the buses: a bus call made the
                     // bench's has as many arguments as `spi(...)` may.
@@ -931,6 +937,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     let library_files: HashSet<usize> =
         program.modules.iter().enumerate().filter(|(_, file)| file.path.starts_with("library/")).map(|(place, _)| place + 1).collect();
     let set_bytes_called = calls_set_bytes(program);
+    let packed_at = calls_at(program);
     let bench_has = |name: &str| program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name == name));
     let bench_bus = bench_has("bench.i2c_write");
     let bench_spi = bench_has("bench.spi_transfer");
@@ -965,6 +972,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
         checker.set_bytes_called = set_bytes_called;
+        checker.packed_at = packed_at;
         checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
@@ -1017,6 +1025,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
         checker.set_bytes_called = set_bytes_called;
+        checker.packed_at = packed_at;
         checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
@@ -3097,6 +3106,10 @@ struct Checker {
     /// Does the program call a `set_bytes` anywhere? Then each packed
     /// class is given one (decision 79.3).
     set_bytes_called: bool,
+    /// Does the program call `from_bytes` or `set_bytes` with `at =`?
+    /// Then each packed class is given what reads or writes at a position
+    /// (85.3), and every other program is what it was.
+    packed_at: crate::packed::At,
     /// The call `xs.extend(ys)` that is the statement being checked, by
     /// its place: whether its list is one `extend` can add to, and
     /// whether `len` and `range` are Zeno's own there (decision 79.4).
@@ -3294,6 +3307,7 @@ impl Checker {
             bench_bus: false,
             bench_spi: false,
             set_bytes_called: false,
+            packed_at: crate::packed::At::default(),
             extend_here: None,
             put_into: HashMap::new(),
             put_count: None,
@@ -5229,7 +5243,8 @@ impl Checker {
         // `set_bytes` is made only for a program that calls one, and
         // not when the class has its own (79.3).
         let own_set_bytes = decl.methods.iter().any(|method| method.name == "set_bytes");
-        let made = crate::packed::made(&layout, span, self.set_bytes_called && !own_set_bytes);
+        let at = crate::packed::At { reads: self.packed_at.reads, sets: self.packed_at.sets && !own_set_bytes };
+        let made = crate::packed::made(&layout, span, self.set_bytes_called && !own_set_bytes, at);
         let self_type = match info.owned {
             true => Ty::Borrowed(Box::new(Ty::Instance(info.clone()))),
             false => Ty::Instance(info.clone()),
@@ -5250,7 +5265,9 @@ impl Checker {
         for statement in &made.functions {
             let StmtKind::Function(function) = &statement.kind else { continue };
             let Some(own) = function.name.strip_prefix(&format!("{}.", layout.name)) else { continue };
-            if matches!(own, "from_bytes" | "from_number") {
+            // `.from_bytes_at` and `.set_bytes_at` begin with the dot no
+            // program can write after a class's name (85.3).
+            if matches!(own, "from_bytes" | "from_number" | ".from_bytes_at" | ".set_bytes_at") {
                 self.made.insert(Arc::as_ptr(function) as usize);
                 let made = FunctionInfo {
                     decl: function.clone(),
@@ -8415,6 +8432,53 @@ impl Checker {
         }
     }
 
+    /// `X.from_bytes(bytes, at = n)` and `x.set_bytes(bytes, at = n)` on a
+    /// packed class (85.3): checked here, and noted to be made calls of
+    /// the functions packed.rs makes for them. `None` for any other call
+    /// of a `from_bytes` or `set_bytes`, which goes on as before.
+    fn packed_at_call(&mut self, object: &Ty, name: &str, args: &[ast::Arg], span: Span, env: &Env) -> Option<Ty> {
+        let (info, reads) = match (object.clone().looked_at(), name) {
+            (Ty::Class(info), "from_bytes") if info.packed.is_some() => (info, true),
+            (Ty::Instance(info), "set_bytes") if info.packed.is_some() => (info, false),
+            _ => return None,
+        };
+        let named = args.iter().position(|arg| arg.name.is_some());
+        let example = if reads { format!("{}.from_bytes(bytes, at = 4)", info.name) } else { "x.set_bytes(bytes, at = 4)".to_string() };
+        let Some(named) = named else {
+            if args.len() == 2 {
+                return Some(self.error(
+                    format!("where in the list `{name}` begins is given by name, as in `{example}`: a second number alone would not say what it is"),
+                    args[1].value.span,
+                ));
+            }
+            return None;
+        };
+        let at_span = args[named].at.span().unwrap_or(args[named].value.span);
+        if args[named].name.as_deref() != Some("at") {
+            return Some(self.error(
+                format!("`{name}` does not take a named argument `{}`. Its one named argument is `at`, as in `{example}`", args[named].name.as_deref().unwrap_or_default()),
+                at_span,
+            ));
+        }
+        if args.len() != 2 || named != 1 {
+            return Some(self.error(format!("`{name}` with `at` takes the bytes and then `at`, as in `{example}`"), span));
+        }
+        let own = info.methods.borrow().get("set_bytes").is_some_and(|method| !self.made.contains(&(Arc::as_ptr(&method.decl) as usize)));
+        if !reads && own {
+            return Some(self.error(format!("`{}` has a `set_bytes` of its own, which takes no `at`", info.name), at_span));
+        }
+        let made = info.statics.borrow().get(if reads { ".from_bytes_at" } else { ".set_bytes_at" }).cloned();
+        let Some(made) = made else { return Some(Ty::Invalid) };
+        let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+        self.expecting(&args[0].value, &bytes);
+        let given = unfixed(read_table(self.look(&args[0].value, env)));
+        self.expect(&given, &bytes, &format!("the bytes given to `{name}`"), args[0].value.span);
+        let start = self.look(&args[1].value, env);
+        self.expect(&start, &Ty::Int, &format!("the `at` of `{name}`"), args[1].value.span);
+        self.types.packed_at.insert((span.file(), span.line, span.col), (made.decl.name.clone(), !reads));
+        Some(if reads { Ty::Optional(Box::new(Ty::Instance(info))) } else { Ty::Bool })
+    }
+
     /// `append`, `pop`, `insert` and `clear` change how long a list is,
     /// so a list of a fixed length has none of them (decision 36.4).
     fn keeps_length(&mut self, name: &str, length: Option<u64>, span: Span) -> bool {
@@ -9745,6 +9809,11 @@ impl Checker {
                         }
                         let looked = self.owned.looking.len();
                         let (object, length, table) = self.look_kept(receiver, env);
+                        if matches!(name.as_str(), "from_bytes" | "set_bytes") {
+                            if let Some(ty) = self.packed_at_call(&object, name, args, expr.span, env) {
+                                return ty;
+                            }
+                        }
                         if table && CHANGES_A_LIST.contains(&name.as_str()) {
                             self.unchanged_table(receiver, callee.span);
                             return Ty::Invalid;
@@ -14705,6 +14774,24 @@ fn board_or_time(name: &str) -> Option<&'static str> {
         .map(|(module, _, _)| *module)
 }
 
+/// Does the program call `from_bytes` or `set_bytes` with `at =`? Read
+/// from the names only, before any type is known (85.3).
+fn calls_at(program: &Program) -> crate::packed::At {
+    let mut statements = program.statements.clone();
+    let mut at = crate::packed::At::default();
+    ast::visit(&mut statements, &mut |node| {
+        if let ast::Node::Expr(Expr { kind: ExprKind::Call { callee, args }, .. }) = node {
+            if let ExprKind::Field { name, .. } = &callee.kind {
+                if args.iter().any(|arg| arg.name.as_deref() == Some("at")) {
+                    at.reads |= name == "from_bytes";
+                    at.sets |= name == "set_bytes";
+                }
+            }
+        }
+    });
+    at
+}
+
 fn calls_set_bytes(program: &Program) -> bool {
     let mut statements = program.statements.clone();
     let mut found = false;
@@ -15230,6 +15317,29 @@ try {
         for line in ["f([1, 300])", "bus.write(1, [2, 300])", "xs.put(0, [1, 300])", "xs.extend([1, 300])", "let g: list[u8] = [1, 300]"] {
             assert_eq!(error(&format!("{start}{line}\n")), "300 does not fit in a u8 (0 to 255)", "{line}");
         }
+    }
+
+    /// `from_bytes` and `set_bytes` with `at =` (85.3): each mistake is
+    /// one message, in its own words, and `at` stays a name a program
+    /// may use.
+    #[test]
+    fn where_from_bytes_begins_is_given_by_name() {
+        let start = "packed class P low first {\n    a: u8\n    b: u8\n}\nlet raw: list[u8] = [1, 2, 3]\nlet words = [\"a\"]\n";
+        for (line, said) in [
+            ("let p = P.from_bytes(raw, 1)", "where in the list `from_bytes` begins is given by name, as in `P.from_bytes(bytes, at = 4)`: a second number alone would not say what it is"),
+            ("let p = P.from_bytes(raw, start = 1)", "`from_bytes` does not take a named argument `start`. Its one named argument is `at`, as in `P.from_bytes(bytes, at = 4)`"),
+            ("let p = P.from_bytes(at = 1, raw)", "`from_bytes` with `at` takes the bytes and then `at`, as in `P.from_bytes(bytes, at = 4)`"),
+            ("let p = P.from_bytes(raw, at = \"x\")", "the `at` of `from_bytes` should be int, but this is str"),
+            ("let p = P.from_bytes(words, at = 0)", "the bytes given to `from_bytes` should be list[u8], but this is list[str]"),
+            ("var p = P(a = 1, b = 2)\nprint(p.set_bytes(raw, 1))", "where in the list `set_bytes` begins is given by name, as in `x.set_bytes(bytes, at = 4)`: a second number alone would not say what it is"),
+        ] {
+            assert_eq!(error(&format!("{start}{line}\n")), said, "{line}");
+        }
+        let own = "packed class Q low first {\n    a: u8\n    function set_bytes(self, bytes: list[u8]) -> bool {\n        return false\n    }\n}\n\
+                   var q = Q(a = 1)\nprint(q.set_bytes([1, 2], at = 1))\n";
+        assert_eq!(error(own), "`Q` has a `set_bytes` of its own, which takes no `at`");
+        ok(&format!("{start}let at = 1\nlet p = P.from_bytes(raw, at = at)\nprint(p is none, at)\n"));
+        ok(&format!("{start}const t: table[u8] = [1, 2, 3]\nprint(P.from_bytes(t, at = 1) is none)\n"));
     }
 
     /// The single message expected from a program with one mistake.

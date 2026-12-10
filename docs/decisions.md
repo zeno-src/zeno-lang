@@ -24453,3 +24453,30 @@ the list is told what it holds, and again at the list. The list now
 remembers that its items were told, and says nothing more: one
 mistake, one message, at the item.
 
+### 85.3 `from_bytes` and `set_bytes` with `at =`
+
+`X.from_bytes(bytes, at = n)` reads an `X` from the `X.size` bytes at
+position `n` of a longer list: a boot sector's fields, a directory
+entry among sixteen in a sector. `x.set_bytes(bytes, at = n)` writes
+the same bytes into `x`. Where they are not all there, or `n` is
+negative, the answer is `none` (or `false`), as for a list of the wrong
+length (72, 79.3): a sector read from a card is data from outside, not
+the program's own sum, so no IndexError. `bytes` may be a `table[u8]`
+under the read-only mark (83.6).
+
+`at` is given by name, and only by name: `X.from_bytes(sector, 64)` is
+refused, because a second number alone would not say whether it is a
+place, a length or a count. A wrong name, a wrong order, an `at` that is
+not an `int` are each one message. A class with a `set_bytes` of its
+own is refused an `at`: its `set_bytes` is the program's, and takes
+none.
+
+How: packed.rs makes two more functions, `X..from_bytes_at(bytes,
+start)` and `X..set_bytes_at(x, bytes, start)`, whose names have the
+dots no program can write, and only for a program that calls one with
+`at` (read from the names before any type is known), so every other
+program is built as it was, byte for byte. The checker notes each such
+call by its place, and the tree is rewritten to call the made function
+(`with_packed_at`), so each engine, build and target runs a call of an
+ordinary function and none of them changed. `at` stays a name a program
+may use: `P.from_bytes(raw, at = at)` is fine.
