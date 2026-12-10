@@ -9783,6 +9783,12 @@ impl Checker {
                             }
                         }
                     }
+                    // `bus.write(0x68, [0, b])`: a list written out for a
+                    // built-in's bytes is told so, as one for a parameter
+                    // is (84.1).
+                    if let (None, Some(wanted)) = (slot, builtin_wants(&callee, position)) {
+                        self.expecting(&arg.value, &wanted);
+                    }
                     let ty = match slot {
                         // A parameter that takes an owned value keeps it:
                         // the caller's variable gives it up.
@@ -14284,6 +14290,26 @@ fn unknown_at(why: &crate::known::Unknown) -> Span {
     }
 }
 
+/// The list of a sized kind that a built-in wants as its argument at
+/// `position`, when it wants one: the bytes of `port.write_bytes`,
+/// `storage.write`, `bus.write`, `bus.write_read`, `bus.transfer` and
+/// `files.write_bytes`, and the items `xs.extend` adds to a list of a
+/// sized kind (84.1). A list written out there is then made a list of
+/// that kind, as one written for a parameter is.
+fn builtin_wants(callee: &Ty, position: usize) -> Option<Ty> {
+    let bytes = || Some(Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0]))));
+    match callee {
+        Ty::Builtin("files.write_bytes") if position == 1 => bytes(),
+        Ty::BuiltinMethod(receiver, name) => match (without_owner(receiver), &**name, position) {
+            (Ty::Serial, "write_bytes", 0) | (Ty::SPI, "transfer" | "write", 0) => bytes(),
+            (Ty::Storage, "write", 1) | (Ty::I2C, "write" | "write_read", 1) => bytes(),
+            (Ty::List(item) | Ty::Fixed(item, _), "extend", 0) if matches!(*item, Ty::Sized(_)) => Some(Ty::List(item)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn without_owner(ty: &Ty) -> Ty {
     match ty {
         Ty::Owned(inner) | Ty::Borrowed(inner) => without_owner(inner),
@@ -14944,6 +14970,33 @@ try {
             errors[0].message,
             "`t` is a table, which nobody may change, and `bench.i2c_device` takes a list[u8], which it may change. Give it a copy, `t.slice(0)`"
         );
+    }
+
+    /// A list written out for a built-in's bytes, or for `extend` on a
+    /// list of a sized kind, is told what it is a list of, as one
+    /// written for a parameter is (84.1). One that does not fit is
+    /// refused at the item, once.
+    #[test]
+    fn a_list_written_for_a_builtin_is_a_list_of_its_kind() {
+        let start = "from board import i2c, spi, serial, storage\nimport files\nfunction digits(n: int) -> u8 {\n    return u8(n % 10)\n}\nlet b: u8 = 7\nlet x = 5\nlet bus = i2c(0, 100 kHz)\nlet s = spi(0, 1 MHz)\nlet port = serial(0, 9600 baud)\nlet memory = storage(8)\nvar out: list[u8] = []\n";
+        for call in [
+            "bus.write(0x68, [0, digits(3)])",
+            "print(bus.write_read(0x68, [b, 1], 2))",
+            "print(s.transfer([0xFF, u8(x), b]))",
+            "s.write([b])",
+            "port.write_bytes([65, b])",
+            "memory.write(0, [1, b])",
+            "files.write_bytes(\"x.bin\", [b, digits(4)])",
+            "out.extend([0, b, digits(x)])",
+        ] {
+            ok(&format!("{start}{call}\n"));
+        }
+        for call in ["bus.write(0x68, [0, x])", "s.write([x])", "port.write_bytes([x])", "memory.write(0, [x])", "files.write_bytes(\"x.bin\", [x])", "out.extend([x])"] {
+            let said = errors(&format!("{start}{call}\n"));
+            assert_eq!(said, ["this is a list of u8 here, but this item is int"], "{call}");
+        }
+        // A list of ints in a name stays one: say what it is.
+        assert!(error(&format!("{start}let ys = [0, x]\nbus.write(0x68, ys)\n")).ends_with("Say what `ys` is: `let ys: list[u8] = [...]`"));
     }
 
     /// Only made and library code may mark a parameter `read_only[u8]`,

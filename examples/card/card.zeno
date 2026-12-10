@@ -35,7 +35,7 @@ function exchange(bus: SPI, byte: int) -> int {
 # Sends command `number` and gives the card's first answer byte, or 255
 # when it gave none.
 function command(bus: SPI, number: int, argument: int, check: int) -> int {
-    bus.write([u8(0xFF), u8(0x40 | number), u8((argument >> 24) & 0xFF), u8((argument >> 16) & 0xFF), u8((argument >> 8) & 0xFF), u8(argument & 0xFF), u8(check)])
+    bus.write([0xFF, u8(0x40 | number), u8((argument >> 24) & 0xFF), u8((argument >> 16) & 0xFF), u8((argument >> 8) & 0xFF), u8(argument & 0xFF), u8(check)])
     for turn in range(8) {
         let answer = exchange(bus, 0xFF)
         if answer & 0x80 == 0 {
@@ -55,7 +55,7 @@ function application(bus: SPI, number: int, argument: int) -> int {
 # line too.
 function done(card: Card) {
     card.select.on()
-    card.bus.write([u8(0xFF)])
+    card.bus.write([0xFF])
 }
 
 # Starts the card at 400 kHz, as a card must be, and then runs the bus
@@ -150,9 +150,9 @@ function write_block(card: Card, number: int, bytes: list[u8]) -> bool {
         done(card)
         return false
     }
-    card.bus.write([u8(0xFF), u8(block_begins)])
+    card.bus.write([0xFF, u8(block_begins)])
     card.bus.write(bytes)
-    card.bus.write([u8(0xFF), u8(0xFF)])
+    card.bus.write([0xFF, 0xFF])
     # The card says whether it took the bytes (5), then holds the line
     # low until they are written.
     let taken = exchange(card.bus, 0xFF) & 0x1F == 0x05
