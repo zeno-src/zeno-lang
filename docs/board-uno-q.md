@@ -46,6 +46,18 @@ green, blue, then LED 4), each lit by a low pin: as plain pins,
 Linux side programs the chip through: a program leaves them alone.
 There are no analog pins, PWM or pin interrupts on this board yet.
 
+What the lm3s6965evb board has since and this board does not have yet:
+its header has no lines for the storage, an I2C bus, an SPI bus,
+`restart()` or the watchdog. A program that asks for one of them
+checks (`zeno check --board boards/arduino-uno-q` finds no mistake in
+it), and its build stops with one error that names the lines the
+header lacks, as in `this program starts a watchdog, and the board's
+header does not say how`. The serial ports are asked for a byte when
+the program reads one: their bytes are not kept by an interrupt as on
+the lm3s6965evb, so while the program is busy elsewhere a port holds
+what the chip's receive FIFO holds, eight bytes, and a byte that comes
+when it is full is lost.
+
 ## Building
 
 On any computer with Zeno and the compiler for ARM chips
