@@ -183,7 +183,8 @@ rule ([`serial.md`](serial.md), [`analog.md`](analog.md),
 [`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md), [`storage.md`](storage.md),
 [`i2c.md`](i2c.md), [`spi.md`](spi.md)), and one that calls `restart()`
 one, `zeno_board_restart`, with the line `#define ZENO_BOARD_RESTARTS`
-([below](#starting-again)). A port that receives owes the
+([below](#starting-again)), and one with a watchdog two, with the line
+`#define ZENO_BOARD_WATCHDOG_LONGEST` ([below](#the-watchdog)). A port that receives owes the
 program one thing more: to keep the bytes that come while the program
 is busy, in a ring that the UART's receive interrupt fills
 ([`serial.md`](serial.md#on-a-board)). What the program calls is written on top of them
@@ -349,6 +350,53 @@ without a header of its own, such as `boards/qemu-cortex-m3`, runs the
 simulated board on the chip, and has one life there too.
 [`examples/update/`](../examples/update/) restarts once it has kept an
 update ([`update.md`](update.md)).
+
+## The watchdog
+
+Firmware that must not hang has the chip's watchdog start it again
+when it stops feeding it (new in 0.28; decision 88.1):
+
+```zeno
+from board import watchdog
+
+let dog = watchdog(400 ms)   # started: 400 ms with no feed starts the board again
+dog.feed()                   # the time begins again
+```
+
+The time is in any unit. 0 or less, or longer than the board's
+watchdog counts, is a ValueError that names the longest. Nothing stops
+a watchdog, as nothing stops a chip's. A board has one: `watchdog(t)`
+again sets its time, feeds it, and gives the same, and `print` shows it
+as `Watchdog(400 ms)`. After a restart it is off until the program
+starts it again. `watchdog` and `Watchdog` are not words Zeno keeps.
+
+On a board of its own the header does it, with two functions and the
+line that says it has one and the longest time it counts:
+
+```c
+#define ZENO_BOARD_WATCHDOG_LONGEST 687194767u              /* microseconds */
+static void zeno_board_watchdog_start(uint64_t microseconds);  /* start it, or set its time again; feed it */
+static void zeno_board_watchdog_feed(void);                   /* the time begins again */
+```
+
+Only a program with a watchdog calls them, so a header without them
+builds every other program, and that program stops at the build with
+one error:
+
+```
+#error "this program starts a watchdog, and the board's header does not say how: #define ZENO_BOARD_WATCHDOG_LONGEST and write zeno_board_watchdog_start and zeno_board_watchdog_feed (docs/board.md)"
+```
+
+`boards/lm3s6965evb` uses the chip's Watchdog Timer 0. It counts the
+processor's clock and resets the chip at its second time-out, so it is
+loaded with half the time, rounded up; its longest is 687.194767 s.
+
+On a chip that runs alone, a program that ends, or stops at an error,
+with its watchdog started is started again after the time. Under QEMU
+or a debugger the end is the end.
+
+The simulated board has a watchdog too, which counts to the end of its
+clock.
 
 ## What `blink` compiles to
 

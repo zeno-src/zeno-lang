@@ -110,6 +110,9 @@ pub enum Kind {
     /// The board's storage, bytes that outlast a reset: `storage(64)`. It
     /// is how many bytes the program opened (decision 80).
     Storage,
+    /// The board's watchdog: `watchdog(400 ms)`. A board has one
+    /// (decision 88.1).
+    Watchdog,
     /// An I2C bus of the board: `i2c(0, 100 kHz)`. It is the bus's number
     /// (decision 81).
     I2C,
@@ -822,6 +825,7 @@ fn plain_kind(ty: &Ty) -> Kind {
         Ty::InputPin => Kind::InputPin,
         Ty::Serial => Kind::Serial,
         Ty::Storage => Kind::Storage,
+        Ty::Watchdog => Kind::Watchdog,
         Ty::I2C => Kind::I2C,
         Ty::SPI => Kind::SPI,
         Ty::AnalogPin => Kind::AnalogPin,
@@ -1107,6 +1111,8 @@ enum Ty {
     Serial,
     /// The board's storage: `storage(64)` (decision 80).
     Storage,
+    /// The board's watchdog: `watchdog(400 ms)` (decision 88.1).
+    Watchdog,
     /// An I2C bus of the board: `i2c(0, 100 kHz)` (decision 81).
     I2C,
     /// An SPI bus of the board: `spi(0, 400 kHz)` (decision 82).
@@ -1434,6 +1440,7 @@ enum Key {
     Pull,
     Serial,
     Storage,
+    Watchdog,
     I2C,
     SPI,
     AnalogPin,
@@ -1701,6 +1708,7 @@ impl fmt::Display for Ty {
             Ty::Pull => write!(f, "Pull"),
             Ty::Serial => write!(f, "Serial"),
             Ty::Storage => write!(f, "Storage"),
+            Ty::Watchdog => write!(f, "Watchdog"),
             Ty::I2C => write!(f, "I2C"),
             Ty::SPI => write!(f, "SPI"),
             Ty::AnalogPin => write!(f, "AnalogPin"),
@@ -1862,6 +1870,7 @@ fn same(a: &Ty, b: &Ty) -> bool {
         | (Ty::Pull, Ty::Pull)
         | (Ty::Serial, Ty::Serial)
         | (Ty::Storage, Ty::Storage)
+        | (Ty::Watchdog, Ty::Watchdog)
         | (Ty::I2C, Ty::I2C)
         | (Ty::SPI, Ty::SPI)
         | (Ty::AnalogPin, Ty::AnalogPin)
@@ -2740,6 +2749,7 @@ enum Value {
     AnalogPin,
     Serial,
     Storage,
+    Watchdog,
     I2C,
     SPI,
     Timer,
@@ -2765,6 +2775,7 @@ const VALUE_MEMBERS: &[(Value, &[&str], &[&str], fn() -> Ty)] = &[
     (Value::AnalogPin, ANALOG_PIN_METHODS, &["number", "max_count"], || Ty::Int),
     (Value::Serial, SERIAL_METHODS, &["number"], || Ty::Int),
     (Value::Storage, STORAGE_METHODS, &["size"], || Ty::Int),
+    (Value::Watchdog, WATCHDOG_METHODS, &[], || Ty::Invalid),
     (Value::I2C, I2C_METHODS, &["number"], || Ty::Int),
     (Value::SPI, SPI_METHODS, &["number"], || Ty::Int),
     (Value::Timer, &["stop"], &[], || Ty::Invalid),
@@ -2783,6 +2794,7 @@ fn value_row(object: &Ty) -> Option<&'static (Value, &'static [&'static str], &'
         Ty::AnalogPin => Value::AnalogPin,
         Ty::Serial => Value::Serial,
         Ty::Storage => Value::Storage,
+        Ty::Watchdog => Value::Watchdog,
         Ty::I2C => Value::I2C,
         Ty::SPI => Value::SPI,
         Ty::Timer => Value::Timer,
@@ -2920,6 +2932,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("board", "pwm_pin", Ty::Builtin("pwm_pin")),
     ("board", "ticker", Ty::Builtin("ticker")),
     ("board", "restart", Ty::Builtin("restart")),
+    ("board", "watchdog", Ty::Builtin("watchdog")),
     ("board", "rising", Ty::Edge),
     ("board", "falling", Ty::Edge),
     ("board", "either", Ty::Edge),
@@ -4186,6 +4199,7 @@ impl Checker {
             Ty::Pull => Key::Pull,
             Ty::Serial => Key::Serial,
             Ty::Storage => Key::Storage,
+            Ty::Watchdog => Key::Watchdog,
             Ty::I2C => Key::I2C,
             Ty::SPI => Key::SPI,
             Ty::AnalogPin => Key::AnalogPin,
@@ -4268,6 +4282,7 @@ impl Checker {
             Key::Pull => Ty::Pull,
             Key::Serial => Ty::Serial,
             Key::Storage => Ty::Storage,
+            Key::Watchdog => Ty::Watchdog,
             Key::I2C => Ty::I2C,
             Key::SPI => Ty::SPI,
             Key::AnalogPin => Ty::AnalogPin,
@@ -4806,6 +4821,7 @@ impl Checker {
                         _ if name == "Pull" => Ty::Pull,
                         _ if name == "Serial" => Ty::Serial,
                         _ if name == "Storage" => Ty::Storage,
+                        _ if name == "Watchdog" => Ty::Watchdog,
                         _ if name == "I2C" => Ty::I2C,
                         _ if name == "SPI" => Ty::SPI,
                         _ if name == "AnalogPin" => Ty::AnalogPin,
@@ -10605,6 +10621,7 @@ impl Checker {
                 format!("a Storage has no `{name}`. It has `read(at, count)`, `write(at, bytes)`, `erase()` and `size`"),
                 span,
             ),
+            Ty::Watchdog => self.error(format!("a Watchdog has no `{name}`. It has `feed()`"), span),
             Ty::I2C => self.error(
                 format!(
                     "an I2C has no `{name}`. It has `write(address, bytes)`, `read(address, count)`, \
@@ -12163,6 +12180,21 @@ impl Checker {
                 self.arity(name, arguments, 0, 0, span);
                 Ty::None
             }
+            // `watchdog(400 ms)`: the board's watchdog, started, which
+            // starts the board again when that long passes with no feed.
+            // A board has one: called again, it gives the same (88.1).
+            "watchdog" => {
+                if self.arity(name, arguments, 1, 1, span) {
+                    let time = matches!(&first, Ty::Quantity(unit) if units::convert(unit, "s").is_some());
+                    if !time && !first.is_loose() {
+                        self.error(
+                            format!("the time of a watchdog has a unit, as in `watchdog(400 ms)`, and this is {first}"),
+                            arguments[0].span,
+                        );
+                    }
+                }
+                Ty::Watchdog
+            }
             // `storage(64)`: the board's storage, of which the program
             // uses that many bytes (80.1).
             "storage" => {
@@ -12430,6 +12462,11 @@ impl Checker {
                 Ty::None
             }
             (Ty::Storage, _) => {
+                self.arity(name, arguments, 0, 0, span);
+                Ty::None
+            }
+            // `dog.feed()`: the time begins again (88.1).
+            (Ty::Watchdog, _) => {
                 self.arity(name, arguments, 0, 0, span);
                 Ty::None
             }
@@ -14448,6 +14485,7 @@ const PWM_PIN_METHODS: &[&str] = &["duty", "pulse"];
 const TICKER_METHODS: &[&str] = &["wait", "ticks", "restart"];
 const SERIAL_METHODS: &[&str] = &["write", "write_bytes", "read_byte", "has_byte", "ended"];
 const STORAGE_METHODS: &[&str] = &["read", "write", "erase"];
+const WATCHDOG_METHODS: &[&str] = &["feed"];
 const I2C_METHODS: &[&str] = &["write", "read", "write_read", "answers"];
 const SPI_METHODS: &[&str] = &["transfer", "write", "read"];
 const REGISTER_METHODS: &[&str] = &["read", "write"];
@@ -15108,7 +15146,7 @@ mod tests {
     #[test]
     fn a_value_of_the_board_has_the_names_of_its_row_and_no_others() {
         use super::{value_member, value_row, Ty, VALUE_MEMBERS};
-        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Storage, Ty::I2C, Ty::SPI, Ty::Timer, Ty::Element];
+        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Storage, Ty::Watchdog, Ty::I2C, Ty::SPI, Ty::Timer, Ty::Element];
         assert_eq!(values.len(), VALUE_MEMBERS.len());
         let names: Vec<&str> = VALUE_MEMBERS.iter().flat_map(|(_, methods, fields, _)| methods.iter().chain(fields.iter()).copied()).collect();
         for value in &values {

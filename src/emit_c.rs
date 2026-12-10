@@ -122,6 +122,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_BENCH", "zeno_bench_start"),
     ("ZENO_STORAGE_PIECE", "zeno_storage"),
     ("ZENO_RESTART_PIECE", "zeno_restart"),
+    ("ZENO_WATCHDOG_PIECE", "zeno_watchdog"),
     ("ZENO_I2C_PIECE", "zeno_i2c"),
     ("ZENO_SERIAL_ENDED", "zeno_serial_ended"),
     ("ZENO_SPI_PIECE", "zeno_spi"),
@@ -1973,7 +1974,7 @@ pub fn for_a_page(span: Span) -> Error {
 fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
     Ok(match kind {
         // A pin is its number.
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
         // Only ever an item of a list; read, it is an int.
         Kind::Byte => "uint8_t ".to_string(),
         // A register is its address.
@@ -2002,7 +2003,7 @@ fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
         // bool cannot, so it is paired with a flag.
         Kind::Optional(inner) => match &**inner {
             inner if is_pointer(inner) => c_type(inner, span)?,
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "zeno_opt_float ".to_string(),
             Kind::Bool => "zeno_opt_bool ".to_string(),
             Kind::Enum(name, true) => format!("zeno_opt_{} ", ident(name)),
@@ -2055,7 +2056,7 @@ fn is_pointer(kind: &Kind) -> bool {
 fn nothing(inner: &Kind, span: Span) -> Result<String, Error> {
     Ok(match inner {
         inner if is_pointer(inner) => "NULL".to_string(),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => "(zeno_opt_float){false, 0.0}".to_string(),
         Kind::Bool => "(zeno_opt_bool){false, false}".to_string(),
         Kind::Enum(name, true) => format!("((zeno_opt_{}){{.present = false}})", ident(name)),
@@ -2095,7 +2096,7 @@ fn joined(a: &Kind, b: &Kind) -> Option<Kind> {
 /// collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
-        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
         // Memory from `allocate` is not the collector's, nor is a table
         // in the program's read-only data (83.2).
         Kind::Pointer(_) | Kind::Register(_) | Kind::Table(_) => false,
@@ -2241,6 +2242,7 @@ fn key(kind: &Kind) -> String {
         Kind::InputPin => "input_pin".to_string(),
         Kind::Serial => "serial".to_string(),
         Kind::Storage => "storage".to_string(),
+        Kind::Watchdog => "watchdog".to_string(),
         Kind::I2C => "i2c".to_string(),
         Kind::SPI => "spi".to_string(),
         Kind::AnalogPin => "analog_pin".to_string(),
@@ -2271,7 +2273,7 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
     let member = match kind {
         // A list of bytes holds bytes, not slots (decision 36.2).
         Kind::Byte => return Ok(format!("((int64_t)({code}))")),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
         // A u64 is kept as the int with the same bits.
         Kind::U64 => return Ok(format!("(zeno_slot){{.i = (int64_t)({code})}}")),
         // In a slot an f32 is kept as the float it is exactly.
@@ -2331,7 +2333,7 @@ fn read_kind(item: &Kind) -> Kind {
 fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
     Ok(match kind {
         Kind::Byte => format!("((int64_t){slot})"),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
         Kind::Float | Kind::Quantity(_) => format!("{slot}.f"),
         Kind::F32 => format!("((float){slot}.f)"),
         Kind::U64 => format!("((uint64_t){slot}.i)"),
@@ -2360,7 +2362,7 @@ fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
 /// Which of the runtime's three flagged kinds holds an optional `inner`.
 fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
     match inner {
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => Ok("float"),
         Kind::Bool => Ok("bool"),
         _ => Err(cannot(optional_named(inner), span)),
@@ -5234,6 +5236,7 @@ impl Emitter<'_> {
             ("InputPin", []) => Kind::InputPin,
             ("Serial", []) => Kind::Serial,
             ("Storage", []) => Kind::Storage,
+            ("Watchdog", []) => Kind::Watchdog,
             ("I2C", []) => Kind::I2C,
             ("SPI", []) => Kind::SPI,
             ("AnalogPin", []) => Kind::AnalogPin,
@@ -6659,7 +6662,7 @@ impl Emitter<'_> {
             (Kind::None, Kind::Optional(inner)) => nothing(inner, span)?,
             (from, Kind::Optional(inner)) if from == &**inner => match from {
                 from if is_pointer(from) => val.code.clone(),
-                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
+                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
                 Kind::Float | Kind::F32 | Kind::Quantity(_) => format!("(zeno_opt_float){{true, {}}}", val.code),
                 Kind::Bool => format!("(zeno_opt_bool){{true, {}}}", val.code),
                 Kind::Enum(name, true) => format!("((zeno_opt_{}){{true, {}}})", ident(name), val.code),
@@ -6713,7 +6716,7 @@ impl Emitter<'_> {
         let code = match (&inner, changeable) {
             (inner, false) if is_pointer(inner) => val.code.clone(),
             (_, false) => format!("{}.value", val.code),
-            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
+            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
             (Kind::Float | Kind::F32 | Kind::Quantity(_), true) => format!("zeno_still_float({}, {again})", val.code),
             (Kind::Bool, true) => format!("zeno_still_bool({}, {again})", val.code),
             (Kind::Enum(name, true), true) => format!("zeno_still_{}({}, {again})", ident(name), val.code),
@@ -8107,6 +8110,20 @@ impl Emitter<'_> {
                 let call = format!("zeno_program_exit({}, {})", code.code, self.at(span));
                 Ok(self.called(call, &vals, Kind::None))
             }
+            // `watchdog(400 ms)`: the time goes over in seconds, and the
+            // runtime counts it in whole microseconds (decision 88.1).
+            ("board", "watchdog", [time]) => {
+                let scale = match &time.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "s"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`watchdog` with something that is not a time", span));
+                };
+                self.uses_piece("ZENO_WATCHDOG_PIECE");
+                let call = format!("zeno_watchdog({}, {})", scaled(&time.code, scale), self.at(span));
+                Ok(self.called(call, &vals, Kind::Watchdog).failing_if(!self.minimal))
+            }
             // `restart()`: the board starts again, and this never returns
             // (decision 87.2).
             ("board", "restart", []) => {
@@ -8657,6 +8674,14 @@ impl Emitter<'_> {
                     _ => Err(cannot(format!("the method `{name}`"), span)),
                 }
             }
+            // `dog.feed()`: one call into the runtime (decision 88.1).
+            Kind::Watchdog => match (name, args) {
+                ("feed", []) => {
+                    self.uses_piece("ZENO_WATCHDOG_PIECE");
+                    Ok(self.called(format!("zeno_watchdog_feed({})", receiver.code), &[receiver], Kind::None))
+                }
+                _ => Err(cannot(format!("the method `{name}` of a watchdog"), span)),
+            },
             // `beat.wait()`, `beat.ticks()` and `beat.restart()`: one call
             // into the runtime each. The clock moves by itself, so two
             // calls are two calls.
@@ -9102,7 +9127,7 @@ impl Emitter<'_> {
                     // number that may be `none` travels with a flag.
                     ("get", [dict, wanted]) => {
                         let which = match &*value {
-                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
+                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
                             Kind::Float | Kind::F32 | Kind::Quantity(_) => "float",
                             Kind::Bool => "bool",
                             Kind::Str => "str",
@@ -9392,6 +9417,10 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_STORAGE_PIECE");
                 format!("zeno_str_storage({})", val.code)
             }
+            Kind::Watchdog => {
+                self.uses_piece("ZENO_WATCHDOG_PIECE");
+                format!("zeno_str_watchdog({})", val.code)
+            }
             Kind::I2C => {
                 self.uses_piece("ZENO_I2C_PIECE");
                 format!("zeno_str_i2c({})", val.code)
@@ -9450,7 +9479,7 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
+            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
                 format!("({a} == {b})")
             }
             // Two pointers are equal when they point at the same item.
@@ -23938,6 +23967,80 @@ print("done")
         }
         // A program that does not call it builds over that header as before.
         let Some((printed, errors, finished)) = build_and_run("restart-not-called", &compile("print(3)\n").unwrap(), &[&flag]) else {
+            return;
+        };
+        assert!(finished, "{errors}");
+        assert_eq!(printed, "3\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `watchdog(t)` (88.1): the board's one watchdog, in every build as
+    /// in `zeno run`: a second call sets its time and gives the same, and
+    /// a time that is not above 0 is a ValueError that names the longest.
+    /// A program with none has none of it. A header with a watchdog builds
+    /// it, with the time in whole microseconds; one without stops the
+    /// build with one error.
+    #[test]
+    fn the_watchdog_is_the_boards_one() {
+        let source = "from board import watchdog\nlet dog = watchdog(400 ms)\nprint(dog)\ndog.feed()\n\
+                      let again = watchdog(1.5 s)\nprint(dog, again, dog == again)\nprint(watchdog(250 us))\n\
+                      function no_time() -> ms {\n    return 0 ms\n}\ntry {\n    watchdog(no_time())\n} except ValueError as e {\n    print(e)\n}\n\
+                      let kept: list[Watchdog] = [dog]\nprint(kept)\n";
+        assert_eq!(
+            interpreted(source),
+            "Watchdog(400 ms)\nWatchdog(1500 ms) Watchdog(1500 ms) true\nWatchdog(0.25 ms)\n\
+             a watchdog's time must be above 0 s and at most 4611686018427.388 s on this board\n[Watchdog(0.25 ms)]\n"
+        );
+        same_as_interpreter("watchdog", source);
+        // With no collector the ValueError stops the program, as a
+        // ticker's does: a `try` cannot catch it there.
+        let kept = "from board import watchdog\nfunction long() -> ms {\n    return 400 ms\n}\nlet dog = watchdog(long())\n\
+                    dog.feed()\nlet all: list[Watchdog] = [dog, watchdog(2 * long())]\nprint(all, dog)\n";
+        no_collector_as_interpreter("watchdog-kept", kept);
+        // Its own `watchdog` is a program's own.
+        same_as_interpreter("watchdog-own", "function watchdog(t: ms) -> int {\n    return 7\n}\nprint(watchdog(400 ms))\n");
+        let c = compile("print(1)\n").expect("it builds");
+        assert!(!c.contains("zeno_watchdog") && !c.contains("ZENO_BOARD_WATCHDOG"));
+
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_BOARD_WATCHDOG_LONGEST 2000000u\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_watchdog_start(uint64_t us) { printf(\"watchdog %llu us\\n\", (unsigned long long)us); }\n\
+                      static void zeno_board_watchdog_feed(void) { printf(\"fed\\n\"); }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-watchdog", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import watchdog\nlet dog = watchdog(400 ms)\ndog.feed()\nprint(watchdog(1.0000001 s))\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("watchdog-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "watchdog 400000 us\nfed\nwatchdog 1000001 us\nWatchdog(1000.001 ms)\n");
+        }
+        let longer = "from board import watchdog\ntry {\n    watchdog(3 s)\n} except ValueError as e {\n    print(e)\n}\n";
+        if let Some((printed, errors, finished)) = build_and_run("watchdog-longer", &compile(longer).unwrap(), &[&flag]) {
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "a watchdog's time must be above 0 s and at most 2 s on this board\n");
+        }
+        // The same header with no watchdog.
+        let without: String = header.lines().filter(|line| !line.contains("watchdog") && !line.contains("WATCHDOG")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("does not say how: #define ZENO_BOARD_WATCHDOG_LONGEST"), "{said}");
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        let Some((printed, errors, finished)) = build_and_run("watchdog-not-called", &compile("print(3)\n").unwrap(), &[&flag]) else {
             return;
         };
         assert!(finished, "{errors}");
