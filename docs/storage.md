@@ -121,10 +121,14 @@ one error and none of the C compiler's after it:
 #error "this program keeps bytes with `storage`, and the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES and write zeno_board_storage_read and zeno_board_storage_write (docs/storage.md)"
 ```
 
-`boards/lm3s6965evb/board.h` keeps 256 bytes in memory. They do not
-outlast a reset, since QEMU does not emulate that chip's flash
-controller: they are there so that the path runs on the emulated chip.
-`boards/qemu-cortex-m3` keeps 1,024 the same way.
+`boards/lm3s6965evb/board.h` keeps 256 bytes in memory, since QEMU
+does not emulate that chip's flash controller. They outlast a restart,
+and not the power: they sit in a part of the RAM that `startup.c` does
+not clear (`.kept` in `link.ld`), with a mark beside them that says
+they were begun, so the second life of a program that called
+`restart()` reads what the first wrote (new in 0.27; decision 87.3).
+`boards/qemu-cortex-m3` keeps 1,024 in memory, which do not outlast a
+reset.
 
 With ST's HAL, on a chip that has an EEPROM emulated in flash or a real
 one on I2C, they could be (a sketch, not tried on hardware):

@@ -24634,3 +24634,25 @@ before it opened its port; `examples/meter` prints what it printed; and
 at once while the program sleeps 37 ms a round and takes more than a
 ring holds each time, which come whole and in order, past a full ring
 and the turning on again.
+
+### 87.3 The LM3S6965's storage outlasts a restart
+
+Its 256 bytes were in memory that `startup.c` clears, so a program that
+noted an update and started the board again read 255 everywhere in its
+second life. On a real chip they would be flash; QEMU does not emulate
+the flash controller, but it keeps the RAM over a reset.
+
+So they go in a part of the RAM that `startup.c` leaves alone: a
+section `.kept (NOLOAD)` after `.bss` in `link.ld`, with a mark beside
+them, two words, a value and its complement. A byte reads 255 until the
+first read or write finds no mark and begins them. After the power
+comes on the RAM holds what it holds, and the mark is not there but for
+a chance of one in 2^64. The header and `storage.md` say it in those
+words: the storage of this board outlasts a restart, not the power.
+
+QEMU's loader writes a section at its load address, and that of a
+section with no bytes in the file is in the flash after the data, so a
+reset writes nothing into `.kept`. Tried on QEMU 8.2.2: a program that
+wrote 7 and wrote the register that restarts the chip read 7 in its
+second life. The check of `examples/update` on the board workflow runs
+it on QEMU 10.2.1 as well.
