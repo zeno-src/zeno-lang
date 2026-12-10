@@ -203,6 +203,8 @@ def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None):
         start, seen = time.time(), 0
         while until.encode() not in printed:
             if qemu.poll() is not None or time.time() - start > LONGEST_ON_BOARD:
+                # What it printed before QEMU ended is read first.
+                printed += qemu.stdout.read() or b""
                 if qemu.poll() is None:
                     how = f"in {LONGEST_ON_BOARD} s"
                 else:
