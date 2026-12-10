@@ -181,7 +181,9 @@ bytes two and `ZENO_STORAGE_BYTES`, one with an I2C bus two and
 `ZENO_I2C_BUSES`, one with an SPI bus two and `ZENO_SPI_BUSES`, by the same
 rule ([`serial.md`](serial.md), [`analog.md`](analog.md),
 [`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md), [`storage.md`](storage.md),
-[`i2c.md`](i2c.md), [`spi.md`](spi.md)). A port that receives owes the
+[`i2c.md`](i2c.md), [`spi.md`](spi.md)), and one that calls `restart()`
+one, `zeno_board_restart`, with the line `#define ZENO_BOARD_RESTARTS`
+([below](#starting-again)). A port that receives owes the
 program one thing more: to keep the bytes that come while the program
 is busy, in a ring that the UART's receive interrupt fills
 ([`serial.md`](serial.md#on-a-board)). What the program calls is written on top of them
@@ -288,6 +290,61 @@ says so when it is compiled.
 
 [`boards/lm3s6965evb`](../boards/lm3s6965evb) is a whole board written
 this way, and [`board-build.md`](board-build.md) walks through it.
+
+## Starting again
+
+Firmware that has kept an update, or that has found itself in a state
+it cannot leave, starts the chip again, as its reset pin would
+(new in 0.27; decision 87.2):
+
+```zeno
+from board import restart
+
+restart()   # never returns
+```
+
+`restart()` takes nothing and never returns. The program starts again
+from its first line, with fresh variables; what the board's storage
+holds is what survives ([`storage.md`](storage.md)). `restart` is not a
+word Zeno keeps: a program's own `restart` is its own, and a ticker's
+`restart()` is the ticker's.
+
+The simulated board has one life. It prints a line, as it does for a
+pin, and the program ends there with 0, as `program.exit(0)` ends it:
+
+```
+restart: the simulated board has one life, so the program ends here
+```
+
+What a second life would read is in the file `ZENO_STORAGE` names. With
+the bench reading the board there is no line. In a test, the test fails
+where `restart()` was called, as it does at `program.exit`:
+
+```
+error: the program ended here, with `restart()`
+```
+
+On a board of its own the header does it, with one function and the
+line that says it has it:
+
+```c
+#define ZENO_BOARD_RESTARTS
+static void zeno_board_restart(void);   /* start the chip again: never returns */
+```
+
+Only a program that calls `restart` calls it, so a header without it
+builds every other program, and that program stops at the build with
+one error:
+
+```
+#error "this program calls `restart()`, and the board's header does not say how to start the board again: #define ZENO_BOARD_RESTARTS and write zeno_board_restart (docs/board.md)"
+```
+
+What the program printed is sent before the function is called.
+`boards/lm3s6965evb` waits until every UART has sent its last byte, then
+asks the processor for a reset (the register at `0xE000ED0C`). A board
+without a header of its own, such as `boards/qemu-cortex-m3`, runs the
+simulated board on the chip, and has one life there too.
 
 ## What `blink` compiles to
 

@@ -792,6 +792,14 @@ pub fn exit_with(status: u8, span: Span) -> Control {
     Control::Fatal(Error::new(format!("the program ended here, with `program.exit({status})`"), span))
 }
 
+/// `restart()` at `span` (decision 87.2): the simulated board has one
+/// life, so the program ends here with 0, as `program.exit(0)` ends it,
+/// and a test that calls it fails in these words.
+pub fn restart_at(span: Span) -> Control {
+    EXITED.with(|exited| exited.set(Some(0)));
+    Control::Fatal(Error::new("the program ended here, with `restart()`", span))
+}
+
 /// The number `program.exit` was given, if the program on this thread
 /// called it since this was last asked.
 pub fn exited() -> Option<u8> {

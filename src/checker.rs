@@ -2919,6 +2919,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("board", "analog_pin", Ty::Builtin("analog_pin")),
     ("board", "pwm_pin", Ty::Builtin("pwm_pin")),
     ("board", "ticker", Ty::Builtin("ticker")),
+    ("board", "restart", Ty::Builtin("restart")),
     ("board", "rising", Ty::Edge),
     ("board", "falling", Ty::Edge),
     ("board", "either", Ty::Edge),
@@ -12155,6 +12156,12 @@ impl Checker {
                     self.types.modes.insert(place, (named, arguments.len()));
                 }
                 Ty::SPI
+            }
+            // `restart()`: the board starts again as from its reset pin,
+            // and this call never returns (87.2).
+            "restart" => {
+                self.arity(name, arguments, 0, 0, span);
+                Ty::None
             }
             // `storage(64)`: the board's storage, of which the program
             // uses that many bytes (80.1).

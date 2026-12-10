@@ -582,6 +582,10 @@ pub fn bench_micros(seconds: f64) -> i64 {
     (seconds * 1e6 - 1e-6).ceil().clamp(0.0, 4611686018427387904.0) as i64
 }
 
+/// What the simulated board prints at `restart()` (decision 87.2), as a
+/// board's own line, beside `led on`. The same words are in runtime.c.
+pub const RESTART_LINE: &str = "restart: the simulated board has one life, so the program ends here";
+
 /// Does the running program have a bench?
 pub fn bench_on() -> bool {
     BENCH_CLOCK.with(|clock| clock.get().is_some())

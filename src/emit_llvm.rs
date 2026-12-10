@@ -326,6 +326,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_program_start", "declare void @zeno_program_start(i32 signext, ptr)"),
     ("zeno_program_arguments", "declare ptr @zeno_program_arguments()"),
     ("zeno_program_exit", "declare void @zeno_program_exit(i64, i32 signext, i32 signext)"),
+    ("zeno_restart", "declare void @zeno_restart()"),
     ("zeno_program_environment", "declare ptr @zeno_program_environment(ptr)"),
     ("zeno_program_warn", "declare void @zeno_program_warn(ptr)"),
     ("zeno_chars", "declare ptr @zeno_chars(ptr)"),
@@ -7931,6 +7932,12 @@ impl Emitter<'_> {
             // checked (decision 34.1).
             ("program", "exit", [code]) if code.kind == Kind::Int => {
                 self.run("zeno_program_exit", format!("i64 {}, {}", code.code, at(span)));
+                Ok(Val::nothing())
+            }
+            // `restart()`: the board starts again, and this never returns
+            // (decision 87.2).
+            ("board", "restart", []) => {
+                self.run("zeno_restart", String::new());
                 Ok(Val::nothing())
             }
             // `program.environment(name)`: a copy of the text, or null.

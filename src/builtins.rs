@@ -1910,6 +1910,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("analog_pin", Value::Builtin(Builtin { name: "analog_pin", call: analog_pin })),
                 ("pwm_pin", Value::Builtin(Builtin { name: "pwm_pin", call: pwm_pin })),
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
+                ("restart", Value::Builtin(Builtin { name: "restart", call: restart })),
                 // What library/bench.zeno does to the board (decision 78).
                 ("bench_voltage", Value::Builtin(Builtin { name: "bench_voltage", call: bench_voltage })),
                 ("bench_hold", Value::Builtin(Builtin { name: "bench_hold", call: bench_hold })),
@@ -2827,6 +2828,17 @@ fn serial(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         other => return wrong_type("serial", "a speed in baud", other, span),
     }
     Ok(Value::Serial(number))
+}
+
+/// `restart()`: the board starts again as from its reset pin (decision
+/// 87.2). The simulated board has one life: it says so, unless the bench
+/// is on, and the program ends here with 0; a test fails here.
+fn restart(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("restart", &args, 0, 0, span)?;
+    if !board::bench_on() {
+        machine.write_line(board::RESTART_LINE);
+    }
+    Err(crate::value::restart_at(span))
 }
 
 /// `storage(64)`: the board's one storage, of which the program uses

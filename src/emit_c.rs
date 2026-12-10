@@ -121,6 +121,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_WHOLE_CLOCK", "zeno_micros"),
     ("ZENO_BENCH", "zeno_bench_start"),
     ("ZENO_STORAGE_PIECE", "zeno_storage"),
+    ("ZENO_RESTART_PIECE", "zeno_restart"),
     ("ZENO_I2C_PIECE", "zeno_i2c"),
     ("ZENO_SERIAL_ENDED", "zeno_serial_ended"),
     ("ZENO_SPI_PIECE", "zeno_spi"),
@@ -8105,6 +8106,12 @@ impl Emitter<'_> {
             ("program", "exit", [code]) if code.kind == Kind::Int => {
                 let call = format!("zeno_program_exit({}, {})", code.code, self.at(span));
                 Ok(self.called(call, &vals, Kind::None))
+            }
+            // `restart()`: the board starts again, and this never returns
+            // (decision 87.2).
+            ("board", "restart", []) => {
+                self.uses_piece("ZENO_RESTART_PIECE");
+                Ok(self.called("zeno_restart()".to_string(), &vals, Kind::None))
             }
             // `program.environment(name)`: a copy of the text, or NULL.
             ("program", "environment", [name]) if name.kind == Kind::Str => {
@@ -23869,6 +23876,73 @@ print("done")
         let benched = "import bench\nfrom board import storage\nbench.advance(1 ms)\nlet memory = storage(4)\nmemory.write(0, [1, 2])\nmemory.erase()\nprint(memory.read(0, 2))\n";
         assert_eq!(interpreted(benched), "[255, 255]\n");
         same_as_interpreter("storage-bench", benched);
+    }
+
+    /// `restart()` (87.2): the simulated board has one life, says so, and
+    /// the program ends there with 0, in every build as in `zeno run`; with
+    /// the bench, without the line. A program that does not call it has
+    /// none of it. A header that starts its board again builds it; one
+    /// that cannot stops the build with one error.
+    #[test]
+    fn restart_ends_the_one_life_of_the_simulated_board() {
+        let source = "from board import restart, led\nled.on()\nprint(\"before\")\nrestart()\nprint(\"never\")\n";
+        assert_eq!(
+            interpreted(source),
+            "led on\nbefore\nrestart: the simulated board has one life, so the program ends here\n"
+        );
+        same_as_interpreter("restart", source);
+        no_collector_as_interpreter("restart", source);
+        // Its own `restart` is a program's own, and a ticker's is the ticker's.
+        same_as_interpreter(
+            "restart-own",
+            "from board import ticker\nfunction restart() -> int {\n    return 7\n}\nlet beat = ticker(10 ms)\nbeat.restart()\nprint(restart())\n",
+        );
+        let benched = "import bench\nfrom board import restart\nbench.advance(1 ms)\nprint(1)\nrestart()\nprint(2)\n";
+        assert_eq!(interpreted(benched), "1\n");
+        same_as_interpreter("restart-bench", benched);
+        let c = compile("print(1)\n").expect("it builds");
+        assert!(!c.contains("zeno_restart") && !c.contains("ZENO_BOARD_RESTARTS"));
+
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_BOARD_RESTARTS\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_restart(void) { printf(\"reset pin\\n\"); fflush(stdout); exit(0); }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-restart", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import restart\nprint(\"before\")\nrestart()\nprint(\"never\")\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("restart-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "before\nreset pin\n");
+        }
+        // The same header with no restart.
+        let without: String = header.lines().filter(|line| !line.contains("restart") && !line.contains("RESTARTS")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("does not say how to start the board again: #define ZENO_BOARD_RESTARTS"), "{said}");
+            // One error, Zeno's: none of the C compiler's after it.
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        // A program that does not call it builds over that header as before.
+        let Some((printed, errors, finished)) = build_and_run("restart-not-called", &compile("print(3)\n").unwrap(), &[&flag]) else {
+            return;
+        };
+        assert!(finished, "{errors}");
+        assert_eq!(printed, "3\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A board of its own with 8 bytes of storage, which says what it is

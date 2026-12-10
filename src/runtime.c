@@ -6527,6 +6527,35 @@ static void zeno_program_exit(int64_t code, int line, int col) {
     zeno_stop((int)code);
 }
 
+#ifdef ZENO_RESTART_PIECE
+/* `restart()` (decision 87.2): the board starts again as from its reset
+ * pin, and the call never returns. A board's header does it, with the
+ * line `#define ZENO_BOARD_RESTARTS` and zeno_board_restart(). The
+ * simulated board has one life: it says so, unless the bench reads the
+ * board, and the program ends here with 0, as `program.exit(0)` ends it.
+ * This piece is written only into a program that calls it. */
+#ifdef ZENO_BOARD
+#ifndef ZENO_BOARD_RESTARTS
+#error "this program calls `restart()`, and the board's header does not say how to start the board again: #define ZENO_BOARD_RESTARTS and write zeno_board_restart (docs/board.md)"
+#define zeno_board_restart() ((void)0) /* the one error, and none after it */
+#endif /* ZENO_BOARD_RESTARTS */
+ZENO_NORETURN static void zeno_restart(void) {
+    zeno_out_now(); /* what was printed goes first */
+    zeno_board_restart();
+    for (;;) {
+    }
+}
+#else /* ZENO_BOARD */
+ZENO_NORETURN static void zeno_restart(void) {
+#ifdef ZENO_BENCH
+    zeno_stop(0); /* the bench reads the board: nothing is printed */
+#endif /* ZENO_BENCH */
+    printf("restart: the simulated board has one life, so the program ends here\n");
+    zeno_stop(0);
+}
+#endif /* ZENO_BOARD */
+#endif /* ZENO_RESTART_PIECE */
+
 #ifdef ZENO_FILES_LIST
 /* ------------------------------------------------------------ A folder's names
  *
