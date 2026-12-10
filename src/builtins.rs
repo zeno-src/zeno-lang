@@ -53,6 +53,7 @@ pub fn all() -> Vec<(&'static str, Value)> {
         Builtin { name: "f32", call: f32_of },
         Builtin { name: "u64", call: u64_of },
         Builtin { name: "u64..of", call: u64_bits },
+        Builtin { name: "str..from_bytes", call: str_from_bytes },
         Builtin { name: "u64..add", call: u64_wrapping::<0> },
         Builtin { name: "u64..sub", call: u64_wrapping::<1> },
         Builtin { name: "u64..mul", call: u64_wrapping::<2> },
@@ -521,6 +522,18 @@ fn u64_of(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 /// `u64.wrap(n)`, which the checker names `u64..of`: the 64 bits of an
 /// int read as a u64, so -1 is the largest (decision 42.6). A u64 written
 /// out past the largest int comes here as the int with its bits.
+/// `str.from_bytes(bytes)`, which the checker names `str..from_bytes`:
+/// the text those bytes are in UTF-8, or `none` where `files.read` would
+/// say a file of them does not hold text (decision 84.3).
+fn str_from_bytes(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("str.from_bytes", &args, 1, 1, span)?;
+    let bytes = byte_list("str.from_bytes", &args[0], span)?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => Value::str(text),
+        _ => Value::None,
+    })
+}
+
 fn u64_bits(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("u64.wrap", &args, 1, 1, span)?;
     match &args[0] {
@@ -906,7 +919,7 @@ fn strip(text: &str) -> &str {
 }
 
 const STR_METHODS: &[&str] =
-    &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
+    &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
     "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join",
 ];
@@ -1163,6 +1176,11 @@ pub fn call_method(
                         span,
                     ),
                 }
+            }
+            // The text as UTF-8, a new list of bytes (84.3).
+            "bytes" => {
+                arity(name, &args, 0, 0, span)?;
+                Ok(Value::list(this.bytes().map(|byte| Value::Int(i64::from(byte))).collect()))
             }
             _ => fatal(format!("a str has no method `{name}`"), span),
         },

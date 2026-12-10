@@ -2669,6 +2669,8 @@ fn globals() -> Env {
     for name in ["u64", "u64..of", "u64..add", "u64..sub", "u64..mul", "u64..shl"] {
         env.declare(name, Ty::Builtin(name), false);
     }
+    // And for `str.from_bytes` (84.3).
+    env.declare("str..from_bytes", Ty::Builtin("str..from_bytes"), false);
     for kind in crate::builtins::ERROR_TYPES {
         env.declare(kind, Ty::ErrorType(Rc::from(*kind)), false);
     }
@@ -9964,7 +9966,8 @@ impl Checker {
                     // Each of these makes a new list, and so does what is
                     // read from the board's storage (80.1).
                     let storage = matches!(**receiver, Ty::Storage) && &**name == "read";
-                    if storage || matches!(&**name, "split" | "lines" | "map" | "filter" | "slice" | "keys" | "values") {
+                    let text = matches!(**receiver, Ty::Str) && &**name == "bytes";
+                    if storage || text || matches!(&**name, "split" | "lines" | "map" | "filter" | "slice" | "keys" | "values") {
                         self.types.made.insert(expr as *const Expr as usize);
                     }
                 }
@@ -10363,6 +10366,13 @@ impl Checker {
                 let callee = Expr { kind: ExprKind::Name("u64..of".to_string()), span };
                 self.types.limits.insert((span.line, span.col), callee);
                 Ty::Builtin("u64..of")
+            }
+            // `str.from_bytes`: text from its UTF-8 bytes, or `none`
+            // (84.3). It becomes `str..from_bytes`, as `u64.wrap` does.
+            Ty::Builtin("str") if name == "from_bytes" => {
+                let callee = Expr { kind: ExprKind::Name("str..from_bytes".to_string()), span };
+                self.types.limits.insert((span.line, span.col), callee);
+                Ty::Builtin("str..from_bytes")
             }
             // `u8.wrap`: the conversion that keeps the low bits.
             Ty::Builtin(sized) if name == "wrap" && ints::width(sized).is_some() => {
@@ -11305,6 +11315,18 @@ impl Checker {
                 }
                 self.can_raise("FileError", span);
                 if short == "list" { Ty::List(Box::new(Ty::Str)) } else { Ty::None }
+            }
+            // `str.from_bytes(bytes)`: the text those bytes are in UTF-8,
+            // or `none` when they are not text, as `files.read` refuses
+            // a file: broken UTF-8, or a zero byte (84.3).
+            "str..from_bytes" => {
+                let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+                if self.arity("str.from_bytes", arguments, 1, 1, span) {
+                    let given = &arguments[0];
+                    let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                    self.expect_bytes(&read_table(ty), &bytes, "the bytes given to `str.from_bytes`", given);
+                }
+                Ty::Optional(Box::new(Ty::Str))
             }
             // `files.read_bytes(path)` and `files.write_bytes(path, bytes)`:
             // a file as the bytes it holds, one `u8` an item (36.1).
@@ -12402,6 +12424,11 @@ impl Checker {
             (Ty::Str, "code") => {
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Int
+            }
+            // The text as UTF-8, a new list of bytes (84.3).
+            (Ty::Str, "bytes") => {
+                self.arity(name, arguments, 0, 0, span);
+                Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])))
             }
             (Ty::Str, _) => {
                 self.arity(name, arguments, 1, 1, span);
@@ -14174,7 +14201,7 @@ fn made_ty(made: units::Made) -> Ty {
 }
 
 const STR_METHODS: &[&str] =
-    &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
+    &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
     "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join",
 ];
@@ -14390,6 +14417,7 @@ fn builtin_wants(callee: &Ty, position: usize) -> Option<Ty> {
     let bytes = || Some(Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0]))));
     match callee {
         Ty::Builtin("files.write_bytes") if position == 1 => bytes(),
+        Ty::Builtin("str..from_bytes") if position == 0 => bytes(),
         Ty::BuiltinMethod(receiver, name) => match (without_owner(receiver), &**name, position) {
             (Ty::Serial, "write_bytes", 0) | (Ty::SPI, "transfer" | "write", 0) => bytes(),
             (Ty::Storage, "write", 1) | (Ty::I2C, "write" | "write_read", 1) => bytes(),
@@ -15167,6 +15195,17 @@ try {
         let wrong = parser::parse(lexer::lex("var count: u8 = 250\ncount += 5\nprint(nothing)").unwrap()).unwrap();
         let (back, errors, _) = super::checked(wrong.clone(), super::Rules::default());
         assert_eq!((back, errors.len()), (wrong, 1));
+    }
+
+    /// `text.bytes()` is a new list[u8], and `str.from_bytes` takes a list
+    /// or a table of bytes and gives `str or none` (84.3).
+    #[test]
+    fn text_has_bytes_and_bytes_make_text() {
+        ok("let b: list[u8] = \"é\".bytes()\nconst t: table[u8] = [65]\nlet x: u8 = 66\nlet s: str or none = str.from_bytes(t)\nlet u = str.from_bytes([x, 67])\nif u is not none {\n    print(u.upper())\n}\nprint(b, s)\n");
+        assert!(error("let u: str = str.from_bytes([65])\n").starts_with("`u` should be str, but this is str or none"));
+        assert_eq!(error("let x = 300\nprint(str.from_bytes([x]))\n"), "this is a list of u8 here, but this item is int");
+        assert!(error("print(str.from_bytes(\"A\"))\n").starts_with("the bytes given to `str.from_bytes` should be list[u8], but this is str"));
+        assert!(error("print(\"A\".bytes(1))\n").contains("`bytes`"));
     }
 
     /// An int seen to fit an unsigned sized number goes where one is

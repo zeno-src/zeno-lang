@@ -1057,7 +1057,7 @@ local WIDTHS = {
   i8 = {-128, 127, 8, true}, i16 = {-32768, 32767, 16, true}, i32 = {-2147483648, 2147483647, 32, true},
 }
 
-local STR_METHODS = {upper = true, lower = true, strip = true, split = true, lines = true, replace = true, starts_with = true, ends_with = true, find = true, slice = true, code = true}
+local STR_METHODS = {upper = true, lower = true, strip = true, split = true, lines = true, replace = true, starts_with = true, ends_with = true, find = true, slice = true, code = true, bytes = true}
 local LIST_METHODS = {append = true, pop = true, map = true, filter = true, reduce = true, insert = true, reverse = true, sort = true, clear = true, find = true, slice = true, join = true}
 local DICT_METHODS = {get = true, pop = true, keys = true, values = true, clear = true}
 local function has_method(v, name)
@@ -1573,6 +1573,13 @@ function STR.code(s, args, line)
   local count = str_len(s)
   if count ~= 1 then raise_("ValueError", "`code` needs a str of exactly one character, and this one has " .. count, line) end
   return utf8.codepoint(s)
+end
+-- The text as UTF-8, a new list of bytes (84.3).
+function STR.bytes(s, args, line)
+  arity("bytes", args, 0, 0, line)
+  local bytes = {}
+  for i = 1, #s do bytes[i] = s:byte(i) end
+  return list(bytes)
 end
 
 function DICT.get(d, args, line)
@@ -2114,6 +2121,23 @@ function Z.b_u64(args, line)
   wrong_type("u64", "a whole number", v, line)
 end
 -- `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+-- `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+-- where `files.read` would say they are not text (84.3).
+function Z.b_str__from_bytes(args, line)
+  arity("str.from_bytes", args, 1, 1, line)
+  local items = args[1]
+  if not is(items, List) then wrong_type("str.from_bytes", "a list[u8]", items, line) end
+  local pieces = {}
+  for i = 1, #items do
+    local n = items[i]
+    if mtype(n) ~= "integer" then wrong_type("str.from_bytes", "a list[u8]", n, line) end
+    if n < 0 or n > 255 then raise_("ValueError", tostring(n) .. " is not a byte: a byte is a number from 0 to 255", line) end
+    pieces[i] = string.char(n)
+  end
+  local s = table.concat(pieces)
+  if not utf8.len(s) or s:find("\0", 1, true) then return NONE end
+  return s
+end
 function Z.b_u64__of(args, line)
   arity("u64.wrap", args, 1, 1, line)
   local v = args[1]

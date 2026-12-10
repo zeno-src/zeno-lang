@@ -320,6 +320,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_split", "declare ptr @zeno_split(ptr, ptr, i32 signext, i32 signext)"),
     ("zeno_lines", "declare ptr @zeno_lines(ptr)"),
     ("zeno_input", "declare ptr @zeno_input(ptr)"),
+    ("zeno_str_bytes", "declare ptr @zeno_str_bytes(ptr)"),
+    ("zeno_str_from_bytes", "declare ptr @zeno_str_from_bytes(ptr)"),
     ("zeno_program_start", "declare void @zeno_program_start(i32 signext, ptr)"),
     ("zeno_program_arguments", "declare ptr @zeno_program_arguments()"),
     ("zeno_program_exit", "declare void @zeno_program_exit(i64, i32 signext, i32 signext)"),
@@ -8081,6 +8083,17 @@ impl Emitter<'_> {
             // `char(65)`: the runtime writes the bytes of that character.
             // `input()`, `input("Name: ")`: the runtime reads a line, and
             // gives null, which is `none`, when there are no more.
+            // `str.from_bytes(bytes)`: new text, or null, which is `none`,
+            // when the bytes are not text (84.3).
+            ("str..from_bytes", [val]) => {
+                let val = self.bytes_if_empty(val.clone(), span)?;
+                if val.kind != Kind::List(Box::new(Kind::Byte)) {
+                    return Err(cannot("`str.from_bytes` called this way".to_string(), span));
+                }
+                self.code.built = !self.collector;
+                let text = Val::new(self.call("ptr", "zeno_str_from_bytes", format!("ptr {}", val.code)), Kind::Optional(Box::new(Kind::Str)));
+                self.came_back(text)
+            }
             ("input", []) | ("input", [Val { kind: Kind::Str, .. }]) => {
                 let question = vals.first().map_or("null", |val| val.code.as_str());
                 self.code.built = !self.collector;
@@ -8543,6 +8556,11 @@ impl Emitter<'_> {
                     ("code", []) => {
                         let text = format!("ptr {}, {}", receiver.code, at(span));
                         return Ok(Val::new(self.call("i64", "zeno_char_code", text), Kind::Int));
+                    }
+                    // The text as UTF-8, a new list[u8] (84.3).
+                    ("bytes", []) => {
+                        let text = format!("ptr {}", receiver.code);
+                        return Ok(Val::new(self.call("ptr", "zeno_str_bytes", text), Kind::List(Box::new(Kind::Byte))).made());
                     }
                     _ => {}
                 }

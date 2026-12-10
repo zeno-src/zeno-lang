@@ -128,6 +128,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_MAYBE_BYTES_EQ", "zeno_maybe_bytes_eq_ints"),
     ("ZENO_BYTES_FROM", "zeno_bytes_from"),
     ("ZENO_LIST_FROM", "zeno_list_from"),
+    ("ZENO_STR_BYTES", "zeno_str_bytes"),
+    ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -149,7 +151,7 @@ pub fn handle_arguments(name: &str, kinds: &[&Kind]) -> bool {
 /// the argument's place, a method's object counted first. A `[]` written
 /// there is a list of bytes (decision 81.7).
 pub const BYTE_ARGUMENTS: &[(&str, &str, usize)] =
-    &[("files", "write_bytes", 1), ("serial", "write_bytes", 1), ("storage", "write", 2), ("i2c", "write", 2), ("i2c", "write_read", 2), ("spi", "transfer", 1), ("spi", "write", 1)];
+    &[("files", "write_bytes", 1), ("serial", "write_bytes", 1), ("storage", "write", 2), ("i2c", "write", 2), ("i2c", "write_read", 2), ("spi", "transfer", 1), ("spi", "write", 1), ("str", "from_bytes", 0)];
 
 /// `runtime` with each piece of `PIECES` that `used` names, and no other.
 pub fn with_pieces(runtime: &str, used: &[&str]) -> String {
@@ -8910,10 +8912,16 @@ impl Emitter<'_> {
                     ("code", [text]) => {
                         Val::from(format!("zeno_char_code({text}, {})", self.at(span)), Kind::Int, &parts).failing_if(!self.minimal)
                     }
+                    // The text as UTF-8, a new list[u8] (84.3).
+                    ("bytes", [text]) => {
+                        self.uses_piece("ZENO_STR_BYTES");
+                        Val::from(format!("zeno_str_bytes({text})"), Kind::List(Box::new(Kind::Byte)), &parts)
+                    }
                     _ => return Err(cannot(format!("the str method `{name}` called this way"), span)),
                 };
-                // The list of pieces is new, and nobody's yet.
-                val.made = name == "split" || name == "lines";
+                // The list of pieces is new, and nobody's yet; so is the
+                // list of bytes.
+                val.made = name == "split" || name == "lines" || name == "bytes";
                 Ok(val)
             }
             Kind::List(item) => {
@@ -9705,6 +9713,18 @@ impl Emitter<'_> {
                 val
             }
             "str" => Val::from(self.text(one()?, span)?, Kind::Str, &parts),
+            // `str.from_bytes(bytes)`: new text, or NULL, which is `none`,
+            // when the bytes are not text (84.3).
+            "str..from_bytes" if vals.len() == 1 => {
+                let vals = self.empty_as_bytes("str", "from_bytes", vals.clone(), span)?;
+                if vals[0].kind != Kind::List(Box::new(Kind::Byte)) {
+                    return Err(cannot("`str.from_bytes` called this way".to_string(), span));
+                }
+                self.uses_piece("ZENO_STR_FROM_BYTES");
+                let call = format!("zeno_str_from_bytes({})", vals[0].code);
+                self.built = !self.collector;
+                return Ok(self.called(call, &vals, Kind::Optional(Box::new(Kind::Str))));
+            }
             // `input()`, `input("Name: ")`: the runtime reads a line, and
             // gives NULL, which is `none`, when there are no more.
             "input" if vals.len() <= 1 && vals.iter().all(|val| val.kind == Kind::Str) => {
@@ -23834,6 +23854,26 @@ print("done")
         print(spi(1, 2 MHz).read(2), board.spi(1, 2 MHz, mode = 1).transfer([7]))\n\
         let long: list[u8] = []\nfor i in range(20) {\n    long.append(u8(i))\n}\n\
         print(len(bus.transfer(long)), bus.transfer([1]) == [255], bus.read(1) != [255])\n";
+
+    /// Text as its UTF-8 bytes and back (84.3): every engine agrees,
+    /// with no collector too, and the two runtime pieces are written only
+    /// into a program that uses them.
+    #[test]
+    fn text_as_bytes_and_back() {
+        let source = include_str!("../tools/targets/edge-text-bytes.zeno");
+        let printed = interpreted(source);
+        assert_eq!(
+            printed,
+            "[50, 49, 46, 53, 194, 176, 67, 32, 226, 130, 172, 44, 32, 240, 159, 152, 128] 17 11\n21.5°C €, 😀\n\
+             none\nnone\nnone\nnone\ntrue\ntrue []\n°\nAB! true\nabcd\n"
+        );
+        same_as_interpreter("text-bytes", source);
+        no_collector_as_interpreter("text-bytes", source);
+        let c = compile("print(\"a\".bytes())\n").expect("it builds");
+        assert!(c.contains("zeno_str_bytes(const char") && !c.contains("zeno_str_from_bytes(zeno_list"), "a piece of its own");
+        let c = compile("print(len(\"a\"))\n").expect("it builds");
+        assert!(!c.contains("zeno_str_bytes") && !c.contains("zeno_str_from_bytes"));
+    }
 
     const TURNS: &str = "from board import spi, i2c\nlet card = spi(0, 400 kHz)\nlet screen = spi(0, 12.5 MHz, mode = 3)\n\
         print(screen, screen.number, card == screen)\nscreen.write([1])\ncard.write([2])\ncard.write([3])\nscreen.write([4])\n\

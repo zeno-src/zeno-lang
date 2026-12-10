@@ -1076,7 +1076,7 @@ module Z
       value.values[at]
     end
 
-    STR_METHODS = %w[upper lower strip split lines replace starts_with ends_with find slice code].freeze
+    STR_METHODS = %w[upper lower strip split lines replace starts_with ends_with find slice code bytes].freeze
     LIST_METHODS = %w[append pop map filter reduce insert reverse sort clear find slice join].freeze
     DICT_METHODS = %w[get pop keys values clear].freeze
 
@@ -1584,6 +1584,10 @@ module Z
         arity(name, args, 0, 0, line)
         raise_("ValueError", "`code` needs a str of exactly one character, and this one has " + s.length.to_s, line) if s.length != 1
         s.ord
+      # The text as UTF-8, a new list of bytes (84.3).
+      when "bytes"
+        arity(name, args, 0, 0, line)
+        s.bytes
       else fatal("a str has no method `" + name + "`", line)
       end
     end
@@ -2079,6 +2083,21 @@ module Z
     end
 
     # `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    # `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    # where `files.read` would say they are not text (84.3).
+    def b_str__from_bytes(args, line)
+      arity("str.from_bytes", args, 1, 1, line)
+      items = args[0]
+      wrong_type("str.from_bytes", "a list[u8]", items, line) unless items.is_a?(Array)
+      items.each do |n|
+        wrong_type("str.from_bytes", "a list[u8]", n, line) unless n.is_a?(Integer)
+        raise_("ValueError", n.to_s + " is not a byte: a byte is a number from 0 to 255", line) if n < 0 || n > 255
+      end
+      s = items.pack("C*").force_encoding(Encoding::UTF_8)
+      return nil if !s.valid_encoding? || s.include?("\0")
+      s
+    end
+
     def b_u64__of(args, line)
       arity("u64.wrap", args, 1, 1, line)
       v = args[0]

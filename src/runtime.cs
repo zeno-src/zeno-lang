@@ -309,6 +309,25 @@ static class Z
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    // where `files.read` would say they are not text (84.3).
+    public static object b_str__from_bytes(object[] args, int line)
+    {
+        arity("str.from_bytes", args, 1, 1, line);
+        if (args[0] is not ZList list) throw wrongType("str.from_bytes", "a list[u8]", args[0], line);
+        var data = new byte[list.items.Count];
+        for (int i = 0; i < data.Length; i++)
+        {
+            if (list.items[i] is not long n) throw wrongType("str.from_bytes", "a list[u8]", list.items[i], line);
+            if (n < 0 || n > 255) throw raiseError("ValueError", n + " is not a byte: a byte is a number from 0 to 255", line);
+            data[i] = (byte)n;
+        }
+        string s;
+        try { s = new System.Text.UTF8Encoding(false, true).GetString(data); }
+        catch (System.ArgumentException) { return null; }
+        return s.IndexOf('\0') >= 0 ? null : s;
+    }
+
     public static object b_u64__of(object[] args, int line)
     {
         arity("u64.wrap", args, 1, 1, line);
@@ -1630,7 +1649,7 @@ static class Z
         return ((int)from, (int)to);
     }
 
-    static readonly string[] STR_METHODS = { "upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code" };
+    static readonly string[] STR_METHODS = { "upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes" };
     static readonly string[] LIST_METHODS = { "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join" };
     static readonly string[] DICT_METHODS = { "get", "pop", "keys", "values", "clear" };
 
@@ -1738,6 +1757,15 @@ static class Z
                         int n = textLength(s);
                         if (n != 1) throw raiseError("ValueError", "`code` needs a str of exactly one character, and this one has " + n, line);
                         return (long)codePointAt(s, 0);
+                    }
+                // The text as UTF-8, a new list of bytes (84.3).
+                case "bytes":
+                    {
+                        arity(name, args, 0, 0, line);
+                        byte[] data = new System.Text.UTF8Encoding(false).GetBytes(s);
+                        var items = new System.Collections.Generic.List<object>(data.Length);
+                        foreach (byte b in data) items.Add((long)b);
+                        return new ZList(items);
                     }
             }
             throw fatal("a str has no method `" + name + "`", line);
@@ -2909,7 +2937,7 @@ static class Z
         var b = new System.Collections.Generic.Dictionary<string, BuiltinBody>
         {
             ["print"] = b_print, ["input"] = b_input, ["len"] = b_len, ["range"] = b_range, ["int"] = b_int,
-            ["float"] = b_float, ["f32"] = b_f32, ["u64"] = b_u64, ["u64..of"] = b_u64__of, ["u64..add"] = b_u64__add, ["u64..sub"] = b_u64__sub, ["u64..mul"] = b_u64__mul, ["u64..shl"] = b_u64__shl, ["str"] = b_str, ["abs"] = b_abs, ["min"] = b_min, ["max"] = b_max, ["sum"] = b_sum,
+            ["float"] = b_float, ["f32"] = b_f32, ["u64"] = b_u64, ["u64..of"] = b_u64__of, ["str..from_bytes"] = b_str__from_bytes, ["u64..add"] = b_u64__add, ["u64..sub"] = b_u64__sub, ["u64..mul"] = b_u64__mul, ["u64..shl"] = b_u64__shl, ["str"] = b_str, ["abs"] = b_abs, ["min"] = b_min, ["max"] = b_max, ["sum"] = b_sum,
             ["char"] = b_char, ["allocate"] = b_allocate, ["free"] = b_free,
             ["math.sqrt"] = b_math_sqrt, ["math.floor"] = b_math_floor, ["math.ceil"] = b_math_ceil,
             ["math.round"] = b_math_round, ["math.sin"] = b_math_sin, ["math.cos"] = b_math_cos, ["math.tan"] = b_math_tan,

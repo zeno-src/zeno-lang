@@ -388,6 +388,29 @@ mod z {
         }
     }
 
+    /// `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    /// where `files.read` would say they are not text (84.3).
+    pub fn b_str__from_bytes(args: Vec<V>, line: usize) -> R {
+        arity("str.from_bytes", &args, 1, 1, line)?;
+        let V::List(items) = &args[0] else {
+            return wrong_type("str.from_bytes", "a list[u8]", &args[0], line);
+        };
+        let mut bytes = Vec::with_capacity(items.borrow().len());
+        for item in items.borrow().iter() {
+            match item {
+                V::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                V::Int(n) => {
+                    return raise_error("ValueError", format!("{n} is not a byte: a byte is a number from 0 to 255"), line)
+                }
+                other => return wrong_type("str.from_bytes", "a list[u8]", other, line),
+            }
+        }
+        Ok(match String::from_utf8(bytes) {
+            Ok(t) if !t.contains('\0') => st(t),
+            _ => V::None,
+        })
+    }
+
     /// `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
     pub fn b_u64__of(args: Vec<V>, line: usize) -> R {
         arity("u64.wrap", &args, 1, 1, line)?;
@@ -1916,7 +1939,7 @@ mod z {
         Ok((from as usize, to as usize))
     }
 
-    const STR_METHODS: &[&str] = &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
+    const STR_METHODS: &[&str] = &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
     const LIST_METHODS: &[&str] = &["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
     const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 
@@ -2019,6 +2042,11 @@ mod z {
                             return raise_error("ValueError", format!("`code` needs a str of exactly one character, and this one has {n}"), line);
                         }
                         Ok(V::Int(s_.chars().next().unwrap() as i64))
+                    }
+                    // The text as UTF-8, a new list of bytes (84.3).
+                    "bytes" => {
+                        arity(name, &args, 0, 0, line)?;
+                        Ok(new_list(s_.bytes().map(|b| V::Int(b as i64)).collect()))
                     }
                     _ => fatal(format!("a str has no method `{name}`"), line),
                 }
@@ -3237,6 +3265,7 @@ mod z {
             "f32" => b_f32,
             "u64" => b_u64,
             "u64..of" => b_u64__of,
+            "str..from_bytes" => b_str__from_bytes,
             "u64..add" => b_u64__add,
             "u64..sub" => b_u64__sub,
             "u64..mul" => b_u64__mul,

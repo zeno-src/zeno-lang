@@ -227,6 +227,20 @@ final class Z {
         self::wrongType("u64", "a whole number", $v, $line);
     }
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    // where `files.read` would say they are not text (84.3).
+    static function b_str__from_bytes(array $args, int $line) {
+        self::arity("str.from_bytes", $args, 1, 1, $line);
+        $items = $args[0];
+        if (!($items instanceof ZList)) self::wrongType("str.from_bytes", "a list[u8]", $items, $line);
+        foreach ($items->v as $n) {
+            if (!is_int($n)) self::wrongType("str.from_bytes", "a list[u8]", $n, $line);
+            if ($n < 0 || $n > 255) self::raise_("ValueError", $n . " is not a byte: a byte is a number from 0 to 255", $line);
+        }
+        $s = count($items->v) === 0 ? "" : pack("C*", ...$items->v);
+        if (preg_match('//u', $s) !== 1 || strpos($s, "\0") !== false) return null;
+        return $s;
+    }
     static function b_u64__of(array $args, int $line) {
         self::arity("u64.wrap", $args, 1, 1, $line);
         $v = $args[0];
@@ -1298,7 +1312,7 @@ final class Z {
         return [$from, $to];
     }
 
-    const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
+    const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
     const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
     const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
     static function hasMethod($v, string $name): bool {
@@ -1386,6 +1400,11 @@ final class Z {
                     $count = self::strLen($s);
                     if ($count !== 1) self::raise_("ValueError", "`code` needs a str of exactly one character, and this one has " . $count, $line);
                     return self::codeOf($s);
+                }
+                // The text as UTF-8, a new list of bytes (84.3).
+                case "bytes": {
+                    self::arity($name, $args, 0, 0, $line);
+                    return new ZList($s === "" ? [] : array_values(unpack("C*", $s)));
                 }
             }
             self::fatal("a str has no method `" . $name . "`", $line);
