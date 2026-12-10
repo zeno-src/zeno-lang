@@ -181,7 +181,10 @@ bytes two and `ZENO_STORAGE_BYTES`, one with an I2C bus two and
 `ZENO_I2C_BUSES`, one with an SPI bus two and `ZENO_SPI_BUSES`, by the same
 rule ([`serial.md`](serial.md), [`analog.md`](analog.md),
 [`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md), [`storage.md`](storage.md),
-[`i2c.md`](i2c.md), [`spi.md`](spi.md)). What the program calls is written on top of them
+[`i2c.md`](i2c.md), [`spi.md`](spi.md)). A port that receives owes the
+program one thing more: to keep the bytes that come while the program
+is busy, in a ring that the UART's receive interrupt fills
+([`serial.md`](serial.md#on-a-board)). What the program calls is written on top of them
 once, for every board:
 
 ```c

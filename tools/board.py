@@ -635,6 +635,82 @@ def meter_check(scratch):
     return None
 
 
+# The flood (decision 87.1): 5,000 bytes sent to UART1 at once, while
+# the program sleeps 37 ms a round and then takes more than a ring holds.
+# So the ring fills, the interrupt turns itself off with bytes left in
+# the UART's queue, and the read that makes room turns it on again.
+FLOOD = """import time
+from board import serial
+
+let line = serial(1, 115200 baud)
+line.write_bytes([0x47])
+var got = 0
+var sum = 0
+var wrong = 0
+var rounds = 0
+var most = 0
+while got < 5000 {
+    time.sleep(37 ms)
+    var took = 0
+    while line.has_byte() and took < 300 + rounds * 13 {
+        let byte = line.read_byte()
+        if byte is not none {
+            if byte != (got * 7 + got // 256) & 0xFF {
+                wrong += 1
+            }
+            sum += byte
+            got += 1
+            took += 1
+        }
+    }
+    most = max(most, took)
+    rounds += 1
+}
+print(f"{got} bytes, sum {sum}, wrong {wrong}, most in a round {most}")
+print("done")
+"""
+FLOOD_BYTES = bytes((n * 7 + n // 256) & 0xFF for n in range(5000))
+
+
+def flood_send(server):
+    """UART1's other end: at the program's first byte, the whole flood."""
+    talk, _ = server.accept()
+    talk.recv(1)
+    talk.sendall(FLOOD_BYTES)
+    while talk.recv(64):
+        pass
+
+
+def flood_check(scratch):
+    """The flood on lm3s6965evb: None, or what is wrong. Held: every byte
+    comes, in order, and some round took more than the ring's 256, so
+    the interrupt was turned on again by a read."""
+    folder = scratch / "flood"
+    folder.mkdir(exist_ok=True)
+    (folder / "flood.zeno").write_text(FLOOD)
+    program = targets.Program("the flood", folder, "flood.zeno")
+    binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "flood.sock"
+    if path.exists():
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    sender = threading.Thread(target=flood_send, args=(server,), daemon=True)
+    sender.start()
+    _, printed, why = qemu_until(binary, scratch, ["-serial", f"unix:{path}"], "done")
+    sender.join(timeout=10)
+    server.close()
+    if why:
+        return why + "; it printed:\n" + printed
+    found = re.match(r"5000 bytes, sum (\d+), wrong 0, most in a round (\d+)\ndone", printed.strip())
+    if found is None or int(found.group(1)) != sum(FLOOD_BYTES) or int(found.group(2)) <= 256:
+        return f"it should print 5000 bytes, sum {sum(FLOOD_BYTES)}, wrong 0, and more than 256 in a round; it printed:\n" + printed
+    return None
+
+
 def logger_check(scratch):
     """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
     and the display (decision 84.5): None, or what is wrong. Held: 24 lines
@@ -855,6 +931,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the master of examples/meter\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "the flood"):
+        why = flood_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the flood: 5000 bytes sent at once to UART1 come whole and in order, past a full ring")
+        else:
+            failed_any = True
+            print("\n  FAILED the flood\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/logger") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the logger: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")
     elif "lm3s6965evb" in boards and (only is None or only in "examples/logger"):

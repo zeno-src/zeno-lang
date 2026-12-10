@@ -22,7 +22,9 @@
  *
  * The serial ports. `serial(0, ...)` is UART0, where `print` goes too,
  * `serial(1, ...)` is UART1 (pins PD2 and PD3) and `serial(2, ...)` is
- * UART2 (PG0 and PG1).
+ * UART2 (PG0 and PG1). A port the program opens keeps the bytes that
+ * come in a ring of 256, filled by an interrupt (see "The serial ports"
+ * below).
  *
  * The storage is 256 bytes kept in memory, which do not outlast a
  * reset (see "Storage" below).
@@ -146,37 +148,163 @@ static int board_uart_next(uint32_t uart) {
     return (int)(BOARD_UART_DATA(uart) & 0xFFu);
 }
 
+/* A port the program opens keeps the bytes that come. The UART holds
+ * one byte, and its receive interrupt, one for each byte, moves it into
+ * a ring of 256; `ready` and `read` take them from the ring. No line of
+ * the program runs in the interrupt (decision 87.1). A program that
+ * waits a few milliseconds between reads, or prints, loses nothing that
+ * comes meanwhile. When the ring is full, the interrupt leaves the byte
+ * in the UART and turns itself off, and the read that makes room turns
+ * it on again: a byte is lost only when the ring is full and the UART
+ * holds one, and then by the chip.
+ *
+ * The price: the interrupt must come within the time of a byte, 87 us
+ * at 115,200 baud, and nothing here turns interrupts off for longer.
+ * A board with more to do in its interrupts would turn the chip's queue
+ * of sixteen on, and take the bytes at a pause too, with the interrupt
+ * the chip has for that. QEMU has no such interrupt, and empties the
+ * queue when it is turned on, so a byte that came before the port was
+ * opened would be lost and the port would fall silent there: every line
+ * here is one that has run on QEMU. */
+#define BOARD_UART_INTERRUPTS(uart) BOARD_REGISTER((uart) + 0x038u)
+#define BOARD_UART_CLEAR(uart) BOARD_REGISTER((uart) + 0x044u)
+#define BOARD_UART_RECEIVED 0x10u
+
+/* The processor's registers that turn an interrupt on, and that ask for
+ * one as if it had come: a bit for each, 32 to a register. */
+#define BOARD_INTERRUPT_ON(n) BOARD_REGISTER(0xE000E100u + 4u * ((n) / 32u)) = 1u << ((n) % 32u)
+#define BOARD_INTERRUPT_ASK(n) BOARD_REGISTER(0xE000E200u + 4u * ((n) / 32u)) = 1u << ((n) % 32u)
+
+/* `in` counts the bytes put in, `out` the bytes taken: the ring holds
+ * in - out, and is full at 256. Only the interrupt changes `in`, and
+ * only the program changes `out`. */
+struct board_ring {
+    uint8_t bytes[256];
+    volatile uint16_t in, out;
+    volatile bool held; /* full, with the interrupt turned off */
+    uint32_t uart;
+    uint8_t interrupt;
+};
+
+static struct board_ring board_rings[ZENO_SERIALS];
+
+/* UART0 is the console too: once `serial(0, ...)` is open, what is
+ * typed is read from its ring, so that one function reads a UART. */
+static struct board_ring *board_console_ring;
+
+static void board_uart_received(int port) {
+    uint32_t uart = board_uarts[port];
+    struct board_ring *ring = &board_rings[port];
+    /* Cleared before the byte is read, not after: a byte that comes
+     * while it is read is read too, and one that comes after asks again.
+     * Cleared after, a byte that came in between would be left with
+     * nothing to ask for it, and the port would fall silent. */
+    BOARD_UART_CLEAR(uart) = BOARD_UART_RECEIVED;
+    while ((BOARD_UART_FLAGS(uart) & BOARD_UART_NOTHING_IN) == 0u) {
+        if ((uint16_t)(ring->in - ring->out) == 256u) {
+            /* Full: the byte waits in the UART until the program
+             * reads (board_ring_next). */
+            ring->held = true;
+            BOARD_UART_INTERRUPTS(uart) = 0;
+            return;
+        }
+        ring->bytes[ring->in & 255u] = (uint8_t)BOARD_UART_DATA(uart);
+        ring->in++;
+    }
+}
+
+static void board_uart0_received(void) {
+    board_uart_received(0);
+}
+
+static void board_uart1_received(void) {
+    board_uart_received(1);
+}
+
+static void board_uart2_received(void) {
+    board_uart_received(2);
+}
+
+/* An interrupt nothing here turned on: stop where it can be found. */
+static void board_not_asked(void) {
+    for (;;) {
+    }
+}
+
+/* The chip's own interrupts, after the sixteen of the processor that
+ * startup.c gives: link.ld puts this table right after them. UART0 is
+ * the fifth, UART1 the sixth, UART2 the thirty-third. Only
+ * zeno_board_serial_open names it, so a program that opens no port has
+ * neither the table, nor the rings, nor the handlers: the linker drops
+ * them, and its flash is what it was. */
+__attribute__((section(".vectors.uarts"))) static void (*const board_chip_vectors[34])(void) = {
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_uart0_received, board_uart1_received, board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_uart2_received,
+};
+
 /* The port gets its clock and its two pins, and its speed: a divisor
  * of the processor's clock, in sixty-fourths. 8 bits, no parity, one
- * stop bit, and one byte held at a time. (The chip can queue sixteen.
- * A board that is sent bytes faster than its program reads them would
- * turn the queue on, and take them in an interrupt.) */
+ * stop bit, and one byte held at a time. */
 static void zeno_board_serial_open(int port, double baud) {
     /* The pins of each UART, receive then send: PA0 PA1, PD2 PD3, PG0 PG1. */
     static const int pins[ZENO_SERIALS] = {0, 26, 48};
+    static const uint8_t interrupts[ZENO_SERIALS] = {5, 6, 33};
     uint32_t bit, where = board_pin(pins[port], &bit);
     BOARD_PIN_OTHER_USE(where) |= bit * 3u;
     BOARD_PIN_DIGITAL(where) |= bit * 3u;
     BOARD_CLOCK_UARTS |= 1u << port;
     uint32_t uart = board_uarts[port];
     uint32_t divisor = (uint32_t)((double)BOARD_CLOCK_HZ * 4.0 / baud + 0.5);
+    /* A port opened a second time: its interrupt goes off before its
+     * ring is emptied, so that the handler does not run over it. */
+    BOARD_UART_INTERRUPTS(uart) = 0;
     BOARD_UART_CONTROL(uart) = 0;
     BOARD_UART_WHOLE(uart) = divisor / 64u;
     BOARD_UART_FRACTION(uart) = divisor % 64u;
-    BOARD_UART_LINE(uart) = 0x60;
-    BOARD_UART_CONTROL(uart) = 0x301;
+    BOARD_UART_LINE(uart) = 0x60; /* 8 bits, one byte held */
+    struct board_ring *ring = &board_rings[port];
+    ring->in = ring->out = 0;
+    ring->held = false;
+    ring->uart = uart;
+    ring->interrupt = interrupts[port];
+    if (port == 0) board_console_ring = ring;
+    __asm__ volatile("" : : "r"(board_chip_vectors)); /* linked with the port */
+    BOARD_UART_INTERRUPTS(uart) = BOARD_UART_RECEIVED;
+    BOARD_INTERRUPT_ON(interrupts[port]);
+    BOARD_UART_CONTROL(uart) = 0x301; /* on, sending and receiving */
 }
 
 static void zeno_board_serial_write(int port, const uint8_t *bytes, size_t count) {
     board_uart_send(board_uarts[port], (const char *)bytes, count);
 }
 
+/* The next byte of a ring, after waiting for it. */
+static int board_ring_next(struct board_ring *ring) {
+    while (ring->in == ring->out) board_doze();
+    uint8_t byte = ring->bytes[ring->out & 255u];
+    ring->out++;
+    if (ring->held) {
+        ring->held = false;
+        BOARD_UART_INTERRUPTS(ring->uart) = BOARD_UART_RECEIVED;
+        /* The byte waiting in the UART was asked for once, and that was
+         * cleared: the UART will not ask again for it, so the interrupt
+         * is asked for here. */
+        BOARD_INTERRUPT_ASK(ring->interrupt);
+    }
+    return byte;
+}
+
 static bool zeno_board_serial_ready(int port) {
-    return (BOARD_UART_FLAGS(board_uarts[port]) & BOARD_UART_NOTHING_IN) == 0u;
+    return board_rings[port].in != board_rings[port].out;
 }
 
 static int zeno_board_serial_read(int port) {
-    return board_uart_next(board_uarts[port]);
+    return board_ring_next(&board_rings[port]);
 }
 
 /* ----------------------------------------------------------------- Storage */
@@ -409,8 +537,10 @@ static void zeno_board_warn(const char *bytes, size_t count) {
     for (size_t i = 0; i < count; i++) board_says(bytes[i]);
 }
 
-/* What is typed comes in on UART0. */
+/* What is typed comes in on UART0: from its ring once the program has
+ * opened `serial(0, ...)`, and from the UART itself before. */
 static int zeno_board_typed(void) {
+    if (board_console_ring != NULL) return board_ring_next(board_console_ring);
     return board_uart_next(board_uarts[0]);
 }
 

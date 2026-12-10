@@ -20,6 +20,9 @@ SECTIONS {
      * stack pointer and the address of its first instruction from it. */
     .text : {
         KEEP(*(.vectors))
+        /* The chip's own interrupts, right after the processor's: only
+         * a program that opens a serial port has them (board.h). */
+        *(.vectors.uarts)
         *(.text*)
         *(.rodata*)
         . = ALIGN(4);
