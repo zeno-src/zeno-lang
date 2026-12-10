@@ -389,6 +389,29 @@ def logger_probe(scratch, devices):
             + f"\nQEMU's trace from CMD16 on ({len(said)} lines in all):\n" + trace)
 
 
+# QEMU builds whose emulated SD card is known not to do what a card does,
+# so the logger is left out on them, with the reason (decision 84.5).
+# On QEMU 10.2.1 (GitHub's ubuntu-26.04) the card answers ACMD41 and
+# CMD58 with 0, as a card that is ready does, and then calls CMD16, CMD17
+# and CMD13 illegal: its trace says "SPI: CMD17 in a wrong state: ready"
+# and "CMD13 in a wrong mode: identification". A card in SPI mode is in
+# its transfer state once ACMD41 answers 0, so no driver can read it.
+LOGGER_LEFT_OUT = {
+    "10.2.1": "the model's card gives no data after CMD17 (its trace: \"SPI: CMD17 in a wrong state: ready\", "
+              "after ACMD41 and CMD58 answered 0)",
+}
+
+
+def qemu_version():
+    """The version `qemu-system-arm --version` says, as "8.2.2", or ""."""
+    try:
+        said = subprocess.run(["qemu-system-arm", "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    found = re.search(r"version (\d+\.\d+\.\d+)", said)
+    return found.group(1) if found else ""
+
+
 def logger_check(scratch):
     """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
     and the display (decision 84.5): None, or what is wrong. Held: 24 lines
@@ -592,7 +615,10 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the screen of examples/display\n    " + why.replace("\n", "\n    "))
-    if "lm3s6965evb" in boards and (only is None or only in "examples/logger"):
+    version = qemu_version()
+    if "lm3s6965evb" in boards and (only is None or only in "examples/logger") and version in LOGGER_LEFT_OUT:
+        print(f"lm3s6965evb, the logger: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/logger"):
         why = logger_check(scratch)
         if why is None:
             print("lm3s6965evb, the logger: examples/logger logs 24 readings to the card, and draws in mode 3 after it")
