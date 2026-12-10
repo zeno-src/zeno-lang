@@ -162,6 +162,9 @@ fn watchdog_look(machine: &mut dyn Machine, micros: i64, span: Span) -> std::res
     machine.write_line(&format!(
         "watchdog: not fed for {time}, so the board would start again. The simulated board has one life, so the program ends here"
     ));
+    // In `zeno test` the next test goes on in the same program: its time
+    // begins again, so one bite fails one test.
+    board::watchdog_feed();
     Err(crate::value::bitten_at(&time, span))
 }
 
