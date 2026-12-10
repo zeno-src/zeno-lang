@@ -2087,6 +2087,24 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
     }
 
     #[test]
+    fn a_test_that_restarts_the_board_fails() {
+        let program = parser::parse(
+            lexer::lex("from board import restart\ntest \"again\" {\n    restart()\n}\ntest \"goes on\" {\n    assert 1 == 1\n}").unwrap(),
+        )
+        .unwrap();
+        let (output, tested) = super::run_tests(&program, true, crate::value::testing::outside(), None);
+        let tested = tested.expect("the tests ran");
+        assert_eq!(
+            output,
+            "restart: the simulated board has one life, so the program ends here\n  FAILED  again\n  ok      goes on\n"
+        );
+        assert_eq!(
+            tested[0].failure.as_ref().map(|error| error.message.as_str()),
+            Some("the program ended here, with `restart()`")
+        );
+    }
+
+    #[test]
     fn a_program_that_is_not_there_is_a_file_error() {
         assert_eq!(
             error("import program\nprogram.run(\"zeno-no-such-program\", [])"),

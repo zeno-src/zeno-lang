@@ -24776,6 +24776,39 @@ at once while the program sleeps 37 ms a round and takes more than a
 ring holds each time, which come whole and in order, past a full ring
 and the turning on again.
 
+### 87.2 `restart()`
+
+When an update is kept, firmware starts the chip again so that the boot
+loader finds it. There was no word for that: a program could write the
+processor's register by hand (`register(u32, 0xE000ED0C)` in
+`unsafe { }`), which is one chip's address in a program that is
+otherwise any board's.
+
+So `from board import restart`; `restart()` takes nothing and never
+returns. The board starts again as from its reset pin.
+
+- **The board layer gets `zeno_board_restart(void)`**, with the line
+  `#define ZENO_BOARD_RESTARTS`. Only a program that calls `restart`
+  calls it (a piece of the runtime), so a header without it builds
+  every other program, and that program stops at the build with one
+  error, as `storage` does. What was printed is sent first. On the
+  LM3S6965 it waits until every UART has sent its last byte, then
+  writes the register.
+- **The simulated board has one life.** It prints a line, as it does
+  for a pin, and the program ends there with 0, as `program.exit(0)`
+  does: `restart: the simulated board has one life, so the program ends
+  here`. Not "on a computer": qemu-cortex-m3, which has no header,
+  prints it on a chip. Nothing stops it; what a second life would read
+  is in `ZENO_STORAGE`. With the bench reading the board there is no
+  line, as for a pin.
+- **In a test it fails the test** where it is called, in the words
+  `program.exit` has there: the program ended here, with `restart()`.
+  A test build stops there, as it does at `program.exit`.
+- **`restart` is not taken.** A program's own `restart` is its own, and
+  `ticker.restart()` is what it was.
+- The thirteen other languages refuse `board` at the import, so they
+  need nothing.
+
 ### 87.3 The LM3S6965's storage outlasts a restart
 
 Its 256 bytes were in memory that `startup.c` clears, so a program that
