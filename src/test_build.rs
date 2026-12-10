@@ -593,6 +593,58 @@ mod tests {
         );
     }
 
+    /// Tables (decision 83): read where they are kept, a field, a
+    /// parameter, a result, a `let`, given to a built-in, to a packed
+    /// class and to a bus of the bench, in every build. With no collector
+    /// nothing is freed that the program did not take, and every block is
+    /// given back.
+    #[test]
+    fn a_table_is_read_in_every_build() {
+        same_every_way(
+            "tables",
+            "from board import spi, pin\nimport bench\n\
+             const glyphs: table[u8] = [0x3E, 0x51, 0x49, 0x45, 0x3E, 0x00, 0x42, 0x7F]\n\
+             const wide: table[int] = [-5, 1 << 40, 7]\nconst gains: table[float] = [0.5, 1.5]\n\
+             const small: table[f32] = [0.1]\nconst flags: table[bool] = [true, false]\nconst big: table[u64] = [18446744073709551615]\n\
+             const nothing: table[u8] = []\n\
+             class Font {\n    columns: table[u8]\n    wide: int\n}\n\
+             packed class Head high first {\n    a: u8\n    b: u16\n}\n\
+             function column(font: Font, at: int) -> int {\n    return font.columns[at * font.wide]\n}\n\
+             function pick() -> table[u8] {\n    return glyphs\n}\n\
+             var seen = 0\n\
+             function device(sent: list[u8], first: bool) -> list[u8] {\n    seen += len(sent)\n    var back = sent.slice(0)\n    back[0] = 99\n    return back\n}\n\
+             test \"read\" {\n    let font = Font(columns=glyphs, wide=2)\n    assert column(font, 1) == 0x49\n    \
+             let t: table[u8] = pick()\n    assert len(t) == 8 and t[7] == 0x7F and sum(t) == 588\n    \
+             assert wide[1] == 1099511627776 and gains[1] == 1.5 and flags[0] and big[0] == 18446744073709551615\n    \
+             assert small[0] == f32(0.1) and len(nothing) == 0\n    \
+             var mine = glyphs.slice(0)\n    mine[0] = 1\n    assert mine[0] == 1 and glyphs[0] == 0x3E\n    \
+             assert glyphs + [1] == [0x3E, 0x51, 0x49, 0x45, 0x3E, 0x00, 0x42, 0x7F, 1]\n    \
+             assert 0x42 in glyphs and glyphs.find(0x42) == 6 and max(glyphs) == 0x7F\n}\n\
+             test \"given\" {\n    let h = Head.from_bytes(glyphs.slice(0, 3))\n    assert h is not none\n    \
+             let g = Head.from_bytes(nothing)\n    assert g is none\n    \
+             let bus = spi(0, 1 MHz)\n    let select = pin(5)\n    bench.spi_function(0, 5, device)\n    select.off()\n    \
+             assert bus.transfer(glyphs) == [99, 0x51, 0x49, 0x45, 0x3E, 0x00, 0x42, 0x7F]\n    \
+             bus.write(glyphs)\n    assert seen == 16 and glyphs[0] == 0x3E\n}\n",
+            EVERY_BUILD,
+        );
+    }
+
+    /// A packed class's `from_bytes` and `set_bytes` take a table where
+    /// they take a list (83.6), and nothing is said by the check of the
+    /// program they are written into.
+    #[test]
+    fn a_packed_class_reads_a_table() {
+        same_every_way(
+            "packed-table",
+            "const frame: table[u8] = [0x12, 0x34, 0x56]\n\
+             packed class Head high first {\n    a: u8\n    b: u16\n}\n\
+             test \"from a table\" {\n    let h = Head.from_bytes(frame)\n    assert h is not none\n    \
+             if h is not none {\n        assert h.a == 0x12 and h.b == 0x3456\n        var mine = Head(a=0, b=0)\n        \
+             assert mine.set_bytes(frame) and mine.b == 0x3456\n    }\n}\n",
+            EVERY_BUILD,
+        );
+    }
+
     const HELD: &str = "owned class Held is Resource {\n    name: str\n\n    function release(self) {\n        \
                         print(\"released\", self.name)\n    }\n}\n";
 
@@ -637,6 +689,10 @@ mod tests {
                 "ZENO_MAYBE_BYTES_EQ" => "function maybe(give: bool) -> list[u8] or none {\n    if give {\n        return [1, 2]\n    }\n    \
                                           return none\n}\ntest \"compared\" {\n    assert maybe(true) == [1, 2]\n    \
                                           assert maybe(false) != [1, 2]\n}\n".to_string(),
+                "ZENO_BYTES_FROM" => "test \"written out\" {\n    let xs: list[u8] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]\n    \
+                                      assert len(xs) == 40 and xs[39] == 39 and sum(xs) == 780\n}\n".to_string(),
+                "ZENO_LIST_FROM" => "test \"written out\" {\n    let xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]\n    \
+                                     assert len(xs) == 40 and xs[39] == 39 and sum(xs) == 780\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

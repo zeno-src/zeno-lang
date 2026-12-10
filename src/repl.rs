@@ -806,6 +806,15 @@ mod tests {
         assert_eq!(status, 0);
     }
 
+    /// An entry is checked as the top of a file, so a table is made
+    /// there, read, and kept from being changed (83.3).
+    #[test]
+    fn a_table_is_made_and_read_and_not_changed() {
+        let (shown, _) = session("const t: table[u8] = [1, 2]\nt[1]\nlen(t)\nt.append(3)\nt.slice(0) + [3]\n");
+        assert!(shown.starts_with("2\n2\nerror: `t` is a table"), "{shown}");
+        assert!(shown.ends_with("[1, 2, 3]\n"), "{shown}");
+    }
+
     #[test]
     fn an_entry_of_several_lines_ends_at_an_empty_line() {
         // Brackets open over three lines; an empty line inside a body

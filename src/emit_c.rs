@@ -126,6 +126,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_SPI_PIECE", "zeno_spi"),
     ("ZENO_BENCH_RISES", "zeno_bench_rises"),
     ("ZENO_MAYBE_BYTES_EQ", "zeno_maybe_bytes_eq_ints"),
+    ("ZENO_BYTES_FROM", "zeno_bytes_from"),
+    ("ZENO_LIST_FROM", "zeno_list_from"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -490,6 +492,7 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         roots: Vec::new(),
         arguments: false,
         prototypes: Vec::new(),
+        data: 0,
         definitions: Vec::new(),
         adapters: HashSet::new(),
         returns: None,
@@ -1120,6 +1123,11 @@ impl Val {
     /// A value that does nothing and depends on nothing: a literal, or a
     /// temporary that already holds its answer.
     fn plain(code: impl Into<String>, kind: Kind) -> Val {
+        // A table, read, is a list (83.2): only a place keeps it a table.
+        let kind = match kind {
+            Kind::Table(item) => Kind::List(item),
+            kind => kind,
+        };
         Val {
             code: code.into(),
             kind,
@@ -1687,6 +1695,8 @@ struct Emitter<'a> {
     /// takes them from the system and hands them to the runtime.
     arguments: bool,
     prototypes: Vec<String>,
+    /// How many rows of constant data the program has (`long_list`).
+    data: usize,
     definitions: Vec<String>,
     /// The small show-one-item and compare-two-items functions written so
     /// far for lists, so that each is written once.
@@ -1975,7 +1985,7 @@ fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
         Kind::U64 => "uint64_t ".to_string(),
         Kind::Bool => "bool ".to_string(),
         Kind::Str => "const char *".to_string(),
-        Kind::List(_) => "zeno_list *".to_string(),
+        Kind::List(_) | Kind::Table(_) => "zeno_list *".to_string(),
         Kind::Dict(..) => "zeno_dict *".to_string(),
         // A plain enum is a tag and its numbers, kept by value (77.3).
         Kind::Enum(name, true) => format!("z_{} ", ident(name)),
@@ -2080,8 +2090,9 @@ fn joined(a: &Kind, b: &Kind) -> Option<Kind> {
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
         Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
-        // Memory from `allocate` is not the collector's.
-        Kind::Pointer(_) | Kind::Register(_) => false,
+        // Memory from `allocate` is not the collector's, nor is a table
+        // in the program's read-only data (83.2).
+        Kind::Pointer(_) | Kind::Register(_) | Kind::Table(_) => false,
         // Nor is what C gave.
         Kind::CPointer(_) | Kind::CLibrary(_) => false,
         Kind::Optional(inner) => holds_pointer(inner),
@@ -2235,7 +2246,7 @@ fn key(kind: &Kind) -> String {
         Kind::Str => "str".to_string(),
         Kind::None => "none".to_string(),
         Kind::Quantity(unit) => format!("in_{unit}"),
-        Kind::List(item) => format!("list_{}", key(item)),
+        Kind::List(item) | Kind::Table(item) => format!("list_{}", key(item)),
         Kind::Dict(keys, values) => format!("dict_{}_{}", key(keys), key(values)),
         Kind::Class(name) | Kind::Enum(name, _) => ident(name),
         Kind::Optional(inner) => format!("opt_{}", key(inner)),
@@ -2261,7 +2272,7 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
         Kind::Float | Kind::F32 | Kind::Quantity(_) => "f",
         Kind::Bool => "b",
         Kind::Str => "s",
-        Kind::List(_)
+        Kind::List(_) | Kind::Table(_)
         | Kind::Dict(..)
         | Kind::Class(_)
         | Kind::Enum(_, false)
@@ -2320,7 +2331,7 @@ fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
         Kind::U64 => format!("((uint64_t){slot}.i)"),
         Kind::Bool => format!("{slot}.b"),
         Kind::Str => format!("{slot}.s"),
-        Kind::List(_)
+        Kind::List(_) | Kind::Table(_)
         | Kind::Dict(..)
         | Kind::Class(_)
         | Kind::Enum(_, false)
@@ -3107,6 +3118,114 @@ impl Emitter<'_> {
     }
 
     /// Add a C function to the output: its first line, and its body.
+    /// A list written out of more than 32 numbers the compiler knows: a
+    /// row of constant data, and one copy of it into a new list (decision
+    /// 83.1). Handed to a function one by one, each item would take 8
+    /// bytes of the stack and the code to put it there. None where the
+    /// kind of item is not one a row holds; the list is then built as
+    /// any other.
+    fn long_list(&mut self, expr: &Expr, numbers: &[crate::known::Known]) -> Option<Val> {
+        use crate::known::Known;
+        let item = if self.types.makes_bytes(expr) {
+            Kind::Byte
+        } else if let Some(wanted) = self.types.items(expr) {
+            disown(wanted.clone()).0
+        } else if numbers.iter().all(|n| matches!(n, Known::Int(_))) {
+            Kind::Int
+        } else if numbers.iter().all(|n| matches!(n, Known::Bool(_))) {
+            Kind::Bool
+        } else if numbers.iter().all(|n| matches!(n, Known::Int(_) | Known::Real(_))) {
+            Kind::Float
+        } else {
+            return None;
+        };
+        let name = self.data_row(&item, numbers)?;
+        let count = numbers.len();
+        let (from, piece) = match item {
+            Kind::Byte => ("zeno_bytes_from", "ZENO_BYTES_FROM"),
+            _ => ("zeno_list_from", "ZENO_LIST_FROM"),
+        };
+        self.uses_piece(piece);
+        let mut val = Val::plain(format!("{from}({name}, {count})"), Kind::List(Box::new(item)));
+        val.made = true;
+        Some(val)
+    }
+
+    /// The numbers of a list as a row of read-only data, each as an item
+    /// of this kind holds it: bytes for a list of `u8`, slots for the
+    /// rest. Its name, or `None` for a kind of item no row is written for.
+    fn data_row(&mut self, item: &Kind, numbers: &[crate::known::Known]) -> Option<String> {
+        use crate::known::Known;
+        let real = |n: &Known| match n {
+            Known::Int(n) => Some(*n as f64),
+            Known::Real(x) => Some(*x),
+            Known::Bool(_) => None,
+        };
+        let cells: Vec<String> = match item {
+            Kind::Byte => numbers.iter().map(|n| match n {
+                Known::Int(n) if (0..=255).contains(n) => Some(n.to_string()),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            // A u64 is kept as the int with its bits.
+            Kind::Int | Kind::U64 => numbers.iter().map(|n| match n {
+                Known::Int(i64::MIN) => Some("{.i = INT64_MIN}".to_string()),
+                Known::Int(n) => Some(format!("{{.i = INT64_C({n})}}")),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            Kind::Float => numbers.iter().map(|n| real(n).map(|x| format!("{{.f = {x:?}}}"))).collect::<Option<_>>()?,
+            // A list of f32s holds doubles, each rounded to an f32.
+            Kind::F32 => numbers.iter().map(|n| real(n).map(|x| format!("{{.f = {:?}}}", f64::from(x as f32)))).collect::<Option<_>>()?,
+            Kind::Bool => numbers.iter().map(|n| match n {
+                Known::Bool(b) => Some(format!("{{.b = {b}}}")),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            _ => return None,
+        };
+        let name = format!("zeno_data_{}", self.data);
+        self.data += 1;
+        let count = numbers.len();
+        let row = if *item == Kind::Byte { "uint8_t" } else { "zeno_slot" };
+        let mut text = format!("static const {row} {name}[{count}] = {{");
+        for (index, cell) in cells.iter().enumerate() {
+            text += if index % 16 == 0 { "\n    " } else { " " };
+            text += cell;
+            text.push(',');
+        }
+        text += "\n};";
+        self.globals.push(text);
+        Some(name)
+    }
+
+    /// `const small: table[u8] = [...]` at the top of a file (83.2): its
+    /// items and the list that holds them are both read-only data, which
+    /// a board keeps in flash. Nothing is written into `main`, and the
+    /// name stands for the address of the list.
+    fn table(&mut self, name: &str, item: &Kind, numbers: &[crate::known::Known], span: Span) -> Result<(), Error> {
+        let count = numbers.len();
+        let items = match count {
+            0 => "NULL".to_string(),
+            _ => match self.data_row(item, numbers) {
+                Some(row) => format!("(zeno_slot *){row}"),
+                None => return Err(cannot(format!("a table of {}", c_type(item, span)?.trim_end()), span)),
+            },
+        };
+        let header = format!("zeno_table_{}", self.data);
+        self.data += 1;
+        self.globals.push(format!("static const zeno_list {header} = {{{count}, {count}, {items}}};"));
+        let variable = Variable {
+            c_name: format!("((zeno_list *)&{header})"),
+            kind: Kind::Table(Box::new(item.clone())),
+            mutable: false,
+            boxed: None,
+            used: Cell::new(false),
+            owner: false,
+            looks: false,
+            inner: None,
+        };
+        self.scopes.last_mut().expect("there is always a scope").insert(name.to_string(), variable);
+        Ok(())
+    }
+
     fn helper(&mut self, first_line: String, body: String) {
         self.prototypes.push(format!("{first_line};"));
         self.definitions.push(format!("{first_line} {{\n{body}}}\n"));
@@ -4103,6 +4222,13 @@ impl Emitter<'_> {
             // did not read.
             StmtKind::Scoped { name, body } => {
                 self.scoped(name, body, span, &mut |this| body.iter().try_for_each(|statement| this.stmt(statement)))?
+            }
+            StmtKind::Const { name, ty: Some(ty), .. } if self.types.tables.contains_key(&(span.file(), span.line, span.col)) => {
+                let numbers = self.types.tables[&(span.file(), span.line, span.col)].clone();
+                match self.kind_of_type(ty) {
+                    Some(Kind::Table(item)) => self.table(name, &item, &numbers, span)?,
+                    _ => return Err(cannot("this table", span)),
+                }
             }
             StmtKind::Let { name, ty, value, .. } | StmtKind::Const { name, ty, value } => {
                 let mutable = matches!(statement.kind, StmtKind::Let { mutable: true, .. });
@@ -6285,6 +6411,13 @@ impl Emitter<'_> {
                 Ok(self.lend(val))
             }
             ExprKind::List(items) => {
+                // A long list of numbers the compiler knows is copied
+                // from constant data (83.1).
+                if let Some(numbers) = crate::known::long_list(items) {
+                    if let Some(val) = self.long_list(expr, &numbers) {
+                        return Ok(val);
+                    }
+                }
                 // The items, left to right, as `sequence` would work
                 // them out. One that has an owner of its own has left
                 // that owner and not yet reached the list. In a firmware
@@ -6475,6 +6608,10 @@ impl Emitter<'_> {
     /// kind.
     fn coerce(&mut self, val: Val, to: &Kind, span: Span) -> Result<Val, Error> {
         if val.kind == *to {
+            return Ok(val);
+        }
+        // A table read is a list, and goes where a table is kept (83.2).
+        if matches!((&val.kind, to), (Kind::List(from), Kind::Table(item)) if from == item) {
             return Ok(val);
         }
         // An empty list becomes a list of whatever this place holds.
@@ -9243,8 +9380,8 @@ impl Emitter<'_> {
             Kind::Register(_) => format!("zeno_str_register({})", val.code),
             Kind::Quantity(unit) => format!("zeno_str_quantity({}, {})", val.code, c_string(unit)),
             Kind::Class(name) | Kind::Enum(name, _) => format!("zeno_show_{}({})", ident(name), val.code),
-            Kind::List(item) if **item == Kind::Byte => format!("zeno_bytes_str({})", val.code),
-            Kind::List(item) => format!("zeno_list_str({}, {})", val.code, self.repr_adapter(item, span)?),
+            Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => format!("zeno_bytes_str({})", val.code),
+            Kind::List(item) | Kind::Table(item) => format!("zeno_list_str({}, {})", val.code, self.repr_adapter(item, span)?),
             Kind::Byte => format!("zeno_str_int({})", val.code),
             Kind::Dict(_, value) if !plain_value(value) && !matches!(**value, Kind::Other(_)) => {
                 format!("zeno_dict_str_with({}, {})", val.code, self.repr_adapter(value, span)?)
@@ -9285,8 +9422,8 @@ impl Emitter<'_> {
             Kind::CLibrary(_) => "true".to_string(),
             Kind::Str => format!("(strcmp({a}, {b}) == 0)"),
             Kind::Class(name) | Kind::Enum(name, _) => format!("zeno_same_{}({a}, {b})", ident(name)),
-            Kind::List(item) if **item == Kind::Byte => format!("zeno_bytes_eq({a}, {b})"),
-            Kind::List(item) => format!("zeno_list_eq({a}, {b}, {})", self.eq_adapter(item, span)?),
+            Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => format!("zeno_bytes_eq({a}, {b})"),
+            Kind::List(item) | Kind::Table(item) => format!("zeno_list_eq({a}, {b}, {})", self.eq_adapter(item, span)?),
             Kind::Dict(_, value) if !plain_value(value) && !matches!(**value, Kind::Other(_)) => {
                 format!("zeno_dict_eq_with({a}, {b}, {})", self.eq_adapter(value, span)?)
             }
@@ -23690,7 +23827,7 @@ print("done")
         assert_eq!(
             interpreted(SPI_BUS),
             "SPI(0) 0 3 false\nspi 0: 40 00 00 00 00 95, back ff ff ff ff ff ff\n[255, 255, 255, 255, 255, 255]\n\
-             spi 0: 01 02\nspi 0: 3 bytes of ff, back ff ff ff\nspi 0: 0 bytes of ff, back nothing\n[255, 255, 255] []\n\
+             spi 0: 01 02\nspi 0: 3 bytes of ff, back ff ff ff\nspi 0: nothing, back nothing\n[255, 255, 255] []\n\
              spi 0: nothing, back nothing\n[]\nspi 3: 1 byte of ff, back ff\n[255]\n\
              spi 1: 2 bytes of ff, back ff ff\nspi 1: 07, back ff\n[255, 255] [255]\n\
              spi 0: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f and 4 more, back ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff and 4 more\n\
@@ -23831,6 +23968,35 @@ print("done")
             assert_eq!(said.matches("error:").count(), 1, "{said}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A table is read-only data (83.2): its items and its list are both
+    /// `static const`, nothing is built in `main`, and a list of more than
+    /// 32 known numbers is copied from such a row (83.1), in C and in the
+    /// IR alike. A list of 32 is built as before.
+    #[test]
+    fn a_table_and_a_long_list_are_read_only_data() {
+        let numbers: Vec<String> = (0..40).map(|n| n.to_string()).collect();
+        let source = format!(
+            "const glyphs: table[u8] = [1, 2, 3]\nconst gains: table[float] = [0.5]\n\
+             let long: list[u8] = [{0}]\nlet ints = [{0}]\nlet short = [{1}]\nprint(glyphs, gains, sum(long), sum(ints), len(short))\n",
+            numbers.join(", "),
+            numbers[..32].join(", ")
+        );
+        let c = compile(&source).unwrap();
+        assert!(c.contains("static const uint8_t zeno_data_0[3] = {\n    1, 2, 3,\n};"), "{c}");
+        assert!(c.contains("static const zeno_list zeno_table_1 = {3, 3, (zeno_slot *)zeno_data_0};"), "{c}");
+        assert!(c.contains("static const zeno_slot zeno_data_2[1] = {\n    {.f = 0.5},\n};"), "{c}");
+        assert!(c.contains("zeno_bytes_from(zeno_data_4, 40)") && c.contains("zeno_list_from(zeno_data_5, 40)"), "{c}");
+        assert!(c.contains("zeno_bytes_of(") || c.contains("zeno_list_of("), "the short list is built as before:\n{c}");
+        assert!(!c.contains("z_glyphs") && !c.contains("z_gains"), "a table is no variable:\n{c}");
+        let ir = crate::emit_llvm::tests::compile(&source).unwrap();
+        assert!(ir.contains("@zeno.data.0 = private unnamed_addr constant [3 x i8] [i8 1, i8 2, i8 3]"), "{ir}");
+        assert!(ir.contains("@zeno.table.1 = private unnamed_addr constant { i64, i64, ptr } { i64 3, i64 3, ptr @zeno.data.0 }"), "{ir}");
+        assert!(ir.contains("call ptr @zeno_bytes_from(ptr @zeno.data.4, i64 40)"), "{ir}");
+        assert_eq!(interpreted(&source), "[1, 2, 3] [0.5] 780 780 32\n");
+        same_as_interpreter("tables-data", &source);
+        no_collector_as_interpreter("tables-data", &source);
     }
 
     /// `==` and `!=` between a list and a list that may be `none` (82.8):

@@ -130,6 +130,9 @@ that the padding need not be said where an object is made.
 | `X.from_number(n)` | for the same sizes: an `X` |
 | `x.set_bytes(bytes)` | writes the bytes into `x`, where it is: `true`, or `false` and nothing changed when the list is not exactly `X.size` long (0.19.0) |
 
+`from_bytes` and `set_bytes` read the bytes and never change them, so
+they take a `table[u8]` too ([`tables.md`](tables.md)).
+
 What `bytes()` gives is a `list[u8]` like any other, so it goes
 straight to `files.write_bytes` or a serial port. A `list[u8, N]`
 field is copied in and out, never shared. With no collector the list

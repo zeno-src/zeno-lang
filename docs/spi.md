@@ -55,7 +55,7 @@ frequency in any unit (`400 kHz`, `10 MHz`). It gives an `SPI` in mode
 
 | Write | Does |
 |---|---|
-| `bus.transfer(bytes)` | sends a `list[u8]`, and gives the bytes that came back, as many |
+| `bus.transfer(bytes)` | sends a `list[u8]` (or a `table[u8]`, [`tables.md`](tables.md)), and gives the bytes that came back, as many |
 | `bus.write(bytes)` | sends them, and lets what came back go |
 | `bus.read(count)` | sends `count` bytes of 255 and gives what came back |
 
@@ -80,6 +80,9 @@ spi 0: 40 00 00 00 00 95, back ff ff ff ff ff ff
 spi 0: 01 02
 spi 0: 3 bytes of ff, back ff ff ff
 ```
+
+A call that sends nothing (`transfer([])`, `read(0)`) prints
+`spi 0: nothing, back nothing`.
 
 ## A device on the bench
 

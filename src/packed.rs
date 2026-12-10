@@ -264,7 +264,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool) -> Made {
 
     // ---- at: the object whose bytes begin at `at` in `b`. The caller
     // knows there are enough.
-    let _ = writeln!(text, "function {at}(b: list[u8], at: int) -> {class} {{");
+    let _ = writeln!(text, "function {at}(b: read_only[u8], at: int) -> {class} {{");
     let mut made_fields = Vec::new();
     for (index, (name, part)) in layout.fields.iter().enumerate() {
         let local = format!("v{index}");
@@ -322,7 +322,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool) -> Made {
     // ---- from_bytes: an object, or none for a list of another length.
     let _ = writeln!(
         text,
-        "function {from_bytes}(b: list[u8]) -> {class} or none {{\n    if len(b) != {size} {{\n        return none\n    }}\n    return {at}(b, 0)\n}}"
+        "function {from_bytes}(bytes: read_only[u8]) -> {class} or none {{\n    if len(bytes) != {size} {{\n        return none\n    }}\n    return {at}(bytes, 0)\n}}"
     );
 
     // ---- number and from_number, for 8, 16, 32 or 64 bits.
@@ -342,7 +342,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool) -> Made {
     if set_bytes {
         let _ = writeln!(
             methods,
-            "    function set_bytes(self, bytes: list[u8]) -> bool {{\n        if len(bytes) != {size} {{\n            return false\n        }}\n        let v = {at}(bytes, 0)"
+            "    function set_bytes(self, bytes: read_only[u8]) -> bool {{\n        if len(bytes) != {size} {{\n            return false\n        }}\n        let v = {at}(bytes, 0)"
         );
         for (name, part) in &layout.fields {
             match part {

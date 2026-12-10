@@ -77,7 +77,8 @@ pub fn spi_line(bus: i64, sent: &[u8], read: bool, back: Option<&[u8]>) -> Strin
         }
         text
     };
-    let mut line = match read {
+    // A read of nothing is shown as a transfer of nothing.
+    let mut line = match read && !sent.is_empty() {
         true => format!("spi {bus}: {} {} of ff", sent.len(), bytes(sent.len() as i64)),
         false => format!("spi {bus}:{}", shown(sent)),
     };

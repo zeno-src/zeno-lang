@@ -1,0 +1,41 @@
+# A supply's three readings on the OLED display of the LM3S6965
+# evaluation board, in two fonts kept as tables (docs/tables.md).
+#
+#     zeno run examples/display/main.zeno
+#     zeno test examples/display
+#     zeno build --board boards/lm3s6965evb examples/display/main.zeno
+#
+# The simulated board prints each transfer of the bus. QEMU's
+# lm3s6965evb has the display on its SSI0; `tools/board.py` reads its
+# screen back and compares it with `screen.expected`. The program waits
+# for ever after the line `drawn`, as firmware does.
+from board import pin
+import display
+
+# The card on the same bus is let go. (QEMU's display listens while
+# the card's select is high; the board's own listens to pin 3.)
+let card = pin(24)
+card.on()
+let screen = display.start(0, pin(3), pin(23))
+let small = display.small()
+let big = display.big()
+
+function reading(y: int, name: str, value: float, unit: str, full: float) {
+    display.box(screen, 0, y, 128, 15, 0)
+    display.text(screen, small, 0, y + 7, name, 10)
+    let after = display.text(screen, big, 8, y, f"{value:5.2f}", 15)
+    display.text(screen, small, after + 1, y + 7, unit, 10)
+    display.box(screen, 84, y + 4, 44, 7, 3)
+    display.box(screen, 85, y + 5, int(42.0 * value / full), 5, 12)
+    display.show(screen, y, y + 15)
+}
+
+display.text(screen, small, 31, 0, "Zeno supply", 15)
+display.box(screen, 0, 9, 128, 1, 8)
+display.show(screen, 0, 64)
+reading(13, "U", 12.5, "V", 15.0)
+reading(30, "I", 3.2, "A", 5.0)
+reading(47, "T", 41.75, "C", 85.0)
+print("drawn")
+while true {
+}
