@@ -43,8 +43,9 @@ each write, and says `taken`.
 The board keeps the bytes that come while the keeper writes: its UART's
 receive interrupt fills a ring of 256 for each port
 ([`serial.md`](serial.md#on-a-board)). Before 0.27 the board held one
-byte and the program took one a pass: 5,000 bytes took 9 s on QEMU, and
-a real chip would have lost most of them.
+byte, and the program took one each time its loop came round, whatever
+the baud asked: on QEMU a transfer crawled, and a real chip would have
+lost most of the bytes.
 
 ## The image, and the note
 

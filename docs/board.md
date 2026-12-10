@@ -341,8 +341,10 @@ one error:
 ```
 
 What the program printed is sent before the function is called.
-`boards/lm3s6965evb` waits until every UART has sent its last byte, then
-asks the processor for a reset (the register at `0xE000ED0C`). A board
+`boards/lm3s6965evb` waits until every UART whose clock is on has sent
+its last byte (on the chip, reading a UART whose clock is off is a bus
+fault), then asks the processor for a reset (the register at
+`0xE000ED0C`). A board
 without a header of its own, such as `boards/qemu-cortex-m3`, runs the
 simulated board on the chip, and has one life there too.
 [`examples/update/`](../examples/update/) restarts once it has kept an
