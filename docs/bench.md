@@ -98,7 +98,8 @@ A bite is when the time without a feed reaches the watchdog's time, so
 the clock moving past five of them in one step is five bites. A guard
 that feeds a 400 ms watchdog every 400 ms is bitten, as on a chip: feed
 it well inside its time. `bench.reset()` leaves the watchdog as it is,
-since the program started it.
+since the program started it. [`examples/guard/`](../examples/guard/)
+tests a guard this way ([`guard.md`](guard.md)).
 
 ## A test with a model of the plant
 

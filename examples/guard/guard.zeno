@@ -1,0 +1,68 @@
+# A pump's controller that must not hang. The work runs every 10 ms and
+# says that it ran; a guard feeds the watchdog every 100 ms, but only
+# when the work has run since the last feed. If the work stops, the
+# watchdog starts the board again within 400 ms, and the next life
+# finds the mark the last one left in storage: it knows it was the
+# watchdog, and keeps the pump off until it is told otherwise.
+import tasks
+from board import led, storage, watchdog
+
+const RUNNING = 0xD06
+
+packed class Notes low first {
+    mark: u16
+    lives: u16
+    bites: u16
+}
+
+let kept = storage(6)
+let notes = Notes(mark=u16(0), lives=u16(0), bites=u16(0))
+var worked = false
+var passes = 0
+var pump = false
+
+# The work: every 10 ms.
+function work() {
+    passes += 1
+    worked = true
+}
+
+# Feeds the watchdog only when the work has run since the last feed.
+let dog = watchdog(400 ms)
+
+function guard() {
+    if worked {
+        worked = false
+        dog.feed()
+    }
+}
+
+let working = tasks.every(10 ms, work)
+let guarding = tasks.every(100 ms, guard)
+
+# What the last life left: was it stopped in order, or did the watchdog
+# end it?
+function begin() {
+    let old = kept.read(0, 6)
+    if old != [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF] {
+        notes.set_bytes(old)
+    }
+    notes.lives = u16(notes.lives + 1)
+    if notes.mark == RUNNING {
+        notes.bites = u16(notes.bites + 1)
+        pump = false
+        print(f"life {notes.lives}: the watchdog started me, {notes.bites} so far; the pump stays off")
+    } else {
+        pump = true
+        led.on()
+        print(f"life {notes.lives}: started in order")
+    }
+    notes.mark = u16(RUNNING)
+    kept.write(0, notes.bytes())
+}
+
+# Before a stop or a restart in order: the next life starts the pump.
+function leave() {
+    notes.mark = u16(0)
+    kept.write(0, notes.bytes())
+}

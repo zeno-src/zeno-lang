@@ -24846,3 +24846,24 @@ clock is the bench's, so this is exact.
   bench counts the bites where it moves, in one place, in the
   interpreter and in C.
 
+### 88.4 The example: `examples/guard/`
+
+The trial with the watchdog's own words: `guard.zeno` (the watchdog,
+the work and the guard, and the notes in storage), `main.zeno` (the
+firmware, with the commands on UART1) and `tests.zeno` (four tests on
+the bench), with `docs/guard.md`.
+
+- **The tests' counts are exact**, worked out from the loop's
+  arithmetic and confirmed by running: 200 passes of the work with no
+  bite; with the work stopped 5 bites in two seconds, then 0 and 0;
+  with the guard stopped 5, then 0. The tests share one clock and the
+  file's state, and the watchdog starts at 0 when the file is read.
+- **On a computer `main.zeno` stops when what is typed ends**, so that
+  `zeno run` and the tests of every example end; on the board a UART
+  never ends.
+- **`tools/board.py` runs it on QEMU** with UART1 on a socket, and
+  sends each life its command once it has reported its work twice, not
+  at fixed times: four lives, two begun by the watchdog, and each bite
+  at least 300 ms after the work hung (the last feed was at most
+  100 ms before). On both QEMUs.
+
