@@ -24139,3 +24139,30 @@ part of a list given without a copy (`bus.write(frame.slice(a, b))`
 copies it, and works); a board's built-in as a value in a build; the
 line of an error raised inside a library part; `zeno convert` writing
 C's `static const` arrays as tables.
+
+## 84. The logger: bytes in a call, a bus that keeps its way, text as bytes
+
+Part N, [`plan-logger.md`](plan-logger.md) ("Ruled, 2026-12-10
+08:30Z"), from the builder's answers in `answers-part-n.md`. Version
+0.24.0. Found by a temperature logger on the LM3S6965: a TMP105 and a
+DS1338 on I2C, an SD card and the display on SSI0, each from its own
+example. The page is [`logger.md`](logger.md).
+
+### 84.1 A list written out for a built-in's bytes (a fault)
+
+`bus.write(0x68, [0, digits(3)])` was refused ("should be list[u8], but
+this is list[int]") where `send([0, digits(3)])` to a function of the
+program taking a `list[u8]` was taken. A parameter tells a list written
+out what it is a list of before the list is looked at (2.8c); a
+built-in has no parameters, so only a list of written numbers adapted
+there. Now each built-in that wants bytes says so, in one table
+(`builtin_wants`), and the list is told the same way: the bytes of
+`port.write_bytes`, `storage.write`, an I2C bus's `write` and
+`write_read`, an SPI bus's `transfer` and `write`, `files.write_bytes`,
+and `xs.extend` on a list of a sized kind. An item that is not one is
+refused at the item, once, as for a parameter.
+
+Only refused programs change. `+` and `==` are left as they are: both
+are taken today, and `xs + [0, b]` on a `list[u8]` gives a `list[int]`,
+to which a program may append 300. `extend` is the way to add written
+bytes to a `list[u8]`.
