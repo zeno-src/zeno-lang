@@ -1,0 +1,92 @@
+# The logger's clock and its blocks for the card, on the bench: the
+# clock is a DS1338 of bytes in a row, as the bench keeps it. The card
+# itself is tried on the simulated board (tools/board.py), which has one.
+#
+#     zeno test examples/logger
+from board import i2c
+import bench
+import clock
+import logbook
+
+let bus = i2c(0, 100 kHz)
+
+# A clock that holds these seven registers, and the rest of its 64.
+function clock_at(registers: list[u8]) {
+    var bytes: list[u8] = registers.slice(0)
+    while len(bytes) < 64 {
+        bytes.append(0)
+    }
+    bench.i2c_device(0, clock.address, bytes)
+}
+
+# The clock's time as text, or "none" when it does not answer.
+function told() -> str {
+    let moment = clock.now(bus)
+    if moment is none {
+        return "none"
+    }
+    return clock.text(moment)
+}
+
+test "the clock reads its digits" {
+    clock_at([0x59, 0x07, 0x23, 4, 0x31, 0x12, 0x26])
+    assert told() == "2026-12-31 23:07:59"
+}
+
+test "a stopped clock and the 12-hour bit leave the numbers alone" {
+    clock_at([0x80 | 0x05, 0x00, 0x40 | 0x11, 1, 0x01, 0x01, 0x00])
+    assert told() == "2000-01-01 11:00:05"
+}
+
+test "set writes the digits from register 0" {
+    clock_at([])
+    assert clock.set(bus, clock.Moment(year=2026, month=12, day=10, hour=8, minute=45, second=30))
+    let held = bench.i2c_registers(0, clock.address)
+    assert held.slice(0, 7) == [0x30, 0x45, 0x08, 1, 0x10, 0x12, 0x26]
+    assert told() == "2026-12-10 08:45:30"
+}
+
+test "no clock, no time" {
+    bench.reset()
+    assert told() == "none"
+    assert not clock.set(bus, clock.Moment(year=2026, month=1, day=1, hour=0, minute=0, second=0))
+}
+
+test "the header says how many blocks follow" {
+    let first = logbook.header(3)
+    assert len(first) == logbook.block_size
+    assert first.slice(0, 8) == [0x5A, 0x4C, 0x4F, 0x47, 0, 0, 0, 3]
+    assert logbook.blocks_in(first) == 3
+}
+
+test "a card the logger did not write holds no blocks" {
+    var empty: list[u8] = []
+    while len(empty) < logbook.block_size {
+        empty.append(0)
+    }
+    assert logbook.blocks_in(empty) == 0
+}
+
+test "lines go into a block and come out again" {
+    var text: list[u8] = []
+    for line in ["2026-12-10 08:45:30 21.5", "2026-12-10 08:45:31 °C"] {
+        text.extend(f"{line}\n".bytes())
+    }
+    let block = logbook.filled(text)
+    assert len(block) == logbook.block_size
+    assert logbook.lines_in(block) == ["2026-12-10 08:45:30 21.5", "2026-12-10 08:45:31 °C"]
+}
+
+test "a line that is not text shows as a question mark" {
+    let block = logbook.filled([0x41, 10, 0xFF, 0xFE, 10, 0x42, 10])
+    assert logbook.lines_in(block) == ["A", "?", "B"]
+}
+
+test "room for a line" {
+    var text: list[u8] = []
+    while len(text) < logbook.block_size - 4 {
+        text.append(0x41)
+    }
+    assert logbook.room(text, [1, 2, 3, 4])
+    assert not logbook.room(text, [1, 2, 3, 4, 5])
+}

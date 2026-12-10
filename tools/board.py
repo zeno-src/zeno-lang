@@ -47,6 +47,11 @@ prints `drawn`, QEMU is asked for a picture of the screen (QMP's
 `screendump`), and its 128 x 64 points, a level from 0 to 15 each, are
 held to examples/display/screen.expected, one hex digit a point.
 
+There too the logger example (examples/logger/) runs with a TMP105 and a
+DS1338 on the I2C bus, an SD card image and the display on SSI0, the
+temperature set over QMP while it runs. Its 24 lines, the card's blocks
+and SSI0's mode once it has drawn are held (decision 84.5).
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -149,14 +154,20 @@ def on_board(binary, program):
 DISPLAY = targets.REPO / "examples" / "display"
 
 
-def screen_read(binary, scratch):
-    """Run the display example on QEMU until it prints `drawn`, and read
-    back its screen: (rows of 128 hex digits, or None, what went wrong)."""
-    sock, picture = scratch / "screen.sock", scratch / "screen.ppm"
+def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None):
+    """Run a program built for lm3s6965evb on QEMU, with these `devices`
+    (more words for QEMU), until it prints `until`; QMP is at hand the
+    whole time. `each_line(ask, count)` is called as each line comes, and
+    `at_end(ask)` once `until` is printed, with QEMU still running; what
+    it gives is given back. (what at_end gave, printed, what went wrong)."""
+    sock = scratch / "qmp.sock"
+    if sock.exists():
+        sock.unlink()
     qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-serial", "stdio",
-                             "-monitor", "none", "-semihosting", "-kernel", str(binary),
-                             "-qmp", f"unix:{sock},server=on,wait=off"],
+                             "-monitor", "none", "-semihosting", "-kernel", str(binary), "-S",
+                             "-qmp", f"unix:{sock},server=on,wait=off"] + devices,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    printed = b""
     try:
         talk = None
         for _ in range(100):  # QEMU makes the socket when it is ready
@@ -168,7 +179,7 @@ def screen_read(binary, scratch):
                 talk = None
                 time.sleep(0.05)
         if talk is None:
-            return None, "QEMU made no QMP socket"
+            return None, "", "QEMU made no QMP socket"
         lines = talk.makefile("rw")
         lines.readline()  # QEMU's greeting
 
@@ -181,28 +192,49 @@ def screen_read(binary, scratch):
                     return answer
 
         ask("qmp_capabilities")
-        printed = b""
+        # Started stopped (-S), so that what each_line sets is there first.
+        if each_line is not None:
+            each_line(ask, 0)
+        ask("cont")
         os.set_blocking(qemu.stdout.fileno(), False)
-        start = time.time()
-        while b"drawn" not in printed:
+        start, seen = time.time(), 0
+        while until.encode() not in printed:
             if qemu.poll() is not None or time.time() - start > LONGEST_ON_BOARD:
-                return None, "the program did not print `drawn`; it printed:\n" + printed.decode(errors="replace")
+                return None, printed.decode(errors="replace"), f"the program did not print `{until}`"
             more = qemu.stdout.read()
             if more:
                 printed += more
+                while each_line is not None and seen < printed.count(b"\n"):
+                    seen += 1
+                    each_line(ask, seen)
             else:
                 time.sleep(0.05)
-        answer = ask("screendump", filename=str(picture))
-        if "error" in answer:
-            return None, f"QEMU gave no picture: {answer['error']}"
+        return (at_end(ask) if at_end else None), printed.decode(errors="replace").replace("\r", ""), ""
     finally:
         qemu.kill()
         qemu.wait()
+
+
+def screen_of(picture):
+    """QEMU's picture of the SSD0323: rows of 128 hex digits, or None and why."""
     head, size, _, points = picture.read_bytes().split(b"\n", 3)
     if head != b"P6" or size.split() != [b"512", b"256"]:
         return None, f"QEMU's picture is not 512 x 256 points of P6: {head!r} {size!r}"
     # QEMU draws each point of the screen as 4 x 4 pixels, its level in red.
     return ["".join("%x" % (points[(y * 4 * 512 + x * 4) * 3] >> 4) for x in range(128)) for y in range(64)], ""
+
+
+def screen_read(binary, scratch):
+    """Run the display example on QEMU until it prints `drawn`, and read
+    back its screen: (rows of 128 hex digits, or None, what went wrong)."""
+    picture = scratch / "screen.ppm"
+    answer, printed, why = qemu_until(binary, scratch, [], "drawn",
+                                      at_end=lambda ask: ask("screendump", filename=str(picture)))
+    if answer is None:
+        return None, why + "; it printed:\n" + printed
+    if "error" in answer:
+        return None, f"QEMU gave no picture: {answer['error']}"
+    return screen_of(picture)
 
 
 def screen_check(scratch):
@@ -218,6 +250,66 @@ def screen_check(scratch):
     for number, (row, want) in enumerate(zip(rows, wanted)):
         if row != want:
             return f"row {number} of the screen differs:\n  drawn  {row}\n  wanted {want}"
+    return None
+
+
+LOGGER = targets.REPO / "examples" / "logger"
+# What the logger is given to read, in thousandths of a degree: the first
+# before it starts, the next after every fourth line it prints.
+TEMPERATURES = [21500, 22000, 22500, 23000, 23500, 24000]
+LOGGED = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,(-?\d+\.\d\d)")
+
+
+def logger_check(scratch):
+    """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
+    and the display (decision 84.5): None, or what is wrong. Held: 24 lines
+    of the right shape, with temperatures that were set, in order; the
+    card's block 0 and blocks of lines hold those same lines; and SSI0 is in
+    mode 3, the display's, once the screen is drawn after the card's last
+    block. No time of day is compared, and nothing waits a fixed time."""
+    program = targets.Program("examples/logger", LOGGER, "main.zeno")
+    binary, said = built(program, scratch / "logger", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    image = scratch / "logger-sd.img"
+    image.write_bytes(bytes(4 * 1024 * 1024))
+    devices = ["-device", "tmp105,id=thermometer,address=0x48", "-device", "ds1338,address=0x68",
+               "-rtc", "base=2026-12-10T08:15:00", "-drive", f"file={image},if=sd,format=raw"]
+    step = [0]
+
+    def each_line(ask, count):
+        if count % 4 == 0 and step[0] < len(TEMPERATURES):
+            ask("qom-set", path="/machine/peripheral/thermometer", property="temperature", value=TEMPERATURES[step[0]])
+            step[0] += 1
+
+    def at_end(ask):
+        return ask("human-monitor-command", **{"command-line": "xp /1wx 0x40008000"})
+
+    answer, printed, why = qemu_until(binary, scratch, devices, "done", each_line, at_end)
+    if answer is None:
+        return why + "; it printed:\n" + printed
+    lines = [line for line in printed.splitlines() if line.strip()]
+    if lines[:1] != ["an empty card"] or lines[-1:] != ["done"]:
+        return "it should begin with `an empty card` and end with `done`; it printed:\n" + printed
+    logged = lines[1:-1]
+    shapes = [LOGGED.fullmatch(line) for line in logged]
+    if len(logged) != 24 or not all(shapes):
+        return "24 lines of a time and a temperature were wanted; it printed:\n" + printed
+    read = [round(float(shape.group(1)) * 1000) for shape in shapes]
+    if read[0] != TEMPERATURES[0] or any(t not in TEMPERATURES for t in read) or read != sorted(read) or len(set(read)) < 2:
+        return f"the temperatures should be those set, in order, from the first: {read}"
+    card = image.read_bytes()
+    if card[:4] != b"ZLOG":
+        return f"block 0 of the card should begin with ZLOG: {card[:8]!r}"
+    blocks = int.from_bytes(card[4:8], "big")
+    held = b"".join(card[512 * n:512 * (n + 1)] for n in range(1, blocks + 1)).decode(errors="replace")
+    on_card = [line for line in held.split("\n") if line]
+    if on_card != logged:
+        return f"the card's {blocks} blocks should hold the lines printed; they hold:\n" + "\n".join(on_card)
+    words = answer.get("return", "").split()
+    format_ = int(words[-1], 16) if words else -1
+    if format_ < 0 or (format_ >> 6) & 3 != 3:
+        return f"SSI0 should be in mode 3 once the screen is drawn; its CR0 reads {answer}"
     return None
 
 
@@ -370,6 +462,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the screen of examples/display\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/logger"):
+        why = logger_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the logger: examples/logger logs 24 readings to the card, and draws in mode 3 after it")
+        else:
+            failed_any = True
+            print("\n  FAILED the logger of examples/logger\n    " + why.replace("\n", "\n    "))
     shutil.rmtree(scratch, ignore_errors=True)
     return 1 if failed_any else 0
 
