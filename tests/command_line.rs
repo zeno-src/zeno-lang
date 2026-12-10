@@ -249,8 +249,9 @@ fn bytecode_of_a_refused_program_says_why() {
 
 /// `zeno check --board` says what `zeno build --board` would say before
 /// the board's C compiler starts, and needs no compiler for the board
-/// (decision 86.3): the checker with no collector, what the C writer
-/// refuses, and a module the board's file says it lacks.
+/// (decision 86.3): the checker with no collector, and what the C writer
+/// refuses. A module the board's file says it lacks is the linker's to
+/// find, and only then said.
 #[test]
 fn check_with_a_board_says_what_the_build_would() {
     let keep = "import tasks\nclass Thing {\n    n: int\n}\ntask function t() {\n    let x = Thing(n=1)\n    wait 1 ms\n    print(x.n)\n}\nt()\ntasks.run()\n";
@@ -258,7 +259,9 @@ fn check_with_a_board_says_what_the_build_would() {
         "check-board",
         &[
             ("keep.zeno", keep),
-            ("files.zeno", "import files\nfiles.write(\"a.txt\", \"hi\")\n"),
+            ("files.zeno", "import files\nprint(\"x\")\n"),
+            ("unused.zeno", "import files\nfunction save() raises FileError {\n    files.write(\"a.txt\", \"x\")\n}\nprint(\"x\")\n"),
+            ("reached.zeno", "import files\nprint(files.exists(\"a.txt\"))\n"),
             ("bridge.zeno", "import python\nprint(1)\n"),
             ("odd/zeno.board", "compiler \"gcc\"\nlacks \"filez\"\n"),
         ],
@@ -266,7 +269,7 @@ fn check_with_a_board_says_what_the_build_would() {
     let boards = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards");
     let lm3s = boards.join("lm3s6965evb").to_string_lossy().into_owned();
     let plain = boards.join("qemu-cortex-m3").to_string_lossy().into_owned();
-    for file in ["keep.zeno", "files.zeno", "bridge.zeno"] {
+    for file in ["keep.zeno", "bridge.zeno"] {
         let (ok, checked) = zeno(&dir, &["check", "--board", &lm3s, file]);
         let (built_ok, built) = zeno(&dir, &["build", "--board", &lm3s, file]);
         assert!(!ok && !built_ok, "{file}: {checked}");
@@ -278,11 +281,31 @@ fn check_with_a_board_says_what_the_build_would() {
     let (_, checked) = zeno(&dir, &["check", "--board", &lm3s, "keep.zeno"]);
     let (_, no_collector) = zeno(&dir, &["check", "--no-collector", "keep.zeno"]);
     assert_eq!(checked, no_collector);
-    let (_, checked) = zeno(&dir, &["check", "--board", &lm3s, "files.zeno"]);
-    assert!(checked.contains("a build for this board cannot have `files`: line ") && checked.contains("says the board lacks it"), "{checked}");
-    // A board whose file does not say it lacks `files` builds it, as before.
-    let (ok, checked) = zeno(&dir, &["check", "--board", &plain, "files.zeno"]);
-    assert!(ok && checked == "No errors found.\n", "{checked}");
+    for board in [&lm3s, &plain] {
+        for file in ["files.zeno", "unused.zeno", "reached.zeno"] {
+            let (ok, checked) = zeno(&dir, &["check", "--board", board, file]);
+            assert!(ok && checked == "No errors found.\n", "{file}: {checked}");
+        }
+    }
+    // With the board's compiler, the two that never reach `files` build
+    // as before; the third stops at the linker, and the board's file says
+    // why, in place of a bug of Zeno's.
+    if Command::new("arm-none-eabi-gcc").arg("--version").output().is_ok() {
+        for file in ["files.zeno", "unused.zeno"] {
+            let (ok, built) = zeno(&dir, &["build", "--board", &lm3s, file]);
+            assert!(ok, "{file}: {built}");
+            let elf = dir.join(file.replace(".zeno", ".elf"));
+            let ran = Command::new("qemu-system-arm").args(["-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel"]).arg(&elf).output();
+            if let Ok(ran) = ran {
+                assert_eq!(String::from_utf8_lossy(&ran.stdout).replace('\r', "").trim(), "x", "{file}");
+            }
+        }
+        let (ok, built) = zeno(&dir, &["build", "--board", &lm3s, "reached.zeno"]);
+        assert!(!ok, "{built}");
+        assert!(built.contains("this board has nothing under `files`, which is why the link stopped: line "), "{built}");
+        assert!(built.contains("says the board lacks it") && !built.contains("a bug in Zeno"), "{built}");
+        assert!(built.contains("reached.zeno:1:1"), "{built}");
+    }
     let (ok, checked) = zeno(&dir, &["check", "--board", "odd", "files.zeno"]);
     assert!(!ok && checked.contains("`lacks` names modules of Zeno's library") && checked.contains("`filez` is not one"), "{checked}");
     let (ok, said) = zeno(&dir, &["run", "--board", &plain, "files.zeno"]);

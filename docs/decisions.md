@@ -24507,18 +24507,32 @@ failed at the linker, not at a message of Zeno's: `files` on
 `FileError` at run, and must go on doing so: only refused programs
 change. Whether a board's C has `_open` is not known until it is
 linked, so it is the board's file that says it: a new line,
-`lacks "files"` (one or more modules of the library), and a build for
-the board, `zeno test --build --board` and `zeno check --board` refuse
-each such module at the program's first `import` of it, in the bench's
-shape: "a build for this board cannot have `files`: line 39 of
-`boards/lm3s6965evb/zeno.board` says the board lacks it. Keep what uses
-`files` in a program for a computer". A name after `lacks` that is no
-module of the library is a mistake in the board's file, said with its
-others. `boards/lm3s6965evb` says `lacks "files"`; qemu-cortex-m3 and a
-board file without the line are what they were. json and the bridges
-to other languages were already refused by `check --no-collector`, with
-their reasons, so they need no line. A board of a branch not yet on
-main (the UNO Q's) adds the line itself if its board needs it.
+`lacks "files"` (one or more modules of the library). A name after
+`lacks` that is no module of the library is a mistake in the board's
+file, said with its others.
+
+Nor can anything be refused before the linker. On the lm3s,
+`import files` with nothing of it called builds and runs, and so does a
+function that calls `files.write` and is never called: Zeno writes the
+C of the module either way, and the board's `--gc-sections` drops what
+is never reached. Only a program that reaches it stops at the linker,
+and only the linker knows which program that is. A first build of this
+row refused all three at the import, which broke two programs that
+build and run today; it was found by trying, and taken back. So: a
+build for the board and `zeno test --build --board` refuse nothing at
+the import. When the board's link fails and the program imports a
+module the board lacks, Zeno says, after the linker's own words, "this
+board has nothing under `files`, which is why the link stopped: line 39
+of `boards/lm3s6965evb/zeno.board` says the board lacks it. Keep what
+calls `files` in a program for a computer", at the program's first
+`import` of it, in place of "that is a bug in Zeno". `zeno check
+--board` says nothing about a lacked module, as it says nothing about
+the size or a library of C. `boards/lm3s6965evb` says `lacks "files"`;
+qemu-cortex-m3 and a board file without the line are what they were.
+json and the bridges to other languages were already refused by `check
+--no-collector`, with their reasons, so they need no line. A board of a
+branch not yet on main (the UNO Q's) adds the line itself if its board needs
+it.
 
 ### 86.4 The example: `examples/meter/`
 

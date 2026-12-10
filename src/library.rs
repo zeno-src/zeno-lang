@@ -105,18 +105,18 @@ pub fn refused_on_a_board(program: &crate::ast::Program) -> Option<crate::error:
     )
 }
 
-/// The mistakes of a build for a board whose `zeno.board` says it lacks
-/// a module the program imports (`lacks "files"`, decision 86.3): one for
-/// each, at the program's first `import` of it. `file` is the board's
-/// file as it is shown.
+/// What a build for a board whose `zeno.board` says it lacks a module
+/// the program imports (`lacks "files"`, decision 86.3) says when the
+/// board's link fails: one for each, at the program's first `import` of
+/// it. `file` is the board's file as it is shown.
 pub fn lacked_on_a_board(program: &crate::ast::Program, lacks: &[(String, usize)], file: &str) -> Vec<crate::error::Error> {
     let mut errors = Vec::new();
     for (module, line) in lacks {
         let Some(at) = imported_at(program, module) else { continue };
         errors.push(crate::error::Error::new(
             format!(
-                "a build for this board cannot have `{module}`: line {line} of `{file}` says the board lacks it. \
-                 Keep what uses `{module}` in a program for a computer"
+                "this board has nothing under `{module}`, which is why the link stopped: line {line} of `{file}` \
+                 says the board lacks it. Keep what calls `{module}` in a program for a computer"
             ),
             at,
         ));

@@ -562,15 +562,12 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         Some(folder) => Some((folder.as_str(), read_board(folder)?)),
         None => None,
     };
-    if let Some((folder, board)) = &board {
-        let refused = refused_on(&program, folder, board);
-        if !refused.is_empty() {
-            refused.iter().for_each(|error| report(&files, error));
-            let s = if refused.len() == 1 { "" } else { "s" };
-            eprintln!("{} error{s} found. No test of {path} was run.", refused.len());
-            return None;
-        }
+    if let Some(error) = library::refused_on_a_board(&program).filter(|_| board.is_some()) {
+        report(&files, &error);
+        eprintln!("1 error found. No test of {path} was run.");
+        return None;
     }
+    let lacked = board.as_ref().map(|(folder, board)| lacked_on(&program, folder, board)).unwrap_or_default();
     let built = test_build::TestBuild {
         tests: tests.clone(),
         sources: files.iter().map(|file| file.source.clone()).collect(),
@@ -614,7 +611,7 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         before.extend(how.defines.iter().cloned());
         let libraries = declared.iter().filter(|word| !word.starts_with("-Wl,-rpath,")).cloned();
         let after: Vec<String> = libraries.chain(emit_c::LIBRARIES.iter().map(|library| library.to_string())).collect();
-        build_for_board(folder, board, &format!("{name}.elf"), &c_file, &before, &after)?;
+        build_for_board(folder, board, &format!("{name}.elf"), &c_file, &before, &after, &|| say_lacked(&files, &lacked))?;
         return Some(Tally { tests: 0, failed: 0 });
     }
 
@@ -825,12 +822,15 @@ fn check_built(path: &str, kind: emit_c::Build) -> Option<()> {
 /// say, up to where the board's C compiler would start (decision 86.3):
 /// a mistake in the board's folder, `bench` refused, the checker with no
 /// collector, and what the C writer refuses for a board. No compiler for
-/// the board is needed.
+/// the board is needed, and what only it finds is not said: the size, a
+/// library of C, a module the board lacks.
 fn check_board(path: &str, folder: &str, kind: emit_c::Build, options: emit_c::Options) -> Option<()> {
     let board = read_board(folder)?;
     let options = emit_c::Options { board_prints: true, board_header: board.header.is_some(), ..options };
     let (files, program) = load(path)?;
-    let mut errors = refused_on(&program, folder, &board);
+    // A module the board's file says it lacks is not said: only the
+    // board's linker knows whether the program reaches it (86.3).
+    let mut errors: Vec<error::Error> = library::refused_on_a_board(&program).into_iter().collect();
     if errors.is_empty() {
         let (program, found, types) = checker::checked(program.without_tests(), kind.rules());
         errors = found;
@@ -967,15 +967,12 @@ fn build(
     // always checks in strict mode. A build with no collector also
     // checks that every list and object has one owner.
     let (files, program) = load(path)?;
-    if let Some((folder, board)) = &board {
-        let refused = refused_on(&program, folder, board);
-        if !refused.is_empty() {
-            refused.iter().for_each(|error| report(&files, error));
-            let s = if refused.len() == 1 { "" } else { "s" };
-            eprintln!("{} error{s} found. Nothing was built.", refused.len());
-            return None;
-        }
+    if let Some(error) = library::refused_on_a_board(&program).filter(|_| board.is_some()) {
+        report(&files, &error);
+        eprintln!("1 error found. Nothing was built.");
+        return None;
     }
+    let lacked = board.as_ref().map(|(folder, board)| lacked_on(&program, folder, board)).unwrap_or_default();
     let (program, errors, types) = checker::checked(program.without_tests(), kind.rules());
     for error in &errors {
         report(&files, error);
@@ -1035,7 +1032,7 @@ fn build(
         // A chip has no loader to be told where a library is.
         let libraries = declared.iter().filter(|word| !word.starts_with("-Wl,-rpath,")).cloned();
         let after: Vec<String> = libraries.chain(emit_c::LIBRARIES.iter().map(|library| library.to_string())).collect();
-        return build_for_board(folder, board, &program_file, &c_file, &before, &after);
+        return build_for_board(folder, board, &program_file, &c_file, &before, &after, &|| say_lacked(&files, &lacked));
     }
 
     // `CC` is the usual way to say which C compiler to use. With no
@@ -1099,17 +1096,23 @@ fn build(
     None
 }
 
-/// The `zeno.board` of the folder `--board` names, or `None` after
-/// saying what is wrong with it.
-/// What a build for a board refuses before the checker: `bench`, and
-/// each module the board's file says it lacks (86.3).
-fn refused_on(program: &ast::Program, folder: &str, board: &board_build::Board) -> Vec<error::Error> {
-    let mut refused: Vec<error::Error> = library::refused_on_a_board(program).into_iter().collect();
+/// The modules the program imports that the board's file says it lacks,
+/// as messages at the program's first import of each (86.3). They are
+/// said only if the board's link fails: whether the program reaches what
+/// is lacked, only the linker knows.
+fn lacked_on(program: &ast::Program, folder: &str, board: &board_build::Board) -> Vec<error::Error> {
     let file = modules::shown(&Path::new(folder).join(board_build::FILE));
-    refused.extend(library::lacked_on_a_board(program, &board.lacks, &file));
-    refused
+    library::lacked_on_a_board(program, &board.lacks, &file)
 }
 
+/// Says the lacked modules after a failed link; false when there are none.
+fn say_lacked(files: &[modules::File], lacked: &[error::Error]) -> bool {
+    lacked.iter().for_each(|error| report(files, error));
+    !lacked.is_empty()
+}
+
+/// The `zeno.board` of the folder `--board` names, or `None` after
+/// saying what is wrong with it.
 fn read_board(folder: &str) -> Option<board_build::Board> {
     let file = Path::new(folder).join(board_build::FILE);
     let shown = modules::shown(&file);
@@ -1142,7 +1145,15 @@ fn read_board(folder: &str) -> Option<board_build::Board> {
 /// The last step of `zeno build --board`: the board's own compiler makes
 /// `<name>.elf` of the program's C, the board's files and its linker
 /// script, in one command (decision 51).
-fn build_for_board(folder: &str, board: &board_build::Board, program_file: &str, c_file: &str, before: &[String], after: &[String]) -> Option<()> {
+fn build_for_board(
+    folder: &str,
+    board: &board_build::Board,
+    program_file: &str,
+    c_file: &str,
+    before: &[String],
+    after: &[String],
+    lacked: &dyn Fn() -> bool,
+) -> Option<()> {
     let asks = board.asks(Path::new(folder), before, c_file, &program_file, after);
     let compiler = &board.compiler;
     match Command::new(compiler).args(&asks).status() {
@@ -1155,8 +1166,12 @@ fn build_for_board(folder: &str, board: &board_build::Board, program_file: &str,
         }
         Ok(_) => {
             eprintln!("zeno: `{compiler}` could not build `{c_file}` for the board in `{folder}`. What it said is above.");
-            eprintln!("      If it names a file of the board, the mistake is in the board's folder. If it names");
-            eprintln!("      `{c_file}`, that is a bug in Zeno, not in your program");
+            // A module the board's file says it lacks is the likely
+            // reason, and the board's file says why (86.3).
+            if !lacked() {
+                eprintln!("      If it names a file of the board, the mistake is in the board's folder. If it names");
+                eprintln!("      `{c_file}`, that is a bug in Zeno, not in your program");
+            }
             None
         }
         Err(_) => {
