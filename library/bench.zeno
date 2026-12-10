@@ -63,6 +63,15 @@ function advance(by: ms) {
     time.bench_advance(by / 1 ms)
 }
 
+# How many times the board's watchdog bit since this was last asked: 0
+# when it was fed in time, or was never started. With the bench a bite
+# does not end the program: the bench counts it, and the watchdog's time
+# begins again at that moment, as in a board that started again. The
+# clock moving past several of its times is a bite for each.
+function watchdog_bites() -> int {
+    return board.bench_watchdog_bites()
+}
+
 # What the bench set is undone: every analog pin reads by its level
 # again, and the levels it held are let go, staying where they are as a
 # pin nothing drives does. The clock is not moved back, and nothing the

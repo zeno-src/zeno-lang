@@ -2998,6 +2998,9 @@ static int64_t zeno_bench_rises_of[ZENO_PINS];
  * in whole microseconds of the clock. */
 static int64_t zeno_watchdog_time = 0;
 static int64_t zeno_watchdog_due = 0;
+#ifdef ZENO_BENCH
+static int64_t zeno_watchdog_bitten = 0; /* with the bench: the bites not yet taken */
+#endif /* ZENO_BENCH */
 static double zeno_board_now(void);
 #endif /* ZENO_WATCHDOG_PIECE */
 #ifdef ZENO_BENCH
@@ -3015,6 +3018,16 @@ static int zeno_bench_counts[ZENO_PINS];
 static void zeno_bench_advance(int64_t us) {
     if (us <= 0) return;
     zeno_bench_micros = us > INT64_MAX - zeno_bench_micros ? INT64_MAX : zeno_bench_micros + us;
+#ifdef ZENO_WATCHDOG_PIECE
+    /* A watchdog that is not fed bites once for each of its times that
+     * the clock passes, and begins its time again at the last (88.3). */
+    if (zeno_watchdog_time > 0 && zeno_bench_micros >= zeno_watchdog_due) {
+        int64_t bites = (zeno_bench_micros - zeno_watchdog_due) / zeno_watchdog_time + 1;
+        zeno_watchdog_bitten += bites;
+        zeno_watchdog_due = bites > (INT64_MAX - zeno_watchdog_due) / zeno_watchdog_time ? INT64_MAX
+                                                                                     : zeno_watchdog_due + bites * zeno_watchdog_time;
+    }
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 
 /* A time in seconds as the whole microseconds the clock moves by:
@@ -3077,6 +3090,16 @@ static bool zeno_watchdog_cut(int64_t *us) {
     *us = left;
     return true;
 }
+#ifdef ZENO_BENCH
+
+/* `bench.watchdog_bites()`: the times it bit since this was last
+ * asked, taken. */
+static int64_t zeno_bench_watchdog_bites(void) {
+    int64_t bitten = zeno_watchdog_bitten;
+    zeno_watchdog_bitten = 0;
+    return bitten;
+}
+#endif /* ZENO_BENCH */
 #endif /* ZENO_WATCHDOG_PIECE */
 
 static bool zeno_board_read(int pin) {

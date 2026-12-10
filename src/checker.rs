@@ -2851,6 +2851,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("board", "bench_hertz", Ty::Builtin("board.bench_hertz")),
     ("board", "bench_level", Ty::Builtin("board.bench_level")),
     ("board", "bench_reset", Ty::Builtin("board.bench_reset")),
+    ("board", "bench_watchdog_bites", Ty::Builtin("board.bench_watchdog_bites")),
     ("board", "bench_i2c_check", Ty::Builtin("board.bench_i2c_check")),
     ("board", "bench_i2c_wrong", Ty::Builtin("board.bench_i2c_wrong")),
     ("board", "bench_spi_check", Ty::Builtin("board.bench_spi_check")),
@@ -11941,6 +11942,11 @@ impl Checker {
             "board.bench_reset" => {
                 self.arity("bench_reset", arguments, 0, 0, span);
                 Ty::None
+            }
+            // The times the watchdog bit, for library/bench.zeno (88.3).
+            "board.bench_watchdog_bites" => {
+                self.arity("bench_watchdog_bites", arguments, 0, 0, span);
+                Ty::Int
             }
             // The checks a bus makes of an address and a count, and an
             // error of the bench's own, for library/bench.zeno (81.3).
