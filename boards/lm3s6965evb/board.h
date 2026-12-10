@@ -556,15 +556,18 @@ static void zeno_board_stop(int status) {
 }
 
 /* `restart()` (decision 87.2): what was sent goes out of every UART
- * first (one that was never turned on reads as not busy), then the
- * processor asks the chip for a reset, as its reset pin would. The
- * storage outlasts it (see "Storage" above). */
+ * first, then the processor asks the chip for a reset, as its reset pin
+ * would. The storage outlasts it (see "Storage" above). Only a UART
+ * whose clock is on is asked: on the chip, a read of one whose clock is
+ * off is a bus fault (the data sheet, at RCGC1), and the board would
+ * stop in `stuck` and never start again. QEMU does not show that. */
 #define ZENO_BOARD_RESTARTS
 #define BOARD_UART_BUSY 0x08u
 #define BOARD_RESET_ASKED 0x05FA0004u /* the key, and SYSRESETREQ */
 
 static void zeno_board_restart(void) {
     for (int port = 0; port < ZENO_SERIALS; port++) {
+        if ((BOARD_CLOCK_UARTS & (1u << port)) == 0u) continue;
         while (BOARD_UART_FLAGS(board_uarts[port]) & BOARD_UART_BUSY) {
         }
     }

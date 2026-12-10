@@ -24651,8 +24651,11 @@ returns. The board starts again as from its reset pin.
   calls it (a piece of the runtime), so a header without it builds
   every other program, and that program stops at the build with one
   error, as `storage` does. What was printed is sent first. On the
-  LM3S6965 it waits until every UART has sent its last byte, then
-  writes the register.
+  LM3S6965 it waits until every UART whose clock is on has sent its
+  last byte, then writes the register. Only those: on the chip a read
+  of a UART whose clock is off is a bus fault (the data sheet, at
+  RCGC1), and the board would stop there and never start again. QEMU
+  does not model that; found by reading.
 - **The simulated board has one life.** It prints a line, as it does
   for a pin, and the program ends there with 0, as `program.exit(0)`
   does: `restart: the simulated board has one life, so the program ends

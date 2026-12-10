@@ -1547,8 +1547,13 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
             let read = |path: &str| std::fs::read_to_string(path).ok();
             let loaded = crate::modules::load(&path.to_string_lossy(), source.clone(), &read);
             let mut program = loaded.program.unwrap_or_else(|errors| panic!("{}: {}", path.display(), errors[0].message));
-            // A task function is made into steps by the checker (71.4).
-            if source.contains("task function") {
+            // A task function is made into steps by the checker (71.4),
+            // also one in another file of the program's folder.
+            let folder = path.parent().filter(|folder| *folder != std::path::Path::new("examples"));
+            let in_folder = folder.and_then(|folder| std::fs::read_dir(folder).ok()).is_some_and(|files| {
+                files.flatten().any(|file| std::fs::read_to_string(file.path()).is_ok_and(|text| text.contains("task function")))
+            });
+            if source.contains("task function") || in_folder {
                 let (checked, errors, _) = crate::checker::checked(program, crate::checker::Rules::default());
                 assert!(errors.is_empty(), "{}: {}", path.display(), errors[0].message);
                 program = checked;

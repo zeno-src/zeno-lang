@@ -6554,8 +6554,8 @@ ZENO_NORETURN static void zeno_restart(void) {
     zeno_stop(0);
 }
 #endif /* ZENO_BOARD */
-#endif /* ZENO_RESTART_PIECE */
 
+#endif /* ZENO_RESTART_PIECE */
 #ifdef ZENO_FILES_LIST
 /* ------------------------------------------------------------ A folder's names
  *

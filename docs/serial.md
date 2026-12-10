@@ -165,9 +165,9 @@ turns it on again, so a byte is lost only when the ring is full and the
 UART holds one. A board with more to do in its interrupts would turn
 the chip's queue on, and take the bytes at a pause too. The header has
 only run on QEMU, which never loses a byte and does not pace bytes at
-the baud rate: what QEMU shows is the time. 5,000 bytes at 115,200
-baud, which took 8.9 s when that board read the UART itself, take
-under a second.
+the baud rate: what QEMU shows is the time. When that board read the
+UART itself, a program took one byte each time its loop came round,
+whatever the baud asked; now it takes all that came.
 
 Only a program with a port calls them, so a header written without
 them still builds every program that has none. The test
