@@ -1,0 +1,80 @@
+# A test for `none` holds for what is worked out before the first `wait`
+# of a branch: the condition of an `if` and of an `else if`, the subject
+# of a `match` and an arm's lines up to its `wait`, and the time of a
+# `wait`, inside a branch and inside a loop's body, and a `match` on a
+# case that binds a name.
+import tasks
+function f(n: int) -> int or none {
+    if n > 0 {
+        return n
+    }
+    return none
+}
+enum Step {
+    Blink(times: int)
+    Rest
+}
+function step(n: int) -> Step or none {
+    if n == 0 {
+        return none
+    }
+    if n % 2 == 1 {
+        return Step.Blink(n)
+    }
+    return Step.Rest
+}
+task function t() {
+    for n in range(4) {
+        let r = f(5 - n * 2)
+        if r is not none {
+            print(r + 1)
+            if r > 3 {
+                wait 1 ms
+                print("big")
+            } else if r > 1 {
+                wait r * 1 ms
+                print("middle")
+            } else {
+                print("small")
+            }
+        } else {
+            print("none")
+        }
+        let s = f(5 - n * 2)
+        if s is not none {
+            match s {
+                case 5 {
+                    print(s * 2)
+                    wait 1 ms
+                    print("five")
+                }
+                case _ {
+                    print(s - 1)
+                }
+            }
+        }
+    }
+    # A `match` that is a loop's first `wait`, with a case that binds a
+    # name used after the `wait`.
+    for n in range(4) {
+        let k = step(n)
+        if k is not none {
+            match k {
+                case Blink(times) {
+                    wait times * 1 ms
+                    print("blinked", times)
+                }
+                case Rest {
+                    print("rest")
+                }
+            }
+        }
+    }
+    let last = f(2)
+    if last is not none {
+        wait last * 1 ms
+        print("waited", last)
+    }
+}
+t()
+tasks.run()
