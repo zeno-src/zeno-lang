@@ -140,6 +140,25 @@ impl Program {
         self
     }
 
+    /// `put(x & 0xFF)` where a u8 is wanted means `put(u8(x & 0xFF))`
+    /// (decision 84.4). The checker saw that it fits, and says where the
+    /// right side of each such `&`, `|`, `^`, `>>` or `%` starts: a
+    /// binary's own place is its left side's, which `(a & b) | c` shares
+    /// with `a & b`. Every engine then meets only the conversion.
+    pub fn with_cut_to_fit(mut self, mut cut: HashMap<(usize, usize), Width>) -> Program {
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let ExprKind::Binary { right, .. } = &expr.kind else { return };
+            let Some(width) = cut.remove(&(right.span.line, right.span.col)) else { return };
+            let span = expr.span;
+            let value = std::mem::replace(expr, Expr { kind: ExprKind::None, span });
+            let callee = Box::new(Expr { kind: ExprKind::Name(width.name.to_string()), span });
+            expr.kind = ExprKind::Call { callee, args: vec![Arg { name: None, value, at: At::default() }] };
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
     /// `let gain: f32 = 0.5` means `let gain: f32 = f32(0.5)`, and an f32
     /// that goes where a float is wanted is `float( )` of it (decision
     /// 41). The checker says where each such float and f32 begins, and
