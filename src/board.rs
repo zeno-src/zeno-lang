@@ -608,6 +608,19 @@ pub fn watchdog_feed() {
     });
 }
 
+/// When the simulated board's watchdog bites, if it does within
+/// `micros` from now: so many microseconds from now, 0 when it is late
+/// already (decision 88.2). None when it is not started, is fed in time,
+/// or the bench counts its bites instead.
+pub fn watchdog_bites_within(micros: i64) -> Option<i64> {
+    if bench_on() {
+        return None;
+    }
+    let started = WATCHDOG.with(|dog| dog.get())?;
+    let left = started.due.saturating_sub(now_micros());
+    (left <= micros).then_some(left.max(0))
+}
+
 /// The watchdog's time in microseconds, or 0 before it is started.
 pub fn watchdog_time() -> i64 {
     WATCHDOG.with(|dog| dog.get().map_or(0, |started| started.time))

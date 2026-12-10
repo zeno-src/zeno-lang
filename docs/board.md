@@ -396,7 +396,24 @@ with its watchdog started is started again after the time. Under QEMU
 or a debugger the end is the end.
 
 The simulated board has a watchdog too, which counts to the end of its
-clock.
+clock (decision 88.2). It looks at it when the program feeds it, and
+when it sleeps or waits: `sleep`, a ticker's `wait()`, and the pause of
+`tasks.run()`, so every `wait` and task. A read that waits, `input()`
+or `read_byte()`, is looked at when it returns. If the time has passed,
+the board sleeps up to that moment and bites:
+
+```
+watchdog: not fed for 400 ms, so the board would start again. The simulated board has one life, so the program ends here
+```
+
+and the program ends there with 1. In a test, the test fails there:
+
+```
+error: the program ended here: the watchdog was not fed for 400 ms
+```
+
+A loop that never sleeps, waits or feeds is not caught on a computer.
+Only a chip's watchdog catches that.
 
 ## What `blink` compiles to
 

@@ -3027,6 +3027,57 @@ static int64_t zeno_bench_whole(double seconds) {
     return us < 4611686018427387904.0 ? (int64_t)us : (int64_t)4611686018427387904;
 }
 #endif /* ZENO_BENCH */
+#ifdef ZENO_WATCHDOG_PIECE
+
+/* The clock the simulated board's watchdog counts on: the bench's, or
+ * the computer's, in whole microseconds. */
+static int64_t zeno_watchdog_now(void) {
+#ifdef ZENO_BENCH
+    return zeno_bench_micros;
+#endif /* ZENO_BENCH */
+    return (int64_t)(zeno_board_now() * 1000.0);
+}
+
+/* The time begins again from now. */
+static void zeno_watchdog_begin(void) {
+    int64_t now = zeno_watchdog_now();
+    zeno_watchdog_due = zeno_watchdog_time > INT64_MAX - now ? INT64_MAX : now + zeno_watchdog_time;
+}
+
+/* The board looks at its watchdog when the program sleeps, waits or
+ * feeds it (decision 88.2). Is it late: has its time passed with no
+ * feed? Never with the bench, which counts the bites instead. */
+static bool zeno_watchdog_late(void) {
+#ifdef ZENO_BENCH
+    return false;
+#endif /* ZENO_BENCH */
+    return zeno_watchdog_time > 0 && zeno_watchdog_now() >= zeno_watchdog_due;
+}
+
+/* It bites. The board would start again; it has one life, so it says
+ * so, and the program ends with 1. */
+ZENO_NORETURN static void zeno_watchdog_bite(void) {
+    const char *line = zeno_join(3, "watchdog: not fed for ", zeno_str_quantity((double)zeno_watchdog_time / 1000.0, "ms"),
+                                 ", so the board would start again. The simulated board has one life, so the program ends here\n");
+    zeno_out(line, strlen(line));
+    zeno_out_now();
+    zeno_stop(1);
+}
+
+/* A sleep of `*us`: if the watchdog bites in it, it is cut to that
+ * moment, and the answer is true. Late already, it bites now. */
+static bool zeno_watchdog_cut(int64_t *us) {
+    if (zeno_watchdog_late()) zeno_watchdog_bite();
+#ifdef ZENO_BENCH
+    return false;
+#endif /* ZENO_BENCH */
+    if (zeno_watchdog_time == 0) return false;
+    int64_t left = zeno_watchdog_due - zeno_watchdog_now();
+    if (left > *us) return false;
+    *us = left;
+    return true;
+}
+#endif /* ZENO_WATCHDOG_PIECE */
 
 static bool zeno_board_read(int pin) {
     return zeno_levels[pin];
@@ -3141,6 +3192,9 @@ static int zeno_board_serial_read(int port) {
     zeno_keyboard_start();
     zeno_keyboard_put_back = false;
     int byte = getchar();
+#ifdef ZENO_WATCHDOG_PIECE
+    if (zeno_watchdog_late()) zeno_watchdog_bite(); /* a read that waited is looked at when it returns */
+#endif /* ZENO_WATCHDOG_PIECE */
     return byte == EOF ? -1 : byte;
 }
 #endif /* ZENO_SERIAL_PORTS */
@@ -3386,8 +3440,16 @@ static void zeno_board_sleep(double seconds) {
 #endif /* ZENO_BENCH */
     /* What has been printed so far should be seen before the wait, also
      * when the output goes to a file or another program. */
+#ifdef ZENO_WATCHDOG_PIECE
+    int64_t until = (int64_t)(seconds * 1e6);
+    bool bites = zeno_watchdog_cut(&until);
+    if (bites) seconds = (double)until / 1e6;
+#endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
     Sleep((unsigned long)(seconds * 1000.0 + 0.5));
+#ifdef ZENO_WATCHDOG_PIECE
+    if (bites) zeno_watchdog_bite();
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 
 static double zeno_board_now(void) {
@@ -3409,11 +3471,19 @@ static void zeno_board_sleep(double seconds) {
 #endif /* ZENO_BENCH */
     /* What has been printed so far should be seen before the wait, also
      * when the output goes to a file or another program. */
+#ifdef ZENO_WATCHDOG_PIECE
+    int64_t until = (int64_t)(seconds * 1e6);
+    bool bites = zeno_watchdog_cut(&until);
+    if (bites) seconds = (double)until / 1e6;
+#endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
     struct timespec wait;
     wait.tv_sec = (time_t)seconds;
     wait.tv_nsec = (long)((seconds - (double)wait.tv_sec) * 1e9);
     nanosleep(&wait, NULL);
+#ifdef ZENO_WATCHDOG_PIECE
+    if (bites) zeno_watchdog_bite();
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 
 static double zeno_board_now(void) {
@@ -3503,6 +3573,11 @@ static int zeno_typed(void) {
 #endif
 #endif /* ZENO_SERIAL_PORTS */
     int byte = fgetc(stdin);
+#ifdef ZENO_WATCHDOG_PIECE
+#ifndef ZENO_BOARD
+    if (zeno_watchdog_late()) zeno_watchdog_bite(); /* a read that waited is looked at when it returns */
+#endif
+#endif /* ZENO_WATCHDOG_PIECE */
     return byte == EOF ? -1 : byte;
 }
 
@@ -3777,8 +3852,14 @@ static void zeno_sleep_micros(int64_t us) {
 #endif /* ZENO_BENCH */
     if (us <= 0) return;
     if (us > 4000000000000) us = 4000000000000; /* what an unsigned long of ms holds */
+#ifdef ZENO_WATCHDOG_PIECE
+    bool bites = zeno_watchdog_cut(&us);
+#endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
     Sleep((unsigned long)((us + 999) / 1000));
+#ifdef ZENO_WATCHDOG_PIECE
+    if (bites) zeno_watchdog_bite();
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 #else
 static int64_t zeno_micros(void) {
@@ -3797,11 +3878,17 @@ static void zeno_sleep_micros(int64_t us) {
 #endif /* ZENO_BENCH */
     if (us <= 0) return;
     if (us > 1000000000000000) us = 1000000000000000;
+#ifdef ZENO_WATCHDOG_PIECE
+    bool bites = zeno_watchdog_cut(&us);
+#endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
     struct timespec wait;
     wait.tv_sec = (time_t)(us / 1000000);
     wait.tv_nsec = (long)(us % 1000000) * 1000;
     nanosleep(&wait, NULL);
+#ifdef ZENO_WATCHDOG_PIECE
+    if (bites) zeno_watchdog_bite();
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 #endif
 #endif /* ZENO_WHOLE_CLOCK */
@@ -6587,21 +6674,6 @@ ZENO_NORETURN static void zeno_restart(void) {
 static int64_t zeno_watchdog_time = 0;
 #else /* ZENO_BOARD */
 #define ZENO_WATCHDOG_LONGEST ((int64_t)4611686018427387903)
-
-/* The clock the simulated board's watchdog counts on: the bench's, or
- * the computer's, in whole microseconds. */
-static int64_t zeno_watchdog_now(void) {
-#ifdef ZENO_BENCH
-    return zeno_bench_micros;
-#endif /* ZENO_BENCH */
-    return (int64_t)(zeno_board_now() * 1000.0);
-}
-
-/* The time begins again from now. */
-static void zeno_watchdog_begin(void) {
-    int64_t now = zeno_watchdog_now();
-    zeno_watchdog_due = zeno_watchdog_time > INT64_MAX - now ? INT64_MAX : now + zeno_watchdog_time;
-}
 #endif /* ZENO_BOARD */
 
 /* The time is counted in whole microseconds, rounded up as a sleep is,
@@ -6630,6 +6702,7 @@ static void zeno_watchdog_feed(int64_t dog) {
 #ifdef ZENO_BOARD
     zeno_board_watchdog_feed();
 #else
+    if (zeno_watchdog_late()) zeno_watchdog_bite(); /* a late feed bites instead */
     zeno_watchdog_begin();
 #endif /* ZENO_BOARD */
 }

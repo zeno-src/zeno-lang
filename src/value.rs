@@ -803,6 +803,14 @@ pub fn restart_at(span: Span) -> Control {
     Control::Fatal(Error::new("the program ended here, with `restart()`", span))
 }
 
+/// The simulated board's watchdog bit at `span` (decision 88.2): the
+/// board would start again, and it has one life, so the program ends
+/// here with 1. `time` is the watchdog's, as `print` writes it.
+pub fn bitten_at(time: &str, span: Span) -> Control {
+    EXITED.with(|exited| exited.set(Some(1)));
+    Control::Fatal(Error::new(format!("the program ended here: the watchdog was not fed for {time}"), span))
+}
+
 /// The number `program.exit` was given, if the program on this thread
 /// called it since this was last asked.
 pub fn exited() -> Option<u8> {
