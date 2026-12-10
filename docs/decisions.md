@@ -24443,3 +24443,13 @@ program that does not call `put` has neither, byte for byte. In
 as one more of their list methods (`put` there; it cannot meet the
 `files` helper `put` of dart, cs and cpp, which is not a method), and
 copy `ys` first.
+
+### 85.2 One message for an item that does not fit
+
+A list written out where a `list[u8]` is wanted, `f([1, 300])` for a
+parameter (since 0.1) and `bus.write(0x48, [1, 300])` for a built-in
+(since 84.1), said "300 does not fit in a u8" twice: at the item, where
+the list is told what it holds, and again at the list. The list now
+remembers that its items were told, and says nothing more: one
+mistake, one message, at the item.
+
