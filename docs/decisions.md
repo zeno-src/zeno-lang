@@ -24519,3 +24519,26 @@ board file without the line are what they were. json and the bridges
 to other languages were already refused by `check --no-collector`, with
 their reasons, so they need no line. A board of a branch not yet on
 main (the UNO Q's) adds the line itself if its board needs it.
+
+### 86.4 The example: `examples/meter/`
+
+The trial as an example, in the shape of `examples/fat/`
+([`meter.md`](meter.md)): `link.zeno` is the exchange (`ask`, the tasks
+`listen` and `exchanges`, `outcome`, `reply`, `crc16`), `main.zeno` the
+polling and the trip, and `tests.zeno` the tests the trial wished for,
+with the meter on the bench (86.2), and two more: a broken check, and
+the trip's write answered by its echo. They pass in `zeno test` and in
+`zeno test --build` with and without a collector, `--llvm` and
+`--firmware`; with no collector and `--memory`, 0 blocks are left. The
+exchange is two tasks so that the one who asks waits for nothing but
+`not asking`, and the line is listened to the whole time.
+
+`tools/board.py` checks it on QEMU's lm3s6965evb, with UART1 on a
+socket and the meter played by the tool from a script, as the trial's
+`mrun.py` did: an answer, silence, a broken check, a refusal, an answer
+a byte at a time, two bytes of noise after a reply. The tool works out
+from the script what the master must print, and holds it to that and to
+a right check on every request. Nothing in the tool waits a fixed time:
+the master's 50 ms are the board's clock, and the slow answer is sent a
+byte at a time with no pause. `examples/modbus_slave.zeno` stays as it
+is.
