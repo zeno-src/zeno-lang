@@ -24819,3 +24819,30 @@ while it is fed, and says so when it is not.
   such a program's C is what 0.27 wrote, to the byte. A board's build
   has the chip's watchdog instead, and none of these lines.
 
+### 88.3 On the bench
+
+A test must be able to show that the guard feeds while the work runs,
+and that it stops feeding when the work stops. With the bench the
+clock is the bench's, so this is exact.
+
+- **With the bench in use a bite does not end the program.** The bench
+  counts it, and the watchdog begins its time again at that moment, as
+  it would in a board that started again.
+- **A bite is when the time without a feed reaches the time**, the
+  count reaching zero, and there is one for each time that passed:
+  `bench.advance(2 s)` with a fresh 400 ms watchdog bites at 0.4, 0.8,
+  1.2, 1.6 and 2 s, five. So a guard that feeds a 400 ms watchdog
+  every 400 ms is bitten, as on a chip; the page says to feed it well
+  inside its time.
+- **`bench.watchdog_bites()` takes the count**, as `edges()` does:
+  how many times it bit since it was last asked, 0 when it was fed in
+  time or never started. A test reads it stretch by stretch; one that
+  only read would make each test subtract.
+- **`bench.reset()` leaves the watchdog as it is**: the program started
+  it.
+- It is made of `board.bench_watchdog_bites()`, which only
+  library/bench.zeno can call, as the bench's other built-ins. In C it
+  is in the watchdog's piece, inside the bench's; the clock of the
+  bench counts the bites where it moves, in one place, in the
+  interpreter and in C.
+

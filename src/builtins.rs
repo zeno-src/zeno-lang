@@ -1957,6 +1957,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("bench_hertz", Value::Builtin(Builtin { name: "bench_hertz", call: bench_hertz })),
                 ("bench_level", Value::Builtin(Builtin { name: "bench_level", call: bench_level })),
                 ("bench_reset", Value::Builtin(Builtin { name: "bench_reset", call: bench_reset })),
+                ("bench_watchdog_bites", Value::Builtin(Builtin { name: "bench_watchdog_bites", call: bench_watchdog_bites })),
                 // How an input is held: the str of its name, as in a
                 // compiled program (decision 45.3).
                 ("pull_up", Value::Str(Rc::from("pull_up"))),
@@ -2741,6 +2742,13 @@ fn bench_reset(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Resul
     arity("bench_reset", &args, 0, 0, span)?;
     machine.board().bench_reset();
     Ok(Value::None)
+}
+
+/// `board.bench_watchdog_bites()`: the times the watchdog bit since this
+/// was last asked (decision 88.3).
+fn bench_watchdog_bites(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_watchdog_bites", &args, 0, 0, span)?;
+    Ok(Value::Int(board::bench_watchdog_bites()))
 }
 
 /// `time.bench_advance(ms)`: the bench's clock moves on by so many

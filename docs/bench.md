@@ -29,6 +29,7 @@ The reasons for each choice are in chapter 78 of
 | `bench.spi_function(0, 24, respond)` | a device on SPI bus 0 that listens while pin 24 is low; with the bench in use it is the whole bus ([`spi.md`](spi.md)) |
 | `bench.serial_function(1, respond)` | the other end of serial port 1 is a function of the test: it is called once for each `write` or `write_bytes` on the port, with the bytes written, and the bytes it gives back arrive on the port ([below](#the-other-end-of-a-serial-port)) |
 | `bench.serial_receive(1, bytes)` | these bytes arrive on serial port 1 now, after any that arrived before and are not read yet |
+| `bench.watchdog_bites()` | how many times the board's watchdog bit since this was last asked: `0` when it was fed in time, or never started ([below](#the-watchdog)) |
 
 Pins are named by their number, as `analog_pin(0)` and `pwm_pin(9, ..)`
 name them. A time and a voltage may be in any unit of their kind:
@@ -75,6 +76,29 @@ The bench reads the pins, so the board prints no line for them (`pin 9
 pwm 0.25 at 1000 Hz`, `led on`): a loop that sets its duty every pass
 would print thousands. Ask `bench.duty(9)` and `bench.is_high(13)`
 instead.
+
+## The watchdog
+
+With the bench in use a bite of the board's watchdog does not end the
+program. The bench counts it, and the watchdog begins its time again at
+that moment, as it would in a board that started again (new in 0.28;
+decision 88.3). `bench.watchdog_bites()` takes the count:
+
+```zeno
+import bench
+from board import watchdog
+
+let dog = watchdog(400 ms)
+bench.advance(2 s)
+print(bench.watchdog_bites())   # 5: at 0.4, 0.8, 1.2, 1.6 and 2 s
+print(bench.watchdog_bites())   # 0: taken
+```
+
+A bite is when the time without a feed reaches the watchdog's time, so
+the clock moving past five of them in one step is five bites. A guard
+that feeds a 400 ms watchdog every 400 ms is bitten, as on a chip: feed
+it well inside its time. `bench.reset()` leaves the watchdog as it is,
+since the program started it.
 
 ## A test with a model of the plant
 

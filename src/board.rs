@@ -578,11 +578,13 @@ pub fn bench_clock(on: bool) {
 
 /// The simulated board's watchdog (decision 88): its time, and the
 /// moment it bites if it is not fed before, in whole microseconds of
-/// the clock `now_micros` reads. None until the program starts it.
+/// the clock `now_micros` reads, and with the bench the times it bit
+/// that the program has not taken. None until the program starts it.
 #[derive(Clone, Copy)]
 struct Dog {
     time: i64,
     due: i64,
+    bitten: i64,
 }
 
 thread_local! {
@@ -595,7 +597,10 @@ pub const WATCHDOG_LONGEST: i64 = 4_611_686_018_427_387_903;
 
 /// `watchdog(time)`: started, or its time set again, and fed.
 pub fn watchdog_start(time: i64) {
-    WATCHDOG.with(|dog| dog.set(Some(Dog { time, due: now_micros().saturating_add(time) })));
+    WATCHDOG.with(|dog| {
+        let bitten = dog.get().map_or(0, |started| started.bitten);
+        dog.set(Some(Dog { time, due: now_micros().saturating_add(time), bitten }));
+    });
 }
 
 /// `dog.feed()`: the time begins again from now.
@@ -645,13 +650,38 @@ pub fn bench_on() -> bool {
 
 /// Moves the bench's clock on by `micros`, and says whether there is
 /// one: with a bench, a sleep or a wait moves it and returns at once.
+/// A watchdog that is not fed bites once for each of its times that the
+/// clock passes, and begins its time again at the last (decision 88.3).
 pub fn bench_advance(micros: i64) -> bool {
-    BENCH_CLOCK.with(|clock| match clock.get() {
-        Some(now) => {
-            clock.set(Some(now.saturating_add(micros.max(0))));
-            true
+    let Some(now) = BENCH_CLOCK.with(|clock| clock.get()) else {
+        return false;
+    };
+    let now = now.saturating_add(micros.max(0));
+    BENCH_CLOCK.with(|clock| clock.set(Some(now)));
+    WATCHDOG.with(|dog| {
+        if let Some(mut started) = dog.get() {
+            if now >= started.due {
+                let bites = (now - started.due) / started.time + 1;
+                started.bitten = started.bitten.saturating_add(bites);
+                started.due = started.due.saturating_add(bites.saturating_mul(started.time));
+                dog.set(Some(started));
+            }
         }
-        None => false,
+    });
+    true
+}
+
+/// `bench.watchdog_bites()`: the times the watchdog bit since this was
+/// last asked, taken (decision 88.3).
+pub fn bench_watchdog_bites() -> i64 {
+    WATCHDOG.with(|dog| match dog.get() {
+        Some(mut started) => {
+            let bitten = started.bitten;
+            started.bitten = 0;
+            dog.set(Some(started));
+            bitten
+        }
+        None => 0,
     })
 }
 

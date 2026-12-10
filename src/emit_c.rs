@@ -167,8 +167,13 @@ pub fn with_pieces(runtime: &str, used: &[&str]) -> String {
 /// The pieces of `PIECES` that a program of LLVM IR uses: those whose
 /// function it declares.
 pub fn pieces_in_ir(ir: &str) -> Vec<&'static str> {
-    PIECES.iter().filter(|(_, function)| ir.contains(&format!("@{function}("))).map(|(name, _)| *name).collect()
+    PIECES.iter().chain(PIECES_ALSO).filter(|(_, function)| ir.contains(&format!("@{function}("))).map(|(name, _)| *name).collect()
 }
+
+/// A piece that a program may also use by another of its functions:
+/// `bench.watchdog_bites()` needs the watchdog's, in a program that
+/// starts none (decision 88.3).
+const PIECES_ALSO: &[(&str, &str)] = &[("ZENO_WATCHDOG_PIECE", "zeno_bench_watchdog_bites")];
 
 /// `runtime` with each part marked `#ifdef` one of `names` ... `#endif /*
 /// name */` kept, without the two lines, when `used` names it, and left
@@ -7852,6 +7857,11 @@ impl Emitter<'_> {
             ("board", "bench_reset", []) => {
                 self.uses_piece("ZENO_BENCH");
                 Ok(self.called("zeno_bench_reset()".to_string(), &vals, Kind::None))
+            }
+            ("board", "bench_watchdog_bites", []) => {
+                self.uses_piece("ZENO_BENCH");
+                self.uses_piece("ZENO_WATCHDOG_PIECE");
+                Ok(self.called("zeno_bench_watchdog_bites()".to_string(), &vals, Kind::Int))
             }
             // What library/bench.zeno asks of a bus's checks (81.3).
             ("board", "bench_i2c_check", [address, count]) if address.kind == Kind::Int && count.kind == Kind::Int => {
@@ -24083,6 +24093,23 @@ print("done")
                 assert!(!finished && errors.is_empty(), "{name}: {errors}");
             }
         }
+    }
+
+    /// With the bench (88.3) a bite does not end the program: the bench
+    /// counts it, and the time begins again at that moment. The clock
+    /// passing five times is five bites; `bench.watchdog_bites()` takes
+    /// the count; a feed in time is none; `bench.reset()` leaves it; a
+    /// watchdog never started has none. In every build as in `zeno run`.
+    #[test]
+    fn the_bench_counts_the_bites_of_the_watchdog() {
+        let source = "import bench\nimport time\nfrom board import watchdog\nprint(bench.watchdog_bites())\n\
+                      let dog = watchdog(400 ms)\nbench.advance(2 s)\nprint(bench.watchdog_bites(), bench.watchdog_bites())\n\
+                      bench.advance(399 ms)\ndog.feed()\nbench.advance(399 ms)\nprint(bench.watchdog_bites())\n\
+                      time.sleep(1 ms)\nbench.reset()\nprint(bench.watchdog_bites())\n\
+                      watchdog(100 ms)\ntime.sleep(250 ms)\nprint(bench.watchdog_bites())\nprint(\"goes on\")\n";
+        assert_eq!(interpreted(source), "0\n5 0\n0\n1\n2\ngoes on\n");
+        same_as_interpreter("watchdog-bench", source);
+        no_collector_as_interpreter("watchdog-bench", source);
     }
 
     /// A board of its own with 8 bytes of storage, which says what it is

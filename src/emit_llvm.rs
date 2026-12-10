@@ -329,6 +329,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_restart", "declare void @zeno_restart()"),
     ("zeno_watchdog", "declare i64 @zeno_watchdog(double, i32 signext, i32 signext)"),
     ("zeno_watchdog_feed", "declare void @zeno_watchdog_feed(i64)"),
+    ("zeno_bench_watchdog_bites", "declare i64 @zeno_bench_watchdog_bites()"),
     ("zeno_str_watchdog", "declare ptr @zeno_str_watchdog(i64)"),
     ("zeno_program_environment", "declare ptr @zeno_program_environment(ptr)"),
     ("zeno_program_warn", "declare void @zeno_program_warn(ptr)"),
@@ -7667,6 +7668,7 @@ impl Emitter<'_> {
                 self.run("zeno_bench_reset", "");
                 Ok(Val::nothing())
             }
+            ("board", "bench_watchdog_bites", []) => Ok(Val::new(self.call("i64", "zeno_bench_watchdog_bites", ""), Kind::Int)),
             // What library/bench.zeno asks of a bus's checks (81.3).
             ("board", "bench_i2c_check", [address, count]) if address.kind == Kind::Int && count.kind == Kind::Int => {
                 self.run("zeno_bench_i2c_check", format!("i64 {}, i64 {}, {}", address.code, count.code, at(span)));
