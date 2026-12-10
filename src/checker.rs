@@ -82,6 +82,11 @@ pub enum Kind {
     /// read, is an `Int`.
     Byte,
     List(Box<Kind>),
+    /// `table[u8]`: a list written into the program's read-only data,
+    /// which nothing changes and nothing frees (decision 83.2). It is
+    /// this kind only where it is kept: a variable, a parameter, a field,
+    /// a function's result. Read, it is a `List` of the same items.
+    Table(Box<Kind>),
     /// `dict[str, int]`: the kind of its keys, and of its values.
     Dict(Box<Kind>, Box<Kind>),
     /// An object of the class with this name.
@@ -305,6 +310,10 @@ pub struct Types {
     /// by its file, line and column, and the method's name:
     /// `Program::with_buses` makes it the bench's function (81.3).
     pub buses: HashMap<(usize, usize, usize), String>,
+    /// The items of each table, by the file, line and column of its
+    /// `const`, each as the kind of its items holds it: the C and LLVM
+    /// builds write them as read-only data (decision 83.2).
+    pub tables: HashMap<(usize, usize, usize), Vec<crate::known::Known>>,
     /// Each call of `spi(...)`, by its file, line and column: it is made
     /// a call of three plain arguments, the mode by name put third, 0
     /// where it was left out (82.1). The index of the named argument, and
@@ -706,6 +715,11 @@ fn kind_within(ty: &Ty, depth: usize) -> Kind {
         list @ (Ty::List(_) | Ty::Fixed(..)) if is_bytes(list) => Kind::List(Box::new(Kind::Byte)),
         // To the compilers a list of a fixed length is a list.
         Ty::Fixed(item, _) => Kind::List(Box::new(kind_within(item, depth))),
+        // A table is a list to read and a value nobody frees (83.2).
+        Ty::Table(item) if matches!(**item, Ty::Sized(width) if width.bits == 8 && !width.signed) => {
+            Kind::Table(Box::new(Kind::Byte))
+        }
+        Ty::Table(item) => Kind::Table(Box::new(kind_within(item, depth))),
         Ty::List(item) => Kind::List(Box::new(kind_within(item, depth))),
         Ty::Dict(key, value) => Kind::Dict(Box::new(kind_within(key, depth)), Box::new(kind_within(value, depth))),
         Ty::Owned(inner) => Kind::Owned(Box::new(kind_within(inner, depth))),
@@ -895,6 +909,10 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     let files_part = program.modules.iter().position(|file| file.path == "library/files.zeno").map(|place| place + 1);
     let tasks_part = program.modules.iter().position(|file| file.path == "library/tasks.zeno").map(|place| place + 1);
     let bench_part = program.modules.iter().position(|file| file.path == "library/bench.zeno").map(|place| place + 1);
+    // The files of Zeno's own library, which may mark a parameter that
+    // only reads (83.6).
+    let library_files: HashSet<usize> =
+        program.modules.iter().enumerate().filter(|(_, file)| file.path.starts_with("library/")).map(|(place, _)| place + 1).collect();
     let set_bytes_called = calls_set_bytes(program);
     let bench_has = |name: &str| program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name == name));
     let bench_bus = bench_has("bench.i2c_write");
@@ -926,6 +944,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
+        checker.library_files = library_files.clone();
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
         checker.set_bytes_called = set_bytes_called;
@@ -977,6 +996,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
+        checker.library_files = library_files.clone();
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
         checker.set_bytes_called = set_bytes_called;
@@ -1093,6 +1113,11 @@ enum Ty {
     /// 36.4). Inside is the type of an item. Anything that only reads a
     /// list reads one of these; nothing can change how long it is.
     Fixed(Box<Ty>, u64),
+    /// `table[u8]`: a list written into the program, which nobody may
+    /// change and nobody owns (decision 83.2). Inside is the type of an
+    /// item, a kind of number or `bool`. Whatever only reads a list
+    /// reads one of these.
+    Table(Box<Ty>),
     /// `dict[str, int]`: the type of its keys, and of its values.
     Dict(Box<Ty>, Box<Ty>),
     /// `T or none`
@@ -1360,6 +1385,11 @@ struct Slot {
     /// Where the name of the parameter or field is written, for an
     /// editor (13.6). `None` for one that comes with Zeno.
     at: Option<Span>,
+    /// A parameter of a made or library function that only reads the
+    /// list it is given, marked `read_only[u8]` where it is written. The
+    /// checker proves it inside, where the list is a table, so a table
+    /// may be given to it as a list may (decision 83.6).
+    reads: bool,
 }
 
 /// A type in a form that outlives one checking pass. It is `Ty` without
@@ -1538,7 +1568,7 @@ impl Ty {
     fn has_invalid(&self) -> bool {
         match self {
             Ty::Invalid => true,
-            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
+            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Table(inner) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
                 inner.has_invalid()
             }
             Ty::Dict(key, value) => key.has_invalid() || value.has_invalid(),
@@ -1549,7 +1579,7 @@ impl Ty {
     fn has_dynamic(&self) -> bool {
         match self {
             Ty::Dynamic => true,
-            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
+            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Table(inner) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
                 inner.has_dynamic()
             }
             Ty::Dict(key, value) => key.has_dynamic() || value.has_dynamic(),
@@ -1659,6 +1689,7 @@ impl fmt::Display for Ty {
             Ty::Quantity(unit) => write!(f, "a quantity in {unit}"),
             Ty::List(item) => write!(f, "list[{item}]"),
             Ty::Fixed(item, length) => write!(f, "list[{item}, {length}]"),
+            Ty::Table(item) => write!(f, "table[{item}]"),
             Ty::Dict(key, value) => write!(f, "dict[{key}, {value}]"),
             // A function that may itself be `none` is written in brackets,
             // as it is in a program (decision 56.2).
@@ -1825,6 +1856,7 @@ fn same(a: &Ty, b: &Ty) -> bool {
         | (Ty::Borrowed(a), Ty::Borrowed(b)) => same(a, b),
         (Ty::Dict(a_key, a_value), Ty::Dict(b_key, b_value)) => same(a_key, b_key) && same(a_value, b_value),
         (Ty::Fixed(a, a_length), Ty::Fixed(b, b_length)) => a_length == b_length && same(a, b),
+        (Ty::Table(a), Ty::Table(b)) => same(a, b),
         (Ty::Instance(a), Ty::Instance(b)) => Rc::ptr_eq(a, b),
         (Ty::EnumValue(a), Ty::EnumValue(b)) => Rc::ptr_eq(a, b),
         (Ty::Error(a), Ty::Error(b)) => a == b,
@@ -2952,6 +2984,9 @@ struct Argument {
     /// The argument is `x & m` or `x >> n` with the number written out,
     /// so that no int it gives is past `int.max` (decision 72.1).
     below_int_max: bool,
+    /// The argument as a message names it, when it is a name or fields
+    /// of one: `font.columns`.
+    text: Option<String>,
 }
 
 struct Checker {
@@ -3027,6 +3062,14 @@ struct Checker {
     /// program: the one file that may call the built-ins of the bench
     /// (decision 78.1).
     bench_part: Option<usize>,
+    /// The files of the library's parts, by the number a span gives.
+    library_files: HashSet<usize>,
+    /// The parameters of a function that may mark one `read_only[u8]`
+    /// are being read (83.6).
+    marking: bool,
+    /// The variables declared with a list written out and no type, by
+    /// name, for a hint (83.8).
+    written_lists: HashSet<String>,
     /// Is the bench the whole of every I2C bus? So when the program uses
     /// the bench and has a bus (decision 81.3).
     bench_bus: bool,
@@ -3078,6 +3121,12 @@ struct Checker {
     /// The variables that were declared with `const`, by `Variable::id`.
     /// Another `const` may be written from them.
     consts: std::collections::HashSet<usize>,
+    /// The value of each `const` that is a number the compiler knows,
+    /// by its variable's number: an item of a table may name one (83.2).
+    const_numbers: HashMap<usize, crate::known::Known>,
+    /// How many items each table `const` has, by its variable's number:
+    /// a position written as a number is checked on its name (83.2).
+    table_lengths: HashMap<usize, u64>,
     /// Where a field that may be `none` was read (line and column), and
     /// the field's name, for `none_first`.
     maybe_fields: HashMap<(usize, usize), String>,
@@ -3205,6 +3254,9 @@ impl Checker {
             files_part: None,
             tasks_part: None,
             bench_part: None,
+            library_files: HashSet::new(),
+            marking: false,
+            written_lists: HashSet::new(),
             bench_bus: false,
             bench_spi: false,
             set_bytes_called: false,
@@ -3224,6 +3276,8 @@ impl Checker {
             worked_out: Vec::new(),
             touched: Vec::new(),
             consts: std::collections::HashSet::new(),
+            const_numbers: HashMap::new(),
+            table_lengths: HashMap::new(),
             maybe_fields: HashMap::new(),
             maybe_waited: HashMap::new(),
             counted: HashMap::new(),
@@ -3439,6 +3493,11 @@ impl Checker {
             Ty::Error(_) => ["message", "kind"].into_iter().map(|name| (name.to_string(), Ty::Str, ItemKind::Field)).collect(),
             Ty::Str => methods(&Ty::Str, STR_METHODS),
             Ty::List(_) => methods(bare, LIST_METHODS),
+            // A table: what reads a list, and nothing that changes it (83.3).
+            Ty::Table(item) => {
+                let reads: Vec<&str> = LIST_METHODS.iter().copied().filter(|name| !CHANGES_A_LIST.contains(name)).collect();
+                methods(&Ty::List(item.clone()), &reads)
+            }
             Ty::Dict(..) => methods(bare, DICT_METHODS),
             Ty::CLibrary(library) => library
                 .functions
@@ -3679,6 +3738,19 @@ impl Checker {
                 (Ty::Borrowed(_), _) => {
                     message += ". Something else owns it, so it can go to a parameter that looks, \
                                 and not to one that says `take` or to anything else that keeps it"
+                }
+                // A list where a table is wanted (83.2).
+                (Ty::List(_) | Ty::Fixed(..) | Ty::Owned(_), Ty::Table(item)) => {
+                    message += &format!(
+                        ". A list never becomes a table: a table is written out, item by item, in a `const` at the \
+                         top of a file, as in `const name: table[{item}] = [...]`"
+                    )
+                }
+                (Ty::Table(item), _) if matches!(without_owner(to), Ty::List(_) | Ty::Fixed(..)) => {
+                    message += &format!(
+                        ". A table is written into the program, and nobody may change it. Give a copy, made with \
+                         `.slice(0)`, or write `table[{item}]` there"
+                    )
                 }
                 // A list of a fixed length kept as one that may grow.
                 (Ty::Fixed(item, length), Ty::List(_)) => {
@@ -4250,6 +4322,12 @@ impl Checker {
 
     // ------------------------------------------------------- Type annotations
 
+    /// Is `name` a type the program declares itself, which comes before
+    /// a type of Zeno's with that name, such as `table` (83.2)?
+    fn own_type(&self, name: &str, env: &Env) -> bool {
+        matches!(env.get(name).map(|variable| variable.ty), Some(Ty::Class(_) | Ty::Enum(_) | Ty::Generic(_) | Ty::Alias(_)))
+    }
+
     /// Turn a type written in the source into a `Ty`.
     fn resolve(&mut self, ty: &ast::Type, env: &Env, span: Span) -> Ty {
         self.resolve_for(ty, env, span, false)
@@ -4483,6 +4561,35 @@ impl Checker {
                     ("list", _) => {
                         return self.error("`list` takes one type, as in `list[int]`", span)
                     }
+                    // `read_only[u8]`: a list a parameter only reads, which
+                    // only made and library code may write (83.6). It is a
+                    // list to the caller; `signature` notes the mark.
+                    ("read_only", [item]) if self.marking => {
+                        let item = self.resolve_inside(item, env, span, Inside::List);
+                        Ty::list(item)
+                    }
+                    // `table[u8]`: a list written into the program, which
+                    // nobody may change (decision 83.2). A type of the
+                    // program's own called `table` comes first.
+                    ("table", _) if !self.own_type(name, env) => {
+                        let [item] = &args[..] else {
+                            return self.error("`table` takes one type, the type of its items, as in `table[u8]`", span);
+                        };
+                        let item = self.resolve_inside(item, env, span, Inside::List);
+                        if !table_item(&item) && !matches!(item, Ty::Invalid) {
+                            return self.error(
+                                format!(
+                                    "a table holds numbers or bools, as in `table[u8]`, `table[int]` or `table[float]`, \
+                                     and this says its items are {item}"
+                                ),
+                                span,
+                            );
+                        }
+                        if !matches!(inside, Inside::Front) {
+                            return self.error(NOT_IN_ANOTHER, span);
+                        }
+                        Ty::Table(Box::new(item))
+                    }
                     // `dict[str, int]`: what the keys are, then what the
                     // values are. A value is anything a list can hold
                     // (decision 10.11).
@@ -4567,6 +4674,10 @@ impl Checker {
                     }
                     (_, []) => match env.get(name).map(|variable| variable.ty) {
                         // Inside a copy, `T` is the type it was made for.
+                        // A table is the whole type of a place, for now (83.4).
+                        Some(Ty::Alias(ty)) if matches!(*ty, Ty::Table(_)) && !matches!(inside, Inside::Front) => {
+                            return self.error(NOT_IN_ANOTHER, span)
+                        }
                         Some(Ty::Alias(ty)) => *ty,
                         Some(Ty::Class(class)) => Ty::Instance(class),
                         Some(Ty::Enum(info)) => Ty::EnumValue(info),
@@ -4896,7 +5007,7 @@ impl Checker {
                 .iter()
                 .map(|case| CaseInfo {
                     name: case.name.clone(),
-                    fields: case.fields.iter().map(|f| self.slot(f, &case.name, env, span)).collect(),
+                    fields: case.fields.iter().map(|f| self.case_slot(f, &case.name, env, span)).collect(),
                     at: case.at.span(),
                 })
                 .collect();
@@ -5452,6 +5563,16 @@ impl Checker {
         }
     }
 
+    /// `slot`, for what a case of an enum carries, which is not a table
+    /// yet (83.4).
+    fn case_slot(&mut self, field: &ast::Field, owner: &str, env: &Env, span: Span) -> Slot {
+        let mut slot = self.slot(field, owner, env, span);
+        if matches!(slot.ty, Ty::Table(_)) {
+            slot.ty = self.error(NOT_IN_ANOTHER, span);
+        }
+        slot
+    }
+
     fn slot(&mut self, field: &ast::Field, owner: &str, env: &Env, span: Span) -> Slot {
         let what = format!("`{}` in `{owner}`", field.name);
         let id = (decl_id(span, owner), field.name.clone());
@@ -5461,6 +5582,7 @@ impl Checker {
             has_default: field.default.is_some(),
             id: field.ty.is_none().then_some(id),
             at: field.at.span(),
+            reads: false,
         }
     }
 
@@ -5506,7 +5628,11 @@ impl Checker {
             // `u8(n)`, `u8.wrap(n)`, `int(x)`, `float(n)`.
             ExprKind::Call { callee, args } => {
                 let converts = match &callee.kind {
-                    ExprKind::Name(name) => crate::ints::width(name).is_some() || matches!(name.as_str(), "int" | "float"),
+                    // `f32(0.1)` and `u64..of(n)` are what the checker
+                    // writes for an f32 and a u64 written out.
+                    ExprKind::Name(name) => {
+                        crate::ints::width(name).is_some() || matches!(name.as_str(), "int" | "float" | "f32" | "u64" | "u64..of")
+                    }
                     ExprKind::Field { object, name, .. } => {
                         name == "wrap" && matches!(&object.kind, ExprKind::Name(of) if crate::ints::width(of).is_some())
                     }
@@ -5539,8 +5665,12 @@ impl Checker {
             }
             StmtKind::Const { name, ty, value } => {
                 // A `const` is fixed when the program is built (1.7), so
-                // it is written from what the compiler can work out.
-                if let Some(part) = self.not_constant(value, env) {
+                // it is written from what the compiler can work out. A
+                // table not written out is refused in its own words (83.2).
+                let table = matches!(ty, Some(ast::Type::Named { name, .. }) if name == "table" && !self.own_type(name, env));
+                let mistakes = self.errors.len();
+                let written_out = !table || matches!(value.kind, ExprKind::List(_));
+                if let (true, Some(part)) = (written_out, self.not_constant(value, env)) {
                     self.error(
                         "this is only known when the program runs, and a `const` is fixed when the program is built. \
                          A `const` is written from numbers, text, other `const`s and operators. \
@@ -5551,6 +5681,21 @@ impl Checker {
                 self.declaration(name, ty, value, false, env, statement);
                 if let Some(variable) = env.get_here(name) {
                     self.consts.insert(variable.id);
+                    match variable.ty.clone() {
+                        Ty::Table(item) if env.top && self.errors.len() == mistakes => {
+                            self.table_items(name, &item, value, env, statement)
+                        }
+                        Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Float | Ty::F32 | Ty::Bool => {
+                            let numbers = &self.const_numbers;
+                            let found = crate::known::known_by(value, &|name| {
+                                env.get(name).and_then(|variable| numbers.get(&variable.id).copied())
+                            });
+                            if let Some(found) = found {
+                                self.const_numbers.insert(variable.id, found);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 false
             }
@@ -5562,6 +5707,7 @@ impl Checker {
                         let given = self.kept(value, &wanted, env);
                         self.adapted(written(value), value as *const Expr as usize, given, &wanted, value.span)
                     }
+                    Some(_) if matches!(holds.clone().looked_at(), Ty::Table(_)) => self.unchanged_table(target, span),
                     Some(op) => {
                         // `xs[next()] += 1` is `xs[next()] = xs[next()] + 1`,
                         // which would call `next` twice and could read one
@@ -6049,8 +6195,14 @@ impl Checker {
         if let Some(wanted) = &wanted {
             self.expecting(value, wanted);
         }
+        if let Some(Ty::Table(item)) = &wanted {
+            if !self.table_made_here(name, item, value, env, statement) {
+                self.declare(env, name, Ty::Table(item.clone()), mutable, span);
+                return;
+            }
+        }
         let wanted_item = match &wanted {
-            Some(Ty::List(item) | Ty::Fixed(item, _)) => Some((**item).clone()),
+            Some(Ty::List(item) | Ty::Fixed(item, _) | Ty::Table(item)) => Some((**item).clone()),
             Some(Ty::Owned(inner)) => match &**inner {
                 Ty::List(item) | Ty::Fixed(item, _) => Some((**item).clone()),
                 _ => None,
@@ -6144,6 +6296,9 @@ impl Checker {
         if ty.is_owned() {
             self.types.owners.insert(statement as *const Stmt as usize);
         }
+        if annotation.is_none() && matches!(&value.kind, ExprKind::List(items) if !items.is_empty()) {
+            self.written_lists.insert(name.to_string());
+        }
         // The `let` of a resource releases it when its block ends (59.1).
         if self.is_resource(&ty) {
             match mutable {
@@ -6167,6 +6322,68 @@ impl Checker {
             self.resource_inside(&format!("`{name}`"), span);
         }
         self.declare(env, name, ty, mutable, span);
+    }
+
+    /// Is the `let`, `var` or `const` of `name` one a table may be given
+    /// with `value` (83.2)? Only a `const` at the top of a file is written
+    /// out as a table, and it is written out, item by item; a `let` or a
+    /// `var` is given a table that is already made. False after saying why
+    /// not.
+    fn table_made_here(&mut self, name: &str, item: &Ty, value: &Expr, env: &Env, statement: &Stmt) -> bool {
+        let is_const = matches!(statement.kind, StmtKind::Const { .. });
+        let written_out = matches!(value.kind, ExprKind::List(_));
+        let message = match (is_const, written_out) {
+            (true, true) if env.top => return true,
+            (true, true) => "a table is written at the top of a file, where it is made once, when the program is built",
+            (false, true) => "a table is a `const`, which is made once, when the program is built",
+            (true, false) => "a table is written out, item by item",
+            (false, false) => return true,
+        };
+        self.error(format!("{message}: `const {name}: table[{item}] = [...]`"), value.span);
+        false
+    }
+
+    /// The items of the table `const` written at `statement`, each worked
+    /// out and checked to fit the kind of item, for the C and LLVM builds
+    /// (83.2). The checker has seen to their types already.
+    fn table_items(&mut self, name: &str, item: &Ty, value: &Expr, env: &Env, statement: &Stmt) {
+        use crate::known::Known;
+        let ExprKind::List(items) = &value.kind else { return };
+        let mut known = Vec::new();
+        for written in items {
+            let numbers = &self.const_numbers;
+            let found = match (&written.kind, item) {
+                // A u64 past the largest int is kept as the int with its bits.
+                (ExprKind::Int(n), Ty::U64) => Some(Known::Int(*n as i64)),
+                _ => crate::known::known_by(written, &|name| env.get(name).and_then(|variable| numbers.get(&variable.id).copied())),
+            };
+            let as_item = match (found, item) {
+                (Some(Known::Int(n)), Ty::Float | Ty::F32) => Some(Known::Real(n as f64)),
+                (Some(Known::Int(n)), Ty::Sized(width)) if !width.holds(n) => {
+                    self.error(format!("this item is {n}, which does not fit in a {item}: an item of `{name}` is {item}"), written.span);
+                    return;
+                }
+                (Some(Known::Int(n)), Ty::Int | Ty::U64 | Ty::Sized(_)) => Some(Known::Int(n)),
+                (Some(Known::Real(x)), Ty::Float | Ty::F32) => Some(Known::Real(x)),
+                (Some(Known::Bool(b)), Ty::Bool) => Some(Known::Bool(b)),
+                _ => None,
+            };
+            let Some(as_item) = as_item else {
+                // 13.4's words: what the compiler cannot work out.
+                self.error(
+                    "this is only known when the program runs, and a table is fixed when the program is built. \
+                     A table is written from numbers, other `const`s that are numbers, and operators",
+                    written.span,
+                );
+                return;
+            };
+            known.push(as_item);
+        }
+        let span = statement.span;
+        self.types.tables.insert((span.file(), span.line, span.col), known);
+        if let Some(variable) = env.get_here(name) {
+            self.table_lengths.insert(variable.id, items.len() as u64);
+        }
     }
 
     /// `let q, r = divide(7, 2)`, `var a, b = 1, 2`, `low, high = high,
@@ -6430,8 +6647,12 @@ impl Checker {
                 ty => self.error(format!("a field cannot be set on {ty}"), span),
             },
             ExprKind::Index { object: list, index } => {
-                let (object, length) = self.look_fixed(list, env);
-                self.index_inside(index, length);
+                let (object, length, table) = self.look_kept(list, env);
+                if table {
+                    self.unchanged_table(list, span);
+                    return (Ty::Invalid, Ty::Invalid, None);
+                }
+                self.index_inside(index, length, "a list");
                 let index_type = self.look(index, env);
                 if let Ty::Dict(key, value) = &object {
                     // `ages["Ada"] = 36` puts the key in, or gives it a
@@ -7152,6 +7373,7 @@ impl Checker {
             Ty::Quantity(unit) => named(&unit, Vec::new()),
             Ty::List(inner) => named("list", vec![self.written_type(&inner)?]),
             Ty::Fixed(inner, length) => named("list", vec![self.written_type(&inner)?, Type::Length(length)]),
+            Ty::Table(inner) => named("table", vec![self.written_type(&inner)?]),
             Ty::Dict(key, value) => named("dict", vec![self.written_type(&key)?, self.written_type(&value)?]),
             Ty::Optional(inner) => Type::Optional(Box::new(self.written_type(&inner)?)),
             Ty::EnumValue(info) if info.origin.is_none() => named(&info.name, Vec::new()),
@@ -7740,7 +7962,13 @@ impl Checker {
                          returned or given away. If it is a parameter, write `take` in front of its type \
                          to take the value over{}",
                         // A list can be copied, and there is one way to (75.7).
+                        // One of numbers at the top of a file could be a
+                        // table, which anybody may keep (83.8).
                         match inner {
+                            Ty::List(item) if env.get(name).is_some_and(|variable| variable.top) && table_item(&item) => format!(
+                                ", or keep a copy: `{name}.slice(0, len({name}))`, or make it a table, which anybody may \
+                                 keep: `const {name}: table[{item}] = [...]`"
+                            ),
                             Ty::List(_) => format!(", or keep a copy: `{name}.slice(0, len({name}))`"),
                             _ => String::new(),
                         }
@@ -7980,10 +8208,70 @@ impl Checker {
     }
 
     /// `look`, and the length of the list if it is one of a fixed length.
-    fn look_fixed(&mut self, expr: &Expr, env: &Env) -> (Ty, Option<u64>) {
+    /// And whether the list is a table, which nothing may change (83.2).
+    /// The length of a table `const` is known on its own name.
+    fn look_kept(&mut self, expr: &Expr, env: &Env) -> (Ty, Option<u64>, bool) {
         let ty = self.expr(expr, env);
-        let length = fixed_length(&ty.clone().looked_at());
-        (self.looked(ty, expr), length)
+        let table = matches!(ty.clone().looked_at(), Ty::Table(_));
+        let length = match &expr.kind {
+            ExprKind::Name(name) if table => env.get(name).and_then(|variable| self.table_lengths.get(&variable.id).copied()),
+            _ => fixed_length(&ty.clone().looked_at()),
+        };
+        (self.looked(ty, expr), length, table)
+    }
+
+    /// Is `span` in code that may mark a parameter `read_only[u8]`: what
+    /// packed.rs makes, or a part of the library (83.6)? A program cannot.
+    fn may_mark(&self, span: Span) -> bool {
+        span.col >= crate::packed::PAST_ANY_LINE || self.library_files.contains(&span.file())
+    }
+
+    /// A table given to a bus with the bench in use: the bench's function,
+    /// which the call at `span` is made, takes a list, so it is handed a
+    /// copy, as a device on a real bus cannot change its master's frame
+    /// either (83.2).
+    fn bench_copy(&mut self, bench: bool, given: &Ty, span: Span) {
+        if bench && matches!(given.clone().looked_at(), Ty::Table(_)) {
+            if let Some(noted) = self.types.buses.get_mut(&(span.file(), span.line, span.col)) {
+                noted.push_str(" copy");
+            }
+        }
+    }
+
+    /// `expect`, for the bytes given to a built-in. A list of ints that
+    /// is written out where its variable is declared would be a list of
+    /// bytes if its type were written (83.8).
+    fn expect_bytes(&mut self, given: &Ty, bytes: &Ty, what: &str, argument: &Argument) {
+        let written = argument.text.as_ref().filter(|name| self.written_lists.contains(*name));
+        if let (false, Ty::List(item), Some(name)) = (fits(given, bytes), given, written) {
+            if matches!(**item, Ty::Int) {
+                self.error(
+                    format!("{what} should be {bytes}, but this is {given}. Say what `{name}` is: `let {name}: list[u8] = [...]`"),
+                    argument.span,
+                );
+                return;
+            }
+        }
+        self.expect(given, bytes, what, argument.span);
+    }
+
+    /// The refusal of a change to a table (83.2), `list` being where the
+    /// table is read from.
+    fn unchanged_table(&mut self, list: &Expr, span: Span) -> Ty {
+        match place_text(list) {
+            Some(place) => self.error(
+                format!(
+                    "`{place}` is a table: it is written into the program, and nobody may change it. \
+                     For a list that can change, take a copy: `var mine = {place}.slice(0)`"
+                ),
+                span,
+            ),
+            None => self.error(
+                "this is a table: it is written into the program, and nobody may change it. \
+                 For a list that can change, take a copy with `.slice(0)`",
+                span,
+            ),
+        }
     }
 
     /// `append`, `pop`, `insert` and `clear` change how long a list is,
@@ -8007,11 +8295,11 @@ impl Checker {
 
     /// `buffer[64]` on a `list[u8, 64]`: a position written as a number
     /// is checked before the program runs.
-    fn index_inside(&mut self, index: &Expr, length: Option<u64>) {
+    fn index_inside(&mut self, index: &Expr, length: Option<u64>, what: &str) {
         if let (Some(length), Some(Written::Number(at, _))) = (length, written(index)) {
             if at >= length as i128 || at < 0 {
                 self.error(
-                    format!("{at} is outside a list of {length} items, whose positions are 0 to {}", length - 1),
+                    format!("{at} is outside {what} of {length} items, whose positions are 0 to {}", length - 1),
                     index.span,
                 );
             }
@@ -8034,7 +8322,11 @@ impl Checker {
     /// The type of an expression whose value goes into a list. The list
     /// keeps it, so an owner named here gives its value to the list.
     fn item(&mut self, expr: &Expr, env: &Env) -> Ty {
-        self.take(expr, env)
+        match self.take(expr, env) {
+            // A table is not an item of a list or a dict yet (83.4).
+            Ty::Table(_) => self.error(NOT_IN_ANOTHER, expr.span),
+            ty => ty,
+        }
     }
 
     /// A loop is about to walk `iterable`, and each trip is given `item`.
@@ -8085,7 +8377,7 @@ impl Checker {
                 callable
                     .params
                     .iter()
-                    .map(|ty| Slot { name: String::new(), ty: ty.clone(), has_default: false, id: None, at: None })
+                    .map(|ty| Slot { name: String::new(), ty: ty.clone(), has_default: false, id: None, at: None, reads: false })
                     .collect(),
             ),
             // `map`, `filter` and `reduce` call the function they are
@@ -8096,6 +8388,7 @@ impl Checker {
                 has_default: false,
                 id: None,
                 at: None,
+                reads: false,
             }]),
             // `append` keeps what it is given. For an item that has one
             // owner that matters: the list becomes the owner. So it does
@@ -8105,7 +8398,7 @@ impl Checker {
                 // A float written out goes into a list of f32s as one,
                 // and `Nothing` into a list of `Maybe[int]` as one (58.1).
                 Ty::List(item) if item.is_owned() || asks_more(item) || matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => {
-                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None, reads: false }])
                 }
                 _ => None,
             },
@@ -8113,18 +8406,18 @@ impl Checker {
             // argument itself belongs to the statement, which frees it.
             Ty::BuiltinMethod(receiver, name) if &**name == "find" => match &**receiver {
                 Ty::List(item) if item.is_owned() => {
-                    Some(vec![Slot { name: "item".to_string(), ty: lent(item), has_default: false, id: None, at: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: lent(item), has_default: false, id: None, at: None, reads: false }])
                 }
                 Ty::List(item) | Ty::Fixed(item, _) if matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => {
-                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None, reads: false }])
                 }
                 _ => None,
             },
             // So does `insert`, after the position.
             Ty::BuiltinMethod(receiver, name) if &**name == "insert" => match &**receiver {
                 Ty::List(item) if item.is_owned() || asks_more(item) || matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => Some(vec![
-                    Slot { name: "position".to_string(), ty: Ty::Int, has_default: false, id: None, at: None },
-                    Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None },
+                    Slot { name: "position".to_string(), ty: Ty::Int, has_default: false, id: None, at: None, reads: false },
+                    Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None, reads: false },
                 ]),
                 _ => None,
             },
@@ -8366,13 +8659,18 @@ impl Checker {
                 _ => {
                     let what = format!("the parameter `{}` of `{name}`", param.name);
                     let id = (decl_id(span, &decl.name), param.name.clone());
+                    // Made code is checked first where its class is written.
+                    let markable = self.may_mark(decl.span) || self.may_mark(span);
+                    self.marking = markable;
                     let ty = self.slot_type(&param.ty, &id, &what, &function.env, span, true);
+                    self.marking = false;
+                    let reads = markable && matches!(&param.ty, Some(ast::Type::Named { name, args, .. }) if name == "read_only" && args.len() == 1);
                     let id = param.ty.is_none().then_some(id);
-                    params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id, at: param.at.span() });
+                    params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id, at: param.at.span(), reads });
                     continue;
                 }
             };
-            params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span() });
+            params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span(), reads: false });
         }
         // `function f(g: function() raises A, B)`: the type ends at the
         // comma, so `B` is a parameter with no type. If it has the name
@@ -8527,7 +8825,13 @@ impl Checker {
                 self.sees(slot, &given, default.span);
                 self.expect(&given, &slot.ty, &format!("`{}`", param.name), default.span);
             }
-            self.declare(&scope, &param.name, slot.ty.clone(), false, param.at.span().unwrap_or(span));
+            // Inside, a parameter that only reads is a table, so that the
+            // checker proves it reads only (83.6).
+            let ty = match (slot.reads, without_owner(&slot.ty)) {
+                (true, Ty::List(item)) => Ty::Table(item),
+                _ => slot.ty.clone(),
+            };
+            self.declare(&scope, &param.name, ty, false, param.at.span().unwrap_or(span));
         }
 
         self.frames.push(Frame {
@@ -9272,7 +9576,11 @@ impl Checker {
                             self.note_scope(env);
                         }
                         let looked = self.owned.looking.len();
-                        let (object, length) = self.look_fixed(receiver, env);
+                        let (object, length, table) = self.look_kept(receiver, env);
+                        if table && CHANGES_A_LIST.contains(&name.as_str()) {
+                            self.unchanged_table(receiver, callee.span);
+                            return Ty::Invalid;
+                        }
                         if !self.keeps_length(name, length, callee.span) {
                             return Ty::Invalid;
                         }
@@ -9392,6 +9700,7 @@ impl Checker {
                                     place: &arg.value as *const Expr as usize,
                                     at: arg.at.span(),
                                     below_int_max: false,
+                                    text: None,
                                 });
                                 continue;
                             }
@@ -9442,6 +9751,7 @@ impl Checker {
                         place: &arg.value as *const Expr as usize,
                         at: arg.at.span(),
                         below_int_max: below_int_max(&arg.value),
+                        text: place_text(&arg.value),
                     });
                 }
                 // Which parameter a plain argument is for is counted from
@@ -9555,6 +9865,15 @@ impl Checker {
                 }
                 let tied = object_type.is_tied();
                 let length = fixed_length(&object_type.clone().looked_at());
+                if matches!(object_type.clone().looked_at(), Ty::Table(_)) && CHANGES_A_LIST.contains(&name.as_str()) {
+                    return self.unchanged_table(object, span);
+                }
+                // An editor asks what follows the dot: a table has less than
+                // the list it is read as (83.3).
+                if name == crate::modules::HERE && matches!(object_type.clone().looked_at(), Ty::Table(_)) {
+                    self.note_members(&object_type.clone().looked_at(), span);
+                    return Ty::Invalid;
+                }
                 let object = self.looked(object_type, object);
                 if !self.keeps_length(name, length, span) {
                     return Ty::Invalid;
@@ -9582,8 +9901,8 @@ impl Checker {
             }
             ExprKind::Take(place) => self.take_out(place, env),
             ExprKind::Index { object, index } => {
-                let (object, length) = self.look_fixed(object, env);
-                self.index_inside(index, length);
+                let (object, length, table) = self.look_kept(object, env);
+                self.index_inside(index, length, if table { "a table" } else { "a list" });
                 let index_type = self.look(index, env);
                 if let Ty::Dict(key, value) = &object {
                     // `ages["Ada"]`: the value kept under that key. One
@@ -9651,8 +9970,11 @@ impl Checker {
                 (object, found)
             }
             ExprKind::Index { object, index } => {
-                let (object_type, length) = self.look_fixed(object, env);
-                self.index_inside(index, length);
+                let (object_type, length, table) = self.look_kept(object, env);
+                if table {
+                    return self.unchanged_table(object, place.span);
+                }
+                self.index_inside(index, length, "a list");
                 let index_type = self.look(index, env);
                 let item = match object_type {
                     Ty::List(item) => *item,
@@ -10035,7 +10357,7 @@ impl Checker {
         let found = self.errors.len();
         let callee = function.ty.clone().looked_at();
         let arguments = |types: Vec<Ty>| -> Vec<Argument> {
-            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false }).collect()
+            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None }).collect()
         };
         // `on` hands the event to a function that asks for it, and
         // nothing to one that does not.
@@ -10453,6 +10775,32 @@ impl Checker {
             let label = format!("`{}` of `{what}`", slots[index].name);
             let given =
                 self.adapted(argument.written.clone(), argument.place, argument.ty.clone(), &slots[index].ty, argument.span);
+            // A table where the program's own function takes a list,
+            // which it may change (83.2).
+            // A table where a parameter only reads (83.6).
+            if let (true, Ty::Table(item), Ty::List(wanted)) = (slots[index].reads, given.clone().looked_at(), without_owner(&slots[index].ty)) {
+                if same(&item, &wanted) {
+                    continue;
+                }
+            }
+            if let (Ty::Table(item), Ty::List(_) | Ty::Fixed(..)) = (given.clone().looked_at(), without_owner(&slots[index].ty)) {
+                let list = unowned_text(&slots[index].ty);
+                let (name, copy) = match &argument.text {
+                    Some(text) => (format!("`{text}`"), format!("`{text}.slice(0)`")),
+                    None => ("this".to_string(), "with `.slice(0)`".to_string()),
+                };
+                // Only the program's own function can be changed to take one.
+                let own = slots[index].at.is_some_and(|at| !self.may_mark(at));
+                let other = if own { format!(", or let `{what}` take a `table[{item}]`") } else { String::new() };
+                self.error(
+                    format!(
+                        "{name} is a table, which nobody may change, and `{what}` takes a {list}, which it may change. \
+                         Give it a copy, {copy}{other}"
+                    ),
+                    argument.span,
+                );
+                continue;
+            }
             self.expect(&given, &slots[index].ty, &label, argument.span);
         }
 
@@ -10815,7 +11163,7 @@ impl Checker {
                     if count == 2 {
                         let given = &arguments[1];
                         let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
-                        self.expect(&ty, &bytes, "the bytes given to `files.write_bytes`", given.span);
+                        self.expect_bytes(&read_table(ty), &bytes, "the bytes given to `files.write_bytes`", given);
                     }
                 }
                 self.can_raise("FileError", span);
@@ -11396,6 +11744,10 @@ impl Checker {
                     && named.is_none()
                     && arguments[2].at.is_some_and(|at| at.col >= crate::ast::MADE_COLUMN);
                 let positional = arguments.iter().filter(|argument| argument.name.is_none()).count();
+                if arguments.iter().filter(|argument| argument.name.as_deref() == Some("mode")).count() > 1 {
+                    self.error("`spi` was given `mode` twice. Give it once, last, as in `spi(0, 1 MHz, mode = 3)`", span);
+                    return Ty::SPI;
+                }
                 if named.is_some_and(|at| at + 1 != arguments.len()) {
                     self.error("the mode of `spi` goes last, as in `spi(0, 1 MHz, mode = 3)`".to_string(), span);
                     return Ty::SPI;
@@ -11566,7 +11918,7 @@ impl Checker {
         let apply = |checker: &mut Checker, function: &Argument, types: Vec<Ty>| {
             let arguments = types
                 .into_iter()
-                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false })
+                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None })
                 .collect();
             // Several values are not a value (decision 57): `map` would
             // have nothing to put in its list.
@@ -11678,7 +12030,7 @@ impl Checker {
                     let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
                     // The port only looks at the list, so a list with one
                     // owner is lent to it for the call.
-                    self.expect(&ty.looked_at(), &bytes, "the bytes given to `write_bytes`", given.span);
+                    self.expect_bytes(&read_table(ty.looked_at()), &bytes, "the bytes given to `write_bytes`", given);
                 }
                 Ty::None
             }
@@ -11703,7 +12055,7 @@ impl Checker {
                     let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
                     // The storage only looks at the list, as a serial
                     // port does.
-                    self.expect(&ty.looked_at(), &bytes, "the bytes given to `write`", given.span);
+                    self.expect_bytes(&read_table(ty.looked_at()), &bytes, "the bytes given to `write`", given);
                 }
                 Ty::None
             }
@@ -11731,8 +12083,9 @@ impl Checker {
                     if matches!(name, "write" | "write_read") {
                         let given = &arguments[1];
                         let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                        self.bench_copy(self.bench_bus, &ty, span);
                         // The bus only looks at the list, as a serial port does.
-                        self.expect(&ty.looked_at(), &bytes, &format!("the bytes given to `{name}`"), given.span);
+                        self.expect_bytes(&read_table(ty.looked_at()), &bytes, &format!("the bytes given to `{name}`"), given);
                     }
                     if matches!(name, "read" | "write_read") {
                         let count = &arguments[takes - 1];
@@ -11758,8 +12111,9 @@ impl Checker {
                         self.expect(&given.ty, &Ty::Int, "how many bytes `read` reads", given.span);
                     } else {
                         let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                        self.bench_copy(self.bench_spi, &ty, span);
                         // The bus only looks at the list.
-                        self.expect(&ty.looked_at(), &bytes, &format!("the bytes given to `{name}`"), given.span);
+                        self.expect_bytes(&read_table(ty.looked_at()), &bytes, &format!("the bytes given to `{name}`"), given);
                     }
                 }
                 match name {
@@ -12254,7 +12608,7 @@ impl Checker {
                         Some(ty) => self.resolve_for(ty, &env, span, true),
                         None => Ty::Invalid,
                     };
-                    slots.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span() });
+                    slots.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span(), reads: false });
                 }
                 decl.return_type.as_ref().map(|ty| self.resolve_returns(ty, &env, span))
             }
@@ -12264,7 +12618,7 @@ impl Checker {
                         Some(ty) => self.resolve(ty, &env, span),
                         None => Ty::Invalid,
                     };
-                    slots.push(Slot { name: field.name.clone(), ty, has_default: field.default.is_some(), id: None, at: field.at.span() });
+                    slots.push(Slot { name: field.name.clone(), ty, has_default: field.default.is_some(), id: None, at: field.at.span(), reads: false });
                 }
                 // Building one gives the class with every parameter in place.
                 let params = generic.params.iter().map(|name| Ty::Param(Rc::from(name.as_str()))).collect();
@@ -12347,6 +12701,7 @@ impl Checker {
                     has_default: false,
                     id: None,
                     at: param.at.span(),
+                    reads: false,
                 })
                 .collect();
             self.fixed_arguments(decl, &generic.env, &slots, &mut arguments);
@@ -12403,6 +12758,7 @@ impl Checker {
                 has_default: field.default.is_some(),
                 id: None,
                 at: field.at.span(),
+                reads: false,
             })
             .collect();
         let params = generic.params.iter().map(|name| Ty::Param(Rc::from(name.as_str()))).collect();
@@ -12584,7 +12940,7 @@ impl Checker {
                 || self.callable(&argument.ty).is_some_and(|(slots, _)| slots.len() == takes.len());
             if fits {
                 let takes =
-                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false }).collect();
+                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false, text: None }).collect();
                 let returns = self.call(&argument.ty, takes, argument.span);
                 self.bind(&pattern.returns, &returns, &mut found);
             }
@@ -13209,7 +13565,7 @@ impl Checker {
             .iter()
             .map(|case| CaseInfo {
                 name: case.name.clone(),
-                fields: case.fields.iter().map(|field| self.slot(field, &case.name, &env, span)).collect(),
+                fields: case.fields.iter().map(|field| self.case_slot(field, &case.name, &env, span)).collect(),
                 at: case.at.span(),
             })
             .collect();
@@ -13781,9 +14137,50 @@ fn owns_values(ty: &Ty) -> bool {
 
 /// A list of a fixed length, as anything that only reads it sees it: a
 /// list. `owned` and `or none` around it stay.
+/// A table, where a built-in reads its bytes, as the list it reads (83.2).
+fn read_table(ty: Ty) -> Ty {
+    match ty {
+        Ty::Table(item) => Ty::List(item),
+        other => other,
+    }
+}
+
+/// A type without the `owned` in front or the look around it.
+fn without_owner(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Owned(inner) | Ty::Borrowed(inner) => without_owner(inner),
+        other => other.clone(),
+    }
+}
+
+/// May a table hold items of this type (83.2)?
+fn table_item(item: &Ty) -> bool {
+    matches!(item, Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Bool)
+}
+
+/// Where a table may not be yet (83.4).
+const NOT_IN_ANOTHER: &str = "for now a table is the whole type of a `const`, a parameter, a field, a `let` or a `var`, \
+                              or of what a function gives back. A table inside another type, as in `table[u8] or none` \
+                              or `list[table[u8]]`, is not in Zeno yet";
+
+/// The methods of a list that change it, which a table has none of (83.2).
+const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse"];
+
+/// `font.columns`, as a message names the place a value is read from: a
+/// name, or fields of one.
+fn place_text(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name.clone()),
+        ExprKind::Field { object, name, .. } => Some(format!("{}.{name}", place_text(object)?)),
+        _ => None,
+    }
+}
+
 fn unfixed(ty: Ty) -> Ty {
     match ty {
         Ty::Fixed(item, _) => Ty::List(item),
+        // A table too (83.2): what only reads cannot tell it from a list.
+        Ty::Table(item) => Ty::List(item),
         Ty::Owned(inner) => Ty::Owned(Box::new(unfixed(*inner))),
         Ty::Borrowed(inner) => Ty::Borrowed(Box::new(unfixed(*inner))),
         Ty::Optional(inner) => Ty::Optional(Box::new(unfixed(*inner))),
@@ -14304,6 +14701,109 @@ try {
         let places: Vec<(usize, usize)> = types.type_params().iter().map(|at| (at.line, at.col)).collect();
         for place in [(1, 16), (1, 31), (1, 38)] {
             assert!(places.contains(&place), "{place:?} in {places:?}");
+        }
+    }
+
+    /// `table[T]` (decision 83.2): made only as a `const` at the top of
+    /// a file, written out; read as a list; changed nowhere; given only
+    /// where a table or a reading built-in is wanted.
+    #[test]
+    fn a_table_is_made_read_and_never_changed() {
+        let t = "const t: table[u8] = [1, 2, 3]\n";
+        ok(&format!(
+            "{t}class Font {{\n    columns: table[u8]\n}}\nfunction first(x: table[u8]) -> int {{\n    return x[0]\n}}\n\
+             function same() -> table[u8] {{\n    return t\n}}\nlet f = Font(columns=t)\nvar v: table[u8] = same()\nv = f.columns\n\
+             const A = 3\nconst more: table[int] = [A, A * 2 + 1, -1, 1 << 40]\nconst g: table[float] = [0.5]\nconst b: table[bool] = [true]\n\
+             print(first(t), len(t), sum(t), 2 in t, t.find(3), t == [1, 2, 3], t.slice(1), t + [4], t.map(function(n: int) -> int {{ return n * 2 }}), more, g, b)\n"
+        ));
+        let changed = "`t` is a table: it is written into the program, and nobody may change it. For a list that can change, take a copy: `var mine = t.slice(0)`";
+        for change in ["t[0] = 5", "t.append(4)", "t.extend([4])", "let p = t.pop()", "t.insert(0, 4)", "t.clear()", "t.sort()", "t.reverse()", "let r = t.reverse"] {
+            assert_eq!(error(&format!("{t}{change}\n")), changed, "{change}");
+        }
+        assert_eq!(error(&format!("{t}var v: table[u8] = t\nv += [1]\n")), changed.replace("`t`", "`v`").replace("t.slice", "v.slice"));
+        assert_eq!(
+            error(&format!("{t}class F {{\n    c: table[u8]\n}}\nlet f = F(c=t)\nf.c[0] = 1\n")),
+            "`f.c` is a table: it is written into the program, and nobody may change it. For a list that can change, take a copy: `var mine = f.c.slice(0)`"
+        );
+        assert_eq!(
+            error(&format!("{t}function fill(xs: list[u8]) {{\n    xs[0] = 1\n}}\nfill(t)\n")),
+            "`t` is a table, which nobody may change, and `fill` takes a list[u8], which it may change. Give it a copy, `t.slice(0)`, or let `fill` take a `table[u8]`"
+        );
+        assert!(error(&format!("{t}function f(x: table[u8]) -> int {{\n    return x[0]\n}}\nprint(f([1, 2]))\n")).ends_with(
+            "A list never becomes a table: a table is written out, item by item, in a `const` at the top of a file, as in `const name: table[u8] = [...]`"
+        ));
+        assert!(error(&format!("{t}let xs: list[u8] = t\n")).starts_with("`xs` should be list[u8], but this is table[u8]. A table is written into the program"));
+        assert_eq!(error("let x: table[u8] = [1, 2]\n"), "a table is a `const`, which is made once, when the program is built: `const x: table[u8] = [...]`");
+        assert_eq!(
+            error("function g() {\n    const y: table[u8] = [1]\n}\n"),
+            "a table is written at the top of a file, where it is made once, when the program is built: `const y: table[u8] = [...]`"
+        );
+        assert_eq!(error("let xs: list[u8] = [1]\nconst z: table[u8] = xs\n"), "a table is written out, item by item: `const z: table[u8] = [...]`");
+        assert!(error("let a = 5\nconst z: table[int] = [a, 1]\n").starts_with("this is only known when the program runs"));
+        assert!(error("const A = 0x80\nconst z: table[int] = [A << 60]\n").starts_with("this is only known when the program runs"));
+        assert_eq!(error("const z: table[u8] = [300]\n"), "300 does not fit in a u8 (0 to 255)");
+        assert_eq!(error(&format!("{t}print(t[5])\n")), "5 is outside a table of 3 items, whose positions are 0 to 2");
+        assert!(error("const z: table[str] = [\"a\"]\n").starts_with("a table holds numbers or bools"));
+        for place in ["let z: list[table[u8]] = []\n", "function h(x: table[u8] or none) {\n}\n", "let xs = [t]\n", "let d = [\"a\": t]\n", "enum E {\n    A(x: table[u8])\n}\n"] {
+            assert_eq!(error(&format!("{t}{place}")), super::NOT_IN_ANOTHER, "{place}");
+        }
+        // A type of the program's own called `table` comes first.
+        ok("class table {\n    x: int\n}\nlet q: table = table(x=1)\nprint(q.x)\n");
+    }
+
+    /// The small rows of part M (83.8): a hint at a table, at the type of
+    /// a list written out, and a mode given twice.
+    #[test]
+    fn the_messages_of_part_m() {
+        let one_owner = |source: &str| -> Vec<String> {
+            let program = crate::modules::testing::built(source);
+            let (errors, _) = super::check_by(&program, crate::emit_c::Build::NoCollector.rules());
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        let said = one_owner("let small: list[u8] = [1, 2]\nclass Font {\n    columns: list[u8]\n}\nfunction make() -> Font {\n    return Font(columns=small)\n}\nprint(make().columns)\n");
+        assert!(said[0].ends_with("or make it a table, which anybody may keep: `const small: table[u8] = [...]`"), "{said:?}");
+        assert_eq!(
+            error("from board import spi\nlet x = 5\nlet bus = spi(0, 1 MHz)\nlet frame = [0xFF, x]\nbus.write(frame)\n"),
+            "the bytes given to `write` should be list[u8], but this is list[int]. Say what `frame` is: `let frame: list[u8] = [...]`"
+        );
+        assert_eq!(
+            error("from board import spi\nlet bus = spi(0, 1 MHz, mode=1, mode=2)\n"),
+            "`spi` was given `mode` twice. Give it once, last, as in `spi(0, 1 MHz, mode = 3)`"
+        );
+        // A function of the library cannot be changed to take a table.
+        let program = crate::modules::testing::built("import bench\nconst t: table[u8] = [1, 2]\nbench.i2c_device(0, 0x48, t)\n");
+        let (errors, _) = super::check_by(&program, super::Rules::default());
+        assert_eq!(
+            errors[0].message,
+            "`t` is a table, which nobody may change, and `bench.i2c_device` takes a list[u8], which it may change. Give it a copy, `t.slice(0)`"
+        );
+    }
+
+    /// Only made and library code may mark a parameter `read_only[u8]`,
+    /// and the checker proves that such a function only reads (83.6):
+    /// inside, the parameter is a table.
+    #[test]
+    fn a_parameter_marked_read_only_is_proved_to_read_only() {
+        assert_eq!(error("function f(b: read_only[u8]) -> int {\n    return b[0]\n}\n"), "`read_only` does not take types in `[ ]`");
+        let made = |body: &str| -> Vec<String> {
+            let source = format!("function f(b: read_only[u8]) -> list[u8] {{\n{body}\n}}\nconst t: table[u8] = [1, 2]\nprint(f(t), f([3]))\n");
+            let mut program = parser::parse(lexer::lex(&source).unwrap()).unwrap();
+            if let crate::ast::StmtKind::Function(function) = &mut program.statements[0].kind {
+                std::sync::Arc::make_mut(function).span.col = crate::packed::PAST_ANY_LINE + 1;
+            }
+            let (_, errors, _) = super::checked(program, super::Rules::default());
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        assert_eq!(made("    print(len(b), b[0], b.find(1))\n    return b.slice(0)"), Vec::<String>::new());
+        for body in [
+            "    b[0] = 1\n    return []",
+            "    b.append(1)\n    return []",
+            "    return b",
+            "    let kept: list[u8] = b\n    return []",
+            "    let keep = function(x: list[u8]) -> int { return x[0] }\n    print(keep(b))\n    return []",
+            "    let all = [b]\n    return []",
+        ] {
+            assert_eq!(made(body).len(), 1, "{body}: {:?}", made(body));
         }
     }
 
@@ -17291,7 +17791,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             error("var xs = [1, 2]\nprint(apply(function(n: int) -> int { return n + send(xs) }, 1))"),
             "`xs` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
              If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
-             `xs.slice(0, len(xs))`"
+             `xs.slice(0, len(xs))`, or make it a table, which anybody may keep: `const xs: table[int] = [...]`"
         );
         // A function of the program still cannot reach a `var`.
         assert_eq!(
@@ -17402,7 +17902,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             one_owner_error(&format!("{TABLE}function all() -> list[int] {{ return table }}")),
             "`table` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
              If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
-             `table.slice(0, len(table))`"
+             `table.slice(0, len(table))`, or make it a table, which anybody may keep: `const table: table[int] = [...]`"
         );
         assert_eq!(
             one_owner_error(&format!("{TABLE}function last() -> Task {{ return tasks.pop() }}")),

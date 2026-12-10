@@ -250,16 +250,21 @@ Its pins, as a program names them:
 
 | `pin(n)` | Is | On the evaluation board, and in QEMU |
 |---|---|---|
-| 0 to 7 | PA0 to PA7 | PA0, PA1: UART0, which `print` uses. PA2, PA4, PA5: SSI0's clock, data in and data out once `spi(0, ...)` is opened |
+| 0 to 7 | PA0 to PA7 | PA0, PA1: UART0, which `print` uses. PA2, PA4, PA5: SSI0's clock, data in and data out once `spi(0, ...)` is opened. `pin(3)`, PA3: the display's select on the evaluation board |
 | 8 to 15 | PB0 to PB7 | PB2, PB3: I2C0's clock and data once `i2c(0, ...)` is opened. PB5 has no number: 13 is the LED |
-| 16 to 23 | PC0 to PC7 | |
-| 24 to 31 | PD0 to PD7 | `pin(24)`, PD0: the SD card's select |
+| 16 to 23 | PC0 to PC7 | `pin(23)`, PC7: the display's line for data (high) or a command (low) |
+| 24 to 31 | PD0 to PD7 | `pin(24)`, PD0: the SD card's select. In QEMU it also chooses the display: while it is high, the display listens and the card does not |
 | 32 to 39 | PE0 to PE7 | |
 | 40 to 47 | PF0 to PF7 | PF0: the LED |
 | 48 to 55 | PG0 to PG7 | |
 | 13, as `led` | PF0 | the LED: every board has `pin(13)` as its LED, and this one moves it to where the LED is |
 
 `pin(n)` is bit `n % 8` of port `n / 8`, port A being 0.
+
+[`examples/display/`](../examples/display/) draws on the board's small
+screen (an SSD0323 of 128 by 64 points, on SSI0). `tools/board.py`
+runs it in QEMU, waits for the line `drawn`, asks QEMU for a picture of
+the screen and holds it to `examples/display/screen.expected`.
 
 QEMU emulates those registers, so the program runs with no hardware,
 and that is the only place this folder has run. **It has never run on

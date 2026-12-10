@@ -334,6 +334,8 @@ const DECLARED: &[(&str, &str)] = &[
     // each item. A byte goes in and comes out as an i64.
     ("zeno_bytes_new", "declare ptr @zeno_bytes_new(i64)"),
     ("zeno_bytes_of", "declare ptr @zeno_bytes_of(i32 signext, ...)"),
+    ("zeno_bytes_from", "declare ptr @zeno_bytes_from(ptr, i64)"),
+    ("zeno_list_from", "declare ptr @zeno_list_from(ptr, i64)"),
     ("zeno_bytes_append", "declare void @zeno_bytes_append(ptr, i64)"),
     ("zeno_bytes_at", "declare ptr @zeno_bytes_at(ptr, i64, i32 signext, i32 signext)"),
     ("zeno_bytes_copy", "declare ptr @zeno_bytes_copy(ptr)"),
@@ -996,6 +998,11 @@ struct Passing {
 
 impl Val {
     fn new(code: impl Into<String>, kind: Kind) -> Val {
+        // A table, read, is a list (83.2): only a place keeps it a table.
+        let kind = match kind {
+            Kind::Table(item) => Kind::List(item),
+            kind => kind,
+        };
         Val { code: code.into(), kind, fixed: false, lent: None, made: false, passing: false }
     }
 
@@ -1339,6 +1346,8 @@ struct Emitter<'a> {
     /// Each piece of text the program mentions, and its name in the IR.
     strings: Vec<(String, String)>,
     globals: Vec<String>,
+    /// How many rows of constant data the program has (`long_list`).
+    data: usize,
     /// The globals that may hold an address, which the collector must be
     /// shown.
     roots: Vec<String>,
@@ -1447,7 +1456,7 @@ fn described(kind: &Kind) -> String {
         Kind::Register(_) => "a register".to_string(),
         Kind::None => "a value that is nothing".to_string(),
         Kind::Quantity(unit) => format!("a number with a unit ({unit})"),
-        Kind::List(_) => "a list".to_string(),
+        Kind::List(_) | Kind::Table(_) => "a list".to_string(),
         Kind::Dict(..) => "a dict".to_string(),
         Kind::Class(name) => format!("an object of the class `{name}`"),
         Kind::Enum(name, _) => format!("a value of the enum `{name}`"),
@@ -1482,6 +1491,8 @@ fn is_pointer(kind: &Kind) -> bool {
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
         Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        // A table is in the program's read-only data (83.2).
+        Kind::Table(_) => false,
         Kind::Optional(inner) => holds_pointer(inner),
         _ => true,
     }
@@ -1559,7 +1570,7 @@ fn key(kind: &Kind) -> String {
         Kind::Str => "str".to_string(),
         Kind::None => "none".to_string(),
         Kind::Quantity(unit) => format!("in_{unit}"),
-        Kind::List(item) => format!("list_{}", key(item)),
+        Kind::List(item) | Kind::Table(item) => format!("list_{}", key(item)),
         Kind::Dict(keys, values) => format!("dict_{}_{}", key(keys), key(values)),
         Kind::Class(name) | Kind::Enum(name, _) => name.clone(),
         Kind::Optional(inner) => format!("opt_{}", key(inner)),
@@ -1640,7 +1651,7 @@ fn ir_type(kind: &Kind, span: Span) -> Result<&'static str, Error> {
         // A plain enum is a value, as a number is: its tag and what its
         // case carries, in a struct of whole words (decision 77.3).
         Kind::Enum(name, true) => plain_type(name),
-        Kind::Str | Kind::List(_) | Kind::Dict(..) | Kind::Class(_) | Kind::Enum(_, false) | Kind::Error | Kind::Function(_) => {
+        Kind::Str | Kind::List(_) | Kind::Table(_) | Kind::Dict(..) | Kind::Class(_) | Kind::Enum(_, false) | Kind::Error | Kind::Function(_) => {
             "ptr"
         }
         // An address can already say "nothing": it is null. A number or
@@ -1913,6 +1924,7 @@ fn emit_all(
         structs: Vec::new(),
         strings: Vec::new(),
         globals: Vec::new(),
+        data: 0,
         roots: Vec::new(),
         helpers: Vec::new(),
         written: HashSet::new(),
@@ -3244,6 +3256,13 @@ impl Emitter<'_> {
             // not read.
             StmtKind::Scoped { name, body } => {
                 self.scoped(name, body, span, &mut |this| body.iter().try_for_each(|statement| this.statement(statement)))
+            }
+            StmtKind::Const { name, ty: Some(ty), .. } if self.types.tables.contains_key(&(span.file(), span.line, span.col)) => {
+                let numbers = self.types.tables[&(span.file(), span.line, span.col)].clone();
+                match self.kind_of_type(ty) {
+                    Some(Kind::Table(item)) => self.table(name, &item, &numbers, span),
+                    _ => Err(cannot("this table", span)),
+                }
             }
             StmtKind::Let { name, ty, value, .. } | StmtKind::Const { name, ty, value } => {
                 let mutable = matches!(statement.kind, StmtKind::Let { mutable: true, .. });
@@ -6852,6 +6871,13 @@ impl Emitter<'_> {
 
     /// `[1, 2, 3]`
     fn list(&mut self, expr: &Expr, items: &[Expr], span: Span) -> Result<Val, Error> {
+        // A long list of numbers the compiler knows is copied from
+        // constant data (83.1).
+        if let Some(numbers) = crate::known::long_list(items) {
+            if let Some(val) = self.long_list(expr, &numbers) {
+                return Ok(val);
+            }
+        }
         let mut vals = Vec::new();
         let mut held = Vec::new();
         for (index, item) in items.iter().enumerate() {
@@ -6909,6 +6935,91 @@ impl Emitter<'_> {
         self.uses(of);
         let list = self.set(format!("call ptr (i32, ...) @{of}({slots})"));
         Ok(Val::new(list, Kind::List(Box::new(item))))
+    }
+
+    /// A list written out of more than 32 numbers the compiler knows: a
+    /// row of constant data, and one copy of it into a new list (decision
+    /// 83.1), as the C build does. A slot is an `i64`: a float's bits, a
+    /// bool's 0 or 1 in its first byte (every target is little-endian).
+    fn long_list(&mut self, expr: &Expr, numbers: &[crate::known::Known]) -> Option<Val> {
+        use crate::known::Known;
+        let item = if self.types.makes_bytes(expr) {
+            Kind::Byte
+        } else if let Some(wanted) = self.types.items(expr) {
+            shared(wanted)
+        } else if numbers.iter().all(|n| matches!(n, Known::Int(_))) {
+            Kind::Int
+        } else if numbers.iter().all(|n| matches!(n, Known::Bool(_))) {
+            Kind::Bool
+        } else if numbers.iter().all(|n| matches!(n, Known::Int(_) | Known::Real(_))) {
+            Kind::Float
+        } else {
+            return None;
+        };
+        let name = self.data_row(&item, numbers)?;
+        let count = numbers.len();
+        let from = if item == Kind::Byte { "zeno_bytes_from" } else { "zeno_list_from" };
+        self.uses(from);
+        let list = self.call("ptr", from, format!("ptr {name}, i64 {count}"));
+        Some(Val::new(list, Kind::List(Box::new(item))))
+    }
+
+    /// The numbers of a list as a row of read-only data, each as an item
+    /// of this kind holds it: bytes for a list of `u8`, words for the
+    /// rest (a float's bits, a bool's 0 or 1). Its name, or `None` for a
+    /// kind of item no row is written for.
+    fn data_row(&mut self, item: &Kind, numbers: &[crate::known::Known]) -> Option<String> {
+        use crate::known::Known;
+        let real = |n: &Known| match n {
+            Known::Int(n) => Some(*n as f64),
+            Known::Real(x) => Some(*x),
+            Known::Bool(_) => None,
+        };
+        let cells: Vec<String> = match item {
+            Kind::Byte => numbers.iter().map(|n| match n {
+                Known::Int(n) if (0..=255).contains(n) => Some(format!("i8 {}", *n as u8 as i8)),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            // A u64 is kept as the int with its bits.
+            Kind::Int | Kind::U64 => numbers.iter().map(|n| match n {
+                Known::Int(n) => Some(format!("i64 {n}")),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            Kind::Float => numbers.iter().map(|n| real(n).map(|x| format!("i64 {}", x.to_bits() as i64))).collect::<Option<_>>()?,
+            Kind::F32 => numbers.iter().map(|n| real(n).map(|x| format!("i64 {}", f64::from(x as f32).to_bits() as i64))).collect::<Option<_>>()?,
+            Kind::Bool => numbers.iter().map(|n| match n {
+                Known::Bool(b) => Some(format!("i64 {}", u8::from(*b))),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            _ => return None,
+        };
+        let name = format!("@zeno.data.{}", self.data);
+        self.data += 1;
+        let count = numbers.len();
+        let row = if *item == Kind::Byte { "i8" } else { "i64" };
+        self.globals.push(format!("{name} = private unnamed_addr constant [{count} x {row}] [{}]", cells.join(", ")));
+        Some(name)
+    }
+
+    /// `const small: table[u8] = [...]` at the top of a file (83.2): its
+    /// items and the list that holds them, `{len, room, items}`, are both
+    /// constants, which a board keeps in flash. Nothing is done as the
+    /// program runs, and the name stands for the list's address.
+    fn table(&mut self, name: &str, item: &Kind, numbers: &[crate::known::Known], span: Span) -> Result<(), Error> {
+        let count = numbers.len();
+        let items = match count {
+            0 => "null".to_string(),
+            _ => match self.data_row(item, numbers) {
+                Some(row) => row,
+                None => return Err(cannot("this table", span)),
+            },
+        };
+        let header = format!("@zeno.table.{}", self.data);
+        self.data += 1;
+        self.globals.push(format!("{header} = private unnamed_addr constant {{ i64, i64, ptr }} {{ i64 {count}, i64 {count}, ptr {items} }}"));
+        let variable = Variable { place: Place::Value(header), kind: Kind::Table(Box::new(item.clone())), open: false, owner: false, inner: None };
+        self.scopes.last_mut().expect("a scope").insert(name.to_string(), variable);
+        Ok(())
     }
 
     /// `["Ada": 36, "Alan": 41]`: a new dict, and then one call for each
@@ -7050,6 +7161,10 @@ impl Emitter<'_> {
 
     fn coerce(&mut self, val: Val, to: &Kind, span: Span) -> Result<Val, Error> {
         if val.kind == *to {
+            return Ok(val);
+        }
+        // A table read is a list, and goes where a table is kept (83.2).
+        if matches!((&val.kind, to), (Kind::List(from), Kind::Table(item)) if from == item) {
             return Ok(val);
         }
         // A Circle arriving where a Shape is wanted: the same address,
@@ -9850,8 +9965,8 @@ impl Emitter<'_> {
                 };
                 self.set(format!("call i1 {same}(ptr {a}, ptr {b})"))
             }
-            Kind::List(item) if **item == Kind::Byte => self.call("i1", "zeno_bytes_eq", format!("ptr {a}, ptr {b}")),
-            Kind::List(item) => {
+            Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => self.call("i1", "zeno_bytes_eq", format!("ptr {a}, ptr {b}")),
+            Kind::List(item) | Kind::Table(item) => {
                 let same = self.eq_adapter(item, span)?;
                 self.call("i1", "zeno_list_eq", format!("ptr {a}, ptr {b}, ptr {same}"))
             }

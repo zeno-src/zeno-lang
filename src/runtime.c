@@ -3919,6 +3919,18 @@ static zeno_list *zeno_list_copy(zeno_list *list) {
     copy->len = list->len;
     return copy;
 }
+#ifdef ZENO_LIST_FROM
+
+/* A long list written out, of numbers the compiler knows: one copy of a
+ * row of constant data, in place of a slot for each item on the stack
+ * (decision 83.1). */
+static zeno_list *zeno_list_from(const zeno_slot *data, int64_t count) {
+    zeno_list *list = zeno_list_new(count);
+    memcpy(list->items, data, (size_t)count * sizeof(zeno_slot));
+    list->len = count;
+    return list;
+}
+#endif /* ZENO_LIST_FROM */
 #ifdef ZENO_RANGE_LIST
 
 /* `range(5)` used as a value: the list of its numbers, as `zeno run`
@@ -4464,6 +4476,16 @@ static zeno_list *zeno_bytes_of(int count, ...) {
     list->len = count;
     return list;
 }
+#ifdef ZENO_BYTES_FROM
+
+/* The same for a long list[u8] written out: its bytes, copied once. */
+static zeno_list *zeno_bytes_from(const uint8_t *data, int64_t count) {
+    zeno_list *list = zeno_bytes_new(count);
+    memcpy(list->items, data, (size_t)count);
+    list->len = count;
+    return list;
+}
+#endif /* ZENO_BYTES_FROM */
 
 static zeno_list *zeno_bytes_copy(zeno_list *list) {
     zeno_list *copy = zeno_bytes_new(list->len);
@@ -5116,7 +5138,8 @@ static void zeno_spi_show(int64_t bus, const uint8_t *sent, int64_t count, bool 
     return;
 #endif /* ZENO_BENCH */
     printf("spi %ld:", (long)bus);
-    if (read) {
+    /* A read of nothing is shown as a transfer of nothing. */
+    if (read && count > 0) {
         printf(" %ld %s of ff", (long)count, count == 1 ? "byte" : "bytes");
     } else {
         zeno_spi_bytes(sent, count);

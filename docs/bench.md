@@ -34,6 +34,10 @@ name them. A time and a voltage may be in any unit of their kind:
 every quantity a module of Zeno's own library takes; a function of the
 program's own still wants the unit it says.)
 
+A `table[u8]` ([`tables.md`](tables.md)) goes to a bus with the bench
+in use as it goes to the board's: the bench's device is given a copy
+of it, a `list[u8]` it may keep or change.
+
 What it cannot take is a `ValueError`, as with `pin()` and `serial`: a
 voltage outside 0 V to 3.3 V, a pin the board does not have, `duty` or
 `frequency` of a pin that is not a PWM pin, a time below zero.

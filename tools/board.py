@@ -41,6 +41,12 @@ Some programs are left out, and counted:
     module: a simulated pin prints a line when it changes, and a real
     one does not.
 
+On `lm3s6965evb` the display example (examples/display/) draws on the
+board's small screen, an SSD0323 that QEMU emulates. Once the program
+prints `drawn`, QEMU is asked for a picture of the screen (QMP's
+`screendump`), and its 128 x 64 points, a level from 0 to 15 each, are
+held to examples/display/screen.expected, one hex digit a point.
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -51,12 +57,15 @@ This needs `arm-none-eabi-gcc` with its C library (newlib) and
     sudo apt-get install gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import socket
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -135,6 +144,81 @@ def on_board(binary, program):
     command = ["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)]
     status, out, errors = targets.run(command, program.folder, program.stdin, timeout=LONGEST_ON_BOARD)
     return status, out, errors.replace(QEMU_SAYS, "")
+
+
+DISPLAY = targets.REPO / "examples" / "display"
+
+
+def screen_read(binary, scratch):
+    """Run the display example on QEMU until it prints `drawn`, and read
+    back its screen: (rows of 128 hex digits, or None, what went wrong)."""
+    sock, picture = scratch / "screen.sock", scratch / "screen.ppm"
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-serial", "stdio",
+                             "-monitor", "none", "-semihosting", "-kernel", str(binary),
+                             "-qmp", f"unix:{sock},server=on,wait=off"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        talk = None
+        for _ in range(100):  # QEMU makes the socket when it is ready
+            try:
+                talk = socket.socket(socket.AF_UNIX)
+                talk.connect(str(sock))
+                break
+            except OSError:
+                talk = None
+                time.sleep(0.05)
+        if talk is None:
+            return None, "QEMU made no QMP socket"
+        lines = talk.makefile("rw")
+        lines.readline()  # QEMU's greeting
+
+        def ask(command, **arguments):
+            lines.write(json.dumps({"execute": command, "arguments": arguments}) + "\n")
+            lines.flush()
+            while True:
+                answer = json.loads(lines.readline())
+                if "return" in answer or "error" in answer:
+                    return answer
+
+        ask("qmp_capabilities")
+        printed = b""
+        os.set_blocking(qemu.stdout.fileno(), False)
+        start = time.time()
+        while b"drawn" not in printed:
+            if qemu.poll() is not None or time.time() - start > LONGEST_ON_BOARD:
+                return None, "the program did not print `drawn`; it printed:\n" + printed.decode(errors="replace")
+            more = qemu.stdout.read()
+            if more:
+                printed += more
+            else:
+                time.sleep(0.05)
+        answer = ask("screendump", filename=str(picture))
+        if "error" in answer:
+            return None, f"QEMU gave no picture: {answer['error']}"
+    finally:
+        qemu.kill()
+        qemu.wait()
+    head, size, _, points = picture.read_bytes().split(b"\n", 3)
+    if head != b"P6" or size.split() != [b"512", b"256"]:
+        return None, f"QEMU's picture is not 512 x 256 points of P6: {head!r} {size!r}"
+    # QEMU draws each point of the screen as 4 x 4 pixels, its level in red.
+    return ["".join("%x" % (points[(y * 4 * 512 + x * 4) * 3] >> 4) for x in range(128)) for y in range(64)], ""
+
+
+def screen_check(scratch):
+    """The display example on lm3s6965evb draws what screen.expected holds: None, or what differs."""
+    program = targets.Program("examples/display", DISPLAY, "main.zeno")
+    binary, said = built(program, scratch / "display", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    rows, why = screen_read(binary, scratch)
+    if rows is None:
+        return why
+    wanted = (DISPLAY / "screen.expected").read_text().split()
+    for number, (row, want) in enumerate(zip(rows, wanted)):
+        if row != want:
+            return f"row {number} of the screen differs:\n  drawn  {row}\n  wanted {want}"
+    return None
 
 
 def same_text(one, other):
@@ -279,6 +363,13 @@ def main():
             for program, why in failures:
                 failed_any = True
                 print(f"\n  FAILED {program.name} ({program.folder / program.file})\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
+        why = screen_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the screen: examples/display draws what examples/display/screen.expected holds")
+        else:
+            failed_any = True
+            print("\n  FAILED the screen of examples/display\n    " + why.replace("\n", "\n    "))
     shutil.rmtree(scratch, ignore_errors=True)
     return 1 if failed_any else 0
 

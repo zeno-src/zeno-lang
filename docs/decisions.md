@@ -24082,3 +24082,157 @@ is equal to no list, and bytes equal ints alike (36.2).
 The board's display (QEMU's SSD0323 on the same bus), bits other than
 eight, the lowest bit first, a select the bus drives itself, DMA, a
 device answering as a slave.
+
+## 83. Tables: a list written into the program
+
+Part M, [`plan-tables.md`](plan-tables.md) ("Ruled, 2026-12-10
+00:10Z"), from the builder's answers in `answers-part-m.md`. Version
+0.23.0. Found by a driver for the LM3S6965's display: a font written
+out as a `list[u8]` cost about 13 bytes of flash a byte and went
+through the stack as one 64-bit argument a byte (a picture of 4,096
+bytes showed one wrong point, and nothing said so); and with no
+collector a list at the top of a file could not be given to the object
+that draws with it. The page is [`tables.md`](tables.md).
+
+### 83.1 A long list written out is built from data (a mend)
+
+A list written out of more than 32 items, every one a number the
+compiler knows (13.4: numbers written out, `const`s, operators,
+conversions), is built in C and LLVM builds from a `static const` row
+and one copy: `zeno_bytes_from(data, count)` for a `list[u8]`,
+`zeno_list_from` for the other lists of numbers. Nothing else changes:
+it is a list, owned and changeable.
+
+32 and not 16: `tools/same.py` must keep every program's C byte for
+byte, and `examples/hexdump.zeno` has a list of 18; no program of
+same.py has one longer than 32. At 32 the stack holds 256 bytes, which
+every board has.
+
+Found on the way: a `const` list of `f32(0.1)` or of a large `u64`
+written as `u64..of` was taken by the first check and refused by the
+second, as not known. The rule of what is known (now `known.rs`, one
+place for the checker and both emitters) takes the two conversions.
+
+### 83.2 `table[T]`, a type
+
+`const NAME: table[T] = [ ... ]` at the top of a file is the only way
+to make one: written out, every item known and checked to fit (2.8c).
+The items are any kind of number, or `bool`; not `str`, whose text
+would need a second kind of data. Anybody may read it; nobody may
+change it; nobody owns it, so it is a plain value: kept in a field or
+a `let`, given to a `table[T]` parameter, returned, with no collector
+too, with no `take` and no copy.
+
+- **Why a second kind of list now.** The findings above; 3.9 waited
+  for a program, and this is the program.
+- **Why a type, and not a word in front of `const`.** A table is given
+  around: the font's columns are a field. With the type in the
+  signature the reader sees what a function may do with it, the
+  checker needs no look at other functions, and "nobody owns it"
+  follows from the type alone.
+- **Why not every `const` list.** 13.4 lets a `const` list be added
+  to, and a program that does would stop building. Every feature is
+  asked for.
+- **Why not find the lists nobody changes and move them.** Nothing
+  kicks in by itself: one `append` in another file would move 4 KB
+  back into memory and say nothing.
+- **Why a list never becomes a table.** Then a table could change
+  under the one who holds it, and would need an owner.
+- **Why `table`.** It is the firmware word (a lookup table, a font
+  table) and says what the thing is. `frozen`, `readonly` and `fixed`
+  say what may not be done, and `fixed` is taken by lists of a fixed
+  length. A type of the program's own named `table` wins. No word is
+  reserved.
+- **Turned down.** An `inline c` block with a `static const` array,
+  the way out before: the table leaves the language and its checks.
+
+### 83.3 Reading, and what is refused
+
+Everything that leaves a list as it is reads a table: an index, `len`,
+`for`, `in`, `find`, `==`, `sum`, `min`, `max`, `map`, `filter`,
+printing, `slice` and `+` (which make a new list). An index or `+=` on
+an item, `append`, `extend`, `pop`, `insert`, `clear`, `sort` and
+`reverse` are refused with one message, which shows the copy
+(`t.slice(0)`).
+
+A table goes where a built-in reads a list of its kind (the buses, a
+serial port, storage, `files.write_bytes`, `xs.extend(t)`), and not
+where a function of the program takes a `list[T]`: that function may
+change it, and the message gives both ways out.
+
+### 83.4 Where the type may be written
+
+Five places: a top-of-file `const`, a parameter, a field, a `let` or
+`var`, a function's result. Inside another type (an `or none`, a list,
+a dict, a type argument, an enum case, a packed field) it is refused
+as not yet, with a row in `missing.md`: each is a new kind of value in
+sixteen runtimes, and no program has asked.
+
+### 83.5 Where it is
+
+In C, a table of `u8` is a `static const uint8_t` row and a `static
+const zeno_list` header that points at it; any other kind is a row of
+slots. In LLVM, a private constant. The C and LLVM kinds have
+`Table(item)`: a variable, a parameter, a field and a result keep it,
+and a value read from one is a list, so every reading path is the
+list's own. A table holds no pointer the program owns and is never
+freed. On a board it is flash, takes no memory that can change and no
+code at start, and `--memory` does not count it.
+
+An item of any kind but `u8` takes 8 bytes, as in every list; two
+bytes for a `table[u16]` is left (`missing.md`).
+
+`zeno run`, the VM and the 13 targets keep a list, which the checker
+has kept from being changed.
+
+### 83.6 A parameter that only reads
+
+A packed class's `from_bytes` and `set_bytes` read their bytes and
+never change them, so they take a table. Their parameter is marked as
+only read, a mark that only code the compiler makes (`packed.rs`) and
+Zeno's own library may write; the checker proves it, by checking the
+function's body with the parameter as a table, so a change to it is
+refused there. A program cannot write the mark: a program that wants
+the same writes `table[u8]`. `from_bytes` now calls its parameter
+`bytes`, as the page always did.
+
+### 83.7 The bench is given a copy
+
+With the bench in use, a bus call is rewritten to the bench's
+(81.3, 82.3). When the bytes given are a table, the rewrite gives the
+bench a copy, `t.slice(0)`, and the bench's device gets a `list[u8]`
+it may keep or change, as before. The other way, marking the bench's
+functions as only reading, would have held each of them to it for
+ever, for one copy that only a test makes. `bench.i2c_device`, which
+keeps the bytes it is given, takes no table: the message says to give
+a copy.
+
+### 83.8 Small rows
+
+- The ownership message for a list at the top of a file that a
+  function only looks at says it could be a table, when its items
+  could be.
+- `let frame = [0xFF, u8(x)]` then `bus.write(frame)`: the message says
+  to write what `frame` is, `let frame: list[u8] = [...]`. The kind of
+  the list stays what it was: changing it would change programs.
+- `spi(0, 1 MHz, mode = 1, mode = 2)` says `mode` was given twice.
+- A transfer of nothing on the simulated board prints
+  `spi 0: nothing, back nothing`, `read(0)` too.
+
+### 83.9 The example
+
+`examples/display/`: `display.zeno` drives the SSD0323 behind SSI0
+with a select and a data/command pin; its two fonts are tables.
+`main.zeno` draws a supply's three readings and prints `drawn`.
+`tests.zeno` is a display of the bench that tells data from commands
+by `bench.is_high(23)`. `tools/board.py` runs the example in QEMU,
+waits for `drawn`, takes the screen with QMP's `screendump` and holds
+its 128 by 64 levels to `screen.expected`.
+
+### 83.10 Not yet
+
+A `table[u16]` at two bytes an item; a table inside another type; a
+part of a list given without a copy (`bus.write(frame.slice(a, b))`
+copies it, and works); a board's built-in as a value in a build; the
+line of an error raised inside a library part; `zeno convert` writing
+C's `static const` arrays as tables.

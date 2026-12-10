@@ -1685,7 +1685,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             check_error("import files\nlet xs = [1, 2]\nfiles.write_bytes(\"x\", xs)"),
-            "the bytes given to `files.write_bytes` should be list[u8], but this is list[int]"
+            "the bytes given to `files.write_bytes` should be list[u8], but this is list[int]. Say what `xs` is: `let xs: list[u8] = [...]`"
         );
     }
 

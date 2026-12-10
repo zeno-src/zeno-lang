@@ -567,15 +567,33 @@ impl Program {
             // The bench's function: `i2c_write` for an I2C bus's `write`,
             // `spi_write` for an SPI bus's (82.3).
             let Some(noted) = buses.get(&place) else { return };
+            // A table is handed to the bench as a copy (83.7).
+            let (noted, copy) = match noted.strip_suffix(" copy") {
+                Some(noted) => (noted, true),
+                None => (noted.as_str(), false),
+            };
             let function = match noted {
                 noted if noted == name => format!("i2c_{name}"),
-                noted if *noted == format!("spi_{name}") => noted.clone(),
+                noted if *noted == format!("spi_{name}") => noted.to_string(),
                 _ => return,
             };
             buses.remove(&place);
-            let ExprKind::Call { callee, args } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a call") };
+            let ExprKind::Call { callee, mut args } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a call") };
             let ExprKind::Field { object, .. } = callee.kind else { unreachable!("a method") };
             let made = Span { line: callee.span.line, col: MADE_COLUMN + callee.span.col * 64 + 1 };
+            // The bytes are the first argument of an SPI bus's call, the
+            // second of an I2C bus's.
+            let bytes = if function.starts_with("spi_") { 0 } else { 1 };
+            if copy && bytes < args.len() {
+                let table = std::mem::replace(&mut args[bytes].value, Expr { kind: ExprKind::None, span: made });
+                let at = Span { line: table.span.line, col: MADE_COLUMN + table.span.col * 64 + 2 };
+                let slice = Expr { kind: ExprKind::Field { object: Box::new(table), name: "slice".to_string(), at }, span: at };
+                let zero = Expr { kind: ExprKind::Int(0), span: at };
+                args[bytes].value = Expr {
+                    kind: ExprKind::Call { callee: Box::new(slice), args: vec![Arg { name: None, value: zero, at: At::default() }] },
+                    span: at,
+                };
+            }
             let mut given = vec![Arg { name: None, value: *object, at: At::default() }];
             given.extend(args);
             expr.kind = ExprKind::Call {

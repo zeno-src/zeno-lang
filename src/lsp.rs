@@ -1659,6 +1659,8 @@ print(f\"{x} and {p.x}\")
         assert_eq!(methods(&mut server, "let word = \"zeno\"\nprint(word.|)\n"), "upper lower strip split lines replace starts_with ends_with find slice code");
         assert_eq!(methods(&mut server, "let ages = [\"Ada\": 36]\nages.|\n"), "get pop keys values clear");
         assert_eq!(methods(&mut server, "let top = u8.|\n"), "max min wrap");
+        // A table offers what reads a list, and nothing that changes it (83.3).
+        assert_eq!(methods(&mut server, "const t: table[u8] = [1, 2]\nt.|\n"), "map filter reduce find slice join");
         // A value of a sized type has no methods.
         assert_eq!(methods(&mut server, "let small: u8 = 3\nsmall.|\n"), "");
         assert_eq!(methods(&mut server, "enum State {\n    Idle\n    Running(speed: int)\n}\nlet s = State.|\n"), "Idle Running");

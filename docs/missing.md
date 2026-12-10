@@ -116,6 +116,8 @@ there is no block of C++ or of Rust (decision 66.1).
 | ~~**`u64`**~~ (2.8d), and `i64` as a name | All but JavaScript and Python, which have big numbers | **Done** (chapter 42): an operator between two `u64`s gives a `u64`, checked, and it meets an `int` only when the number is written. `i64` is not added: it would be a second name for `int` (42.1) |
 | ~~**`f32`**~~ | C, C++, Java, Rust, Go | **Done** (chapter 41): sums in 32 bits, an f32 goes where a float is wanted, and an f32 beside a float is refused. Left: `math` in 32 bits (41.9) |
 | ~~**`u8.max` and `u8.min`**~~ | Rust: `u8::MAX` | **Done** (42.7): `.max` and `.min` on every whole type, from `u8` to `u64`. Left: `float.max` |
+| ~~**A list written into the program that nobody may change**: a font, a CRC table, a picture~~ | C: `static const uint8_t font[]`. Rust: `static FONT: [u8; N]` | **Done** for 0.23.0 (chapter 83, [`tables.md`](tables.md)): `const font: table[u8] = [...]`, in flash on a board, owned by nobody. Left: a `table[u16]` at two bytes an item (an item of any kind but `u8` takes eight); a table inside another type (`table[u8] or none`, `list[table[u8]]`, a dict, a type argument, an enum case, a field of a packed class); `zeno convert` writing C's `static const` arrays as tables |
+| **A part of a list given without a copy**: `bus.write(frame.slice(a, b))` copies the part first | C: a pointer and a length. Rust: `&frame[a..b]` | Leave until a program finds the copy too slow. It works, and a copy of 4 KB is the largest any example makes |
 | **Small variables and parameters**: only a field of a class is stored at its size | C | Leave. The C compiler keeps them in registers either way |
 | ~~**The layout of an object**: no promise of the order or the gaps between fields, and no fields of a few bits~~ | C: structs and bit fields. Rust: `repr(C)` | **Done, for 0.13.0** (chapter 72): `packed class Request high first { ... }` gives `bytes()`, `X.from_bytes`, `X.size`, and `number()` for 8 to 64 bits; fields `u1` to `u64`, `bool`, `list[u8, N]`, another packed class ([`packed.md`](packed.md)). Left: a register of a class, an enum as a field (72.8) |
 | **Pointers to more than numbers**, the address of a variable, `p - q`, a 64-bit register ([`unsafe.md`](unsafe.md)) | C, C++, Rust | Build as drivers ask. A pointer to an object first, since that is what a C library hands back |
@@ -233,6 +235,7 @@ is the table in [`compiler.md`](compiler.md).
 | ~~The pool's size on the compiler's line (5.9j); spare blocks not filled with a pattern (5.9k)~~ | **Done** in 0.8.0: `zeno build --pool 4096`, and with `--memory` a block given back is checked ([`pool-size.md`](pool-size.md)) |
 | ~~A function of an interface with a default; an owned class as an interface (10.5, 10.10)~~ | **Done** in 0.8.0: a plain value that each class writes the same, a function that takes out standing for one of an interface, and `owned interface` ([`interfaces.md`](interfaces.md), 58.20 to 58.22) |
 | A function of an interface with a type of its own (10.5) | With generic interfaces |
+| A board's built-in as a value (`let open = spi`, then `open(0, 1 MHz)`) in every build but `zeno run` | Leave until a program asks: the bus is opened by name in every example, and the message says `zeno run` takes it |
 
 ## How Zeno compares, feature by feature
 
