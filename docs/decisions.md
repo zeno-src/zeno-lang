@@ -24815,7 +24815,10 @@ while it is fed, and says so when it is not.
   computer: only a chip's watchdog catches that. The pages say so.
 - **In a test the test fails there**, in the words `program.exit` has
   there: the program ended here: the watchdog was not fed for 400 ms.
-  A test build stops there, as it does at `program.exit`.
+  The time then begins again, so the next test, which `zeno test` runs
+  in the same program, is not bitten by the same mistake: one mistake,
+  one failure (changed at review). A test build stops there, as it
+  does at `program.exit`.
 - **What a program with no watchdog pays.** In `zeno run` and the VM,
   one read of a thread's cell per sleep or read. In C nothing: every
   line is in the piece of the runtime, also the lines inside the sleeps
