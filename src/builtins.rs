@@ -1906,6 +1906,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("bench_spi_check", Value::Builtin(Builtin { name: "bench_spi_check", call: bench_spi_check })),
                 ("bench_spi_wrong", Value::Builtin(Builtin { name: "bench_spi_wrong", call: bench_spi_wrong })),
                 ("bench_rises", Value::Builtin(Builtin { name: "bench_rises", call: bench_rises })),
+                ("bench_serial_wrong", Value::Builtin(Builtin { name: "bench_serial_wrong", call: bench_serial_wrong })),
                 ("analog_pin", Value::Builtin(Builtin { name: "analog_pin", call: analog_pin })),
                 ("pwm_pin", Value::Builtin(Builtin { name: "pwm_pin", call: pwm_pin })),
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
@@ -2639,6 +2640,18 @@ fn bench_spi_wrong(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result 
         *number = *value;
     }
     raise("ValueError", crate::board::bench_spi_words(numbers), span)
+}
+
+/// `board.bench_serial_wrong(case, port)`: a ValueError of the bench's
+/// end of a serial port (decision 86.2), its words made from numbers.
+fn bench_serial_wrong(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_serial_wrong", &args, 2, 2, span)?;
+    let mut numbers = [0i64; 2];
+    for (number, arg) in numbers.iter_mut().zip(&args) {
+        let Value::Int(value) = arg else { return wrong_type("bench_serial_wrong", "an int", arg, span) };
+        *number = *value;
+    }
+    raise("ValueError", crate::board::bench_serial_words(numbers), span)
 }
 
 /// `board.bench_rises(pin)`: how many times the program drove the pin

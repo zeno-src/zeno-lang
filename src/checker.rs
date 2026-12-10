@@ -941,6 +941,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     let bench_has = |name: &str| program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name == name));
     let bench_bus = bench_has("bench.i2c_write");
     let bench_spi = bench_has("bench.spi_transfer");
+    let bench_serial = bench_has("bench.serial_write");
     let library_parts: Rc<HashSet<usize>> = Rc::new(
         program.modules.iter().enumerate().filter(|(_, file)| file.asked.is_some()).map(|(place, _)| place + 1).collect(),
     );
@@ -971,6 +972,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.library_files = library_files.clone();
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
+        checker.bench_serial = bench_serial;
         checker.set_bytes_called = set_bytes_called;
         checker.packed_at = packed_at;
         checker.library_parts = library_parts.clone();
@@ -1024,6 +1026,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.library_files = library_files.clone();
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
+        checker.bench_serial = bench_serial;
         checker.set_bytes_called = set_bytes_called;
         checker.packed_at = packed_at;
         checker.library_parts = library_parts.clone();
@@ -2841,6 +2844,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("board", "bench_spi_check", Ty::Builtin("board.bench_spi_check")),
     ("board", "bench_spi_wrong", Ty::Builtin("board.bench_spi_wrong")),
     ("board", "bench_rises", Ty::Builtin("board.bench_rises")),
+    ("board", "bench_serial_wrong", Ty::Builtin("board.bench_serial_wrong")),
     ("files", "read", Ty::Builtin("files.read")),
     ("files", "write", Ty::Builtin("files.write")),
     ("files", "read_bytes", Ty::Builtin("files.read_bytes")),
@@ -3103,6 +3107,9 @@ struct Checker {
     bench_bus: bool,
     /// The same for every SPI bus (decision 82.3).
     bench_spi: bool,
+    /// Is a serial port the bench's where the bench has touched it? So
+    /// when the program uses the bench and spells `serial` (86.2).
+    bench_serial: bool,
     /// Does the program call a `set_bytes` anywhere? Then each packed
     /// class is given one (decision 79.3).
     set_bytes_called: bool,
@@ -3306,6 +3313,7 @@ impl Checker {
             written_lists: HashSet::new(),
             bench_bus: false,
             bench_spi: false,
+            bench_serial: false,
             set_bytes_called: false,
             packed_at: crate::packed::At::default(),
             extend_here: None,
@@ -8408,6 +8416,15 @@ impl Checker {
         span.col >= crate::packed::PAST_ANY_LINE || self.library_files.contains(&span.file())
     }
 
+    /// A call of a serial port's method with the bench in use is made the
+    /// bench's function of the same name (86.2), but in the bench itself,
+    /// which calls the port when the bench has not touched it.
+    fn bench_serial_call(&mut self, name: &str, span: Span) {
+        if self.bench_serial && Some(span.file()) != self.bench_part {
+            self.types.buses.insert((span.file(), span.line, span.col), format!("serial_{name}"));
+        }
+    }
+
     /// A table given to a bus with the bench in use: the bench's function,
     /// which the call at `span` is made, takes a list, so it is handed a
     /// copy, as a device on a real bus cannot change its master's frame
@@ -9814,14 +9831,20 @@ impl Checker {
                 // bench's devices off too: it is made `bench.i2c_reset()`,
                 // so that a program with no bus has no devices (81.3).
                 // So does one with an SPI bus, and one with both (82.3).
-                if (self.bench_bus || self.bench_spi)
+                // And one with a serial port takes the bench's ends off the
+                // ports (86.2).
+                if (self.bench_bus || self.bench_spi || self.bench_serial)
                     && matches!(&callee.kind, ExprKind::Name(name) if name == "bench.reset")
                     && Some(expr.span.file()) != self.bench_part
                 {
-                    let reset = match (self.bench_bus, self.bench_spi) {
-                        (true, false) => "i2c_reset",
-                        (false, true) => "spi_reset",
-                        _ => "buses_reset",
+                    let reset = match (self.bench_bus, self.bench_spi, self.bench_serial) {
+                        (true, false, false) => "i2c_reset",
+                        (false, true, false) => "spi_reset",
+                        (true, true, false) => "buses_reset",
+                        (false, false, _) => "serial_reset",
+                        (true, false, true) => "i2c_serial_reset",
+                        (false, true, true) => "spi_serial_reset",
+                        (true, true, true) => "buses_serial_reset",
                     };
                     self.types.buses.insert((expr.span.file(), expr.span.line, expr.span.col), reset.to_string());
                 }
@@ -10147,6 +10170,21 @@ impl Checker {
                     Ty::SPI if self.bench_spi && SPI_METHODS.contains(&name.as_str()) => Some("SPI"),
                     _ => None,
                 };
+                // So is each call of a serial port (86.2).
+                if matches!(object_type.clone().looked_at(), Ty::Serial)
+                    && self.bench_serial
+                    && SERIAL_METHODS.contains(&name.as_str())
+                    && Some(span.file()) != self.bench_part
+                {
+                    return self.error(
+                        format!(
+                            "with the bench in use, a serial port may be the bench's, and each call of a port is made the \
+                             bench's where it is written. So `{name}` cannot be taken as a value here: call it, as in \
+                             `port.{name}(...)`"
+                        ),
+                        span,
+                    );
+                }
                 if let Some(bus) = bus {
                     return self.error(
                         format!(
@@ -11904,6 +11942,14 @@ impl Checker {
                 }
                 if name == "board.bench_rises" { Ty::Int } else { Ty::None }
             }
+            "board.bench_serial_wrong" => {
+                if self.arity("bench_serial_wrong", arguments, 2, 2, span) {
+                    for argument in arguments {
+                        self.expect(&argument.ty, &Ty::Int, "what `board.bench_serial_wrong` is given", argument.span);
+                    }
+                }
+                Ty::None
+            }
             "board.bench_spi_wrong" => {
                 if self.arity("bench_spi_wrong", arguments, 5, 5, span) {
                     for argument in arguments {
@@ -12326,20 +12372,24 @@ impl Checker {
             // it, or `none` when no more can come. `port.has_byte()`:
             // has one come, without waiting (46.3, 46.4).
             (Ty::Serial, "has_byte" | "ended") => {
+                self.bench_serial_call(name, span);
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Bool
             }
             (Ty::Serial, "write") => {
+                self.bench_serial_call(name, span);
                 if self.arity(name, arguments, 1, 1, span) {
                     self.expect(&arguments[0].ty, &Ty::Str, "the text given to `write`", arguments[0].span);
                 }
                 Ty::None
             }
             (Ty::Serial, "write_bytes") => {
+                self.bench_serial_call(name, span);
                 if self.arity(name, arguments, 1, 1, span) {
                     let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
                     let given = &arguments[0];
                     let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                    self.bench_copy(self.bench_serial, &ty, span);
                     // The port only looks at the list, so a list with one
                     // owner is lent to it for the call.
                     self.expect_bytes(&read_table(ty.looked_at()), &bytes, "the bytes given to `write_bytes`", given);
@@ -12347,6 +12397,7 @@ impl Checker {
                 Ty::None
             }
             (Ty::Serial, _) => {
+                self.bench_serial_call(name, span);
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Optional(Box::new(Ty::Sized(ints::WIDTHS[0])))
             }

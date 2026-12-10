@@ -372,3 +372,199 @@ function buses_reset() {
         listener.on = false
     }
 }
+
+# ------------------------------------------------------------ Serial ports
+#
+# With the bench in use, each call of a serial port in the program is
+# made a call of one of the functions below where it is written, as a
+# bus's is (decision 86.2). A port the bench has not touched is what it
+# was: each function calls the port itself. A port the bench has given a
+# function or bytes is the bench's until `reset()`: what is written goes
+# to the function, and what arrives is what the function gave back and
+# what `serial_receive` sent, in the order they came.
+
+# The bench's end of one port.
+private class End {
+    number: int
+    on: bool
+    # Where the function is in `answerers`, or -1 when there is none.
+    answerer: int
+    # Is the function answering a write now?
+    responding: bool
+    # The bytes that arrived, and how many of them are read.
+    pending: list[u8]
+    read: int
+}
+
+# A function of the test at the other end of a port. One set again is a
+# new one, and the one before is kept, as nothing at the top is let go.
+private class Answerer {
+    respond: function(list[u8]) -> list[u8]
+}
+
+private let ends: list[End] = []
+private let answerers: list[Answerer] = []
+
+# The place of the end of port `number`, on or off; -1 when there has
+# never been one.
+private function end_at(number: int) -> int {
+    for at in range(len(ends)) {
+        if ends[at].number == number {
+            return at
+        }
+    }
+    return -1
+}
+
+# The end of port `number`, made the bench's if it was not. The number is
+# checked as `serial` checks it.
+private function claim(number: int) -> int {
+    board.serial(number, 9600 baud)
+    var at = end_at(number)
+    if at < 0 {
+        ends.append(End(number=number, on=false, answerer=-1, responding=false, pending=[], read=0))
+        at = len(ends) - 1
+    }
+    if not ends[at].on {
+        ends[at].on = true
+        ends[at].answerer = -1
+        ends[at].responding = false
+        ends[at].pending.clear()
+        ends[at].read = 0
+    }
+    return at
+}
+
+# The other end of serial port `port` is `respond`: it is called once
+# for each `write` or `write_bytes` on the port, with the bytes written,
+# and the bytes it gives back arrive on the port. `[]` is silence.
+# Setting it again gives the new function.
+function serial_function(port: int, respond: take function(list[u8]) -> list[u8]) {
+    let at = claim(port)
+    answerers.append(Answerer(respond=respond))
+    ends[at].answerer = len(answerers) - 1
+}
+
+# These bytes arrive on serial port `port` now, after any that arrived
+# before and are not read yet.
+function serial_receive(port: int, bytes: list[u8]) {
+    let at = claim(port)
+    for byte in bytes {
+        ends[at].pending.append(byte)
+    }
+}
+
+# The bench's end of this port, or -1 when the port is its own.
+private function bench_end(port: Serial) -> int {
+    let at = end_at(port.number)
+    if at >= 0 and ends[at].on {
+        return at
+    }
+    return -1
+}
+
+# The bytes written to the bench's end: its function is given them, and
+# what it gives back arrives. A write to the same port from inside the
+# function is a ValueError: it would answer itself for ever.
+private function answer(at: int, sent: list[u8]) {
+    if ends[at].responding {
+        board.bench_serial_wrong(0, ends[at].number)
+    }
+    let who = ends[at].answerer
+    if who < 0 {
+        return
+    }
+    ends[at].responding = true
+    let back = answerers[who].respond(sent)
+    ends[at].responding = false
+    for byte in back {
+        ends[at].pending.append(byte)
+    }
+}
+
+# What `port.write(text)` is made with the bench in use.
+function serial_write(port: Serial, text: str) {
+    let at = bench_end(port)
+    if at < 0 {
+        port.write(text)
+        return
+    }
+    answer(at, text.bytes())
+}
+
+# What `port.write_bytes(bytes)` is made.
+function serial_write_bytes(port: Serial, bytes: list[u8]) {
+    let at = bench_end(port)
+    if at < 0 {
+        port.write_bytes(bytes)
+        return
+    }
+    answer(at, bytes)
+}
+
+# What `port.read_byte()` is made. With nothing to read it would wait for
+# ever, since only the test could send more and the test is the one
+# waiting: that is a ValueError.
+function serial_read_byte(port: Serial) -> u8 or none {
+    let at = bench_end(port)
+    if at < 0 {
+        return port.read_byte()
+    }
+    if ends[at].read == len(ends[at].pending) {
+        board.bench_serial_wrong(1, port.number)
+    }
+    let byte = ends[at].pending[ends[at].read]
+    ends[at].read += 1
+    if ends[at].read == len(ends[at].pending) {
+        ends[at].pending.clear()
+        ends[at].read = 0
+    }
+    return byte
+}
+
+# What `port.has_byte()` is made.
+function serial_has_byte(port: Serial) -> bool {
+    let at = bench_end(port)
+    if at < 0 {
+        return port.has_byte()
+    }
+    return ends[at].read < len(ends[at].pending)
+}
+
+# What `port.ended()` is made: a wire has no end.
+function serial_ended(port: Serial) -> bool {
+    let at = bench_end(port)
+    if at < 0 {
+        return port.ended()
+    }
+    return false
+}
+
+# Every port is its own again.
+private function serial_off() {
+    for end in ends {
+        end.on = false
+    }
+}
+
+# What `bench.reset()` is made in a program with a serial port, and with
+# a port and a bus, or both buses.
+function serial_reset() {
+    reset()
+    serial_off()
+}
+
+function i2c_serial_reset() {
+    i2c_reset()
+    serial_off()
+}
+
+function spi_serial_reset() {
+    spi_reset()
+    serial_off()
+}
+
+function buses_serial_reset() {
+    buses_reset()
+    serial_off()
+}

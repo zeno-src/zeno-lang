@@ -236,6 +236,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_str_spi", "declare ptr @zeno_str_spi(i64)"),
     ("zeno_bench_spi_check", "declare void @zeno_bench_spi_check(i64, i32 signext, i32 signext)"),
     ("zeno_bench_spi_wrong", "declare void @zeno_bench_spi_wrong(i64, i64, i64, i64, i64, i32 signext, i32 signext)"),
+    ("zeno_bench_serial_wrong", "declare void @zeno_bench_serial_wrong(i64, i64, i32 signext, i32 signext)"),
     ("zeno_bench_rises", "declare i64 @zeno_bench_rises(i64, i32 signext, i32 signext)"),
     ("zeno_serial_ended", "declare zeroext i1 @zeno_serial_ended(i64)"),
     ("zeno_storage_read", "declare ptr @zeno_storage_read(i64, i64, i64, i32 signext, i32 signext)"),
@@ -7677,6 +7678,10 @@ impl Emitter<'_> {
             // What library/bench.zeno asks of an SPI bus (82.3).
             ("board", "bench_spi_check", [count]) if count.kind == Kind::Int => {
                 self.run("zeno_bench_spi_check", format!("i64 {}, {}", count.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_serial_wrong", [which, port]) if which.kind == Kind::Int && port.kind == Kind::Int => {
+                self.run("zeno_bench_serial_wrong", format!("i64 {}, i64 {}, {}", which.code, port.code, at(span)));
                 Ok(Val::nothing())
             }
             ("board", "bench_spi_wrong", [which, bus, pin, given, asked])

@@ -22,11 +22,13 @@ The reasons for each choice are in chapter 78 of
 | `bench.duty(9)` | the share of the time PWM pin 9 is on, as the program last set it, a `float`; `0.0` for one made and never set |
 | `bench.frequency(9)` | the frequency it was made with, in `Hz` |
 | `bench.advance(1 ms)` | moves the clock on by that much, rounded up to a whole microsecond |
-| `bench.reset()` | undoes what the bench set: analog pins read by their level again, held levels are let go, I2C and SPI devices are taken off. Never the clock, and never what the program set |
+| `bench.reset()` | undoes what the bench set: analog pins read by their level again, held levels are let go, I2C and SPI devices are taken off, every serial port is its own again. Never the clock, and never what the program set |
 | `bench.i2c_device(0, 0x48, [0x19, 0x80])` | a device on I2C bus 0 at that address, which holds these bytes in a row; with the bench in use it is the whole bus ([`i2c.md`](i2c.md)) |
 | `bench.i2c_function(0, 0x48, respond)` | a device that is a function of the test |
 | `bench.i2c_registers(0, 0x48)` | a copy of the bytes a device holds now |
 | `bench.spi_function(0, 24, respond)` | a device on SPI bus 0 that listens while pin 24 is low; with the bench in use it is the whole bus ([`spi.md`](spi.md)) |
+| `bench.serial_function(1, respond)` | the other end of serial port 1 is a function of the test: it is called once for each `write` or `write_bytes` on the port, with the bytes written, and the bytes it gives back arrive on the port ([below](#the-other-end-of-a-serial-port)) |
+| `bench.serial_receive(1, bytes)` | these bytes arrive on serial port 1 now, after any that arrived before and are not read yet |
 
 Pins are named by their number, as `analog_pin(0)` and `pwm_pin(9, ..)`
 name them. A time and a voltage may be in any unit of their kind:
@@ -134,6 +136,66 @@ The tasks are made in the order the world runs: the model moves, then
 the loop reads it. In one pass of `tasks.run()` the tasks that are due
 run in the order they were made.
 
+## The other end of a serial port
+
+On a computer every serial port is the terminal
+([`serial.md`](serial.md)). That serves a slave: pipe the requests in,
+read the replies. It does not serve a master, whose requests must be
+answered, or not, or late. The bench plays the other end:
+
+```zeno
+import bench
+from board import serial
+
+let port = serial(1, 19200 baud)
+
+function meter(sent: list[u8]) -> list[u8] {
+    return [7, 3, 2, 0x09, 0x01]
+}
+
+bench.serial_function(1, meter)
+port.write_bytes([7, 3, 0, 0, 0, 1])
+while port.has_byte() {
+    print(port.read_byte())
+}
+```
+
+`respond` is a `function(list[u8]) -> list[u8]`; `[]` is silence. A
+port the bench has given a function or bytes is the bench's from then
+on, and not the terminal:
+
+- `has_byte()` is `true` while bytes that arrived are unread;
+  `read_byte()` gives them in the order they arrived; `ended()` is
+  `false`, since a wire has no end. What is written goes to the
+  function, or to nobody when the port has none.
+- `read_byte()` with nothing to read would wait for ever: only the
+  test could send more, and the test is the one waiting. It is a
+  `ValueError`: `read_byte() on serial port 1 would wait for ever: the
+  bench has no byte for it. Ask `has_byte()` first, or send bytes with
+  `bench.serial_receive``. In a task, `wait until port.has_byte()`.
+- A write to the same port from inside `respond` would answer itself
+  for ever: a `ValueError` that says to give the bytes back instead.
+  `bench.serial_receive` from inside `respond` is taken: its bytes
+  arrive at once, so they come before the bytes `respond` gives back.
+- Bytes arrive at once: the time a byte takes at a baud rate is not
+  modelled. A reply that comes late is sent from a task of the test,
+  `tasks.after(30 ms, late)`, where `late` calls
+  `bench.serial_receive`.
+- `tasks.run()` with only `wait until` tasks and nothing due moves the
+  bench's clock 1 ms each pass, and goes round again: a test that waits
+  for a byte that never comes runs for ever, as it would on the board.
+  Stop it with a task of its own (`tasks.stop()`), as
+  [`examples/meter`](../examples/meter) does.
+- `bench.reset()` takes every function and every unread byte off: each
+  port is the terminal again. A port number the board does not have is
+  the `ValueError` that `serial` gives.
+
+A port the bench has not touched is what it was, and a program that
+imports `bench` and pipes bytes to a port reads them as before. Each
+call of a port is the bench's where it is written, as a bus's is, so a
+port's method cannot be taken as a value with the bench in use
+(`let send = port.write` is refused): call it.
+
 ## Where it runs
 
 `zeno run`, `zeno test`, `zeno build` for the computer (C or
@@ -152,9 +214,9 @@ its C has not a line of the bench.
 
 ## Left for later
 
-- Serial ports, registers and tickers get nothing from the bench. A
-  port can be fed from a file (`zeno run main.zeno < bytes.txt`), and a
-  test can read a register itself.
+- Registers and tickers get nothing from the bench: a test can read a
+  register itself. Parity, stop bits and the time a byte takes are not
+  modelled on a serial port.
 - An error inside the bench names the line in `library/bench.zeno`,
   not the line of the program that called it.
 - With `--minimal` a pin is not checked, as everywhere in that build.

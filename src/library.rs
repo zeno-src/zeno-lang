@@ -70,7 +70,7 @@ pub const PARTS: &[Part] = &[
         module: "bench",
         path: "library/bench.zeno",
         source: include_str!("../library/bench.zeno"),
-        names: &["voltage", "high", "low", "is_high", "duty", "frequency", "advance", "reset", "i2c_device", "i2c_function", "i2c_registers", "i2c_write", "i2c_read", "i2c_write_read", "i2c_answers", "i2c_reset", "spi_function", "spi_transfer", "spi_write", "spi_read", "spi_reset", "buses_reset"],
+        names: &["voltage", "high", "low", "is_high", "duty", "frequency", "advance", "reset", "i2c_device", "i2c_function", "i2c_registers", "i2c_write", "i2c_read", "i2c_write_read", "i2c_answers", "i2c_reset", "spi_function", "spi_transfer", "spi_write", "spi_read", "spi_reset", "buses_reset", "serial_function", "serial_receive", "serial_write", "serial_write_bytes", "serial_read_byte", "serial_has_byte", "serial_ended", "serial_reset", "i2c_serial_reset", "spi_serial_reset", "buses_serial_reset"],
         built_in_too: false,
     },
 ];

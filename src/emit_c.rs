@@ -132,6 +132,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
     ("ZENO_LIST_PUT", "zeno_list_put"),
     ("ZENO_BYTES_PUT", "zeno_bytes_put"),
+    ("ZENO_BENCH_SERIAL", "zeno_bench_serial_wrong"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -7869,6 +7870,11 @@ impl Emitter<'_> {
             ("board", "bench_spi_check", [count]) if count.kind == Kind::Int => {
                 self.uses_piece("ZENO_SPI_PIECE");
                 let call = format!("zeno_bench_spi_check({}, {})", count.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            ("board", "bench_serial_wrong", [which, port]) if which.kind == Kind::Int && port.kind == Kind::Int => {
+                self.uses_piece("ZENO_BENCH_SERIAL");
+                let call = format!("zeno_bench_serial_wrong({}, {}, {})", which.code, port.code, self.at(span));
                 Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
             }
             ("board", "bench_spi_wrong", [which, bus, pin, given, asked])
@@ -24219,6 +24225,74 @@ print("done")
         // A bench program with no SPI bus has none of its devices.
         let c = compile("from board import i2c\nimport bench\nlet bus = i2c(0, 100 kHz)\nbench.reset()\n").expect("it builds");
         assert!(!c.contains("zeno_spi") && !c.contains("listeners"), "{c}");
+    }
+
+    /// The bench at the other end of a serial port (86.2): a function of
+    /// the test answers each write, bytes are sent, both arrive in the
+    /// order they came, and a port the bench has not touched, or let go,
+    /// is the terminal. What the test gives is made by functions, so that
+    /// with no collector each is freed.
+    const SERIAL_BENCH: &str = "import bench\nfrom board import serial\nlet port = serial(1, 9600 baud)\n\
+        function make() -> list[u8] {\n    return [1, 2, 3]\n}\n\
+        function echo(sent: list[u8]) -> list[u8] {\n    var back: list[u8] = []\n    for byte in sent {\n        \
+        back.append(u8(byte + 1))\n    }\n    return back\n}\n\
+        function first_then(sent: list[u8]) -> list[u8] {\n    bench.serial_receive(1, [9])\n    return [u8(len(sent))]\n}\n\
+        function drain() -> list[int] {\n    var got: list[int] = []\n    while port.has_byte() {\n        let b = port.read_byte()\n        \
+        if b is not none {\n            got.append(int(b))\n        }\n    }\n    return got\n}\n\
+        const frame: table[u8] = [7, 8]\n\
+        bench.serial_function(1, echo)\nport.write_bytes([10, 20])\nport.write(\"A\")\nport.write_bytes(frame)\nprint(drain(), port.ended())\n\
+        bench.serial_receive(1, make())\nprint(drain())\n\
+        bench.serial_function(1, first_then)\nport.write(\"hey\")\nprint(drain())\n\
+        bench.reset()\nport.write(\"the terminal\\n\")\nbench.serial_receive(1, make())\nprint(port.read_byte())\n";
+
+    #[test]
+    fn the_bench_is_the_other_end_of_a_serial_port() {
+        let wanted = "[11, 21, 66, 8, 9] false\n[1, 2, 3]\n[9, 3]\nthe terminal\n1\n";
+        assert_eq!(interpreted(SERIAL_BENCH), wanted);
+        same_as_interpreter("serial-bench", SERIAL_BENCH);
+        no_collector_as_interpreter("serial-bench", SERIAL_BENCH);
+        crate::emit_llvm::tests::same_as_interpreter("serial-bench", SERIAL_BENCH);
+        for (asked, said) in [
+            ("bench.serial_receive(1, [5])\nprint(port.read_byte())\nprint(port.read_byte())\n", "read_byte() on serial port 1 would wait for ever: the bench has no byte for it. Ask `has_byte()` first, or send bytes with `bench.serial_receive`"),
+            ("bench.serial_function(1, loud)\nport.write(\"hi\")\n", "a write to serial port 1 from inside the function that answers it: give the bytes back from the function, or send them with `bench.serial_receive`"),
+            ("bench.serial_function(7, quiet)\n", "this board has no serial port 7. Its ports are 0 to 3"),
+            ("bench.serial_receive(-1, [1])\n", "this board has no serial port -1. Its ports are 0 to 3"),
+        ] {
+            let source = format!(
+                "from board import serial\nimport bench\nlet port = serial(1, 9600 baud)\n\
+                 function loud(sent: list[u8]) -> list[u8] {{\n    port.write(\"again\")\n    return []\n}}\n\
+                 function quiet(sent: list[u8]) -> list[u8] {{\n    return []\n}}\n{asked}"
+            );
+            let program = crate::modules::testing::program(&source);
+            let (_, result) = crate::vm::run_both(&program, &source);
+            let error = result.expect_err("the bench refuses it").message;
+            assert!(error.contains(said), "{source}\n{error}");
+            same_as_interpreter("serial-bench-refused", &source);
+        }
+        // `bench.reset()` with a port and both buses takes everything off.
+        let all = "from board import serial, i2c, spi, pin\nimport bench\n\
+                   function back(sent: list[u8]) -> list[u8] {\n    return sent.slice(0)\n}\n\
+                   let port = serial(2, 9600 baud)\nlet bus = i2c(0, 100 kHz)\nlet other = spi(0, 1 MHz)\n\
+                   bench.i2c_device(0, 0x48, [1, 2])\nbench.serial_function(2, back)\nport.write(\"x\")\n\
+                   print(port.has_byte(), bus.answers(0x48))\nbench.reset()\n\
+                   bench.serial_receive(2, [])\nport.write(\"y\")\nprint(port.has_byte(), bus.answers(0x48), other.read(1))\n";
+        assert_eq!(interpreted(all), "true true\nfalse false [255]\n");
+        no_collector_as_interpreter("serial-bench-all", all);
+        // With a bench a port's method is not a value.
+        let source = "from board import serial\nimport bench\nlet port = serial(1, 9600 baud)\nlet send = port.write\n";
+        let loaded = crate::modules::testing::load(source).program.unwrap_or_else(|errors| panic!("{}", errors[0].message));
+        let (_, errors, _) = crate::checker::checked(loaded, crate::checker::Rules::default());
+        assert!(
+            errors.iter().any(|error| error.message.contains("with the bench in use, a serial port may be the bench's")),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        // A bench program with no port has none of the bench's ends, and a
+        // program with a port and no bench calls the port itself.
+        let c = compile("from board import i2c\nimport bench\nlet bus = i2c(0, 100 kHz)\nbench.reset()\n").expect("it builds");
+        assert!(!c.contains("z_bench_serial") && !c.contains("z_bench_answerers"), "{c}");
+        let c = compile("from board import serial\nlet port = serial(1, 9600 baud)\nport.write(\"x\")\n").expect("it builds");
+        assert!(!c.contains("z_bench_"), "{c}");
     }
 
     /// A board of its own with one bus whose device gives each byte plus

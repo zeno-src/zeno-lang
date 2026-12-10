@@ -504,7 +504,7 @@ impl Loader<'_> {
         let mut by_function: HashMap<String, Names> = HashMap::new();
         let mut by_part: HashMap<String, Names> = HashMap::new();
         // Does a file of the program spell `i2c`, and does one spell `spi`?
-        let mut spelt = (false, false);
+        let mut spelt = (false, false, false);
         for (number, unit) in units.iter_mut().enumerate() {
             let Some(unit) = unit else { continue };
             let is_part = self.parts.contains_key(&number);
@@ -563,6 +563,21 @@ impl Loader<'_> {
                 named.extend(["bench.spi_transfer", "bench.spi_write", "bench.spi_read", "bench.spi_reset"].map(String::from));
                 spelt.1 = true;
             }
+            // So is a call of a serial port (decision 86.2).
+            if !is_part && self.files[number].source.contains("serial") {
+                named.extend(
+                    [
+                        "bench.serial_write",
+                        "bench.serial_write_bytes",
+                        "bench.serial_read_byte",
+                        "bench.serial_has_byte",
+                        "bench.serial_ended",
+                        "bench.serial_reset",
+                    ]
+                    .map(String::from),
+                );
+                spelt.2 = true;
+            }
             errors.extend(renamer.errors);
             // The imports of files have done their work. So has the
             // import of a module that is all written in Zeno, and of a
@@ -604,8 +619,15 @@ impl Loader<'_> {
             .filter_map(|(_, unit)| unit.as_ref().map(|unit| unit.module.clone()))
             .collect();
         // With both buses, `bench.reset()` takes the devices of both off.
-        if spelt == (true, true) {
+        if spelt.0 && spelt.1 {
             named.push("bench.buses_reset".to_string());
+        }
+        // And with a serial port, the devices and the ports.
+        match spelt {
+            (true, false, true) => named.push("bench.i2c_serial_reset".to_string()),
+            (false, true, true) => named.push("bench.spi_serial_reset".to_string()),
+            (true, true, true) => named.push("bench.buses_serial_reset".to_string()),
+            _ => {}
         }
         let mut reached: HashSet<String> = HashSet::new();
         let mut parts_in: HashSet<String> = HashSet::new();
