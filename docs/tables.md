@@ -87,7 +87,7 @@ with a table or a list of the same kind, `sum`, `min`, `max`, `map`,
 list that can change. `t.slice(0)` is the whole of it as such a list.
 
 What would change it is refused: `t[i] = v`, `t[i] += v`, `append`,
-`extend`, `pop`, `insert`, `clear`, `sort`, `reverse`.
+`extend`, `pop`, `insert`, `clear`, `sort`, `reverse`, `put`.
 
 ```
 error: `t` is a table: it is written into the program, and nobody may change it. For a list that can change, take a copy: `var mine = t.slice(0)`
@@ -102,7 +102,7 @@ build, with no collector too, with no `take` and no copy.
 
 It goes where a built-in reads a list of its kind: `bus.write`,
 `bus.transfer`, `i2c.write` and `write_read`, `port.write_bytes`,
-`storage.write`, `files.write_bytes`, `xs.extend(t)`, a packed class's
+`storage.write`, `files.write_bytes`, `xs.extend(t)`, `xs.put(at, t)`, a packed class's
 `from_bytes` and `set_bytes` ([`packed.md`](packed.md)), and the
 devices of the bench ([`bench.md`](bench.md)), which are given a copy.
 

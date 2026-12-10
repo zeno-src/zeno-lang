@@ -1728,7 +1728,7 @@ class Z {
   }
 
   static const List<String> STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-  static const List<String> LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
+  static const List<String> LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
   static const List<String> DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
 
   static bool hasMethod(Object? v, String name) {
@@ -1876,6 +1876,16 @@ class Z {
           if (args.isNotEmpty) return l.removeAt(position(args[0], l.length, "list", line));
           if (l.isEmpty) raiseError("IndexError", "cannot pop from an empty list", line);
           return l.removeLast();
+        case "put":
+          // The items of a list over these, from a position (85.1).
+          arity(name, args, 2, 2, line);
+          final at = wholeArg(name, args[0], line);
+          final ys = List<Object?>.of(args[1] as List<Object?>);
+          if (at < 0 || at > l.length || ys.length > l.length - at) {
+            raiseError("IndexError", "put " + at.toString() + " to " + (at + ys.length).toString() + " is out of range for a list of length " + l.length.toString(), line);
+          }
+          l.setRange(at, at + ys.length, ys);
+          return null;
         case "insert":
           arity(name, args, 2, 2, line);
           final at = wholeArg(name, args[0], line);

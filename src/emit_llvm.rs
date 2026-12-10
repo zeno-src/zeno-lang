@@ -393,6 +393,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_list_sort_by", "declare void @zeno_list_sort_by(ptr, ptr, i32 signext, i32 signext, i32 signext)"),
     ("zeno_list_slice", "declare ptr @zeno_list_slice(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     ("zeno_list_join", "declare ptr @zeno_list_join(ptr, ptr)"),
+    ("zeno_list_put", "declare void @zeno_list_put(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_bytes_put", "declare void @zeno_bytes_put(ptr, i64, ptr, i32 signext, i32 signext)"),
     // Dicts. A key or a value travels as a slot of 64 bits, as an item
     // of a list does.
     ("zeno_dict_new", "declare ptr @zeno_dict_new(i32 signext, i32 signext)"),
@@ -1611,6 +1613,8 @@ fn list_fn(item: &Kind, what: &'static str) -> &'static str {
         ("clear", false) => "zeno_list_clear",
         ("slice", true) => "zeno_bytes_slice",
         ("slice", false) => "zeno_list_slice",
+        ("put", true) => "zeno_bytes_put",
+        ("put", false) => "zeno_list_put",
         ("sort_by", true) => "zeno_bytes_sort_by",
         ("sort_by", false) => "zeno_list_sort_by",
         _ => unreachable!("no runtime function for `{what}` on a list"),
@@ -8641,6 +8645,22 @@ impl Emitter<'_> {
                     let slot = self.kept_slot(&value, span)?;
                     let insert = format!("ptr {}, i64 {}, i64 {slot}, {}", receiver.code, position.code, at(span));
                     self.run(list_fn(&item, "insert"), insert);
+                    Ok(Val::nothing())
+                }
+                // The items of one list over another's, where they are
+                // (85.1): a piece of the runtime, one `memmove`.
+                ("put", [Arg { name: None, value: place, .. }, Arg { name: None, value: given, .. }]) => {
+                    let place = self.expr(place)?;
+                    let given = self.expr(given)?;
+                    let given = match &given.kind {
+                        Kind::Table(of) if of == &item => given,
+                        _ => self.coerce(given, &Kind::List(item.clone()), span)?,
+                    };
+                    if place.kind != Kind::Int {
+                        return Err(cannot("`put` at a position that is not an int", span));
+                    }
+                    let put = format!("ptr {}, i64 {}, ptr {}, {}", receiver.code, place.code, given.code, at(span));
+                    self.run(list_fn(&item, "put"), put);
                     Ok(Val::nothing())
                 }
                 ("reverse", []) => {

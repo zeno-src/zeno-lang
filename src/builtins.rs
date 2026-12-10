@@ -921,7 +921,7 @@ fn strip(text: &str) -> &str {
 const STR_METHODS: &[&str] =
     &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
-    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join",
+    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -1249,6 +1249,28 @@ pub fn call_method(
                     );
                 }
                 items.borrow_mut().insert(at as usize, args.remove(1));
+                Ok(Value::None)
+            }
+            // `block.put(32, entry)`: the items of `entry` written over
+            // the items of `block` from position 32. Nothing changes length,
+            // and nothing is written unless all of them fit. The items are
+            // read first, so a list put into itself is as if copied (85.1).
+            "put" => {
+                arity(name, &args, 2, 2, span)?;
+                let at = whole(name, &args[0], span)?;
+                let given: Vec<Value> = match &args[1] {
+                    Value::List(given) => given.borrow().clone(),
+                    other => return wrong_type(name, "a list", other, span),
+                };
+                let len = items.borrow().len();
+                let to = at.saturating_add(given.len() as i64);
+                if at < 0 || to > len as i64 {
+                    return raise("IndexError", format!("put {at} to {to} is out of range for a list of length {len}"), span);
+                }
+                let mut held = items.borrow_mut();
+                for (step, item) in given.into_iter().enumerate() {
+                    held[at as usize + step] = item;
+                }
                 Ok(Value::None)
             }
             "reverse" => {

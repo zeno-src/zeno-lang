@@ -1566,7 +1566,7 @@ object Z {
     }
 
     val STR_METHODS = listOf("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes")
-    val LIST_METHODS = listOf("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join")
+    val LIST_METHODS = listOf("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put")
     val DICT_METHODS = listOf("get", "pop", "keys", "values", "clear")
 
     fun hasMethod(v: Any?, name: String): Boolean {
@@ -1732,6 +1732,17 @@ object Z {
                     raiseError("IndexError", "cannot insert at " + at + " in a list of length " + l.size, line)
                 }
                 l.add(at.toInt(), args[1])
+                return null
+            }
+            "put" -> {
+                // The items of a list over these, from a position (85.1).
+                arity(name, args, 2, 2, line)
+                val at = wholeArg(name, args[0], line)
+                val ys = ArrayList(args[1] as List<Any?>)
+                if (at < 0 || at > l.size || ys.size > l.size - at) {
+                    raiseError("IndexError", "put " + at + " to " + (at + ys.size) + " is out of range for a list of length " + l.size, line)
+                }
+                for (i in ys.indices) l[at.toInt() + i] = ys[i]
                 return null
             }
             "reverse" -> {

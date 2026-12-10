@@ -1058,7 +1058,7 @@ local WIDTHS = {
 }
 
 local STR_METHODS = {upper = true, lower = true, strip = true, split = true, lines = true, replace = true, starts_with = true, ends_with = true, find = true, slice = true, code = true, bytes = true}
-local LIST_METHODS = {append = true, pop = true, map = true, filter = true, reduce = true, insert = true, reverse = true, sort = true, clear = true, find = true, slice = true, join = true}
+local LIST_METHODS = {append = true, pop = true, map = true, filter = true, reduce = true, insert = true, reverse = true, sort = true, clear = true, find = true, slice = true, join = true, put = true}
 local DICT_METHODS = {get = true, pop = true, keys = true, values = true, clear = true}
 local function has_method(v, name)
   if type(v) == "string" then return STR_METHODS[name] == true end
@@ -1631,6 +1631,16 @@ function LIST.insert(xs, args, line)
   local at = whole("insert", args[1], line)
   if at < 0 or at > #xs then raise_("IndexError", "cannot insert at " .. at .. " in a list of length " .. #xs, line) end
   table.insert(xs, at + 1, args[2])
+  return NONE
+end
+-- The items of a list over these, from a position (85.1).
+function LIST.put(xs, args, line)
+  arity("put", args, 2, 2, line)
+  local at = whole("put", args[1], line)
+  local ys = {}
+  for i = 1, #args[2] do ys[i] = args[2][i] end
+  if at < 0 or at + #ys > #xs then raise_("IndexError", "put " .. at .. " to " .. (at + #ys) .. " is out of range for a list of length " .. #xs, line) end
+  for i = 1, #ys do xs[at + i] = ys[i] end
   return NONE
 end
 function LIST.reverse(xs, args, line)

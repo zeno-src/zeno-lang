@@ -4665,6 +4665,48 @@ static zeno_list *zeno_bytes_slice(zeno_list *list, int64_t from, int64_t to, bo
     return slice;
 }
 
+#ifdef ZENO_LIST_PUT
+
+/* `xs.put(at, ys)`: the items of `ys` over those of `xs` from `at`,
+ * where they are, and nothing written unless all of them fit. `ys` may
+ * be `xs` itself, which `memmove` allows for (decision 85.1). A table
+ * is read here as the list it is. */
+static void zeno_list_put(zeno_list *list, int64_t at, const zeno_list *given, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (at < 0 || at > list->len || given->len > list->len - at) {
+        int64_t to = at > 0 && given->len > INT64_MAX - at ? INT64_MAX : at + given->len;
+        zeno_fail("IndexError",
+                  zeno_join(6, "put ", zeno_str_int(at), " to ", zeno_str_int(to), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    if (given->len > 0) memmove(list->items + at, given->items, (size_t)given->len * sizeof(zeno_slot));
+}
+#endif /* ZENO_LIST_PUT */
+#ifdef ZENO_BYTES_PUT
+
+/* The same for a list[u8], a byte an item. */
+static void zeno_bytes_put(zeno_list *list, int64_t at, const zeno_list *given, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (at < 0 || at > list->len || given->len > list->len - at) {
+        int64_t to = at > 0 && given->len > INT64_MAX - at ? INT64_MAX : at + given->len;
+        zeno_fail("IndexError",
+                  zeno_join(6, "put ", zeno_str_int(at), " to ", zeno_str_int(to), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    if (given->len > 0) memmove(ZENO_BYTES(list) + at, (const uint8_t *)given->items, (size_t)given->len);
+}
+#endif /* ZENO_BYTES_PUT */
+
 /* No sum of bytes can overflow an int: a list would need more than
  * 2^55 of them. */
 static int64_t zeno_bytes_sum(zeno_list *list) {

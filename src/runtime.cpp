@@ -1758,7 +1758,7 @@ std::pair<int64_t, int64_t> slice(const Args& args, int64_t length, const string
 }
 
 const Names STR_METHODS = {"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"};
-const Names LIST_METHODS = {"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"};
+const Names LIST_METHODS = {"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"};
 const Names DICT_METHODS = {"get", "pop", "keys", "values", "clear"};
 
 bool hasMethod(const V& v, const string& name) {
@@ -1948,6 +1948,17 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
             V last = l.items.back();
             l.items.pop_back();
             return last;
+        }
+        // The items of a list over these, from a position (85.1).
+        if (name == "put") {
+            arity(name, args, 2, 2, line);
+            int64_t at = wholeArg(name, args[0], line);
+            Args ys = as<List>(args[1]).items;
+            if (at < 0 || at > (int64_t)l.items.size() || (int64_t)ys.size() > (int64_t)l.items.size() - at) {
+                raiseError("IndexError", "put " + num(at) + " to " + num(at + (int64_t)ys.size()) + " is out of range for a list of length " + num(l.items.size()), line);
+            }
+            for (size_t i = 0; i < ys.size(); i++) l.items[(size_t)at + i] = ys[i];
+            return V();
         }
         if (name == "insert") {
             arity(name, args, 2, 2, line);

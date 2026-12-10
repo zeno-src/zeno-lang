@@ -1479,7 +1479,7 @@ final class Z {
     }
 
     static final java.util.List<String> STR_METHODS = java.util.List.of("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes");
-    static final java.util.List<String> LIST_METHODS = java.util.List.of("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join");
+    static final java.util.List<String> LIST_METHODS = java.util.List.of("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put");
     static final java.util.List<String> DICT_METHODS = java.util.List.of("get", "pop", "keys", "values", "clear");
 
     static boolean hasMethod(Object v, String name) {
@@ -1640,6 +1640,17 @@ final class Z {
                         throw raiseError("IndexError", "cannot insert at " + at + " in a list of length " + l.items.size(), line);
                     }
                     l.items.add((int) at, args[1]);
+                    return null;
+                }
+                case "put": {
+                    // The items of a list over these, from a position (85.1).
+                    arity(name, args, 2, 2, line);
+                    long at = wholeArg(name, args[0], line);
+                    java.util.ArrayList<Object> ys = new java.util.ArrayList<>(((ZList) args[1]).items);
+                    if (at < 0 || at > l.items.size() || ys.size() > l.items.size() - at) {
+                        throw raiseError("IndexError", "put " + at + " to " + (at + ys.size()) + " is out of range for a list of length " + l.items.size(), line);
+                    }
+                    for (int i = 0; i < ys.size(); i++) l.items.set((int) at + i, ys.get(i));
                     return null;
                 }
                 case "reverse":

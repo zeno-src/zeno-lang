@@ -130,6 +130,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_LIST_FROM", "zeno_list_from"),
     ("ZENO_STR_BYTES", "zeno_str_bytes"),
     ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
+    ("ZENO_LIST_PUT", "zeno_list_put"),
+    ("ZENO_BYTES_PUT", "zeno_bytes_put"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -8972,6 +8974,16 @@ impl Emitter<'_> {
                         let insert = list_fn(&item, "insert");
                         let call = format!("{insert}({}, {}, {slot}, {})", list.code, position.code, self.at(span));
                         Ok(self.called(call, &vals, Kind::None))
+                    }
+                    // The items of one list over another's, where they are
+                    // (85.1): a piece of the runtime, one `memmove`.
+                    ("put", [list, at, given]) if at.kind == Kind::Int => {
+                        let piece = if *item == Kind::Byte { "ZENO_BYTES_PUT" } else { "ZENO_LIST_PUT" };
+                        self.uses_piece(piece);
+                        let call = format!("{}({}, {}, {}, {})", list_fn(&item, "put"), list.code, at.code, given.code, self.at(span));
+                        let mut val = self.called(call, &vals, Kind::None);
+                        val.pre_fails = !self.minimal;
+                        Ok(val)
                     }
                     ("reverse", [list]) => {
                         let call = format!("{}({})", list_fn(&item, "reverse"), list.code);
@@ -18581,6 +18593,28 @@ print(maybe)
         assert_eq!(interpreted(task), "[1, 2, 5, 5, 1, 2, 5, 5]\n");
         same_as_interpreter("extend-task", task);
         no_collector_as_interpreter("extend-task", task);
+    }
+
+    /// `xs.put(at, ys)` (85.1) in every build: the list itself and a
+    /// slice of it given, a table, a list written out (freed again with
+    /// no collector), a fixed list in a field and in a packed object, an
+    /// empty list at the end, and a `put` that does not fit, caught and
+    /// not caught.
+    #[test]
+    fn put_is_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-put.zeno");
+        let fits = &source[..source.find("\ntry {").expect("the program has a try") + 1];
+        same_as_interpreter("put", source);
+        same_as_interpreter("put-fits", fits);
+        no_collector_as_interpreter("put", fits);
+        let stops = "var xs = [1, 2]\nxs.put(2, [])\nprint(xs)\nxs.put(2, [3])\nprint(xs)\n";
+        same_as_interpreter("put-stops", stops);
+        let bytes = "var b: list[u8] = [1, 2]\nb.put(-1, [3])\n";
+        same_as_interpreter("put-stops-bytes", bytes);
+        let c = compile(fits).expect("it builds");
+        assert!(c.contains("zeno_list_put(") && c.contains("zeno_bytes_put("), "{c}");
+        let plain = compile("var xs = [1]\nprint(xs)\n").expect("it builds");
+        assert!(!plain.contains("zeno_list_put(") && !plain.contains("zeno_bytes_put("));
     }
 
     /// A packed class (decision 72): the bytes known from outside the

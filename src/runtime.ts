@@ -1117,7 +1117,7 @@ const Z = (function () {
   }
 
   const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-  const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
+  const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
   const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
   function hasMethod(v: any, name: any) {
     if (typeof v === "string") return STR_METHODS.includes(name);
@@ -1227,6 +1227,14 @@ const Z = (function () {
           const at = whole(name, args[0], line);
           if (at < 0 || at > xs.length) raise("IndexError", "cannot insert at " + at + " in a list of length " + xs.length, line);
           xs.splice(Number(at), 0, args[1]);
+          return null;
+        }
+        case "put": {
+          // The items of a list over these, from a position (85.1).
+          arity(name, args, 2, 2, line);
+          const given: any = whole(name, args[0], line), at = Number(given), ys: any[] = Array.from(args[1]);
+          if (at < 0 || at > xs.length || ys.length > xs.length - at) raise("IndexError", "put " + given + " to " + (BigInt(given) + BigInt(ys.length)) + " is out of range for a list of length " + xs.length, line);
+          for (let i = 0; i < ys.length; i++) xs[at + i] = ys[i];
           return null;
         }
         case "reverse": arity(name, args, 0, 0, line); xs.reverse(); return null;

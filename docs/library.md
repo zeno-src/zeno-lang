@@ -62,6 +62,7 @@ Lists:
 | `xs.sort(by)` | in the order of what the function `by` gives for each item, smallest first. Any items |
 | `xs.clear()` | empties the list |
 | `xs.extend(ys)` | adds every item of `ys` to the end of `xs`, where it is (0.19.0) |
+| `xs.put(at, ys)` | the items of `ys` over those of `xs` from position `at`, where they are; no length changes (0.25.0) |
 | `xs.find(x)` | the position of the first item equal to `x`, or `none` |
 | `xs.slice(1, 3)` | a new list with the items at 1 and 2 |
 | `words.join(", ")` | one text, with the separator between the items |
@@ -190,6 +191,43 @@ loop it means, `for at in range(len(ys)) { xs.append(ys[at]) }` with
 `ys` worked out once, or one `append` an item where `ys` is a list
 written out, so it runs the same in every engine, build, board and
 target language (decision 79.4).
+
+## `put`
+
+```zeno
+var block: list[u8] = [0] * 512
+block.put(32, entry.bytes())        # 32 bytes, at 32 to 63
+block.put(0, header)                # a list, a list[u8, N] or a table
+fresh.name.put(0, [65, 66, 67])     # a fixed list in a field, where it is
+xs.put(1, xs.slice(0, 2))           # the items given are read first
+```
+
+`xs.put(at, ys)` gives the items `xs[at]` to `xs[at + len(ys) - 1]` the
+values of `ys`, in order, and gives nothing back. No length changes,
+so it goes wherever `xs[i] = v` goes: on a list of a fixed length, a
+field's list, a parameter that only looks, and a `let` at the top of
+the file in a build with no collector, which cannot be given a new
+list. It is what C's `memcpy` is for, and in C it is one `memmove`.
+
+The items are numbers of any kind or `bool`, as a table's are; for
+other items write the loop. `ys` is a list of the same kind, a list
+of a fixed length or a table; a list written out there takes its
+numbers as the list's kind, as for `extend`. `ys` may be `xs` itself:
+the items are read before any is written.
+
+Where they do not fit (`at < 0` or `at + len(ys) > len(xs)`) it raises
+IndexError before anything is written, in the words of `slice`:
+`put 510 to 514 is out of range for a list of length 512`. An empty
+`ys` at `len(xs)` fits. Into a list of a fixed length, at a position
+written as a number, from a list whose length is known (one written
+out, a `list[T, N]` or a `const` table), a `put` that cannot fit is
+refused before the program runs. A table cannot be given new items.
+
+Why it raises and does not give `false`: the place and the count are
+the program's own sums, as an index is and as the ends of a `slice`
+are; a wrong one is a mistake in the program. `set_bytes` and
+`from_bytes` answer `false` and `none` because their bytes come from
+outside (decision 85.1).
 
 ## `sort`
 
@@ -457,6 +495,7 @@ and each new method has to say what it does with what it is handed.
 | `pop(at)` | it leaves the list, and whoever receives it owns it |
 | `clear()` | every item is freed, then the list is emptied |
 | `extend(items)` | each item is appended, as `append` keeps it. Refused for items that have one owner |
+| `put(at, items)` | numbers and `bool` copied over the list's own; a list written out there is freed by the statement |
 | `find(item)` | only looked at. An item made in the brackets is freed by the statement |
 | `slice(from, to)` | numbers are copied, text is copied, objects are refused |
 | `reverse()`, `sort()` | nothing is made and nothing freed |
