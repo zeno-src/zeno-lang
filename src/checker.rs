@@ -3231,6 +3231,9 @@ struct Checker {
     /// about the items than they say themselves: the list, and what each
     /// item is kept as. `[Circle(1.0), Square(2.0)]` for a `list[Shape]`.
     expected_items: Option<(usize, Ty)>,
+    /// The lists written out that were told what their items are, each
+    /// item checked where it is written.
+    told_lists: HashSet<usize>,
     /// The largest an int worked out with `&`, `|`, `^`, `>>` or `%` can
     /// be, when that is known from its sides, by the node, with where
     /// its right side starts (84.4).
@@ -3338,6 +3341,7 @@ impl Checker {
             pending: Vec::new(),
             expected: None,
             expected_items: None,
+            told_lists: HashSet::new(),
             bounds: HashMap::new(),
             copy_notes: Vec::new(),
             functions_used: Vec::new(),
@@ -3942,6 +3946,9 @@ impl Checker {
                 self.types.u64s.extend(wholes.iter().map(|at| (at.line, at.col)));
                 sized_as(&given, wanted)
             }
+            // Each item of a list told what it holds was checked where it
+            // is written, and said so there: one mistake, one message.
+            Some(Err(_)) if self.told_lists.contains(&place) => Ty::Invalid,
             Some(Err(message)) => self.error(message, span),
         };
         // `[0] * 64` where a `list[u8, 64]` is wanted: the length is
@@ -9373,6 +9380,7 @@ impl Checker {
                 // is a list of what the place wants.
                 let told = self.expected_items.take().filter(|(place, _)| *place == expr as *const Expr as usize);
                 if let Some((_, wanted_item)) = told {
+                    self.told_lists.insert(expr as *const Expr as usize);
                     for item in items {
                         let item_type = self.kept(item, &wanted_item, env);
                         let item_type = self.adapted(written(item), item as *const Expr as usize, item_type, &wanted_item, item.span);
@@ -15211,6 +15219,17 @@ try {
     /// The messages the checker gives for a program.
     fn errors(source: &str) -> Vec<String> {
         check(source, false)
+    }
+
+    /// A list written out that is told what it holds says once that an
+    /// item does not fit, at the item: for a parameter, a built-in's
+    /// bytes, `put` and a `let` (85.2).
+    #[test]
+    fn an_item_that_does_not_fit_is_said_once() {
+        let start = "from board import i2c\nfunction f(b: list[u8]) {\n    print(b)\n}\nlet bus = i2c(0, 100 kHz)\nvar xs: list[u8] = [0, 0]\n";
+        for line in ["f([1, 300])", "bus.write(1, [2, 300])", "xs.put(0, [1, 300])", "xs.extend([1, 300])", "let g: list[u8] = [1, 300]"] {
+            assert_eq!(error(&format!("{start}{line}\n")), "300 does not fit in a u8 (0 to 255)", "{line}");
+        }
     }
 
     /// The single message expected from a program with one mistake.
