@@ -34,6 +34,15 @@ prints to the temperatures it set, reads the card image back and finds
 the same lines in its blocks, and reads SSI0's settings register to
 see that the display was written in its own mode after the card.
 
+The board workflow runs this on two machines. On ubuntu-24.04, with
+QEMU 8.2.2, it must pass. On ubuntu-latest, with QEMU 10.2.1, the check
+says "left out on QEMU 10.2.1" with the reason: that build's SD card
+answers ACMD41 and CMD58 with 0, as a ready card does, and then calls
+CMD16, CMD17 and CMD13 illegal ("SPI: CMD17 in a wrong state: ready"
+in its trace), where a card in SPI mode reads its blocks. There the
+TMP105 and the DS1338 also land on the bus of the second I2C
+controller (at 0x40021000), which that build has and 8.2.2 does not.
+
 ## What the logger needed
 
 The logger is where four things of 0.24.0 came from (chapter 84 of

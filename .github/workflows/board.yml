@@ -39,7 +39,16 @@ permissions:
 
 jobs:
   board:
-    runs-on: ubuntu-latest
+    # Two machines: ubuntu-24.04 has QEMU 8.2.2, on which every check runs,
+    # the logger's too; ubuntu-latest has a newer QEMU, on which
+    # tools/board.py leaves out the logger where its SD card is known not
+    # to do what a card does, and says why (decision 84.5).
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-latest]
+    name: board (${{ matrix.machine }})
+    runs-on: ${{ matrix.machine }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4

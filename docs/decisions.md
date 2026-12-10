@@ -24246,3 +24246,15 @@ drivers: each example stays whole, and runs and is tested on its own.
 `tools/board.py` runs the logger in QEMU with all four devices and
 holds its lines, the card image and SSI0's mode to what it set
 (`logger.md`).
+
+Found on GitHub: on ubuntu-latest (QEMU 10.2.1) the logger printed "no
+answer" and "stopped". QEMU's own tree and trace, printed by
+`tools/board.py` when the check fails, say why, and neither is the
+program's: both devices sit on the bus of a second I2C controller at
+0x40021000 (8.2.2 has none there), and the SD card answers ACMD41 and
+CMD58 with 0 and then calls CMD16, CMD17 and CMD13 illegal, "in a wrong
+state: ready", where a card in SPI mode is in its transfer state. So
+the board workflow runs on ubuntu-24.04 (QEMU 8.2.2), where the logger
+check must pass, and on ubuntu-latest, where it is left out on QEMU
+10.2.1 by name, with the reason, in `LOGGER_LEFT_OUT`. Another version
+is tried again. No driver and no board file changed.
