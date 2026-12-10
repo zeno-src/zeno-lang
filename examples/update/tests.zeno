@@ -1,0 +1,181 @@
+# The update receiver on a computer: the bench plays the sender on
+# serial port 1 and the 24C256 on I2C bus 0.
+#
+#     zeno test .
+import bench
+import tasks
+import time
+import crc
+import xmodem
+import update
+from board import storage
+
+# ------------------------------------------------------------- the chip
+let cells: list[u8] = [0xFF] * 32768
+var pages = 0
+
+function chip(sent: list[u8], count: int) -> list[u8] or none {
+    if len(sent) < 2 {
+        return []
+    }
+    let at = sent[0] * 256 + sent[1]
+    if len(sent) > 2 {
+        cells.put(at, sent.slice(2))
+        pages += 1
+    }
+    return cells.slice(at, at + count)
+}
+
+# ----------------------------------------------------------- the sender
+packed class Header low first {
+    magic: u32
+    version: u16
+    kind: u16
+    length: u32
+    check: u32
+}
+
+let image: list[u8] = []
+var acked = 0
+# What the sender does wrong, once each: the number of the block, and 0
+# for nothing.
+var break_block = 0
+var lose_ack = 0
+var stop_at = 0
+
+function make(length: int, right: bool) {
+    var payload: list[u8] = []
+    for i in range(length) {
+        payload.append(u8((i * 7 + i // 256) & 0xFF))
+    }
+    var check = int(crc.crc32_end(crc.crc32_more(crc.crc32_begin, payload)))
+    if not right {
+        check = check ^ 1
+    }
+    image.clear()
+    image.extend(Header(magic=u32(update.MAGIC), version=u16(0x0102), kind=u16(1), length=u32(length), check=u32(check)).bytes())
+    image.extend(payload)
+    while len(image) % 128 != 0 {
+        image.append(0x1A)
+    }
+    acked = 0
+}
+
+function frame(n: int, spoil: bool) -> list[u8] {
+    let data = image.slice((n - 1) * 128, n * 128)
+    let check = crc.crc16(data)
+    var out: list[u8] = [u8(xmodem.SOH), u8(n & 0xFF), u8(255 - (n & 0xFF))]
+    out.extend(data)
+    out.extend([check >> 8, check & 0xFF])
+    if spoil {
+        out[9] = out[9] ^ 0x40
+    }
+    return out
+}
+
+# `acked` blocks have been taken; the next one goes out at `C`, at an
+# ACK and again at a NAK.
+function next() -> list[u8] {
+    let n = acked + 1
+    if n == stop_at {
+        return []
+    }
+    if acked * 128 >= len(image) {
+        return [u8(xmodem.EOT)]
+    }
+    if break_block == n {
+        break_block = 0
+        return frame(n, true)
+    }
+    return frame(n, false)
+}
+
+function sender(got: list[u8]) -> list[u8] {
+    if len(got) != 1 or acked * 128 > len(image) {
+        return []
+    }
+    if got[0] == xmodem.ACK {
+        if lose_ack == acked + 1 {
+            lose_ack = 0
+        } else {
+            acked += 1
+        }
+        if acked * 128 > len(image) {
+            return []
+        }
+    }
+    return next()
+}
+
+function over() {
+    if xmodem.state != xmodem.State.Receiving and xmodem.state != xmodem.State.Idle {
+        tasks.stop()
+    }
+}
+
+xmodem.listen()
+update.keeper()
+tasks.every(1 ms, over)
+
+function transfer() -> xmodem.State {
+    bench.reset()
+    bench.serial_function(1, sender)
+    bench.i2c_function(0, update.CHIP, chip)
+    xmodem.receive()
+    tasks.run()
+    return xmodem.state
+}
+
+test "an image of 5000 bytes arrives and is kept" {
+    make(5000, true)
+    assert transfer() == xmodem.State.Complete
+    assert xmodem.blocks == 40 and xmodem.again == 0
+    assert cells.slice(0, len(image)) == image
+    assert cells[len(image)] == 0xFF
+    assert pages == 80
+    let head = update.header()
+    assert head is not none
+    if head is not none {
+        assert head.length == 5000
+        assert update.check_of(5000) == head.check
+    }
+}
+
+test "a broken block is asked for again" {
+    make(1000, true)
+    break_block = 3
+    assert transfer() == xmodem.State.Complete
+    assert xmodem.blocks == 8 and xmodem.again == 1
+    assert cells.slice(0, len(image)) == image
+}
+
+test "a lost ACK: the block comes twice and is kept once" {
+    make(1000, true)
+    lose_ack = 4
+    pages = 0
+    assert transfer() == xmodem.State.Complete
+    assert xmodem.blocks == 8 and xmodem.again == 1
+    assert pages == 16
+    assert cells.slice(0, len(image)) == image
+}
+
+test "a sender that stops: ten asks, two seconds each at most, then given up" {
+    make(1000, true)
+    stop_at = 5
+    let before = time.now()
+    assert transfer() == xmodem.State.GaveUp
+    assert xmodem.blocks == 4
+    assert time.now() - before >= 10 s
+    assert time.now() - before < 11 s
+    stop_at = 0
+}
+
+test "a wrong check is seen when the chip is read back" {
+    make(700, false)
+    assert transfer() == xmodem.State.Complete
+    let head = update.header()
+    assert head is not none
+    if head is not none {
+        assert update.check_of(700) != head.check
+    }
+}

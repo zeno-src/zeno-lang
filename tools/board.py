@@ -62,6 +62,7 @@ This needs `arm-none-eabi-gcc` with its C library (newlib) and
     sudo apt-get install gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
 """
 
+import binascii
 import json
 import os
 import re
@@ -73,6 +74,7 @@ import socket
 import tempfile
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -711,6 +713,130 @@ def flood_check(scratch):
     return None
 
 
+UPDATE = targets.REPO / "examples" / "update"
+# What the update's sender does to a block, by its number: sends it late
+# (the receiver asks again), broken, half of it, with its ACK lost (so it
+# comes twice), twice broken, or with a wrong number. As
+# examples/update/tests.zeno has them.
+UPDATE_FAULTS = {1: ["late"], 3: ["broken"], 4: ["half"], 6: ["lost"], 9: ["broken", "broken"], 12: ["number"]}
+UPDATE_SIZE = 5000
+# QEMU builds on which the update is left out, with the reason: filled in
+# from what the board workflow found (decision 87.4).
+UPDATE_LEFT_OUT = {}
+
+
+def update_image():
+    """The image the sender sends: a header (magic, version 1.2, kind 1,
+    length, CRC-32 of what follows) and 5,000 bytes, in blocks of 128,
+    the last filled out with 0x1A as XMODEM fills it."""
+    payload = bytes((n * 37 + n // 251) & 0xFF for n in range(UPDATE_SIZE))
+    check = zlib.crc32(payload)
+    image = struct.pack("<IHHII", 0x5A494D47, 0x0102, 1, UPDATE_SIZE, check) + payload
+    blocks = [image[at:at + 128] for at in range(0, len(image), 128)]
+    blocks[-1] += b"\x1a" * (128 - len(blocks[-1]))
+    return check, blocks
+
+
+def update_frame(number, data, spoil=False):
+    """A block as XMODEM with CRC sends it."""
+    crc = binascii.crc_hqx(data, 0)
+    if spoil:
+        data = data[:5] + bytes([data[5] ^ 0x40]) + data[6:]
+    return bytes([1, number & 0xFF, 255 - (number & 0xFF)]) + data + struct.pack(">H", crc)
+
+
+def update_send(server, blocks, sent, log):
+    """The sender on UART1's socket. The first life asks with `C` and is
+    sent every block, with the faults; the second asks again, and is told
+    with CAN that there is nothing more."""
+    talk, _ = server.accept()
+
+    def answer():
+        got = talk.recv(1)
+        return got[0] if got else None
+
+    log.append(("first ask", answer()))
+    for number, data in enumerate(blocks, 1):
+        for fault in UPDATE_FAULTS.get(number, []):
+            if fault == "late":
+                log.append((number, "late", answer()))
+            elif fault == "broken":
+                talk.sendall(update_frame(number, data, spoil=True))
+                log.append((number, "broken", answer()))
+            elif fault == "half":
+                talk.sendall(update_frame(number, data)[:60])
+                log.append((number, "half", answer()))
+            elif fault == "number":
+                frame = update_frame(number, data)
+                talk.sendall(frame[:2] + bytes([frame[2] ^ 1]) + frame[3:])
+                log.append((number, "number", answer()))
+            elif fault == "lost":
+                talk.sendall(update_frame(number, data))
+                log.append((number, "ACK lost", answer()))
+            sent["again"] += 1
+        talk.sendall(update_frame(number, data))
+        log.append((number, "sent", answer()))
+        sent["blocks"] += 1
+    talk.sendall(bytes([4]))
+    log.append(("EOT", answer()))
+    log.append(("second life asks", answer()))
+    talk.sendall(bytes([0x18]))
+    while talk.recv(64):
+        pass
+
+
+def update_check(scratch):
+    """examples/update on lm3s6965evb (decision 87.4): None, or what is
+    wrong. Held: the first life receives the update over UART1 with the
+    sender's faults, keeps it in a 24C256 on I2C bus 0, notes it in the
+    board's storage and restarts; the second reads the note, prints what
+    it holds, asks for another update and is told there is none. The
+    file of the chip holds the image, and nothing after it is touched."""
+    program = targets.Program("examples/update", UPDATE, "main.zeno")
+    binary, said = built(program, scratch / "update", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "update.sock"
+    if path.exists():
+        path.unlink()
+    chip = scratch / "update-chip.bin"
+    chip.write_bytes(b"\xff" * 32768)
+    check, blocks = update_image()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    sent, log = {"blocks": 0, "again": 0}, []
+    sender = threading.Thread(target=update_send, args=(server, blocks, sent, log), daemon=True)
+    sender.start()
+    devices = ["-serial", f"unix:{path}", "-drive", f"if=none,id=chip,format=raw,file={chip}",
+               "-device", "at24c-eeprom,drive=chip,address=0x50,rom-size=32768,bus=i2c"]
+    tree = []
+
+    def each_line(ask, count):
+        if count == 0:
+            tree.append(qtree_of(ask))
+
+    _, printed, why = qemu_until(binary, scratch, devices, "done", each_line)
+    sender.join(timeout=10)
+    server.close()
+    where = "\nThe I2C buses in QEMU's tree:\n" + (tree[0] if tree else "(no tree)")
+    steps = "\nWhat the sender saw:\n" + "\n".join(str(step) for step in log)
+    if why:
+        return why + "; it printed:\n" + printed + where + steps
+    wanted = ["holds no update", f"Complete: {sent['blocks']} blocks, {sent['again']} asked again",
+              f"version 1.2 waits, {UPDATE_SIZE} bytes, check {check:08X}", f"holds version 1.2, {UPDATE_SIZE} bytes",
+              "Cancelled: 0 blocks, 0 asked again", "done"]
+    got = [line for line in printed.strip().split("\n") if line]
+    if got != wanted:
+        return "it should print:\n" + "\n".join(wanted) + "\nit printed:\n" + printed + where + steps
+    held, whole = chip.read_bytes(), b"".join(blocks)
+    if held[:len(whole)] != whole:
+        return "the chip does not hold the image the sender sent" + where
+    if held[len(whole):] != b"\xff" * (len(held) - len(whole)):
+        return "the chip was written after the image"
+    return None
+
+
 def logger_check(scratch):
     """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
     and the display (decision 84.5): None, or what is wrong. Held: 24 lines
@@ -931,6 +1057,15 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the master of examples/meter\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/update") and version in UPDATE_LEFT_OUT:
+        print(f"lm3s6965evb, the update: left out on QEMU {version}: {UPDATE_LEFT_OUT[version]}")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/update"):
+        why = update_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the update: examples/update receives an image over UART1, keeps it in the 24C256, starts again, and its second life reads the note")
+        else:
+            failed_any = True
+            print("\n  FAILED the update of examples/update\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "the flood"):
         why = flood_check(scratch)
         if why is None:

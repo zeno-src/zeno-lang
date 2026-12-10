@@ -345,6 +345,8 @@ What the program printed is sent before the function is called.
 asks the processor for a reset (the register at `0xE000ED0C`). A board
 without a header of its own, such as `boards/qemu-cortex-m3`, runs the
 simulated board on the chip, and has one life there too.
+[`examples/update/`](../examples/update/) restarts once it has kept an
+update ([`update.md`](update.md)).
 
 ## What `blink` compiles to
 

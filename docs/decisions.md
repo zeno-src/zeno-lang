@@ -24689,3 +24689,23 @@ reset writes nothing into `.kept`. Tried on QEMU 8.2.2: a program that
 wrote 7 and wrote the register that restarts the chip read 7 in its
 second life. The check of `examples/update` on the board workflow runs
 it on QEMU 10.2.1 as well.
+
+### 87.4 The example: `examples/update/`
+
+The trial, as `examples/update/` ([`update.md`](update.md)):
+`crc.zeno` (two tables in flash), `eeprom.zeno` (a 24C256 on I2C),
+`xmodem.zeno` (the receiving end of XMODEM with CRC), `update.zeno`
+(the keeper, the header read with `from_bytes`, the check read back,
+the note, `restart()`), `main.zeno` and `tests.zeno`, where the bench
+plays the sender and the chip. Nothing of the language was in its way.
+
+`tools/board.py` checks it on QEMU: UART1 on a socket, an
+`at24c-eeprom` kept in a file and named onto the bus `i2c`, and a
+sender in Python with faults (late, broken, half a block, a lost ACK,
+twice broken, a wrong number). The first life receives, notes and
+restarts; the second prints what it holds, asks again, and is told with
+CAN that there is nothing more. The check holds the six lines, the
+image in the chip's file byte for byte, and nothing after it touched.
+On a QEMU where the chip lands on another controller, or the RAM does
+not outlast the reset, it is left out by name, with the reason
+(`UPDATE_LEFT_OUT`), as the logger is.

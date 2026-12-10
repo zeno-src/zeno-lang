@@ -1,0 +1,22 @@
+# A 24C256 on an I2C bus: 32,768 bytes, written a page of 64 at a time,
+# with a two-byte position before the bytes. After a write the chip is
+# busy for a few milliseconds and does not answer: ask `ready` first.
+from board import i2c
+
+const SIZE = 32768
+const PAGE = 64
+
+function ready(bus: I2C, address: int) -> bool {
+    return bus.answers(address)
+}
+
+# Writes `bytes`, which must lie inside one page, at position `at`.
+function write_page(bus: I2C, address: int, at: int, bytes: list[u8]) -> bool {
+    var out: list[u8] = [u8(at >> 8), u8(at & 0xFF)]
+    out.extend(bytes)
+    return bus.write(address, out)
+}
+
+function read(bus: I2C, address: int, at: int, count: int) -> list[u8] or none {
+    return bus.write_read(address, [u8(at >> 8), u8(at & 0xFF)], count)
+}

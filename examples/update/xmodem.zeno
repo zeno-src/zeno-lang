@@ -1,0 +1,146 @@
+# The receiving end of XMODEM with CRC, on serial port 1: blocks of 128
+# bytes (SOH) or 1024 (STX), each with its number, the number turned
+# over, and a CRC-16. The receiver asks with `C`, takes a block, hands it
+# to whoever keeps it (`has_block`, `block`, `taken`), and answers ACK
+# once it is kept. A block that comes broken, or stops half way, gets a
+# NAK and is sent again; the block before, sent again because the ACK
+# was lost, gets an ACK and is not kept twice.
+import tasks
+import time
+import crc
+from board import serial
+
+const SOH = 0x01
+const STX = 0x02
+const EOT = 0x04
+const ACK = 0x06
+const NAK = 0x15
+const CAN = 0x18
+
+enum State {
+    Idle
+    Receiving
+    Complete
+    GaveUp
+    Cancelled
+}
+
+let line = serial(1, 115200 baud)
+# What has come since the last answer.
+let come: list[u8] = []
+# The block to keep, and where in the transfer its first byte lies.
+let block: list[u8] = []
+var position = 0
+var has_block = false
+var kept = false
+
+var state = State.Idle
+var blocks = 0
+var again = 0
+
+function answer(byte: int) {
+    come.clear()
+    line.write_bytes([u8(byte)])
+}
+
+# How many bytes the block that is coming has, 0 while nothing has come.
+function wanted() -> int {
+    if len(come) == 0 {
+        return 0
+    }
+    if come[0] == SOH {
+        return 133
+    }
+    if come[0] == STX {
+        return 1029
+    }
+    return 1
+}
+
+function whole() -> bool {
+    return wanted() > 0 and len(come) >= wanted()
+}
+
+# Is the whole block that came a good one?
+function good() -> bool {
+    let size = wanted()
+    if size < 133 or come[1] + come[2] != 255 {
+        return false
+    }
+    let check = crc.crc16(come.slice(3, size - 2))
+    return come[size - 2] == check >> 8 and come[size - 1] == check & 0xFF
+}
+
+# The keeper says it has kept the block (or could not).
+function taken(ok: bool) {
+    kept = ok
+    has_block = false
+}
+
+task function listen() {
+    while true {
+        wait until line.has_byte()
+        while line.has_byte() {
+            let byte = line.read_byte()
+            if byte is not none {
+                come.append(byte)
+            }
+        }
+    }
+}
+
+# Receives one file. `state` says how it ended.
+task function receive() {
+    var expected = 1
+    var tries = 0
+    var reply = 0x43
+    position = 0
+    blocks = 0
+    again = 0
+    state = State.Receiving
+    while state == State.Receiving {
+        answer(reply)
+        let asked = time.now()
+        wait until len(come) > 0 or time.now() - asked > 1 s
+        if len(come) > 0 {
+            # A block is under way: it has a second to come whole.
+            wait until whole() or time.now() - asked > 2 s
+        }
+        if whole() and come[0] == EOT {
+            answer(ACK)
+            state = State.Complete
+        } else if whole() and come[0] == CAN {
+            state = State.Cancelled
+        } else if whole() and good() and come[1] == expected & 0xFF {
+            block.clear()
+            block.extend(come.slice(3, wanted() - 2))
+            has_block = true
+            wait until not has_block
+            if kept {
+                position += len(block)
+                blocks += 1
+                expected += 1
+                tries = 0
+                reply = ACK
+            } else {
+                answer(CAN)
+                answer(CAN)
+                state = State.GaveUp
+            }
+        } else if whole() and good() and come[1] == (expected - 1) & 0xFF and blocks > 0 {
+            # The block before, again: our ACK was lost.
+            again += 1
+            reply = ACK
+        } else {
+            tries += 1
+            again += 1
+            if tries >= 10 {
+                answer(CAN)
+                answer(CAN)
+                state = State.GaveUp
+            } else if blocks > 0 {
+                reply = NAK
+            }
+        }
+    }
+}
