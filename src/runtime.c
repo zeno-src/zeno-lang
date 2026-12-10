@@ -6703,12 +6703,22 @@ static int64_t zeno_watchdog_time = 0;
  * and never below one. The value is the board's one watchdog: 0. */
 static int64_t zeno_watchdog(double seconds, int line, int col) {
 #ifndef ZENO_MINIMAL
+#ifdef ZENO_BOARD
     if (!(seconds > 0.0 && seconds * 1e6 <= (double)ZENO_WATCHDOG_LONGEST)) {
         zeno_fail("ValueError",
-                  zeno_join(3, "a watchdog's time must be above 0 s and at most ",
-                            zeno_str_quantity((double)ZENO_WATCHDOG_LONGEST / 1e6, "s"), " on this board"),
+                  zeno_join(4, "a watchdog's time must be above 0 s and at most ",
+                            zeno_str_quantity((double)ZENO_WATCHDOG_LONGEST / 1e6, "s"), " on this board, not ",
+                            zeno_str_quantity(seconds * 1000.0, "ms")),
                   line, col);
     }
+#else
+    /* The simulated board's counts to the end of the clock. */
+    if (!(seconds > 0.0)) {
+        zeno_fail("ValueError",
+                  zeno_join(2, "a watchdog's time must be above 0 s, not ", zeno_str_quantity(seconds * 1000.0, "ms")),
+                  line, col);
+    }
+#endif /* ZENO_BOARD */
 #endif /* ZENO_MINIMAL */
     double whole = ceil(seconds * 1e6 - 1e-6);
     zeno_watchdog_time = !(whole >= 1.0) ? 1 : whole < (double)ZENO_WATCHDOG_LONGEST ? (int64_t)whole : ZENO_WATCHDOG_LONGEST;
