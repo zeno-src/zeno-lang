@@ -107,5 +107,5 @@ function place[T is Ordered](items: list[T], item: T) -> int {
 # True if `items`, which is in order from the smallest, holds `item`.
 function has[T is Ordered](items: list[T], item: T) -> bool {
     let at = place(items, item)
-    return at < len(items) and not (item < items[at])
+    return at < len(items) and items[at] == item
 }

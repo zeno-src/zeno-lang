@@ -71,6 +71,9 @@ print(order.place(empty, 5), order.has(empty, 5))
 print(order.has(xs, 8), order.has(xs, 1), order.has(xs, 2), order.has(xs, 9))
 let names = ["ada", "bob", "cy"]
 print(order.place(names, "bo"), order.has(names, "bob"), order.has(names, "bo"))
+# A NaN is equal to nothing, so no list holds it.
+let nan = float("nan")
+print(order.has([1.0], nan), order.has([1.0, 2.0], nan), order.has([nan], nan), order.has([1.0, 2.0], 2.0))
 let volts = [0.5 V, 1.2 V, 3.3 V]
 print(order.place(volts, 1.2 V), order.has(volts, 3.3 V), order.has(volts, 3.0 V))
 

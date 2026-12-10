@@ -23106,8 +23106,12 @@ made twice.
 
 ### 75.2 The names: `put`, `get`, `smallest`, `count`
 
-**The rule.** A heap's methods are those of `tasks.Queue` (`put`,
-`get`, `count`), with `smallest` to look without taking out.
+**The rule.** A heap's methods have the names of those of
+`tasks.Queue` (`put`, `get`, `count`), with `smallest` to look without
+taking out. They share the names, not what they promise: `Heap.put`
+never refuses an item and answers nothing, where a full queue's `put`
+answers false, and `Heap.get` gives the smallest item, where a queue's
+gives the oldest.
 
 **Why.** One word for one act in the library. `take`, Python's `pop`
 or Rust's `peek` are not used: `take` is a word of the language, and
