@@ -26,8 +26,8 @@
  * come in a ring of 256, filled by an interrupt (see "The serial ports"
  * below).
  *
- * The storage is 256 bytes kept in memory, which do not outlast a
- * reset (see "Storage" below).
+ * The storage is 256 bytes kept in memory, which outlast a restart and
+ * not the power (see "Storage" below).
  *
  * There is no analog pin, PWM pin or interrupt here yet: a program
  * that asks for one is not built for this board. */
@@ -309,21 +309,28 @@ static int zeno_board_serial_read(int port) {
 
 /* ----------------------------------------------------------------- Storage */
 
-/* 256 bytes, kept in memory: they do NOT outlast a reset. QEMU does not
- * emulate this chip's flash controller, so this is here only so that a
- * program with `storage` runs on the emulated chip (decision 80). A
- * real board writes its flash or its EEPROM in these two functions,
+/* 256 bytes, kept in a part of the RAM that startup.c does not clear
+ * (`.kept` in link.ld): they outlast a restart (`restart()`, the reset
+ * pin, the watchdog), and not the power (decision 87.3). QEMU does not
+ * emulate this chip's flash controller, and keeps the RAM over a reset.
+ * A real board writes its flash or its EEPROM in these two functions,
  * erasing a page first where the chip needs it: docs/storage.md. */
 #define ZENO_STORAGE_BYTES 256
 
-static uint8_t board_storage[ZENO_STORAGE_BYTES];
-static bool board_storage_begun = false;
+__attribute__((section(".kept"))) static uint8_t board_storage[ZENO_STORAGE_BYTES];
+
+/* Beside the bytes, a mark that says they were begun: a value and its
+ * complement. After the power comes on the RAM holds what it holds,
+ * which is not the mark, but for a chance of one in 2^64. */
+__attribute__((section(".kept"))) static uint32_t board_storage_mark[2];
+#define BOARD_STORAGE_BEGUN 0x5A4B5054u
 
 /* Never written, a byte reads 255, as erased flash does. */
 static void board_storage_begin(void) {
-    if (board_storage_begun) return;
-    board_storage_begun = true;
+    if (board_storage_mark[0] == BOARD_STORAGE_BEGUN && board_storage_mark[1] == ~BOARD_STORAGE_BEGUN) return;
     for (size_t i = 0; i < ZENO_STORAGE_BYTES; i++) board_storage[i] = 255;
+    board_storage_mark[0] = BOARD_STORAGE_BEGUN;
+    board_storage_mark[1] = ~BOARD_STORAGE_BEGUN;
 }
 
 static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count) {
