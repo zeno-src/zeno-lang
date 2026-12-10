@@ -163,10 +163,13 @@ def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None):
     sock = scratch / "qmp.sock"
     if sock.exists():
         sock.unlink()
-    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-serial", "stdio",
-                             "-monitor", "none", "-semihosting", "-kernel", str(binary), "-S",
-                             "-qmp", f"unix:{sock},server=on,wait=off"] + devices,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # What QEMU says goes to a file: a pipe nobody reads could fill and stop it.
+    said = scratch / "qemu-said.txt"
+    with open(said, "wb") as said_file:
+        qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-serial", "stdio",
+                                 "-monitor", "none", "-semihosting", "-kernel", str(binary), "-S",
+                                 "-qmp", f"unix:{sock},server=on,wait=off"] + devices,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said_file)
     printed = b""
     try:
         talk = None
@@ -200,7 +203,12 @@ def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None):
         start, seen = time.time(), 0
         while until.encode() not in printed:
             if qemu.poll() is not None or time.time() - start > LONGEST_ON_BOARD:
-                return None, printed.decode(errors="replace"), f"the program did not print `{until}`"
+                if qemu.poll() is None:
+                    how = f"in {LONGEST_ON_BOARD} s"
+                else:
+                    how = f"before QEMU ended with {qemu.returncode}"
+                how += f"; QEMU said: {said.read_text(errors='replace').strip() or 'nothing'}"
+                return None, printed.decode(errors="replace"), f"the program did not print `{until}` {how}"
             more = qemu.stdout.read()
             if more:
                 printed += more
