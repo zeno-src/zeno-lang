@@ -6873,7 +6873,7 @@ impl Emitter<'_> {
     fn list(&mut self, expr: &Expr, items: &[Expr], span: Span) -> Result<Val, Error> {
         // A long list of numbers the compiler knows is copied from
         // constant data (83.1).
-        if let Some(numbers) = crate::known::long_list(items) {
+        if let Some(numbers) = self.types.long_list(expr).map(<[_]>::to_vec) {
             if let Some(val) = self.long_list(expr, &numbers) {
                 return Ok(val);
             }

@@ -6413,7 +6413,7 @@ impl Emitter<'_> {
             ExprKind::List(items) => {
                 // A long list of numbers the compiler knows is copied
                 // from constant data (83.1).
-                if let Some(numbers) = crate::known::long_list(items) {
+                if let Some(numbers) = self.types.long_list(expr).map(<[_]>::to_vec) {
                     if let Some(val) = self.long_list(expr, &numbers) {
                         return Ok(val);
                     }
@@ -23979,7 +23979,9 @@ print("done")
         let numbers: Vec<String> = (0..40).map(|n| n.to_string()).collect();
         let source = format!(
             "const glyphs: table[u8] = [1, 2, 3]\nconst gains: table[float] = [0.5]\n\
-             let long: list[u8] = [{0}]\nlet ints = [{0}]\nlet short = [{1}]\nprint(glyphs, gains, sum(long), sum(ints), len(short))\n",
+             let long: list[u8] = [{0}]\nlet ints = [{0}]\nlet short = [{1}]\nprint(glyphs, gains, sum(long), sum(ints), len(short))\n\
+             const K: u8 = 9\nconst worked: table[int] = [7 // 2, -7 % 3, 2 ** 10, ~5, int(-2.5), K * K]\n\
+             let named: list[u8] = [K, u8(K + 1), {0}]\nprint(worked, sum(named))\n",
             numbers.join(", "),
             numbers[..32].join(", ")
         );
@@ -23994,7 +23996,9 @@ print("done")
         assert!(ir.contains("@zeno.data.0 = private unnamed_addr constant [3 x i8] [i8 1, i8 2, i8 3]"), "{ir}");
         assert!(ir.contains("@zeno.table.1 = private unnamed_addr constant { i64, i64, ptr } { i64 3, i64 3, ptr @zeno.data.0 }"), "{ir}");
         assert!(ir.contains("call ptr @zeno_bytes_from(ptr @zeno.data.4, i64 40)"), "{ir}");
-        assert_eq!(interpreted(&source), "[1, 2, 3] [0.5] 780 780 32\n");
+        // A long list with a `const` in it comes from data too.
+        assert!(c.contains("zeno_bytes_from(zeno_data_8, 42)"), "{c}");
+        assert_eq!(interpreted(&source), "[1, 2, 3] [0.5] 780 780 32\n[3, 2, 1024, -6, -2, 81] 799\n");
         same_as_interpreter("tables-data", &source);
         no_collector_as_interpreter("tables-data", &source);
     }

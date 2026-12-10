@@ -177,8 +177,11 @@ fn from_hex(text: &str) -> Vec<u8> {
 }
 
 /// Start `command` with `fed` on its standard input as a file, take what
-/// it writes until `wanted` bytes have come or ten seconds have gone,
-/// and stop it: a slave serves for ever.
+/// it writes until `wanted` bytes have come or it ends, and stop it: a
+/// slave on a board serves for ever. A minute with nothing written is
+/// taken for a slave that answers no more; the answers depend on no
+/// time, only on what the bytes say (the slave counts a byte the port
+/// holds as no silence, however slowly it is read).
 fn answers_of(command: &mut Command, dir: &Path, fed: &[u8], wanted: usize) -> Vec<u8> {
     use std::io::Read;
     use std::sync::mpsc;
@@ -203,7 +206,7 @@ fn answers_of(command: &mut Command, dir: &Path, fed: &[u8], wanted: usize) -> V
     });
     let mut got = Vec::new();
     while got.len() < wanted {
-        match received.recv_timeout(Duration::from_secs(10)) {
+        match received.recv_timeout(Duration::from_secs(60)) {
             Ok(bytes) => got.extend(bytes),
             Err(_) => break,
         }

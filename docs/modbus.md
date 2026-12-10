@@ -67,7 +67,10 @@ Two task functions share the frame being received
   19200 baud (2 ms), and serves what came. The silence alone would do
   on a wire; the length is what lets a file of frames, which come with
   no silence between them, be served one by one, and it answers a full
-  request without waiting out the silence.
+  request without waiting out the silence. A byte the port already
+  holds is no silence, however long `listen` waits for its turn: on a
+  slow or busy machine the time between two reads can pass 2 ms while
+  the rest of the frame is there.
 
 A request's first six bytes are a `packed class Request high first`
 ([`packed.md`](packed.md)): `Request.from_bytes` reads the station, the
