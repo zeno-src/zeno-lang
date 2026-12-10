@@ -696,6 +696,10 @@ mod tests {
                 "ZENO_STR_BYTES" => "test \"as bytes\" {\n    assert \"°C\".bytes() == [0xC2, 0xB0, 0x43]\n}\n".to_string(),
                 "ZENO_STR_FROM_BYTES" => "test \"from bytes\" {\n    assert str.from_bytes([0xC2, 0xB0, 0x43]) == \"°C\"\n    \
                                           assert str.from_bytes([0xFF]) is none\n}\n".to_string(),
+                "ZENO_LIST_PUT" => "test \"put\" {\n    var xs = [1, 2, 3, 4]\n    xs.put(1, [8, 9])\n    assert xs == [1, 8, 9, 4]\n    \
+                                    xs.put(0, xs.slice(2, 4))\n    assert xs == [9, 4, 9, 4]\n}\n".to_string(),
+                "ZENO_BYTES_PUT" => "test \"put\" {\n    var xs: list[u8] = [1, 2, 3, 4]\n    xs.put(2, [255])\n    \
+                                     assert xs == [1, 2, 255, 4]\n    xs.put(4, [])\n    assert xs == [1, 2, 255, 4]\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

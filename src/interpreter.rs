@@ -1611,7 +1611,8 @@ pub(crate) mod tests {
         assert_eq!(
             check_error("let n = 8\nlet b: list[u8, 8] = [0] * n"),
             "`b` should be list[u8, 8], but this is list[u8]. A list[u8, 8] always has 8 items, and how many this one \
-             has is only known when the program runs. Write the 8 items, or `[0] * 8`"
+             has is only known when the program runs. Write the 8 items, or `[0] * 8` and then copy the items into it \
+             with `.put(0, items)`"
         );
         assert_eq!(
             check_error(&format!("{buffer}let grow: list[u8] = buffer")),

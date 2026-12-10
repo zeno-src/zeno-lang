@@ -3819,7 +3819,12 @@ impl Checker {
                     message += &format!(
                         ". A list[{item}, {length}] always has {length} items, and how many this one has is only \
                          known when the program runs. Write the {length} items, or `[0] * {length}`"
-                    )
+                    );
+                    // Numbers and `bool` can be copied into it where it is
+                    // (85.4).
+                    if table_item(item) {
+                        message += " and then copy the items into it with `.put(0, items)`";
+                    }
                 }
                 (Ty::Dict(..), Ty::Owned(_)) => {
                     message += ". Only a dict made right here can become an owned one: one written out, \
@@ -6782,7 +6787,19 @@ impl Checker {
                         // owner, who knows nobody is, may do it.
                         Some(field) if field.ty.is_owned() => {
                             let does = format!("replace what `{name}` holds");
-                            match root(object).is_none() || self.takes_out(object, 0, &does, env, span).is_some() {
+                            // A list of numbers or `bool` can be given new
+                            // items where it is, which frees nothing (85.4).
+                            let then = match without_owner(&field.ty) {
+                                Ty::List(item) | Ty::Fixed(item, _) if table_item(&item) => {
+                                    let place = match &object.kind {
+                                        ExprKind::Name(owner) => format!("{owner}.{name}"),
+                                        _ => name.clone(),
+                                    };
+                                    format!(". `{place}.put(0, items)` gives its items new values where it is")
+                                }
+                                _ => String::new(),
+                            };
+                            match root(object).is_none() || self.takes_out_then(object, 0, &does, &then, env, span).is_some() {
                                 true => return (field.ty.clone(), field.ty.clone(), Some(field)),
                                 false => Ty::Invalid,
                             }
@@ -7942,6 +7959,12 @@ impl Checker {
     /// `does` is what is being done, for the message: "take it out".
     /// Returns the owner, if there is one and it may.
     fn takes_out(&mut self, inside: &Expr, looked: usize, does: &str, env: &Env, span: Span) -> Option<usize> {
+        self.takes_out_then(inside, looked, does, "", env, span)
+    }
+
+    /// `takes_out`, whose message for one who is not the owner ends with
+    /// `then`: another way that needs no owner, where there is one.
+    fn takes_out_then(&mut self, inside: &Expr, looked: usize, does: &str, then: &str, env: &Env, span: Span) -> Option<usize> {
         // Something made on this line, as in `make().pop()`: the
         // statement owns it, and nobody else has seen it.
         let name = root(inside)?;
@@ -7954,7 +7977,7 @@ impl Checker {
                 self.error(
                     format!(
                         "only the owner can {does}: somebody else may have been lent it. \
-                         Here `{name}` belongs to the function around this one, which is only looked at from here"
+                         Here `{name}` belongs to the function around this one, which is only looked at from here{then}"
                     ),
                     span,
                 );
@@ -7964,7 +7987,7 @@ impl Checker {
                 self.error(
                     format!(
                         "only the owner can {does}: somebody else may have been lent it. \
-                         Here `{name}` belongs to the top of the file, and a function only looks at it"
+                         Here `{name}` belongs to the top of the file, and a function only looks at it{then}"
                     ),
                     span,
                 );
@@ -7986,7 +8009,7 @@ impl Checker {
             self.error(
                 format!(
                     "only the owner can {does}: somebody else may have been lent it. \
-                     Here {what}"
+                     Here {what}{then}"
                 ),
                 span,
             );
@@ -8105,7 +8128,8 @@ impl Checker {
                 let message = match &expr.kind {
                     ExprKind::Name(name) if item(name) => format!(
                         "`{name}` is a look at an item of the list that the loop is walking. The list owns the item, \
-                         so it cannot be kept, returned or given away. Use it here, or pass it to a parameter that looks"
+                         so it cannot be kept, returned or given away. Use it here, or pass it to a parameter that looks{}",
+                        made_from_fields(&inner, name)
                     ),
                     ExprKind::Name(name) if part(name) => format!(
                         "`{name}` is a look at the value that the `match` is looking at, or at a part of it. \
@@ -14774,6 +14798,21 @@ fn board_or_time(name: &str) -> Option<&'static str> {
         .map(|(module, _, _)| *module)
 }
 
+/// For a look at an object whose class has no type parameters, no
+/// private field, and only fields that are numbers, `bool` or `str`: the
+/// end of a message, saying that a new object made from its fields is
+/// one that can be kept (85.4). Empty for any other.
+fn made_from_fields(ty: &Ty, name: &str) -> String {
+    let Ty::Instance(class) = ty else { return String::new() };
+    let fields = class.fields.borrow();
+    let plain = |field: &Slot| table_item(&field.ty) || matches!(field.ty, Ty::Str);
+    if class.origin.is_some() || class.interface || !class.private.is_empty() || fields.is_empty() || !fields.iter().all(plain) {
+        return String::new();
+    }
+    let given: Vec<String> = fields.iter().map(|field| format!("{0} = {name}.{0}", field.name)).collect();
+    format!(". A new object made from its fields can be returned or kept: `{}({})`", class.name, given.join(", "))
+}
+
 /// Does the program call `from_bytes` or `set_bytes` with `at =`? Read
 /// from the names only, before any type is known (85.3).
 fn calls_at(program: &Program) -> crate::packed::At {
@@ -15340,6 +15379,43 @@ try {
         assert_eq!(error(own), "`Q` has a `set_bytes` of its own, which takes no `at`");
         ok(&format!("{start}let at = 1\nlet p = P.from_bytes(raw, at = at)\nprint(p is none, at)\n"));
         ok(&format!("{start}const t: table[u8] = [1, 2, 3]\nprint(P.from_bytes(t, at = 1) is none)\n"));
+    }
+
+    /// A list of a fixed length given a list whose length is known only
+    /// when the program runs, and a look at a loop's item kept: each
+    /// message names the way that is taken, where there is one (85.4).
+    #[test]
+    fn a_message_names_put_and_a_new_object_where_they_are_taken() {
+        assert_eq!(
+            error("function named(bytes: list[u8]) {\n    let n: list[u8, 4] = bytes\n    print(n)\n}\n"),
+            "`n` should be list[u8, 4], but this is list[u8]. A list[u8, 4] always has 4 items, and how many this one \
+             has is only known when the program runs. Write the 4 items, or `[0] * 4` and then copy the items into it \
+             with `.put(0, items)`"
+        );
+        ok("function named(bytes: list[u8]) {\n    var n: list[u8, 4] = [0] * 4\n    n.put(0, bytes.slice(0, 4))\n    print(n)\n}\n");
+        // A list of str has no `put`, so its message is as it was.
+        assert!(!error("function named(words: list[str]) {\n    let n: list[str, 2] = words\n    print(n)\n}\n").contains("put"));
+        let file = "class File {\n    name: str\n    size: int\n    first: u16\n}\n";
+        let find = "function find(files: list[File], name: str) -> File or none {\n    for file in files {\n        \
+                    if file.name == name {\n            return RETURNED\n        }\n    }\n    return none\n}\n";
+        assert_eq!(
+            one_owner_error(&format!("{file}{}", find.replace("RETURNED", "file"))),
+            "`file` is a look at an item of the list that the loop is walking. The list owns the item, so it cannot be \
+             kept, returned or given away. Use it here, or pass it to a parameter that looks. A new object made from its \
+             fields can be returned or kept: `File(name = file.name, size = file.size, first = file.first)`"
+        );
+        one_owner_ok(&format!("{file}{}", find.replace("RETURNED", "File(name = file.name, size = file.size, first = file.first)")));
+        // A field that is a list, a type parameter, a private field: the
+        // message stays as it was.
+        for class in [
+            "class File {\n    name: str\n    blocks: list[int]\n}\n",
+            "class File[T] {\n    name: T\n}\n",
+            "class File {\n    private name: str\n    function named(self) -> str {\n        return self.name\n    }\n}\n",
+        ] {
+            let find = find.replace("file.name == name", "true").replace("File or none", if class.contains("[T]") { "File[str] or none" } else { "File or none" }).replace("list[File]", if class.contains("[T]") { "list[File[str]]" } else { "list[File]" });
+            let said = one_owner_error(&format!("{class}{}", find.replace("RETURNED", "file")));
+            assert!(said.ends_with("Use it here, or pass it to a parameter that looks"), "{said}");
+        }
     }
 
     /// The single message expected from a program with one mistake.
@@ -17521,8 +17597,11 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         );
         assert_eq!(
             owned_error("function reset(p: Packet) { p.data = [] }"),
-            "only the owner can replace what `data` holds: somebody else may have been lent it. Here `p` only looks at it"
+            "only the owner can replace what `data` holds: somebody else may have been lent it. Here `p` only looks at it. \
+             `p.data.put(0, items)` gives its items new values where it is"
         );
+        // That way is taken (85.4).
+        owned_ok("function reset(p: Packet) { p.data.put(0, [1]) }");
         owned_ok("let p = make()\np.data = [5, 6]\nprint(p)");
     }
 

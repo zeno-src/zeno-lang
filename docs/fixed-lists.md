@@ -56,7 +56,7 @@ error: this list has 2 items, and a list[u8, 8] always has 8
 A list whose length is only known when the program runs cannot be one:
 
 ```
-error: `frame` should be list[u8, 8], but this is list[u8]. A list[u8, 8] always has 8 items, and how many this one has is only known when the program runs. Write the 8 items, or `[0] * 8`
+error: `frame` should be list[u8, 8], but this is list[u8]. A list[u8, 8] always has 8 items, and how many this one has is only known when the program runs. Write the 8 items, or `[0] * 8` and then copy the items into it with `.put(0, items)`
 ```
 
 ## What it does
