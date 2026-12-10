@@ -18344,6 +18344,8 @@ print(maybe)
         no_collector_as_interpreter("task-functions", include_str!("../tools/targets/edge-task-functions.zeno"));
         let board = include_str!("../tools/targets/edge-task-functions-board.zeno");
         no_collector_as_interpreter("task-functions-board", board);
+        // A test for `none` holds up to a branch's first `wait` (86.1).
+        no_collector_as_interpreter("none-before-a-wait", include_str!("../tools/targets/edge-none-before-wait.zeno"));
         // A task that waits keeps no more memory after ten thousand
         // turns than after a hundred.
         let most = |turns: &str| -> Option<String> {
@@ -18911,11 +18913,34 @@ if volume is not none {
             ("var x = give()\nwait 0 ms\nif x is not none {\n    x = none\n}\nwait until x is none\nprint(x)", true),
             ("var x = give()\nif x is not none {\n    wait until true\n    let sure: T = x\n}", false),
         ];
+        // What a branch works out before its first `wait` keeps the
+        // test (86.1), and nothing of `x` is held past the `wait`, so
+        // these run with no collector too, an owned kind as well.
+        let kept = [
+            (
+                "let x = give()\nif x is not none {\n    if use(x) {\n        wait 0 ms\n        print(\"in\")\n    } else if use(x) {\n        wait 0 ms\n    }\n}",
+                true,
+            ),
+            (
+                "let x = give()\nif x is not none {\n    match use(x) {\n        case true {\n            let sure: T = x\n            print(sure)\n            wait 0 ms\n            print(\"after\")\n        }\n        case _ {\n        }\n    }\n}",
+                true,
+            ),
+            ("let x = give()\nif x is not none {\n    wait later(x)\n    print(\"waited\")\n}", true),
+            // What is worked out again after a `wait` does not.
+            ("let x = give()\nif x is not none {\n    while use(x) {\n        wait 0 ms\n    }\n}", false),
+            ("let x = give()\nif x is not none {\n    for i in range(size(x)) {\n        wait 0 ms\n    }\n}", false),
+            ("let x = give()\nif x is not none {\n    wait until use(x)\n}", false),
+            ("let x = give()\nif x is not none {\n    wait 0 ms\n    print(use(x))\n}", false),
+        ];
+        let all = bodies.iter().map(|&(body, runs)| (body, runs, true)).chain(kept.iter().map(|&(body, runs)| (body, runs, false)));
+        let all: Vec<_> = all.collect();
         for (kind, value) in kinds {
-            for (body, runs) in bodies {
+            for &(body, runs, held) in &all {
                 let body = body.replace(": T ", &format!(": {kind} ")).replace('\n', "\n    ");
                 let source = format!(
                     "import tasks\nenum Color {{\n    Red\n    Green\n}}\nfunction give() -> {kind} or none {{\n    return {value}\n}}\n\
+                     function use(v: {kind}) -> bool {{\n    return true\n}}\nfunction size(v: {kind}) -> int {{\n    return 1\n}}\n\
+                     function later(v: {kind}) -> ms {{\n    return 0 ms\n}}\n\
                      task function f() {{\n    {body}\n}}\nf()\ntasks.run()\n"
                 );
                 for build in [Build::Ordinary, Build::NoCollector] {
@@ -18928,7 +18953,7 @@ if volume is not none {
                     }
                     let owned = kind.starts_with("list") || kind.starts_with("dict");
                     match (runs, build) {
-                        (true, Build::NoCollector) if owned => assert!(!errors.is_empty(), "{source}"),
+                        (true, Build::NoCollector) if owned && held => assert!(!errors.is_empty(), "{source}"),
                         (true, _) => assert!(errors.is_empty(), "{build:?}: {}\n{source}", errors[0].message),
                         // With no collector an owned value has more to
                         // say of its own.
@@ -18939,7 +18964,12 @@ if volume is not none {
                         }
                     }
                 }
-                if runs {
+                if runs && !held && (kind.starts_with("list") || kind.starts_with("dict")) {
+                    // Built with no collector, it prints what `zeno run`
+                    // prints and leaves no block.
+                    let name: String = kind.chars().filter(char::is_ascii_alphanumeric).collect();
+                    no_collector_as_interpreter(&format!("kept-test-{name}-{}", body.len()), &source);
+                } else if runs {
                     interpreted(&source);
                 }
             }

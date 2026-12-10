@@ -24538,3 +24538,42 @@ lent to the statement, which frees it when it is over, as for `sum` or
 through C and LLVM with 0 blocks left; and the volume of
 `examples/fat`, its code unchanged, over a disk of twelve blocks in
 memory (a 4 MB image does not fit a test's pool), 0 blocks left.
+
+## 86. The other end of a serial port
+
+Part P, [`plan-master.md`](plan-master.md) ("Ruled, 2026-12-10 15:20Z"),
+from the builder's answers in `answers-part-p.md`. Version 0.26.0.
+Found by a Modbus RTU master on the lm3s board: a task that asks a
+meter over UART1 and waits for its answer. It ran right the first time
+on QEMU, against a meter played by Python on the port's socket; what
+was in its way was a test for `none` lost before a `wait`, a bench that
+could not play the meter in `zeno test`, no way to check a program for
+a board without building it, and no example of a master.
+
+### 86.1 A test for `none` holds up to a branch's first `wait`
+
+Inside `if r is not none {`, an inner `if` whose block holds a `wait`
+had its condition refused: "`r` was tested for `none` before a `wait`",
+although nothing had waited yet. The first check let it through; the
+message came from the second check, of the program made into steps
+(71.9), where the branch went on in a step of its own that read `r`
+afresh. The same was true of the subject of a `match`, of an arm's
+lines before its `wait`, and of the time of a `wait` (`wait r * 1 ms`).
+
+A branch's first `wait`, `if` or `match` is now written into the step
+that the branch is already in, as the top of a task function's body
+always was, when what it works out before its `wait` reads a variable
+of the lines above it that a step of its own would lose: one that may
+be `none`, read other than to be tested, or one the task cannot keep.
+That is worked out where the test still holds. Any other begins a step
+of its own as before, so a program that built before is built the same
+(`tools/same.py`: of 7845 builds, only the new program differs). What is
+worked out again after a `wait` keeps no test, and is refused with the
+reason, by the first check: the condition of a `while`, the `range` of
+a `for` that waits, `wait until`, and every line after a `wait`. Tests:
+each of the three places and each refusal, for nine kinds, in the
+ordinary and the no-collector checker (a list or a dict that is only
+read before the `wait` runs with no collector too, 0 blocks left), and
+a program
+(`tools/targets/edge-none-before-wait.zeno`) that runs alike in every
+build, every target and on the lm3s board.
