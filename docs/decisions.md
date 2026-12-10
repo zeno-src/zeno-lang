@@ -24480,3 +24480,29 @@ call by its place, and the tree is rewritten to call the made function
 (`with_packed_at`), so each engine, build and target runs a call of an
 ordinary function and none of them changed. `at` stays a name a program
 may use: `P.from_bytes(raw, at = at)` is fine.
+
+### 85.4 Four messages that name the way
+
+Each is one message as before, with one more sentence, and only where
+the way it names is one the checker takes:
+
+1. A `list[T, N]` given a list whose length is known only when the
+   program runs ends "Write the N items, or `[0] * N` and then copy the
+   items into it with `.put(0, items)`", where `T` is a number or
+   `bool`.
+2. With no collector, "only the owner can replace what `held` holds"
+   adds "`volume.held.put(0, items)` gives its items new values where it
+   is", where the field is a list of numbers or `bool`: `put` frees
+   nothing, so a look may do it.
+3. With no collector, a look at a loop's item that is kept, returned or
+   given away adds "A new object made from its fields can be returned or
+   kept: `File(name = file.name, size = file.size, first = file.first)`",
+   where the class has no type parameters, nothing private, and only
+   numbers, `bool` and `str` as fields. Any other class keeps the
+   message as it was.
+4. A word of the language where a name or a field is expected says
+   so: "expected a parameter name, found `from`. `from` is a word of the
+   language, so it cannot be a name", for every word and every such
+   place (a variable, a parameter, a field, a function, a loop
+   variable, after a `.`). `owned`, `take`, `strict` and `assert` keep
+   their sentence that says where they go.

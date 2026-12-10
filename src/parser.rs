@@ -214,8 +214,17 @@ impl Parser {
                                   `assert total == 6`",
             _ => "",
         };
+        let found = self.peek().describe();
+        // Any other word of the language where a name or a field is
+        // wanted: say that it is one (85.4).
+        let word = place.is_empty()
+            && (wanted.contains("name") || wanted.contains("field"))
+            && crate::token::keyword(found.trim_matches('`')).is_some();
+        if word {
+            return self.error(format!("expected {wanted}, found {found}. {found} is a word of the language, so it cannot be a name"));
+        }
         let stop = if place.is_empty() { "" } else { "." };
-        self.error(format!("expected {wanted}, found {}{stop}{place}", self.peek().describe()))
+        self.error(format!("expected {wanted}, found {found}{stop}{place}"))
     }
 
     // ----------------------------------------------------------- Statements
@@ -2205,7 +2214,7 @@ mod tests {
             error("for a, b, c in ages {\n}"),
             "a loop has one name, or two: `for key, value in ages` is given each key and what is under it"
         );
-        assert_eq!(error("for a, in ages {\n}"), "expected a name for the value, found `in`");
+        assert_eq!(error("for a, in ages {\n}"), "expected a name for the value, found `in`. `in` is a word of the language, so it cannot be a name");
     }
 
     #[test]
@@ -2246,7 +2255,7 @@ mod tests {
              Mark the whole enum instead: `private enum`"
         );
         // The word is reserved, so it is never a name.
-        assert_eq!(error("let private = 1"), "expected a name for the variable, found `private`");
+        assert_eq!(error("let private = 1"), "expected a name for the variable, found `private`. `private` is a word of the language, so it cannot be a name");
     }
 
     #[test]
@@ -2375,7 +2384,7 @@ mod tests {
         assert_eq!(error("class Circle is {\n}"), "expected the name of an interface, found `{`");
         assert_eq!(error("class Circle is Shape, Shape {\n}"), "`Shape` is written twice after `is`. Once is enough");
         // The word is reserved, so it is never a name.
-        assert_eq!(error("let interface = 1"), "expected a name for the variable, found `interface`");
+        assert_eq!(error("let interface = 1"), "expected a name for the variable, found `interface`. `interface` is a word of the language, so it cannot be a name");
     }
 
     #[test]
@@ -2623,6 +2632,23 @@ mod tests {
              goes in front of `class` or `interface`, or in front of a type: `owned list[int]`"
         );
         assert_eq!(tree("owned interface Shape {\n    function area(self) -> float\n}"), "owned interface Shape\n    function area(self) -> float\n");
+        // Every other word says that it is one, wherever a name is
+        // expected (85.4).
+        for (source, wanted, word) in [
+            ("function fill(into: list[u8], from: list[u8]) {\n}", "a parameter name", "from"),
+            ("let in = 1", "a name for the variable", "in"),
+            ("class A {\n    from: int\n}", "a field or a function", "from"),
+            ("function import() {\n}", "a name for the function", "import"),
+            ("for match in [1] {\n}", "a name for the loop variable", "match"),
+            ("print(x.class)", "a name after `.`", "class"),
+        ] {
+            assert_eq!(
+                error(source),
+                format!("expected {wanted}, found `{word}`. `{word}` is a word of the language, so it cannot be a name"),
+                "{source}"
+            );
+        }
+        assert_eq!(error("let x = 1 +"), "expected an expression, found the end of the file");
         assert_eq!(
             error("queue.take()"),
             "expected a name after `.`, found `take`. `take` is a word of the language, so it cannot be a name. It \
@@ -2646,7 +2672,7 @@ mod tests {
         assert_eq!(tree("let p: pointer[u8] or none = none"), "let p: pointer[u8] or none = none\n");
         // The word is reserved: it is never a name, so it never has to
         // be told apart from one.
-        assert_eq!(error("let unsafe = 3"), "expected a name for the variable, found `unsafe`");
+        assert_eq!(error("let unsafe = 3"), "expected a name for the variable, found `unsafe`. `unsafe` is a word of the language, so it cannot be a name");
         assert_eq!(error("unsafe print(1)"), "expected `{`, found the name `print`");
         // And the block is a statement. It gives no value.
         assert_eq!(

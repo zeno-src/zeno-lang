@@ -21034,7 +21034,8 @@ try {
             (
                 "Replacing a list or an object that a parameter only looks at",
                 "class Box {\n    items: list[int]\n}\nfunction refill(b: Box) {\n    b.items = [7, 8]\n}\nlet b = Box([1])\nrefill(b)\nprint(b.items)\n",
-                "only the owner can replace what `items` holds: somebody else may have been lent it. Here `b` only looks at it",
+                "only the owner can replace what `items` holds: somebody else may have been lent it. Here `b` only looks at it. \
+                 `b.items.put(0, items)` gives its items new values where it is",
             ),
             (
                 "Taking an item out of a list while a `for` walks it",

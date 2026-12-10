@@ -4706,7 +4706,6 @@ static void zeno_bytes_put(zeno_list *list, int64_t at, const zeno_list *given, 
     if (given->len > 0) memmove(ZENO_BYTES(list) + at, (const uint8_t *)given->items, (size_t)given->len);
 }
 #endif /* ZENO_BYTES_PUT */
-
 /* No sum of bytes can overflow an int: a list would need more than
  * 2^55 of them. */
 static int64_t zeno_bytes_sum(zeno_list *list) {
