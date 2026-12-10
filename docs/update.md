@@ -86,7 +86,10 @@ done
 ```
 
 The check holds those lines, and the chip's file: the image byte for
-byte, and nothing after it touched.
+byte, and nothing after it touched. On QEMU 10.2.1 the check is left out,
+with the reason: that build puts the chip on the bus of a second I2C
+controller, which the program does not use. Another check, which needs
+no chip, restarts a program twice there and reads its storage back.
 
 ## On the bench
 

@@ -720,9 +720,55 @@ UPDATE = targets.REPO / "examples" / "update"
 # examples/update/tests.zeno has them.
 UPDATE_FAULTS = {1: ["late"], 3: ["broken"], 4: ["half"], 6: ["lost"], 9: ["broken", "broken"], 12: ["number"]}
 UPDATE_SIZE = 5000
-# QEMU builds on which the update is left out, with the reason: filled in
-# from what the board workflow found (decision 87.4).
-UPDATE_LEFT_OUT = {}
+# QEMU builds on which the update is left out, with the reason (decision
+# 87.4). On QEMU 10.2.1 (GitHub's ubuntu-26.04) the board has a second
+# I2C controller, at 0x40021000, and the chip lands on its bus even when
+# it is named onto `i2c`: QEMU's tree shows it there, and the program's
+# bus 0 is the first controller. The restart and the storage are still
+# checked there, by the second life (RESTART below).
+UPDATE_LEFT_OUT = {
+    "10.2.1": "the at24c-eeprom lands on the bus of the second I2C controller (0x40021000), which 8.2.2 does not have, "
+              "even when it is named onto `i2c` (QEMU's tree shows it there)",
+}
+
+# The second life (decisions 87.2 and 87.3): a program that notes in the
+# storage how many lives it has had, and restarts until it has had
+# three. What the storage holds outlasts each restart; the first life
+# finds it erased.
+RESTART = """from board import restart, storage
+
+let notes = storage(4)
+let lives = notes.read(0, 1)[0]
+if lives == 255 {
+    print("the first life finds the storage erased")
+    notes.write(0, [1])
+    restart()
+}
+print(f"life {lives + 1}")
+if lives < 2 {
+    notes.write(0, [u8(lives + 1)])
+    restart()
+}
+print("done")
+"""
+
+
+def restart_check(scratch):
+    """RESTART on lm3s6965evb: None, or what is wrong."""
+    folder = scratch / "restart"
+    folder.mkdir(exist_ok=True)
+    (folder / "lives.zeno").write_text(RESTART)
+    program = targets.Program("the second life", folder, "lives.zeno")
+    binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    _, printed, why = qemu_until(binary, scratch, [], "done")
+    if why:
+        return why + "; it printed:\n" + printed
+    wanted = "the first life finds the storage erased\nlife 2\nlife 3\ndone"
+    if printed.strip() != wanted:
+        return "it should print:\n" + wanted + "\nit printed:\n" + printed
+    return None
 
 
 def update_image():
@@ -1057,6 +1103,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the master of examples/meter\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "the second life"):
+        why = restart_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the second life: restart() starts the board again, and the storage outlasts it, twice")
+        else:
+            failed_any = True
+            print("\n  FAILED the second life\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/update") and version in UPDATE_LEFT_OUT:
         print(f"lm3s6965evb, the update: left out on QEMU {version}: {UPDATE_LEFT_OUT[version]}")
     elif "lm3s6965evb" in boards and (only is None or only in "examples/update"):
