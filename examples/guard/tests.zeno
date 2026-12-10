@@ -1,0 +1,54 @@
+# The guard on a computer: the bench owns the clock, and counts the
+# times the watchdog would have started the board again.
+#
+#     zeno test .
+import bench
+import tasks
+import guard
+
+let later = tasks.after(2 s, tasks.stop)
+
+function run_two_seconds() {
+    later.start()
+    tasks.run()
+}
+
+test "while the work runs, the watchdog is fed" {
+    assert bench.watchdog_bites() == 0
+    run_two_seconds()
+    assert guard.passes == 200
+    assert bench.watchdog_bites() == 0
+}
+
+test "work that stops is caught: a bite every 400 ms" {
+    guard.working.stop()
+    run_two_seconds()
+    assert bench.watchdog_bites() == 5
+    guard.working.start()
+    run_two_seconds()
+    assert bench.watchdog_bites() == 0
+    run_two_seconds()
+    assert bench.watchdog_bites() == 0
+}
+
+test "a guard that stops is caught too" {
+    guard.guarding.stop()
+    run_two_seconds()
+    assert bench.watchdog_bites() == 5
+    guard.guarding.start()
+    run_two_seconds()
+    assert bench.watchdog_bites() == 0
+}
+
+test "the first life starts the pump, and a life after a bite does not" {
+    guard.kept.erase()
+    guard.begin()
+    assert guard.pump
+    guard.begin()
+    assert not guard.pump
+    assert guard.notes.bites == 1
+    guard.leave()
+    guard.begin()
+    assert guard.pump
+    assert guard.notes.lives == 3
+}

@@ -393,7 +393,8 @@ loaded with half the time, rounded up; its longest is 687.194767 s.
 
 On a chip that runs alone, a program that ends, or stops at an error,
 with its watchdog started is started again after the time. Under QEMU
-or a debugger the end is the end.
+or a debugger the end is the end. [`examples/guard/`](../examples/guard/)
+is a guard that feeds it only while its work runs ([`guard.md`](guard.md)).
 
 The simulated board has a watchdog too, which counts to the end of its
 clock (decision 88.2). It looks at it when the program feeds it, and

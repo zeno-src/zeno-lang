@@ -771,6 +771,84 @@ def restart_check(scratch):
     return None
 
 
+GUARD = targets.REPO / "examples" / "guard"
+# What examples/guard prints in its four lives (decision 88.4), with the
+# reports of its work left out: two begun in order, two by the watchdog.
+GUARD_LIVES = ["life 1: started in order", "the work hangs",
+               "life 2: the watchdog started me, 1 so far; the pump stays off", "restarting in order",
+               "life 3: started in order", "the work hangs",
+               "life 4: the watchdog started me, 2 so far; the pump stays off", "stopped in order", "done"]
+# What is sent on UART1 once a life has reported its work twice.
+GUARD_COMMANDS = [b"h", b"r", b"h", b"s"]
+
+
+def guard_check(scratch):
+    """examples/guard on lm3s6965evb: None, or what is wrong. Each life
+    is sent its command once it has reported its work twice. Held: the
+    four lives, two begun by the watchdog, and each bite after 400 ms
+    with no feed and not before: the last feed was at most 100 ms before
+    the work hung, so at least 300 ms after it, by the clock here."""
+    program = targets.Program("examples/guard", GUARD, "main.zeno")
+    binary, said = built(program, scratch / "guard", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "guard.sock"
+    if path.exists():
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    talk = []
+    taker = threading.Thread(target=lambda: talk.append(server.accept()[0]), daemon=True)
+    taker.start()
+    said_file = open(scratch / "qemu-said.txt", "wb")
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-monitor", "none", "-semihosting",
+                             "-kernel", str(binary), "-serial", "stdio", "-serial", f"unix:{path}"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said_file)
+    lines, printed, rest = [], "", b""
+    try:
+        os.set_blocking(qemu.stdout.fileno(), False)
+        start, reports, sent = time.time(), 0, 0
+        while "done" not in [line for _, line in lines]:
+            ended = qemu.poll() is not None
+            if time.time() - start > LONGEST_ON_BOARD:
+                return f"the program did not print `done` in {LONGEST_ON_BOARD} s; it printed:\n" + printed
+            # What it printed before QEMU ended is read first.
+            more = qemu.stdout.read()
+            if not more:
+                if ended:
+                    return f"the program did not print `done` before QEMU ended with {qemu.returncode}; it printed:\n" + printed
+                time.sleep(0.01)
+                continue
+            rest += more
+            printed += more.decode(errors="replace").replace("\r", "")
+            while b"\n" in rest:
+                line, rest = rest.split(b"\n", 1)
+                line = line.decode(errors="replace").replace("\r", "")
+                if line.endswith("quarter seconds of work"):
+                    reports += 1
+                    if reports == 2 and sent < len(GUARD_COMMANDS) and talk:
+                        talk[0].sendall(GUARD_COMMANDS[sent])
+                        sent += 1
+                    continue
+                if line.startswith("life "):
+                    reports = 0
+                lines.append((time.time(), line))
+    finally:
+        qemu.kill()
+        qemu.wait()
+        said_file.close()
+        server.close()
+    got = [line for _, line in lines]
+    if got != GUARD_LIVES:
+        return "it should print:\n" + "\n".join(GUARD_LIVES) + "\nit printed:\n" + printed
+    for at in (1, 5):
+        bit = lines[at + 1][0] - lines[at][0]
+        if bit < 0.3:
+            return f"the watchdog bit {bit:.2f} s after the work hung, before its 400 ms could have passed"
+    return None
+
+
 def update_image():
     """The image the sender sends: a header (magic, version 1.2, kind 1,
     length, CRC-32 of what follows) and 5,000 bytes, in blocks of 128,
@@ -1119,6 +1197,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the update of examples/update\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/guard"):
+        why = guard_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the guard: examples/guard lives four times on UART1's commands, two lives begun by the watchdog after 400 ms with no feed")
+        else:
+            failed_any = True
+            print("\n  FAILED the guard of examples/guard\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "the flood"):
         why = flood_check(scratch)
         if why is None:
