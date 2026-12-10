@@ -390,7 +390,8 @@ def logger_probe(scratch, devices):
 
 
 # QEMU builds whose emulated SD card is known not to do what a card does,
-# so the logger is left out on them, with the reason (decision 84.5).
+# so the logger and the volume of examples/fat are left out on them, with
+# the reason (decisions 84.5 and 85.5).
 # On QEMU 10.2.1 (GitHub's ubuntu-26.04) the card answers ACMD41 and
 # CMD58 with 0, as a card that is ready does, and then calls CMD16, CMD17
 # and CMD13 illegal: its trace says "SPI: CMD17 in a wrong state: ready"
@@ -410,6 +411,106 @@ def qemu_version():
         return ""
     found = re.search(r"version (\d+\.\d+\.\d+)", said)
     return found.group(1) if found else ""
+
+
+FAT = targets.REPO / "examples" / "fat"
+# What is on the image before the program runs: one file, of two clusters.
+FAT_README = b"Zeno reads this from a FAT16 card.\n" + b"Second line.\n" * 40
+FAT_LINES = "".join("2026-12-10 08:15:%02d,%.2f\n" % (n, 20 + n / 4) for n in range(40)).encode()
+# The geometry mkfs.vfat -F 16 -s 1 gives 4 MB: 8192 sectors, one to a
+# cluster, one reserved, two tables of 32 sectors, 512 entries.
+FAT_SECTORS, FAT_TABLE, FAT_TABLES, FAT_ROOT_ENTRIES = 8192, 32, 2, 512
+FAT_ROOT = 1 + FAT_TABLES * FAT_TABLE
+FAT_DATA = FAT_ROOT + FAT_ROOT_ENTRIES * 32 // 512
+
+
+def fat_image():
+    """A FAT16 image made here, by the layout of Microsoft's FAT
+    specification, with README.TXT on it (decision 85.5)."""
+    image = bytearray(FAT_SECTORS * 512)
+    boot = bytes([0xEB, 0x3C, 0x90]) + b"MKFS.FAT" + (512).to_bytes(2, "little") + bytes([1]) \
+        + (1).to_bytes(2, "little") + bytes([FAT_TABLES]) + FAT_ROOT_ENTRIES.to_bytes(2, "little") \
+        + FAT_SECTORS.to_bytes(2, "little") + bytes([0xF8]) + FAT_TABLE.to_bytes(2, "little") \
+        + (32).to_bytes(2, "little") + (64).to_bytes(2, "little") + bytes(8) \
+        + bytes([0x80, 0, 0x29]) + (0x2026_1210).to_bytes(4, "little") + b"NO NAME    " + b"FAT16   "
+    image[:len(boot)] = boot
+    image[510:512] = b"\x55\xaa"
+    clusters = (len(FAT_README) + 511) // 512
+    chain = [0xFFF8, 0xFFFF] + [2 + k + 1 for k in range(clusters - 1)] + [0xFFFF]
+    for copy in range(FAT_TABLES):
+        at = (1 + copy * FAT_TABLE) * 512
+        for k, value in enumerate(chain):
+            image[at + 2 * k:at + 2 * k + 2] = value.to_bytes(2, "little")
+    entry = b"README  TXT" + bytes([0x20]) + bytes(14) + (2).to_bytes(2, "little") + len(FAT_README).to_bytes(4, "little")
+    image[FAT_ROOT * 512:FAT_ROOT * 512 + 32] = entry
+    image[FAT_DATA * 512:FAT_DATA * 512 + len(FAT_README)] = FAT_README
+    return image
+
+
+def fat_read_back(image):
+    """The files of the image's first folder, each read along its chain, or
+    what is wrong: the two tables must be the same and every chain end."""
+    tables = [image[(1 + copy * FAT_TABLE) * 512:(1 + (copy + 1) * FAT_TABLE) * 512] for copy in range(FAT_TABLES)]
+    if any(table != tables[0] for table in tables):
+        return None, "the two tables differ"
+    table = tables[0]
+    clusters = FAT_SECTORS - FAT_DATA
+    files = {}
+    for place in range(FAT_ROOT_ENTRIES):
+        entry = image[FAT_ROOT * 512 + place * 32:FAT_ROOT * 512 + place * 32 + 32]
+        if entry[0] == 0:
+            break
+        if entry[0] == 0xE5 or entry[11] & 0x18:
+            continue
+        name = entry[:8].decode().strip() + "." + entry[8:11].decode().strip()
+        cluster, size = int.from_bytes(entry[26:28], "little"), int.from_bytes(entry[28:32], "little")
+        data, seen = bytearray(), set()
+        while size and cluster < 0xFFF8:
+            if cluster < 2 or cluster >= clusters + 2 or cluster in seen:
+                return None, f"the chain of {name} does not end: it reaches cluster {cluster}"
+            seen.add(cluster)
+            sector = FAT_DATA + cluster - 2
+            data += image[sector * 512:sector * 512 + 512]
+            cluster = int.from_bytes(table[2 * cluster:2 * cluster + 2], "little")
+        if len(data) < size:
+            return None, f"the chain of {name} holds {len(data)} bytes and its entry says {size}"
+        files[name] = bytes(data[:size])
+    return files, ""
+
+
+def fat_check(scratch):
+    """examples/fat on lm3s6965evb with an image made here on the SD card
+    (decision 85.5): None, or what is wrong. Held: what it printed; then,
+    read back here, both tables the same, every chain ending, README.TXT
+    as it was and LOG.CSV the 40 lines; fsck.vfat finds nothing, where
+    the machine has it."""
+    program = targets.Program("examples/fat", FAT, "main.zeno")
+    binary, said = built(program, scratch / "fat", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    image = scratch / "fat-sd.img"
+    image.write_bytes(fat_image())
+    _, printed, why = qemu_until(binary, scratch, ["-drive", f"file={image},if=sd,format=raw"], "done")
+    if why:
+        return why + "; it printed:\n" + printed
+    wanted = [f"{FAT_SECTORS - FAT_DATA} clusters of 512 bytes", f"README.TXT   {len(FAT_README):>7}",
+              FAT_README.decode().strip(), f"LOG.CSV is {len(FAT_LINES)} bytes from cluster 4", "done"]
+    if printed.strip() != "\n".join(wanted):
+        return "it should print:\n" + "\n".join(wanted) + "\nit printed:\n" + printed
+    files, why = fat_read_back(image.read_bytes())
+    if files is None:
+        return why
+    if files.get("README.TXT") != FAT_README:
+        return "README.TXT is not what it was"
+    if files.get("LOG.CSV") != FAT_LINES:
+        return f"LOG.CSV is not the 40 lines: {files.get('LOG.CSV', b'(none)')[:200]!r}"
+    if shutil.which("fsck.vfat"):
+        checked = subprocess.run(["fsck.vfat", "-n", str(image)], capture_output=True, text=True)
+        if checked.returncode != 0:
+            return "fsck.vfat finds the image wrong:\n" + checked.stdout + checked.stderr
+        return None
+    print("lm3s6965evb, the volume: fsck.vfat is not on this machine, so the image was read back here only")
+    return None
 
 
 def logger_check(scratch):
@@ -616,6 +717,15 @@ def main():
             failed_any = True
             print("\n  FAILED the screen of examples/display\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
+    if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
+        print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/fat"):
+        why = fat_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the volume: examples/fat lists the card's folder, reads a file, and adds 40 lines to LOG.CSV")
+        else:
+            failed_any = True
+            print("\n  FAILED the volume of examples/fat\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/logger") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the logger: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")
     elif "lm3s6965evb" in boards and (only is None or only in "examples/logger"):

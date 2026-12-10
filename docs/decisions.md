@@ -24365,3 +24365,20 @@ the way it names is one the checker takes:
    place (a variable, a parameter, a field, a function, a loop
    variable, after a `.`). `owned`, `take`, `strict` and `assert` keep
    their sentence that says where they go.
+
+### 85.5 The example: `examples/fat/`
+
+The trial as an example, in the shape of `examples/logger/`
+([`fat.md`](fat.md)): `fat.zeno` is the volume over `interface Disk`;
+`main.zeno` puts it on the SD card of the board through the driver of
+`examples/card/` (`needs card in "../card"`); `image.zeno` on an image
+file on a computer; `tests.zeno` on a `MemoryDisk` with a `format`, both
+in the test file, because a volume is made by a tool, not by the
+program that uses it. It uses `put` and `at =` everywhere the trial
+wished for them.
+
+`tools/board.py` checks it on QEMU with an image it makes in Python, so
+no program of the machine is needed, and reads the image back: both
+tables the same, every chain ending, the file that was there unchanged,
+LOG.CSV the 40 lines. `fsck.vfat` is run where the machine has it. On
+QEMU 10.2.1 it is left out with the logger, for the same card (84.5).
