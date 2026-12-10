@@ -3503,6 +3503,9 @@ impl Checker {
                 if *of == "u64" || ints::width(of).is_some() {
                     noted.push(("wrap".to_string(), Ty::Builtin("u64..of"), ItemKind::Function));
                 }
+                if *of == "str" {
+                    noted.push(("from_bytes".to_string(), Ty::Builtin("str..from_bytes"), ItemKind::Function));
+                }
                 noted
             }
             // A packed class: its size, and what makes one (decision 72).

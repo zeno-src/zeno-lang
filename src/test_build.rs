@@ -693,6 +693,9 @@ mod tests {
                                       assert len(xs) == 40 and xs[39] == 39 and sum(xs) == 780\n}\n".to_string(),
                 "ZENO_LIST_FROM" => "test \"written out\" {\n    let xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]\n    \
                                      assert len(xs) == 40 and xs[39] == 39 and sum(xs) == 780\n}\n".to_string(),
+                "ZENO_STR_BYTES" => "test \"as bytes\" {\n    assert \"°C\".bytes() == [0xC2, 0xB0, 0x43]\n}\n".to_string(),
+                "ZENO_STR_FROM_BYTES" => "test \"from bytes\" {\n    assert str.from_bytes([0xC2, 0xB0, 0x43]) == \"°C\"\n    \
+                                          assert str.from_bytes([0xFF]) is none\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);
