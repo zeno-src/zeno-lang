@@ -18617,6 +18617,27 @@ print(maybe)
         assert!(!plain.contains("zeno_list_put(") && !plain.contains("zeno_bytes_put("));
     }
 
+    /// `X.from_bytes(bytes, at = n)` and `x.set_bytes(bytes, at = n)`
+    /// (85.3) in every build: from a list and a table, with a class
+    /// inside, the ends that fit and those that do not; and a program
+    /// that writes no `at` is what it was.
+    #[test]
+    fn from_bytes_and_set_bytes_at_a_place_are_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-packed-at.zeno");
+        assert_eq!(
+            interpreted(source),
+            "[1, 2, 3] 4660 true\nfalse\ntrue\ntrue [2, 3, 52] 274 true\nfalse [2, 3, 52, 18, 1, 7, 8]\n\
+             false [2, 3, 52, 18, 1, 7, 8]\n[1, 2, 3] 4660 7 0 [1, 2, 3, 52, 18, 1, 7]\ntrue false\n"
+        );
+        same_as_interpreter("packed-at", source);
+        no_collector_as_interpreter("packed-at", source);
+        let c = compile(source).expect("it builds");
+        assert!(c.contains("from_bytes_at") && c.contains("set_bytes_at"), "{c}");
+        let without = "packed class P low first {\n    a: u8\n}\nlet p = P.from_bytes([1])\nif p is not none {\n    print(p.set_bytes([2]), p.a)\n}\n";
+        let c = compile(without).expect("it builds");
+        assert!(!c.contains("from_bytes_at") && !c.contains("set_bytes_at"), "{c}");
+    }
+
     /// A packed class (decision 72): the bytes known from outside the
     /// compiler, each class there and back, in every engine and build;
     /// what cannot be one is refused in its own words; a list of three

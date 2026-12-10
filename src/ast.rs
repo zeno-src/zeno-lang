@@ -534,6 +534,37 @@ impl Program {
         self
     }
 
+    /// `Boot.from_bytes(bytes, at = 4)` becomes `Boot..from_bytes_at(bytes, 4)`
+    /// and `x.set_bytes(bytes, at = 4)` becomes
+    /// `Boot..set_bytes_at(x, bytes, 4)` (decision 85.3): calls of the
+    /// functions packed.rs made for them. The calls the checker noted,
+    /// by their file, line and column, are the ones that are rewritten;
+    /// the name made has a place of its own, past any column written.
+    pub fn with_packed_at(mut self, mut calls: HashMap<(usize, usize, usize), (String, bool)>) -> Program {
+        if calls.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let place = (expr.span.file(), expr.span.line, expr.span.col);
+            if !matches!(&expr.kind, ExprKind::Call { callee, args } if matches!(callee.kind, ExprKind::Field { .. }) && args.len() == 2) {
+                return;
+            }
+            let Some((function, object_first)) = calls.remove(&place) else { return };
+            let ExprKind::Call { callee, args } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a call") };
+            let ExprKind::Field { object, .. } = callee.kind else { unreachable!("a method") };
+            let made = Span { line: callee.span.line, col: MADE_COLUMN + callee.span.col * 64 + 1 };
+            let mut given = Vec::new();
+            if object_first {
+                given.push(Arg { name: None, value: *object, at: At::default() });
+            }
+            given.extend(args.into_iter().map(|arg| Arg { name: None, value: arg.value, at: At::default() }));
+            expr.kind = ExprKind::Call { callee: Box::new(Expr { kind: ExprKind::Name(function), span: made }), args: given };
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
     /// `tasks.every(1 s, blink)` becomes `tasks.every((1 s).ms, blink)`:
     /// each time the checker noted, by its file, line and column, is
     /// given in `ms`, the unit the library counts in (decision 75.5).
