@@ -4913,6 +4913,63 @@ static const char *zeno_str_storage(int64_t size) {
 #error "this program uses an I2C bus, and the board's header does not say how many it has: #define ZENO_I2C_BUSES and write zeno_board_i2c_open and zeno_board_i2c_transfer (docs/i2c.md)"
 #else
 
+/* A bus value holds its number, in bits 0 to 7, and the speed it was set
+ * to, in thousandths of a hertz from bit 8 (decision 84.2). What the bus
+ * was last opened as is kept, and a call through a value that says
+ * otherwise opens it again first. */
+static int64_t zeno_i2c_now[ZENO_I2C_BUSES];
+static bool zeno_i2c_opened[ZENO_I2C_BUSES];
+
+static int64_t zeno_i2c_value(int64_t bus, double hertz) {
+    double milli = hertz * 1000.0 + 0.5;
+    int64_t most = INT64_C(36028797018963967); /* 2^55 - 1: the rest of the 64 bits */
+    int64_t speed = milli >= (double)most ? most : (int64_t)milli;
+    return bus | (speed << 8);
+}
+
+/* The speed a bus value holds, in hertz. */
+static double zeno_i2c_hertz(int64_t value) {
+    return (double)(value >> 8) / 1000.0;
+}
+
+#ifndef ZENO_BOARD
+/* "100 kHz": a speed of the simulated board's lines, from thousandths of
+ * a hertz, with no more digits than it has. */
+static void zeno_i2c_speed(int64_t milli) {
+    int64_t scale = milli >= INT64_C(1000000000) ? INT64_C(1000000000) : milli >= INT64_C(1000000) ? INT64_C(1000000) : 1000;
+    int digits = scale == 1000 ? 3 : scale == INT64_C(1000000) ? 6 : 9;
+    const char *unit = scale == 1000 ? "Hz" : scale == INT64_C(1000000) ? "kHz" : "MHz";
+    int64_t whole = milli / scale, part = milli % scale;
+    if (part == 0) {
+        printf("%lld %s", (long long)whole, unit);
+        return;
+    }
+    while (part % 10 == 0) {
+        part /= 10;
+        digits--;
+    }
+    printf("%lld.%0*lld %s", (long long)whole, digits, (long long)part, unit);
+}
+#endif
+
+/* Opens the bus as `value` says, if it was last opened otherwise. */
+static void zeno_i2c_use(int64_t value) {
+    int bus = (int)(value & 255);
+    if (zeno_i2c_opened[bus] && zeno_i2c_now[bus] == value) return;
+    bool again = zeno_i2c_opened[bus];
+    zeno_i2c_now[bus] = value;
+    zeno_i2c_opened[bus] = true;
+    zeno_board_i2c_open(bus, zeno_i2c_hertz(value));
+#if !defined(ZENO_BOARD) && !defined(ZENO_BENCH)
+    if (again) {
+        printf("i2c %d: now ", bus);
+        zeno_i2c_speed(value >> 8);
+        printf("\n");
+    }
+#endif
+    (void)again;
+}
+
 /* An address is seven bits, as a data sheet gives it. */
 static void zeno_i2c_address(int64_t address, int line, int col) {
 #ifndef ZENO_MINIMAL
@@ -4954,8 +5011,11 @@ static int64_t zeno_i2c(int64_t bus, double hertz, int line, int col) {
 #endif /* ZENO_MINIMAL */
     (void)line;
     (void)col;
-    zeno_board_i2c_open((int)bus, hertz);
-    return bus;
+    int64_t value = zeno_i2c_value(bus, hertz);
+    /* Opening a bus is never a line of its own. */
+    zeno_i2c_opened[bus] = false;
+    zeno_i2c_use(value);
+    return value;
 }
 
 #ifndef ZENO_BOARD
@@ -4992,6 +5052,8 @@ static zeno_list *zeno_i2c_transfer(int64_t bus, int64_t address, bool writes, z
     const uint8_t *send = writes ? ZENO_BYTES(bytes) : NULL;
     size_t sent = writes ? (size_t)bytes->len : 0;
     zeno_list *got = reads ? zeno_bytes_new(count) : NULL;
+    zeno_i2c_use(bus);
+    bus &= 255;
     *answered = zeno_board_i2c_transfer((int)bus, (int)address, send, sent, reads ? ZENO_BYTES(got) : NULL,
                                         reads ? (size_t)count : 0);
 #ifndef ZENO_BOARD
@@ -5031,7 +5093,7 @@ static bool zeno_i2c_answers(int64_t bus, int64_t address, int line, int col) {
 
 /* A bus as `print` shows it. */
 static const char *zeno_str_i2c(int64_t bus) {
-    return zeno_join(3, "I2C(", zeno_str_int(bus), ")");
+    return zeno_join(3, "I2C(", zeno_str_int(bus & 255), ")");
 }
 
 /* For library/bench.zeno, whose bus is the bench's (81.3): the checks a
@@ -5087,6 +5149,64 @@ static void zeno_bench_i2c_wrong(int64_t which, int64_t bus, int64_t address, in
 #error "this program uses an SPI bus, and the board's header does not say how many it has: #define ZENO_SPI_BUSES and write zeno_board_spi_open and zeno_board_spi_transfer (docs/spi.md)"
 #else
 
+/* A bus value holds its number, in bits 0 to 7, its mode, in bits 8 and
+ * 9, and the speed it was set to, in thousandths of a hertz from bit 10
+ * (decision 84.2). What the bus was last opened as is kept, and a call
+ * through a value that says otherwise opens it again first: a card and
+ * a display on one bus each keep their own speed and mode. */
+static int64_t zeno_spi_now[ZENO_SPI_BUSES];
+static bool zeno_spi_opened[ZENO_SPI_BUSES];
+
+static int64_t zeno_spi_value(int64_t bus, double hertz, int64_t mode) {
+    double milli = hertz * 1000.0 + 0.5;
+    int64_t most = INT64_C(9007199254740991); /* 2^53 - 1: the rest of the 64 bits */
+    int64_t speed = milli >= (double)most ? most : (int64_t)milli;
+    return bus | (mode << 8) | (speed << 10);
+}
+
+/* The speed a bus value holds, in hertz. */
+static double zeno_spi_hertz(int64_t value) {
+    return (double)(value >> 10) / 1000.0;
+}
+
+#ifndef ZENO_BOARD
+/* "1 MHz": a speed of the simulated board's lines, from thousandths of a
+ * hertz, with no more digits than it has. */
+static void zeno_spi_speed(int64_t milli) {
+    int64_t scale = milli >= INT64_C(1000000000) ? INT64_C(1000000000) : milli >= INT64_C(1000000) ? INT64_C(1000000) : 1000;
+    int digits = scale == 1000 ? 3 : scale == INT64_C(1000000) ? 6 : 9;
+    const char *unit = scale == 1000 ? "Hz" : scale == INT64_C(1000000) ? "kHz" : "MHz";
+    int64_t whole = milli / scale, part = milli % scale;
+    if (part == 0) {
+        printf("%lld %s", (long long)whole, unit);
+        return;
+    }
+    while (part % 10 == 0) {
+        part /= 10;
+        digits--;
+    }
+    printf("%lld.%0*lld %s", (long long)whole, digits, (long long)part, unit);
+}
+#endif
+
+/* Opens the bus as `value` says, if it was last opened otherwise. */
+static void zeno_spi_use(int64_t value) {
+    int bus = (int)(value & 255);
+    if (zeno_spi_opened[bus] && zeno_spi_now[bus] == value) return;
+    bool again = zeno_spi_opened[bus];
+    zeno_spi_now[bus] = value;
+    zeno_spi_opened[bus] = true;
+    zeno_board_spi_open(bus, zeno_spi_hertz(value), (int)((value >> 8) & 3));
+#if !defined(ZENO_BOARD) && !defined(ZENO_BENCH)
+    if (again) {
+        printf("spi %d: now ", bus);
+        zeno_spi_speed(value >> 10);
+        printf(", mode %d\n", (int)((value >> 8) & 3));
+    }
+#endif
+    (void)again;
+}
+
 /* How many bytes `read` sends and reads. */
 static void zeno_spi_count(int64_t count, int line, int col) {
 #ifndef ZENO_MINIMAL
@@ -5119,8 +5239,11 @@ static int64_t zeno_spi(int64_t bus, double hertz, int64_t mode, int line, int c
 #endif /* ZENO_MINIMAL */
     (void)line;
     (void)col;
-    zeno_board_spi_open((int)bus, hertz, (int)mode);
-    return bus;
+    int64_t value = zeno_spi_value(bus, hertz, mode);
+    /* Opening a bus is never a line of its own. */
+    zeno_spi_opened[bus] = false;
+    zeno_spi_use(value);
+    return value;
 }
 
 #ifndef ZENO_BOARD
@@ -5155,6 +5278,8 @@ static void zeno_spi_show(int64_t bus, const uint8_t *sent, int64_t count, bool 
 /* Sends the bytes (255 for each when `bytes` is NULL), and gives what
  * came back as a new list[u8] when it is kept, NULL when not. */
 static zeno_list *zeno_spi_exchange(int64_t bus, zeno_list *bytes, int64_t count, bool keeps) {
+    zeno_spi_use(bus);
+    bus &= 255;
     const uint8_t *send = bytes != NULL ? ZENO_BYTES(bytes) : NULL;
     zeno_list *back = keeps ? zeno_bytes_new(count) : NULL;
     /* Nothing to send is not asked of the board. */
@@ -5179,7 +5304,7 @@ static zeno_list *zeno_spi_read(int64_t bus, int64_t count, int line, int col) {
 
 /* A bus as `print` shows it. */
 static const char *zeno_str_spi(int64_t bus) {
-    return zeno_join(3, "SPI(", zeno_str_int(bus), ")");
+    return zeno_join(3, "SPI(", zeno_str_int(bus & 255), ")");
 }
 
 /* For library/bench.zeno, whose bus is the bench's (82.3): the check of a

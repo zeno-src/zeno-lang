@@ -811,12 +811,13 @@ pub fn field(object: Value, name: &str, span: Span) -> Result {
         Value::Ticker(_, period) if name == "period" => Ok(Value::Quantity(*period, Rc::from("ms"))),
         // `memory.size`: how many bytes of storage were opened.
         Value::Storage(size) if name == "size" => Ok(Value::Int(*size)),
+        // `bus.number`: a bus holds its speed and mode above its number
+        // (decision 84.2).
+        Value::I2C(value) | Value::SPI(value) if name == "number" => Ok(Value::Int(value & 255)),
         // `led.number`: which pin this is.
         Value::Pin(number)
         | Value::InputPin(number)
         | Value::Serial(number)
-        | Value::I2C(number)
-        | Value::SPI(number)
         | Value::AnalogPin(number)
         | Value::PwmPin(number)
         | Value::Interrupt(number)

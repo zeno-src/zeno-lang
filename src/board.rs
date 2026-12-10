@@ -66,6 +66,45 @@ pub fn bench_spi_words([case, bus, pin, given, asked]: [i64; 5]) -> String {
 /// bytes sent, then those that came back (decision 82.2). `back` is none
 /// for a `write`, which lets them go; `read` says how many 255s were
 /// sent. Past 16 bytes the rest is a count.
+/// An I2C bus value: its number in bits 0 to 7, the speed it was set to
+/// in thousandths of a hertz from bit 8, as `zeno_i2c_value` in
+/// runtime.c makes it (decision 84.2).
+pub fn i2c_value(number: i64, hertz: f64) -> i64 {
+    number | (milli(hertz, (1 << 55) - 1) << 8)
+}
+
+/// An SPI bus value: its number in bits 0 to 7, its mode in 8 and 9, the
+/// speed in thousandths of a hertz from bit 10 (decision 84.2).
+pub fn spi_value(number: i64, hertz: f64, mode: i64) -> i64 {
+    number | (mode << 8) | (milli(hertz, (1 << 53) - 1) << 10)
+}
+
+/// A speed in thousandths of a hertz, rounded, and at most `most`, as
+/// runtime.c works it out.
+fn milli(hertz: f64, most: i64) -> i64 {
+    let milli = hertz * 1000.0 + 0.5;
+    if milli >= most as f64 { most } else { milli as i64 }
+}
+
+/// "100 kHz", "12.5 MHz": a speed from thousandths of a hertz, with no
+/// more digits than it has, as runtime.c writes it.
+fn speed_text(milli: i64) -> String {
+    let (scale, digits, unit) = match milli {
+        1_000_000_000.. => (1_000_000_000, 9, "MHz"),
+        1_000_000.. => (1_000_000, 6, "kHz"),
+        _ => (1_000, 3, "Hz"),
+    };
+    let (whole, mut part, mut digits) = (milli / scale, milli % scale, digits);
+    if part == 0 {
+        return format!("{whole} {unit}");
+    }
+    while part % 10 == 0 {
+        part /= 10;
+        digits -= 1;
+    }
+    format!("{whole}.{part:0digits$} {unit}")
+}
+
 pub fn spi_line(bus: i64, sent: &[u8], read: bool, back: Option<&[u8]>) -> String {
     let shown = |bytes: &[u8]| {
         if bytes.is_empty() {
@@ -166,6 +205,9 @@ pub struct Board {
     /// How many times each pin was driven from low to high: the bench
     /// asks, to know a device's select was raised (decision 82.3).
     rises: [i64; PINS as usize],
+    /// What each I2C bus, then each SPI bus, was last opened as: the bus
+    /// value, which holds its speed and mode (decision 84.2).
+    buses: [[Option<i64>; 4]; 2],
 }
 
 /// The bytes of the simulated board's storage, 255 where nothing was
@@ -178,7 +220,33 @@ struct Kept {
 
 impl Board {
     pub fn new() -> Board {
-        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], storage: None, rises: [0; PINS as usize] }
+        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], storage: None, rises: [0; PINS as usize], buses: [[None; 4]; 2] }
+    }
+
+    /// `spi(0, 1 MHz)` opens the bus as the value says, and that is no
+    /// line of its own (decision 84.2).
+    pub fn bus_open(&mut self, spi: bool, value: i64) {
+        self.buses[usize::from(spi)][(value & 255) as usize] = Some(value);
+    }
+
+    /// A call through a bus value: if the bus was last opened otherwise,
+    /// it is opened again as this value says, and the simulated board
+    /// says so, `spi 0: now 1 MHz, mode 3` (decision 84.2).
+    pub fn bus_use(&mut self, spi: bool, value: i64) -> Option<String> {
+        let number = value & 255;
+        let now = &mut self.buses[usize::from(spi)][number as usize];
+        if *now == Some(value) {
+            return None;
+        }
+        let again = now.is_some();
+        *now = Some(value);
+        if !again {
+            return None;
+        }
+        Some(match spi {
+            true => format!("spi {number}: now {}, mode {}", speed_text(value >> 10), (value >> 8) & 3),
+            false => format!("i2c {number}: now {}", speed_text(value >> 8)),
+        })
     }
 
     /// What the register at `address` holds.

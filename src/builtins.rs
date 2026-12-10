@@ -1419,8 +1419,9 @@ pub fn call_method(
         },
         // An I2C bus of the simulated board (decision 81): nothing is on
         // it, so no device answers, and each transfer is a line.
-        Value::I2C(bus) => {
-            let bus = *bus;
+        Value::I2C(value) => {
+            let value = *value;
+            let bus = value & 255;
             let takes = match name {
                 "write" | "read" => 2,
                 "write_read" => 3,
@@ -1438,7 +1439,11 @@ pub fn call_method(
                 let Value::Int(count) = args[takes - 1] else { return wrong_type(name, "an int", &args[takes - 1], span) };
                 i2c_count(count, span)?;
             }
+            let now = machine.board().bus_use(false, value);
             if !crate::board::bench_on() {
+                if let Some(line) = now {
+                    machine.write_line(&line);
+                }
                 machine.write_line(&crate::board::i2c_line(bus, address, sent.as_deref(), reads, None));
             }
             Ok(if reads { Value::None } else { Value::Bool(false) })
@@ -1446,8 +1451,9 @@ pub fn call_method(
         // An SPI bus of the simulated board (decision 82): nothing is on
         // it, so every byte back is 255, as a line pulled high reads; each
         // call is a line.
-        Value::SPI(bus) => {
-            let bus = *bus;
+        Value::SPI(value) => {
+            let value = *value;
+            let bus = value & 255;
             arity(name, &args, 1, 1, span)?;
             let (sent, read) = match name {
                 "read" => {
@@ -1458,7 +1464,11 @@ pub fn call_method(
                 _ => (byte_list(name, &args[0], span)?, false),
             };
             let back = vec![255u8; sent.len()];
+            let now = machine.board().bus_use(true, value);
             if !crate::board::bench_on() {
+                if let Some(line) = now {
+                    machine.write_line(&line);
+                }
                 let shown = (name != "write").then_some(back.as_slice());
                 machine.write_line(&crate::board::spi_line(bus, &sent, read, shown));
             }
@@ -2478,7 +2488,7 @@ fn i2c_count(count: i64, span: Span) -> Result<()> {
 
 /// `i2c(0, 100 kHz)`: an I2C bus of the board, at that speed (decision
 /// 81.1).
-fn i2c(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+fn i2c(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("i2c", &args, 2, 2, span)?;
     let number = match &args[0] {
         Value::Int(number) if (0..board::I2C_BUSES).contains(number) => *number,
@@ -2497,7 +2507,9 @@ fn i2c(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     if !(hertz > 0.0) {
         return raise("ValueError", "the speed of an I2C bus must be above 0 Hz".to_string(), span);
     }
-    Ok(Value::I2C(number))
+    let value = board::i2c_value(number, hertz);
+    machine.board().bus_open(false, value);
+    Ok(Value::I2C(value))
 }
 
 /// `board.bench_i2c_check(address, count)`: what a bus checks of a call,
@@ -2537,7 +2549,7 @@ fn spi_count(count: i64, span: Span) -> Result<()> {
 /// `spi(0, 400 kHz, mode)`: an SPI bus of the board, at that speed, in
 /// that mode. The checker has put the mode third, 0 where the program
 /// left it out (decision 82.1).
-fn spi(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+fn spi(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("spi", &args, 3, 3, span)?;
     let number = match &args[0] {
         Value::Int(number) if (0..board::SPI_BUSES).contains(number) => *number,
@@ -2556,14 +2568,16 @@ fn spi(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     if !(hertz > 0.0) {
         return raise("ValueError", "the speed of an SPI bus must be above 0 Hz".to_string(), span);
     }
-    match &args[2] {
-        Value::Int(0..=3) => {}
+    let mode = match &args[2] {
+        Value::Int(mode @ 0..=3) => *mode,
         Value::Int(mode) => {
             return raise("ValueError", format!("the mode of an SPI bus is 0, 1, 2 or 3, as data sheets number them, and this one is {mode}"), span)
         }
         other => return wrong_type("spi", "an int", other, span),
-    }
-    Ok(Value::SPI(number))
+    };
+    let value = board::spi_value(number, hertz, mode);
+    machine.board().bus_open(true, value);
+    Ok(Value::SPI(value))
 }
 
 /// `board.bench_spi_check(count)`: what `read` checks of its count, for
