@@ -6125,6 +6125,32 @@ static bool zeno_is_text(const unsigned char *bytes, size_t size) {
     }
     return true;
 }
+#ifdef ZENO_STR_BYTES
+
+/* `text.bytes()`: the text as UTF-8, which it is held as, in a new
+ * list[u8] (decision 84.3). */
+static zeno_list *zeno_str_bytes(const char *text) {
+    size_t count = strlen(text);
+    zeno_list *list = zeno_bytes_new((int64_t)count);
+    if (count > 0) memcpy(list->items, text, count);
+    list->len = (int64_t)count;
+    return list;
+}
+#endif /* ZENO_STR_BYTES */
+#ifdef ZENO_STR_FROM_BYTES
+
+/* `str.from_bytes(bytes)`: new text of those bytes, or NULL, which is
+ * `none`, when `files.read` would say they are not text: broken UTF-8,
+ * or a zero byte (decision 84.3). */
+static const char *zeno_str_from_bytes(zeno_list *bytes) {
+    size_t count = (size_t)bytes->len;
+    if (!zeno_is_text(ZENO_BYTES(bytes), count)) return NULL;
+    char *text = zeno_alloc_text(count + 1);
+    if (count > 0) memcpy(text, ZENO_BYTES(bytes), count);
+    text[count] = '\0';
+    return text;
+}
+#endif /* ZENO_STR_FROM_BYTES */
 
 /* The three below do the work. Each gives back NULL when all went well,
  * or the message of the FileError. */

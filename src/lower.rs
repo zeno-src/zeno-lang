@@ -1889,7 +1889,11 @@ pub fn quoted(text: &str, escape: fn(u32) -> String) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f || c == '\u{2028}' || c == '\u{2029}' => out.push_str(&escape(c as u32)),
+            // U+FEFF too: Go refuses a byte order mark inside a file,
+            // even in a string (found by 84.3).
+            c if (c as u32) < 0x20 || c as u32 == 0x7f || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => {
+                out.push_str(&escape(c as u32))
+            }
             c => out.push(c),
         }
     }

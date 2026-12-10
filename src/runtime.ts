@@ -1116,7 +1116,7 @@ const Z = (function () {
     return [Number(from), Number(to)];
   }
 
-  const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
+  const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
   const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
   const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
   function hasMethod(v: any, name: any) {
@@ -1181,6 +1181,8 @@ const Z = (function () {
           if (cs.length !== 1) raise("ValueError", "`code` needs a str of exactly one character, and this one has " + cs.length, line);
           return cs[0].codePointAt(0);
         }
+        // The text as UTF-8, a new list of bytes (84.3).
+        case "bytes": arity(name, args, 0, 0, line); return Array.from(new TextEncoder().encode(s));
       }
       fatal("a str has no method `" + name + "`", line);
     }
@@ -1646,6 +1648,20 @@ const Z = (function () {
       wrongType("u64", "a whole number", v, line);
     },
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    // where `files.read` would say they are not text (84.3).
+    "str..from_bytes"(args: any, line: any) {
+      arity("str.from_bytes", args, 1, 1, line);
+      const items = args[0];
+      if (!Array.isArray(items)) wrongType("str.from_bytes", "a list[u8]", items, line);
+      for (const n of items) {
+        if (!isInt(n)) wrongType("str.from_bytes", "a list[u8]", n, line);
+        if (n < 0 || n > 255) raise("ValueError", String(n) + " is not a byte: a byte is a number from 0 to 255", line);
+      }
+      const bytes = Uint8Array.from(items, Number);
+      if (bytes.includes(0)) return null;
+      try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch (e: any) { return null; }
+    },
     "u64..of"(args: any, line: any) {
       arity("u64.wrap", args, 1, 1, line);
       const v = args[0];

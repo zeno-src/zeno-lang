@@ -48,6 +48,8 @@ Text:
 | `"set speed".slice(0, 3)` | `"set"` | positions 0, 1 and 2 |
 | `"A".code()` | `65` | the number of one character |
 | `char(65)` | `"A"` | and back |
+| `"°C".bytes()` | `[194, 176, 67]` | the text as UTF-8, a new `list[u8]` |
+| `str.from_bytes([194, 176, 67])` | `"°C"` | and back, or `none` |
 
 Lists:
 
@@ -337,6 +339,34 @@ in `runtime.c` are those four cases, one way and the other.
 
 `code()` wants exactly one character, and `char` refuses a number that
 is no character, 0 among them (decision 6.8).
+
+## `bytes` and `str.from_bytes`
+
+A display, a card or a port is given bytes, and gives bytes back. Text
+is those bytes in UTF-8, and these two go from one to the other
+(decision 84.3):
+
+```zeno
+let line = "21.5°C".bytes()          # [50, 49, 46, 53, 194, 176, 67]
+print(str.from_bytes(line))          # 21.5°C
+print(str.from_bytes([0xE2, 0x82]))  # none: the € is cut short
+```
+
+`str.from_bytes` takes a `list[u8]` or a `table[u8]` and gives `str or
+none`: `none` where `files.read` would say a file of those bytes does
+not hold text, which is broken UTF-8 (a character cut short, one written
+in more bytes than it needs, a number Unicode keeps free) or a zero
+byte. Every engine and every target uses the check its `files.read`
+uses already. A loop of `code()` over the text gives the numbers of the
+characters, not their bytes: 176 for `°`, which is two bytes.
+
+In C and LLVM builds the text is held as UTF-8 already, so `bytes` is
+a copy (`zeno_str_bytes`), and `str.from_bytes` checks with
+`zeno_is_text` and copies (`zeno_str_from_bytes`). Each is a piece of
+the runtime, written only into a program that uses it. `str.from_bytes`
+is a name of the type `str`, as `u64.wrap` is of `u64`: the checker
+writes it `str..from_bytes`, a name no program can write, and the
+engines meet a plain call.
 
 ## One method, through five engines
 

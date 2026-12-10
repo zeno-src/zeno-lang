@@ -24192,6 +24192,27 @@ from the whole thousandths, in Rust and in C alike.
 Why not a block: a bus goes in fields, lists and `or none` as a plain
 value now, with no collector too, and keeps doing so.
 
+### 84.3 Text as bytes: `text.bytes()` and `str.from_bytes(bytes)`
+
+`text.bytes()` gives the text as UTF-8, a new `list[u8]`.
+`str.from_bytes(bytes)`, given a `list[u8]` or a `table[u8]`, gives the
+text, or `none` where `files.read` would say a file of those bytes does
+not hold text: broken UTF-8 or a zero byte. The logger wrote `°` on its
+display with a loop of `.code()`, which gives 176 and not the two bytes
+of `°`, and a `€` stopped it.
+
+Why `none` and not an error: the bytes come from a card, a port or a
+device, where broken text is expected and not a mistake of the
+program's; `none` makes the program test it. Why the same rule as
+`files.read`: one meaning of "text" in the language. Every one of the
+16 runtimes already had that check in `files.read`, and `str.from_bytes`
+uses it; in C and LLVM both are pieces of the runtime.
+
+`str.from_bytes` is written on the type, as `u64.wrap` is; the checker
+writes it `str..from_bytes`. A program's own `str` hides it, as it
+hides the conversion. Found on the way: a string holding U+FEFF made Go
+refuse the file; every target now writes it as an escape.
+
 ### 84.4 An int seen to fit goes where an unsigned number is wanted
 
 Where an unsigned sized number is wanted, an int worked out with `&`
