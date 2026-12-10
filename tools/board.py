@@ -205,6 +205,8 @@ def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None):
             if qemu.poll() is not None or time.time() - start > LONGEST_ON_BOARD:
                 # What it printed before QEMU ended is read first.
                 printed += qemu.stdout.read() or b""
+                if until.encode() in printed and at_end is None:
+                    break
                 if qemu.poll() is None:
                     how = f"in {LONGEST_ON_BOARD} s"
                 else:
@@ -270,6 +272,84 @@ TEMPERATURES = [21500, 22000, 22500, 23000, 23500, 24000]
 LOGGED = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,(-?\d+\.\d\d)")
 
 
+# What the logger's four devices answer, step by step, printed: run when
+# the logger check fails, so that a QEMU that answers otherwise shows how.
+LOGGER_PROBE = """from board import spi, i2c, pin
+
+function exchange(bus: SPI, byte: int) -> int {
+    return int(bus.transfer([u8(byte)])[0])
+}
+
+function command(bus: SPI, number: int, argument: int, check: int) -> list[int] {
+    bus.write([0xFF, u8(0x40 | number), (argument >> 24) & 0xFF, (argument >> 16) & 0xFF, (argument >> 8) & 0xFF, argument & 0xFF, u8(check)])
+    let seen: list[int] = []
+    for turn in range(8) {
+        let answer = exchange(bus, 0xFF)
+        seen.append(answer)
+        if answer & 0x80 == 0 {
+            return seen
+        }
+    }
+    return seen
+}
+
+let wire = i2c(0, 100 kHz)
+print(f"i2c answers 0x48 {wire.answers(0x48)} 0x68 {wire.answers(0x68)}")
+print(f"i2c 0x48 config write {wire.write(0x48, [1, 0x60])}")
+print(f"i2c 0x48 read {wire.write_read(0x48, [0], 2)}")
+print(f"i2c 0x48 plain read {wire.read(0x48, 2)}")
+print(f"i2c 0x68 read {wire.write_read(0x68, [0], 7)}")
+print(f"i2c 0x68 plain read {wire.read(0x68, 7)}")
+let select = pin(24)
+select.on()
+let slow = spi(0, 400 kHz)
+slow.read(10)
+select.off()
+print(f"CMD0 {command(slow, 0, 0, 0x95)}")
+print(f"CMD8 {command(slow, 8, 0x1AA, 0x87)} then {slow.read(4)}")
+var answer: list[int] = []
+for turn in range(20) {
+    command(slow, 55, 0, 0x65)
+    answer = command(slow, 41, 0x4000_0000, 0xFF)
+    if answer[len(answer) - 1] == 0 {
+        break
+    }
+}
+print(f"ACMD41 {answer}")
+print(f"CMD58 {command(slow, 58, 0, 0xFF)} then {slow.read(4)}")
+print(f"CMD16 {command(slow, 16, 512, 0xFF)}")
+let fast = spi(0, 1 MHz)
+print(f"CMD17 at 0 {command(fast, 17, 0, 0xFF)}")
+var waited = 0
+var got = 0xFF
+for turn in range(50) {
+    got = exchange(fast, 0xFF)
+    waited += 1
+    if got != 0xFF {
+        break
+    }
+}
+print(f"token {got} after {waited}")
+if got == 0xFE {
+    print(f"first bytes {fast.read(8)}")
+}
+print("probed")
+"""
+
+
+def logger_probe(scratch, devices):
+    """What LOGGER_PROBE printed on QEMU with these devices."""
+    folder = scratch / "logger-probe"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "main.zeno").write_text(LOGGER_PROBE)
+    program = targets.Program("logger-probe", folder, "main.zeno")
+    binary, said = built(program, folder / "out", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "the probe was not built:\n" + said
+    _, printed, why = qemu_until(binary, folder, devices, "probed")
+    return printed + (("\n" + why) if why else "")
+
+
 def logger_check(scratch):
     """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
     and the display (decision 84.5): None, or what is wrong. Held: 24 lines
@@ -297,7 +377,8 @@ def logger_check(scratch):
 
     answer, printed, why = qemu_until(binary, scratch, devices, "done", each_line, at_end)
     if answer is None:
-        return why + "; it printed:\n" + printed
+        image.write_bytes(bytes(4 * 1024 * 1024))
+        return why + "; it printed:\n" + printed + "\nThe devices, one by one:\n" + logger_probe(scratch, devices)
     lines = [line for line in printed.splitlines() if line.strip()]
     if lines[:1] != ["an empty card"] or lines[-1:] != ["done"]:
         return "it should begin with `an empty card` and end with `done`; it printed:\n" + printed
