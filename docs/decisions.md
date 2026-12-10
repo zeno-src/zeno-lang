@@ -24307,3 +24307,22 @@ Only refused programs change. `+` and `==` are left as they are: both
 are taken today, and `xs + [0, b]` on a `list[u8]` gives a `list[int]`,
 to which a program may append 300. `extend` is the way to add written
 bytes to a `list[u8]`.
+
+### 84.4 An int seen to fit goes where an unsigned number is wanted
+
+Where an unsigned sized number is wanted, an int worked out with `&`
+(one side known), `|` or `^` (both), `>>` (the left side) or `% K` (`K`
+a number written out or a whole-number `const`, at least 1) goes in
+when the checker sees that it fits. A side is known when it is a
+number written out, a whole-number `const`, a value of an unsigned
+kind, or another such int: `bytes[2] & x` fits a `u8` for any int `x`.
+The checker notes the place and `checked` puts the conversion in
+(`u8(x & 0xFF)`), as 10.27 does for `+=`; the second check meets a
+conversion and says nothing.
+
+Why: `u8((argument >> 24) & 0xFF)` said nothing the line did not
+already say, and a driver is full of them. Only refused programs
+change; `a & b` is an int everywhere else (2.8a). `%` was read in the
+16 runtimes: every one floors the quotient, so `a % K` for `K > 0` is 0
+to K - 1. Signed kinds are left out. The rewrite is keyed by where the
+right side starts: a binary's own place is its left side's.

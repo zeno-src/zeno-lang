@@ -381,6 +381,11 @@ pub struct Types {
     /// and column it starts at, with the size. It means `count =
     /// u8(count + 1)`, and `checked` makes it that.
     fits: HashMap<(usize, usize), Width>,
+    /// Each `a & b`, `a | b`, `a ^ b`, `a >> n` or `a % K` seen to fit
+    /// where an unsigned sized number is wanted, by where its right side
+    /// starts, with that size. It is put in its conversion, `u8(a & b)`,
+    /// by `checked` (84.4).
+    cut_to_fit: HashMap<(usize, usize), Width>,
     /// Each call that turns a case of an enum with numbers into its
     /// number (`int(Ack)`, `u8(Ack)`) or a number into a case
     /// (`Reply(6)`), by where the call starts (decision 35.2). `checked`
@@ -881,6 +886,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     };
     if !errors.is_empty()
         || (types.fits.is_empty()
+            && types.cut_to_fit.is_empty()
             && types.numbered.is_empty()
             && types.cases.is_empty()
             && types.f32s.is_empty()
@@ -895,12 +901,13 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
         return (program, errors, types);
     }
     let Types {
-        fits, numbered, numbered_enums, cases, cases_enums, f32s, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
+        fits, cut_to_fit, numbered, numbered_enums, cases, cases_enums, f32s, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
     } =
         types;
     let program = program
         .with_u64s(u64s, wrapping, limits)
         .with_fits(&fits)
+        .with_cut_to_fit(cut_to_fit)
         .with_numbers(numbered, &numbered_enums)
         .with_cases(&cases, &cases_enums)
         .with_f32s(f32s, widened)
@@ -3217,6 +3224,10 @@ struct Checker {
     /// about the items than they say themselves: the list, and what each
     /// item is kept as. `[Circle(1.0), Square(2.0)]` for a `list[Shape]`.
     expected_items: Option<(usize, Ty)>,
+    /// The largest an int worked out with `&`, `|`, `^`, `>>` or `%` can
+    /// be, when that is known from its sides, by the node, with where
+    /// its right side starts (84.4).
+    bounds: HashMap<usize, (u64, (usize, usize))>,
     /// For each function body being checked, innermost last: if it is a
     /// copy of a generic, the words that say which.
     copy_notes: Vec<Option<String>>,
@@ -3318,6 +3329,7 @@ impl Checker {
             pending: Vec::new(),
             expected: None,
             expected_items: None,
+            bounds: HashMap::new(),
             copy_notes: Vec::new(),
             functions_used: Vec::new(),
             noted_scope: None,
@@ -3854,11 +3866,48 @@ impl Checker {
         self.arrives(from, to, what, span);
     }
 
+    /// The largest a side of `&`, `|`, `^`, `>>` or `%` can be, when that
+    /// is known and the side is never below 0: a number written out or
+    /// a `const` known as the program is built, a value of an unsigned
+    /// kind, or another such int (84.4).
+    fn bound_of(&self, side: &Expr, ty: &Ty, env: &Env) -> Option<u64> {
+        if let Some(n) = self.known_number(side, env) {
+            return Some(n);
+        }
+        if let Ty::Sized(width) = ty.clone().looked_at() {
+            return (!width.signed).then(|| width_max(&width));
+        }
+        self.bounds.get(&(side as *const Expr as usize)).map(|(bound, _)| *bound)
+    }
+
+    /// A whole number of at least 0 known as the program is built: one
+    /// written out, or a `const` that is one.
+    fn known_number(&self, side: &Expr, env: &Env) -> Option<u64> {
+        match &side.kind {
+            ExprKind::Int(n) => i64::try_from(*n).is_ok().then_some(*n),
+            ExprKind::Name(name) => match const_value(&self.const_numbers, env, name)? {
+                Ok(crate::value::Value::Int(n)) => u64::try_from(n).ok(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A number that is written out adapts to the sized type it is put in:
     /// `let b: u8 = 7` needs no `u8(7)`. This gives the type the value has
     /// there, after checking that the number fits. Anything that is not a
     /// written number keeps the type it was given.
     fn adapted(&mut self, written: Option<Written>, place: usize, given: Ty, wanted: &Ty, span: Span) -> Ty {
+        // `put(x & 0xFF)` where a u8 is wanted: an int seen to fit is
+        // made one, as if `u8( )` were written around it (84.4).
+        if let (Some(&(bound, right)), Ty::Int) = (self.bounds.get(&place), given.clone().looked_at()) {
+            if let Some(width) = unsigned_wanted(wanted) {
+                if bound <= width_max(&width) {
+                    self.types.cut_to_fit.insert(right, width);
+                    return Ty::Sized(width);
+                }
+            }
+        }
         let Some(written) = written else {
             // A list written out with names in it, as in `[start, command]`:
             // only its length is known.
@@ -9498,7 +9547,7 @@ impl Checker {
                     }
                 }
                 let left = self.real_beside(left_type.clone(), &beside_left, tested);
-                let right = self.real_beside(right_type, &left_type, right_side);
+                let right = self.real_beside(right_type.clone(), &left_type, right_side);
                 // A name that may be `none` is known to be there after a
                 // test or a new value. Testing it again is not a mistake,
                 // so `is none` looks at the type it was declared with.
@@ -9514,6 +9563,28 @@ impl Checker {
                     self.maybe_fields.entry((span.line, span.col)).or_insert(field);
                 }
                 let ty = self.binary(*op, &left, &right, span);
+                if matches!(ty, Ty::Int) {
+                    let (low, high) = (self.bound_of(tested, &left_type, env), self.bound_of(right_side, &right_type, env));
+                    let bound = match op {
+                        // One side known is enough: what `&` gives is
+                        // never above either side that is not below 0.
+                        BinaryOp::BitAnd => low.into_iter().chain(high).min(),
+                        // Both, and then every bit up to the highest.
+                        BinaryOp::BitOr | BinaryOp::BitXor => low.zip(high).map(|(a, b)| all_bits_to(a.max(b))),
+                        BinaryOp::Shr => low.map(|a| match &right_side.kind {
+                            ExprKind::Int(n) if *n < 64 => a >> n,
+                            _ => a,
+                        }),
+                        // `%` takes the sign of the right side in every
+                        // engine, so `a % K` for a K of at least 1 is 0
+                        // to K - 1.
+                        BinaryOp::Mod => self.known_number(right_side, env).filter(|k| *k >= 1).map(|k| k - 1),
+                        _ => None,
+                    };
+                    if let Some(bound) = bound {
+                        self.bounds.insert(expr as *const Expr as usize, (bound, (right_side.span.line, right_side.span.col)));
+                    }
+                }
                 if wraps && matches!(ty, Ty::U64) {
                     let function = match op {
                         BinaryOp::Add => "u64..add",
@@ -14290,6 +14361,25 @@ fn unknown_at(why: &crate::known::Unknown) -> Span {
     }
 }
 
+/// The unsigned sized number wanted, if one is: `u8`, or `u8 or none`.
+fn unsigned_wanted(wanted: &Ty) -> Option<Width> {
+    match without_owner(wanted) {
+        Ty::Sized(width) if !width.signed => Some(width),
+        Ty::Optional(inner) => unsigned_wanted(&inner),
+        _ => None,
+    }
+}
+
+/// The largest number of a width: 255 for a u8.
+fn width_max(width: &Width) -> u64 {
+    if width.signed { (1u64 << (width.bits - 1)) - 1 } else { u64::MAX >> (64 - width.bits) }
+}
+
+/// Every bit up to the highest of `n`: 7 for 5.
+fn all_bits_to(n: u64) -> u64 {
+    if n == 0 { 0 } else { u64::MAX >> n.leading_zeros() }
+}
+
 /// The list of a sized kind that a built-in wants as its argument at
 /// `position`, when it wants one: the bytes of `port.write_bytes`,
 /// `storage.write`, `bus.write`, `bus.write_read`, `bus.transfer` and
@@ -15077,6 +15167,32 @@ try {
         let wrong = parser::parse(lexer::lex("var count: u8 = 250\ncount += 5\nprint(nothing)").unwrap()).unwrap();
         let (back, errors, _) = super::checked(wrong.clone(), super::Rules::default());
         assert_eq!((back, errors.len()), (wrong, 1));
+    }
+
+    /// An int seen to fit an unsigned sized number goes where one is
+    /// wanted, put in its conversion; the program is checked again with
+    /// it, and nothing is said the second time (84.4).
+    #[test]
+    fn an_int_seen_to_fit_goes_where_an_unsigned_number_is_wanted() {
+        let source = "const mask = 0x0F\nfunction put(b: u8) {\n    print(b)\n}\nfunction low(x: int) -> u8 {\n    return x & 0xFF\n}\n\
+                      let x = 300\nlet y: u8 = 5\nlet bytes: list[u8] = [1, 2, 250]\nput(x & 0xFF)\nlet z: u8 = y | 3\nvar w: u8 = 0\n\
+                      w = (x & 0xFF) >> 4\nlet q: u8 = x % 256\nlet r: u4 = x & mask\nlet s: u8 = bytes[2] & x\n\
+                      let t: u8 = (y >> 1) ^ (bytes[0] | 0x80)\nlet n: u8 or none = x & 0x7F\nvar acc: list[u8] = []\nacc.append(x & 0xFF)\n\
+                      print(z, q, r, s, t, n, low(-1), w, acc)\n";
+        let program = parser::parse(lexer::lex(source).unwrap()).unwrap();
+        let (program, said, _) = super::checked(program, super::Rules { strict: true, ..super::Rules::default() });
+        assert!(said.is_empty(), "{:?}", said[0].message);
+        let printed = crate::printer::print(&program);
+        for long in ["return u8((x & 255))", "put(u8((x & 255)))", "u8((y | 3))", "u8(((x & 255) >> 4))", "u8((x % 256))", "u4((x & mask))", "u8((bytes[2] & x))"] {
+            assert!(printed.contains(long), "{long} in {printed}");
+        }
+        // Not seen to fit: a side not known, a signed kind, too big, a
+        // `%` by a value.
+        for wrong in ["let a: u8 = x | 3", "let b: i8 = x & 0x7F", "let c: u8 = x & 0x1FF", "let d: u8 = x >> 4", "let e: u8 = x % 257", "let k = 2\nlet f: u8 = x % k", "let g: u8 = x & -1"] {
+            let said = errors(&format!("let x = 300\n{wrong}\n"));
+            assert_eq!(said.len(), 1, "{wrong}: {said:?}");
+            assert!(said[0].ends_with("but this is int. Convert it with `u8(...)`, which checks that it fits") || said[0].contains("i8"), "{wrong}: {said:?}");
+        }
     }
 
     #[test]

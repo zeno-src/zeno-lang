@@ -35,7 +35,7 @@ function exchange(bus: SPI, byte: int) -> int {
 # Sends command `number` and gives the card's first answer byte, or 255
 # when it gave none.
 function command(bus: SPI, number: int, argument: int, check: int) -> int {
-    bus.write([0xFF, u8(0x40 | number), u8((argument >> 24) & 0xFF), u8((argument >> 16) & 0xFF), u8((argument >> 8) & 0xFF), u8(argument & 0xFF), u8(check)])
+    bus.write([0xFF, u8(0x40 | number), (argument >> 24) & 0xFF, (argument >> 16) & 0xFF, (argument >> 8) & 0xFF, argument & 0xFF, u8(check)])
     for turn in range(8) {
         let answer = exchange(bus, 0xFF)
         if answer & 0x80 == 0 {

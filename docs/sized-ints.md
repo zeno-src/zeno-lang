@@ -294,6 +294,34 @@ written twice in the long form, so it is read twice. That is safe
 because the place of a `+=` can have no call in it (decision 10.26):
 reading `frame[i]` twice finds the same item both times.
 
+### An int that is seen to fit
+
+`b: u8 = x & 0xFF` is taken with no `u8( )`: whatever `x` is, the
+answer is 0 to 255 (decision 84.4). Where an unsigned sized number is
+wanted, an int worked out with one of these goes in, when the checker
+can see that it fits:
+
+| written | fits when |
+|---|---|
+| `a & b` | one side is known |
+| `a \| b`, `a ^ b` | both sides are known |
+| `a >> n` | the left side is known |
+| `a % K` | `K` is a number written out or a `const`, at least 1 |
+
+A side is known when it is a number written out, a `const` that is a
+whole number, a value of an unsigned kind (`bytes[2]`, a `u8`
+parameter), or another of these. Then `bytes[2] & x` is at most 255 and
+`(x >> 4) & 0x0F` at most 15. Signed kinds are left out: the sign is
+what goes wrong. Nothing else changes: `x | 3`, `x >> 4` and `x % k`
+with `k` a variable are refused as before, and `a & b` is still an int
+everywhere else.
+
+The checker notes each such place (`Types::cut_to_fit`, by where the
+right side starts, since `(a & b) | c` and `a & b` start at the same
+place), and `Program::with_cut_to_fit` puts it in its conversion, as
+`with_fits` does for `+=`: the engines meet `u8(x & 0xFF)`, which they
+already knew.
+
 ## One file knows the sizes
 
 `src/ints.rs` is about 120 lines, tests included, and it is the only place that knows what a
