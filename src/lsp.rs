@@ -1656,9 +1656,10 @@ print(f\"{x} and {p.x}\")
         let mut server = Server::default();
         let methods = |server: &mut Server, text: &str| names(&complete(server, "main.zeno", text)).join(" ");
         assert_eq!(methods(&mut server, "let xs = [1, 2]\nxs.|\n"), "append extend pop map filter reduce insert reverse sort clear find slice join");
-        assert_eq!(methods(&mut server, "let word = \"zeno\"\nprint(word.|)\n"), "upper lower strip split lines replace starts_with ends_with find slice code");
+        assert_eq!(methods(&mut server, "let word = \"zeno\"\nprint(word.|)\n"), "upper lower strip split lines replace starts_with ends_with find slice code bytes");
         assert_eq!(methods(&mut server, "let ages = [\"Ada\": 36]\nages.|\n"), "get pop keys values clear");
         assert_eq!(methods(&mut server, "let top = u8.|\n"), "max min wrap");
+        assert_eq!(methods(&mut server, "let said = str.|\n"), "from_bytes");
         // A table offers what reads a list, and nothing that changes it (83.3).
         assert_eq!(methods(&mut server, "const t: table[u8] = [1, 2]\nt.|\n"), "map filter reduce find slice join");
         // A value of a sized type has no methods.
