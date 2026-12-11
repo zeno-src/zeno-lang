@@ -5491,7 +5491,16 @@ impl Emitter<'_> {
                 let mut vals = self.sequence(&[target, value])?;
                 let right = vals.pop().expect("two values");
                 let left = vals.pop().expect("two values");
-                self.arithmetic(op, left, right, span)?
+                let val = self.arithmetic(op, left, right, span)?;
+                // With no collector, `s += t` builds its text in the text
+                // room, as `s = s + t` does, and the statement gives the
+                // room back once `s` has its copy. Reading a field or an
+                // item lends it, which marked the statement already; a
+                // local variable is not lent, so this marks it.
+                if is_text(&val.kind) && !val.fixed && !self.collector {
+                    self.built = true;
+                }
+                val
             }
         };
         self.stays(&val, value.span)?;
@@ -14982,6 +14991,35 @@ print(shown, longest, n, label(shown).upper() + "!")
             ),
             "{c}"
         );
+    }
+
+    #[test]
+    fn with_no_collector_text_added_to_a_local_gives_the_room_back() {
+        // `s += t` on a local variable of a function builds the new text in
+        // the text room, as `s = s + t` does, and gives it back when the
+        // statement is over. It kept every round's text there before, so
+        // 300 rounds filled a room of 1024 bytes.
+        let source = r#"function line(n: int) -> str {
+    var s = ""
+    for i in range(n) {
+        s += "x"
+    }
+    return s
+}
+
+function length(n: int) -> int {
+    var s = ""
+    for i in range(n) {
+        s += "y"
+    }
+    return len(s)
+}
+
+let made = line(300)
+print(len(made), made.slice(0, 3), length(300))
+"#;
+        let Some(most_text) = no_collector_as_interpreter("text-added", source) else { return };
+        assert!(most_text < 400, "text is piling up in the text room: {most_text} bytes");
     }
 
     #[test]

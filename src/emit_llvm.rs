@@ -3748,7 +3748,14 @@ impl Emitter<'_> {
             Some(op) => {
                 let old = self.expr(target)?;
                 let new = self.expr(value)?;
-                self.arithmetic(op, old, new, span)?
+                let sum = self.arithmetic(op, old, new, span)?;
+                // With no collector, `s += t` builds its text in the text
+                // room, as `s = s + t` does, and the statement gives the
+                // room back once `s` has its copy.
+                if emit_c::is_text(&sum.kind) && !sum.fixed && !self.collector {
+                    self.code.built = true;
+                }
+                sum
             }
         };
         self.stays(&new, value.span)?;

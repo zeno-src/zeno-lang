@@ -1,6 +1,7 @@
 # An HTTP answer read from its bytes: the status, where the body
 # begins, and how long it says the body is. Only the first bytes of the
-# body are made into text.
+# body are made into text, cut where a character begins. A length of
+# more than nine digits is no length.
 
 # The most of the body that is made into text.
 let shown = 200
@@ -66,8 +67,12 @@ function content_length(bytes: list[u8], end: int) -> int or none {
             var number = 0
             var digits = 0
             while i < end and bytes[i] >= 0x30 and bytes[i] <= 0x39 {
-                number = number * 10 + int(bytes[i]) - 0x30
                 digits += 1
+                if digits > 9 {
+                    # more than a board could hold: no length
+                    return none
+                }
+                number = number * 10 + int(bytes[i]) - 0x30
                 i += 1
             }
             if digits == 0 {
@@ -109,6 +114,10 @@ function said(bytes: list[u8]) -> str or none {
     }
     if last - body > shown {
         last = body + shown
+        # not inside a character of UTF-8: back to its first byte
+        while last > body and (bytes[last] & 0xC0) == 0x80 {
+            last -= 1
+        }
     }
     let text = str.from_bytes(bytes.slice(body, last))
     if text is none {

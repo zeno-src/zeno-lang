@@ -25823,14 +25823,21 @@ From the trial, with these changes ruled:
 - no byte beyond the window of 1024 is taken or acknowledged, and the
   window that is sent is the room left. An answer that is longer than
   that ends by the rule above;
-- a call that is reset or given up prints `n: no call`;
+- a call that is reset or given up prints `n: no call`, before the
+  next call begins (the first build began the next call first, so the
+  line was never printed; found by the review on QEMU with a silent
+  server);
 - the module is `caller`, and its connection is `caller.link`. Before,
   `call.call.state` was written;
 - the answer is read from its bytes (`http.zeno`: the status, the blank
   line, `Content-Length` in either case), and only the first 200 bytes
-  of the body are made into text. So the program builds with the text
-  room as it is. The answer is whole when `Content-Length` bytes of
-  body have come or the server has closed, whichever is first.
+  of the body are made into text, cut back to where a character of
+  UTF-8 begins. So the program builds with the text room as it is. The
+  answer is whole when `Content-Length` bytes of body have come or the
+  server has closed, whichever is first. A `Content-Length` of more
+  than nine digits is no length: the first build added its digits
+  until the int overflowed, and the board stopped with an
+  `OverflowError` nothing caught.
 
 The tests send segments made outside Zeno, so the checksums are not
 the board's own: the ARP answer, the opening, an answer in two segments
@@ -25838,7 +25845,8 @@ with the second first, the close from each side first, a neighbour that
 never answers, a window filled, and a reset each way. `tools/board.py`
 listens at the port `main.zeno` names (8080) before it starts QEMU
 behind `-nic user`, and checks 25 calls at both speeds, every fifth
-answer 600 bytes longer. A taken port, or a QEMU with no user network,
+answer 600 bytes longer and the thirteenth taken and never answered,
+which must print `13: no call`. A taken port, or a QEMU with no user network,
 leaves the check out and says which.
 
 ### 94.3 The message names the flag
@@ -25874,8 +25882,22 @@ its tests where it made 1952.
 `from board import ethernet`; DNS; a router (DHCP's mask and router are
 kept, not used); the address given back; TCP options and a window kept
 beyond the room; a `u32` read out of four bytes without four shifts.
-Met while writing the tests, and in 0.29.0 too: with no collector, text
-that a function keeps in a local variable and adds to in a loop
-(`s += "x"`) fills the text room until the statement that called the
-function ends, so 300 rounds stop it. At the top of the file the same
-loop runs. It is not mended here.
+
+### 94.6 `s += text` on a local variable gives the room back
+
+Met while writing the tests of 94.2, and in every version since the
+text room: with no collector, `s += "x"` on a local `var` of a function
+kept each round's text in the text room until the statement that
+called the function was over, so 300 rounds in a loop filled a room of
+1024 bytes, where `s = s + "x"` gave the room back each round. A
+statement is marked as one that builds text when a value it works out
+is new text. `s = s + t` is such a value; `s += t` worked out its sum
+apart from that, and the mark came only when reading the left side
+lent it, as it does for a field, an item, or a top-of-file variable. A
+plain local is not lent, so nothing marked it. Now the sum of `+=`
+marks the statement itself, in C and through LLVM, and the statement
+gives the room back as `s = s + t` does. Test
+`with_no_collector_text_added_to_a_local_gives_the_room_back`: 300
+rounds in a function that returns the text and in one that returns its
+length, in every build with no collector, 0 blocks left, the room at
+most 301 bytes.
