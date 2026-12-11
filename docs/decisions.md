@@ -22977,6 +22977,40 @@ A quantity as a whole number (1.15 stands); a timer interrupt that
 wakes the loop instead of a sleep; `time.now()` as a whole number for
 programs.
 
+### 73.8 Found later: the clock of the two QEMU boards stepped back
+
+Found by the gate of 0.28.0 (2026-12-11): `board.yml` run 48682051491,
+on ubuntu-24.04, `a_program_does_on_a_cortex_m3_what_it_does_under_zeno_run`
+printed `false` for `now() - started >= 3 ms` after `sleep(3 ms)`; the
+same commit passed on the other machine and here. `board_time` in
+`startup.c` of `boards/qemu-cortex-m3` and `boards/lm3s6965evb` read the
+count of milliseconds, then SysTick's count down, and read again only if
+the milliseconds had changed. When SysTick had begun its next
+millisecond and its interrupt was not taken yet, the count down was
+back at the top and the milliseconds not yet one more: the clock read
+up to a millisecond behind. QEMU takes an interrupt only between the
+blocks of instructions it translates, so there it can come at any
+reading; on a chip it comes where interrupts are held off, as in a
+serial port's ring or a counted edge. It was so since 0.7.
+
+The mend is the one `boards/arduino-uno-q` has had since its first
+day: interrupts held off while both are read, and put back as they were
+found (not turned on, so that it is right when called with them held
+off); if SysTick's interrupt is waiting (bit 26 of the Interrupt
+Control and State Register), one millisecond more, and the count down
+read again, which is then surely after the top. Not SysTick's own flag:
+reading it clears it. In the same lines, the milliseconds were 32 bits
+and went back to nothing after 49.7 days: 64 bits now, as on the UNO Q.
+`hello` takes 12 bytes more flash and 4 of RAM; `blink` 112 more.
+
+Test: `tools/board.py` builds, with each board's own files, a program
+of C that holds interrupts off, reads the clock, waits until SysTick
+has begun its next millisecond, reads it again, 20 times, and ends with
+2 if the second reading was ever behind; on the files before the mend
+it ended with 2 every time, on both boards. A Zeno loop of 300,000
+readings of `now()` saw no step back on either board, before or after:
+it is not the proof.
+
 ## 74. The command line refuses what it does not know
 
 Part E, [`plan-command-line.md`](plan-command-line.md) with its
@@ -25033,6 +25067,20 @@ of the board and the bench that takes a list is given one made by a
 function, a method or `bytes()`, at the top of the file and inside a
 function, with and without the bench, through C and LLVM, 0 blocks
 left.
+
+### 88.6 Found at the gate: one error for a header that lacks a part
+
+A header with no storage, no I2C bus or no SPI bus stops the build of a
+program that uses one with one error, which names the lines to write
+(80, 81, 82). That held with gcc 13, where the calls into the part that
+was left out were warnings. The release's rehearsal ran the tests with
+a compiler that makes a function nobody declared an error, as gcc 14
+does, and the three tests counted eight and ten errors. The part is now
+written with stand-ins after the `#error`, as `restart()` and the
+watchdog already were: the one error, and none after it. Test: the
+whole of `cargo test` passes with a `cc` that adds
+`-Werror=implicit-function-declaration`, `-Werror=int-conversion` and
+`-Werror=incompatible-pointer-types`.
 
 ## 89. The module `order`: a heap and a search in a list in order
 

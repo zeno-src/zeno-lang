@@ -771,6 +771,85 @@ def restart_check(scratch):
     return None
 
 
+# The board's clock never goes back (decision 73.8): with interrupts
+# held off, the clock is read, SysTick is watched until it has begun its
+# next millisecond, and the clock is read again. The program ends with 2
+# when the second reading is behind the first. It is C, with the board's
+# own files: the clock of a board with a header is its
+# `zeno_board_micros`, and that of the board with the simulated pins is
+# `clock_gettime`, as the runtime reads them.
+CLOCK_BACK = """#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#ifdef BOARD_HEADER
+#define ZENO_LED 13
+#include "board.h"
+static uint64_t board_now(void) { return zeno_board_micros() * 1000u; }
+#else
+#include <time.h>
+static uint64_t board_now(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+}
+#endif
+#define SYSTICK_CURRENT (*(volatile uint32_t *)0xE000E018u)
+
+int main(int count, char **words) {
+    (void)count;
+    (void)words;
+    for (int round = 0; round < 20; round++) {
+        __asm__ volatile("cpsid i" ::: "memory");
+        uint64_t before = board_now();
+        uint32_t last = SYSTICK_CURRENT;
+        for (;;) {
+            uint32_t here = SYSTICK_CURRENT;
+            if (here > last) break;
+            last = here;
+        }
+        uint64_t after = board_now();
+        __asm__ volatile("cpsie i" ::: "memory");
+        if (after < before) return 2;
+    }
+    return 0;
+}
+"""
+
+
+def board_words(folder):
+    """What `zeno.board` in `folder` says, as {word: [words in quotes]}."""
+    said = {}
+    for line in (folder / "zeno.board").read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            word, _, rest = line.partition(" ")
+            said.setdefault(word, []).extend(re.findall(r'"([^"]*)"', rest))
+    return said
+
+
+def clock_check(scratch, board):
+    """CLOCK_BACK on `board`: None, or what is wrong."""
+    folder = BOARDS / board
+    said = board_words(folder)
+    source = scratch / f"clock-{board}.c"
+    source.write_text(CLOCK_BACK)
+    binary = scratch / f"clock-{board}.elf"
+    header = ["-DBOARD_HEADER", "-I", str(folder)] if said.get("header") else []
+    command = ([said["compiler"][0]] + said.get("flags", []) + header + [str(source)]
+               + [str(folder / name) for name in said.get("sources", [])]
+               + ["-T", str(folder / said["script"][0])] + said.get("link", []) + ["-o", str(binary)])
+    made = subprocess.run(command, capture_output=True, text=True)
+    if made.returncode != 0:
+        return "it does not build:\n" + made.stderr
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)],
+                         capture_output=True, text=True, timeout=120)
+    if ran.returncode == 2:
+        return "the clock went back when SysTick began a millisecond with interrupts held off"
+    if ran.returncode != 0:
+        return f"it ended with {ran.returncode}:\n" + ran.stdout + ran.stderr
+    return None
+
+
 GUARD = targets.REPO / "examples" / "guard"
 # What examples/guard prints in its four lives (decision 88.4), with the
 # reports of its work left out: two begun in order, two by the watchdog.
@@ -1157,6 +1236,14 @@ def main():
             for program, why in failures:
                 failed_any = True
                 print(f"\n  FAILED {program.name} ({program.folder / program.file})\n    " + why.replace("\n", "\n    "))
+    for board in boards:
+        if only is None or only in "the clock":
+            why = clock_check(scratch, board)
+            if why is None:
+                print(f"{board}, the clock: it never goes back, also when SysTick begins a millisecond with interrupts held off")
+            else:
+                failed_any = True
+                print(f"\n  FAILED the clock of {board}\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
         why = screen_check(scratch)
         if why is None:

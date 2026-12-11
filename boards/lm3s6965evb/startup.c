@@ -33,22 +33,37 @@ int main(int count, char **words);
  * speed on this line and on the same line of board.h.) */
 #define CLOCK_HZ 12500000u
 
-/* Milliseconds since the reset: one more at each interrupt. */
-static volatile uint32_t milliseconds;
+/* Milliseconds since the reset: one more at each interrupt. 64 bits, so
+ * that the clock does not go back to nothing after 49.7 days. */
+static volatile uint64_t milliseconds;
+
+/* The processor's Interrupt Control and State Register: its bit 26 says
+ * that SysTick's interrupt is waiting to be taken (PENDSTSET). */
+#define INTERRUPT_STATE (*(volatile uint32_t *)0xE000ED04u)
+#define SYSTICK_WAITING (1u << 26)
 
 static void every_millisecond(void) {
     milliseconds++;
 }
 
-/* The time since the reset, in milliseconds and millionths of one. */
-void board_time(uint32_t *whole, uint32_t *millionths) {
-    uint32_t before, left;
-    /* Read again if an interrupt came between the two readings. */
-    do {
-        before = milliseconds;
+/* The time since the reset, in milliseconds and millionths of one.
+ * Interrupts are held off while the two counts are read, so that they
+ * are read together. A millisecond that ended while they are held off
+ * has not been counted yet, and SysTick's interrupt is waiting: it is
+ * counted here, and SysTick read again, surely after it began the next.
+ * Interrupts are left as they were found, so that this is right when it
+ * is called with them held off. */
+void board_time(uint64_t *whole, uint32_t *millionths) {
+    uint32_t held;
+    __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(held)::"memory");
+    uint64_t counted = milliseconds;
+    uint32_t left = SYSTICK_CURRENT;
+    if (INTERRUPT_STATE & SYSTICK_WAITING) {
+        counted++;
         left = SYSTICK_CURRENT;
-    } while (before != milliseconds);
-    *whole = before;
+    }
+    __asm__ volatile("msr primask, %0" ::"r"(held) : "memory");
+    *whole = counted;
     *millionths = (uint32_t)(((uint64_t)(CLOCK_HZ / 1000u - 1u - left) * 1000000u) / (CLOCK_HZ / 1000u));
 }
 
