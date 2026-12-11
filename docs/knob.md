@@ -111,9 +111,11 @@ tool presses up and down together, and lets them go together, each pair
 in one message: the board sees both lines change at once, which is no
 step, and its knob is then where a real one starts.
 
-The tool turns three clicks right and two left, each once the line of
-the click before has come, with a change every 20 ms and every 3 ms,
-and holds what the program prints and the screen it draws.
+The tool turns three clicks right and two left, a change at a time,
+each once the program has said the step it took (`turned 1`): two
+changes that reach QEMU with nothing between could be one change to the
+board, which is no step. It does so as fast as QEMU goes and at the
+chip's speed, and holds what the program prints and the screen it draws.
 
 ## Not yet
 
