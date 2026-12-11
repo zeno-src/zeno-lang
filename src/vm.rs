@@ -1530,9 +1530,13 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
         for example in std::fs::read_dir("examples").expect("the examples folder") {
             let mut path = example.expect("an example").path();
             // A program in several files has a folder to itself, and
-            // starts in the folder's `main.zeno`.
+            // starts in the folder's `main.zeno`. A folder without one,
+            // as examples/uno-q, holds programs for one board.
             if path.is_dir() {
                 path.push("main.zeno");
+                if !path.exists() {
+                    continue;
+                }
             }
             // todo.html is the page of todo.zeno, and not a program.
             if path.extension().is_none_or(|kind| kind != "zeno") {
