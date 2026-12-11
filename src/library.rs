@@ -105,23 +105,68 @@ pub fn refused_on_a_board(program: &crate::ast::Program) -> Option<crate::error:
     )
 }
 
-/// What a build for a board whose `zeno.board` says it lacks a module
-/// the program imports (`lacks "files"`, decision 86.3) says when the
-/// board's link fails: one for each, at the program's first `import` of
-/// it. `file` is the board's file as it is shown.
-pub fn lacked_on_a_board(program: &crate::ast::Program, lacks: &[(String, usize)], file: &str) -> Vec<crate::error::Error> {
+/// What a build for a board whose `zeno.board` says it lacks something
+/// the program asks for says when the board's build stops: one line for
+/// each. A module (`lacks "files"`, decision 86.3) is asked for by its
+/// import, and said at the program's first. A part of `board`
+/// (`lacks "analog_pin"`, 89.2) is asked for when the built C has it
+/// (`parts`, from `emit_c::board_parts_in_c`), and said where the
+/// program imports it from `board`. `file` is the board's file as it is
+/// shown.
+pub fn lacked_on_a_board(
+    program: &crate::ast::Program,
+    lacks: &[(String, usize)],
+    file: &str,
+    parts: &[&str],
+) -> Vec<crate::error::Error> {
     let mut errors = Vec::new();
-    for (module, line) in lacks {
-        let Some(at) = imported_at(program, module) else { continue };
-        errors.push(crate::error::Error::new(
-            format!(
-                "this board has nothing under `{module}`, which is why the link stopped: line {line} of `{file}` \
-                 says the board lacks it. Keep what calls `{module}` in a program for a computer"
+    for (word, line) in lacks {
+        let (what, at) = match word.as_str() {
+            "analog_pin" => ("this board has no analog pin", parts.contains(&"ZENO_ANALOG_PINS").then(|| from_board(program, &["analog_pin"])).flatten()),
+            "pwm_pin" => ("this board has no PWM pin", parts.contains(&"ZENO_PWM_PINS").then(|| from_board(program, &["pwm_pin"])).flatten()),
+            "interrupt" => (
+                "this board cannot count a pin's edges",
+                parts.contains(&"ZENO_INTERRUPTS").then(|| from_board(program, &["rising", "falling", "either"])).flatten(),
             ),
+            module => {
+                let Some(at) = imported_at(program, module) else { continue };
+                errors.push(crate::error::Error::new(
+                    format!(
+                        "this board has nothing under `{module}`, which is why the build stopped: line {line} of `{file}` \
+                         says the board lacks it. Keep what calls `{module}` in a program for a computer"
+                    ),
+                    at,
+                ));
+                continue;
+            }
+        };
+        let Some(at) = at else { continue };
+        errors.push(crate::error::Error::new(
+            format!("{what}, which is why the build stopped: line {line} of `{file}` says the board lacks `{word}`"),
             at,
         ));
     }
     errors
+}
+
+/// Where the program imports one of `names` from `board`, or else where
+/// it first imports from `board` at all: a part of `board` is reached
+/// through `board.` as well.
+fn from_board(program: &crate::ast::Program, names: &[&str]) -> Option<crate::token::Span> {
+    let imports: Vec<(&Vec<String>, crate::token::Span)> = program
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            crate::ast::StmtKind::Import { module, names, .. } if module.join(".") == "board" => Some((names, statement.span)),
+            _ => None,
+        })
+        .collect();
+    imports
+        .iter()
+        .find(|(imported, _)| imported.iter().any(|name| names.contains(&name.as_str())))
+        .or(imports.first())
+        .map(|(_, at)| *at)
+        .or_else(|| program.statements.first().map(|statement| statement.span))
 }
 
 /// Where the program first imports `module`: the line a part of the

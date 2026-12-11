@@ -34,9 +34,10 @@ script "link.ld"
 link "-nostartfiles" "-Wl,--gc-sections"
 
 # Nothing here is under the C library's `_open`, `_read` and `_lseek`:
-# the chip has no files. A program that calls `files` stops at the
+# the chip has no files. And board.h has no analog pin and no PWM pin
+# yet. A program that calls one of them stops at the C compiler or the
 # linker, and the build says it is this line, not a bug in Zeno.
-lacks "files"
+lacks "files" "analog_pin" "pwm_pin"
 
 # QEMU runs the program. What it prints comes out of the first serial
 # port, which `-nographic` joins to the terminal.

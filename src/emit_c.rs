@@ -227,6 +227,21 @@ pub fn board_parts_in_ir(ir: &str) -> Vec<&'static str> {
     used
 }
 
+/// The parts of `BOARD_PARTS` a board's file can say it lacks that the C
+/// of a program has, by the functions of the runtime only those parts
+/// define: what the program asked of the board (decision 89.2).
+pub fn board_parts_in_c(c: &str) -> Vec<&'static str> {
+    [
+        ("static int64_t zeno_analog_pin(", "ZENO_ANALOG_PINS"),
+        ("static int64_t zeno_pwm_pin(", "ZENO_PWM_PINS"),
+        ("static int64_t zeno_interrupt(", "ZENO_INTERRUPTS"),
+    ]
+    .into_iter()
+    .filter(|(defined, _)| c.contains(defined))
+    .map(|(_, part)| part)
+    .collect()
+}
+
 /// The runtime of a build with no collector, made to look for a write to
 /// a block after it was given back (decision 56.15). `zeno build
 /// --memory` asks for it. A block that is given back is filled with one
