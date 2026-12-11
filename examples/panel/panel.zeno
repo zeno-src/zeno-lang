@@ -1,0 +1,95 @@
+# The front panel of a supply: three settings on the display, changed
+# with the five buttons. Up and down choose a setting, left and right
+# change it, select keeps all three in the board's storage.
+import display
+from board import storage
+from keys import Key
+
+class Setting {
+    name: str
+    unit: str
+    # In steps: tenths of a volt, tenths of an amp, levels of light.
+    value: int
+    most: int
+    tenths: bool
+}
+
+let kept = storage(4)
+const MARK = 0xA5
+
+let settings = [
+    Setting(name="U", unit="V", value=125, most=150, tenths=true),
+    Setting(name="I", unit="A", value=32, most=50, tenths=true),
+    Setting(name="L", unit="", value=8, most=15, tenths=false),
+]
+var chosen = 0
+
+function shown(one: Setting) -> str {
+    if one.tenths {
+        return f"{one.value / 10.0:5.1f}"
+    }
+    return f"{one.value:5}"
+}
+
+function line(one: Setting) -> str {
+    return f"{one.name} {shown(one).strip()} {one.unit}".strip()
+}
+
+# One setting's row on the glass: its name, its value, its unit, and a
+# bar at the left of the one that is chosen.
+function draw(screen: display.Display, small: display.Font, big: display.Font, row: int) {
+    let y = 13 + 17 * row
+    display.box(screen, 0, y, 128, 15, 0)
+    if row == chosen {
+        display.box(screen, 0, y, 3, 14, 15)
+    }
+    display.text(screen, small, 8, y + 7, settings[row].name, 10)
+    let after = display.text(screen, big, 20, y, shown(settings[row]), 15)
+    display.text(screen, small, after + 1, y + 7, settings[row].unit, 10)
+    display.show(screen, y, y + 15)
+}
+
+function begin(screen: display.Display, small: display.Font, big: display.Font) {
+    let old = kept.read(0, 4)
+    if old[0] == MARK {
+        for row in range(3) {
+            settings[row].value = min(int(old[row + 1]), settings[row].most)
+        }
+    }
+    display.text(screen, small, 34, 0, "Zeno panel", 15)
+    display.box(screen, 0, 9, 128, 1, 8)
+    display.show(screen, 0, 12)
+    for row in range(3) {
+        draw(screen, small, big, row)
+    }
+}
+
+function change(one: Setting, by: int) {
+    one.value = min(max(one.value + by, 0), one.most)
+}
+
+# What one press does. Gives the line to print.
+function press(screen: display.Display, small: display.Font, big: display.Font, key: Key) -> str {
+    if key == Key.up or key == Key.down {
+        let was = chosen
+        if key == Key.up {
+            chosen = (chosen + 2) % 3
+        } else {
+            chosen = (chosen + 1) % 3
+        }
+        draw(screen, small, big, was)
+        draw(screen, small, big, chosen)
+        return f"at {settings[chosen].name}"
+    }
+    if key == Key.select {
+        kept.write(0, [u8(MARK), u8(settings[0].value), u8(settings[1].value), u8(settings[2].value)])
+        return f"kept {line(settings[0])}, {line(settings[1])}, {line(settings[2])}"
+    }
+    if key == Key.left {
+        change(settings[chosen], -1)
+    } else {
+        change(settings[chosen], 1)
+    }
+    draw(screen, small, big, chosen)
+    return line(settings[chosen])
+}

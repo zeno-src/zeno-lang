@@ -1027,8 +1027,10 @@ print(\"still\")
             let reads = ["input(", "arguments()", "read_line", "stdin"].iter().any(|word| source.contains(word))
                 || path.with_extension("stdin").exists()
                 || path.with_extension("args").exists()
-                // A board's loop, which never ends (`blink.zeno`).
-                || (source.contains("\nwhile true {") && !source.contains("break"));
+                // A board's loop, which never ends (`blink.zeno`), and the
+                // panel's, which waits for its next key.
+                || (source.contains("\nwhile true {") && !source.contains("break"))
+                || path.ends_with("panel/main.zeno");
             let Some(entries) = entries_of(&source) else { continue };
             if reads {
                 continue;

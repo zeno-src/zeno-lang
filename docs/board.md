@@ -184,7 +184,11 @@ rule ([`serial.md`](serial.md), [`analog.md`](analog.md),
 [`i2c.md`](i2c.md), [`spi.md`](spi.md)), and one that calls `restart()`
 one, `zeno_board_restart`, with the line `#define ZENO_BOARD_RESTARTS`
 ([below](#starting-again)), and one with a watchdog two, with the line
-`#define ZENO_BOARD_WATCHDOG_LONGEST` ([below](#the-watchdog)). A port that receives owes the
+`#define ZENO_BOARD_WATCHDOG_LONGEST` ([below](#the-watchdog)). A board
+whose header has no analog pin, no PWM pin or no counted edges says so
+in its `zeno.board` (`lacks "analog_pin" "pwm_pin" "interrupt"`), and
+a build that stops for it says that line is why
+([`board-build.md`](board-build.md)). A port that receives owes the
 program one thing more: to keep the bytes that come while the program
 is busy, in a ring that the UART's receive interrupt fills
 ([`serial.md`](serial.md#on-a-board)). What the program calls is written on top of them
@@ -517,7 +521,8 @@ That board is an ARM Cortex-M3 that QEMU emulates. It has no header of
 its own, so its pins are the simulated ones, on a real processor's
 instructions. Beside it is the same chip with a header,
 [`boards/lm3s6965evb`](../boards/lm3s6965evb): there a pin is a bit of
-one of the chip's ports, the clock is its SysTick timer, and `print`
+one of the chip's ports, the clock is its SysTick timer, a pin's edges
+are counted by the interrupt of its port (new in 0.29), and `print`
 goes out of its UART with no `printf` under it. QEMU emulates those
 registers, and that is the only place the header has run. The reasons
 for the four functions are in 5.12.
