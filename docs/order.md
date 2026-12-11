@@ -46,5 +46,9 @@ the count has binary digits, and so does `place`.
   none of its own.
 - **`place` does not check that the list is in order.** On a list that
   is not, its answer means nothing, as in every language.
+- **A float that is not a number (`nan`) has no place in an order.**
+  `<` is false both ways for it, so a heap that holds one, or a list
+  with one, gives items in no promised order. `has` never finds `nan`.
+  Keep `nan` out, or test for it (`x != x`) before putting it in.
 
 The decisions are chapter 89 of [`decisions.md`](decisions.md).
