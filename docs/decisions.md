@@ -25156,3 +25156,42 @@ files (`objcopy -O binary`, `cmp`); `modbus_slave` and the console have
 the same RAM and 120 bytes less code; the panel has the two pieces of
 the pins and no ring; a program with a port and an edge counter has the
 four pieces, its code at 0xC8, and ran right on QEMU.
+
+### 89.2 A board that cannot: one line, not "a bug in Zeno"
+
+For a board whose header has no functions for an analog pin, a PWM pin
+or counted edges, a program that asks for one stopped with warnings of
+the C compiler, lines of the linker, and then "that is a bug in Zeno";
+`zeno check --board` said nothing. Under the rule of gcc 14, where a
+function nobody declared is an error, the C compiler stopped instead.
+
+- **One list.** `zeno.board`'s `lacks` (86.3) takes the parts of
+  `board` too, by the names a program writes: `analog_pin`, `pwm_pin`,
+  `interrupt`. `lacks "files" "analog_pin" "pwm_pin"` for
+  `boards/lm3s6965evb`; `lacks "analog_pin" "pwm_pin" "interrupt"` for
+  `boards/arduino-uno-q`, whose header has `zeno_board_input` and none
+  of the others. Any other word is refused, as before.
+- **What the program asked for is what its C has.** The runtime's
+  parts for an analog pin, a PWM pin and counted edges are written into
+  the C only when the program uses them (`ZENO_ANALOG_PINS`,
+  `ZENO_PWM_PINS`, `ZENO_INTERRUPTS`); `emit_c::board_parts_in_c` finds
+  them by the functions only those parts define. An import alone is not
+  asking: `import board` is the start of most programs for a board.
+- **The messages**, where the line of `files` stands, after what the
+  compiler or the linker said, and with no "a bug in Zeno":
+  `this board has no analog pin, which is why the build stopped: line
+  40 of `boards/lm3s6965evb/zeno.board` says the board lacks
+  `analog_pin``; "this board has no PWM pin"; "this board cannot count
+  a pin's edges". Each at the line that imports the part's name from
+  `board` (for `interrupt`, `rising`, `falling` or `either`), or else
+  the first line that imports from `board`. The line of `files` says
+  "the build stopped" now too, not "the link": under gcc 14's rule it
+  is the compiler that stops.
+- **Nothing is refused before the build stops**, as in 86.3: a header
+  may have what its file says it lacks, and then the build goes on and
+  says nothing. `zeno check --board` says nothing of it.
+
+Test: `a_board_says_which_part_it_lacks_when_the_build_stops`, each of
+the three and `files` on copies of the two boards, with and without
+`-Werror=implicit-function-declaration`; a program that asks for none
+builds.
