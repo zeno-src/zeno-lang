@@ -1261,6 +1261,14 @@ mod tests {
         };
         assert_eq!(hover(&mut server, 5, "bytes").as_deref(), Some("bytes: a function"));
         assert_eq!(hover(&mut server, 7, "back").as_deref(), Some("back: Request or none"));
+        // `set_bytes` is offered with the five, before any line calls it,
+        // and shown where one does (79.3).
+        let offered = complete(&mut server, "main.zeno", &format!("{text}ask.|\n"));
+        assert!(offered.contains(&("set_bytes".to_string(), 2, "a function".to_string())), "{offered:?}");
+        assert!(names(&offered).contains(&"bytes"));
+        let calls = format!("{text}var copy = Request(station = 0, count = 0)\nprint(copy.set_bytes(ask.bytes()))\n");
+        open(&mut server, "main.zeno", &calls);
+        assert_eq!(hover(&mut server, 9, "set_bytes").as_deref(), Some("set_bytes: a function"));
     }
 
     #[test]
@@ -1647,10 +1655,13 @@ print(f\"{x} and {p.x}\")
     fn after_a_dot_on_a_list_a_text_a_dict_a_number_type_and_an_enum() {
         let mut server = Server::default();
         let methods = |server: &mut Server, text: &str| names(&complete(server, "main.zeno", text)).join(" ");
-        assert_eq!(methods(&mut server, "let xs = [1, 2]\nxs.|\n"), "append pop map filter reduce insert reverse sort clear find slice join");
-        assert_eq!(methods(&mut server, "let word = \"zeno\"\nprint(word.|)\n"), "upper lower strip split lines replace starts_with ends_with find slice code");
+        assert_eq!(methods(&mut server, "let xs = [1, 2]\nxs.|\n"), "append extend pop map filter reduce insert reverse sort clear find slice join put");
+        assert_eq!(methods(&mut server, "let word = \"zeno\"\nprint(word.|)\n"), "upper lower strip split lines replace starts_with ends_with find slice code bytes");
         assert_eq!(methods(&mut server, "let ages = [\"Ada\": 36]\nages.|\n"), "get pop keys values clear");
         assert_eq!(methods(&mut server, "let top = u8.|\n"), "max min wrap");
+        assert_eq!(methods(&mut server, "let said = str.|\n"), "from_bytes");
+        // A table offers what reads a list, and nothing that changes it (83.3).
+        assert_eq!(methods(&mut server, "const t: table[u8] = [1, 2]\nt.|\n"), "map filter reduce find slice join");
         // A value of a sized type has no methods.
         assert_eq!(methods(&mut server, "let small: u8 = 3\nsmall.|\n"), "");
         assert_eq!(methods(&mut server, "enum State {\n    Idle\n    Running(speed: int)\n}\nlet s = State.|\n"), "Idle Running");
@@ -1673,11 +1684,11 @@ print(f\"{x} and {p.x}\")
         assert_eq!(methods(&mut server, "class Frame |\n"), "");
         let class = "packed class Frame high first {\n    kind: u8\n    count: u8\n}\n";
         assert_eq!(methods(&mut server, &format!("{class}let n = Frame.|\n")), "size from_bytes from_number");
-        assert_eq!(methods(&mut server, &format!("{class}let f = Frame(kind = 1, count = 2)\nf.|\n")), "kind count bytes number");
+        assert_eq!(methods(&mut server, &format!("{class}let f = Frame(kind = 1, count = 2)\nf.|\n")), "kind count bytes number set_bytes");
         // Three bytes: no `number`, no `from_number`.
         let odd = "packed class Odd low first {\n    a: u8\n    b: u16\n}\n";
         assert_eq!(methods(&mut server, &format!("{odd}let n = Odd.|\n")), "size from_bytes");
-        assert_eq!(methods(&mut server, &format!("{odd}let o = Odd(a = 1, b = 2)\no.|\n")), "a b bytes");
+        assert_eq!(methods(&mut server, &format!("{odd}let o = Odd(a = 1, b = 2)\no.|\n")), "a b bytes set_bytes");
     }
 
     #[test]
@@ -1801,7 +1812,10 @@ print(f\"{x} and {p.x}\")
         };
         assert_eq!(offered(&mut server, "from board import pin\nlet led = pin(13)\nled.|\n"), "on:2 off:2 toggle:2 is_on:2 number:5");
         assert_eq!(offered(&mut server, "from board import ticker\nlet beat = ticker(10 ms)\nbeat.|\n"), "wait:2 ticks:2 restart:2 period:5");
-        assert_eq!(offered(&mut server, "from board import serial\nlet port = serial(1, 115200 baud)\nport.|\n"), "write:2 write_bytes:2 read_byte:2 has_byte:2 number:5");
+        assert_eq!(offered(&mut server, "from board import serial\nlet port = serial(1, 115200 baud)\nport.|\n"), "write:2 write_bytes:2 read_byte:2 has_byte:2 ended:2 number:5");
+        assert_eq!(offered(&mut server, "from board import i2c\nlet bus = i2c(0, 100 kHz)\nbus.|\n"), "write:2 read:2 write_read:2 answers:2 number:5");
+        assert_eq!(offered(&mut server, "from board import spi\nlet bus = spi(0, 1 MHz)\nbus.|\n"), "transfer:2 write:2 read:2 number:5");
+        assert_eq!(offered(&mut server, "from board import watchdog\nlet dog = watchdog(400 ms)\ndog.|\n"), "feed:2");
         let period = complete(&mut server, "main.zeno", "from board import ticker\nlet beat = ticker(10 ms)\nbeat.|\n").into_iter().find(|item| item.0 == "period");
         assert_eq!(period.map(|item| item.2), Some("a quantity in ms".to_string()));
     }

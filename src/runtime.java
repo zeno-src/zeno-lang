@@ -307,6 +307,27 @@ final class Z {
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    // where `files.read` would say they are not text (84.3).
+    static Object b_str__from_bytes(Object[] args, int line) {
+        arity("str.from_bytes", args, 1, 1, line);
+        if (!(args[0] instanceof ZList list)) throw wrongType("str.from_bytes", "a list[u8]", args[0], line);
+        byte[] data = new byte[list.items.size()];
+        for (int i = 0; i < data.length; i++) {
+            Object item = list.items.get(i);
+            if (!(item instanceof Long n)) throw wrongType("str.from_bytes", "a list[u8]", item, line);
+            if (n < 0 || n > 255) throw raiseError("ValueError", n + " is not a byte: a byte is a number from 0 to 255", line);
+            data[i] = (byte) (long) n;
+        }
+        String s;
+        try {
+            s = java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(data)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
+        }
+        return s.indexOf('\0') >= 0 ? null : s;
+    }
+
     static Object b_u64__of(Object[] args, int line) {
         arity("u64.wrap", args, 1, 1, line);
         Object v = args[0];
@@ -561,7 +582,7 @@ final class Z {
         units("frequency", "Hz", 1, "kHz", 1e3, "MHz", 1e6);
         units("voltage", "uV", 1, "mV", 1e3, "V", 1e6, "kV", 1e9);
         units("current", "uA", 1, "mA", 1e3, "A", 1e6);
-        units("resistance", "ohm", 1, "kohm", 1e3, "Mohm", 1e6);
+        units("resistance", "mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6);
         units("power", "mW", 1, "W", 1e3, "kW", 1e6);
         units("energy", "J", 1, "Wh", 3600, "kWh", 3600e3);
         units("temperature in Celsius", "degC", 1);
@@ -1457,8 +1478,8 @@ final class Z {
         return new int[] {(int) from, (int) to};
     }
 
-    static final java.util.List<String> STR_METHODS = java.util.List.of("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code");
-    static final java.util.List<String> LIST_METHODS = java.util.List.of("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join");
+    static final java.util.List<String> STR_METHODS = java.util.List.of("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes");
+    static final java.util.List<String> LIST_METHODS = java.util.List.of("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put");
     static final java.util.List<String> DICT_METHODS = java.util.List.of("get", "pop", "keys", "values", "clear");
 
     static boolean hasMethod(Object v, String name) {
@@ -1560,6 +1581,14 @@ final class Z {
                     if (n != 1) throw raiseError("ValueError", "`code` needs a str of exactly one character, and this one has " + n, line);
                     return (long) s.codePointAt(0);
                 }
+                // The text as UTF-8, a new list of bytes (84.3).
+                case "bytes": {
+                    arity(name, args, 0, 0, line);
+                    byte[] data = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    var items = new java.util.ArrayList<Object>(data.length);
+                    for (byte b : data) items.add((long) (b & 0xFF));
+                    return new ZList(items);
+                }
                 default:
                     throw fatal("a str has no method `" + name + "`", line);
             }
@@ -1611,6 +1640,17 @@ final class Z {
                         throw raiseError("IndexError", "cannot insert at " + at + " in a list of length " + l.items.size(), line);
                     }
                     l.items.add((int) at, args[1]);
+                    return null;
+                }
+                case "put": {
+                    // The items of a list over these, from a position (85.1).
+                    arity(name, args, 2, 2, line);
+                    long at = wholeArg(name, args[0], line);
+                    java.util.ArrayList<Object> ys = new java.util.ArrayList<>(((ZList) args[1]).items);
+                    if (at < 0 || at > l.items.size() || ys.size() > l.items.size() - at) {
+                        throw raiseError("IndexError", "put " + at + " to " + (at + ys.size()) + " is out of range for a list of length " + l.items.size(), line);
+                    }
+                    for (int i = 0; i < ys.size(); i++) l.items.set((int) at + i, ys.get(i));
                     return null;
                 }
                 case "reverse":
@@ -2641,6 +2681,7 @@ final class Z {
         BUILTINS.put("f32", Z::b_f32);
         BUILTINS.put("u64", Z::b_u64);
         BUILTINS.put("u64..of", Z::b_u64__of);
+        BUILTINS.put("str..from_bytes", Z::b_str__from_bytes);
         BUILTINS.put("u64..add", Z::b_u64__add);
         BUILTINS.put("u64..sub", Z::b_u64__sub);
         BUILTINS.put("u64..mul", Z::b_u64__mul);

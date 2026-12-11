@@ -1,0 +1,190 @@
+# A Modbus RTU slave: station 1, sixteen holding registers, the
+# functions that read them (3) and write one (6) or several (16), and
+# the refusals of a function it does not have (1) and of registers it
+# does not have (2). docs/modbus.md walks through it.
+#
+# On a board, wire a Modbus master to UART1. On a computer the port is
+# the terminal: pipe the frames in.
+#
+#     zeno run examples/modbus_slave.zeno < frames.bin | od -An -tx1
+import tasks
+import time
+from board import serial
+
+enum Code {
+    ReadHolding = 3
+    WriteSingle = 6
+    WriteMultiple = 16
+}
+
+enum Fault {
+    IllegalFunction = 1
+    IllegalAddress = 2
+}
+
+# The first six bytes of every request, as they lie on the wire: the
+# station, the function, then two numbers high byte first.
+packed class Request high first {
+    station: u8
+    code: u8
+    start: u16
+    count: u16
+}
+
+packed class Refusal high first {
+    station: u8
+    code: u8
+    fault: u8
+}
+
+# The slave's address on the line: the first byte of a request to it.
+let address = 1
+let port = serial(1, 19200 baud)
+let holding: list[u16] = [0] * 16
+# What has come of the frame being received, and when its last byte did.
+let frame: list[u8] = []
+var last_byte = time.now()
+
+# The check that ends every frame: CRC-16 with the polynomial 0xA001,
+# sent low byte first.
+function crc16(bytes: list[u8]) -> u16 {
+    var crc = 0xFFFF
+    for byte in bytes {
+        crc = crc ^ byte
+        for bit in range(8) {
+            if crc & 1 == 1 {
+                crc = (crc >> 1) ^ 0xA001
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    return u16(crc)
+}
+
+function send(body: list[u8]) {
+    let crc = crc16(body)
+    var out = body.slice(0, len(body))
+    out.extend([u8(crc & 0xFF), u8(crc >> 8)])
+    port.write_bytes(out)
+}
+
+function refuse(code: u8, fault: Fault) {
+    send(Refusal(station=u8(address), code=u8(code | 0x80), fault=u8(int(fault))).bytes())
+}
+
+# How long a request is, once its first bytes have come: 9 bytes and
+# the count of bytes of the values for function 16, and 8 for every
+# other (functions 1 to 6 all ask in 8). 0 while that is not known yet.
+function wanted(bytes: list[u8]) -> int {
+    if len(bytes) < 2 {
+        return 0
+    }
+    if bytes[1] != 16 {
+        return 8
+    }
+    if len(bytes) < 7 {
+        return 0
+    }
+    return 9 + bytes[6]
+}
+
+function serve(bytes: list[u8]) {
+    if len(bytes) < 8 {
+        return
+    }
+    let body = bytes.slice(0, len(bytes) - 2)
+    let crc = crc16(body)
+    if bytes[len(bytes) - 2] != crc & 0xFF or bytes[len(bytes) - 1] != crc >> 8 {
+        return
+    }
+    let request = Request.from_bytes(bytes.slice(0, 6))
+    if request is none or request.station != address {
+        return
+    }
+    let code = Code(request.code)
+    if code is none {
+        refuse(request.code, Fault.IllegalFunction)
+        return
+    }
+    match code {
+        case ReadHolding {
+            if request.count < 1 or request.start + request.count > len(holding) {
+                refuse(request.code, Fault.IllegalAddress)
+                return
+            }
+            var reply: list[u8] = [u8(address), request.code, u8(request.count * 2)]
+            for at in range(request.start, request.start + request.count) {
+                reply.append(u8(holding[at] >> 8))
+                reply.append(u8(holding[at] & 0xFF))
+            }
+            send(reply)
+        }
+        case WriteSingle {
+            if request.start >= len(holding) {
+                refuse(request.code, Fault.IllegalAddress)
+                return
+            }
+            holding[request.start] = request.count
+            send(body)
+        }
+        case WriteMultiple {
+            if request.start + request.count > len(holding) or len(body) != 7 + request.count * 2 {
+                refuse(request.code, Fault.IllegalAddress)
+                return
+            }
+            for n in range(request.count) {
+                holding[request.start + n] = u16(body[7 + n * 2] << 8 | body[8 + n * 2])
+            }
+            send(body.slice(0, 6))
+        }
+    }
+}
+
+# Each byte as it comes. `has_byte()` does not wait, on a board or on a
+# computer, so the other task has its turns between the bytes.
+task function listen() {
+    while true {
+        wait until port.has_byte()
+        let byte = port.read_byte()
+        if byte is not none {
+            frame.append(byte)
+            last_byte = time.now()
+        }
+    }
+}
+
+# A request is served when all of it has come. A line that falls
+# silent for longer than three and a half bytes take at 19200 baud
+# (2 ms) ends what has come, whole or not, so one broken frame does not
+# spoil the next. A byte the port holds and `listen` has not had its
+# turn to read is no silence, however long the turn takes.
+task function frames() {
+    while true {
+        wait until len(frame) > 0 and (wanted(frame) > 0 and len(frame) >= wanted(frame) or time.now() - last_byte > 2 ms and not port.has_byte())
+        var size = wanted(frame)
+        if size == 0 or size > len(frame) {
+            size = len(frame)
+        }
+        serve(frame.slice(0, size))
+        let rest = frame.slice(size, len(frame))
+        frame.clear()
+        for byte in rest {
+            frame.append(byte)
+        }
+    }
+}
+
+# A slave on a wire serves for as long as it has power. On a computer
+# the frames piped in come to an end, and so does this one, once the
+# last of them is served. A board's port never ends, and nor does the
+# slave there.
+task function over() {
+    wait until port.ended() and len(frame) == 0
+    tasks.stop()
+}
+
+listen()
+frames()
+over()
+tasks.run()

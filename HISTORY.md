@@ -28,7 +28,8 @@ to be built is in [`docs/missing.md`](docs/missing.md).
 - [**Zeno 0.7.0**](#zeno-070), 19 November 2026, 18 commits: from a `.zeno` file to a chip in one step
 - [**Zeno 0.8.0**](#zeno-080), 20 November 2026, 103 commits: several values, generic enums, and a block that puts back what it opened
 - [**Zeno 0.9.0**](#zeno-090), 8 December 2026, 27 commits: another language's code in a .zeno file, and zeno convert
-- [**Unreleased**](#unreleased), on `main` now, 1 commit: what has come since 0.9.0
+- [**Zeno 0.15.0**](#zeno-0150), 9 December 2026, 52 commits: the tools around a program, tasks, packed classes, and a strict command line
+- [**Unreleased**](#unreleased), on `main` now, 1 commit: what has come since 0.15.0
 
 ## Zeno 0.1.0
 
@@ -854,14 +855,96 @@ language, and the converted program prints what the original printed.
 - [`9067a73`](https://github.com/zeno-src/zeno-lang/commit/9067a7398fe2e6791c598817b80215f112024007) The notes of 0.9.0: what was compared and checked.
 - [`032c44b`](https://github.com/zeno-src/zeno-lang/commit/032c44bede792ab94948d90a17dab434a7fe5477) The notes of 0.9.0: the test suite on macOS and Windows. **This commit is Zeno 0.9.0.**
 
-## Unreleased
+## Zeno 0.15.0
 
-*Not in a release yet · 1 commit · 9 December 2026*
+*Released 9 December 2026 · 52 commits · [the release on GitHub](https://github.com/zeno-src/zeno-lang/releases/tag/v0.15.0)*
 
-What is on `main` since 0.9.0 was released.
+Zeno 0.15.0 brings what was made for 0.10.0 to 0.14.0 as well, which
+were not released on their own. A program can be stepped through in
+gdb a line of the `.zeno` file at a time, typed a line at a time in
+`zeno repl`, and completed and renamed in an editor. `import tasks`
+runs functions that take turns, and a `task function` waits in the
+middle of its work, on a board with no collector too. A `packed class`
+promises its bytes, low first or high first. The clock of a board may
+be whole microseconds, and the command line refuses a word it does not
+know.
 
 - [`0d0b513`](https://github.com/zeno-src/zeno-lang/commit/0d0b5130fe0b2038854c4ecdf3a8eac03afe6f83) The Homebrew, pacman and winget recipes for 0.9.0, with its checksums.
 
+### 0.10.0: the tools around a program
+
+*8 December 2026*
+
+- [`bb123ff`](https://github.com/zeno-src/zeno-lang/commit/bb123ffaa82f3d50a640357ed714738796d66ac3) Version 0.10.0 begins.
+- [`e38e338`](https://github.com/zeno-src/zeno-lang/commit/e38e338ae3d0eb7813ceb4d8f7141bcd265e2e14) zeno build --debug: a line mark for each statement, so that gdb steps through the .zeno file.
+- [`ee8a307`](https://github.com/zeno-src/zeno-lang/commit/ee8a307728dc6a428d3cbf7ee1cb40cc4866fe65) The page on stepping through a program, the decisions, and the notes of 0.10.0.
+- [`efe2ffc`](https://github.com/zeno-src/zeno-lang/commit/efe2ffc124711051e7b95301e2396e6e68e3eb18) The plan: three more changes to the tools.
+- [`d38cb59`](https://github.com/zeno-src/zeno-lang/commit/d38cb595a81061421faddba9498739a6c7c60fdb) A comment mark inside a text no longer takes the line marks of a debug build away.
+- [`247b257`](https://github.com/zeno-src/zeno-lang/commit/247b257ab0c5f0b477303899ff40d4b5f6553408) The names of the modules that come with Zeno are one table.
+- [`54661e7`](https://github.com/zeno-src/zeno-lang/commit/54661e714abce7bd04d2e8139f19541d833fc20e) Completion in the editor: zeno lsp says what can stand where the cursor is.
+- [`70c3d21`](https://github.com/zeno-src/zeno-lang/commit/70c3d216b3eb4f272938128262acad689817f420) The pages and the notes tell of completion.
+- [`612ed79`](https://github.com/zeno-src/zeno-lang/commit/612ed795ef3ba3dbcb0e29c98e8f5e3833fab850) The tree keeps where each name is written.
+- [`4b74b75`](https://github.com/zeno-src/zeno-lang/commit/4b74b7589987f6b8f0a878a4bff72705ab3d64a6) What the values of the board have is one table.
+- [`c186de7`](https://github.com/zeno-src/zeno-lang/commit/c186de7e415194c8e3d605b2723538d3414e275f) Completion on a line that holds only the cursor, and for the values of the board.
+- [`948a445`](https://github.com/zeno-src/zeno-lang/commit/948a4452fcb79fe4e4ce81375ce14c73c0e09261) The checker notes every place a name stands and where it is declared.
+- [`8c98604`](https://github.com/zeno-src/zeno-lang/commit/8c986049d0d5a4c83bd279d293044a477508ce4f) Every use of a name, and renaming it, in the editor.
+- [`2b2cbe5`](https://github.com/zeno-src/zeno-lang/commit/2b2cbe5f78fcc8f193d5ec690877142b67a7ba90) The pages and the notes tell of every use of a name and renaming.
+- [`13a4b7a`](https://github.com/zeno-src/zeno-lang/commit/13a4b7abaf5864daf6d9dd4733c7244fe8b11acf) A name used twice in one f-string is two uses, and a rename looks at every program of the folder.
+- [`61a43b3`](https://github.com/zeno-src/zeno-lang/commit/61a43b3fe3b2050d71027d0a28361c4dffed4a0e) A class declared in a block may be a Resource.
+- [`2a21e1d`](https://github.com/zeno-src/zeno-lang/commit/2a21e1db2eef5579180f4951e4980d0d667f599f) zeno repl: each line of Zeno runs as it is typed.
+- [`c35dbd2`](https://github.com/zeno-src/zeno-lang/commit/c35dbd20f72f152cc580295a091c4afb3b884e59) zeno repl tells a class declared again from the old one in a mistake.
+
+### 0.11.0 to 0.12.0: tasks, and a task that waits
+
+*8 to 9 December 2026*
+
+- [`5793900`](https://github.com/zeno-src/zeno-lang/commit/57939001bda1efd269d9fe35b17ce2ac274aa93d) A generic function may use a variable declared above it.
+- [`1f63627`](https://github.com/zeno-src/zeno-lang/commit/1f63627e738c3be516506f76485ffbcf52de2302) The module tasks: functions that take turns, written in Zeno; version 0.11.0 begins.
+- [`9a0bfdf`](https://github.com/zeno-src/zeno-lang/commit/9a0bfdf10719944f83b1c49f7001999902062fec) tasks: a late task runs once, and what raises and what ends the program is said rightly.
+- [`bc33876`](https://github.com/zeno-src/zeno-lang/commit/bc33876062b241337d9adaa3a2fb377772eb6e01) A generic that nothing uses may hand a list of its own type to another.
+- [`255db59`](https://github.com/zeno-src/zeno-lang/commit/255db5976fbb5d05d51a0ce27d0c69eebb9d388f) Reply.cases: the cases of an enum as a list.
+- [`2212cef`](https://github.com/zeno-src/zeno-lang/commit/2212ceff93ffaf0e89b94eb1899b87036bc66dd2) The plan after tasks: three small rows, and a task that waits as 0.12.0.
+- [`c52057f`](https://github.com/zeno-src/zeno-lang/commit/c52057f782afebb2474e26153ecbf5004e129bfe) The plan: an enum case as the key of a dict is put off.
+- [`808765f`](https://github.com/zeno-src/zeno-lang/commit/808765fd153c8c26d6335ba8690e3ae4d7e21b78) The plan: a whole clock is put off for a later version.
+- [`fd1bb3d`](https://github.com/zeno-src/zeno-lang/commit/fd1bb3dc9fd849d11a1e6fd1068e13bbaad286f1) A task that waits: the decisions, and the steps the loop holds a task function by.
+- [`6e453db`](https://github.com/zeno-src/zeno-lang/commit/6e453dbf7ff37b8616047c0124de7683df7118b7) Task functions, wait and wait until: work in progress.
+- [`0a7e480`](https://github.com/zeno-src/zeno-lang/commit/0a7e480a2d7ce0db6a44bf2ffff40a64ab0b9280) The REPL is kept out of the browser's compiler, and a check builds that compiler on each push.
+- [`ce5b903`](https://github.com/zeno-src/zeno-lang/commit/ce5b9036d77a1b084212d14225281c605741924b) A task that waits, in every build.
+- [`80cc295`](https://github.com/zeno-src/zeno-lang/commit/80cc295b9923bc569c055af2766935faa38f1b8d) A task function after review: two variables of one name are two.
+- [`903d2ad`](https://github.com/zeno-src/zeno-lang/commit/903d2adb29e9e4d9bb0714926bc379435fa97393) Four files of a trial build, committed by mistake, taken out.
+- [`935b3d6`](https://github.com/zeno-src/zeno-lang/commit/935b3d6aadfe1ee0ae2c429dc1392cedf8a57ca9) A for over the program's own range is not taken for Zeno's.
+
+### 0.13.0 to 0.15.0: packed classes, a whole clock, a strict command line
+
+*9 December 2026*
+
+- [`d9404ce`](https://github.com/zeno-src/zeno-lang/commit/d9404cec1e01d2cdebd46dbace5a780b1790224a) The plan for the layout of a class.
+- [`8d22f66`](https://github.com/zeno-src/zeno-lang/commit/8d22f66039b7dadedfe339905136086f2d71eb4b) int() of a u64 cut below the largest int raises nothing; version 0.13.0.
+- [`77d40ab`](https://github.com/zeno-src/zeno-lang/commit/77d40ab47e6843df170084eea3424c07066b7718) A whole number of any size from 1 to 63 bits, in every engine and target.
+- [`9e28272`](https://github.com/zeno-src/zeno-lang/commit/9e28272825f9e5fc568aca367e1209e60e4f43d0) packed class: a class whose bytes are promised, low first or high first.
+- [`6221ce3`](https://github.com/zeno-src/zeno-lang/commit/6221ce3df1e5f4916018ae95810c06a6c6a91d7c) A test of task functions whose lines do not depend on the speed of the machine.
+- [`78cfa19`](https://github.com/zeno-src/zeno-lang/commit/78cfa19019403455c918938bb0816049a700b8bd) A message of a task function no longer cites a decision.
+- [`bb71604`](https://github.com/zeno-src/zeno-lang/commit/bb71604642fefcc759d7b869c7fb56ec7b80ec62) A packed class's from_number after review.
+- [`5cda4bd`](https://github.com/zeno-src/zeno-lang/commit/5cda4bd1b21e3408bf992d8adeea2817e71df254) tasks.run() walks its list by index, and the loop makes nothing new.
+- [`0eb56ac`](https://github.com/zeno-src/zeno-lang/commit/0eb56ac41bd41dbc076c080cb6616c5201723146) The book for 0.10 to 0.13: the tools, tasks and task functions, sizes of any number of bits, and packed class.
+- [`2c9fbb2`](https://github.com/zeno-src/zeno-lang/commit/2c9fbb21294d4473a989e5a4bd595320c834d27f) tasks counts in whole microseconds (0.14.0), and a board may give its clock whole.
+- [`d8075f0`](https://github.com/zeno-src/zeno-lang/commit/d8075f04896055c67237e398044bfa0f04c6e7d6) The notes of 0.14.0: what is promised on a whole-clock board is the loop.
+- [`8bd4e73`](https://github.com/zeno-src/zeno-lang/commit/8bd4e73310265f7ed55cd9549d21a19010c47e7e) The command line refuses what it does not know (0.15.0), and zeno build -o names what is built.
+- [`a4ce79e`](https://github.com/zeno-src/zeno-lang/commit/a4ce79edb169c5ed8c2398a25be296ce5695e2da) The command line after review: -o never names a .zeno file, and one option is one option.
+- [`722f95a`](https://github.com/zeno-src/zeno-lang/commit/722f95a1341799a87658b23f67d01280a5a3268f) The book: samples of tasks whose lines do not hang on the speed of the machine.
+- [`e308ec2`](https://github.com/zeno-src/zeno-lang/commit/e308ec2bb5f7eb8ca86c3eb6edd5c234df08c20c) -o refuses a name ending .zeno in any case.
+- [`50ef9f7`](https://github.com/zeno-src/zeno-lang/commit/50ef9f7f122f232eae22020a6e17558609cdeb84) The book: samples of tasks whose order is set by the loop, not the clock.
+- [`885cf09`](https://github.com/zeno-src/zeno-lang/commit/885cf0980f220e9731f2e237341fe77a04ea7bd6) zeno repl: asking for the line before a statement the checker wrote overflowed in a debug build.
+- [`b35a032`](https://github.com/zeno-src/zeno-lang/commit/b35a0327adde2cbde8be821d619b26ac8f40a867) Zeno 0.15.0: the notes, the book, the README, the packages and the install pages. **This commit is Zeno 0.15.0.**
+
+## Unreleased
+
+*Not in a release yet · 1 commit · 10 December 2026*
+
+What is on `main` since 0.15.0 was released.
+
+- [`cf1b7a1`](https://github.com/zeno-src/zeno-lang/commit/cf1b7a1708eb8c51f86d2c1c8261a795d0c71cc0) The Homebrew, pacman and winget recipes for 0.15.0, with its checksums.
+
 ---
 
-This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 466 commits, up to `0d0b513` of 9 December 2026. A commit that only brings this file or its notes up to date is not listed.
+This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 518 commits, up to `cf1b7a1` of 10 December 2026. A commit that only brings this file or its notes up to date is not listed.

@@ -16,7 +16,7 @@ use crate::ast::{Arg, Expr, ExprKind, FormatPart, Place, Stmt, StmtKind};
 use crate::token::Span;
 
 /// The methods that change how many items a list has.
-pub const GROWS: &[&str] = &["append", "pop", "insert", "clear"];
+pub const GROWS: &[&str] = &["append", "extend", "pop", "insert", "clear"];
 
 /// What a call that is given the list does with it, as the checker can
 /// tell from the function called.

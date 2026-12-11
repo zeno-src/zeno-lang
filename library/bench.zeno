@@ -1,0 +1,579 @@
+# The module `bench`: the outside of the simulated board, for a test.
+#
+# A program that imports `bench` can say what an analog pin reads and
+# hold an input pin high or low, as a power supply and a switch on the
+# bench would, ask what a PWM pin was set to, as an oscilloscope would,
+# and move the clock. The clock is the bench's from the program's first
+# line: it starts at 0 and moves only when the program sleeps or waits,
+# which return at once having moved it, and by `advance`. So a control
+# loop of a hundred microseconds is tried for a second of its time in a
+# moment of the computer's, and the same every time. The bench reads
+# the pins, so the board prints no line for them (decision 78).
+#
+# Only the simulated board has a bench: a build for a board refuses
+# the import. What is here is made of built-ins under `board` and
+# `time` that only this file can call. Each raises a ValueError for a
+# pin the board does not have, as `pin()` does (decision 78.1).
+
+strict
+
+import board
+import time
+
+# Analog pin `pin` reads this from now on, as the nearest count of the
+# converter: `voltage()` gives back that step. The converter reads 0 V
+# to 3.3 V.
+function voltage(pin: int, value: V) {
+    board.bench_voltage(pin, value / 1 V)
+}
+
+# The outside holds pin `pin` high. An interrupt that watches the pin
+# counts the edge, as when the program drives it.
+function high(pin: int) {
+    board.bench_hold(pin, true)
+}
+
+# The outside holds pin `pin` low.
+function low(pin: int) {
+    board.bench_hold(pin, false)
+}
+
+# Is pin `pin` high now: what the program last drove it to, or what the
+# bench holds it at?
+function is_high(pin: int) -> bool {
+    return board.bench_level(pin)
+}
+
+# The share of the time PWM pin `pin` is on, as the program last set
+# it: 0.0 for one made and never set. A pin that is not a PWM pin has
+# none, and that is a ValueError.
+function duty(pin: int) -> float {
+    return board.bench_duty(pin)
+}
+
+# The frequency PWM pin `pin` was made with.
+function frequency(pin: int) -> Hz {
+    return board.bench_hertz(pin) * 1 Hz
+}
+
+# The clock moves on by `by`, rounded up to a whole microsecond as a
+# sleep is. Every task, ticker and `time.now()` sees it. A time below
+# zero is a ValueError: the clock only goes forward.
+function advance(by: ms) {
+    time.bench_advance(by / 1 ms)
+}
+
+# How many times the board's watchdog bit since this was last asked: 0
+# when it was fed in time, or was never started. With the bench a bite
+# does not end the program: the bench counts it, and the watchdog's time
+# begins again at that moment, as in a board that started again. The
+# clock moving past several of its times is a bite for each.
+function watchdog_bites() -> int {
+    return board.bench_watchdog_bites()
+}
+
+# What the bench set is undone: every analog pin reads by its level
+# again, and the levels it held are let go, staying where they are as a
+# pin nothing drives does. The clock is not moved back, and nothing the
+# program itself set is touched.
+function reset() {
+    board.bench_reset()
+}
+
+# ------------------------------------------------------------ I2C devices
+#
+# With the bench in use, the bench is the whole of every I2C bus: each
+# call of a bus in the program, in every file, is made a call of one of
+# the functions below where it is written (decision 81.3). A place with
+# no device of the bench does not answer, as on the simulated board.
+#
+# A device keeps its place for the program's life, as a task does: with
+# no collector nothing at the top of a file is let go while the program
+# may still reach it. `i2c_device` and `i2c_function` again for the same
+# place set what it holds, and `reset()` takes every device off.
+
+# A device of bytes in a row: the first byte the program writes to it
+# says where in the row it is, and the rest are stored from there on.
+# A read gives the bytes from where it is. Each byte stored or read
+# moves it one on, and past the last byte it goes round to the first,
+# as many sensors and memories do.
+private class Registers {
+    bus: int
+    address: int
+    on: bool
+    bytes: list[u8]
+    position: int
+}
+
+# A device that is a function of the test.
+private class Responder {
+    bus: int
+    address: int
+    on: bool
+    respond: function(list[u8], int) -> list[u8] or none
+}
+
+private let devices: list[Registers] = []
+private let responders: list[Responder] = []
+
+# The place of the device of bytes at this address of this bus, on or
+# off; -1 when there has never been one.
+private function registers_at(bus: int, address: int) -> int {
+    for at in range(len(devices)) {
+        if devices[at].bus == bus and devices[at].address == address {
+            return at
+        }
+    }
+    return -1
+}
+
+# The newest function at this place: one set again is a new one, and
+# the one before is kept, off, as nothing at the top is let go.
+private function responder_at(bus: int, address: int) -> int {
+    var at = len(responders) - 1
+    while at >= 0 {
+        if responders[at].bus == bus and responders[at].address == address {
+            return at
+        }
+        at -= 1
+    }
+    return -1
+}
+
+# The bus and the address are checked as the bus checks them, and
+# whatever was at that place is taken off.
+private function place(bus: int, address: int) {
+    board.i2c(bus, 100 kHz)
+    board.bench_i2c_check(address, 0)
+    let held = registers_at(bus, address)
+    if held >= 0 {
+        devices[held].on = false
+    }
+    let responder = responder_at(bus, address)
+    if responder >= 0 {
+        responders[responder].on = false
+    }
+}
+
+# Puts a device at `address` on bus `bus` that holds a copy of these
+# bytes, at the first of them. A device of no bytes is a ValueError.
+function i2c_device(bus: int, address: int, registers: list[u8]) {
+    place(bus, address)
+    if len(registers) == 0 {
+        board.bench_i2c_wrong(3, bus, address, 0, 0)
+    }
+    var at = registers_at(bus, address)
+    if at < 0 {
+        devices.append(Registers(bus=bus, address=address, on=true, bytes=[], position=0))
+        at = len(devices) - 1
+    }
+    devices[at].bytes.clear()
+    for byte in registers {
+        devices[at].bytes.append(byte)
+    }
+    devices[at].position = 0
+    devices[at].on = true
+}
+
+# Puts a device at `address` on bus `bus` that is `respond`: it is
+# called once for each transfer with the bytes the program sent (`[]`
+# when none) and how many it asks for, and gives exactly that many, or
+# `none` for no answer. A write and `answers` ask for 0, so `[]` answers
+# them. Another count is a ValueError.
+function i2c_function(bus: int, address: int, respond: take function(list[u8], int) -> list[u8] or none) {
+    place(bus, address)
+    responders.append(Responder(bus=bus, address=address, on=true, respond=respond))
+}
+
+# A copy of the bytes the device at `address` on bus `bus` holds now.
+# A place with no device, or a device that is a function, is a
+# ValueError.
+function i2c_registers(bus: int, address: int) -> list[u8] {
+    board.i2c(bus, 100 kHz)
+    board.bench_i2c_check(address, 0)
+    let at = registers_at(bus, address)
+    if at >= 0 and devices[at].on {
+        let copy: list[u8] = []
+        for byte in devices[at].bytes {
+            copy.append(byte)
+        }
+        return copy
+    }
+    let responder = responder_at(bus, address)
+    if responder >= 0 and responders[responder].on {
+        board.bench_i2c_wrong(1, bus, address, 0, 0)
+    } else {
+        board.bench_i2c_wrong(2, bus, address, 0, 0)
+    }
+    return []
+}
+
+# One transfer: `sent` to the device, then `count` bytes from it. `none`
+# when nothing at that place answers.
+private function transfer(bus: int, address: int, sent: list[u8], count: int) -> list[u8] or none {
+    let at = registers_at(bus, address)
+    if at >= 0 and devices[at].on {
+        let size = len(devices[at].bytes)
+        for step in range(len(sent)) {
+            if step == 0 {
+                devices[at].position = int(sent[0]) % size
+            } else {
+                devices[at].bytes[devices[at].position] = sent[step]
+                devices[at].position = (devices[at].position + 1) % size
+            }
+        }
+        let got: list[u8] = []
+        for step in range(count) {
+            got.append(devices[at].bytes[devices[at].position])
+            devices[at].position = (devices[at].position + 1) % size
+        }
+        return got
+    }
+    let responder = responder_at(bus, address)
+    if responder >= 0 and responders[responder].on {
+        let got = responders[responder].respond(sent, count)
+        if got is not none and len(got) != count {
+            board.bench_i2c_wrong(0, bus, address, len(got), count)
+        }
+        return got
+    }
+    return none
+}
+
+# What `bus.write(address, bytes)` is made with the bench in use.
+function i2c_write(bus: I2C, address: int, bytes: list[u8]) -> bool {
+    board.bench_i2c_check(address, 0)
+    return transfer(bus.number, address, bytes, 0) is not none
+}
+
+# What `bus.read(address, count)` is made.
+function i2c_read(bus: I2C, address: int, count: int) -> list[u8] or none {
+    board.bench_i2c_check(address, count)
+    return transfer(bus.number, address, [], count)
+}
+
+# What `bus.write_read(address, bytes, count)` is made: one transfer,
+# as a device sees a repeated start.
+function i2c_write_read(bus: I2C, address: int, bytes: list[u8], count: int) -> list[u8] or none {
+    board.bench_i2c_check(address, count)
+    return transfer(bus.number, address, bytes, count)
+}
+
+# What `bus.answers(address)` is made. It moves nothing in the device.
+function i2c_answers(bus: I2C, address: int) -> bool {
+    board.bench_i2c_check(address, 0)
+    return transfer(bus.number, address, [], 0) is not none
+}
+
+# What `bench.reset()` is made in a program with an I2C bus: the pins,
+# and every device taken off.
+function i2c_reset() {
+    reset()
+    for device in devices {
+        device.on = false
+    }
+    for responder in responders {
+        responder.on = false
+    }
+}
+
+# ------------------------------------------------------------ SPI devices
+#
+# With the bench in use, the bench is the whole of every SPI bus as it
+# is of every I2C bus: each call of a bus in the program is made a call
+# of one of the functions below where it is written. A device is a
+# function of the test, on a bus and a select pin, and hears only while
+# the program holds that pin low, as a chip does. With no device
+# selected every byte back is 255, as on the simulated board.
+
+# A device that is a function of the test.
+private class Listener {
+    bus: int
+    select: int
+    on: bool
+    called: bool
+    seen: int
+    respond: function(list[u8], bool) -> list[u8]
+}
+
+private let listeners: list[Listener] = []
+
+# Puts a device on bus `bus` whose select is pin `select`: `respond` is
+# called once for each transfer while that pin is low, with the bytes
+# the program sent (255s for a read) and whether this is the first
+# transfer since the pin went low, and gives exactly as many bytes back.
+# Another count is a ValueError, and so are two devices selected at
+# once. Setting the same bus and pin again gives the new function.
+function spi_function(bus: int, select: int, respond: take function(list[u8], bool) -> list[u8]) {
+    board.spi(bus, 1 MHz)
+    board.bench_level(select)
+    for at in range(len(listeners)) {
+        if listeners[at].bus == bus and listeners[at].select == select {
+            listeners[at].on = false
+        }
+    }
+    listeners.append(Listener(bus=bus, select=select, on=true, called=false, seen=0, respond=respond))
+}
+
+# One transfer of `sent` on bus `bus`: what the selected device gives
+# back, or 255s when none is selected.
+private function exchange(bus: int, sent: list[u8]) -> list[u8] {
+    var chosen = -1
+    for at in range(len(listeners)) {
+        if listeners[at].on and listeners[at].bus == bus and not board.bench_level(listeners[at].select) {
+            if chosen >= 0 {
+                board.bench_spi_wrong(1, bus, listeners[chosen].select, listeners[at].select, 0)
+            }
+            chosen = at
+        }
+    }
+    if chosen < 0 {
+        let back: list[u8] = []
+        for step in range(len(sent)) {
+            back.append(255)
+        }
+        return back
+    }
+    let rises = board.bench_rises(listeners[chosen].select)
+    let first = not listeners[chosen].called or listeners[chosen].seen != rises
+    listeners[chosen].called = true
+    listeners[chosen].seen = rises
+    let back = listeners[chosen].respond(sent, first)
+    if len(back) != len(sent) {
+        board.bench_spi_wrong(0, bus, listeners[chosen].select, len(back), len(sent))
+    }
+    return back
+}
+
+# What `bus.transfer(bytes)` is made with the bench in use.
+function spi_transfer(bus: SPI, bytes: list[u8]) -> list[u8] {
+    return exchange(bus.number, bytes)
+}
+
+# What `bus.write(bytes)` is made: the bytes back are dropped.
+function spi_write(bus: SPI, bytes: list[u8]) {
+    exchange(bus.number, bytes)
+}
+
+# What `bus.read(count)` is made: `count` bytes of 255 are sent.
+function spi_read(bus: SPI, count: int) -> list[u8] {
+    board.bench_spi_check(count)
+    let sent: list[u8] = []
+    for step in range(count) {
+        sent.append(255)
+    }
+    return exchange(bus.number, sent)
+}
+
+# What `bench.reset()` is made in a program with an SPI bus: the pins,
+# and every device taken off.
+function spi_reset() {
+    reset()
+    for listener in listeners {
+        listener.on = false
+    }
+}
+
+# What `bench.reset()` is made in a program with both buses.
+function buses_reset() {
+    i2c_reset()
+    for listener in listeners {
+        listener.on = false
+    }
+}
+
+# ------------------------------------------------------------ Serial ports
+#
+# With the bench in use, each call of a serial port in the program is
+# made a call of one of the functions below where it is written, as a
+# bus's is (decision 86.2). A port the bench has not touched is what it
+# was: each function calls the port itself. A port the bench has given a
+# function or bytes is the bench's until `reset()`: what is written goes
+# to the function, and what arrives is what the function gave back and
+# what `serial_receive` sent, in the order they came.
+
+# The bench's end of one port.
+private class End {
+    number: int
+    on: bool
+    # Where the function is in `answerers`, or -1 when there is none.
+    answerer: int
+    # Is the function answering a write now?
+    responding: bool
+    # The bytes that arrived, and how many of them are read.
+    pending: list[u8]
+    read: int
+}
+
+# A function of the test at the other end of a port. One set again is a
+# new one, and the one before is kept, as nothing at the top is let go.
+private class Answerer {
+    respond: function(list[u8]) -> list[u8]
+}
+
+private let ends: list[End] = []
+private let answerers: list[Answerer] = []
+
+# The place of the end of port `number`, on or off; -1 when there has
+# never been one.
+private function end_at(number: int) -> int {
+    for at in range(len(ends)) {
+        if ends[at].number == number {
+            return at
+        }
+    }
+    return -1
+}
+
+# The end of port `number`, made the bench's if it was not. The number is
+# checked as `serial` checks it.
+private function claim(number: int) -> int {
+    board.serial(number, 9600 baud)
+    var at = end_at(number)
+    if at < 0 {
+        ends.append(End(number=number, on=false, answerer=-1, responding=false, pending=[], read=0))
+        at = len(ends) - 1
+    }
+    if not ends[at].on {
+        ends[at].on = true
+        ends[at].answerer = -1
+        ends[at].responding = false
+        ends[at].pending.clear()
+        ends[at].read = 0
+    }
+    return at
+}
+
+# The other end of serial port `port` is `respond`: it is called once
+# for each `write` or `write_bytes` on the port, with the bytes written,
+# and the bytes it gives back arrive on the port. `[]` is silence.
+# Setting it again gives the new function.
+function serial_function(port: int, respond: take function(list[u8]) -> list[u8]) {
+    let at = claim(port)
+    answerers.append(Answerer(respond=respond))
+    ends[at].answerer = len(answerers) - 1
+}
+
+# These bytes arrive on serial port `port` now, after any that arrived
+# before and are not read yet.
+function serial_receive(port: int, bytes: list[u8]) {
+    let at = claim(port)
+    for byte in bytes {
+        ends[at].pending.append(byte)
+    }
+}
+
+# The bench's end of this port, or -1 when the port is its own.
+private function bench_end(port: Serial) -> int {
+    let at = end_at(port.number)
+    if at >= 0 and ends[at].on {
+        return at
+    }
+    return -1
+}
+
+# The bytes written to the bench's end: its function is given them, and
+# what it gives back arrives. A write to the same port from inside the
+# function is a ValueError: it would answer itself for ever.
+private function answer(at: int, sent: list[u8]) {
+    if ends[at].responding {
+        board.bench_serial_wrong(0, ends[at].number)
+    }
+    let who = ends[at].answerer
+    if who < 0 {
+        return
+    }
+    ends[at].responding = true
+    let back = answerers[who].respond(sent)
+    ends[at].responding = false
+    for byte in back {
+        ends[at].pending.append(byte)
+    }
+}
+
+# What `port.write(text)` is made with the bench in use.
+function serial_write(port: Serial, text: str) {
+    let at = bench_end(port)
+    if at < 0 {
+        port.write(text)
+        return
+    }
+    answer(at, text.bytes())
+}
+
+# What `port.write_bytes(bytes)` is made.
+function serial_write_bytes(port: Serial, bytes: list[u8]) {
+    let at = bench_end(port)
+    if at < 0 {
+        port.write_bytes(bytes)
+        return
+    }
+    answer(at, bytes)
+}
+
+# What `port.read_byte()` is made. With nothing to read it would wait for
+# ever, since only the test could send more and the test is the one
+# waiting: that is a ValueError.
+function serial_read_byte(port: Serial) -> u8 or none {
+    let at = bench_end(port)
+    if at < 0 {
+        return port.read_byte()
+    }
+    if ends[at].read == len(ends[at].pending) {
+        board.bench_serial_wrong(1, port.number)
+    }
+    let byte = ends[at].pending[ends[at].read]
+    ends[at].read += 1
+    if ends[at].read == len(ends[at].pending) {
+        ends[at].pending.clear()
+        ends[at].read = 0
+    }
+    return byte
+}
+
+# What `port.has_byte()` is made.
+function serial_has_byte(port: Serial) -> bool {
+    let at = bench_end(port)
+    if at < 0 {
+        return port.has_byte()
+    }
+    return ends[at].read < len(ends[at].pending)
+}
+
+# What `port.ended()` is made: a wire has no end.
+function serial_ended(port: Serial) -> bool {
+    let at = bench_end(port)
+    if at < 0 {
+        return port.ended()
+    }
+    return false
+}
+
+# Every port is its own again.
+private function serial_off() {
+    for end in ends {
+        end.on = false
+    }
+}
+
+# What `bench.reset()` is made in a program with a serial port, and with
+# a port and a bus, or both buses.
+function serial_reset() {
+    reset()
+    serial_off()
+}
+
+function i2c_serial_reset() {
+    i2c_reset()
+    serial_off()
+}
+
+function spi_serial_reset() {
+    spi_reset()
+    serial_off()
+}
+
+function buses_serial_reset() {
+    buses_reset()
+    serial_off()
+}

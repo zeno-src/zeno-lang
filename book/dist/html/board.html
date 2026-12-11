@@ -95,7 +95,7 @@
 <header class="bar">
   <button class="menu" aria-label="Contents" onclick="document.body.classList.toggle('open')">☰</button>
   <a class="brand" href="index.html">The Zeno Book</a>
-  <span class="version">Zeno 0.15</span>
+  <span class="version">Zeno 0.28</span>
   <a class="site" href="https://zeno-lang.org">zeno-lang.org</a>
 </header>
 <div class="layout">
@@ -769,7 +769,8 @@ waiting</td>
 come any more. On a board that is never; on a computer it is the end of
 what was typed, because there every serial port is the terminal itself,
 as a serial monitor is. A program that must not wait asks
-<code>has_byte</code> first.</p>
+<code>has_byte</code> first, which never waits: on a computer too it is
+<code>false</code> until a byte has come (new in 0.16).</p>
 <div class="sourceCode" id="cb22" data-language="Zeno"
 style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="kw">from</span> board <span class="kw">import</span> serial</span>
 <span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a></span>

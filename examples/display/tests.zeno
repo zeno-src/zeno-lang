@@ -1,0 +1,107 @@
+# The display's driver against a display of the bench: enough of an
+# SSD0323 for the driver's own commands. While the data line, pin 23, is
+# low the bytes are a command and its numbers; while it is high they are
+# points, two to a byte, put in the window the commands chose.
+#
+#     zeno test examples/display
+from board import pin
+import bench
+import display
+
+# The glass: 64 bytes a row, 64 rows.
+let glass: list[u8] = [u8(0)] * (64 * 64)
+# The window the next points go to, and where in it they are.
+var first_column = 0
+var last_column = 63
+var first_row = 0
+var last_row = 63
+var column = 0
+var row = 0
+var commands = 0
+
+function listen(sent: list[u8], first: bool) -> list[u8] {
+    if bench.is_high(23) {
+        for byte in sent {
+            glass[row * 64 + column] = byte
+            column += 1
+            if column > last_column {
+                column = first_column
+                row += 1
+                if row > last_row {
+                    row = first_row
+                }
+            }
+        }
+    } else {
+        commands += 1
+        if sent[0] == 0x15 {
+            first_column = sent[1]
+            last_column = sent[2]
+            column = first_column
+        }
+        if sent[0] == 0x75 {
+            first_row = sent[1]
+            last_row = sent[2]
+            row = first_row
+        }
+    }
+    var back: list[u8] = []
+    for byte in sent {
+        back.append(255)
+    }
+    return back
+}
+
+# The level of a point on the glass.
+function level(x: int, y: int) -> int {
+    let byte = glass[y * 64 + x // 2]
+    if x % 2 == 0 {
+        return byte >> 4
+    }
+    return byte & 0x0F
+}
+
+function screen() -> display.Display {
+    bench.reset()
+    for at in range(len(glass)) {
+        glass[at] = 0
+    }
+    commands = 0
+    bench.spi_function(0, 3, listen)
+    return display.start(0, pin(3), pin(23))
+}
+
+test "the display is started with commands alone" {
+    let s = screen()
+    assert commands == 18
+    assert level(0, 0) == 0
+}
+
+test "a character of the small font" {
+    let s = screen()
+    let small = display.small()
+    # `!` is the second character: its third column is lit but for row 5.
+    let after = display.text(s, small, 0, 0, "!", 15)
+    assert after == 6
+    display.show(s, 0, 8)
+    for y in range(7) {
+        assert level(2, y) == 15 or y == 5, f"row {y}"
+        assert level(1, y) == 0
+    }
+    assert level(2, 5) == 0
+}
+
+test "the glass is the frame where it was shown" {
+    let s = screen()
+    let big = display.big()
+    display.text(s, big, 8, 20, "12.50", 15)
+    display.box(s, 0, 40, 128, 2, 7)
+    display.show(s, 16, 48)
+    for y in range(16, 48) {
+        for x in range(128) {
+            let at = y * 64 + x // 2
+            assert glass[at] == s.frame[at], f"point {x}, {y}"
+        }
+    }
+    assert level(5, 40) == 7 and level(5, 39) == 0
+}

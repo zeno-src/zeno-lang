@@ -95,7 +95,7 @@
 <header class="bar">
   <button class="menu" aria-label="Contents" onclick="document.body.classList.toggle('open')">☰</button>
   <a class="brand" href="index.html">The Zeno Book</a>
-  <span class="version">Zeno 0.15</span>
+  <span class="version">Zeno 0.28</span>
   <a class="site" href="https://zeno-lang.org">zeno-lang.org</a>
 </header>
 <div class="layout">
@@ -472,7 +472,7 @@ error: this `inline c` block has no function `step` that Zeno can call. It has: 
 20 | print(frame.step(1))
    |       ^
 
-3 errors found. Nothing was run.</code></pre>
+3 errors found.</code></pre>
 <p>Values go across as they do for <code>c.library</code>: a whole
 number is checked to fit the type the function takes, a list is lent for
 a pointer and copied back unless the pointer is to <code>const</code>,

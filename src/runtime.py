@@ -538,7 +538,7 @@ UNITS = {
     "Hz": ("frequency", 1.0), "kHz": ("frequency", 1e3), "MHz": ("frequency", 1e6),
     "uV": ("voltage", 1.0), "mV": ("voltage", 1e3), "V": ("voltage", 1e6), "kV": ("voltage", 1e9),
     "uA": ("current", 1.0), "mA": ("current", 1e3), "A": ("current", 1e6),
-    "ohm": ("resistance", 1.0), "kohm": ("resistance", 1e3), "Mohm": ("resistance", 1e6),
+    "mohm": ("resistance", 1e-3), "ohm": ("resistance", 1.0), "kohm": ("resistance", 1e3), "Mohm": ("resistance", 1e6),
     "mW": ("power", 1.0), "W": ("power", 1e3), "kW": ("power", 1e6),
     "J": ("energy", 1.0), "Wh": ("energy", 3600.0), "kWh": ("energy", 3600e3),
     "degC": ("temperature in Celsius", 1.0), "K": ("temperature in kelvin", 1.0),
@@ -1538,8 +1538,8 @@ def _slice(args, length, what, line):
     return frm, to
 
 
-_STR_METHODS = ("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code")
-_LIST_METHODS = ("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join")
+_STR_METHODS = ("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes")
+_LIST_METHODS = ("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put")
 _DICT_METHODS = ("get", "pop", "keys", "values", "clear")
 
 
@@ -1611,6 +1611,10 @@ def _call_method_of(receiver, name, args, line):
             if len(s) != 1:
                 _raise("ValueError", "`code` needs a str of exactly one character, and this one has " + str(len(s)), line)
             return ord(s)
+        # The text as UTF-8, a new list of bytes (84.3).
+        if name == "bytes":
+            _arity(name, args, 0, 0, line)
+            return list(s.encode("utf-8"))
         fatal("a str has no method `" + name + "`", line)
     if t is dict:
         d = receiver
@@ -1656,6 +1660,15 @@ def _call_method_of(receiver, name, args, line):
             if at < 0 or at > len(xs):
                 _raise("IndexError", "cannot insert at " + str(at) + " in a list of length " + str(len(xs)), line)
             xs.insert(at, args[1])
+            return None
+        if name == "put":
+            # The items of a list over these, from a position (85.1).
+            _arity(name, args, 2, 2, line)
+            at = _whole(name, args[0], line)
+            ys = list(args[1])
+            if at < 0 or at + len(ys) > len(xs):
+                _raise("IndexError", "put " + str(at) + " to " + str(at + len(ys)) + " is out of range for a list of length " + str(len(xs)), line)
+            xs[at:at + len(ys)] = ys
             return None
         if name == "reverse":
             _arity(name, args, 0, 0, line)
@@ -2093,6 +2106,26 @@ def _b_u64(args, line):
             _raise("OverflowError", str(v) + " does not fit in a u64 (0 to 18446744073709551615)", line)
         return U64(v)
     _wrong_type("u64", "a whole number", v, line)
+
+
+def _b_str_from_bytes(args, line):
+    """`str.from_bytes(bytes)`: the text those bytes are in UTF-8, or None
+    where `files.read` would say they are not text (84.3)."""
+    _arity("str.from_bytes", args, 1, 1, line)
+    items = args[0]
+    if type(items) is not list:
+        _wrong_type("str.from_bytes", "a list[u8]", items, line)
+    for n in items:
+        if type(n) is not int:
+            _wrong_type("str.from_bytes", "a list[u8]", n, line)
+        if n < 0 or n > 255:
+            _raise("ValueError", str(n) + " is not a byte: a byte is a number from 0 to 255", line)
+    if 0 in items:
+        return None
+    try:
+        return bytes(items).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def _b_u64_bits(args, line):
@@ -2570,6 +2603,7 @@ BUILTINS = {
     "f32": _b_f32,
     "u64": _b_u64,
     "u64..of": _b_u64_bits,
+    "str..from_bytes": _b_str_from_bytes,
     "u64..add": _u64_wrapping("+"),
     "u64..sub": _u64_wrapping("-"),
     "u64..mul": _u64_wrapping("*"),

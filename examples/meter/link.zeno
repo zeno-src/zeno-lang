@@ -1,0 +1,134 @@
+# The exchange of a Modbus RTU master with one meter on serial port 1:
+# a request is sent, and the reply is waited for, whole or for 50 ms,
+# and judged. `main.zeno` asks; `tests.zeno` plays the meter on the bench.
+#
+# The bytes that come are gathered by a task of their own, `listen`, and
+# the request is sent and waited for by another, `exchanges`, so that
+# the one who asks only says what to ask (`ask`) and waits until it is
+# no longer `asking`: a reply is taken however its bytes come, all at
+# once, one by one, or never.
+import tasks
+import time
+from board import serial
+
+enum Outcome {
+    Answered
+    Silent
+    Broken
+    Refused
+}
+
+packed class Ask high first {
+    station: u8
+    code: u8
+    start: u16
+    count: u16
+}
+
+let station = 7
+let line = serial(1, 19200 baud)
+# What has come of the reply.
+let reply: list[u8] = []
+# The request under way, and how it ended.
+let request: list[u8] = []
+var asking = false
+var outcome = Outcome.Silent
+var silent = 0
+var broken = 0
+var refused = 0
+
+# The check of Modbus RTU: CRC-16 with the polynomial 0xA001, low byte
+# first on the wire.
+function crc16(bytes: list[u8]) -> u16 {
+    var crc = 0xFFFF
+    for byte in bytes {
+        crc = crc ^ byte
+        for bit in range(8) {
+            if crc & 1 == 1 {
+                crc = (crc >> 1) ^ 0xA001
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    return u16(crc)
+}
+
+function send(body: list[u8]) {
+    let crc = crc16(body)
+    var out = body.slice(0)
+    out.extend([crc & 0xFF, crc >> 8])
+    reply.clear()
+    line.write_bytes(out)
+}
+
+# How long the reply is, once enough of it has come to know: 0 before.
+function wanted(bytes: list[u8]) -> int {
+    if len(bytes) < 2 {
+        return 0
+    }
+    if bytes[1] & 0x80 != 0 {
+        return 5
+    }
+    if bytes[1] == 6 {
+        return 8
+    }
+    if len(bytes) < 3 {
+        return 0
+    }
+    return 5 + bytes[2]
+}
+
+function whole(bytes: list[u8]) -> bool {
+    return wanted(bytes) > 0 and len(bytes) >= wanted(bytes)
+}
+
+function judge(bytes: list[u8], code: int) -> Outcome {
+    if not whole(bytes) {
+        silent += 1
+        return Outcome.Silent
+    }
+    let size = wanted(bytes)
+    let crc = crc16(bytes.slice(0, size - 2))
+    if bytes[size - 2] != crc & 0xFF or bytes[size - 1] != crc >> 8 or bytes[0] != station {
+        broken += 1
+        return Outcome.Broken
+    }
+    if bytes[1] != code {
+        refused += 1
+        return Outcome.Refused
+    }
+    return Outcome.Answered
+}
+
+# Gathers every byte that comes on the line.
+task function listen() {
+    while true {
+        wait until line.has_byte()
+        let byte = line.read_byte()
+        if byte is not none {
+            reply.append(byte)
+        }
+    }
+}
+
+# Sends what `ask` left, and waits for the whole reply or for 50 ms.
+task function exchanges() {
+    while true {
+        wait until asking
+        send(request)
+        let sent = time.now()
+        wait until whole(reply) or time.now() - sent > 50 ms
+        outcome = judge(reply, request[1])
+        asking = false
+    }
+}
+
+# Asks the meter: `code` 3 reads `count` registers from `start`, and 6
+# writes `count` into register `start`. Wait until `asking` is false,
+# and `outcome` says how it went; `reply` holds what came.
+function ask(code: int, start: int, count: int) {
+    request.clear()
+    request.extend(Ask(station=u8(station), code=u8(code), start=u16(start), count=u16(count)).bytes())
+    asking = true
+}

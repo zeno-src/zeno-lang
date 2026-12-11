@@ -25,12 +25,12 @@ pub const ERROR_TYPES: &[&str] =
     &["Error", "ValueError", "IndexError", "KeyError", "ZeroDivisionError", "OverflowError", "FileError"];
 
 /// The end of the message for an `import` of a module there is not.
-pub const MODULES: &str = "So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `order`";
+pub const MODULES: &str = "So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench` and `order`";
 
 /// True for the name of a module that comes with Zeno. Any other module
 /// is a file of the program: see `modules.rs`.
 pub fn comes_with_zeno(name: &str) -> bool {
-    matches!(name, "math" | "time" | "board" | "files" | "program" | "json" | "web" | "python" | "node" | "java" | "random" | "ruby" | "php" | "lua" | "csharp" | "c" | "tasks" | "order")
+    matches!(name, "math" | "time" | "board" | "files" | "program" | "json" | "web" | "python" | "node" | "java" | "random" | "ruby" | "php" | "lua" | "csharp" | "c" | "tasks" | "bench" | "order")
 }
 
 /// True for a module that came with Zeno after programs could already
@@ -53,6 +53,7 @@ pub fn all() -> Vec<(&'static str, Value)> {
         Builtin { name: "f32", call: f32_of },
         Builtin { name: "u64", call: u64_of },
         Builtin { name: "u64..of", call: u64_bits },
+        Builtin { name: "str..from_bytes", call: str_from_bytes },
         Builtin { name: "u64..add", call: u64_wrapping::<0> },
         Builtin { name: "u64..sub", call: u64_wrapping::<1> },
         Builtin { name: "u64..mul", call: u64_wrapping::<2> },
@@ -135,11 +136,36 @@ fn input(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         if let Some(question) = args.first() {
             machine.write(text("input", question, span)?);
         }
-        Ok(match machine.outside().line() {
+        let line = machine.outside().line();
+        // A read that waits is looked at when it returns (88.2).
+        watchdog_look(machine, 0, span)?;
+        Ok(match line {
             Some(line) => Value::str(line),
             None => Value::None,
         })
     }
+}
+
+/// The simulated board looks at its watchdog when the program sleeps,
+/// waits or feeds it (decision 88.2): if it bites within the next
+/// `micros`, the board sleeps up to that moment and bites. It would start
+/// again; it has one life, so it says so, and the program ends with 1.
+fn watchdog_look(machine: &mut dyn Machine, micros: i64, span: Span) -> std::result::Result<(), crate::value::Control> {
+    let Some(left) = board::watchdog_bites_within(micros) else {
+        return Ok(());
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if left > 0 {
+        std::thread::sleep(std::time::Duration::from_micros(left as u64));
+    }
+    let time = Value::Quantity(board::watchdog_time() as f64 / 1000.0, Rc::from("ms")).to_string();
+    machine.write_line(&format!(
+        "watchdog: not fed for {time}, so the board would start again. The simulated board has one life, so the program ends here"
+    ));
+    // In `zeno test` the next test goes on in the same program: its time
+    // begins again, so one bite fails one test.
+    board::watchdog_feed();
+    Err(crate::value::bitten_at(&time, span))
 }
 
 /// `program.arguments()`: the words the program was started with, after
@@ -521,6 +547,18 @@ fn u64_of(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 /// `u64.wrap(n)`, which the checker names `u64..of`: the 64 bits of an
 /// int read as a u64, so -1 is the largest (decision 42.6). A u64 written
 /// out past the largest int comes here as the int with its bits.
+/// `str.from_bytes(bytes)`, which the checker names `str..from_bytes`:
+/// the text those bytes are in UTF-8, or `none` where `files.read` would
+/// say a file of them does not hold text (decision 84.3).
+fn str_from_bytes(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("str.from_bytes", &args, 1, 1, span)?;
+    let bytes = byte_list("str.from_bytes", &args[0], span)?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => Value::str(text),
+        _ => Value::None,
+    })
+}
+
 fn u64_bits(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("u64.wrap", &args, 1, 1, span)?;
     match &args[0] {
@@ -906,9 +944,9 @@ fn strip(text: &str) -> &str {
 }
 
 const STR_METHODS: &[&str] =
-    &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
+    &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
-    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join",
+    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -929,7 +967,11 @@ pub fn has_method(receiver: &Value, name: &str) -> bool {
         Value::Pin(_) => PIN_METHODS.contains(&name),
         Value::InputPin(_) => matches!(name, "is_high" | "is_low" | "interrupt"),
         Value::Interrupt(_) => name == "wait" || name == "edges",
-        Value::Serial(_) => matches!(name, "write" | "write_bytes" | "read_byte" | "has_byte"),
+        Value::Serial(_) => matches!(name, "write" | "write_bytes" | "read_byte" | "has_byte" | "ended"),
+        Value::I2C(_) => matches!(name, "write" | "read" | "write_read" | "answers"),
+        Value::SPI(_) => matches!(name, "transfer" | "write" | "read"),
+        Value::Storage(_) => matches!(name, "read" | "write" | "erase"),
+        Value::Watchdog => name == "feed",
         Value::AnalogPin(_) => name == "voltage" || name == "count",
         Value::PwmPin(_) => name == "duty" || name == "pulse",
         Value::Ticker(..) => matches!(name, "wait" | "ticks" | "restart"),
@@ -1161,6 +1203,11 @@ pub fn call_method(
                     ),
                 }
             }
+            // The text as UTF-8, a new list of bytes (84.3).
+            "bytes" => {
+                arity(name, &args, 0, 0, span)?;
+                Ok(Value::list(this.bytes().map(|byte| Value::Int(i64::from(byte))).collect()))
+            }
             _ => fatal(format!("a str has no method `{name}`"), span),
         },
         Value::Dict(dict) => match name {
@@ -1228,6 +1275,28 @@ pub fn call_method(
                     );
                 }
                 items.borrow_mut().insert(at as usize, args.remove(1));
+                Ok(Value::None)
+            }
+            // `block.put(32, entry)`: the items of `entry` written over
+            // the items of `block` from position 32. Nothing changes length,
+            // and nothing is written unless all of them fit. The items are
+            // read first, so a list put into itself is as if copied (85.1).
+            "put" => {
+                arity(name, &args, 2, 2, span)?;
+                let at = whole(name, &args[0], span)?;
+                let given: Vec<Value> = match &args[1] {
+                    Value::List(given) => given.borrow().clone(),
+                    other => return wrong_type(name, "a list", other, span),
+                };
+                let len = items.borrow().len();
+                let to = at.saturating_add(given.len() as i64);
+                if at < 0 || to > len as i64 {
+                    return raise("IndexError", format!("put {at} to {to} is out of range for a list of length {len}"), span);
+                }
+                let mut held = items.borrow_mut();
+                for (step, item) in given.into_iter().enumerate() {
+                    held[at as usize + step] = item;
+                }
                 Ok(Value::None)
             }
             "reverse" => {
@@ -1397,19 +1466,148 @@ pub fn call_method(
             "write_bytes" => {
                 arity(name, &args, 1, 1, span)?;
                 let bytes = byte_list("write_bytes", &args[0], span)?;
-                machine.write(&String::from_utf8_lossy(&bytes));
+                machine.write_bytes(&bytes);
                 Ok(Value::None)
             }
             "read_byte" => {
                 arity(name, &args, 0, 0, span)?;
-                Ok(machine.outside().byte().map_or(Value::None, |byte| Value::Int(i64::from(byte))))
+                let byte = machine.outside().byte();
+                watchdog_look(machine, 0, span)?;
+                Ok(byte.map_or(Value::None, |byte| Value::Int(i64::from(byte))))
             }
             "has_byte" => {
                 arity(name, &args, 0, 0, span)?;
                 Ok(Value::Bool(machine.outside().has_byte()))
             }
+            "ended" => {
+                arity(name, &args, 0, 0, span)?;
+                Ok(Value::Bool(machine.outside().ended()))
+            }
             _ => fatal(format!("a serial port has no method `{name}`"), span),
         },
+        // An I2C bus of the simulated board (decision 81): nothing is on
+        // it, so no device answers, and each transfer is a line.
+        Value::I2C(value) => {
+            let value = *value;
+            let bus = value & 255;
+            let takes = match name {
+                "write" | "read" => 2,
+                "write_read" => 3,
+                _ => 1,
+            };
+            arity(name, &args, takes, takes, span)?;
+            let Value::Int(address) = args[0] else { return wrong_type(name, "an int", &args[0], span) };
+            i2c_address(address, span)?;
+            let sent = match name {
+                "write" | "write_read" => Some(byte_list(name, &args[1], span)?),
+                _ => None,
+            };
+            let reads = matches!(name, "read" | "write_read");
+            if reads {
+                let Value::Int(count) = args[takes - 1] else { return wrong_type(name, "an int", &args[takes - 1], span) };
+                i2c_count(count, span)?;
+            }
+            let now = machine.board().bus_use(false, value);
+            if !crate::board::bench_on() {
+                if let Some(line) = now {
+                    machine.write_line(&line);
+                }
+                machine.write_line(&crate::board::i2c_line(bus, address, sent.as_deref(), reads, None));
+            }
+            Ok(if reads { Value::None } else { Value::Bool(false) })
+        }
+        // An SPI bus of the simulated board (decision 82): nothing is on
+        // it, so every byte back is 255, as a line pulled high reads; each
+        // call is a line.
+        Value::SPI(value) => {
+            let value = *value;
+            let bus = value & 255;
+            arity(name, &args, 1, 1, span)?;
+            let (sent, read) = match name {
+                "read" => {
+                    let Value::Int(count) = args[0] else { return wrong_type(name, "an int", &args[0], span) };
+                    spi_count(count, span)?;
+                    (vec![255u8; count as usize], true)
+                }
+                _ => (byte_list(name, &args[0], span)?, false),
+            };
+            let back = vec![255u8; sent.len()];
+            let now = machine.board().bus_use(true, value);
+            if !crate::board::bench_on() {
+                if let Some(line) = now {
+                    machine.write_line(&line);
+                }
+                let shown = (name != "write").then_some(back.as_slice());
+                machine.write_line(&crate::board::spi_line(bus, &sent, read, shown));
+            }
+            Ok(match name {
+                "write" => Value::None,
+                _ => Value::list(back.into_iter().map(|byte| Value::Int(i64::from(byte))).collect()),
+            })
+        }
+        // The board's storage (decision 80): what is read and written must
+        // lie wholly inside the bytes that were opened.
+        // `dog.feed()`: the time begins again (decision 88.1).
+        Value::Watchdog => {
+            arity(name, &args, 0, 0, span)?;
+            match name {
+                "feed" => {
+                    // A late feed bites instead (88.2).
+                    watchdog_look(machine, 0, span)?;
+                    board::watchdog_feed();
+                    Ok(Value::None)
+                }
+                _ => fatal(format!("a watchdog has no method `{name}`"), span),
+            }
+        }
+        Value::Storage(size) => {
+            let size = *size;
+            let inside = |at: i64, count: i64, span: Span| -> Result<()> {
+                if count < 0 {
+                    return raise("IndexError", format!("a count of bytes is 0 or more, and this one is {count}"), span);
+                }
+                if at < 0 || at > size || count > size - at {
+                    let what = match count {
+                        0 => format!("position {at} is not inside"),
+                        1 => format!("1 byte at position {at} is not inside"),
+                        _ => format!("{count} bytes at position {at} are not all inside"),
+                    };
+                    return raise("IndexError", format!("{what} the storage, which has {size} bytes: 0 to {}", size - 1), span);
+                }
+                Ok(())
+            };
+            match name {
+                "read" => {
+                    arity(name, &args, 2, 2, span)?;
+                    let (Value::Int(at), Value::Int(count)) = (&args[0], &args[1]) else {
+                        return wrong_type("read", "two ints", &args[0], span);
+                    };
+                    inside(*at, *count, span)?;
+                    let bytes = machine.board().storage_read(*at as usize, *count as usize);
+                    Ok(Value::list(bytes.into_iter().map(|byte| Value::Int(i64::from(byte))).collect()))
+                }
+                "write" => {
+                    arity(name, &args, 2, 2, span)?;
+                    let Value::Int(at) = &args[0] else { return wrong_type("write", "an int", &args[0], span) };
+                    let bytes = byte_list("write", &args[1], span)?;
+                    inside(*at, bytes.len() as i64, span)?;
+                    let (lines, wrong) = machine.board().storage_write(*at as usize, &bytes);
+                    for line in &lines {
+                        machine.write_line(line);
+                    }
+                    wrong.map_or(Ok(Value::None), |wrong| file_error(wrong, span))
+                }
+                "erase" => {
+                    arity(name, &args, 0, 0, span)?;
+                    let (line, wrong) = machine.board().storage_erase(size as usize);
+                    if let Some(line) = &line {
+                        machine.write_line(line);
+                    }
+                    wrong.map_or(Ok(Value::None), |wrong| file_error(wrong, span))
+                }
+                _ => fatal(format!("a storage has no method `{name}`"), span),
+            }
+        }
         // `beat.wait()`, `beat.ticks()` and `beat.restart()`, on the
         // clock `now()` reads.
         Value::Ticker(ticker, _) => {
@@ -1616,6 +1814,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("now", Value::Builtin(Builtin { name: "now", call: now })),
                 ("micros", Value::Builtin(Builtin { name: "micros", call: micros })),
                 ("sleep_micros", Value::Builtin(Builtin { name: "sleep_micros", call: sleep_micros })),
+                ("bench_advance", Value::Builtin(Builtin { name: "bench_advance", call: bench_advance })),
             ],
         ),
         "files" => (
@@ -1740,9 +1939,28 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("register", Value::Builtin(Builtin { name: "register", call: register })),
                 ("input_pin", Value::Builtin(Builtin { name: "input_pin", call: input_pin })),
                 ("serial", Value::Builtin(Builtin { name: "serial", call: serial })),
+                ("storage", Value::Builtin(Builtin { name: "storage", call: storage })),
+                ("i2c", Value::Builtin(Builtin { name: "i2c", call: i2c })),
+                ("bench_i2c_check", Value::Builtin(Builtin { name: "bench_i2c_check", call: bench_i2c_check })),
+                ("bench_i2c_wrong", Value::Builtin(Builtin { name: "bench_i2c_wrong", call: bench_i2c_wrong })),
+                ("spi", Value::Builtin(Builtin { name: "spi", call: spi })),
+                ("bench_spi_check", Value::Builtin(Builtin { name: "bench_spi_check", call: bench_spi_check })),
+                ("bench_spi_wrong", Value::Builtin(Builtin { name: "bench_spi_wrong", call: bench_spi_wrong })),
+                ("bench_rises", Value::Builtin(Builtin { name: "bench_rises", call: bench_rises })),
+                ("bench_serial_wrong", Value::Builtin(Builtin { name: "bench_serial_wrong", call: bench_serial_wrong })),
                 ("analog_pin", Value::Builtin(Builtin { name: "analog_pin", call: analog_pin })),
                 ("pwm_pin", Value::Builtin(Builtin { name: "pwm_pin", call: pwm_pin })),
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
+                ("restart", Value::Builtin(Builtin { name: "restart", call: restart })),
+                ("watchdog", Value::Builtin(Builtin { name: "watchdog", call: watchdog })),
+                // What library/bench.zeno does to the board (decision 78).
+                ("bench_voltage", Value::Builtin(Builtin { name: "bench_voltage", call: bench_voltage })),
+                ("bench_hold", Value::Builtin(Builtin { name: "bench_hold", call: bench_hold })),
+                ("bench_duty", Value::Builtin(Builtin { name: "bench_duty", call: bench_duty })),
+                ("bench_hertz", Value::Builtin(Builtin { name: "bench_hertz", call: bench_hertz })),
+                ("bench_level", Value::Builtin(Builtin { name: "bench_level", call: bench_level })),
+                ("bench_reset", Value::Builtin(Builtin { name: "bench_reset", call: bench_reset })),
+                ("bench_watchdog_bites", Value::Builtin(Builtin { name: "bench_watchdog_bites", call: bench_watchdog_bites })),
                 // How an input is held: the str of its name, as in a
                 // compiled program (decision 45.3).
                 ("pull_up", Value::Str(Rc::from("pull_up"))),
@@ -2236,7 +2454,7 @@ fn log10(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 
 /// `sleep(500 ms)`. A time without a unit is refused, because nobody can
 /// tell whether `sleep(500)` means seconds or milliseconds.
-fn sleep(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+fn sleep(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("sleep", &args, 1, 1, span)?;
     let seconds = match &args[0] {
         Value::Quantity(x, unit) => match crate::units::convert(unit, "s") {
@@ -2245,6 +2463,15 @@ fn sleep(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         },
         other => return wrong_type("sleep", "a time with a unit, such as `500 ms`", other, span),
     };
+    // With a bench the clock is moved on, never short, and the sleep
+    // returns at once (decision 78.2).
+    if seconds > 0.0 && board::bench_advance(board::bench_micros(seconds.min(1e9))) {
+        return Ok(Value::None);
+    }
+    // A watchdog that bites in the sleep ends the program there (88.2).
+    if seconds > 0.0 {
+        watchdog_look(machine, board::bench_micros(seconds.min(1e9)), span)?;
+    }
     // Zero, a negative time and "not a number" wait for nothing. A time
     // too long to count is cut to about thirty years.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2276,7 +2503,7 @@ fn now(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 /// library/tasks.zeno can call it (decision 73).
 fn micros(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("micros", &args, 0, 0, span)?;
-    Ok(Value::Int((board::now() * 1000.0) as i64))
+    Ok(Value::Int(board::now_micros()))
 }
 
 /// `time.sleep_micros(n)`: `sleep` of `n` whole microseconds, for
@@ -2284,7 +2511,260 @@ fn micros(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 fn sleep_micros(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("sleep_micros", &args, 1, 1, span)?;
     let Value::Int(n) = args[0] else { return wrong_type("sleep_micros", "an int", &args[0], span) };
+    if n > 0 && board::bench_advance(n) {
+        return Ok(Value::None);
+    }
     sleep(machine, vec![Value::Quantity(n as f64, Rc::from("us"))], span)
+}
+
+// ---------------------------------------------------------------- The bench
+//
+// What library/bench.zeno is made of, and no program can name (decision
+// 78). Each says in a ValueError what is wrong with what it was given,
+// as `serial` does, so that no function that uses the bench has to
+// say that it raises (78.3).
+
+/// The pin of a bench built-in: one the board has, as `pin()` says.
+fn bench_pin(name: &str, value: &Value, span: Span) -> Result<i64> {
+    match value {
+        Value::Int(pin) if (0..board::PINS).contains(pin) => Ok(*pin),
+        Value::Int(pin) => raise("ValueError", format!("this board has no pin {pin}. Its pins are 0 to {}", board::PINS - 1), span),
+        other => wrong_type(name, "an int", other, span),
+    }
+}
+
+/// The pin of one that reads a PWM pin, which it must be.
+fn bench_pwm_pin(machine: &mut dyn Machine, name: &str, value: &Value, span: Span) -> Result<i64> {
+    let pin = bench_pin(name, value, span)?;
+    if machine.board().bench_duty(pin).is_none() {
+        return raise("ValueError", format!("pin {pin} is not a PWM pin: make it one with `pwm_pin({pin}, ...)` first"), span);
+    }
+    Ok(pin)
+}
+
+/// `board.bench_voltage(pin, volts)`: the pin's converter counts the
+/// nearest step to this from now on.
+fn bench_voltage(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_voltage", &args, 2, 2, span)?;
+    let pin = bench_pin("bench_voltage", &args[0], span)?;
+    let Value::Float(volts) = args[1] else { return wrong_type("bench_voltage", "a float", &args[1], span) };
+    let top = board::ANALOG_REFERENCE;
+    if !(0.0..=top).contains(&volts) {
+        let given = Value::Quantity(volts, Rc::from("V"));
+        return raise("ValueError", format!("the converter of the simulated board reads 0 V to {top} V, and was given {given}"), span);
+    }
+    let steps = board::analog_max() as f64;
+    machine.board().bench_count(pin, (volts / top * steps + 0.5) as i64);
+    Ok(Value::None)
+}
+
+/// An address on an I2C bus: seven bits, as a data sheet gives it
+/// (decision 81.1). The same words in every build, and from the bench.
+fn i2c_address(address: i64, span: Span) -> Result<()> {
+    if !(0..=127).contains(&address) {
+        return raise("ValueError", format!("an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is {address}"), span);
+    }
+    Ok(())
+}
+
+/// How many bytes a transfer on an I2C bus reads.
+fn i2c_count(count: i64, span: Span) -> Result<()> {
+    if !(0..=65_535).contains(&count) {
+        return raise("IndexError", format!("a count of bytes read on an I2C bus is 0 to 65535, and this one is {count}"), span);
+    }
+    Ok(())
+}
+
+/// `i2c(0, 100 kHz)`: an I2C bus of the board, at that speed (decision
+/// 81.1).
+fn i2c(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("i2c", &args, 2, 2, span)?;
+    let number = match &args[0] {
+        Value::Int(number) if (0..board::I2C_BUSES).contains(number) => *number,
+        Value::Int(number) => {
+            return raise("ValueError", format!("this board has no I2C bus {number}. Its buses are 0 to {}", board::I2C_BUSES - 1), span)
+        }
+        other => return wrong_type("i2c", "an int", other, span),
+    };
+    let hertz = match &args[1] {
+        Value::Quantity(rate, unit) => match crate::units::convert(unit, "Hz") {
+            Some(scale) => scale.apply(*rate),
+            None => return wrong_type("i2c", "a frequency, such as `100 kHz`", &args[1], span),
+        },
+        other => return wrong_type("i2c", "a frequency, such as `100 kHz`", other, span),
+    };
+    if !(hertz > 0.0) {
+        return raise("ValueError", "the speed of an I2C bus must be above 0 Hz".to_string(), span);
+    }
+    let value = board::i2c_value(number, hertz);
+    machine.board().bus_open(false, value);
+    Ok(Value::I2C(value))
+}
+
+/// `board.bench_i2c_check(address, count)`: what a bus checks of a call,
+/// for the bench's bus, in the same words.
+fn bench_i2c_check(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_i2c_check", &args, 2, 2, span)?;
+    let (Value::Int(address), Value::Int(count)) = (&args[0], &args[1]) else {
+        return wrong_type("bench_i2c_check", "two ints", &args[0], span);
+    };
+    i2c_address(*address, span)?;
+    i2c_count(*count, span)?;
+    Ok(Value::None)
+}
+
+/// `board.bench_i2c_wrong(case, bus, address, given, asked)`: a
+/// ValueError of the bench's, for a test that asked of it what cannot be
+/// (decision 81.3). The words are made here, from numbers, so that no
+/// build makes text for an error it may not have.
+fn bench_i2c_wrong(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_i2c_wrong", &args, 5, 5, span)?;
+    let mut numbers = [0i64; 5];
+    for (number, arg) in numbers.iter_mut().zip(&args) {
+        let Value::Int(value) = arg else { return wrong_type("bench_i2c_wrong", "an int", arg, span) };
+        *number = *value;
+    }
+    raise("ValueError", crate::board::bench_i2c_words(numbers), span)
+}
+
+/// How many bytes `read` of an SPI bus sends and reads (decision 82.1).
+fn spi_count(count: i64, span: Span) -> Result<()> {
+    if !(0..=65_535).contains(&count) {
+        return raise("IndexError", format!("a count of bytes read on an SPI bus is 0 to 65535, and this one is {count}"), span);
+    }
+    Ok(())
+}
+
+/// `spi(0, 400 kHz, mode)`: an SPI bus of the board, at that speed, in
+/// that mode. The checker has put the mode third, 0 where the program
+/// left it out (decision 82.1).
+fn spi(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("spi", &args, 3, 3, span)?;
+    let number = match &args[0] {
+        Value::Int(number) if (0..board::SPI_BUSES).contains(number) => *number,
+        Value::Int(number) => {
+            return raise("ValueError", format!("this board has no SPI bus {number}. Its buses are 0 to {}", board::SPI_BUSES - 1), span)
+        }
+        other => return wrong_type("spi", "an int", other, span),
+    };
+    let hertz = match &args[1] {
+        Value::Quantity(rate, unit) => match crate::units::convert(unit, "Hz") {
+            Some(scale) => scale.apply(*rate),
+            None => return wrong_type("spi", "a frequency, such as `400 kHz`", &args[1], span),
+        },
+        other => return wrong_type("spi", "a frequency, such as `400 kHz`", other, span),
+    };
+    if !(hertz > 0.0) {
+        return raise("ValueError", "the speed of an SPI bus must be above 0 Hz".to_string(), span);
+    }
+    let mode = match &args[2] {
+        Value::Int(mode @ 0..=3) => *mode,
+        Value::Int(mode) => {
+            return raise("ValueError", format!("the mode of an SPI bus is 0, 1, 2 or 3, as data sheets number them, and this one is {mode}"), span)
+        }
+        other => return wrong_type("spi", "an int", other, span),
+    };
+    let value = board::spi_value(number, hertz, mode);
+    machine.board().bus_open(true, value);
+    Ok(Value::SPI(value))
+}
+
+/// `board.bench_spi_check(count)`: what `read` checks of its count, for
+/// the bench's bus, in the same words.
+fn bench_spi_check(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_spi_check", &args, 1, 1, span)?;
+    let Value::Int(count) = args[0] else { return wrong_type("bench_spi_check", "an int", &args[0], span) };
+    spi_count(count, span)?;
+    Ok(Value::None)
+}
+
+/// `board.bench_spi_wrong(case, bus, pin, given, asked)`: a ValueError of
+/// the bench's SPI devices (decision 82.3), its words made from numbers.
+fn bench_spi_wrong(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_spi_wrong", &args, 5, 5, span)?;
+    let mut numbers = [0i64; 5];
+    for (number, arg) in numbers.iter_mut().zip(&args) {
+        let Value::Int(value) = arg else { return wrong_type("bench_spi_wrong", "an int", arg, span) };
+        *number = *value;
+    }
+    raise("ValueError", crate::board::bench_spi_words(numbers), span)
+}
+
+/// `board.bench_serial_wrong(case, port)`: a ValueError of the bench's
+/// end of a serial port (decision 86.2), its words made from numbers.
+fn bench_serial_wrong(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_serial_wrong", &args, 2, 2, span)?;
+    let mut numbers = [0i64; 2];
+    for (number, arg) in numbers.iter_mut().zip(&args) {
+        let Value::Int(value) = arg else { return wrong_type("bench_serial_wrong", "an int", arg, span) };
+        *number = *value;
+    }
+    raise("ValueError", crate::board::bench_serial_words(numbers), span)
+}
+
+/// `board.bench_rises(pin)`: how many times the program drove the pin
+/// from low to high (decision 82.3).
+fn bench_rises(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_rises", &args, 1, 1, span)?;
+    let pin = bench_pin("bench_rises", &args[0], span)?;
+    Ok(Value::Int(machine.board().rises(pin)))
+}
+
+/// `board.bench_hold(pin, level)`: the outside holds the pin there.
+fn bench_hold(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_hold", &args, 2, 2, span)?;
+    let pin = bench_pin("bench_hold", &args[0], span)?;
+    let Value::Bool(level) = args[1] else { return wrong_type("bench_hold", "a bool", &args[1], span) };
+    machine.board().bench_hold(pin, level);
+    Ok(Value::None)
+}
+
+/// `board.bench_duty(pin)`: the share the PWM pin is on.
+fn bench_duty(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_duty", &args, 1, 1, span)?;
+    let pin = bench_pwm_pin(machine, "bench_duty", &args[0], span)?;
+    Ok(Value::Float(machine.board().bench_duty(pin).unwrap_or(0.0)))
+}
+
+/// `board.bench_hertz(pin)`: the frequency of the PWM pin, a float.
+fn bench_hertz(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_hertz", &args, 1, 1, span)?;
+    let pin = bench_pwm_pin(machine, "bench_hertz", &args[0], span)?;
+    Ok(Value::Float(machine.board().pwm_hertz(pin)))
+}
+
+/// `board.bench_level(pin)`: is the pin high now?
+fn bench_level(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_level", &args, 1, 1, span)?;
+    let pin = bench_pin("bench_level", &args[0], span)?;
+    Ok(Value::Bool(machine.board().read(pin)))
+}
+
+/// `board.bench_reset()`: what the bench set is undone.
+fn bench_reset(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_reset", &args, 0, 0, span)?;
+    machine.board().bench_reset();
+    Ok(Value::None)
+}
+
+/// `board.bench_watchdog_bites()`: the times the watchdog bit since this
+/// was last asked (decision 88.3).
+fn bench_watchdog_bites(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_watchdog_bites", &args, 0, 0, span)?;
+    Ok(Value::Int(board::bench_watchdog_bites()))
+}
+
+/// `time.bench_advance(ms)`: the bench's clock moves on by so many
+/// milliseconds, rounded up to a whole microsecond as a sleep is.
+fn bench_advance(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("bench_advance", &args, 1, 1, span)?;
+    let Value::Float(ms) = args[0] else { return wrong_type("bench_advance", "a float", &args[0], span) };
+    if !(ms >= 0.0) {
+        let given = Value::Quantity(ms, Rc::from("ms"));
+        return raise("ValueError", format!("the clock only goes forward, and was asked to move by {given}"), span);
+    }
+    board::bench_advance(board::bench_micros(ms / 1000.0));
+    Ok(Value::None)
 }
 
 /// `pin(7)`: the pin with that number.
@@ -2402,6 +2882,66 @@ fn serial(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         other => return wrong_type("serial", "a speed in baud", other, span),
     }
     Ok(Value::Serial(number))
+}
+
+/// `restart()`: the board starts again as from its reset pin (decision
+/// 87.2). The simulated board has one life: it says so, unless the bench
+/// is on, and the program ends here with 0; a test fails here.
+fn restart(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("restart", &args, 0, 0, span)?;
+    if !board::bench_on() {
+        machine.write_line(board::RESTART_LINE);
+    }
+    Err(crate::value::restart_at(span))
+}
+
+/// `watchdog(400 ms)`: the board's watchdog, started: from now on the
+/// board starts again when that long passes with no feed. A board has
+/// one, so a second call sets its time, feeds it, and gives the same
+/// (decision 88.1). The time is counted in whole microseconds, rounded
+/// up as a sleep is.
+fn watchdog(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("watchdog", &args, 1, 1, span)?;
+    let seconds = match &args[0] {
+        Value::Quantity(time, unit) => match crate::units::convert(unit, "s") {
+            Some(scale) => scale.apply(*time),
+            None => return wrong_type("watchdog", "a time with a unit, such as `400 ms`", &args[0], span),
+        },
+        other => return wrong_type("watchdog", "a time with a unit, such as `400 ms`", other, span),
+    };
+    // The simulated board's counts to the end of the clock, so only a
+    // time that is not above 0 is refused, and what was given is said in
+    // ms, as every build says it.
+    if !(seconds > 0.0) {
+        let given = Value::Quantity(seconds * 1000.0, Rc::from("ms"));
+        return raise("ValueError", format!("a watchdog's time must be above 0 s, not {given}"), span);
+    }
+    board::watchdog_start(board::bench_micros(seconds).clamp(1, board::WATCHDOG_LONGEST));
+    Ok(Value::Watchdog)
+}
+
+/// `storage(64)`: the board's one storage, of which the program uses
+/// that many bytes (decision 80).
+fn storage(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("storage", &args, 1, 1, span)?;
+    let size = match &args[0] {
+        Value::Int(size) if (1..=board::STORAGE_BYTES).contains(size) => *size,
+        Value::Int(size) => {
+            return raise(
+                "ValueError",
+                format!(
+                    "this board keeps {} bytes, so `storage` opens 1 to that many, and was asked for {size}",
+                    board::STORAGE_BYTES
+                ),
+                span,
+            )
+        }
+        other => return wrong_type("storage", "an int", other, span),
+    };
+    match machine.board().storage_open() {
+        Ok(()) => Ok(Value::Storage(size)),
+        Err(wrong) => file_error(wrong, span),
+    }
 }
 
 /// The bytes of a `list[u8]`.

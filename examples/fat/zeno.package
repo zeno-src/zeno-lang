@@ -1,0 +1,4 @@
+# The volume uses the card driver of examples/card (decision 85.5).
+package fat
+
+needs card in "../card"

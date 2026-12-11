@@ -1,0 +1,82 @@
+# The FAT16 volume of an image file, on a computer: lists its first
+# folder, prints README.TXT, and adds 40 lines to LOG.CSV, made where
+# there is none. The same volume as main.zeno's, over another `Disk`.
+#
+#     zeno run examples/fat/image.zeno card.img
+#
+# An image to try it on (Linux, with dosfstools and mtools):
+#
+#     mkfs.vfat -F 16 -s 1 -C card.img 4096
+#     echo "Hello from the card." > README.TXT && mcopy -i card.img README.TXT ::
+import files
+import fat
+import program
+
+class Image is fat.Disk {
+    path: str
+    bytes: list[u8]
+    reads: int
+    writes: int
+
+    function read(self, block: int) -> list[u8] or none {
+        if block < 0 or (block + 1) * 512 > len(self.bytes) {
+            return none
+        }
+        self.reads += 1
+        return self.bytes.slice(block * 512, block * 512 + 512)
+    }
+
+    function write(self, block: int, bytes: list[u8]) -> bool {
+        if len(bytes) != 512 or block < 0 or (block + 1) * 512 > len(self.bytes) {
+            return false
+        }
+        self.writes += 1
+        self.bytes.put(block * 512, bytes)
+        return true
+    }
+
+    function finish(self) -> bool {
+        print(f"{self.reads} reads, {self.writes} writes")
+        try {
+            files.write_bytes(self.path, self.bytes)
+        } except FileError as error {
+            return false
+        }
+        return true
+    }
+}
+
+let path = program.arguments()[0]
+let volume = fat.mount(Image(path=path, bytes=files.read_bytes(path), reads=0, writes=0))
+if volume is none {
+    print("not a FAT16 volume")
+} else {
+    print(f"{volume.clusters} clusters of {volume.cluster_sectors * 512} bytes")
+    for file in fat.files_of(volume) {
+        print(f"{file.name:<12} {file.size:>7}")
+    }
+    let readme = fat.find(volume, "readme.txt")
+    if readme is not none {
+        let bytes = fat.read(volume, readme)
+        if bytes is not none {
+            let text = str.from_bytes(bytes)
+            if text is not none {
+                print(text.strip())
+            }
+        }
+    }
+    var log = fat.find(volume, "log.csv")
+    if log is none {
+        log = fat.make(volume, "log.csv")
+    }
+    if log is not none {
+        for n in range(40) {
+            if not fat.add(volume, log, f"2026-12-10 08:15:{n:02},{20 + n / 4:.2f}\n".bytes()) {
+                print("full")
+                break
+            }
+        }
+        print(f"{log.name} is {log.size} bytes from cluster {log.cluster}")
+    }
+    volume.disk.finish()
+}

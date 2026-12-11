@@ -630,7 +630,7 @@ const std::unordered_map<string, Unit>& units() {
         add("frequency", {{"Hz", 1}, {"kHz", 1e3}, {"MHz", 1e6}});
         add("voltage", {{"uV", 1}, {"mV", 1e3}, {"V", 1e6}, {"kV", 1e9}});
         add("current", {{"uA", 1}, {"mA", 1e3}, {"A", 1e6}});
-        add("resistance", {{"ohm", 1}, {"kohm", 1e3}, {"Mohm", 1e6}});
+        add("resistance", {{"mohm", 1e-3}, {"ohm", 1}, {"kohm", 1e3}, {"Mohm", 1e6}});
         add("power", {{"mW", 1}, {"W", 1e3}, {"kW", 1e6}});
         add("energy", {{"J", 1}, {"Wh", 3600}, {"kWh", 3600e3}});
         add("temperature in Celsius", {{"degC", 1}});
@@ -1757,8 +1757,8 @@ std::pair<int64_t, int64_t> slice(const Args& args, int64_t length, const string
     return {from, to};
 }
 
-const Names STR_METHODS = {"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"};
-const Names LIST_METHODS = {"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"};
+const Names STR_METHODS = {"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"};
+const Names LIST_METHODS = {"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"};
 const Names DICT_METHODS = {"get", "pop", "keys", "values", "clear"};
 
 bool hasMethod(const V& v, const string& name) {
@@ -1885,6 +1885,13 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
             if (n != 1) raiseError("ValueError", "`code` needs a str of exactly one character, and this one has " + num(n), line);
             return I(codePointAt(s));
         }
+        // The text as UTF-8, a new list of bytes (84.3).
+        if (name == "bytes") {
+            arity(name, args, 0, 0, line);
+            Args items;
+            for (unsigned char c : s) items.push_back(I(c));
+            return list(items);
+        }
         fatal("a str has no method `" + name + "`", line);
     }
     if (receiver.is(K::DICT)) {
@@ -1941,6 +1948,17 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
             V last = l.items.back();
             l.items.pop_back();
             return last;
+        }
+        // The items of a list over these, from a position (85.1).
+        if (name == "put") {
+            arity(name, args, 2, 2, line);
+            int64_t at = wholeArg(name, args[0], line);
+            Args ys = as<List>(args[1]).items;
+            if (at < 0 || at > (int64_t)l.items.size() || (int64_t)ys.size() > (int64_t)l.items.size() - at) {
+                raiseError("IndexError", "put " + num(at) + " to " + num(at + (int64_t)ys.size()) + " is out of range for a list of length " + num(l.items.size()), line);
+            }
+            for (size_t i = 0; i < ys.size(); i++) l.items[(size_t)at + i] = ys[i];
+            return V();
         }
         if (name == "insert") {
             arity(name, args, 2, 2, line);
@@ -2432,6 +2450,23 @@ V b_u64(const Args& args, int line) {
         return U64V((uint64_t)v.i);
     }
     wrongType("u64", "a whole number", v, line);
+}
+
+// `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+// where `files.read` would say they are not text (84.3).
+V b_str__from_bytes(const Args& args, int line) {
+    arity("str.from_bytes", args, 1, 1, line);
+    if (!args[0].is(K::LIST)) wrongType("str.from_bytes", "a list[u8]", args[0], line);
+    const Args& items = as<List>(args[0]).items;
+    string data;
+    data.reserve(items.size());
+    for (const V& item : items) {
+        if (item.t != V::INT) wrongType("str.from_bytes", "a list[u8]", item, line);
+        if (item.i < 0 || item.i > 255) raiseError("ValueError", std::to_string(item.i) + " is not a byte: a byte is a number from 0 to 255", line);
+        data.push_back((char)(unsigned char)item.i);
+    }
+    if (!validUtf8(data) || data.find('\0') != string::npos) return V();
+    return S(data);
 }
 
 // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -3049,7 +3084,7 @@ const std::unordered_map<string, BuiltinBody>& builtins() {
     static const std::unordered_map<string, BuiltinBody> b = [] {
         std::unordered_map<string, BuiltinBody> b = {
             {"print", b_print}, {"input", b_input}, {"len", b_len}, {"range", b_range}, {"int", b_int},
-            {"float", b_float}, {"f32", b_f32}, {"u64", b_u64}, {"u64..of", b_u64__of}, {"u64..add", b_u64__add}, {"u64..sub", b_u64__sub}, {"u64..mul", b_u64__mul}, {"u64..shl", b_u64__shl}, {"str", b_str}, {"abs", b_abs}, {"min", b_min}, {"max", b_max}, {"sum", b_sum},
+            {"float", b_float}, {"f32", b_f32}, {"u64", b_u64}, {"u64..of", b_u64__of}, {"str..from_bytes", b_str__from_bytes}, {"u64..add", b_u64__add}, {"u64..sub", b_u64__sub}, {"u64..mul", b_u64__mul}, {"u64..shl", b_u64__shl}, {"str", b_str}, {"abs", b_abs}, {"min", b_min}, {"max", b_max}, {"sum", b_sum},
             {"char", b_char}, {"allocate", b_allocate}, {"free", b_free},
             {"math.sqrt", b_math_sqrt}, {"math.floor", b_math_floor}, {"math.ceil", b_math_ceil},
             {"math.round", b_math_round}, {"math.sin", b_math_sin}, {"math.cos", b_math_cos}, {"math.tan", b_math_tan},

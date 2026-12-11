@@ -155,11 +155,18 @@ struct Joined {
 
 impl Repl {
     pub fn new(folder: &Path, capture: bool) -> Repl {
+        Repl::at(folder, capture, Outside::started_with(Vec::new()))
+    }
+
+    /// A session whose keyboard is `outside`'s: the tests give each one
+    /// an empty input of its own, so that a port that asks for a byte
+    /// is told there is none, whatever the test's own input is.
+    fn at(folder: &Path, capture: bool, outside: Outside) -> Repl {
         crate::bridge::program_at(&modules::shown(&folder.join(NAME)));
         Repl {
             folder: folder.to_path_buf(),
             kept: Vec::new(),
-            session: Entries::new(capture, Outside::started_with(Vec::new())),
+            session: Entries::new(capture, outside),
             ran: HashSet::new(),
             imported: HashSet::new(),
             made: HashSet::new(),
@@ -774,7 +781,7 @@ mod tests {
         let folder = folder.to_path_buf();
         let lines = lines.to_string();
         interpreter::on_big_stack(move || {
-            let mut repl = Repl::new(&folder, true);
+            let mut repl = Repl::at(&folder, true, Outside::typing("", &[]));
             repl.shows = shows;
             for line in lines.lines() {
                 if let Some(status) = repl.line(line) {
@@ -804,6 +811,15 @@ mod tests {
         let (shown, status) = session("1 + 2\n\"a\" + \"b\"\nlet x = [1, 2]\nx\nprint(\"hi\")\nnone\nlet m = [\"a\": 1]\nm\n");
         assert_eq!(shown, "3\n\"ab\"\n[1, 2]\nhi\n[\"a\": 1]\n");
         assert_eq!(status, 0);
+    }
+
+    /// An entry is checked as the top of a file, so a table is made
+    /// there, read, and kept from being changed (83.3).
+    #[test]
+    fn a_table_is_made_and_read_and_not_changed() {
+        let (shown, _) = session("const t: table[u8] = [1, 2]\nt[1]\nlen(t)\nt.append(3)\nt.slice(0) + [3]\n");
+        assert!(shown.starts_with("2\n2\nerror: `t` is a table"), "{shown}");
+        assert!(shown.ends_with("[1, 2, 3]\n"), "{shown}");
     }
 
     #[test]

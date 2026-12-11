@@ -59,6 +59,10 @@ pub struct Board {
     /// `run ...`: the command that runs a built program, or loads it
     /// onto the board. `zeno build` shows it and does not run it.
     pub run: Vec<String>,
+    /// `lacks "files"`: modules of Zeno's library the board has nothing
+    /// under, each with the line that says so. A build for the board
+    /// refuses them at their import (decision 86.3).
+    pub lacks: Vec<(String, usize)>,
 }
 
 const LINES: &str = "A line of `zeno.board` is one of:\n    \
@@ -69,7 +73,8 @@ const LINES: &str = "A line of `zeno.board` is one of:\n    \
     sources \"startup.c\"                (files of C built with every program)\n    \
     script \"link.ld\"                   (the linker script)\n    \
     link \"-nostartfiles\"               (what the compiler is told when it links)\n    \
-    run \"qemu-system-arm\" \"-kernel\"    (the command that runs or loads a built program)\n\
+    run \"qemu-system-arm\" \"-kernel\"    (the command that runs or loads a built program)\n    \
+    lacks \"files\"                      (modules of Zeno's library the board has nothing for)\n\
     Each word in quotes is one word of the command. A file is named as it is in the board's folder";
 
 /// Read a `zeno.board`. The words are split by Zeno's own lexer, as a
@@ -98,7 +103,7 @@ pub fn parse(source: &str) -> Result<Board, Vec<Error>> {
                 _ => None,
             })
             .collect();
-        let known = ["about", "compiler", "flags", "header", "sources", "script", "link", "run"].contains(&word.as_str());
+        let known = ["about", "compiler", "flags", "header", "sources", "script", "link", "run", "lacks"].contains(&word.as_str());
         if !known {
             errors.push(Error::new(format!("this is not a line of a `zeno.board`. {LINES}"), span));
             continue;
@@ -120,6 +125,13 @@ pub fn parse(source: &str) -> Result<Board, Vec<Error>> {
             }
             "flags" => Ok(board.flags.extend(words)),
             "sources" => Ok(board.sources.extend(words)),
+            "lacks" => match words.iter().find(|module| !crate::builtins::comes_with_zeno(module)) {
+                Some(module) => Err(format!(
+                    "`lacks` names modules of Zeno's library that the board has nothing for, as in `lacks \"files\"`, \
+                     and `{module}` is not one"
+                )),
+                None => Ok(board.lacks.extend(words.into_iter().map(|module| (module, span.line)))),
+            },
             _ => Ok(board.link.extend(words)),
         };
         if let Err(why) = said {
@@ -311,5 +323,15 @@ run \"qemu-system-arm\" \"-M\" \"lm3s6965evb\" \"-kernel\"
         assert!(mistake("compiler \"cc\"\nprocessor \"m3\"\n").contains("this is not a line of a `zeno.board`"));
         assert!(mistake("compiler \"cc\"\nrun \"a\"\nrun \"b\"\n").contains("says `run` once"));
         assert!(mistake("compiler \"cc\"\n\"flags\"\n").contains("this is not a line of a `zeno.board`"));
+        assert!(mistake("compiler \"cc\"\nlacks \"files\" \"disk\"\n").contains("`disk` is not one"));
+        assert!(mistake("compiler \"cc\"\nlacks\n").contains("`lacks` is followed by one or more words in quotes"));
+    }
+
+    /// `lacks` names modules of the library, each with its line (86.3).
+    #[test]
+    fn a_board_says_which_modules_it_lacks() {
+        let board = parse("compiler \"cc\"\n# none\nlacks \"files\"\nlacks \"json\" \"random\"\n").expect("a board");
+        assert_eq!(board.lacks, vec![("files".to_string(), 3), ("json".to_string(), 4), ("random".to_string(), 4)]);
+        assert!(parse("compiler \"cc\"\n").expect("a board").lacks.is_empty());
     }
 }

@@ -1,0 +1,15 @@
+# An update of the program, received on UART1 with XMODEM and kept in a
+# 24C256 on I2C bus 0 of the LM3S6965 board. When an update is whole and
+# right the board notes it and starts again, as it would to let a boot
+# loader put it in place; the second life says what it holds.
+#
+#     zeno build --board boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/update
+import tasks
+import xmodem
+import update
+
+xmodem.listen()
+update.keeper()
+update.update()
+tasks.run()

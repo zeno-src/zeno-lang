@@ -22,7 +22,12 @@
  *
  * The serial ports. `serial(0, ...)` is UART0, where `print` goes too,
  * `serial(1, ...)` is UART1 (pins PD2 and PD3) and `serial(2, ...)` is
- * UART2 (PG0 and PG1).
+ * UART2 (PG0 and PG1). A port the program opens keeps the bytes that
+ * come in a ring of 256, filled by an interrupt (see "The serial ports"
+ * below).
+ *
+ * The storage is 256 bytes kept in memory, which outlast a restart and
+ * not the power (see "Storage" below).
  *
  * There is no analog pin, PWM pin or interrupt here yet: a program
  * that asks for one is not built for this board. */
@@ -143,37 +148,389 @@ static int board_uart_next(uint32_t uart) {
     return (int)(BOARD_UART_DATA(uart) & 0xFFu);
 }
 
+/* A port the program opens keeps the bytes that come. The UART holds
+ * one byte, and its receive interrupt, one for each byte, moves it into
+ * a ring of 256; `ready` and `read` take them from the ring. No line of
+ * the program runs in the interrupt (decision 87.1). A program that
+ * waits a few milliseconds between reads, or prints, loses nothing that
+ * comes meanwhile. When the ring is full, the interrupt leaves the byte
+ * in the UART and turns itself off, and the read that makes room turns
+ * it on again: a byte is lost only when the ring is full and the UART
+ * holds one, and then by the chip.
+ *
+ * The price: the interrupt must come within the time of a byte, 87 us
+ * at 115,200 baud, and nothing here turns interrupts off for longer.
+ * A board with more to do in its interrupts would turn the chip's queue
+ * of sixteen on, and take the bytes at a pause too, with the interrupt
+ * the chip has for that. QEMU has no such interrupt, and empties the
+ * queue when it is turned on, so a byte that came before the port was
+ * opened would be lost and the port would fall silent there: every line
+ * here is one that has run on QEMU. */
+#define BOARD_UART_INTERRUPTS(uart) BOARD_REGISTER((uart) + 0x038u)
+#define BOARD_UART_CLEAR(uart) BOARD_REGISTER((uart) + 0x044u)
+#define BOARD_UART_RECEIVED 0x10u
+
+/* The processor's registers that turn an interrupt on, and that ask for
+ * one as if it had come: a bit for each, 32 to a register. */
+#define BOARD_INTERRUPT_ON(n) BOARD_REGISTER(0xE000E100u + 4u * ((n) / 32u)) = 1u << ((n) % 32u)
+#define BOARD_INTERRUPT_ASK(n) BOARD_REGISTER(0xE000E200u + 4u * ((n) / 32u)) = 1u << ((n) % 32u)
+
+/* `in` counts the bytes put in, `out` the bytes taken: the ring holds
+ * in - out, and is full at 256. Only the interrupt changes `in`, and
+ * only the program changes `out`. */
+struct board_ring {
+    uint8_t bytes[256];
+    volatile uint16_t in, out;
+    volatile bool held; /* full, with the interrupt turned off */
+    uint32_t uart;
+    uint8_t interrupt;
+};
+
+static struct board_ring board_rings[ZENO_SERIALS];
+
+/* UART0 is the console too: once `serial(0, ...)` is open, what is
+ * typed is read from its ring, so that one function reads a UART. */
+static struct board_ring *board_console_ring;
+
+static void board_uart_received(int port) {
+    uint32_t uart = board_uarts[port];
+    struct board_ring *ring = &board_rings[port];
+    /* Cleared before the byte is read, not after: a byte that comes
+     * while it is read is read too, and one that comes after asks again.
+     * Cleared after, a byte that came in between would be left with
+     * nothing to ask for it, and the port would fall silent. */
+    BOARD_UART_CLEAR(uart) = BOARD_UART_RECEIVED;
+    while ((BOARD_UART_FLAGS(uart) & BOARD_UART_NOTHING_IN) == 0u) {
+        if ((uint16_t)(ring->in - ring->out) == 256u) {
+            /* Full: the byte waits in the UART until the program
+             * reads (board_ring_next). */
+            ring->held = true;
+            BOARD_UART_INTERRUPTS(uart) = 0;
+            return;
+        }
+        ring->bytes[ring->in & 255u] = (uint8_t)BOARD_UART_DATA(uart);
+        ring->in++;
+    }
+}
+
+static void board_uart0_received(void) {
+    board_uart_received(0);
+}
+
+static void board_uart1_received(void) {
+    board_uart_received(1);
+}
+
+static void board_uart2_received(void) {
+    board_uart_received(2);
+}
+
+/* An interrupt nothing here turned on: stop where it can be found. */
+static void board_not_asked(void) {
+    for (;;) {
+    }
+}
+
+/* The chip's own interrupts, after the sixteen of the processor that
+ * startup.c gives: link.ld puts this table right after them. UART0 is
+ * the fifth, UART1 the sixth, UART2 the thirty-third. Only
+ * zeno_board_serial_open names it, so a program that opens no port has
+ * neither the table, nor the rings, nor the handlers: the linker drops
+ * them, and its flash is what it was. */
+__attribute__((section(".vectors.uarts"))) static void (*const board_chip_vectors[34])(void) = {
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_uart0_received, board_uart1_received, board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
+    board_not_asked,      board_not_asked,      board_not_asked, board_uart2_received,
+};
+
 /* The port gets its clock and its two pins, and its speed: a divisor
  * of the processor's clock, in sixty-fourths. 8 bits, no parity, one
- * stop bit, and one byte held at a time. (The chip can queue sixteen.
- * A board that is sent bytes faster than its program reads them would
- * turn the queue on, and take them in an interrupt.) */
+ * stop bit, and one byte held at a time. */
 static void zeno_board_serial_open(int port, double baud) {
     /* The pins of each UART, receive then send: PA0 PA1, PD2 PD3, PG0 PG1. */
     static const int pins[ZENO_SERIALS] = {0, 26, 48};
+    static const uint8_t interrupts[ZENO_SERIALS] = {5, 6, 33};
     uint32_t bit, where = board_pin(pins[port], &bit);
     BOARD_PIN_OTHER_USE(where) |= bit * 3u;
     BOARD_PIN_DIGITAL(where) |= bit * 3u;
     BOARD_CLOCK_UARTS |= 1u << port;
     uint32_t uart = board_uarts[port];
+    /* The data sheet asks for three clocks after a gate is opened before
+     * its registers are written: the divisor's arithmetic takes more. */
     uint32_t divisor = (uint32_t)((double)BOARD_CLOCK_HZ * 4.0 / baud + 0.5);
+    /* A port opened a second time: its interrupt goes off before its
+     * ring is emptied, so that the handler does not run over it. */
+    BOARD_UART_INTERRUPTS(uart) = 0;
     BOARD_UART_CONTROL(uart) = 0;
     BOARD_UART_WHOLE(uart) = divisor / 64u;
     BOARD_UART_FRACTION(uart) = divisor % 64u;
-    BOARD_UART_LINE(uart) = 0x60;
-    BOARD_UART_CONTROL(uart) = 0x301;
+    BOARD_UART_LINE(uart) = 0x60; /* 8 bits, one byte held */
+    struct board_ring *ring = &board_rings[port];
+    ring->in = ring->out = 0;
+    ring->held = false;
+    ring->uart = uart;
+    ring->interrupt = interrupts[port];
+    if (port == 0) board_console_ring = ring;
+    __asm__ volatile("" : : "r"(board_chip_vectors)); /* linked with the port */
+    BOARD_UART_INTERRUPTS(uart) = BOARD_UART_RECEIVED;
+    BOARD_INTERRUPT_ON(interrupts[port]);
+    BOARD_UART_CONTROL(uart) = 0x301; /* on, sending and receiving */
 }
 
 static void zeno_board_serial_write(int port, const uint8_t *bytes, size_t count) {
     board_uart_send(board_uarts[port], (const char *)bytes, count);
 }
 
+/* The next byte of a ring, after waiting for it. */
+static int board_ring_next(struct board_ring *ring) {
+    while (ring->in == ring->out) board_doze();
+    uint8_t byte = ring->bytes[ring->out & 255u];
+    ring->out++;
+    if (ring->held) {
+        ring->held = false;
+        BOARD_UART_INTERRUPTS(ring->uart) = BOARD_UART_RECEIVED;
+        /* The byte waiting in the UART was asked for once, and that was
+         * cleared: the UART will not ask again for it, so the interrupt
+         * is asked for here. */
+        BOARD_INTERRUPT_ASK(ring->interrupt);
+    }
+    return byte;
+}
+
 static bool zeno_board_serial_ready(int port) {
-    return (BOARD_UART_FLAGS(board_uarts[port]) & BOARD_UART_NOTHING_IN) == 0u;
+    return board_rings[port].in != board_rings[port].out;
 }
 
 static int zeno_board_serial_read(int port) {
-    return board_uart_next(board_uarts[port]);
+    return board_ring_next(&board_rings[port]);
+}
+
+/* ----------------------------------------------------------------- Storage */
+
+/* 256 bytes, kept in a part of the RAM that startup.c does not clear
+ * (`.kept` in link.ld): they outlast a restart (`restart()`, the reset
+ * pin, the watchdog), and not the power (decision 87.3). QEMU does not
+ * emulate this chip's flash controller, and keeps the RAM over a reset.
+ * A real board writes its flash or its EEPROM in these two functions,
+ * erasing a page first where the chip needs it: docs/storage.md. */
+#define ZENO_STORAGE_BYTES 256
+
+__attribute__((section(".kept"))) static uint8_t board_storage[ZENO_STORAGE_BYTES];
+
+/* Beside the bytes, a mark that says they were begun: a value and its
+ * complement. After the power comes on the RAM holds what it holds,
+ * which is not the mark, but for a chance of one in 2^64. */
+__attribute__((section(".kept"))) static uint32_t board_storage_mark[2];
+#define BOARD_STORAGE_BEGUN 0x5A4B5054u
+
+/* Never written, a byte reads 255, as erased flash does. */
+static void board_storage_begin(void) {
+    if (board_storage_mark[0] == BOARD_STORAGE_BEGUN && board_storage_mark[1] == ~BOARD_STORAGE_BEGUN) return;
+    for (size_t i = 0; i < ZENO_STORAGE_BYTES; i++) board_storage[i] = 255;
+    board_storage_mark[0] = BOARD_STORAGE_BEGUN;
+    board_storage_mark[1] = ~BOARD_STORAGE_BEGUN;
+}
+
+static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count) {
+    board_storage_begin();
+    for (size_t i = 0; i < count; i++) bytes[i] = board_storage[at + i];
+}
+
+static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t count) {
+    board_storage_begin();
+    for (size_t i = 0; i < count; i++) board_storage[at + i] = bytes[i];
+}
+
+/* ----------------------------------------------------------- The I2C bus */
+
+/* I2C0, its master, on PB2 (clock) and PB3 (data). One transfer is
+ * the address, the bytes sent, then the bytes read; a byte the device
+ * does not take, or an address nobody answers, is false (decision 81.4).
+ *
+ * Two things this chip, or QEMU's model of it, cannot do as the
+ * runtime asks, and what is done instead:
+ *
+ * - QEMU's model of this master does not make a repeated start: a
+ *   START while it holds the bus is not sent. So between the bytes sent
+ *   and the bytes read this sends a STOP and then a fresh START. Most
+ *   sensors keep the register they were told across a STOP; a device
+ *   that needs the repeated start needs a real chip, where the second
+ *   START is made without the STOP by leaving the STOP bit out of the
+ *   last byte sent.
+ * - The master cannot send an address alone (no "quick command": that
+ *   came with the later Tiva parts). So `answers()` and a write of no
+ *   bytes read one byte and let it go. Most devices do not mind; an
+ *   EEPROM's position moves on by one.
+ *
+ * Every wait has a deadline of 25 ms on the board's clock, about two
+ * hundred bytes at 100 kHz. A bus held low that long is not answering:
+ * the transfer is stopped and is false. */
+#define ZENO_I2C_BUSES 1
+
+#define BOARD_CLOCK_I2C BOARD_REGISTER(0x400FE104u)
+#define BOARD_I2C_ADDRESS BOARD_REGISTER(0x40020000u)
+#define BOARD_I2C_CONTROL BOARD_REGISTER(0x40020004u)
+#define BOARD_I2C_DATA BOARD_REGISTER(0x40020008u)
+#define BOARD_I2C_PERIOD BOARD_REGISTER(0x4002000Cu)
+#define BOARD_I2C_MASTER BOARD_REGISTER(0x40020020u)
+#define BOARD_PIN_OPEN_DRAIN(port) BOARD_REGISTER((port) + 0x50Cu)
+/* What is written to BOARD_I2C_CONTROL, and what it reads. */
+#define BOARD_I2C_RUN 0x01u
+#define BOARD_I2C_START 0x02u
+#define BOARD_I2C_STOP 0x04u
+#define BOARD_I2C_ACK 0x08u
+#define BOARD_I2C_BUSY 0x01u
+#define BOARD_I2C_ERROR 0x02u
+#define BOARD_I2C_LOST 0x10u
+
+/* The clock is the processor's over 20 x (1 + the period): six low and
+ * four high, twice. The period is the smallest that is not faster than
+ * asked. */
+static void zeno_board_i2c_open(int bus, double hertz) {
+    (void)bus;
+    uint32_t bit, where = board_pin(10, &bit);
+    BOARD_PIN_OTHER_USE(where) |= bit * 3u;
+    BOARD_PIN_DIGITAL(where) |= bit * 3u;
+    BOARD_PIN_OPEN_DRAIN(where) |= bit * 2u;
+    BOARD_CLOCK_I2C |= 1u << 12;
+    BOARD_I2C_MASTER = 0x10u;
+    double period = (double)BOARD_CLOCK_HZ / (20.0 * hertz) - 1.0;
+    uint32_t whole = period <= 0.0 ? 0u : (uint32_t)period;
+    if ((double)whole < period) whole++;
+    BOARD_I2C_PERIOD = whole > 127u ? 127u : whole;
+}
+
+/* One step of the master: `control` written, then waited on. False if
+ * the device did not answer or the deadline passed; the bus is let go
+ * then, unless another master took it. */
+static bool board_i2c_step(uint32_t control, uint64_t deadline) {
+    BOARD_I2C_CONTROL = control;
+    while (BOARD_I2C_CONTROL & BOARD_I2C_BUSY) {
+        if (zeno_board_micros() > deadline) {
+            BOARD_I2C_CONTROL = BOARD_I2C_STOP;
+            return false;
+        }
+    }
+    uint32_t status = BOARD_I2C_CONTROL;
+    if (status & BOARD_I2C_ERROR) {
+        if (!(status & BOARD_I2C_LOST) && !(control & BOARD_I2C_STOP)) BOARD_I2C_CONTROL = BOARD_I2C_STOP;
+        return false;
+    }
+    return true;
+}
+
+static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, size_t sent, uint8_t *read,
+                                    size_t count) {
+    (void)bus;
+    uint64_t deadline = zeno_board_micros() + 25000u;
+    for (size_t i = 0; i < sent; i++) {
+        BOARD_I2C_ADDRESS = (uint32_t)address << 1;
+        BOARD_I2C_DATA = send[i];
+        uint32_t control = BOARD_I2C_RUN | (i == 0 ? BOARD_I2C_START : 0u) | (i + 1 == sent ? BOARD_I2C_STOP : 0u);
+        if (!board_i2c_step(control, deadline)) return false;
+    }
+    uint8_t ignored;
+    if (sent == 0 && count == 0) {
+        read = &ignored;
+        count = 1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        BOARD_I2C_ADDRESS = ((uint32_t)address << 1) | 1u;
+        uint32_t control = BOARD_I2C_RUN | (i == 0 ? BOARD_I2C_START : 0u) |
+                           (i + 1 == count ? BOARD_I2C_STOP : BOARD_I2C_ACK);
+        if (!board_i2c_step(control, deadline)) return false;
+        read[i] = (uint8_t)BOARD_I2C_DATA;
+    }
+    return true;
+}
+
+/* ----------------------------------------------------------- The SPI bus */
+
+/* SSI0, as a master, on PA2 (clock), PA4 (data in) and PA5 (data out).
+ * PA3, the chip's own frame line, is left alone: the select is a pin of
+ * the program, so that a bus can have several devices. On the
+ * evaluation board, and in QEMU, the SD card's select is pin 24 (PD0).
+ *
+ * The clock is the processor's over a prescale, even from 2 to 254,
+ * times 1 + a rate from 0 to 255. The pair is the one nearest to what
+ * was asked that is not faster; the fastest this chip makes is half the
+ * processor's clock, 6.25 MHz, and the slowest 192 Hz.
+ *
+ * Each byte has a deadline of 1 ms, or of 32 bit-times when that is
+ * longer. A byte not done by then gives 255, as a line nobody drives
+ * does, and so does every byte after it in that transfer. */
+#define ZENO_SPI_BUSES 1
+
+#define BOARD_CLOCK_SSI BOARD_REGISTER(0x400FE104u)
+#define BOARD_SSI_FORMAT BOARD_REGISTER(0x40008000u)
+#define BOARD_SSI_CONTROL BOARD_REGISTER(0x40008004u)
+#define BOARD_SSI_DATA BOARD_REGISTER(0x40008008u)
+#define BOARD_SSI_STATUS BOARD_REGISTER(0x4000800Cu)
+#define BOARD_SSI_PRESCALE BOARD_REGISTER(0x40008010u)
+/* What BOARD_SSI_STATUS reads, and what is written to BOARD_SSI_CONTROL. */
+#define BOARD_SSI_ROOM 0x02u
+#define BOARD_SSI_RECEIVED 0x04u
+#define BOARD_SSI_ON 0x02u
+
+/* How long a byte may take, in microseconds, as the bus was opened. */
+static uint64_t board_ssi_wait = 1000u;
+
+static void zeno_board_spi_open(int bus, double hertz, int mode) {
+    (void)bus;
+    uint32_t bit, where = board_pin(2, &bit);
+    BOARD_PIN_OTHER_USE(where) |= 0x34u;
+    BOARD_PIN_DIGITAL(where) |= 0x34u;
+    BOARD_CLOCK_SSI |= 1u << 4;
+    /* The format is set only while the bus is off. */
+    BOARD_SSI_CONTROL = 0u;
+    double wanted = (double)BOARD_CLOCK_HZ / hertz;
+    uint32_t prescale = 254u, rate = 255u;
+    for (uint32_t p = 2u; p <= 254u; p += 2u) {
+        double r = wanted / (double)p - 1.0;
+        uint32_t whole = r <= 0.0 ? 0u : (uint32_t)r;
+        if ((double)whole < r) whole++;
+        if (whole <= 255u) {
+            prescale = p;
+            rate = whole;
+            break;
+        }
+    }
+    BOARD_SSI_PRESCALE = prescale;
+    /* The rate, the phase (bit 7) and the polarity (bit 6) of the mode,
+     * and bytes of eight bits (7). */
+    BOARD_SSI_FORMAT = (rate << 8) | ((uint32_t)(mode & 1) << 7) | ((uint32_t)(mode >> 1) << 6) | 7u;
+    BOARD_SSI_CONTROL = BOARD_SSI_ON;
+    double made = (double)BOARD_CLOCK_HZ / ((double)prescale * (1.0 + (double)rate));
+    double bits = 32.0 * 1000000.0 / made;
+    board_ssi_wait = bits > 1000.0 ? (uint64_t)bits + 1u : 1000u;
+}
+
+static void zeno_board_spi_transfer(int bus, const uint8_t *send, uint8_t *back, size_t count) {
+    (void)bus;
+    /* A byte left from a transfer that ran out of time is let go. */
+    while (BOARD_SSI_STATUS & BOARD_SSI_RECEIVED) (void)BOARD_SSI_DATA;
+    bool answering = true;
+    for (size_t i = 0; i < count; i++) {
+        uint8_t got = 255u;
+        if (answering) {
+            uint64_t deadline = zeno_board_micros() + board_ssi_wait;
+            while (!(BOARD_SSI_STATUS & BOARD_SSI_ROOM) && zeno_board_micros() <= deadline) {
+            }
+            BOARD_SSI_DATA = send != NULL ? send[i] : 255u;
+            while (!(BOARD_SSI_STATUS & BOARD_SSI_RECEIVED) && zeno_board_micros() <= deadline) {
+            }
+            if (BOARD_SSI_STATUS & BOARD_SSI_RECEIVED) {
+                got = (uint8_t)BOARD_SSI_DATA;
+            } else {
+                answering = false;
+            }
+        }
+        if (back != NULL) back[i] = got;
+    }
 }
 
 /* ------------------------------------------- Printing, reading, stopping */
@@ -189,11 +546,60 @@ static void zeno_board_warn(const char *bytes, size_t count) {
     for (size_t i = 0; i < count; i++) board_says(bytes[i]);
 }
 
-/* What is typed comes in on UART0. */
+/* What is typed comes in on UART0: from its ring once the program has
+ * opened `serial(0, ...)`, and from the UART itself before. */
 static int zeno_board_typed(void) {
+    if (board_console_ring != NULL) return board_ring_next(board_console_ring);
     return board_uart_next(board_uarts[0]);
 }
 
 static void zeno_board_stop(int status) {
     board_stops(status);
+}
+
+/* The watchdog (decision 88.1): the chip's Watchdog Timer 0, on the
+ * processor's clock. It raises its interrupt at its first time-out and
+ * resets the chip at its second, so it is loaded with half the time,
+ * rounded up: one that bites late is better than one that bites a
+ * program that was fed. Its count is 32 bits, so the longest is twice
+ * 2^32 - 1 ticks of 12.5 MHz. Once on, only a reset turns it off (the
+ * data sheet, at WDTCTL). Its interrupt is never turned on in the NVIC:
+ * nothing runs at the first time-out. */
+#define ZENO_BOARD_WATCHDOG_LONGEST 687194767u /* microseconds */
+#define BOARD_CLOCK_WATCHDOG BOARD_REGISTER(0x400FE100u) /* RCGC0, bit 3 */
+#define BOARD_WATCHDOG_LOAD BOARD_REGISTER(0x40000000u)
+#define BOARD_WATCHDOG_CONTROL BOARD_REGISTER(0x40000008u)
+#define BOARD_WATCHDOG_CLEAR BOARD_REGISTER(0x4000000Cu)
+
+static void zeno_board_watchdog_start(uint64_t microseconds) {
+    uint64_t half = (microseconds * (BOARD_CLOCK_HZ / 1000u) + 1999u) / 2000u;
+    BOARD_CLOCK_WATCHDOG |= 0x08u;
+    (void)BOARD_CLOCK_WATCHDOG; /* its registers answer three clocks after */
+    BOARD_WATCHDOG_LOAD = (uint32_t)(half > 0u ? half : 1u); /* a write starts the count again */
+    BOARD_WATCHDOG_CONTROL = 3u; /* the interrupt, and the reset at the second time-out */
+}
+
+static void zeno_board_watchdog_feed(void) {
+    BOARD_WATCHDOG_CLEAR = 1u; /* any write: the count starts again */
+}
+
+/* `restart()` (decision 87.2): what was sent goes out of every UART
+ * first, then the processor asks the chip for a reset, as its reset pin
+ * would. The storage outlasts it (see "Storage" above). Only a UART
+ * whose clock is on is asked: on the chip, a read of one whose clock is
+ * off is a bus fault (the data sheet, at RCGC1), and the board would
+ * stop in `stuck` and never start again. QEMU does not show that. */
+#define ZENO_BOARD_RESTARTS
+#define BOARD_UART_BUSY 0x08u
+#define BOARD_RESET_ASKED 0x05FA0004u /* the key, and SYSRESETREQ */
+
+static void zeno_board_restart(void) {
+    for (int port = 0; port < ZENO_SERIALS; port++) {
+        if ((BOARD_CLOCK_UARTS & (1u << port)) == 0u) continue;
+        while (BOARD_UART_FLAGS(board_uarts[port]) & BOARD_UART_BUSY) {
+        }
+    }
+    BOARD_REGISTER(0xE000ED0Cu) = BOARD_RESET_ASKED;
+    for (;;) {
+    }
 }

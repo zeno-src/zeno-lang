@@ -47,4 +47,4 @@ the count has binary digits, and so does `place`.
 - **`place` does not check that the list is in order.** On a list that
   is not, its answer means nothing, as in every language.
 
-The decisions are chapter 75 of [`decisions.md`](decisions.md).
+The decisions are chapter 89 of [`decisions.md`](decisions.md).

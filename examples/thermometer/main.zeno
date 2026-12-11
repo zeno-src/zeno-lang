@@ -1,0 +1,36 @@
+# A thermometer: a TMP105 on I2C bus 0, read every second.
+#
+#     zeno run examples/thermometer/main.zeno
+#     zeno test examples/thermometer
+#     zeno build --board boards/lm3s6965evb examples/thermometer/main.zeno
+#
+# Nothing is on the simulated board's bus, so there the sensor never
+# answers. `tests.zeno` puts one on with the bench, and QEMU's
+# lm3s6965evb has one with `-device tmp105,address=0x48` (docs/i2c.md).
+# A thermometer reads for as long as it has power; this one stops after
+# five readings, so that it can be tried.
+from board import i2c
+import tasks
+import tmp105
+
+let bus = i2c(0, 100 kHz)
+var readings = 0
+
+function show() {
+    let celsius = tmp105.read(bus)
+    if celsius is none {
+        print("the sensor does not answer")
+    } else {
+        print(f"{celsius:.4f} C")
+    }
+    readings += 1
+    if readings == 5 {
+        tasks.stop()
+    }
+}
+
+if not tmp105.begin(bus) {
+    print("the sensor does not answer")
+}
+let every_second = tasks.every(1 s, show)
+tasks.run()

@@ -1,0 +1,101 @@
+# What keeps an update: each block the receiver has goes into a 24C256
+# on I2C bus 0, a page at a time; when the transfer is whole and the
+# check of what the chip holds is right, the board's own storage notes
+# which update waits there. `main.zeno` is the firmware; `tests.zeno`
+# plays the sender and the chip on the bench.
+import tasks
+import time
+import crc
+import eeprom
+import xmodem
+from board import i2c
+from board import storage
+from board import restart
+
+const MAGIC = 0x5A494D47
+const CHIP = 0x50
+
+packed class Header low first {
+    magic: u32
+    version: u16
+    kind: u16
+    length: u32
+    check: u32
+}
+
+let bus = i2c(0, 400 kHz)
+let notes = storage(16)
+
+# Keeps each block the receiver has, a page at a time.
+task function keeper() {
+    while true {
+        wait until xmodem.has_block
+        var at = 0
+        var ok = xmodem.position + len(xmodem.block) <= eeprom.SIZE
+        while ok and at < len(xmodem.block) {
+            wait until eeprom.ready(bus, CHIP)
+            ok = eeprom.write_page(bus, CHIP, xmodem.position + at, xmodem.block.slice(at, at + eeprom.PAGE))
+            at += eeprom.PAGE
+        }
+        xmodem.taken(ok)
+    }
+}
+
+# The header of what the chip holds, if it is one.
+function header() -> Header or none {
+    let bytes = eeprom.read(bus, CHIP, 0, 16)
+    if bytes is none {
+        return none
+    }
+    let head = Header.from_bytes(bytes)
+    if head is none or head.magic != MAGIC or head.length > eeprom.SIZE - 16 {
+        return none
+    }
+    return head
+}
+
+# The check of the `length` bytes after the header, read back from the chip.
+function check_of(length: int) -> u32 or none {
+    var sum = crc.crc32_begin
+    var at = 0
+    while at < length {
+        let count = min(eeprom.PAGE, length - at)
+        let bytes = eeprom.read(bus, CHIP, 16 + at, count)
+        if bytes is none {
+            return none
+        }
+        sum = crc.crc32_more(sum, bytes)
+        at += count
+    }
+    return crc.crc32_end(sum)
+}
+
+task function update() {
+    let old = Header.from_bytes(notes.read(0, 16))
+    if old is not none and old.magic == MAGIC {
+        print(f"holds version {old.version >> 8}.{old.version & 0xFF}, {old.length} bytes")
+    } else {
+        print("holds no update")
+    }
+    xmodem.receive()
+    wait until xmodem.state != xmodem.State.Receiving and xmodem.state != xmodem.State.Idle
+    print(f"{xmodem.state}: {xmodem.blocks} blocks, {xmodem.again} asked again")
+    if xmodem.state == xmodem.State.Complete {
+        wait until eeprom.ready(bus, CHIP)
+        let head = header()
+        if head is none {
+            print("not an update")
+        } else {
+            let check = check_of(int(head.length))
+            if check is none or check != head.check {
+                print("the check is wrong")
+            } else {
+                notes.write(0, head.bytes())
+                print(f"version {head.version >> 8}.{head.version & 0xFF} waits, {head.length} bytes, check {head.check:08X}")
+                restart()
+            }
+        }
+    }
+    print("done")
+    tasks.stop()
+}

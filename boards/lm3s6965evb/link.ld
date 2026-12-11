@@ -20,6 +20,9 @@ SECTIONS {
      * stack pointer and the address of its first instruction from it. */
     .text : {
         KEEP(*(.vectors))
+        /* The chip's own interrupts, right after the processor's: only
+         * a program that opens a serial port has them (board.h). */
+        *(.vectors.uarts)
         *(.text*)
         *(.rodata*)
         . = ALIGN(4);
@@ -46,6 +49,13 @@ SECTIONS {
         *(COMMON)
         . = ALIGN(4);
         _bss_end = .;
+    } > RAM
+
+    /* What outlasts a restart: startup.c does not clear it, and QEMU's
+     * loader writes nothing there (the board's storage, board.h). */
+    .kept (NOLOAD) : {
+        *(.kept*)
+        . = ALIGN(4);
     } > RAM
 
     /* What is left of the RAM, between the variables and the stack. */

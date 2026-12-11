@@ -1,0 +1,165 @@
+# A settings console for a power supply, on a serial port: lines such as
+#
+#   set target 13.25
+#   get target
+#   list
+#   save
+#   load
+#
+# The settings are a packed class of six bytes, and `save` keeps them in
+# the board's storage with a checksum after them, so that they outlast a
+# reset. On a computer the storage lasts for the run; name a file to keep
+# it from one run to the next:
+#
+#   ZENO_STORAGE=supply.bin zeno run examples/supply_settings.zeno
+#
+# The console ends at `quit`, or when what is piped in ends.
+from board import serial, storage
+
+packed class Settings low first {
+    target_mV: u16
+    limit_mA: u16
+    soft_start: bool
+    spare: u7 = 0
+    address: u8
+}
+
+let port = serial(0, 115200 baud)
+let memory = storage(Settings.size + 1)
+let settings = Settings(target_mV=12000, limit_mA=8000, soft_start=true, address=1)
+# What was saved last: the bytes of the settings, then their checksum.
+let saved: list[u8] = []
+var line = ""
+# Set by `quit`.
+var done = false
+
+# The byte that makes the sum of all of them 0, as in an Intel HEX file.
+function checksum(bytes: list[u8]) -> u8 {
+    var sum = 0
+    for byte in bytes {
+        sum = (sum + byte) & 0xFF
+    }
+    return u8((0x100 - sum) & 0xFF)
+}
+
+function say(text: str) {
+    port.write(text + "\r\n")
+}
+
+function show(name: str) {
+    if name == "target" {
+        say(f"target = {settings.target_mV / 1000:.3f} V")
+    } else if name == "limit" {
+        say(f"limit = {settings.limit_mA / 1000:.3f} A")
+    } else if name == "soft" {
+        say(f"soft = {settings.soft_start}")
+    } else if name == "address" {
+        say(f"address = {settings.address}")
+    } else {
+        say(f"no setting called {name}")
+    }
+}
+
+function change(name: str, value: str) {
+    try {
+        if name == "target" {
+            let volts = float(value)
+            if volts < 0.0 or volts > 60.0 {
+                say("target is 0 to 60 V")
+                return
+            }
+            settings.target_mV = u16(int(volts * 1000.0 + 0.5))
+        } else if name == "limit" {
+            let amps = float(value)
+            if amps < 0.0 or amps > 60.0 {
+                say("limit is 0 to 60 A")
+                return
+            }
+            settings.limit_mA = u16(int(amps * 1000.0 + 0.5))
+        } else if name == "soft" {
+            settings.soft_start = value == "on"
+        } else if name == "address" {
+            let n = int(value)
+            if n < 1 or n > 247 {
+                say("address is 1 to 247")
+                return
+            }
+            settings.address = u8(n)
+        } else {
+            say(f"no setting called {name}")
+            return
+        }
+        show(name)
+    } except ValueError as e {
+        say(f"{value} is not a number for {name}")
+    }
+}
+
+# The settings and their checksum, into the storage. Only the bytes that
+# changed are written.
+function save() {
+    saved.clear()
+    saved.extend(settings.bytes())
+    saved.append(checksum(saved))
+    memory.write(0, saved)
+    say(f"saved {len(saved)} bytes")
+}
+
+# The settings as they were saved, if the checksum says they were.
+function load() {
+    let kept = memory.read(0, Settings.size + 1)
+    if checksum(kept.slice(0, Settings.size)) != kept[Settings.size] {
+        say("nothing saved")
+    } else if settings.set_bytes(kept.slice(0, Settings.size)) {
+        say("loaded")
+    }
+}
+
+function run_line(text: str) {
+    let words = text.strip().split(" ")
+    if len(words) == 0 or words[0] == "" {
+        return
+    }
+    let command = words[0].lower()
+    if command == "get" and len(words) == 2 {
+        show(words[1])
+    } else if command == "set" and len(words) == 3 {
+        change(words[1], words[2])
+    } else if command == "list" {
+        for name in ["target", "limit", "soft", "address"] {
+            show(name)
+        }
+    } else if command == "save" {
+        save()
+    } else if command == "load" {
+        load()
+    } else if command == "erase" {
+        memory.erase()
+        say("erased")
+    } else if command == "quit" {
+        done = true
+    } else {
+        say(f"what is {text.strip()}?")
+    }
+}
+
+# A byte at a time, as it comes. `read_byte()` waits for the next one,
+# and gives `none` only when no more can come: on a board never, on a
+# computer at the end of what was piped in, where the last line is run
+# and the console ends.
+say("ready")
+var byte = port.read_byte()
+while byte is not none and not done {
+    if byte == 10 or byte == 13 {
+        run_line(line)
+        line = ""
+    } else if len(line) < 80 {
+        line = line + char(byte)
+    }
+    if not done {
+        byte = port.read_byte()
+    }
+}
+if not done {
+    run_line(line)
+}

@@ -33,6 +33,11 @@ script "link.ld"
 # The start is startup.c, not the one that comes with the compiler.
 link "-nostartfiles" "-Wl,--gc-sections"
 
+# Nothing here is under the C library's `_open`, `_read` and `_lseek`:
+# the chip has no files. A program that calls `files` stops at the
+# linker, and the build says it is this line, not a bug in Zeno.
+lacks "files"
+
 # QEMU runs the program. What it prints comes out of the first serial
 # port, which `-nographic` joins to the terminal.
 run "qemu-system-arm" "-M" "lm3s6965evb" "-nographic" "-semihosting" "-kernel"

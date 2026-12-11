@@ -707,8 +707,82 @@ e597a3a The plan: six things 13.3 asked, and no tag for 0.9.0 before the trials.
 9067a73 The notes of 0.9.0: what was compared and checked.
 032c44b The notes of 0.9.0: the test suite on macOS and Windows.
 
-= Unreleased: what has come since 0.9.0
+= 0.15.0: the tools around a program, tasks, packed classes, and a strict command line
 
-What is on `main` since 0.9.0 was released.
+Zeno 0.15.0 brings what was made for 0.10.0 to 0.14.0 as well, which
+were not released on their own. A program can be stepped through in
+gdb a line of the `.zeno` file at a time, typed a line at a time in
+`zeno repl`, and completed and renamed in an editor. `import tasks`
+runs functions that take turns, and a `task function` waits in the
+middle of its work, on a board with no collector too. A `packed class`
+promises its bytes, low first or high first. The clock of a board may
+be whole microseconds, and the command line refuses a word it does not
+know.
 
 0d0b513 The Homebrew, pacman and winget recipes for 0.9.0, with its checksums.
+
+== 0.10.0: the tools around a program
+
+bb123ff Version 0.10.0 begins.
+e38e338 zeno build --debug: a line mark for each statement, so that gdb steps through the .zeno file.
+ee8a307 The page on stepping through a program, the decisions, and the notes of 0.10.0.
+efe2ffc The plan: three more changes to the tools.
+d38cb59 A comment mark inside a text no longer takes the line marks of a debug build away.
+247b257 The names of the modules that come with Zeno are one table.
+54661e7 Completion in the editor: zeno lsp says what can stand where the cursor is.
+70c3d21 The pages and the notes tell of completion.
+612ed79 The tree keeps where each name is written.
+4b74b75 What the values of the board have is one table.
+c186de7 Completion on a line that holds only the cursor, and for the values of the board.
+948a445 The checker notes every place a name stands and where it is declared.
+8c98604 Every use of a name, and renaming it, in the editor.
+2b2cbe5 The pages and the notes tell of every use of a name and renaming.
+13a4b7a A name used twice in one f-string is two uses, and a rename looks at every program of the folder.
+61a43b3 A class declared in a block may be a Resource.
+2a21e1d zeno repl: each line of Zeno runs as it is typed.
+c35dbd2 zeno repl tells a class declared again from the old one in a mistake.
+
+== 0.11.0 to 0.12.0: tasks, and a task that waits
+
+5793900 A generic function may use a variable declared above it.
+1f63627 The module tasks: functions that take turns, written in Zeno; version 0.11.0 begins.
+9a0bfdf tasks: a late task runs once, and what raises and what ends the program is said rightly.
+bc33876 A generic that nothing uses may hand a list of its own type to another.
+255db59 Reply.cases: the cases of an enum as a list.
+2212cef The plan after tasks: three small rows, and a task that waits as 0.12.0.
+c52057f The plan: an enum case as the key of a dict is put off.
+808765f The plan: a whole clock is put off for a later version.
+fd1bb3d A task that waits: the decisions, and the steps the loop holds a task function by.
+6e453db Task functions, wait and wait until: work in progress.
+0a7e480 The REPL is kept out of the browser's compiler, and a check builds that compiler on each push.
+ce5b903 A task that waits, in every build.
+80cc295 A task function after review: two variables of one name are two.
+903d2ad Four files of a trial build, committed by mistake, taken out.
+935b3d6 A for over the program's own range is not taken for Zeno's.
+
+== 0.13.0 to 0.15.0: packed classes, a whole clock, a strict command line
+
+d9404ce The plan for the layout of a class.
+8d22f66 int() of a u64 cut below the largest int raises nothing; version 0.13.0.
+77d40ab A whole number of any size from 1 to 63 bits, in every engine and target.
+9e28272 packed class: a class whose bytes are promised, low first or high first.
+6221ce3 A test of task functions whose lines do not depend on the speed of the machine.
+78cfa19 A message of a task function no longer cites a decision.
+bb71604 A packed class's from_number after review.
+5cda4bd tasks.run() walks its list by index, and the loop makes nothing new.
+0eb56ac The book for 0.10 to 0.13: the tools, tasks and task functions, sizes of any number of bits, and packed class.
+2c9fbb2 tasks counts in whole microseconds (0.14.0), and a board may give its clock whole.
+d8075f0 The notes of 0.14.0: what is promised on a whole-clock board is the loop.
+8bd4e73 The command line refuses what it does not know (0.15.0), and zeno build -o names what is built.
+a4ce79e The command line after review: -o never names a .zeno file, and one option is one option.
+722f95a The book: samples of tasks whose lines do not hang on the speed of the machine.
+e308ec2 -o refuses a name ending .zeno in any case.
+50ef9f7 The book: samples of tasks whose order is set by the loop, not the clock.
+885cf09 zeno repl: asking for the line before a statement the checker wrote overflowed in a debug build.
+b35a032 Zeno 0.15.0: the notes, the book, the README, the packages and the install pages.
+
+= Unreleased: what has come since 0.15.0
+
+What is on `main` since 0.15.0 was released.
+
+cf1b7a1 The Homebrew, pacman and winget recipes for 0.15.0, with its checksums.

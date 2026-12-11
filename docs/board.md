@@ -45,6 +45,9 @@ Zeno. This page is about how both of those work.
 | | `analog_pin(0)` | the pin with that number, as one whose voltage is read ([`analog.md`](analog.md)) |
 | | `pwm_pin(9, 1 kHz)` | the pin with that number, switched at that frequency and on for a share of the time ([`pwm.md`](pwm.md)) |
 | | `ticker(10 ms)` | a steady beat a loop waits for, which says when the loop was late ([`ticker.md`](ticker.md)) |
+| | `storage(64)` | the first bytes of the board's storage, which outlast a reset ([`storage.md`](storage.md)) |
+| | `i2c(0, 100 kHz)` | the I2C bus with that number, at that speed: the sensors and memories on its two wires ([`i2c.md`](i2c.md)) |
+| | `spi(0, 1 MHz)` | the SPI bus with that number, at that speed, in mode 0; `mode = 3` by name for another: cards, displays and flash memories ([`spi.md`](spi.md)) |
 | | `button.interrupt(falling)` | the edges of an input pin, counted by the board; `rising`, `falling` and `either` say which ([`interrupts.md`](interrupts.md)) |
 | `time` | `sleep(500 ms)` | wait. The time must have a unit |
 | | `now()` | the reading of a clock that only goes forward, in `ms` |
@@ -173,9 +176,18 @@ knows about hardware. A program that reads a pin needs a fifth,
 `zeno_board_input(pin, pull)`, and only such a program calls it
 ([`inputs.md`](inputs.md), decision 45.4). One with a serial port
 needs four more, one that reads a voltage two, one that makes a
-PWM signal one, and one that counts a pin's edges three, by the same
+PWM signal one, one that counts a pin's edges three, and one that keeps
+bytes two and `ZENO_STORAGE_BYTES`, one with an I2C bus two and
+`ZENO_I2C_BUSES`, one with an SPI bus two and `ZENO_SPI_BUSES`, by the same
 rule ([`serial.md`](serial.md), [`analog.md`](analog.md),
-[`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md)). What the program calls is written on top of them
+[`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md), [`storage.md`](storage.md),
+[`i2c.md`](i2c.md), [`spi.md`](spi.md)), and one that calls `restart()`
+one, `zeno_board_restart`, with the line `#define ZENO_BOARD_RESTARTS`
+([below](#starting-again)), and one with a watchdog two, with the line
+`#define ZENO_BOARD_WATCHDOG_LONGEST` ([below](#the-watchdog)). A port that receives owes the
+program one thing more: to keep the bytes that come while the program
+is busy, in a ring that the UART's receive interrupt fills
+([`serial.md`](serial.md#on-a-board)). What the program calls is written on top of them
 once, for every board:
 
 ```c
@@ -279,6 +291,130 @@ says so when it is compiled.
 
 [`boards/lm3s6965evb`](../boards/lm3s6965evb) is a whole board written
 this way, and [`board-build.md`](board-build.md) walks through it.
+
+## Starting again
+
+Firmware that has kept an update, or that has found itself in a state
+it cannot leave, starts the chip again, as its reset pin would
+(new in 0.27; decision 87.2):
+
+```zeno
+from board import restart
+
+restart()   # never returns
+```
+
+`restart()` takes nothing and never returns. The program starts again
+from its first line, with fresh variables; what the board's storage
+holds is what survives ([`storage.md`](storage.md)). `restart` is not a
+word Zeno keeps: a program's own `restart` is its own, and a ticker's
+`restart()` is the ticker's.
+
+The simulated board has one life. It prints a line, as it does for a
+pin, and the program ends there with 0, as `program.exit(0)` ends it:
+
+```
+restart: the simulated board has one life, so the program ends here
+```
+
+What a second life would read is in the file `ZENO_STORAGE` names. With
+the bench reading the board there is no line. In a test, the test fails
+where `restart()` was called, as it does at `program.exit`:
+
+```
+error: the program ended here, with `restart()`
+```
+
+On a board of its own the header does it, with one function and the
+line that says it has it:
+
+```c
+#define ZENO_BOARD_RESTARTS
+static void zeno_board_restart(void);   /* start the chip again: never returns */
+```
+
+Only a program that calls `restart` calls it, so a header without it
+builds every other program, and that program stops at the build with
+one error:
+
+```
+#error "this program calls `restart()`, and the board's header does not say how to start the board again: #define ZENO_BOARD_RESTARTS and write zeno_board_restart (docs/board.md)"
+```
+
+What the program printed is sent before the function is called.
+`boards/lm3s6965evb` waits until every UART whose clock is on has sent
+its last byte (on the chip, reading a UART whose clock is off is a bus
+fault), then asks the processor for a reset (the register at
+`0xE000ED0C`). A board
+without a header of its own, such as `boards/qemu-cortex-m3`, runs the
+simulated board on the chip, and has one life there too.
+[`examples/update/`](../examples/update/) restarts once it has kept an
+update ([`update.md`](update.md)).
+
+## The watchdog
+
+Firmware that must not hang has the chip's watchdog start it again
+when it stops feeding it (new in 0.28; decision 88.1):
+
+```zeno
+from board import watchdog
+
+let dog = watchdog(400 ms)   # started: 400 ms with no feed starts the board again
+dog.feed()                   # the time begins again
+```
+
+The time is in any unit. 0 or less, or longer than the board's
+watchdog counts, is a ValueError that names the longest. Nothing stops
+a watchdog, as nothing stops a chip's. A board has one: `watchdog(t)`
+again sets its time, feeds it, and gives the same, and `print` shows it
+as `Watchdog(400 ms)`. After a restart it is off until the program
+starts it again. `watchdog` and `Watchdog` are not words Zeno keeps.
+
+On a board of its own the header does it, with two functions and the
+line that says it has one and the longest time it counts:
+
+```c
+#define ZENO_BOARD_WATCHDOG_LONGEST 687194767u              /* microseconds */
+static void zeno_board_watchdog_start(uint64_t microseconds);  /* start it, or set its time again; feed it */
+static void zeno_board_watchdog_feed(void);                   /* the time begins again */
+```
+
+Only a program with a watchdog calls them, so a header without them
+builds every other program, and that program stops at the build with
+one error:
+
+```
+#error "this program starts a watchdog, and the board's header does not say how: #define ZENO_BOARD_WATCHDOG_LONGEST and write zeno_board_watchdog_start and zeno_board_watchdog_feed (docs/board.md)"
+```
+
+`boards/lm3s6965evb` uses the chip's Watchdog Timer 0. It counts the
+processor's clock and resets the chip at its second time-out, so it is
+loaded with half the time, rounded up; its longest is 687.194767 s.
+
+On a chip that runs alone, a program that ends, or stops at an error,
+with its watchdog started is started again after the time. Under QEMU
+or a debugger the end is the end. [`examples/guard/`](../examples/guard/)
+is a guard that feeds it only while its work runs ([`guard.md`](guard.md)).
+
+The simulated board has a watchdog too, which counts to the end of its
+clock (decision 88.2). It looks at it when the program feeds it, and
+when it sleeps or waits: `sleep`, a ticker's `wait()`, and the pause of
+`tasks.run()`, so every `wait` and task. A read that waits, `input()`
+or `read_byte()`, is looked at when it returns. If the time has passed,
+the board sleeps up to that moment and bites:
+
+```
+watchdog: not fed for 400 ms, so the board would start again. The simulated board has one life, so the program ends here
+```
+
+and the program ends there with 1. In a test, the test fails there:
+
+```
+error: the program ended here: the watchdog was not fed for 400 ms
+```
+
+A loop that never sleeps, waits or feeds is not caught on a computer.
+Only a chip's watchdog catches that.
 
 ## What `blink` compiles to
 
@@ -421,11 +557,12 @@ as `now() - start >= 200 ms` after sleeping that long.
   the simulated board has no way to: the only edges it counts are the
   ones the program drives itself ([`interrupts.md`](interrupts.md)).
 - **Everything else on a microcontroller**: a function of the program
-  run by an interrupt, the time of an edge, I2C and SPI.
-  (A serial port, reading a voltage, a PWM signal, a steady beat and
-  counted edges are there: [`serial.md`](serial.md),
-  [`analog.md`](analog.md), [`pwm.md`](pwm.md),
-  [`ticker.md`](ticker.md), [`interrupts.md`](interrupts.md).) Each would be a few more functions in the board
+  run by an interrupt, the time of an edge.
+  (A serial port, reading a voltage, a PWM signal, a steady beat,
+  counted edges, bytes that outlast a reset, an I2C bus and an SPI bus
+  are there: [`serial.md`](serial.md), [`analog.md`](analog.md), [`pwm.md`](pwm.md),
+  [`ticker.md`](ticker.md), [`interrupts.md`](interrupts.md),
+  [`storage.md`](storage.md), [`i2c.md`](i2c.md), [`spi.md`](spi.md).) Each would be a few more functions in the board
   layer. Until then a program can reach the hardware itself, through
   registers at the addresses the data sheet gives
   ([`unsafe.md`](unsafe.md)).

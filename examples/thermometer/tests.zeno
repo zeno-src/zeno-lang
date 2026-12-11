@@ -1,0 +1,66 @@
+# The thermometer's driver against a TMP105 of the bench, which holds
+# the sensor's registers as bytes in a row: what the program writes and
+# reads is what a sensor would see.
+#
+#     zeno test examples/thermometer
+from board import i2c
+import bench
+import tmp105
+
+let bus = i2c(0, 100 kHz)
+
+# A sensor that reads these two bytes, with its settings as at power on.
+function sensor(high: u8, low: u8) {
+    bench.i2c_device(0, tmp105.address, [high, low, 0, 0])
+}
+
+test "the temperatures of the data sheet" {
+    sensor(0x19, 0x80)
+    assert tmp105.read(bus) == 25.5
+    sensor(0xF5, 0xF0)
+    assert tmp105.read(bus) == -10.0625
+    sensor(0x7F, 0xF0)
+    assert tmp105.read(bus) == 127.9375
+    sensor(0x80, 0x00)
+    assert tmp105.read(bus) == -128.0
+}
+
+test "begin sets twelve bits" {
+    sensor(0, 0)
+    assert tmp105.begin(bus)
+    assert bench.i2c_registers(0, tmp105.address)[1] == 0x60
+}
+
+test "no sensor, no reading" {
+    bench.reset()
+    assert not tmp105.begin(bus)
+    assert tmp105.read(bus) is none
+}
+
+# The other sensors on the same bus that a register device stands for:
+# an address no device has does not answer.
+test "a sensor at another address is not this one" {
+    bench.reset()
+    bench.i2c_device(0, 0x49, [0x19, 0x80, 0, 0])
+    assert tmp105.read(bus) is none
+    assert bus.answers(0x49)
+}
+
+var asked = 0
+
+# A sensor of the test's own: its temperature climbs a sixteenth with
+# each reading.
+function climbing(sent: list[u8], count: int) -> list[u8] or none {
+    if count == 0 {
+        return []
+    }
+    asked += 1
+    return [u8(0x19), u8(0x80 + asked * 16)]
+}
+
+test "a sensor that is a function" {
+    asked = 0
+    bench.i2c_function(0, tmp105.address, climbing)
+    assert tmp105.read(bus) == 25.5625
+    assert tmp105.read(bus) == 25.625
+}

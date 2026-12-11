@@ -1,0 +1,44 @@
+# The DS1338 clock on an I2C bus: seven registers from 0, each two
+# decimal digits in a byte (seconds, minutes, hours, day of the week,
+# day, month, year after 2000).
+
+let address = 0x68
+
+class Moment {
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+}
+
+# 0x59 is 59.
+function decimal(byte: int) -> int {
+    return (byte >> 4) * 10 + (byte & 0x0F)
+}
+
+# 59 is 0x59.
+function digits(number: int) -> u8 {
+    return u8((number // 10) << 4 | number % 10)
+}
+
+# The time now, or none when the clock does not answer. The top bit of
+# the seconds stops the clock, and the hours above 0x3F say 12-hour.
+function now(bus: I2C) -> Moment or none {
+    let bytes = bus.write_read(address, [0], 7)
+    if bytes is none {
+        return none
+    }
+    return Moment(year=2000 + decimal(bytes[6]), month=decimal(bytes[5]), day=decimal(bytes[4]), hour=decimal(bytes[2] & 0x3F), minute=decimal(bytes[1]), second=decimal(bytes[0] & 0x7F))
+}
+
+# Sets the clock, from register 0; Monday is day 1. False when it does
+# not answer.
+function set(bus: I2C, moment: Moment) -> bool {
+    return bus.write(address, [0, digits(moment.second), digits(moment.minute), digits(moment.hour), 1, digits(moment.day), digits(moment.month), digits(moment.year - 2000)])
+}
+
+function text(moment: Moment) -> str {
+    return f"{moment.year:04}-{moment.month:02}-{moment.day:02} {moment.hour:02}:{moment.minute:02}:{moment.second:02}"
+}

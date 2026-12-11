@@ -4471,7 +4471,7 @@ with what Zeno already has. That keeps out more than it lets in:
 | `text.is_digit()` | `"0" <= ch and ch <= "9"` |
 | `sorted(xs)`, `reversed(xs)` | `xs.slice(0)`, then `sort()` or `reverse()` |
 | `xs.remove(x)` | `xs.find(x)`, then `pop(at)` (6.5) |
-| `xs.extend(ys)` | `xs += ys` |
+| ~~`xs.extend(ys)`~~ | `xs += ys`. Added in 0.19.0 (79.4): `+=` gives the name a new list, and a `let` at the top of the file with no collector cannot take one |
 
 Python's `str` has 47 methods and its `list` 11. Zeno's text now has
 10 and its list 12. Every one of them was held against the five
@@ -14786,7 +14786,8 @@ serial monitor: the window where a firmware engineer reads what a
 board says and types back. The end of what was typed is the end of the
 port: `read_byte` gives `none` and `has_byte` is `false`. A terminal
 hands over a line at a time, so on a computer `has_byte` waits for the
-next line, where on a board it never waits.
+next line, where on a board it never waits. (Changed in 0.16 by 75.2:
+on a computer too `has_byte` does not wait.)
 
 **Turned down: a line for each write, as the pins have** (`pin 7 on`).
 A pin's level is an event a logic analyser shows; the bytes of a port
@@ -23087,14 +23088,1959 @@ theirs, where it said "there is no target ``"; and the list of targets
 in "there is no target `cobol`" names each once in quotes, where each
 was in two.
 
+## 75. A serial program with tasks, tried on a computer
 
-## 75. The module `order`: a heap and a search in a list in order
+Part F, [`plan-serial-on-a-computer.md`](plan-serial-on-a-computer.md)
+with its Changes, from the builder's answers in
+[`plan-serial-answers.md`](plan-serial-answers.md). Version 0.16.0.
+Found by writing a program, not from a list: a Modbus RTU slave, now
+[`examples/modbus_slave.zeno`](../examples/modbus_slave.zeno) with its
+page [`modbus.md`](modbus.md).
+
+### 75.1 A port sends every byte as it is
+
+**The rule.** Under `zeno run`, `port.write_bytes(bytes)` writes each
+byte as itself. It wrote the bytes as text, and a byte that is not
+text (255) went out as the three bytes of the sign that stands for
+one, `EF BF BD`. Every build always wrote it as it is. A fault, mended
+first and on its own.
+
+### 75.2 On a computer `has_byte()` does not wait
+
+**The rule.** `port.has_byte()` answers whether a byte can be read
+now, on a computer as on a board. At the end of what was piped or
+typed it is `false`, and `read_byte()` is `none`, as before.
+`read_byte()` waits, as before. No flag: it is the simulated board
+made like a board.
+
+**Why.** 46.6 was decided before `tasks`. With tasks, one task that
+says `wait until port.has_byte()` held every other task until the next
+line came: the slave never saw the silence that ends a frame, and the
+commonest firmware there is, a program that serves a port, could not be
+tried under `zeno run` at all. A program whose input is all there when
+it starts reads the same bytes in the same order as before.
+
+**How.** `zeno run` keeps the bytes it has read from the system in a
+store of its own, and `input()`, `read_byte()` and `has_byte()` all
+take from it first; when it is empty, the system is asked whether a
+read would wait (`poll` with no time; on Windows `PeekNamedPipe` for a
+pipe, and a file never waits). All that a read gives goes in the store,
+so the system's own buffer is empty after it and a byte that came in
+the same write as the one before is never missed. A compiled program
+with a serial port reads the keyboard unbuffered from before its first
+read, asks the system the same way, and notes a byte that `has_byte`
+put back. No new crate, and nothing changes for a program with no
+serial port.
+
+### 75.3 The tests type through a file
+
+The tests give a built program what they type as a file, which is all
+there before the program starts, where they wrote it into a pipe from
+a thread: a `has_byte()` that does not wait could have asked before
+the thread wrote, on a slow machine. The test of a slow writer sends
+three bytes 300 ms apart, and holds only that `has_byte()` was asked
+more than ten times and that each byte was seen before the next was
+sent.
+
+### 75.4 A console of Windows
+
+A console of Windows hands over a line after Enter, and keeps the rest
+of the line where no call that does not wait can see it. There, and
+only there, `has_byte()` waits for the line, as it did; pipes and files
+are exact on Windows too. `serial.md` says how to feed a program there,
+and `missing.md` has the row. No console code that no workflow can try.
+A terminal of Linux or macOS gives nothing until Enter, and then every
+byte of the line: `has_byte()` is `false` until then, which is not
+waiting.
+
+### 75.5 Any unit of time for `tasks` and `wait`
+
+**The rule.** `tasks.every`, `tasks.after` and `wait` take a time in
+any unit of time, as `time.sleep` does: `tasks.every(1 s, blink)`,
+`wait 250 us`, `tasks.after(delay = 2 min, f)`. What is not a time is
+refused in the first check, in words that say a time is wanted:
+`` `period` of `tasks.every` should be a time, such as `500 ms`, but
+this is a quantity in V ``. A program's own `function f(t: ms)` still
+wants `ms` (1.15).
+
+**How.** The checker, at a call of the library's own `every` or
+`after` (as it knows `library/tasks.zeno`), takes any time for a
+parameter in `ms`, notes where the argument is, and the argument is
+written as `(time).ms` before any engine or build sees the tree, as the
+packed rewrite is (`Program::with_times`). The steps of a task
+function wait `(time).ms`. `.ms` of a time is a conversion every engine,
+build and target already has, and of a time in `ms` it is the time
+itself, so nothing is added to any runtime. The first check refused
+everything but times, so the second check of the rewritten tree has
+nothing to say. A named argument works the same. `tasks.every` kept in
+a variable is the same function and takes any time too; called through
+a parameter whose function type is written, it wants what that type
+says.
+
+No other part of the library has a parameter that is a quantity.
+
+### 75.6 A time in another unit may gain a microsecond
+
+`us` to `ms` and back is a division and a multiplication on doubles,
+and 456 of the whole numbers of microseconds below 100,000 come back a
+hair above themselves (the first is `4001 us`): the cut (73.3) rounds
+them up, a microsecond late and never early. Left as it is, with a line
+in `tasks.md`; no second way into the cut.
+
+### 75.7 Not built
+
+`xs.copy()`: `xs.slice(0, len(xs))` does it, and a new method is a row
+in sixteen runtimes. `read_line`, a timeout on `read_byte`, many bytes
+at once (46.7); a second serial port on a computer that is not the
+terminal.
+
+## 76. A board for the Arduino UNO Q
+
+Partha has an Arduino UNO Q, and its microcontroller is the first chip
+Zeno is to run on that is not emulated. The UNO Q has two halves: a
+Linux computer (a Qualcomm QRB2210) and an STM32U585 (an ARM
+Cortex-M33 with a float unit, 2 MB of flash, 768 KB of RAM). This
+chapter is about the second. `boards/arduino-uno-q` is a folder like
+`boards/lm3s6965evb` (chapter 51): `zeno.board`, `board.h`,
+`startup.c`, `link.ld`. Nothing in the compiler or the runtime
+changed: a program that does not name the board builds as before.
+(Chapter 75 is held for the part being built on `next-0.16.0`.)
+
+### 76.1 The microcontroller, and not the Linux side
+
+**The rule.** The board is the STM32U585. The QRB2210 is a computer
+with Debian on it, and Zeno already runs there as on any Linux
+computer, `board` simulated.
+
+**Why.** The microcontroller is the half a firmware engineer means by
+"run on the board", and the half nothing in Zeno has run on yet.
+
+### 76.2 Pins are the chip's: 16 times the port, plus the bit
+
+**The rule.** PA0 is 0, PB0 is 16, and so to PI15, 143. The header's
+Arduino names (D0 to D21, A0 to A5) are a table in `board.h` and in
+[`board-uno-q.md`](board-uno-q.md). The LED, pin 13 to every Zeno
+program, is the green of the first RGB LED (PH11), and `led.on()`
+lights it although that LED is lit by a low pin. The six colours of
+the two RGB LEDs, as plain pins 122 to 127, are lit by a low pin.
+
+**Why.** Arduino's numbers cover only the header. The chip's reach
+every pin a program on this board may want (the LEDs, the LED matrix
+on port F, the pins of the board's other connectors) with one rule,
+and they are the numbers of the data sheet and of
+`boards/lm3s6965evb`. Pin 13 is PA13 by the rule, which is one of the
+two pins the Linux side programs the chip through: no program may
+touch it, so giving its number to the LED takes nothing away. Arduino's
+D13 is a plain pin of the header, and taking it for the LED would.
+`led.on()` is what the program means, so the LED's sense is the
+board's business; a plain pin is a level, so `on()` is high.
+
+### 76.3 `print` goes to the Linux side
+
+**The rule.** `serial(0, ...)` is LPUART1 (PG7, PG8), which is wired
+to the QRB2210, where it is `/dev/ttyHS1`. `print`, warnings and the
+message of an error go there, at 115200 baud until the program opens
+port 0 at another speed. `serial(1, ...)` is USART1 on D1/D0 and
+`serial(2, ...)` is USART3 on D21/D20. Each is 8N1 with the chip's
+8-byte queue on, and a byte that finds the queue full is dropped
+without stopping the port. PG6, the port's "ready to receive" to the
+Linux side, is held low.
+
+**Why.** The UNO Q has no USB serial port of its own on the
+microcontroller: Arduino's own `Monitor` goes over this wire. Reading
+it needs nothing but the board. The other two ports need a USB serial
+adapter on the header pins. Arduino runs this wire at 1 Mbit/s for its
+router; 115200 is what every terminal starts at, and what
+`examples/console.zeno` opens. The queue is on because the chip has
+one, and it gives a program that reads now and then 8 bytes of room.
+Past that a byte is lost either way; stopping the port on an overrun
+(the chip's default) would also lose every byte after it, until
+something cleared the fault.
+
+### 76.4 The clock stays at 4 MHz
+
+**The rule.** The chip runs on its own oscillator (MSIS) at 4 MHz, as
+it starts after a reset. No PLL, no change of the core's voltage, no
+wait in reading flash. SysTick interrupts once a millisecond and the
+board gives `ZENO_BOARD_MICROS` (chapter 73); the milliseconds are a
+64-bit count read with interrupts held off, so the clock never goes
+back.
+
+**Why.** The first run on a real chip should touch as few registers as
+it can: a wrong PLL setting stops the chip with nothing to show, and
+4 MHz is plenty for blink, print and a console. The speed is one
+number in `startup.c` and `board.h`, and a later change. The
+oscillator is trimmed in the factory to well within what a UART
+needs; the crystal of 32 kHz on the board could trim it further.
+
+### 76.5 Only the first 192 KB of RAM
+
+**The rule.** `link.ld` gives the program SRAM1, 192 KB at
+0x20000000.
+
+**Why.** SRAM1 is on after every reset with nothing to switch on, and
+192 KB is far beyond what a Zeno program for a chip has needed
+(`examples/` take under 40 KB). The other 576 KB is one line of the
+script away when a program needs it.
+
+### 76.6 An error lights the red LED
+
+**The rule.** A program that stops with a status other than 0 (an
+error, or `program.exit(n)`) lights the red of LED3 and sleeps. One
+that ends well leaves the LEDs as they are.
+
+**Why.** On a board nobody may be watching the serial port. A board
+that went dark and one that stopped with an error should look
+different.
+
+### 76.7 The program is written into the chip by the Linux side
+
+**The rule.** The `run` line of `zeno.board` is the OpenOCD that comes
+on the UNO Q, at `/opt/openocd`, with Arduino's own configuration
+(`openocd_gpiod.cfg`, the chip's debug pins on the QRB2210's GPIO):
+`program`, `verify`, `reset run`. It is typed on the Linux side. This
+writes over Arduino's sketch loader at 0x08000000; uploading any
+sketch from Arduino App Lab or `arduino-cli` writes it back (their
+upload checks the loader and rewrites it if it differs), and
+`arduino-cli burn-bootloader -b arduino:zephyr:unoq -P jlink` does too.
+
+**Why.** It is the tool Arduino's own upload uses (`remoteocd` runs
+this OpenOCD over adb or ssh), so it needs nothing installed. Loading
+the program after the loader, as a sketch, would tie a Zeno program to
+the loader's format and to Arduino's Zephyr; a plain image at the
+chip's start is what every other board of Zeno is.
+
+### 76.8 How it was checked without the board
+
+**The rule.** Every address and bit in `startup.c` and `board.h` was
+compiled against ST's own header of the chip (`stm32u585xx.h`, from
+`cmsis-device-u5`) as static assertions, and every pin's alternate
+function against the STM32U585's pin table in Zephyr's `hal_stm32`.
+`tools/uno-q.py` builds the programs of `examples/uno-q` and runs each
+on a stand-in for the chip (Unicorn emulating the Cortex-M33, and the
+registers the board uses answering as the manual says), and holds what
+they print and how the LEDs change to what they should.
+
+**Why.** There is no QEMU machine with this chip. The assertions catch
+a wrong address; the stand-in catches a program that does not start,
+a wrong order of steps and a wrong sense of the LED. Neither shows
+that the chip does what the manual says: Partha's board is the test of
+that, and what it shows goes in [`board-uno-q.md`](board-uno-q.md).
+
+### 76.9 Left
+
+Analog pins, PWM (the RGB LEDs are on TIM5), interrupts on pins, the
+LED matrix, the PLL to 160 MHz, the RAM past 192 KB, a `.bin` for
+other tools, and talking to the Linux side the way Arduino's Bridge
+does. The C2000 LaunchPad (TMS320F28P559SJ) is the next board: its
+16-bit `char` and `int` are a change to the runtime, not only a folder.
+
+## 77. An enum that carries only numbers is copied like a number
+
+Part G, [`plan-state-and-bench.md`](plan-state-and-bench.md) with its
+Changes, from the builder's answers in
+[`plan-state-answers.md`](plan-state-answers.md). Version 0.17.0.
+Found by writing a program, not from a list: the control loop of a buck
+converter, whose state machine (Off, SoftStart, Running, Fault) could
+not be written with no collector.
+
+### 77.1 `State.Off` is the case `Off`
+
+With no collector, for an enum some of whose cases carry values, a
+value of the enum has one owner, and a field read out of an object
+that owns its value is a look at it, which cannot be kept. `State.Off`
+is written as a field and was read as one: `var state = State.Off` was
+refused, where `var state = Off` was taken. A case reached through its
+enum's name is not in any object. The checker now gives it as it gives
+the bare name, in every build. Nothing that built before builds
+differently (`tools/same.py`: all 7650 the same); the test
+`with_no_collector_an_enum_value_that_carries_values_has_one_owner`
+runs it with no collector against `zeno run`.
+
+
+### 77.2 `mohm`, and the module a name belongs to
+
+`mohm` is a thousandth of an ohm, written as SI writes it, beside
+`Mohm`; `ohm` stays the unit the others are counted from, so no program
+that uses ohms changes. It is a row in `units.rs` (the checker, both
+engines, C and LLVM) and in each of the thirteen runtimes of the
+targets, which convert by name. `A * mohm` gives volts through the
+plain unit, as `A * kohm` does. `tools/targets/edge-units-mohm.zeno`
+tries it on every target.
+
+A name that is not defined, and that a part of Zeno's library written
+in Zeno declares (`clamp` of `math`, `every` of `tasks`: the names of
+`library.rs`), is named with its module, and with `import` in front
+when the file has not imported it. The modules written in Rust (`time`,
+`board`, `program`) are left out: their names are not in one list.
+
+### 77.3 An enum whose cases carry only numbers is a value
+
+An enum is **plain** when every value its cases carry is an `int`, a
+sized number, `u64`, `float`, `f32`, `bool`, a quantity, an enum that
+carries nothing, or another plain enum. The checker decides it from
+the types as written, before any class is filled in, as the least
+fixed point: an enum that reaches itself (`Chain`) is never plain,
+and a copy of a generic enum (`Maybe[int]`) is plain when what its
+slots stand for is. No word asks for it: it is what the type is, as
+for an enum that carries nothing (the planner's ruling 1).
+
+A plain enum has no owner in any build. A parameter is a copy, a
+variable at the top of the file is set from any function, a `match`
+copies the numbers out, and a task keeps one across `wait` as it keeps
+a number; its placeholder before the first value is the first case,
+with zeros.
+
+**One layout in every build** (ruling 3). In C it is `struct z_State
+{ int tag; union { ... } as; }`, passed, returned and kept in a field
+as itself; a case that carries nothing is a `static const` value.
+The structs are written first, each after the plain enums it carries.
+In LLVM it is `{ [K x i64] }`, K words being the most any case needs
+(the tag and one word for each number), so every case's own struct
+fits in it and is read through it from a slot of the stack. A plain
+enum that may be `none` is the struct that `int or none` uses, a flag
+and the value (`zeno_opt_State`, `{ i1, %plain.State }`), not a tag
+that means `none`: then `is not none`, `still` and the use after it
+are the code a number that may be `none` has, and no case's number
+is taken (the planner's Changes 2).
+
+**In a list or a dict, a box.** A slot of a list is one word, so an
+item is kept in a box of the list's own, with the helpers of `int or
+none` (56.14): made when it goes in, freed when it leaves. A case
+that carries nothing is no box: each list points at the one value the
+program keeps for it, and the free leaves it alone, so a list of
+`Maybe[int]` half `Nothing` costs what it did when the enum was a
+block (`edge-generic-enum.zeno`, which once overflowed the pool when
+every item had a box, uses fewer blocks than 0.16.0). A dict keeps
+its values the same way, as a dict that owns its values does (56.12);
+`values()` gives a list with boxes of its own. `State or none` in a
+list is a box, or NULL for `none`. Lists stay boxed (ruling 6): items
+in place would change every list function of sixteen runtimes.
+
+Left: a case that carries `int or none` (or any value that may be
+`none`) keeps its enum a block; a flag inside the union would be a
+second layout for one field.
+
+**Nothing changes in the other fifteen runtimes** (ruling 4): the
+interpreter, the VM and the thirteen targets never changed an enum
+value in place, so a copy and a shared value cannot be told apart
+there. `tools/targets/edge-plain-enum.zeno` copies, compares, prints
+and matches such enums, keeps them in fields, lists, dicts, `or none`
+and generic enums, and every engine, build and target prints what
+`zeno run` prints; with no collector C and LLVM report the same
+memory, line for line, and nothing is left.
+
+`tools/same.py` against 0.16.0 (7680 builds by each): the C and IR of
+ten programs with such an enum differ, `examples/tour.zeno`,
+`edge-bounds`, `edge-dict-owned`, `edge-generic-enum`,
+`edge-generic-owned`, and the samples `03-tour#4`, `12-enums#4`, `#5`,
+`#10` and `13-none#12` of the book, in every way that writes C or IR;
+their bytecode is the same, and each prints what it printed. The two
+new programs, `edge-plain-enum` and `edge-units-mohm`, were refused
+before.
+
+### 77.4 Why a variable at the top of the file is refused
+
+When a function gives a variable at the top of the file a new value,
+and the variable is refused because its enum is kept in a block, the
+message says which case makes it one and that an enum whose cases
+carry only numbers is not: "A value of `State` is kept in a block of
+its own because `Fault` carries a `str`. An enum whose cases carry
+only numbers, `bool`, quantities and such enums is copied like a
+number, and every function can give a variable at the top of the file
+a new one". For a firmware program the way out is `Fault(code:
+Reason)`, which is what such a program writes anyway.
+
+## 78. A bench for the simulated board
+
+Part H, [`plan-state-and-bench.md`](plan-state-and-bench.md) ("Part H,
+ruled"), from the builder's answers in `answers-part-h.md`. Version
+0.18.0. Found by writing a program: the control loop of a buck
+converter (77) could be built, but not tried, since nothing could say
+what its analog pins read, and its loop of 100 us ran on the machine's
+clock. The page is [`bench.md`](bench.md).
+
+### 78.1 A library module on built-ins only it can call
+
+`import bench` is a part of the library written in Zeno
+(`library/bench.zeno`, as `files` and `tasks` are, 59.6 and 73.1). It
+is made of built-ins under `board` and `time` (`bench_voltage`,
+`bench_hold`, `bench_level`, `bench_duty`, `bench_hertz`,
+`bench_reset`, `bench_advance`) that the checker shows to that file
+alone. No word is taken.
+
+Each built-in checks what it is given and raises a `ValueError` of its
+own, as `pin()` and `serial` do: a pin the board does not have, a
+voltage outside the converter's 0 V to 3.3 V, `duty` or `frequency` of
+a pin that is not a PWM pin, a time below zero. A `raise` written in
+the library would make every function of the program that uses the
+bench say `raises ValueError` in a build, where every type is
+written; a test's helpers should not have to. In a firmware build such
+an error stops the program, as `pin(64)` does.
+
+### 78.2 The clock is the bench's from the first line
+
+In a program that imports the module, time begins at 0 and moves only
+when the program sleeps or waits (which return at once having moved
+it) and by `bench.advance`. It is decided where the program starts,
+from whether `library/bench.zeno` is joined to it, so time never jumps
+in the middle of a run, and it only goes forward: `bench.reset()` does
+not touch it.
+
+In the interpreter and the VM the clock is a value of the thread that
+runs the program, set before its first line (`board::bench_clock`), so
+two programs run at once by the tests do not share one. `time.now()`,
+`time.micros()` of `tasks` and the tickers read it; `time.sleep`,
+`time.sleep_micros` and the tickers' waits move it. In C it is a
+static of the piece `ZENO_BENCH`, and the computer's
+`zeno_board_now`, `zeno_board_sleep`, `zeno_micros` and
+`zeno_sleep_micros` read and move it; `zeno_bench_start()` is the first
+line of the program in C and LLVM.
+
+A sleep moves the clock by whole microseconds, rounded up after a
+millionth of a microsecond is taken off, so that `3 us`, a hair over
+three once in seconds, is three; `bench.advance` rounds the same way.
+`tasks.run()` is not changed (ruling 2): a time it waits for is one
+microsecond after the period, as on every clock (73.2), and with a
+clock that is exact that microsecond shows: 100 ticks of 100 us end
+at 10.001 ms.
+
+### 78.3 The bench reads the pins, so the board prints no line for them
+
+The simulated board prints a line when a pin or a PWM signal changes
+(45, 48.5), as a scope would show it. A control loop sets its duty on
+every pass: 2000 lines for 200 ms. With a bench the pins are read with
+`bench.duty` and `bench.is_high`, so the board prints none, in every
+engine and build: `board.rs` gives no line back, and in C the piece's
+lines return before the `printf`. A program without a bench prints what
+it printed. (This was not in the ruling; the example could not be read
+without it.)
+
+### 78.4 A quantity a library module takes is taken in any unit of its kind
+
+The rule of 75.5, made general (ruling 4): at a call of a function
+declared in a part of Zeno's library written in Zeno, an argument that
+is a quantity of another unit of the parameter's kind is taken, noted
+by its place with the parameter's unit, and written as `(value).unit`
+before any engine or build sees the tree (`Program::with_times`, now
+keyed by place to a unit). `bench.voltage(0, 1090 mV)` is
+`bench.voltage(0, (1090 mV).V)`. What is not of the kind is refused in the
+first check, so the second check of the rewritten tree has nothing to
+say, in the words `tasks` had for a time, made from the unit's kind
+for every part: "`by` of `bench.advance` should be a time, such as
+`500 ms`, but this is int", "`value` of `bench.voltage` should be a
+voltage, such as `1.2 V`, but this is a quantity in A". A program's own functions keep 1.15. No program that built
+before changes (`tools/same.py`).
+
+### 78.5 Refused for a board and for another language
+
+A build for a board (`--board`, with or without a header) refuses the
+module at the program's own `import bench` line, in `zeno build` and
+`zeno test --build`: a real board has real pins and a real clock. A
+build for another language (`--target`) refuses it there too, rather
+than at the `import board` inside the part. The playground takes it:
+it shares `board.rs`, so its clock is the bench's and a sleep moves it
+instead of waiting.
+
+### 78.6 One piece of the runtime, and parts inside parts
+
+All of the C is the piece `ZENO_BENCH` (56.19), written only for a
+program that imports the module: every other program's C is what it
+was, byte for byte. Some of its lines stand inside the whole clock of
+73 (`ZENO_WHOLE_CLOCK`), so `with_marked` now keeps a line when every
+part it is inside is used; a runtime with no part inside another is
+read as before.
+
+### 78.7 The example and its numbers
+
+`examples/supply/`: the loop of 77 as a module (`supply.zeno`, with a
+`clear()` for a fault, as a button on the front would), the firmware
+(`main.zeno`, which stops after its first report so that the examples
+can be run), and `tests.zeno` with a model of the converter: 24 V in,
+a first-order output of 10 ms into 2 ohm, one step every 100 us. The
+current amplifier has a gain of 20, not 50: with 50 and a shunt of
+10 mohm the converter reads no more than 6.6 A, below the limit of
+8 A, and 9 A would be a voltage the bench refuses. The four tests of
+the ruling pass in `zeno test` and `zeno test --build` (C and
+`--llvm`, with and without a collector, `--firmware`), each in well
+under a second.
+
+### 78.8 Left
+
+Serial ports, registers and tickers get nothing from the bench
+(ruling 6). An error raised in the bench names its line in
+`library/bench.zeno`, as one in any part of the library does. With
+`--minimal` a pin is not checked, as nowhere in that build.
+
+## 79. A value at the top of the file, changed whole
+
+Part I, [`plan-settings.md`](plan-settings.md) ("Part I", and "Ruled,
+2026-12-09 13:45Z"), from the builder's answers in `answers-part-i.md`.
+Version 0.19.0. Found by writing a program: a settings console for a
+power supply, whose settings are a packed class kept at the top of the
+file. With no collector the two messages it met sent the writer round
+in a circle (a `var` cannot be reached, so make it `let`; a `let`
+cannot be changed, so make it `var`), the first one came 18 times, and
+changing the settings whole took a loop or a line a field.
+
+### 79.1 One error a name, with the count, saying what works
+
+A `var` at the top of the file that a function reaches, in a build with
+no collector, is one error for each name, at its first use in a
+function, ending with how many more places use it: `(and 9 more
+places)`. Errors stay in the order of their lines: the one for a name
+stands where its first use was met.
+
+Every variant keeps "Pass it to the function: ..." and then "Or declare
+it with `let`: ...". What follows fits what the name holds and whether
+the program gives it a new value anywhere:
+
+- a list or an object never given a new value: "every function can
+  look at a `let` at the top of the file, and change what it holds";
+- a list given a new value: it "stays the same list for the whole
+  program, and every function can change what it holds. Where it is
+  given a new list, empty it and fill it: `saved.clear()`, then
+  `saved.extend(...)`";
+- an object: "where it is given a new object, change its fields one by
+  one";
+- a packed object: "... change its fields one by one, or all at once:
+  `settings.set_bytes(other.bytes())`";
+- anything else (a dict, an enum that is a block): as before.
+
+**Why.** The same mistake said 18 times hides the one that matters,
+and a way out that leads to the next message is no way out.
+
+### 79.2 A `let` given a new list or object in a function
+
+With no collector, an assignment in a function to a `let` at the top of
+the file that holds a list or an object says that the name "stays the
+same list (object) for the whole program in a build with no collector,
+so it cannot be given a new one", and the way of 79.1: empty it and
+fill it, or change its fields one by one (or all at once with
+`set_bytes`). With a collector, and at the top of the file itself, the
+message is as before: "Declare it with `var`" is right there. The
+message comes from the first check; the second check of a rewritten
+tree says nothing.
+
+### 79.3 `x.set_bytes(bytes)` for a packed class
+
+The sixth thing a packed class is given (72), written by the compiler
+in plain Zeno as the other five are: no engine, target or runtime
+learns it. A `bool`: `false`, and nothing changed, when the list is not
+exactly `X.size` long; the length is tested first. Otherwise the bytes
+are decoded as `from_bytes` decodes them and each field written where
+it is: a plain field set, a `list[u8, N]` item by item, a packed class
+inside through its own `set_bytes`. So after `true`, `x.bytes() == b`,
+`spare` fields included.
+
+It is written into a program only when the program calls a method of
+that name somewhere, so a program that has a packed class and no
+`set_bytes` is what it was, byte for byte (`tools/same.py`). A class
+with a method of its own called `set_bytes` keeps it and is given none:
+the five old names are refused, but this one cannot be, as a program
+written for 0.13 to 0.18 may have it. The editor offers it after the
+dot with the other five, before any line calls it, and shows it where
+one does. No `set_number`: no program has asked.
+
+### 79.4 `xs.extend(ys)`, a loop written before any engine sees it
+
+6.1 left `extend` out because `xs += ys` says it. That is not so for a
+`let` at the top of the file with no collector, and the Modbus slave
+and the console each wrote the loop. It is a place-keyed rewrite, as
+the times of 75.5 are, with no row in any runtime: after the first
+check, `xs.extend(ys)` becomes
+
+```zeno
+for extend_at in range(len(ys)) {
+    xs.append(ys[extend_at])
+}
+```
+
+with `let extend_items: list[T] = ys` before it when `ys` is not a
+place that can be read twice, and one `xs.append(y)` an item when `ys`
+is a list written out. The names made are none the program uses. The
+range is made once, so `xs.extend(xs)` adds the items it had when the
+call began.
+
+- A statement only: it gives nothing back.
+- `xs` is a name, a field chain over one (`settings.rows`), or an item
+  of one of those at a position that is a name, a field chain or a
+  whole number written out (`rows[i]`), so that the loop may name it
+  again. Anything else is refused with words that say what it may be.
+- The items given are of the list's own type, as `+` asks.
+- A fixed list has no `extend`, as it has no `append`.
+- With no collector a list whose items have one owner is refused, as
+  `xs + ys` is: each item would be in two lists. The message shows
+  `pop()` and `append`.
+- A program with its own `len` or `range` is refused unless `ys` is a
+  list written out, which needs neither.
+
+`extend` in a task function after a `wait` is a loop inside one step,
+and is tested so. `examples/modbus_slave.zeno` uses it where it had
+two `append`s. A line at 6.1 says so.
+
+### 79.5 `zeno check` ends with the count
+
+`zeno check` and `zeno check --no-collector` (or `--firmware`) end
+"1 error found." (or "N errors found."): they were never going to run
+anything. `zeno run`, `zeno run --vm` and `zeno bytecode` keep "Nothing
+was run.", and `zeno build` "Nothing was built."
+
+### 79.6 Left
+
+`set_number`; `extend` on a list that is not a place (give it a name
+first); `extend` of a list whose items have one owner, with no
+collector.
+
+## 80. Bytes that outlast a reset
+
+Part J, [`plan-settings.md`](plan-settings.md) ("Part J", and "Ruled,
+2026-12-09 13:45Z"), from the builder's answers in `answers-part-i.md`.
+Version 0.20.0. Found by the same program as chapter 79: the settings
+console of a power supply could change its settings and could not keep
+them, because no part of Zeno reached flash or an EEPROM. The page is
+[`storage.md`](storage.md).
+
+### 80.1 One storage, opened with a size
+
+`from board import storage`, then `storage(n)`: the board's storage, of
+which the program uses the first `n` bytes. A `Storage` has `read(at,
+count)`, `write(at, bytes)`, `erase()` and `size`. It is made as
+`Serial` is: a type found after the program's own names, so a program's
+own `Storage` or `storage` wins, and no word is taken.
+
+- A board has one storage: two `storage(n)` are the same bytes. More
+  than one area, each with its own size, is left until a program needs
+  it.
+- A byte never written reads 255, as erased flash and a new EEPROM do,
+  so a program that checks what it reads has one rule on every board.
+- More than the board keeps, or 0 or fewer, is a `ValueError` at
+  `storage(n)`, as a serial port the board does not have is.
+- A read or a write not wholly inside is an `IndexError`, as an index
+  outside a list is, with the position, the count and the size in its
+  words ("1 byte at position 8 is not inside"; a count below 0 says
+  so in words of its own). In a firmware build it stops the program, as
+  a list's does.
+- `write` compares first and writes only the bytes that differ, in
+  pieces of 32: a cell lasts a counted number of writes, and saving
+  what did not change should cost none. `erase()` is writes of 255 by
+  the same rule, through the same runs: a byte that is 255 already is
+  not written.
+- No checksum, no wear levelling, no promise about power lost in the
+  middle of a write: each is a choice a program makes, and a checksum
+  is a few of its lines.
+
+### 80.2 On a computer: the run, or a file named in the environment
+
+The simulated board keeps 65,536 bytes, 255 at the start, for the run.
+It prints a line for each run of bytes a write changes, `storage 2 =
+01 02 03`, and one for an erase that changed something, `storage 0 to
+63 erased`, beside the
+lines for pins; none with a bench (78.3).
+
+`ZENO_STORAGE=file` keeps them between runs. The environment and not an
+option of `zeno run`, because a built program has no options of
+Zeno's and there should be one way; nothing is written unless it is
+asked for. The file is the bytes, raw, from 0. Not there: 255, made at
+the first write. Shorter: 255 past its end, and a write past its end
+pads with 255 first (on Windows the gap would be zeros, on POSIX a
+hole that reads zeros). Opened in binary, so byte 10 stays one byte. A
+write goes to the file at once. A file that cannot be read or written
+is a `FileError`.
+
+The name is read through `zeno_program_environment`, the one place the
+runtime reads the environment, into a buffer of 4,096 bytes kept by the
+piece, so no heap is used for it. The file is opened with `fopen`, as
+`files` opens one (59.20 holds for both). `--minimal` and the playground
+keep the bytes for the run only: neither reads `ZENO_STORAGE`, and
+`storage.md` says so.
+
+No test sets `ZENO_STORAGE` in its own process: it would reach every
+test running beside it. The tests of the file run `zeno` or the built
+program as a child with the variable in its environment, in a folder of
+their own. The tests that run every example run with none, so the
+interpreter and the VM each start at 255, and the example saves before
+it loads.
+
+### 80.3 On a board: two functions and a count
+
+```c
+#define ZENO_STORAGE_BYTES 256
+static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count);
+static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t count);
+```
+
+The count is `ZENO_STORAGE_BYTES`, as `ZENO_SERIALS` and `ZENO_PINS`
+are counts; `ZENO_STORAGE` is only the environment's name for the file.
+Erasing a page before writing it is the header's business. Only a
+program with storage calls them, so every header there is still builds
+every program without. A program with storage over a header without
+the count stops at the build with Zeno's words from an `#error`, naming
+`ZENO_STORAGE_BYTES` and the two functions, and nothing more: the rest
+of the piece is under its `#else`, so the C compiler adds no errors of
+its own about the same lack.
+
+`boards/lm3s6965evb/board.h` keeps 256 bytes in memory, and says that
+they do not outlast a reset: QEMU does not emulate that chip's flash
+controller. `boards/qemu-cortex-m3` keeps 1,024 the same way. They are
+there so that the path runs on an emulated chip; the test of the
+example saves and loads on the lm3s6965 under QEMU. Real flash comes
+with the UNO Q's header.
+
+### 80.4 The runtimes
+
+Three: `board.rs` with `builtins.rs` (the interpreter, the VM and the
+playground), and `runtime.c` (C and LLVM). The 13 target languages
+refuse `board` at the import already. In C the storage is its size, an
+int: the handle is the board's one storage. A program that uses none
+has the C it had, byte for byte (`tools/same.py`).
+
+### 80.5 Not yet
+
+More than one area; wear levelling; a promise about power lost in the
+middle of a write; Zeno's own words for a header that lacks the serial
+functions (the C compiler's error still says it).
+
+## 81. The I2C bus
+
+Part K, [`plan-i2c.md`](plan-i2c.md) ("Ruled, 2026-12-09 19:40Z"),
+from the builder's answers in `answers-part-k.md`. Version 0.21.0.
+Found by a thermometer written on the LM3S6965's raw registers: a
+TMP105 is the first part on most boards after the UART, and reaching
+it took sixty lines of `register` and `unsafe` that knew one chip. The
+page is [`i2c.md`](i2c.md).
+
+### 81.1 A bus and four calls
+
+`from board import i2c`; `i2c(0, 100 kHz)` gives an `I2C`, a type, as
+`Serial` is. `write(address, bytes) -> bool`, `read(address, count) ->
+list[u8] or none`, `write_read(address, bytes, count) -> list[u8] or
+none`, `answers(address) -> bool`, and `number`. `write_read` is one
+transfer, because a sensor's register is read that way, with a
+repeated start, and two calls would let another call in between.
+
+A device that does not answer is `false` or `none`, never an error: a
+sensor unplugged or still waking is what firmware expects and handles,
+and an exception for it would be caught on every line. What the
+program wrote wrongly is an error, as for an index: an address outside
+0 to 127 is a `ValueError` (the seven bits a data sheet gives; `0x90`,
+shifted with the read bit, is refused rather than guessed at), a count
+outside 0 to 65535 an `IndexError`. The speed is a frequency in any
+unit (78's rule for the library's quantities); 0 or less is a
+`ValueError`, and so is a bus the board does not have.
+
+### 81.2 The simulated board
+
+Four buses, and nothing on them: no device answers. Each call prints
+a line, as a pin that changes does, naming what was sent and asked
+(`i2c 0 to 0x48: 00, then from 0x48, no answer`). A device made up by
+the runtime would be a device nobody asked for; a test puts one there
+with the bench.
+
+### 81.3 The bench is the whole bus
+
+The bench's devices live in `library/bench.zeno`, in Zeno: a device of
+bytes in a row with a position (`i2c_device`, `i2c_registers`), and a
+device that is a function of the test (`i2c_function`, respond:
+`function(list[u8], int) -> list[u8] or none`). With a bench in use,
+every call of a bus in every file of the program is rewritten by its
+place, after the first check, into a call of `bench.i2c_write`,
+`i2c_read`, `i2c_write_read` or `i2c_answers` with the bus first; so is
+`bench.reset()` (into `bench.i2c_reset()`, which also takes the devices
+off). No runtime holds a device: the same Zeno runs in the interpreter,
+the VM, C, LLVM, with no collector and in `zeno test --build`.
+
+- The checks of the address and the count are the bus's own built-in
+  (`board.bench_i2c_check`), so their words are the same both ways.
+  The bench's own mistakes come from `board.bench_i2c_wrong`, which
+  takes numbers and makes the words in the runtime, so that no build
+  makes text for an error it might not raise (a made string on the way
+  to an error would leak with no collector).
+- An error the bench raises is said at its line in `bench.zeno`, not at
+  the program's call: the call is no longer there. The page says so.
+- A method of a bus taken as a value is refused with a bench: there is
+  no bus to hold it, only the calls, each made the bench's in its
+  place.
+- A device keeps its place for the program's life, as a task does
+  (68.10): with no collector nothing at the top of a file is let go
+  while the program may reach it. A place set again turns the old
+  device off; a function device set again is a new entry, found first.
+- A library part's top-level `let` is now joined only when a function
+  that is joined reaches it, as functions and classes are (59.6). So a
+  bench program with no bus has none of the devices, and its C is the
+  C it had (`tools/same.py`: every program, every way, the same).
+- The bench's functions for the bus are reached when a file of the
+  program spells `i2c`; where the bench is not joined the names reach
+  nothing.
+
+The function device was ruled in on one condition: that a function of
+that type can be kept with no collector without bending the language.
+It can (a field of a class in a list, as a task keeps its function),
+so it came.
+
+### 81.4 On a board: a count, an open, one transfer
+
+```c
+#define ZENO_I2C_BUSES 1
+static void zeno_board_i2c_open(int bus, double hertz);
+static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, size_t sent,
+                                    uint8_t *read, size_t count);
+```
+
+One transfer function, not one per call: every call is a case of it,
+and a header writes the bus's sequence once. `sent` and `count` both 0
+asks whether the device answers. A program with a bus over a header
+without the count stops with Zeno's `#error`, and the rest of the piece
+is under its `#else` (80.3).
+
+A transfer must come back: each wait in a header has a deadline on the
+board's clock, which does not depend on the chip's speed as a count of
+polls would. The LM3S6965's header uses 25 ms, about two hundred bytes
+at 100 kHz, then sends STOP and says false. Two things it does in its
+own way, in its comments and on the page: QEMU's model of the master
+makes no repeated start, so it stops between the halves of a
+`write_read`; and the chip has no "quick command", so `answers()` and a
+write of no bytes read one byte there (an EEPROM's position moves on
+by one). The bench's `answers` moves nothing. QEMU's `tmp105`,
+`at24c-eeprom` (with a drive file, the bytes kept in it) and the
+temperature set over its machine protocol are tried by `tests/i2c.rs`.
+
+### 81.5 The runtimes
+
+Three, as for storage (80.4): `board.rs` with `builtins.rs`, and
+`runtime.c` for C and LLVM. In C a bus is its number. The 13 target
+languages refuse `board` at the import already.
+
+### 81.6 A hint for `board` and `time`
+
+`pin(3)` with no import said only that `pin` is not defined. It now
+says what `clamp` says of `math`: "The module `board` has one: `import
+board`, then write `board.pin`". The bench's built-ins are not named.
+
+### 81.7 `[]` where a built-in wants bytes
+
+`[]` written out where a `list[u8]` is wanted had no kind of its own,
+and matched no built-in's row. The table of such arguments
+(`files.write_bytes`, a port's `write_bytes`, storage's `write`, a
+bus's `write` and `write_read`) gives it that kind in both emitters, as
+a call of the program's own function already did. `xs + []` stays as
+it is: it is not an argument of a built-in.
+
+### 81.8 `port.ended()`
+
+Can no more bytes ever come? On a computer, after the end of what was
+typed or piped in and once every byte before it was read; on a board
+never. It does not wait and takes nothing. `examples/modbus_slave.zeno`
+ended a second after the last byte, which a loaded debug build could
+mistake; it now ends at `port.ended()` once the last frame is served,
+and on a board serves for ever.
+
+### 81.9 Not yet
+
+SPI (QEMU has an SD card and a display on this board's SSI), a ten-bit
+address, a bus on two pins of the program's own, a device answering as
+a slave.
+
+## 82. The SPI bus
+
+Part L, [`plan-spi.md`](plan-spi.md) ("Ruled, 2026-12-09 22:20Z"),
+from the builder's answers in `answers-part-l.md`. Version 0.22.0.
+Found by an SD card reader written on the LM3S6965's raw registers:
+after I2C, SPI is the bus of a board's cards, displays and flash
+memories, and reaching the card took the SSI's registers by hand. The
+page is [`spi.md`](spi.md).
+
+### 82.1 A bus, three calls, and the mode by name
+
+`from board import spi`; `spi(0, 400 kHz)` gives an `SPI`, a type, in
+mode 0; `spi(0, 1 MHz, mode = 3)` in another. `transfer(bytes) ->
+list[u8]` as long as what was sent, `write(bytes)`, `read(count)`
+(sends 255s), and `number`. Nothing is `or none`: SPI has no answer,
+and a bus with nothing on it gives back what the line holds.
+
+The mode is the first named parameter of a built-in. A built-in may
+have one where a bare value would not say what it is: `spi(0, 1 MHz,
+3)` reads as a third speed, a count, a pin. It is the checker's alone.
+The checker takes `mode` by name only, last, 0 when it is left out,
+and notes the call by its place; after the first check the call is
+rewritten to three plain arguments (`spi(0, 1 MHz, 3)`, the third
+marked as made so the second check takes it), so no runtime knows a
+named argument of a built-in. A third number written alone is refused
+with the reason, and so is any other name. `spi` written in Zeno, as
+a library part, stays turned down: the built-in is what the runtimes
+already have for every other part of `board`.
+
+Two calls can begin at one place: `spi(0, 1 MHz).read(4)` begins where
+`spi(...)` does. The checker notes how many arguments the call it
+means was written with, and the modes are rewritten before the bus
+calls are made the bench's, whose calls have as many arguments as
+`spi` may.
+
+The mode is 0 to 3, as data sheets number them; another is a
+`ValueError`, and so are a speed of 0 or less and a bus the board does
+not have. Opening a bus again sets its speed and mode again: a card is
+started at 400 kHz and read fast. Bytes are eight bits, the highest
+first, always. A `read` count follows I2C's rule (an `IndexError`
+outside 0 to 65535).
+
+**The select line is a `pin` of the program.** A card must be clocked
+with its select high before it starts, a flash memory wants it held
+across several transfers, and every board wires its lines its own way,
+so the bus cannot own it.
+
+### 82.2 The simulated board
+
+Four buses, and nothing on them: every byte back is 255, as a line
+pulled high reads. Each call prints a line with the bytes sent and
+those that came back, cut short after 16 bytes with the count; a read
+is shown as how many bytes of ff were sent. None with a bench.
+
+### 82.3 The bench is the whole bus
+
+As for I2C (81.3): the devices live in `library/bench.zeno`, and with
+a bench in use every call of a bus is rewritten by its place into
+`bench.spi_transfer`, `spi_write` or `spi_read`, with the bus first.
+`bench.reset()` becomes `spi_reset()`, or `buses_reset()` in a program
+with both buses, which takes every device off.
+
+`bench.spi_function(bus, select, respond)`, respond being
+`function(list[u8], bool) -> list[u8]`: called once for each call of
+the bus made while pin `select` is low, with the bytes sent and
+whether this is the first call since the pin went low; it gives as
+many bytes back. While no device's pin is low the bytes are 255 and no
+function is called. Another count back is a `ValueError` naming the
+bus, the pin and both counts; two devices selected at once is a
+`ValueError`, because on a board that is two chips driving one wire.
+The same bus and pin again gives the new function (the old one is
+turned off, as 81.3 keeps every device).
+
+"First since the select" is a count: the hidden built-in
+`board.bench_rises(pin)` says how many times the program drove the pin
+from low to high, in `board.rs` and in the runtime's simulated
+`zeno_board_write`. A device remembers the count at its last call; a
+new count is a new select. Only `bench.zeno` can call it.
+
+No device of bytes in a row: SPI devices share no such custom.
+
+### 82.4 On a board: a count, an open, one transfer
+
+```c
+#define ZENO_SPI_BUSES 1
+static void zeno_board_spi_open(int bus, double hertz, int mode);
+static void zeno_board_spi_transfer(int bus, const uint8_t *send, uint8_t *back, size_t count);
+```
+
+`send` NULL sends 255 for each byte; `back` NULL lets them go. A
+transfer of no bytes is not asked of the board. A header without the
+count gets Zeno's `#error`, the rest under its `#else` (80.3).
+
+The LM3S6965's header drives SSI0 (clock gate bit 4 of 0x400F_E104;
+PA2, PA4, PA5 given to it; PA3, its own frame line, left alone). The
+speed is the slowest prescale pair that is not faster than asked.
+Each byte has a deadline of 1 ms or 32 bit-times, whichever is longer,
+on the board's clock; past it the bytes back are 255, for the rest of
+that transfer, as a line nobody drives reads. Its pins have a table in
+[`board-build.md`](board-build.md): `pin(n)` is bit `n % 8` of port
+`n / 8`, the LED is 13, the card's select is 24 (PD0).
+
+### 82.5 The example
+
+`examples/card/`: `card.zeno` starts a card (80 clocks with the select
+high, CMD0, CMD8, ACMD41 with the capacity bit, CMD58 for how it is
+addressed, CMD16 for a small card), reads a block (CMD17) and writes
+one (CMD24). QEMU's card answers CMD58 still saying it is idle; the
+four bytes of its register follow any answer but 255, so the driver
+reads them whatever the first byte said. `main.zeno` prints block 1's
+text or `no card`; `tests.zeno` is a card of the bench, enough of the
+protocol for the driver's own commands, small and large. `tests/spi.rs`
+writes the image `make-image.py` makes and checks block 0 (it begins
+`[3, 10, 17, 24, 31, 38]` and sums to 65280), block 1, block 2000,
+a block written in the file at its place with nothing else changed,
+and `no card` with no drive.
+
+### 82.6 The runtimes
+
+Three, as for I2C (81.5): `board.rs` with `builtins.rs`, and
+`runtime.c` for C and LLVM. In C a bus is its number.
+
+### 82.7 Not in this part
+
+An uncaught error raised inside a part of the library written in Zeno
+naming the program's line: small in the interpreter and the VM, large
+in C and LLVM. It stays on the list as a part of its own, for when a
+program needs it.
+
+### 82.8 A list and a list that may be `none`
+
+`==` and `!=` between a `list[u8] or none` and a list of ints written
+out (or the other way round) built in `zeno run` only. Both emitters
+now compare them with the runtime's `zeno_maybe_bytes_eq_ints`: `none`
+is equal to no list, and bytes equal ints alike (36.2).
+
+### 82.9 Not yet
+
+The board's display (QEMU's SSD0323 on the same bus), bits other than
+eight, the lowest bit first, a select the bus drives itself, DMA, a
+device answering as a slave.
+
+## 83. Tables: a list written into the program
+
+Part M, [`plan-tables.md`](plan-tables.md) ("Ruled, 2026-12-10
+00:10Z"), from the builder's answers in `answers-part-m.md`. Version
+0.23.0. Found by a driver for the LM3S6965's display: a font written
+out as a `list[u8]` cost about 13 bytes of flash a byte and went
+through the stack as one 64-bit argument a byte (a picture of 4,096
+bytes showed one wrong point, and nothing said so); and with no
+collector a list at the top of a file could not be given to the object
+that draws with it. The page is [`tables.md`](tables.md).
+
+### 83.1 A long list written out is built from data (a mend)
+
+A list written out of more than 32 items, every one a number the
+compiler knows (13.4: numbers written out, `const`s, operators,
+conversions), is built in C and LLVM builds from a `static const` row
+and one copy: `zeno_bytes_from(data, count)` for a `list[u8]`,
+`zeno_list_from` for the other lists of numbers. Nothing else changes:
+it is a list, owned and changeable.
+
+32 and not 16: `tools/same.py` must keep every program's C byte for
+byte, and `examples/hexdump.zeno` has a list of 18; no program of
+same.py has one longer than 32. At 32 the stack holds 256 bytes, which
+every board has.
+
+What the compiler knows is what 13.4 lets a `const` be written from:
+numbers, `true` and `false`, other `const`s (in any file), `math.pi`
+and `math.e`, every operator, and the conversions. `known.rs` works an
+item out with the interpreter's own operators (`ops.rs`) and the
+built-ins' rules for the conversions, so an item is what `zeno run`
+makes of it. The checker works out every long list, with the `const`s
+it knows, and notes its items for the emitters; what fails, or is not
+the same in every build (83.2), is left to the program, which fails
+where it did.
+
+Found on the way: a `const` list of `f32(0.1)` or of a large `u64`
+written as `u64..of` was taken by the first check and refused by the
+second, as not known. Both are worked out now.
+
+### 83.2 `table[T]`, a type
+
+`const NAME: table[T] = [ ... ]` at the top of a file is the only way
+to make one: written out, every item known and checked to fit (2.8c).
+The items are any kind of number, or `bool`; not `str`, whose text
+would need a second kind of data. Anybody may read it; nobody may
+change it; nobody owns it, so it is a plain value: kept in a field or
+a `let`, given to a `table[T]` parameter, returned, with no collector
+too, with no `take` and no copy.
+
+- **Why a second kind of list now.** The findings above; 3.9 waited
+  for a program, and this is the program.
+- **Why a type, and not a word in front of `const`.** A table is given
+  around: the font's columns are a field. With the type in the
+  signature the reader sees what a function may do with it, the
+  checker needs no look at other functions, and "nobody owns it"
+  follows from the type alone.
+- **Why not every `const` list.** 13.4 lets a `const` list be added
+  to, and a program that does would stop building. Every feature is
+  asked for.
+- **Why not find the lists nobody changes and move them.** Nothing
+  kicks in by itself: one `append` in another file would move 4 KB
+  back into memory and say nothing.
+- **Why a list never becomes a table.** Then a table could change
+  under the one who holds it, and would need an owner.
+- **Why `table`.** It is the firmware word (a lookup table, a font
+  table) and says what the thing is. `frozen`, `readonly` and `fixed`
+  say what may not be done, and `fixed` is taken by lists of a fixed
+  length. A type of the program's own named `table` wins. No word is
+  reserved.
+- **Turned down.** An `inline c` block with a `static const` array,
+  the way out before: the table leaves the language and its checks.
+
+**What an item takes.** Everything 13.4 lets a `const` be written
+from, where the answer is a number or a bool (83.1). What would fail
+when the program runs (`1 // 0`, a sum past an int, `u8(300)`) is an
+error of the check, in that error's own words: "working this item out
+raises ZeroDivisionError: division by zero". `//`, `%` and `**` with a
+float on either side are refused: `zeno run`, C and LLVM read the
+table's data, but the targets build it as a list as the program runs,
+and their libraries work these out in other last bits (Python's `//`
+of floats is not `floor(a / b)`, `pow` differs from library to
+library). `+`, `-`, `*` and `/` of floats are the same bits everywhere.
+A `const` that is not known for one of these reasons says so where a
+table names it.
+
+### 83.3 Reading, and what is refused
+
+Everything that leaves a list as it is reads a table: an index, `len`,
+`for`, `in`, `find`, `==`, `sum`, `min`, `max`, `map`, `filter`,
+printing, `slice` and `+` (which make a new list). An index or `+=` on
+an item, `append`, `extend`, `pop`, `insert`, `clear`, `sort` and
+`reverse` are refused with one message, which shows the copy
+(`t.slice(0)`).
+
+A table goes where a built-in reads a list of its kind (the buses, a
+serial port, storage, `files.write_bytes`, `xs.extend(t)`), and not
+where a function of the program takes a `list[T]`: that function may
+change it, and the message gives both ways out.
+
+### 83.4 Where the type may be written
+
+Five places: a top-of-file `const`, a parameter, a field, a `let` or
+`var`, a function's result. Inside another type (an `or none`, a list,
+a dict, a type argument, an enum case, a packed field) it is refused
+as not yet, with a row in `missing.md`: each is a new kind of value in
+sixteen runtimes, and no program has asked. It is said once in a file:
+`function f() -> list[table[u8]]` and its `return [t]` wish one thing.
+
+### 83.5 Where it is
+
+In C, a table of `u8` is a `static const uint8_t` row and a `static
+const zeno_list` header that points at it; any other kind is a row of
+slots. In LLVM, a private constant. The C and LLVM kinds have
+`Table(item)`: a variable, a parameter, a field and a result keep it,
+and a value read from one is a list, so every reading path is the
+list's own. A table holds no pointer the program owns and is never
+freed. On a board it is flash, takes no memory that can change and no
+code at start, and `--memory` does not count it.
+
+An item of any kind but `u8` takes 8 bytes, as in every list; two
+bytes for a `table[u16]` is left (`missing.md`).
+
+`zeno run`, the VM and the 13 targets keep a list, which the checker
+has kept from being changed.
+
+### 83.6 A parameter that only reads
+
+A packed class's `from_bytes` and `set_bytes` read their bytes and
+never change them, so they take a table. Their parameter is marked as
+only read, a mark that only code the compiler makes (`packed.rs`) and
+Zeno's own library may write; the checker proves it, by checking the
+function's body with the parameter as a table, so a change to it is
+refused there. A program cannot write the mark: a program that wants
+the same writes `table[u8]`. `from_bytes` now calls its parameter
+`bytes`, as the page always did.
+
+### 83.7 The bench is given a copy
+
+With the bench in use, a bus call is rewritten to the bench's
+(81.3, 82.3). When the bytes given are a table, the rewrite gives the
+bench a copy, `t.slice(0)`, and the bench's device gets a `list[u8]`
+it may keep or change, as before. The other way, marking the bench's
+functions as only reading, would have held each of them to it for
+ever, for one copy that only a test makes. `bench.i2c_device`, which
+keeps the bytes it is given, takes no table: the message says to give
+a copy.
+
+### 83.8 Small rows
+
+- The ownership message for a list at the top of a file that a
+  function only looks at says it could be a table, when its items
+  could be.
+- `let frame = [0xFF, u8(x)]` then `bus.write(frame)`: the message says
+  to write what `frame` is, `let frame: list[u8] = [...]`. The kind of
+  the list stays what it was: changing it would change programs.
+- `spi(0, 1 MHz, mode = 1, mode = 2)` says `mode` was given twice.
+- A transfer of nothing on the simulated board prints
+  `spi 0: nothing, back nothing`, `read(0)` too.
+
+### 83.9 The example
+
+`examples/display/`: `display.zeno` drives the SSD0323 behind SSI0
+with a select and a data/command pin; its two fonts are tables.
+`main.zeno` draws a supply's three readings and prints `drawn`.
+`tests.zeno` is a display of the bench that tells data from commands
+by `bench.is_high(23)`. `tools/board.py` runs the example in QEMU,
+waits for `drawn`, takes the screen with QMP's `screendump` and holds
+its 128 by 64 levels to `screen.expected`.
+
+### 83.10 Found at review
+
+- An item of a table that is only known as the program runs gets
+  13.4's message and no other: not also "should be table[u8], but
+  this item is int" at the same place. A name that is not there, or is
+  declared further down, is told so in its own words and not also as
+  "only known when the program runs".
+- The Modbus slave took a turn of its task that came late for a
+  silence on the line: on a slow, busy machine, the debug build under
+  `cargo test` cut a frame in two once. A byte the port holds is no
+  silence now (`and not port.has_byte()`), so what it answers depends
+  on the bytes alone; the test waits for the answers or the end of the
+  program, a minute being only a guard.
+
+- An item that comes to infinity or to not-a-number (`1e308 * 10.0`)
+  was written into a C row as `inf` or `NaN`, which no C compiler
+  reads, in a table and in a long list (which 0.22.0 built item by
+  item). Such an item is written by its bits, `{.i = INT64_C(...)}`,
+  the bits the LLVM build writes; -0.0 is written as it is and keeps
+  its sign.
+
+### 83.11 Not yet
+
+A `table[u16]` at two bytes an item; a table inside another type; a
+part of a list given without a copy (`bus.write(frame.slice(a, b))`
+copies it, and works); a board's built-in as a value in a build; the
+line of an error raised inside a library part; `zeno convert` writing
+C's `static const` arrays as tables.
+
+## 84. The logger: bytes in a call, a bus that keeps its way, text as bytes
+
+Part N, [`plan-logger.md`](plan-logger.md) ("Ruled, 2026-12-10
+08:30Z"), from the builder's answers in `answers-part-n.md`. Version
+0.24.0. Found by a temperature logger on the LM3S6965: a TMP105 and a
+DS1338 on I2C, an SD card and the display on SSI0, each from its own
+example. The page is [`logger.md`](logger.md).
+
+### 84.1 A list written out for a built-in's bytes (a fault)
+
+`bus.write(0x68, [0, digits(3)])` was refused ("should be list[u8], but
+this is list[int]") where `send([0, digits(3)])` to a function of the
+program taking a `list[u8]` was taken. A parameter tells a list written
+out what it is a list of before the list is looked at (2.8c); a
+built-in has no parameters, so only a list of written numbers adapted
+there. Now each built-in that wants bytes says so, in one table
+(`builtin_wants`), and the list is told the same way: the bytes of
+`port.write_bytes`, `storage.write`, an I2C bus's `write` and
+`write_read`, an SPI bus's `transfer` and `write`, `files.write_bytes`,
+and `xs.extend` on a list of a sized kind. An item that is not one is
+refused at the item, once, as for a parameter.
+
+Only refused programs change. `+` and `==` are left as they are: both
+are taken today, and `xs + [0, b]` on a `list[u8]` gives a `list[int]`,
+to which a program may append 300. `extend` is the way to add written
+bytes to a `list[u8]`.
+
+### 84.2 A bus value keeps its speed and mode
+
+`spi(0, 400 kHz)` and then `spi(0, 1 MHz, mode = 3)` gave two values
+that were both "bus 0", and the board ran at whatever was opened last:
+the logger's display was written in mode 0 once the card was started
+(SSI0's CR0 read 0x607, not 0x6C7). Now a bus value holds what it was
+opened as, and a call through it opens the bus again first when the
+bus was last opened otherwise. The board's functions do not change: it
+is `zeno_board_spi_open`, called once more.
+
+It is one `int64_t` still, with no block: the number in bits 0 to 7,
+the mode in bits 8 and 9, the speed in thousandths of a hertz from bit
+10 (53 bits, past 9,000 GHz); an I2C bus has its speed from bit 8. The
+interpreter and the VM hold the same number. `bus.number` takes the low
+eight bits, so `library/bench.zeno` is as it was, and `==` compares the
+whole value: the same bus set the same way. The runtime keeps what each
+bus was last opened as; the simulated board prints `spi 0: now 400
+kHz, mode 0` before a call that sets a bus again, and nothing when a
+bus is first opened, so a program that uses one value of a bus prints
+what it did. Speeds are written with no more digits than they have,
+from the whole thousandths, in Rust and in C alike.
+
+Why not a block: a bus goes in fields, lists and `or none` as a plain
+value now, with no collector too, and keeps doing so.
+
+### 84.3 Text as bytes: `text.bytes()` and `str.from_bytes(bytes)`
+
+`text.bytes()` gives the text as UTF-8, a new `list[u8]`.
+`str.from_bytes(bytes)`, given a `list[u8]` or a `table[u8]`, gives the
+text, or `none` where `files.read` would say a file of those bytes does
+not hold text: broken UTF-8 or a zero byte. The logger wrote `°` on its
+display with a loop of `.code()`, which gives 176 and not the two bytes
+of `°`, and a `€` stopped it.
+
+Why `none` and not an error: the bytes come from a card, a port or a
+device, where broken text is expected and not a mistake of the
+program's; `none` makes the program test it. Why the same rule as
+`files.read`: one meaning of "text" in the language. Every one of the
+16 runtimes already had that check in `files.read`, and `str.from_bytes`
+uses it; in C and LLVM both are pieces of the runtime.
+
+`str.from_bytes` is written on the type, as `u64.wrap` is; the checker
+writes it `str..from_bytes`. A program's own `str` hides it, as it
+hides the conversion. Found on the way: a string holding U+FEFF made Go
+refuse the file; every target now writes it as an escape.
+
+### 84.4 An int seen to fit goes where an unsigned number is wanted
+
+Where an unsigned sized number is wanted, an int worked out with `&`
+(one side known), `|` or `^` (both), `>>` (the left side) or `% K` (`K`
+a number written out or a whole-number `const`, at least 1) goes in
+when the checker sees that it fits. A side is known when it is a
+number written out, a whole-number `const`, a value of an unsigned
+kind, or another such int: `bytes[2] & x` fits a `u8` for any int `x`.
+The checker notes the place and `checked` puts the conversion in
+(`u8(x & 0xFF)`), as 10.27 does for `+=`; the second check meets a
+conversion and says nothing.
+
+Why: `u8((argument >> 24) & 0xFF)` said nothing the line did not
+already say, and a driver is full of them. Only refused programs
+change; `a & b` is an int everywhere else (2.8a). `%` was read in the
+16 runtimes: every one floors the quotient, so `a % K` for `K > 0` is 0
+to K - 1. Signed kinds are left out. The rewrite is keyed by where the
+right side starts: a binary's own place is its left side's.
+
+### 84.5 The logger uses the other examples as packages
+
+`examples/logger/` takes its drivers from `examples/card/`,
+`examples/display/` and `examples/thermometer/` with `needs card in
+"../card"` and the like in its `zeno.package`; each of those folders
+has a one-line `zeno.package` (`package card`). Nothing of the
+language changes.
+
+Why not copies: a fix to a driver would have to be made twice, and a
+copy says nothing of where it came from. Why not one folder for all
+drivers: each example stays whole, and runs and is tested on its own.
+`tools/board.py` runs the logger in QEMU with all four devices and
+holds its lines, the card image and SSI0's mode to what it set
+(`logger.md`).
+
+Found on GitHub: on ubuntu-latest (QEMU 10.2.1) the logger printed "no
+answer" and "stopped". QEMU's own tree and trace, printed by
+`tools/board.py` when the check fails, say why, and neither is the
+program's: both devices sit on the bus of a second I2C controller at
+0x40021000 (8.2.2 has none there), and the SD card answers ACMD41 and
+CMD58 with 0 and then calls CMD16, CMD17 and CMD13 illegal, "in a wrong
+state: ready", where a card in SPI mode is in its transfer state. So
+the board workflow runs on ubuntu-24.04 (QEMU 8.2.2), where the logger
+check must pass, and on ubuntu-latest, where it is left out on QEMU
+10.2.1 by name, with the reason, in `LOGGER_LEFT_OUT`. Another version
+is tried again. No driver and no board file changed.
+
+## 85. Bytes copied into place
+
+Part O, [`plan-fat.md`](plan-fat.md) ("Ruled, 2026-12-10 11:55Z"),
+from the builder's answers in `answers-part-o.md`. Version 0.25.0.
+Found by a FAT16 driver for the SD card, over an interface `Disk`:
+the one thing in its way, met five times, was bytes that go into a list
+where it is. The page is [`fat.md`](fat.md).
+
+### 85.1 `xs.put(at, ys)`
+
+`xs.put(at, ys)` gives the items `xs[at]` to `xs[at + len(ys) - 1]` the
+values of `ys`, in order, and gives nothing back. No length changes, so
+it goes wherever `xs[i] = v` goes: a list of a fixed length, a field's
+list, a parameter that only looks, a `let` at the top of the file with
+no collector. Items are numbers of any kind or `bool`, as a table's
+(83.2); any other item is refused in one message that says to write the
+loop. `ys` is a `list[T]`, a `list[T, N]` or a `table[T]` of the same
+`T`; a list written out there takes its numbers as `T` (one more row of
+`builtin_wants`, 84.1). Where the items do not fit it raises IndexError
+before anything is written, in the words of `slice`: `put 510 to 514
+is out of range for a list of length 512`. Into a fixed list, at a
+position written as a number, from a list of known length (written
+out, `list[T, N]`, a `const` table), a `put` that cannot fit is refused
+before the program runs. A table is refused in the words a table's
+`t[i] = v` gets: `put` is in `CHANGES_A_LIST`, which only tables read
+(a table's methods, and the refusal); it is not in `GROWS`.
+
+Why it raises: the place and the count are the program's own sums, as
+an index and the ends of a slice are; a `bool` would be dropped unread.
+Why `put`: a list cannot be given a method by a program, so no name is
+taken; `set` reads as one item, `write` is a bus's and a file's, `copy`
+would be expected to give a new list.
+
+How: the interpreter and the VM read `ys` first and then write, so
+`xs.put(0, xs)` does not borrow one list twice. In C and LLVM two
+pieces of the runtime, `zeno_list_put` (8-byte slots) and
+`zeno_bytes_put` (a `list[u8]` and a `table[u8]`, a byte an item), each
+one check and one `memmove`, which allows for `ys` being `xs`; a
+program that does not call `put` has neither, byte for byte. In
+`--minimal` the check goes as `slice`'s does. The 13 targets have it
+as one more of their list methods (`put` there; it cannot meet the
+`files` helper `put` of dart, cs and cpp, which is not a method), and
+copy `ys` first.
+
+### 85.2 One message for an item that does not fit
+
+A list written out where a `list[u8]` is wanted, `f([1, 300])` for a
+parameter (since 0.1) and `bus.write(0x48, [1, 300])` for a built-in
+(since 84.1), said "300 does not fit in a u8" twice: at the item, where
+the list is told what it holds, and again at the list. The list now
+remembers that its items were told, and says nothing more: one
+mistake, one message, at the item.
+
+### 85.3 `from_bytes` and `set_bytes` with `at =`
+
+`X.from_bytes(bytes, at = n)` reads an `X` from the `X.size` bytes at
+position `n` of a longer list: a boot sector's fields, a directory
+entry among sixteen in a sector. `x.set_bytes(bytes, at = n)` writes
+the same bytes into `x`. Where they are not all there, or `n` is
+negative, the answer is `none` (or `false`), as for a list of the wrong
+length (72, 79.3): a sector read from a card is data from outside, not
+the program's own sum, so no IndexError. `bytes` may be a `table[u8]`
+under the read-only mark (83.6).
+
+`at` is given by name, and only by name: `X.from_bytes(sector, 64)` is
+refused, because a second number alone would not say whether it is a
+place, a length or a count. A wrong name, a wrong order, an `at` that is
+not an `int` are each one message. A class with a `set_bytes` of its
+own is refused an `at`: its `set_bytes` is the program's, and takes
+none.
+
+How: packed.rs makes two more functions, `X..from_bytes_at(bytes,
+start)` and `X..set_bytes_at(x, bytes, start)`, whose names have the
+dots no program can write, and only for a program that calls one with
+`at` (read from the names before any type is known), so every other
+program is built as it was, byte for byte. The checker notes each such
+call by its place, and the tree is rewritten to call the made function
+(`with_packed_at`), so each engine, build and target runs a call of an
+ordinary function and none of them changed. `at` stays a name a program
+may use: `P.from_bytes(raw, at = at)` is fine.
+
+### 85.4 Four messages that name the way
+
+Each is one message as before, with one more sentence, and only where
+the way it names is one the checker takes:
+
+1. A `list[T, N]` given a list whose length is known only when the
+   program runs ends "Write the N items, or `[0] * N` and then copy the
+   items into it with `.put(0, items)`", where `T` is a number or
+   `bool`.
+2. With no collector, "only the owner can replace what `held` holds"
+   adds "`volume.held.put(0, items)` gives its items new values where it
+   is", where the field is a list of numbers or `bool`: `put` frees
+   nothing, so a look may do it.
+3. With no collector, a look at a loop's item that is kept, returned or
+   given away adds "A new object made from its fields can be returned or
+   kept: `File(name = file.name, size = file.size, first = file.first)`",
+   where the class has no type parameters, nothing private, and only
+   numbers, `bool` and `str` as fields. Any other class keeps the
+   message as it was.
+4. A word of the language where a name or a field is expected says
+   so: "expected a parameter name, found `from`. `from` is a word of the
+   language, so it cannot be a name", for every word and every such
+   place (a variable, a parameter, a field, a function, a loop
+   variable, after a `.`). `owned`, `take`, `strict` and `assert` keep
+   their sentence that says where they go.
+
+### 85.5 The example: `examples/fat/`
+
+The trial as an example, in the shape of `examples/logger/`
+([`fat.md`](fat.md)): `fat.zeno` is the volume over `interface Disk`;
+`main.zeno` puts it on the SD card of the board through the driver of
+`examples/card/` (`needs card in "../card"`); `image.zeno` on an image
+file on a computer; `tests.zeno` on a `MemoryDisk` with a `format`, both
+in the test file, because a volume is made by a tool, not by the
+program that uses it. It uses `put` and `at =` everywhere the trial
+wished for them.
+
+`tools/board.py` checks it on QEMU with an image it makes in Python, so
+no program of the machine is needed, and reads the image back: both
+tables the same, every chain ending, the file that was there unchanged,
+LOG.CSV the 40 lines. `fsck.vfat` is run where the machine has it. On
+QEMU 10.2.1 it is left out with the logger, for the same card (84.5).
+
+### 85.6 Found at review: a list made for `put` is freed
+
+With no collector, a list that a function, a method or a packed
+object's `bytes()` gave back, written straight into `put`
+(`block.put(n, entry.bytes())`), was never freed: two blocks each time.
+`examples/fat/image.zeno` left 82, and on the lm3s 1500 lines stopped
+the program with a full pool. The checker took `put`'s items as a value
+given to a list, as `append`'s are; they are only looked at, as a
+parameter without `take` looks, so a list made in the argument is now
+lent to the statement, which frees it when it is over, as for `sum` or
+`len`. Tests: each kind, at the top of the file and inside a function,
+through C and LLVM with 0 blocks left; and the volume of
+`examples/fat`, its code unchanged, over a disk of twelve blocks in
+memory (a 4 MB image does not fit a test's pool), 0 blocks left.
+
+## 86. The other end of a serial port
+
+Part P, [`plan-master.md`](plan-master.md) ("Ruled, 2026-12-10 15:20Z"),
+from the builder's answers in `answers-part-p.md`. Version 0.26.0.
+Found by a Modbus RTU master on the lm3s board: a task that asks a
+meter over UART1 and waits for its answer. It ran right the first time
+on QEMU, against a meter played by Python on the port's socket; what
+was in its way was a test for `none` lost before a `wait`, a bench that
+could not play the meter in `zeno test`, no way to check a program for
+a board without building it, and no example of a master.
+
+### 86.1 A test for `none` holds up to a branch's first `wait`
+
+Inside `if r is not none {`, an inner `if` whose block holds a `wait`
+had its condition refused: "`r` was tested for `none` before a `wait`",
+although nothing had waited yet. The first check let it through; the
+message came from the second check, of the program made into steps
+(71.9), where the branch went on in a step of its own that read `r`
+afresh. The same was true of the subject of a `match`, of an arm's
+lines before its `wait`, and of the time of a `wait` (`wait r * 1 ms`).
+
+A branch's first `wait`, `if` or `match` is now written into the step
+that the branch is already in, as the top of a task function's body
+always was, when what it works out before its `wait` reads a variable
+of the lines above it that a step of its own would lose: one that may
+be `none`, read other than to be tested, or one the task cannot keep.
+That is worked out where the test still holds. Any other begins a step
+of its own as before, so a program that built before is built the same
+(`tools/same.py`: of 7845 builds, only the new program differs). What is
+worked out again after a `wait` keeps no test, and is refused with the
+reason, by the first check: the condition of a `while`, the `range` of
+a `for` that waits, `wait until`, and every line after a `wait`. Tests:
+each of the three places and each refusal, for nine kinds, in the
+ordinary and the no-collector checker (a list or a dict that is only
+read before the `wait` runs with no collector too, 0 blocks left), and
+a program
+(`tools/targets/edge-none-before-wait.zeno`) that runs alike in every
+build, every target and on the lm3s board.
+
+### 86.2 The bench at the other end of a serial port
+
+On a computer every serial port is the terminal. That serves a slave;
+a master's requests and its `print`s come out as one stream, and what
+is piped in cannot answer a request, stay silent, or come late. Two
+calls of `bench`, in the shape of its bus devices:
+`bench.serial_function(port, respond)`, where `respond` is a
+`function(list[u8]) -> list[u8]` called once for each `write` or
+`write_bytes` with the bytes written, whose bytes back arrive on the
+port (`[]` is silence); and `bench.serial_receive(port, bytes)`, bytes
+that arrive now, after any unread. A port the bench has given either is
+the bench's until `bench.reset()`: `has_byte()` while bytes are unread,
+`read_byte()` in the order they came, `ended()` false.
+
+As for the buses (81.3, 82.3), with the bench in use and a file that
+spells `serial`, each call of a port's five methods is made the bench's
+function where it is written (`port.write(t)` is
+`bench.serial_write(port, t)`), and a port's method is not a value. The
+bench's function calls the port itself when the bench has not touched
+it, so a port that is not the bench's is what it was: the Modbus slave
+answers the frames piped in with `import bench` as without, in every
+build (`tests/serial.rs`). The bench's own calls of a port are not
+made over again. A program that does not import `bench`, or does and
+never spells `serial`, is built byte for byte as before
+(`tools/same.py`). `bench.reset()` becomes one of four functions more
+(`serial_reset`, `i2c_serial_reset`, `spi_serial_reset`,
+`buses_serial_reset`), so a program without a port keeps the names it
+had.
+
+Two mistakes are a `ValueError` in the bench's words, from one new
+built-in, `board.bench_serial_wrong(case, port)`, in the interpreter,
+the VM, the C runtime (a piece of its own) and LLVM. `read_byte()` with
+nothing to read would wait for ever, since only the test could send
+more and the test is the one waiting: the message says to ask
+`has_byte()` first or to send bytes. A write to the same port from
+inside `respond` would answer itself for ever: the message says to give
+the bytes back, or to send them with `serial_receive`. A
+`serial_receive` inside `respond` is taken, and its bytes come before
+the bytes `respond` gives back, in the order they were sent.
+
+Bytes arrive at once: the time of a byte at a baud rate is not
+modelled, and a late reply is sent from a task of the test. `tasks.run`
+with only conditions waiting moves the bench's clock 1 ms a pass, as it
+did before for a pin; no rule stops it, and the page says so. A port
+number the board does not have is the `ValueError` of `serial`.
+
+### 86.3 `zeno check --board`, and what a board lacks
+
+`zeno check` had `--firmware` and `--no-collector`, and said of
+`--board` that it is an option of `zeno build`: so a program for a
+board was checked in the editor as one kind of build and refused by the
+board's build as another. `zeno check --board <folder> file.zeno` now
+does what `zeno build --board` does up to the board's C compiler, and
+stops there: it reads the board's `zeno.board` and says its mistakes,
+refuses `bench`, checks with no collector (as a board is always built),
+and runs the C writer with the board's options (`board_prints`, its
+header) and drops the C. The same messages in the same order, and the
+last line of `zeno check` (79.5). No compiler for the board is needed.
+What only the compiler finds stays out of it: the size of flash and
+RAM, and a library of C the program declares that the board lacks.
+
+Every module of the library was tried in a build for both boards. One
+failed at the linker, not at a message of Zeno's: `files` on
+`boards/lm3s6965evb`, whose C has nothing under the C library's
+`_open`, `_read` and `_lseek`; the build ended with "if it names
+`out.c`, that is a bug in Zeno". On `boards/qemu-cortex-m3`, whose
+`system.c` answers `_open` with no file, it builds and raises
+`FileError` at run, and must go on doing so: only refused programs
+change. Whether a board's C has `_open` is not known until it is
+linked, so it is the board's file that says it: a new line,
+`lacks "files"` (one or more modules of the library). A name after
+`lacks` that is no module of the library is a mistake in the board's
+file, said with its others.
+
+Nor can anything be refused before the linker. On the lm3s,
+`import files` with nothing of it called builds and runs, and so does a
+function that calls `files.write` and is never called: Zeno writes the
+C of the module either way, and the board's `--gc-sections` drops what
+is never reached. Only a program that reaches it stops at the linker,
+and only the linker knows which program that is. A first build of this
+row refused all three at the import, which broke two programs that
+build and run today; it was found by trying, and taken back. So: a
+build for the board and `zeno test --build --board` refuse nothing at
+the import. When the board's link fails and the program imports a
+module the board lacks, Zeno says, after the linker's own words, "this
+board has nothing under `files`, which is why the link stopped: line 39
+of `boards/lm3s6965evb/zeno.board` says the board lacks it. Keep what
+calls `files` in a program for a computer", at the program's first
+`import` of it, in place of "that is a bug in Zeno". `zeno check
+--board` says nothing about a lacked module, as it says nothing about
+the size or a library of C. `boards/lm3s6965evb` says `lacks "files"`;
+qemu-cortex-m3 and a board file without the line are what they were.
+json and the bridges to other languages were already refused by `check
+--no-collector`, with their reasons, so they need no line. A board of a
+branch not yet on main (the UNO Q's) adds the line itself if its board needs
+it.
+
+### 86.4 The example: `examples/meter/`
+
+The trial as an example, in the shape of `examples/fat/`
+([`meter.md`](meter.md)): `link.zeno` is the exchange (`ask`, the tasks
+`listen` and `exchanges`, `outcome`, `reply`, `crc16`), `main.zeno` the
+polling and the trip, and `tests.zeno` the tests the trial wished for,
+with the meter on the bench (86.2), and two more: a broken check, and
+the trip's write answered by its echo. They pass in `zeno test` and in
+`zeno test --build` with and without a collector, `--llvm` and
+`--firmware`; with no collector and `--memory`, 0 blocks are left. The
+exchange is two tasks so that the one who asks waits for nothing but
+`not asking`, and the line is listened to the whole time.
+
+`tools/board.py` checks it on QEMU's lm3s6965evb, with UART1 on a
+socket and the meter played by the tool from a script, as the trial's
+`mrun.py` did: an answer, silence, a broken check, a refusal, an answer
+a byte at a time, two bytes of noise after a reply. The tool works out
+from the script what the master must print, and holds it to that and to
+a right check on every request. Nothing in the tool waits a fixed time:
+the master's 50 ms are the board's clock, and the slow answer is sent a
+byte at a time with no pause. `examples/modbus_slave.zeno` stays as it
+is.
+
+## 87. A board that keeps the bytes that come, and starts again
+
+Part Q, [`plan-update.md`](plan-update.md) ("Ruled, 2026-12-10 17:50Z"),
+from the builder's answers in `answers-part-q.md`. Version 0.27.0.
+Found by an update of the program received over a serial port: an
+XMODEM receiver with CRC on UART1 that keeps the image in a 24C256 on
+I2C and notes it in the board's storage. Nothing of the language was in
+its way. The board was: it held one byte of what came, its storage did
+not outlast a restart, and there was no word to restart it.
+
+### 87.1 The LM3S6965 keeps the bytes that come
+
+`boards/lm3s6965evb` set its UARTs to hold one byte, and `has_byte()`
+read the flag. When nothing is due, `tasks.run()` sleeps a millisecond,
+so a program took one byte a pass: 5,000 bytes at 115,200 baud took
+8.9 s on QEMU, where they should take half a second. QEMU is kind and
+holds the next byte back until there is room; a real UART is not, and
+would lose all but one byte in twelve at that speed, and every second
+one at the 19,200 baud of `examples/meter`.
+
+So a port the program opens keeps the bytes that come. The UART still
+holds one byte, and its receive interrupt, one for each byte, moves it
+into a ring of 256; `zeno_board_serial_ready` and
+`zeno_board_serial_read` take them from the ring. This is the board
+counting what happened, as chapter 50 has it for a pin's edges: no line
+of the program runs in the interrupt. Nothing changes in the language,
+the library, the board layer's functions, or on a computer. Once
+`serial(0, ...)` is open, `input()` reads UART0's ring too: one
+function reads a UART.
+
+- **When the ring is full**, the interrupt leaves the byte in the UART
+  and turns itself off, and the read that makes room turns it on again.
+  A byte is lost only when the ring is full and the UART holds one, and
+  then by the chip. Why not drop it: QEMU does not pace a line at its
+  baud rate but gives the UART the next byte as soon as there is room,
+  so a ring that always takes what comes lost bytes of a block of 1024
+  that a real line would have sent slowly enough. Found by trying.
+- **The interrupt is cleared before the byte is read, not after.** A
+  byte that came between the read and the clear was left with nothing
+  to ask for it, and the port went silent. Found by trying.
+- **The read that turns the interrupt on again also asks for it** (the
+  processor's register for an interrupt that is pending): the byte
+  waiting in the UART was asked for once, and the UART does not ask
+  again.
+- **A port opened a second time** has its interrupt turned off before
+  its ring is emptied.
+- **One byte held, and one interrupt a byte, not the chip's queue of
+  sixteen.** The queue was tried first, with the interrupt the chip
+  gives at a pause. Two things were against it. QEMU has no interrupt
+  at a pause, so the path a lone byte takes on a real chip would never
+  have run. And QEMU empties the queue when it is turned on, without
+  asking the other end for more: a byte that came before the program
+  opened the port (the frames piped into
+  `the_modbus_slave_answers_on_the_emulated_board`) was lost, and the
+  port fell silent. With one byte held the queue is never turned on,
+  and every line of the header is one that has run. The price is that
+  the interrupt must come within the time of a byte, 87 µs at 115,200
+  baud; nothing on this board turns interrupts off for longer. A board
+  with more to do in its interrupts would turn the queue on.
+- **A program that opens no port pays nothing.** The chip's interrupts
+  after the processor's sixteen are a table in `board.h`, in a section
+  of its own that `link.ld` puts right after them, and only
+  `zeno_board_serial_open` names it: a program that opens no port has
+  neither the table nor the handlers nor the rings, and a blink's flash
+  is what it was, byte for byte. A program with a port pays about 500
+  bytes of flash (a thousand if it calls `input()` too) and 816 of RAM;
+  one that calls `input()` and opens no port pays the 4 bytes of a
+  pointer.
+
+Checked by: the update receiver takes under a second for 5,000 bytes
+(it took 9.9) and about 2 s for 30,000 in blocks of 1024 (55.7); the
+Modbus slave answers on the emulated board the frames that were waiting
+before it opened its port; `examples/meter` prints what it printed; and
+`tools/board.py` has a new check, the flood: 5,000 bytes sent to UART1
+at once while the program sleeps 37 ms a round and takes more than a
+ring holds each time, which come whole and in order, past a full ring
+and the turning on again.
+
+### 87.2 `restart()`
+
+When an update is kept, firmware starts the chip again so that the boot
+loader finds it. There was no word for that: a program could write the
+processor's register by hand (`register(u32, 0xE000ED0C)` in
+`unsafe { }`), which is one chip's address in a program that is
+otherwise any board's.
+
+So `from board import restart`; `restart()` takes nothing and never
+returns. The board starts again as from its reset pin.
+
+- **The board layer gets `zeno_board_restart(void)`**, with the line
+  `#define ZENO_BOARD_RESTARTS`. Only a program that calls `restart`
+  calls it (a piece of the runtime), so a header without it builds
+  every other program, and that program stops at the build with one
+  error, as `storage` does. What was printed is sent first. On the
+  LM3S6965 it waits until every UART whose clock is on has sent its
+  last byte, then writes the register. Only those: on the chip a read
+  of a UART whose clock is off is a bus fault (the data sheet, at
+  RCGC1), and the board would stop there and never start again. QEMU
+  does not model that; found by reading.
+- **The simulated board has one life.** It prints a line, as it does
+  for a pin, and the program ends there with 0, as `program.exit(0)`
+  does: `restart: the simulated board has one life, so the program ends
+  here`. Not "on a computer": qemu-cortex-m3, which has no header,
+  prints it on a chip. Nothing stops it; what a second life would read
+  is in `ZENO_STORAGE`. With the bench reading the board there is no
+  line, as for a pin.
+- **In a test it fails the test** where it is called, in the words
+  `program.exit` has there: the program ended here, with `restart()`.
+  A test build stops there, as it does at `program.exit`.
+- **`restart` is not taken.** A program's own `restart` is its own, and
+  `ticker.restart()` is what it was.
+- The thirteen other languages refuse `board` at the import, so they
+  need nothing.
+
+### 87.3 The LM3S6965's storage outlasts a restart
+
+Its 256 bytes were in memory that `startup.c` clears, so a program that
+noted an update and started the board again read 255 everywhere in its
+second life. On a real chip they would be flash; QEMU does not emulate
+the flash controller, but it keeps the RAM over a reset.
+
+So they go in a part of the RAM that `startup.c` leaves alone: a
+section `.kept (NOLOAD)` after `.bss` in `link.ld`, with a mark beside
+them, two words, a value and its complement. A byte reads 255 until the
+first read or write finds no mark and begins them. After the power
+comes on the RAM holds what it holds, and the mark is not there but for
+a chance of one in 2^64. The header and `storage.md` say it in those
+words: the storage of this board outlasts a restart, not the power.
+
+QEMU's loader writes a section at its load address, and that of a
+section with no bytes in the file is in the flash after the data, so a
+reset writes nothing into `.kept`. Tried on QEMU 8.2.2: a program that
+wrote 7 and wrote the register that restarts the chip read 7 in its
+second life. The check of `examples/update` on the board workflow runs
+it on QEMU 10.2.1 as well.
+
+### 87.4 The example: `examples/update/`
+
+The trial, as `examples/update/` ([`update.md`](update.md)):
+`crc.zeno` (two tables in flash), `eeprom.zeno` (a 24C256 on I2C),
+`xmodem.zeno` (the receiving end of XMODEM with CRC), `update.zeno`
+(the keeper, the header read with `from_bytes`, the check read back,
+the note, `restart()`), `main.zeno` and `tests.zeno`, where the bench
+plays the sender and the chip. Nothing of the language was in its way.
+
+`tools/board.py` checks it on QEMU: UART1 on a socket, an
+`at24c-eeprom` kept in a file and named onto the bus `i2c`, and a
+sender in Python with faults (late, broken, half a block, a lost ACK,
+twice broken, a wrong number). The first life receives, notes and
+restarts; the second prints what it holds, asks again, and is told with
+CAN that there is nothing more. The check holds the six lines, the
+image in the chip's file byte for byte, and nothing after it touched.
+On QEMU 10.2.1 (the board workflow's ubuntu-latest) it is left out by
+name, with the reason (`UPDATE_LEFT_OUT`), as the logger is: that build
+has a second I2C controller at 0x40021000, and the chip lands on its bus
+even when it is named onto `i2c`, as QEMU's tree shows. So
+`tools/board.py` has a second check that needs no chip, the second
+life: a program notes its lives in the storage and restarts until it
+has had three, and the first finds the storage erased. It runs on both
+QEMUs.
+
+## 88. The watchdog
+
+Part R, [`plan-watchdog.md`](plan-watchdog.md) ("Ruled, 2026-12-10 20:10Z"),
+from the builder's answers in `answers-part-r.md`. Version 0.28.0.
+Found by a pump's controller that must not hang: the work runs every
+10 ms and says that it ran, and a guard feeds the watchdog every
+100 ms only when the work has run since the last feed. Each life leaves
+a mark in the storage, so the next life knows whether the watchdog
+ended the last one, and keeps the pump off. On 0.27.0 it ran right on
+QEMU at the first try, with the chip's watchdog written by hand
+through its registers: seven lines of one chip's addresses in a
+program that was otherwise any board's, which on a computer printed a
+register line ten times a second and guarded nothing.
+
+### 88.1 `watchdog(time)`
+
+`from board import watchdog`; `let dog = watchdog(400 ms)` starts the
+board's watchdog: from then on the board starts again, as from its
+reset pin, when 400 ms pass with no feed. `dog.feed()` begins the time
+again. It gives a `Watchdog`, which `print` shows as `Watchdog(400 ms)`.
+
+- **The time is in any unit**, counted in whole microseconds, rounded
+  up as a sleep is, and never below one. 0 or less, or longer than the
+  board's watchdog can count, is a ValueError that names the longest
+  and what was given: `a watchdog's time must be above 0 s and at most
+  687.194767 s on this board, not 0 ms`. The simulated board's counts to
+  the end of its clock, so there only a time that is not above 0 is
+  refused, and the message does not name the clock's end: `a watchdog's
+  time must be above 0 s, not 0 ms` (changed at review). With no
+  collector it stops the program, as a ticker's does.
+- **It cannot be stopped.** That is what it is for, and what the chips
+  do: there is no `stop`.
+- **A board has one.** `watchdog(t)` again sets its time, feeds it and
+  gives the same watchdog, as `storage(n)` twice gives the same bytes.
+  Two of them are equal, and both show the board's time.
+- **After a restart it is off**, as after the power comes on: the
+  program starts it again where it starts. On QEMU too: a `restart()`
+  turns it off (tried).
+- **The board layer** gets `zeno_board_watchdog_start(microseconds)` and
+  `zeno_board_watchdog_feed()`, with one line that says both that the
+  board has one and the longest it counts, in microseconds:
+  `#define ZENO_BOARD_WATCHDOG_LONGEST 687194767u`. Only a program with
+  a watchdog calls them (a piece of the runtime), so a header without
+  them builds every other program, and that program stops at the build
+  with one error, as `restart` does. `zeno check --board` does for it
+  what it does for `restart` and `storage`, and no more.
+- **The LM3S6965's** is its Watchdog Timer 0, which counts the
+  processor's clock (12.5 MHz, as the UARTs' divisor does), raises its
+  interrupt at its first time-out and resets the chip at its second. So
+  it is loaded with half the time, rounded up: one that bites late is
+  better than one that bites a program that was fed. Its count is 32
+  bits, so the longest is twice 2^32 - 1 ticks: 687.194767 s. The gate
+  of its clock is read back before its first register is written: the
+  data sheet asks for three clocks between, and QEMU does not model it.
+  Its interrupt is never turned on in the NVIC, so nothing runs at the
+  first time-out. Writing its load starts the count again (chip and
+  QEMU), so `watchdog(t)` again feeds it.
+- **The simulated board's** counts to the clock's own end, 2^62 - 1
+  microseconds: on a computer only 0, below 0 and "not a number" are
+  refused. A program learns a board's longest on that board.
+- **On a chip that runs alone, the end is not the end.** A program that
+  ends, or stops at an error, with its watchdog started, is started
+  again after the time: the board's stop is the debugger's breakpoint,
+  which on a chip with no debugger is a fault, and a fault waits for the
+  watchdog. Under QEMU or a debugger the end is the end. A debugger
+  that halts the chip does not halt the watchdog (a row kept).
+- **`watchdog` and `Watchdog` are not taken.** A program's own are its
+  own.
+- The thirteen other languages refuse `board` at the import, so they
+  need nothing.
+- `zeno_board_serial_open` writes a UART right after opening its clock's
+  gate; the divisor's arithmetic between is far more than the three
+  clocks. A comment says so; reading every gate of the header against
+  the data sheet is a row for later.
+
+### 88.2 On a computer
+
+A program with a watchdog runs on a computer as it does on the board
+while it is fed, and says so when it is not.
+
+- **The simulated board has a watchdog**, and looks at it when the
+  program feeds it and when the program sleeps or waits: `time.sleep`,
+  a ticker's `wait()`, and the pause of `tasks.run()`, so every `wait`,
+  `wait until` and task. If the time has passed, or passes in that
+  sleep, the board sleeps up to that moment and bites, in one line:
+  `watchdog: not fed for 400 ms, so the board would start again. The
+  simulated board has one life, so the program ends here`. The program
+  ends there with 1: nothing asked for this end.
+- **A read that waits** (`input()`, a serial port's `read_byte()`)
+  cannot be cut short, so it is looked at when it returns: if the time
+  passed while it waited, the board bites there, before the program
+  sees what came.
+- **A late feed bites** instead of feeding.
+- **A loop that never sleeps, waits or feeds is not caught** on a
+  computer: only a chip's watchdog catches that. The pages say so.
+- **In a test the test fails there**, in the words `program.exit` has
+  there: the program ended here: the watchdog was not fed for 400 ms.
+  The time then begins again, so the next test, which `zeno test` runs
+  in the same program, is not bitten by the same mistake: one mistake,
+  one failure (changed at review). A test build stops there, as it
+  does at `program.exit`.
+- **What a program with no watchdog pays.** In `zeno run` and the VM,
+  one read of a thread's cell per sleep or read. In C nothing: every
+  line is in the piece of the runtime, also the lines inside the sleeps
+  and the reads, as the bench's lines are inside the whole clock, so
+  such a program's C is what 0.27 wrote, to the byte. A board's build
+  has the chip's watchdog instead, and none of these lines.
+
+### 88.3 On the bench
+
+A test must be able to show that the guard feeds while the work runs,
+and that it stops feeding when the work stops. With the bench the
+clock is the bench's, so this is exact.
+
+- **With the bench in use a bite does not end the program.** The bench
+  counts it, and the watchdog begins its time again at that moment, as
+  it would in a board that started again.
+- **A bite is when the time without a feed reaches the time**, the
+  count reaching zero, and there is one for each time that passed:
+  `bench.advance(2 s)` with a fresh 400 ms watchdog bites at 0.4, 0.8,
+  1.2, 1.6 and 2 s, five. So a guard that feeds a 400 ms watchdog
+  every 400 ms is bitten, as on a chip; the page says to feed it well
+  inside its time.
+- **`bench.watchdog_bites()` takes the count**, as `edges()` does:
+  how many times it bit since it was last asked, 0 when it was fed in
+  time or never started. A test reads it stretch by stretch; one that
+  only read would make each test subtract.
+- **`bench.reset()` leaves the watchdog as it is**: the program started
+  it.
+- It is made of `board.bench_watchdog_bites()`, which only
+  library/bench.zeno can call, as the bench's other built-ins. In C it
+  is in the watchdog's piece, inside the bench's; the clock of the
+  bench counts the bites where it moves, in one place, in the
+  interpreter and in C.
+
+### 88.4 The example: `examples/guard/`
+
+The trial with the watchdog's own words: `guard.zeno` (the watchdog,
+the work and the guard, and the notes in storage), `main.zeno` (the
+firmware, with the commands on UART1) and `tests.zeno` (four tests on
+the bench), with `docs/guard.md`.
+
+- **The tests' counts are exact**, worked out from the loop's
+  arithmetic and confirmed by running: 200 passes of the work with no
+  bite; with the work stopped 5 bites in two seconds, then 0 and 0;
+  with the guard stopped 5, then 0. The tests share one clock and the
+  file's state, and the watchdog starts at 0 when the file is read.
+- **On a computer `main.zeno` stops when what is typed ends**, so that
+  `zeno run` and the tests of every example end; on the board a UART
+  never ends.
+- **`tools/board.py` runs it on QEMU** with UART1 on a socket, and
+  sends each life its command once it has reported its work twice, not
+  at fixed times: four lives, two begun by the watchdog, and each bite
+  at least 300 ms after the work hung (the last feed was at most
+  100 ms before). On both QEMUs.
+
+
+### 88.5 Found at review: a list made for a board's bytes is freed
+
+With no collector, a list that a function, a method or `bytes()` gave
+back, written straight into the bytes of a board call
+(`kept.write(0, notes.bytes())`, `bus.write(a, make())`,
+`bus.write_read(a, make(), n)`, `wire.transfer(make())`,
+`wire.write(make())`, `line.write_bytes(make())`), was never freed: two
+blocks each time (`examples/guard` left 8, and on the
+lm3s a loop of `kept.write` filled the pool after about 500 passes).
+These calls only copy the bytes out, as `put` does (85.6), so a list
+made in the argument is now lent to the statement, which frees it.
+With the bench in use the calls were already the bench's functions,
+whose parameters look, and freed. Test: every built-in and every call
+of the board and the bench that takes a list is given one made by a
+function, a method or `bytes()`, at the top of the file and inside a
+function, with and without the bench, through C and LLVM, 0 blocks
+left.
+
+## 89. The module `order`: a heap and a search in a list in order
 
 The row of [`missing.md`](missing.md) "A queue, a heap, a search in a
 sorted list: write in Zeno once item 1 is done". The page is
 [`order.md`](order.md).
 
-### 75.1 One module, written in Zeno
+### 89.1 One module, written in Zeno
 
 **The rule.** `library/order.zeno` holds `Heap[T is Ordered]`,
 `heap()`, `place` and `has`. No engine, compiler or target runtime
@@ -23104,7 +25050,7 @@ changes.
 runs it. The queue of the row is already `tasks.Queue`, so it is not
 made twice.
 
-### 75.2 The names: `put`, `get`, `smallest`, `count`
+### 89.2 The names: `put`, `get`, `smallest`, `count`
 
 **The rule.** A heap's methods have the names of those of
 `tasks.Queue` (`put`, `get`, `count`), with `smallest` to look without
@@ -23117,7 +25063,7 @@ gives the oldest.
 or Rust's `peek` are not used: `take` is a word of the language, and
 `pop` on a list takes the last item, not the smallest.
 
-### 75.3 `order` came later
+### 89.3 `order` came later
 
 **The rule.** As with `tasks` (68.8), a program's own `order.zeno` or
 package `order` still wins over the library's.

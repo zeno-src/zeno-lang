@@ -310,6 +310,25 @@ object Z {
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    // where `files.read` would say they are not text (84.3).
+    fun b_str__from_bytes(args: Array<Any?>, line: Int): Any? {
+        arity("str.from_bytes", args, 1, 1, line)
+        val list = args[0] as? ArrayList<*> ?: wrongType("str.from_bytes", "a list[u8]", args[0], line)
+        val data = ByteArray(list.size)
+        for (i in data.indices) {
+            val n = list[i] as? Long ?: wrongType("str.from_bytes", "a list[u8]", list[i], line)
+            if (n < 0 || n > 255) raiseError("ValueError", n.toString() + " is not a byte: a byte is a number from 0 to 255", line)
+            data[i] = n.toByte()
+        }
+        val s = try {
+            java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(data)).toString()
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            return null
+        }
+        return if (s.indexOf('\u0000') >= 0) null else s
+    }
+
     fun b_u64__of(args: Array<Any?>, line: Int): Any? {
         arity("u64.wrap", args, 1, 1, line)
         val v = args[0]
@@ -604,7 +623,7 @@ object Z {
         units("frequency", "Hz", 1, "kHz", 1e3, "MHz", 1e6)
         units("voltage", "uV", 1, "mV", 1e3, "V", 1e6, "kV", 1e9)
         units("current", "uA", 1, "mA", 1e3, "A", 1e6)
-        units("resistance", "ohm", 1, "kohm", 1e3, "Mohm", 1e6)
+        units("resistance", "mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6)
         units("power", "mW", 1, "W", 1e3, "kW", 1e6)
         units("energy", "J", 1, "Wh", 3600, "kWh", 3600e3)
         units("temperature in Celsius", "degC", 1)
@@ -1546,8 +1565,8 @@ object Z {
         return intArrayOf(from.toInt(), to.toInt())
     }
 
-    val STR_METHODS = listOf("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code")
-    val LIST_METHODS = listOf("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join")
+    val STR_METHODS = listOf("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes")
+    val LIST_METHODS = listOf("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put")
     val DICT_METHODS = listOf("get", "pop", "keys", "values", "clear")
 
     fun hasMethod(v: Any?, name: String): Boolean {
@@ -1650,6 +1669,14 @@ object Z {
                 if (n != 1) raiseError("ValueError", "`code` needs a str of exactly one character, and this one has " + n, line)
                 return s.codePointAt(0).toLong()
             }
+            // The text as UTF-8, a new list of bytes (84.3).
+            "bytes" -> {
+                arity(name, args, 0, 0, line)
+                val data = s.toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+                val items = ArrayList<Any?>(data.size)
+                for (b in data) items.add((b.toInt() and 0xFF).toLong())
+                return items
+            }
             else -> fatal("a str has no method `" + name + "`", line)
         }
     }
@@ -1705,6 +1732,17 @@ object Z {
                     raiseError("IndexError", "cannot insert at " + at + " in a list of length " + l.size, line)
                 }
                 l.add(at.toInt(), args[1])
+                return null
+            }
+            "put" -> {
+                // The items of a list over these, from a position (85.1).
+                arity(name, args, 2, 2, line)
+                val at = wholeArg(name, args[0], line)
+                val ys = ArrayList(args[1] as List<Any?>)
+                if (at < 0 || at > l.size || ys.size > l.size - at) {
+                    raiseError("IndexError", "put " + at + " to " + (at + ys.size) + " is out of range for a list of length " + l.size, line)
+                }
+                for (i in ys.indices) l[at.toInt() + i] = ys[i]
                 return null
             }
             "reverse" -> {
@@ -2693,6 +2731,7 @@ object Z {
         BUILTINS["f32"] = ::b_f32
         BUILTINS["u64"] = ::b_u64
         BUILTINS["u64..of"] = ::b_u64__of
+        BUILTINS["str..from_bytes"] = ::b_str__from_bytes
         BUILTINS["u64..add"] = ::b_u64__add
         BUILTINS["u64..sub"] = ::b_u64__sub
         BUILTINS["u64..mul"] = ::b_u64__mul

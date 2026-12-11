@@ -2987,6 +2987,120 @@ static void zeno_board_sleep(double seconds) {
 #define ZENO_PINS 64
 
 static bool zeno_levels[ZENO_PINS];
+#ifdef ZENO_BENCH_RISES
+/* How many times the program drove each pin from low to high: the bench
+ * asks, to know that a device's select was raised (decision 82.3). */
+static int64_t zeno_bench_rises_of[ZENO_PINS];
+#endif /* ZENO_BENCH_RISES */
+#ifdef ZENO_WATCHDOG_PIECE
+/* The simulated board's watchdog (decision 88): its time, 0 until the
+ * program starts it, and the moment it bites if it is not fed before,
+ * in whole microseconds of the clock. */
+static int64_t zeno_watchdog_time = 0;
+static int64_t zeno_watchdog_due = 0;
+#ifdef ZENO_BENCH
+static int64_t zeno_watchdog_bitten = 0; /* with the bench: the bites not yet taken */
+#endif /* ZENO_BENCH */
+static double zeno_board_now(void);
+#endif /* ZENO_WATCHDOG_PIECE */
+#ifdef ZENO_BENCH
+
+/* The bench (decision 78): a program that imports `bench` is tried
+ * against an outside it sets itself. Its clock is the bench's, in whole
+ * microseconds from 0, and moves only when the program sleeps or waits,
+ * which return at once having moved it, and by `bench.advance`. Each
+ * analog pin reads the count the bench set, kept here one higher, so
+ * that 0 means none: the pin reads by its level. */
+static int64_t zeno_bench_micros = 0;
+static int zeno_bench_counts[ZENO_PINS];
+
+/* The clock moves on by `us`, and never past the largest int. */
+static void zeno_bench_advance(int64_t us) {
+    if (us <= 0) return;
+    zeno_bench_micros = us > INT64_MAX - zeno_bench_micros ? INT64_MAX : zeno_bench_micros + us;
+#ifdef ZENO_WATCHDOG_PIECE
+    /* A watchdog that is not fed bites once for each of its times that
+     * the clock passes, and begins its time again at the last (88.3). */
+    if (zeno_watchdog_time > 0 && zeno_bench_micros >= zeno_watchdog_due) {
+        int64_t bites = (zeno_bench_micros - zeno_watchdog_due) / zeno_watchdog_time + 1;
+        zeno_watchdog_bitten += bites;
+        zeno_watchdog_due = bites > (INT64_MAX - zeno_watchdog_due) / zeno_watchdog_time ? INT64_MAX
+                                                                                     : zeno_watchdog_due + bites * zeno_watchdog_time;
+    }
+#endif /* ZENO_WATCHDOG_PIECE */
+}
+
+/* A time in seconds as the whole microseconds the clock moves by:
+ * rounded up, so that nothing is short, after a millionth of a
+ * microsecond is taken off, so that `3 us`, a hair over three once in
+ * seconds, is three. Not past 2^62. */
+static int64_t zeno_bench_whole(double seconds) {
+    double us = ceil(seconds * 1e6 - 1e-6);
+    if (!(us > 0.0)) return 0;
+    return us < 4611686018427387904.0 ? (int64_t)us : (int64_t)4611686018427387904;
+}
+#endif /* ZENO_BENCH */
+#ifdef ZENO_WATCHDOG_PIECE
+
+/* The clock the simulated board's watchdog counts on: the bench's, or
+ * the computer's, in whole microseconds. */
+static int64_t zeno_watchdog_now(void) {
+#ifdef ZENO_BENCH
+    return zeno_bench_micros;
+#endif /* ZENO_BENCH */
+    return (int64_t)(zeno_board_now() * 1000.0);
+}
+
+/* The time begins again from now. */
+static void zeno_watchdog_begin(void) {
+    int64_t now = zeno_watchdog_now();
+    zeno_watchdog_due = zeno_watchdog_time > INT64_MAX - now ? INT64_MAX : now + zeno_watchdog_time;
+}
+
+/* The board looks at its watchdog when the program sleeps, waits or
+ * feeds it (decision 88.2). Is it late: has its time passed with no
+ * feed? Never with the bench, which counts the bites instead. */
+static bool zeno_watchdog_late(void) {
+#ifdef ZENO_BENCH
+    return false;
+#endif /* ZENO_BENCH */
+    return zeno_watchdog_time > 0 && zeno_watchdog_now() >= zeno_watchdog_due;
+}
+
+/* It bites. The board would start again; it has one life, so it says
+ * so, and the program ends with 1. */
+ZENO_NORETURN static void zeno_watchdog_bite(void) {
+    const char *line = zeno_join(3, "watchdog: not fed for ", zeno_str_quantity((double)zeno_watchdog_time / 1000.0, "ms"),
+                                 ", so the board would start again. The simulated board has one life, so the program ends here\n");
+    zeno_out(line, strlen(line));
+    zeno_out_now();
+    zeno_stop(1);
+}
+
+/* A sleep of `*us`: if the watchdog bites in it, it is cut to that
+ * moment, and the answer is true. Late already, it bites now. */
+static bool zeno_watchdog_cut(int64_t *us) {
+    if (zeno_watchdog_late()) zeno_watchdog_bite();
+#ifdef ZENO_BENCH
+    return false;
+#endif /* ZENO_BENCH */
+    if (zeno_watchdog_time == 0) return false;
+    int64_t left = zeno_watchdog_due - zeno_watchdog_now();
+    if (left > *us) return false;
+    *us = left;
+    return true;
+}
+#ifdef ZENO_BENCH
+
+/* `bench.watchdog_bites()`: the times it bit since this was last
+ * asked, taken. */
+static int64_t zeno_bench_watchdog_bites(void) {
+    int64_t bitten = zeno_watchdog_bitten;
+    zeno_watchdog_bitten = 0;
+    return bitten;
+}
+#endif /* ZENO_BENCH */
+#endif /* ZENO_WATCHDOG_PIECE */
 
 static bool zeno_board_read(int pin) {
     return zeno_levels[pin];
@@ -3016,6 +3130,9 @@ static bool zeno_board_analog(int pin) {
 }
 
 static int zeno_board_analog_read(int pin) {
+#ifdef ZENO_BENCH
+    if (zeno_bench_counts[pin] > 0) return zeno_bench_counts[pin] - 1;
+#endif /* ZENO_BENCH */
     return zeno_levels[pin] ? (1 << ZENO_ANALOG_BITS) - 1 : 0;
 }
 #endif /* ZENO_ANALOG_PINS */
@@ -3025,9 +3142,49 @@ static int zeno_board_analog_read(int pin) {
  * is: what is sent is written out as it is, with no line of its own,
  * and what is read is what is typed, a byte at a time. The end of what
  * was typed is the end of the port: no byte (-1), and none ready.
- * A terminal hands over a line at a time, so asking whether a byte has
- * come waits for the next line (decision 46.6). */
+ * Asking whether a byte has come does not wait, as on a board (decision
+ * 75.2): the system is asked whether a read would wait. For that answer
+ * to be the whole answer, the C library may keep nothing back, so the
+ * keyboard is read a byte at a time, with no buffer, from before its
+ * first read; and a byte that `has_byte` read to be sure of it is put
+ * back, and noted. A console of Windows hands over a line only after
+ * Enter, and keeps the rest of it where no call shows it, so there
+ * `has_byte` waits for the line (decision 75.4). */
 #define ZENO_SERIALS 4
+
+#ifdef _WIN32
+__declspec(dllimport) unsigned long __stdcall GetFileType(void *handle);
+__declspec(dllimport) int __stdcall PeekNamedPipe(void *handle, void *buffer, unsigned long size, unsigned long *read,
+                                                  unsigned long *available, unsigned long *left);
+#elif defined(__unix__) || defined(__APPLE__)
+#include <poll.h>
+#endif
+
+static bool zeno_keyboard_started = false;
+static bool zeno_keyboard_put_back = false;
+
+static void zeno_keyboard_start(void) {
+    if (zeno_keyboard_started) return;
+    zeno_keyboard_started = true;
+    setvbuf(stdin, NULL, _IONBF, 0);
+}
+
+/* Would a read of the keyboard give at once, bytes or the end? */
+static bool zeno_keyboard_would_not_wait(void) {
+#ifdef _WIN32
+    void *handle = (void *)_get_osfhandle(_fileno(stdin));
+    if (GetFileType(handle) != 3) return true; /* a file never waits; a console waits for its line */
+    unsigned long available = 0;
+    /* A pipe whose writer has gone answers with an error: the read then finds the end. */
+    return PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL) == 0 || available > 0;
+#elif defined(__unix__) || defined(__APPLE__)
+    struct pollfd keyboard = {0, POLLIN, 0};
+    /* Any answer (bytes, the other end closed, an error) means a read gives at once. */
+    return poll(&keyboard, 1, 0) > 0;
+#else
+    return true;
+#endif
+}
 
 static void zeno_board_serial_open(int port, double baud) {
     (void)port;
@@ -3042,20 +3199,171 @@ static void zeno_board_serial_write(int port, const uint8_t *bytes, size_t count
 static bool zeno_board_serial_ready(int port) {
     (void)port;
     fflush(stdout);
+    zeno_keyboard_start();
+    if (zeno_keyboard_put_back) return true;
+    if (!zeno_keyboard_would_not_wait()) return false;
     int byte = getchar();
     if (byte == EOF) return false;
     ungetc(byte, stdin);
+    zeno_keyboard_put_back = true;
     return true;
 }
 
 static int zeno_board_serial_read(int port) {
     (void)port;
     fflush(stdout);
+    zeno_keyboard_start();
+    zeno_keyboard_put_back = false;
     int byte = getchar();
+#ifdef ZENO_WATCHDOG_PIECE
+    if (zeno_watchdog_late()) zeno_watchdog_bite(); /* a read that waited is looked at when it returns */
+#endif /* ZENO_WATCHDOG_PIECE */
     return byte == EOF ? -1 : byte;
 }
 #endif /* ZENO_SERIAL_PORTS */
 
+#ifdef ZENO_STORAGE_PIECE
+/* The storage of the simulated board (decision 80): 65,536 bytes, all
+ * 255 at the start, as erased flash and a new EEPROM read, kept for the
+ * run. To keep them from one run to the next, name a file in the
+ * environment as ZENO_STORAGE: the bytes are then that file's, raw, from
+ * position 0, and 255 past its end, and each write goes to the file at
+ * once, at its place, so that a program that is stopped has kept what a
+ * chip would have kept. A file that is not there is made at the first
+ * write. A minimal build keeps the bytes for the run only. A chip with
+ * no header of its own that has less memory than that names fewer, as
+ * `-DZENO_STORAGE_BYTES=1024`. */
+#ifndef ZENO_STORAGE_BYTES
+#define ZENO_STORAGE_BYTES 65536
+#endif
+
+static uint8_t zeno_storage_kept[ZENO_STORAGE_BYTES];
+static bool zeno_storage_begun = false;
+#ifndef ZENO_MINIMAL
+static const char *zeno_program_environment(const char *name);
+/* The name of the file, copied out of the environment, or nothing. */
+static char zeno_storage_path[4096];
+/* What went wrong with the file at the last write, or NULL. */
+static const char *zeno_storage_wrong = NULL;
+#endif /* ZENO_MINIMAL */
+
+/* The bytes as they are at the start. NULL, or what is wrong with the
+ * file named. */
+static const char *zeno_storage_begin(void) {
+    if (zeno_storage_begun) return NULL;
+    zeno_storage_begun = true;
+    memset(zeno_storage_kept, 255, sizeof zeno_storage_kept);
+#ifndef ZENO_MINIMAL
+    const char *path = zeno_program_environment("ZENO_STORAGE");
+    if (path == NULL || path[0] == '\0') return NULL;
+    if (strlen(path) >= sizeof zeno_storage_path) return "the name of the file in ZENO_STORAGE is too long";
+    strcpy(zeno_storage_path, path);
+    errno = 0;
+    FILE *file = fopen(zeno_storage_path, "rb");
+    if (file == NULL) {
+        if (errno == ENOENT) return NULL; /* made at the first write */
+        return zeno_join(3, "cannot read `", zeno_storage_path, "`, the file named in ZENO_STORAGE");
+    }
+    size_t got = fread(zeno_storage_kept, 1, ZENO_STORAGE_BYTES, file);
+    bool failed = got < ZENO_STORAGE_BYTES && ferror(file) != 0;
+    (void)fclose(file);
+    if (failed) return zeno_join(3, "cannot read `", zeno_storage_path, "`, the file named in ZENO_STORAGE");
+#endif /* ZENO_MINIMAL */
+    return NULL;
+}
+
+static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count) {
+    memcpy(bytes, zeno_storage_kept + at, count);
+}
+
+/* In binary, so that no byte is turned into another. A file shorter than
+ * `at` is first made longer with 255, which is what it reads there. */
+static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t count) {
+    memcpy(zeno_storage_kept + at, bytes, count);
+#ifndef ZENO_MINIMAL
+    if (zeno_storage_path[0] == '\0') return;
+    errno = 0;
+    FILE *file = fopen(zeno_storage_path, "r+b");
+    if (file == NULL && errno == ENOENT) file = fopen(zeno_storage_path, "w+b");
+    bool done = file != NULL && fseek(file, 0, SEEK_END) == 0;
+    long end = done ? ftell(file) : -1;
+    done = done && end >= 0;
+    for (; done && (size_t)end < at; end++) done = fputc(255, file) != EOF;
+    done = done && fseek(file, (long)at, SEEK_SET) == 0 && fwrite(bytes, 1, count, file) == count;
+    if (file != NULL && fclose(file) != 0) done = false;
+    if (!done) zeno_storage_wrong = zeno_join(3, "cannot write `", zeno_storage_path, "`, the file named in ZENO_STORAGE");
+#endif /* ZENO_MINIMAL */
+}
+
+/* A line for each run of bytes a write changed, from the first of them,
+ * as a logic analyser on the chip's bus would show them, and one for an
+ * erase. None with a bench, which reads the board itself (78.3). */
+static void zeno_storage_show(size_t at, const uint8_t *bytes, size_t count) {
+#ifdef ZENO_BENCH
+    return;
+#endif /* ZENO_BENCH */
+    printf("storage %lu =", (unsigned long)at);
+    for (size_t i = 0; i < count; i++) printf(" %02x", bytes[i]);
+    printf("\n");
+}
+
+static void zeno_storage_show_erase(int64_t size) {
+#ifdef ZENO_BENCH
+    return;
+#endif /* ZENO_BENCH */
+    printf("storage 0 to %ld erased\n", (long)(size - 1));
+}
+
+#endif /* ZENO_STORAGE_PIECE */
+#ifdef ZENO_I2C_PIECE
+/* The I2C buses of the simulated board (decision 81.2): four, and nothing
+ * is on them, so no device ever answers. A program that wants a device
+ * there puts one on with the bench (`bench.i2c_device`), which is then
+ * the whole bus. What each call sent and asked is a line, printed by the
+ * runtime's own functions, which know which call it was. */
+#define ZENO_I2C_BUSES 4
+
+static void zeno_board_i2c_open(int bus, double hertz) {
+    (void)bus;
+    (void)hertz;
+}
+
+static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, size_t sent, uint8_t *read,
+                                    size_t count) {
+    (void)bus;
+    (void)address;
+    (void)send;
+    (void)sent;
+    (void)read;
+    (void)count;
+    return false;
+}
+
+#endif /* ZENO_I2C_PIECE */
+#ifdef ZENO_SPI_PIECE
+/* The SPI buses of the simulated board (decision 82.2): four, and nothing
+ * is on them, so every byte that comes back is 255, as a line pulled high
+ * reads. A program that wants a device there puts one on with the bench
+ * (`bench.spi_function`), which is then the whole bus. What each call
+ * sent and what came back is a line, printed by the runtime's own
+ * functions. */
+#define ZENO_SPI_BUSES 4
+
+static void zeno_board_spi_open(int bus, double hertz, int mode) {
+    (void)bus;
+    (void)hertz;
+    (void)mode;
+}
+
+static void zeno_board_spi_transfer(int bus, const uint8_t *send, uint8_t *back, size_t count) {
+    (void)bus;
+    (void)send;
+    if (back != NULL) {
+        for (size_t i = 0; i < count; i++) back[i] = 255;
+    }
+}
+
+#endif /* ZENO_SPI_PIECE */
 #ifdef ZENO_INTERRUPTS
 /* Nothing is wired to the simulated board, so the only edges an
  * interrupt can count are the ones the program drives itself, on a pin
@@ -3086,9 +3394,15 @@ static void zeno_board_write(int pin, bool level) {
     /* A pin that is already there does not move, and shows nothing. */
     if (zeno_levels[pin] == level) return;
     zeno_levels[pin] = level;
+#ifdef ZENO_BENCH_RISES
+    if (level) zeno_bench_rises_of[pin]++;
+#endif /* ZENO_BENCH_RISES */
 #ifdef ZENO_INTERRUPTS
     if (zeno_watched[pin] & (level ? 1 : 2)) zeno_edges[pin]++;
 #endif /* ZENO_INTERRUPTS */
+#ifdef ZENO_BENCH
+    return; /* the bench reads the pins: nothing is printed */
+#endif /* ZENO_BENCH */
     if (pin == ZENO_LED) {
         printf("led %s\n", level ? "on" : "off");
     } else {
@@ -3109,6 +3423,9 @@ static bool zeno_board_pwm(int pin, double hertz, double duty) {
     bool changed = duty != zeno_pwm_duties[pin] || (duty > 0.0 && hertz != zeno_pwm_rates[pin]);
     zeno_pwm_rates[pin] = hertz;
     zeno_pwm_duties[pin] = duty;
+#ifdef ZENO_BENCH
+    return true; /* the bench reads the pins: nothing is printed */
+#endif /* ZENO_BENCH */
     if (changed) {
         if (pin == ZENO_LED) {
             printf("led pwm %s at %s\n", zeno_str_float(duty), zeno_str_quantity(hertz, "Hz"));
@@ -3140,13 +3457,28 @@ __declspec(dllimport) int __stdcall QueryPerformanceCounter(int64_t *count);
 __declspec(dllimport) int __stdcall QueryPerformanceFrequency(int64_t *counts_a_second);
 
 static void zeno_board_sleep(double seconds) {
+#ifdef ZENO_BENCH
+    zeno_bench_advance(zeno_bench_whole(seconds));
+    return;
+#endif /* ZENO_BENCH */
     /* What has been printed so far should be seen before the wait, also
      * when the output goes to a file or another program. */
+#ifdef ZENO_WATCHDOG_PIECE
+    int64_t until = (int64_t)(seconds * 1e6);
+    bool bites = zeno_watchdog_cut(&until);
+    if (bites) seconds = (double)until / 1e6;
+#endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
     Sleep((unsigned long)(seconds * 1000.0 + 0.5));
+#ifdef ZENO_WATCHDOG_PIECE
+    if (bites) zeno_watchdog_bite();
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 
 static double zeno_board_now(void) {
+#ifdef ZENO_BENCH
+    return (double)zeno_bench_micros / 1000.0;
+#endif /* ZENO_BENCH */
     int64_t count, counts_a_second;
     QueryPerformanceCounter(&count);
     QueryPerformanceFrequency(&counts_a_second);
@@ -3156,16 +3488,31 @@ static double zeno_board_now(void) {
 #else
 
 static void zeno_board_sleep(double seconds) {
+#ifdef ZENO_BENCH
+    zeno_bench_advance(zeno_bench_whole(seconds));
+    return;
+#endif /* ZENO_BENCH */
     /* What has been printed so far should be seen before the wait, also
      * when the output goes to a file or another program. */
+#ifdef ZENO_WATCHDOG_PIECE
+    int64_t until = (int64_t)(seconds * 1e6);
+    bool bites = zeno_watchdog_cut(&until);
+    if (bites) seconds = (double)until / 1e6;
+#endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
     struct timespec wait;
     wait.tv_sec = (time_t)seconds;
     wait.tv_nsec = (long)((seconds - (double)wait.tv_sec) * 1e9);
     nanosleep(&wait, NULL);
+#ifdef ZENO_WATCHDOG_PIECE
+    if (bites) zeno_watchdog_bite();
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 
 static double zeno_board_now(void) {
+#ifdef ZENO_BENCH
+    return (double)zeno_bench_micros / 1000.0;
+#endif /* ZENO_BENCH */
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6;
@@ -3241,7 +3588,19 @@ static void zeno_say(const char *bytes, size_t count) {
 }
 
 static int zeno_typed(void) {
+#ifdef ZENO_SERIAL_PORTS
+#ifndef ZENO_BOARD
+    /* The ports of the simulated board read the keyboard too. */
+    zeno_keyboard_start();
+    zeno_keyboard_put_back = false;
+#endif
+#endif /* ZENO_SERIAL_PORTS */
     int byte = fgetc(stdin);
+#ifdef ZENO_WATCHDOG_PIECE
+#ifndef ZENO_BOARD
+    if (zeno_watchdog_late()) zeno_watchdog_bite(); /* a read that waited is looked at when it returns */
+#endif
+#endif /* ZENO_WATCHDOG_PIECE */
     return byte == EOF ? -1 : byte;
 }
 
@@ -3500,6 +3859,9 @@ static void zeno_sleep_micros(int64_t us) {
 }
 #elif defined(_WIN32)
 static int64_t zeno_micros(void) {
+#ifdef ZENO_BENCH
+    return zeno_bench_micros;
+#endif /* ZENO_BENCH */
     int64_t count, counts_a_second;
     QueryPerformanceCounter(&count);
     QueryPerformanceFrequency(&counts_a_second);
@@ -3507,26 +3869,49 @@ static int64_t zeno_micros(void) {
 }
 
 static void zeno_sleep_micros(int64_t us) {
+#ifdef ZENO_BENCH
+    zeno_bench_advance(us);
+    return;
+#endif /* ZENO_BENCH */
     if (us <= 0) return;
     if (us > 4000000000000) us = 4000000000000; /* what an unsigned long of ms holds */
+#ifdef ZENO_WATCHDOG_PIECE
+    bool bites = zeno_watchdog_cut(&us);
+#endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
     Sleep((unsigned long)((us + 999) / 1000));
+#ifdef ZENO_WATCHDOG_PIECE
+    if (bites) zeno_watchdog_bite();
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 #else
 static int64_t zeno_micros(void) {
+#ifdef ZENO_BENCH
+    return zeno_bench_micros;
+#endif /* ZENO_BENCH */
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (int64_t)now.tv_sec * 1000000 + (int64_t)now.tv_nsec / 1000;
 }
 
 static void zeno_sleep_micros(int64_t us) {
+#ifdef ZENO_BENCH
+    zeno_bench_advance(us);
+    return;
+#endif /* ZENO_BENCH */
     if (us <= 0) return;
     if (us > 1000000000000000) us = 1000000000000000;
+#ifdef ZENO_WATCHDOG_PIECE
+    bool bites = zeno_watchdog_cut(&us);
+#endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
     struct timespec wait;
     wait.tv_sec = (time_t)(us / 1000000);
     wait.tv_nsec = (long)(us % 1000000) * 1000;
     nanosleep(&wait, NULL);
+#ifdef ZENO_WATCHDOG_PIECE
+    if (bites) zeno_watchdog_bite();
+#endif /* ZENO_WATCHDOG_PIECE */
 }
 #endif
 #endif /* ZENO_WHOLE_CLOCK */
@@ -3652,6 +4037,18 @@ static zeno_list *zeno_list_copy(zeno_list *list) {
     copy->len = list->len;
     return copy;
 }
+#ifdef ZENO_LIST_FROM
+
+/* A long list written out, of numbers the compiler knows: one copy of a
+ * row of constant data, in place of a slot for each item on the stack
+ * (decision 83.1). */
+static zeno_list *zeno_list_from(const zeno_slot *data, int64_t count) {
+    zeno_list *list = zeno_list_new(count);
+    memcpy(list->items, data, (size_t)count * sizeof(zeno_slot));
+    list->len = count;
+    return list;
+}
+#endif /* ZENO_LIST_FROM */
 #ifdef ZENO_RANGE_LIST
 
 /* `range(5)` used as a value: the list of its numbers, as `zeno run`
@@ -4197,6 +4594,16 @@ static zeno_list *zeno_bytes_of(int count, ...) {
     list->len = count;
     return list;
 }
+#ifdef ZENO_BYTES_FROM
+
+/* The same for a long list[u8] written out: its bytes, copied once. */
+static zeno_list *zeno_bytes_from(const uint8_t *data, int64_t count) {
+    zeno_list *list = zeno_bytes_new(count);
+    memcpy(list->items, data, (size_t)count);
+    list->len = count;
+    return list;
+}
+#endif /* ZENO_BYTES_FROM */
 
 static zeno_list *zeno_bytes_copy(zeno_list *list) {
     zeno_list *copy = zeno_bytes_new(list->len);
@@ -4315,6 +4722,14 @@ static bool zeno_bytes_eq_ints(zeno_list *bytes, zeno_list *ints) {
     return true;
 }
 
+#ifdef ZENO_MAYBE_BYTES_EQ
+/* The same where one side may be `none` (NULL), which no list equals:
+ * `card.read_block(1) == [1, 2]`. */
+static bool zeno_maybe_bytes_eq_ints(zeno_list *bytes, zeno_list *ints) {
+    return bytes != NULL && ints != NULL && zeno_bytes_eq_ints(bytes, ints);
+}
+
+#endif /* ZENO_MAYBE_BYTES_EQ */
 static int64_t zeno_bytes_find(zeno_list *list, int64_t item) {
     if (item < 0 || item > 255 || list->len == 0) return -1;
     const uint8_t *at = memchr(list->items, (int)item, (size_t)list->len);
@@ -4368,6 +4783,47 @@ static zeno_list *zeno_bytes_slice(zeno_list *list, int64_t from, int64_t to, bo
     return slice;
 }
 
+#ifdef ZENO_LIST_PUT
+
+/* `xs.put(at, ys)`: the items of `ys` over those of `xs` from `at`,
+ * where they are, and nothing written unless all of them fit. `ys` may
+ * be `xs` itself, which `memmove` allows for (decision 85.1). A table
+ * is read here as the list it is. */
+static void zeno_list_put(zeno_list *list, int64_t at, const zeno_list *given, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (at < 0 || at > list->len || given->len > list->len - at) {
+        int64_t to = at > 0 && given->len > INT64_MAX - at ? INT64_MAX : at + given->len;
+        zeno_fail("IndexError",
+                  zeno_join(6, "put ", zeno_str_int(at), " to ", zeno_str_int(to), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    if (given->len > 0) memmove(list->items + at, given->items, (size_t)given->len * sizeof(zeno_slot));
+}
+#endif /* ZENO_LIST_PUT */
+#ifdef ZENO_BYTES_PUT
+
+/* The same for a list[u8], a byte an item. */
+static void zeno_bytes_put(zeno_list *list, int64_t at, const zeno_list *given, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (at < 0 || at > list->len || given->len > list->len - at) {
+        int64_t to = at > 0 && given->len > INT64_MAX - at ? INT64_MAX : at + given->len;
+        zeno_fail("IndexError",
+                  zeno_join(6, "put ", zeno_str_int(at), " to ", zeno_str_int(to), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    if (given->len > 0) memmove(ZENO_BYTES(list) + at, (const uint8_t *)given->items, (size_t)given->len);
+}
+#endif /* ZENO_BYTES_PUT */
 /* No sum of bytes can overflow an int: a list would need more than
  * 2^55 of them. */
 static int64_t zeno_bytes_sum(zeno_list *list) {
@@ -4433,8 +4889,639 @@ static int64_t zeno_serial_read_byte(int64_t port) {
 static bool zeno_serial_has_byte(int64_t port) {
     return zeno_board_serial_ready((int)port);
 }
+#ifdef ZENO_SERIAL_ENDED
+
+/* `port.ended()`: can no more bytes ever come (decision 81.8)? On a board
+ * never. On a computer, after the end of what was typed or piped in:
+ * only a read that would not wait is made to find out, and a byte it
+ * finds is put back, as `has_byte` does. */
+static bool zeno_serial_ended(int64_t port) {
+    (void)port;
+#ifndef ZENO_BOARD
+    fflush(stdout);
+    zeno_keyboard_start();
+    if (zeno_keyboard_put_back) return false;
+    if (feof(stdin)) return true;
+    if (!zeno_keyboard_would_not_wait()) return false;
+    int byte = getchar();
+    if (byte == EOF) return true;
+    ungetc(byte, stdin);
+    zeno_keyboard_put_back = true;
+    return false;
+#else
+    return false;
+#endif
+}
+#endif /* ZENO_SERIAL_ENDED */
 #endif /* ZENO_SERIAL_PORTS */
 
+#ifdef ZENO_STORAGE_PIECE
+/* ----------------------------------------------------------------- Storage
+ *
+ * `storage(64)`, `memory.read(at, count)`, `memory.write(at, bytes)` and
+ * `memory.erase()`, over the two functions of the board layer for its
+ * storage (see "The board" and docs/storage.md, decision 80). A board has
+ * one storage, so a `Storage` is how many bytes of it the program uses.
+ * Only a program that opens one keeps this part. */
+
+#ifndef ZENO_STORAGE_BYTES
+#error "this program keeps bytes with `storage`, and the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES and write zeno_board_storage_read and zeno_board_storage_write (docs/storage.md)"
+#else
+
+static int64_t zeno_storage(int64_t size, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (size < 1 || size > ZENO_STORAGE_BYTES) {
+        zeno_fail("ValueError",
+                  zeno_join(4, "this board keeps ", zeno_str_int(ZENO_STORAGE_BYTES),
+                            " bytes, so `storage` opens 1 to that many, and was asked for ", zeno_str_int(size)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+#ifndef ZENO_BOARD
+    const char *wrong = zeno_storage_begin();
+#ifndef ZENO_MINIMAL
+    if (wrong != NULL) zeno_fail("FileError", wrong, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)wrong;
+#endif
+    (void)line;
+    (void)col;
+    return size;
+}
+
+/* `count` bytes from `at` on, and every one of them inside. */
+static void zeno_storage_inside(int64_t size, int64_t at, int64_t count, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (count < 0) {
+        zeno_fail("IndexError", zeno_join(2, "a count of bytes is 0 or more, and this one is ", zeno_str_int(count)),
+                  line, col);
+    }
+    if (at < 0 || at > size || count > size - at) {
+        const char *what = count == 0   ? zeno_join(3, "position ", zeno_str_int(at), " is not inside")
+                           : count == 1 ? zeno_join(3, "1 byte at position ", zeno_str_int(at), " is not inside")
+                                        : zeno_join(4, zeno_str_int(count), " bytes at position ", zeno_str_int(at),
+                                                    " are not all inside");
+        zeno_fail("IndexError",
+                  zeno_join(5, what, " the storage, which has ", zeno_str_int(size), " bytes: 0 to ",
+                            zeno_str_int(size - 1)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)size;
+    (void)at;
+    (void)count;
+    (void)line;
+    (void)col;
+}
+
+static zeno_list *zeno_storage_read(int64_t size, int64_t at, int64_t count, int line, int col) {
+    zeno_storage_inside(size, at, count, line, col);
+    zeno_list *bytes = zeno_bytes_new(count);
+    if (count > 0) zeno_board_storage_read((size_t)at, ZENO_BYTES(bytes), (size_t)count);
+    bytes->len = count;
+    return bytes;
+}
+
+/* The bytes there are read first, and only the runs of them that differ
+ * are written: a cell of flash or EEPROM lasts a counted number of
+ * writes, and saving what did not change should cost none. */
+static bool zeno_storage_put(int64_t at, const uint8_t *given, int64_t count, bool shown) {
+    uint8_t there[32];
+    bool changed = false;
+    int64_t run = -1; /* where the bytes that differ begin, or none */
+    for (int64_t i = 0; i <= count; i++) {
+        if (i < count && i % 32 == 0) {
+            int64_t piece = count - i < 32 ? count - i : 32;
+            zeno_board_storage_read((size_t)(at + i), there, (size_t)piece);
+        }
+        bool differs = i < count && there[i % 32] != given[i];
+        if (differs && run < 0) run = i;
+        if (!differs && run >= 0) {
+            zeno_board_storage_write((size_t)(at + run), given + run, (size_t)(i - run));
+#ifndef ZENO_BOARD
+            if (shown) zeno_storage_show((size_t)(at + run), given + run, (size_t)(i - run));
+#endif
+            changed = true;
+            run = -1;
+        }
+    }
+    (void)shown;
+    return changed;
+}
+
+#ifndef ZENO_BOARD
+/* A write to the file named in ZENO_STORAGE that failed. */
+static void zeno_storage_written(int line, int col) {
+#ifndef ZENO_MINIMAL
+    const char *wrong = zeno_storage_wrong;
+    zeno_storage_wrong = NULL;
+    if (wrong != NULL) zeno_fail("FileError", wrong, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+}
+#endif
+
+static void zeno_storage_write(int64_t size, int64_t at, zeno_list *bytes, int line, int col) {
+    zeno_storage_inside(size, at, bytes->len, line, col);
+    zeno_storage_put(at, ZENO_BYTES(bytes), bytes->len, true);
+#ifndef ZENO_BOARD
+    zeno_storage_written(line, col);
+#endif
+}
+
+/* Every byte of it is 255 again: writes of 255, of only the bytes that
+ * differ, as for `write`, and a line of its own when any did. */
+static void zeno_storage_erase(int64_t size, int line, int col) {
+    static const uint8_t erased[32] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                       255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                       255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    bool changed = false;
+    for (int64_t at = 0; at < size; at += 32) {
+        int64_t piece = size - at < 32 ? size - at : 32;
+        if (zeno_storage_put(at, erased, piece, false)) changed = true;
+    }
+#ifndef ZENO_BOARD
+    if (changed) zeno_storage_show_erase(size);
+    zeno_storage_written(line, col);
+#endif
+    (void)changed;
+    (void)line;
+    (void)col;
+}
+
+/* A storage as `print` shows it. */
+static const char *zeno_str_storage(int64_t size) {
+    return zeno_join(3, "Storage(", zeno_str_int(size), ")");
+}
+#endif /* ZENO_STORAGE_BYTES */
+
+#endif /* ZENO_STORAGE_PIECE */
+#ifdef ZENO_I2C_PIECE
+/* ------------------------------------------------------------- I2C buses
+ *
+ * `i2c(0, 100 kHz)`, `bus.write(address, bytes)`, `bus.read(address,
+ * count)`, `bus.write_read(address, bytes, count)` and
+ * `bus.answers(address)`, over the two functions of the board layer for
+ * a bus (see "The board" and docs/i2c.md, decision 81). A bus is its
+ * number. A device that does not answer is `false` or `none`, never an
+ * error: a loose wire is an ordinary day for firmware. Only a program
+ * that opens a bus keeps this part. */
+
+#ifndef ZENO_I2C_BUSES
+#error "this program uses an I2C bus, and the board's header does not say how many it has: #define ZENO_I2C_BUSES and write zeno_board_i2c_open and zeno_board_i2c_transfer (docs/i2c.md)"
+#else
+
+/* A bus value holds its number, in bits 0 to 7, and the speed it was set
+ * to, in thousandths of a hertz from bit 8 (decision 84.2). What the bus
+ * was last opened as is kept, and a call through a value that says
+ * otherwise opens it again first. */
+static int64_t zeno_i2c_now[ZENO_I2C_BUSES];
+static bool zeno_i2c_opened[ZENO_I2C_BUSES];
+
+static int64_t zeno_i2c_value(int64_t bus, double hertz) {
+    double milli = hertz * 1000.0 + 0.5;
+    int64_t most = INT64_C(36028797018963967); /* 2^55 - 1: the rest of the 64 bits */
+    int64_t speed = milli >= (double)most ? most : (int64_t)milli;
+    return bus | (speed << 8);
+}
+
+/* The speed a bus value holds, in hertz. */
+static double zeno_i2c_hertz(int64_t value) {
+    return (double)(value >> 8) / 1000.0;
+}
+
+#ifndef ZENO_BOARD
+/* "100 kHz": a speed of the simulated board's lines, from thousandths of
+ * a hertz, with no more digits than it has. */
+static void zeno_i2c_speed(int64_t milli) {
+    int64_t scale = milli >= INT64_C(1000000000) ? INT64_C(1000000000) : milli >= INT64_C(1000000) ? INT64_C(1000000) : 1000;
+    int digits = scale == 1000 ? 3 : scale == INT64_C(1000000) ? 6 : 9;
+    const char *unit = scale == 1000 ? "Hz" : scale == INT64_C(1000000) ? "kHz" : "MHz";
+    int64_t whole = milli / scale, part = milli % scale;
+    if (part == 0) {
+        printf("%lld %s", (long long)whole, unit);
+        return;
+    }
+    while (part % 10 == 0) {
+        part /= 10;
+        digits--;
+    }
+    printf("%lld.%0*lld %s", (long long)whole, digits, (long long)part, unit);
+}
+#endif
+
+/* Opens the bus as `value` says, if it was last opened otherwise. */
+static void zeno_i2c_use(int64_t value) {
+    int bus = (int)(value & 255);
+    if (zeno_i2c_opened[bus] && zeno_i2c_now[bus] == value) return;
+    bool again = zeno_i2c_opened[bus];
+    zeno_i2c_now[bus] = value;
+    zeno_i2c_opened[bus] = true;
+    zeno_board_i2c_open(bus, zeno_i2c_hertz(value));
+#if !defined(ZENO_BOARD) && !defined(ZENO_BENCH)
+    if (again) {
+        printf("i2c %d: now ", bus);
+        zeno_i2c_speed(value >> 8);
+        printf("\n");
+    }
+#endif
+    (void)again;
+}
+
+/* An address is seven bits, as a data sheet gives it. */
+static void zeno_i2c_address(int64_t address, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (address < 0 || address > 127) {
+        zeno_fail("ValueError",
+                  zeno_join(2, "an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is ",
+                            zeno_str_int(address)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)address;
+    (void)line;
+    (void)col;
+}
+
+/* How many bytes a transfer reads. */
+static void zeno_i2c_count(int64_t count, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (count < 0 || count > 65535) {
+        zeno_fail("IndexError",
+                  zeno_join(2, "a count of bytes read on an I2C bus is 0 to 65535, and this one is ", zeno_str_int(count)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)count;
+    (void)line;
+    (void)col;
+}
+
+static int64_t zeno_i2c(int64_t bus, double hertz, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (bus < 0 || bus >= ZENO_I2C_BUSES) {
+        zeno_fail("ValueError",
+                  zeno_join(4, "this board has no I2C bus ", zeno_str_int(bus), ". Its buses are 0 to ",
+                            zeno_str_int(ZENO_I2C_BUSES - 1)),
+                  line, col);
+    }
+    if (!(hertz > 0.0)) zeno_fail("ValueError", "the speed of an I2C bus must be above 0 Hz", line, col);
+#endif /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+    int64_t value = zeno_i2c_value(bus, hertz);
+    /* Opening a bus is never a line of its own. */
+    zeno_i2c_opened[bus] = false;
+    zeno_i2c_use(value);
+    return value;
+}
+
+#ifndef ZENO_BOARD
+/* The simulated board's line for a call: what was sent, what was asked,
+ * and what came back, or that nobody answered. None with a bench. */
+static void zeno_i2c_show(int64_t bus, int64_t address, bool writes, const uint8_t *sent, int64_t count_sent,
+                          bool reads, const uint8_t *got, int64_t count_got, bool answered) {
+#ifdef ZENO_BENCH
+    return;
+#endif /* ZENO_BENCH */
+    printf("i2c %ld", (long)bus);
+    if (writes) {
+        printf(" to 0x%02lx", (unsigned long)address);
+        if (count_sent > 0) printf(":");
+        for (int64_t i = 0; i < count_sent; i++) printf(" %02x", sent[i]);
+    }
+    if (reads) printf("%s from 0x%02lx", writes ? ", then" : "", (unsigned long)address);
+    if (!writes && !reads) printf(" at 0x%02lx", (unsigned long)address);
+    if (!answered) {
+        printf(", no answer");
+    } else if (reads) {
+        printf(":");
+        for (int64_t i = 0; i < count_got; i++) printf(" %02x", got[i]);
+    }
+    printf("\n");
+}
+#endif
+
+/* Sends, then reads into a new list[u8], or NULL for no answer. */
+static zeno_list *zeno_i2c_transfer(int64_t bus, int64_t address, bool writes, zeno_list *bytes, bool reads,
+                                    int64_t count, bool *answered, int line, int col) {
+    zeno_i2c_address(address, line, col);
+    if (reads) zeno_i2c_count(count, line, col);
+    const uint8_t *send = writes ? ZENO_BYTES(bytes) : NULL;
+    size_t sent = writes ? (size_t)bytes->len : 0;
+    zeno_list *got = reads ? zeno_bytes_new(count) : NULL;
+    zeno_i2c_use(bus);
+    bus &= 255;
+    *answered = zeno_board_i2c_transfer((int)bus, (int)address, send, sent, reads ? ZENO_BYTES(got) : NULL,
+                                        reads ? (size_t)count : 0);
+#ifndef ZENO_BOARD
+    zeno_i2c_show(bus, address, writes, send, (int64_t)sent, reads, reads ? ZENO_BYTES(got) : NULL, count, *answered);
+#endif
+    if (!reads) return NULL;
+    if (!*answered) {
+        zeno_list_drop(got);
+        return NULL;
+    }
+    got->len = count;
+    return got;
+}
+
+static bool zeno_i2c_write(int64_t bus, int64_t address, zeno_list *bytes, int line, int col) {
+    bool answered;
+    zeno_i2c_transfer(bus, address, true, bytes, false, 0, &answered, line, col);
+    return answered;
+}
+
+static zeno_list *zeno_i2c_read(int64_t bus, int64_t address, int64_t count, int line, int col) {
+    bool answered;
+    return zeno_i2c_transfer(bus, address, false, NULL, true, count, &answered, line, col);
+}
+
+static zeno_list *zeno_i2c_write_read(int64_t bus, int64_t address, zeno_list *bytes, int64_t count, int line,
+                                      int col) {
+    bool answered;
+    return zeno_i2c_transfer(bus, address, true, bytes, true, count, &answered, line, col);
+}
+
+static bool zeno_i2c_answers(int64_t bus, int64_t address, int line, int col) {
+    bool answered;
+    zeno_i2c_transfer(bus, address, false, NULL, false, 0, &answered, line, col);
+    return answered;
+}
+
+/* A bus as `print` shows it. */
+static const char *zeno_str_i2c(int64_t bus) {
+    return zeno_join(3, "I2C(", zeno_str_int(bus & 255), ")");
+}
+
+/* For library/bench.zeno, whose bus is the bench's (81.3): the checks a
+ * bus makes, in the same words, and a mistake of the test's. */
+static void zeno_bench_i2c_check(int64_t address, int64_t count, int line, int col) {
+    zeno_i2c_address(address, line, col);
+    zeno_i2c_count(count, line, col);
+}
+
+static void zeno_bench_i2c_wrong(int64_t which, int64_t bus, int64_t address, int64_t given, int64_t asked, int line,
+                                 int col) {
+#ifndef ZENO_MINIMAL
+    static const char hex[] = "0123456789abcdef";
+    char at[5] = {'0', 'x', hex[(address >> 4) & 15], hex[address & 15], 0};
+    const char *device = zeno_join(4, "the bench's device at ", at, " on I2C bus ", zeno_str_int(bus));
+    const char *words;
+    if (which == 0) {
+        words = zeno_join(6, device, " gave ", zeno_str_int(given), given == 1 ? " byte, and " : " bytes, and ",
+                          zeno_str_int(asked), asked == 1 ? " was asked for" : " were asked for");
+    } else if (which == 1) {
+        words = zeno_join(2, device, " is a function of the test, and has no registers to read");
+    } else if (which == 2) {
+        words = zeno_join(4, "there is no device of the bench at ", at, " on I2C bus ", zeno_str_int(bus));
+    } else {
+        words = zeno_join(2, device, " must hold at least one byte");
+    }
+    zeno_fail("ValueError", words, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)which;
+    (void)bus;
+    (void)address;
+    (void)given;
+    (void)asked;
+    (void)line;
+    (void)col;
+}
+
+#endif /* ZENO_I2C_BUSES */
+
+#endif /* ZENO_I2C_PIECE */
+#ifdef ZENO_SPI_PIECE
+/* ------------------------------------------------------------- SPI buses
+ *
+ * `spi(0, 400 kHz)` (the checker has put the mode third), `bus.transfer(
+ * bytes)`, `bus.write(bytes)` and `bus.read(count)`, over the two
+ * functions of the board layer for a bus (see "The board" and
+ * docs/spi.md, decision 82). A bus is its number. SPI has no answer: a
+ * bus with nothing on it gives back what the line holds. The select line
+ * is a pin of the program. Only a program that opens a bus keeps this
+ * part. */
+
+#ifndef ZENO_SPI_BUSES
+#error "this program uses an SPI bus, and the board's header does not say how many it has: #define ZENO_SPI_BUSES and write zeno_board_spi_open and zeno_board_spi_transfer (docs/spi.md)"
+#else
+
+/* A bus value holds its number, in bits 0 to 7, its mode, in bits 8 and
+ * 9, and the speed it was set to, in thousandths of a hertz from bit 10
+ * (decision 84.2). What the bus was last opened as is kept, and a call
+ * through a value that says otherwise opens it again first: a card and
+ * a display on one bus each keep their own speed and mode. */
+static int64_t zeno_spi_now[ZENO_SPI_BUSES];
+static bool zeno_spi_opened[ZENO_SPI_BUSES];
+
+static int64_t zeno_spi_value(int64_t bus, double hertz, int64_t mode) {
+    double milli = hertz * 1000.0 + 0.5;
+    int64_t most = INT64_C(9007199254740991); /* 2^53 - 1: the rest of the 64 bits */
+    int64_t speed = milli >= (double)most ? most : (int64_t)milli;
+    return bus | (mode << 8) | (speed << 10);
+}
+
+/* The speed a bus value holds, in hertz. */
+static double zeno_spi_hertz(int64_t value) {
+    return (double)(value >> 10) / 1000.0;
+}
+
+#ifndef ZENO_BOARD
+/* "1 MHz": a speed of the simulated board's lines, from thousandths of a
+ * hertz, with no more digits than it has. */
+static void zeno_spi_speed(int64_t milli) {
+    int64_t scale = milli >= INT64_C(1000000000) ? INT64_C(1000000000) : milli >= INT64_C(1000000) ? INT64_C(1000000) : 1000;
+    int digits = scale == 1000 ? 3 : scale == INT64_C(1000000) ? 6 : 9;
+    const char *unit = scale == 1000 ? "Hz" : scale == INT64_C(1000000) ? "kHz" : "MHz";
+    int64_t whole = milli / scale, part = milli % scale;
+    if (part == 0) {
+        printf("%lld %s", (long long)whole, unit);
+        return;
+    }
+    while (part % 10 == 0) {
+        part /= 10;
+        digits--;
+    }
+    printf("%lld.%0*lld %s", (long long)whole, digits, (long long)part, unit);
+}
+#endif
+
+/* Opens the bus as `value` says, if it was last opened otherwise. */
+static void zeno_spi_use(int64_t value) {
+    int bus = (int)(value & 255);
+    if (zeno_spi_opened[bus] && zeno_spi_now[bus] == value) return;
+    bool again = zeno_spi_opened[bus];
+    zeno_spi_now[bus] = value;
+    zeno_spi_opened[bus] = true;
+    zeno_board_spi_open(bus, zeno_spi_hertz(value), (int)((value >> 8) & 3));
+#if !defined(ZENO_BOARD) && !defined(ZENO_BENCH)
+    if (again) {
+        printf("spi %d: now ", bus);
+        zeno_spi_speed(value >> 10);
+        printf(", mode %d\n", (int)((value >> 8) & 3));
+    }
+#endif
+    (void)again;
+}
+
+/* How many bytes `read` sends and reads. */
+static void zeno_spi_count(int64_t count, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (count < 0 || count > 65535) {
+        zeno_fail("IndexError",
+                  zeno_join(2, "a count of bytes read on an SPI bus is 0 to 65535, and this one is ", zeno_str_int(count)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)count;
+    (void)line;
+    (void)col;
+}
+
+static int64_t zeno_spi(int64_t bus, double hertz, int64_t mode, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (bus < 0 || bus >= ZENO_SPI_BUSES) {
+        zeno_fail("ValueError",
+                  zeno_join(4, "this board has no SPI bus ", zeno_str_int(bus), ". Its buses are 0 to ",
+                            zeno_str_int(ZENO_SPI_BUSES - 1)),
+                  line, col);
+    }
+    if (!(hertz > 0.0)) zeno_fail("ValueError", "the speed of an SPI bus must be above 0 Hz", line, col);
+    if (mode < 0 || mode > 3) {
+        zeno_fail("ValueError",
+                  zeno_join(2, "the mode of an SPI bus is 0, 1, 2 or 3, as data sheets number them, and this one is ",
+                            zeno_str_int(mode)),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+    int64_t value = zeno_spi_value(bus, hertz, mode);
+    /* Opening a bus is never a line of its own. */
+    zeno_spi_opened[bus] = false;
+    zeno_spi_use(value);
+    return value;
+}
+
+#ifndef ZENO_BOARD
+/* Up to 16 bytes, then how many more; " nothing" for none. */
+static void zeno_spi_bytes(const uint8_t *bytes, int64_t count) {
+    if (count == 0) printf(" nothing");
+    for (int64_t i = 0; i < count && i < 16; i++) printf(" %02x", bytes[i]);
+    if (count > 16) printf(" and %ld more", (long)(count - 16));
+}
+
+/* The simulated board's line for a call: the bytes sent, then those that
+ * came back, if the call keeps them. None with a bench. */
+static void zeno_spi_show(int64_t bus, const uint8_t *sent, int64_t count, bool read, bool keeps, const uint8_t *back) {
+#ifdef ZENO_BENCH
+    return;
+#endif /* ZENO_BENCH */
+    printf("spi %ld:", (long)bus);
+    /* A read of nothing is shown as a transfer of nothing. */
+    if (read && count > 0) {
+        printf(" %ld %s of ff", (long)count, count == 1 ? "byte" : "bytes");
+    } else {
+        zeno_spi_bytes(sent, count);
+    }
+    if (keeps) {
+        printf(", back");
+        zeno_spi_bytes(back, count);
+    }
+    printf("\n");
+}
+#endif
+
+/* Sends the bytes (255 for each when `bytes` is NULL), and gives what
+ * came back as a new list[u8] when it is kept, NULL when not. */
+static zeno_list *zeno_spi_exchange(int64_t bus, zeno_list *bytes, int64_t count, bool keeps) {
+    zeno_spi_use(bus);
+    bus &= 255;
+    const uint8_t *send = bytes != NULL ? ZENO_BYTES(bytes) : NULL;
+    zeno_list *back = keeps ? zeno_bytes_new(count) : NULL;
+    /* Nothing to send is not asked of the board. */
+    if (count > 0) zeno_board_spi_transfer((int)bus, send, keeps ? ZENO_BYTES(back) : NULL, (size_t)count);
+    if (keeps) back->len = count;
+#ifndef ZENO_BOARD
+    zeno_spi_show(bus, send, count, bytes == NULL, keeps, keeps ? ZENO_BYTES(back) : NULL);
+#endif
+    return back;
+}
+
+static zeno_list *zeno_spi_transfer(int64_t bus, zeno_list *bytes, bool keeps, int line, int col) {
+    (void)line;
+    (void)col;
+    return zeno_spi_exchange(bus, bytes, bytes->len, keeps);
+}
+
+static zeno_list *zeno_spi_read(int64_t bus, int64_t count, int line, int col) {
+    zeno_spi_count(count, line, col);
+    return zeno_spi_exchange(bus, NULL, count, true);
+}
+
+/* A bus as `print` shows it. */
+static const char *zeno_str_spi(int64_t bus) {
+    return zeno_join(3, "SPI(", zeno_str_int(bus & 255), ")");
+}
+
+/* For library/bench.zeno, whose bus is the bench's (82.3): the check of a
+ * count, in the same words, and a mistake of the test's. */
+static void zeno_bench_spi_check(int64_t count, int line, int col) {
+    zeno_spi_count(count, line, col);
+}
+
+static void zeno_bench_spi_wrong(int64_t which, int64_t bus, int64_t pin, int64_t given, int64_t asked, int line,
+                                 int col) {
+#ifndef ZENO_MINIMAL
+    const char *words;
+    if (which == 0) {
+        words = zeno_join(9, "the bench's device on pin ", zeno_str_int(pin), " of SPI bus ", zeno_str_int(bus), " gave ",
+                          zeno_str_int(given), given == 1 ? " byte back, and " : " bytes back, and ", zeno_str_int(asked),
+                          asked == 1 ? " was sent" : " were sent");
+    } else {
+        words = zeno_join(7, "the bench's devices on pins ", zeno_str_int(pin), " and ", zeno_str_int(given),
+                          " of SPI bus ", zeno_str_int(bus), " are both selected: on a board that is two chips driving one wire");
+    }
+    zeno_fail("ValueError", words, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)which;
+    (void)bus;
+    (void)pin;
+    (void)given;
+    (void)asked;
+    (void)line;
+    (void)col;
+}
+
+#endif /* ZENO_SPI_BUSES */
+
+#endif /* ZENO_SPI_PIECE */
+#ifdef ZENO_BENCH_SERIAL
+/* For library/bench.zeno, whose end of a serial port is the bench's
+ * (86.2): a write to the port from inside the function that answers it,
+ * and a read with nothing to read. */
+static void zeno_bench_serial_wrong(int64_t which, int64_t port, int line, int col) {
+#ifndef ZENO_MINIMAL
+    const char *words;
+    if (which == 0) {
+        words = zeno_join(3, "a write to serial port ", zeno_str_int(port),
+                          " from inside the function that answers it: give the bytes back from the function, or send them "
+                          "with `bench.serial_receive`");
+    } else {
+        words = zeno_join(3, "read_byte() on serial port ", zeno_str_int(port),
+                          " would wait for ever: the bench has no byte for it. Ask `has_byte()` first, or send bytes with "
+                          "`bench.serial_receive`");
+    }
+    zeno_fail("ValueError", words, line, col);
+#endif /* ZENO_MINIMAL */
+    (void)which;
+    (void)port;
+    (void)line;
+    (void)col;
+}
+#endif /* ZENO_BENCH_SERIAL */
 /* ------------------------------------------------------------- Analog pins
  *
  * `analog_pin(0)`, `sensor.voltage()`, `sensor.count()` and
@@ -4531,6 +5618,99 @@ static void zeno_pwm_pulse(int64_t pin, double seconds, int line, int col) {
     zeno_board_pwm((int)pin, hertz, share);
 }
 #endif /* ZENO_PWM_PINS */
+#ifdef ZENO_BENCH
+
+/* ------------------------------------------------------------------ Bench
+ *
+ * The built-ins under `board` and `time` that library/bench.zeno is made
+ * of (decision 78); nothing else can call them. Each raises a ValueError
+ * for what it cannot take, as `pin()` and `serial` do. Only a program
+ * that imports `bench` has them, and only on a computer: a build for a
+ * board refuses the import. */
+
+static void zeno_bench_start(void) {
+    zeno_bench_micros = 0;
+}
+
+static void zeno_bench_voltage(int64_t pin, double volts, int line, int col) {
+    pin = zeno_pin(pin, line, col);
+    if (!(volts >= 0.0 && volts <= 3.3)) {
+        zeno_fail("ValueError",
+                  zeno_join(2, "the converter of the simulated board reads 0 V to 3.3 V, and was given ",
+                            zeno_str_quantity(volts, "V")),
+                  line, col);
+    }
+    zeno_bench_counts[pin] = (int)(volts / 3.3 * 4095.0 + 0.5) + 1;
+}
+
+/* The outside holds the pin at that level. An interrupt that watches it
+ * counts the edge, as when the program drives it. */
+static void zeno_bench_hold(int64_t pin, bool level, int line, int col) {
+    pin = zeno_pin(pin, line, col);
+    if (zeno_levels[pin] == level) return;
+    zeno_levels[pin] = level;
+#ifdef ZENO_INTERRUPTS
+    if (zeno_watched[pin] & (level ? 1 : 2)) zeno_edges[pin]++;
+#endif /* ZENO_INTERRUPTS */
+}
+
+static bool zeno_bench_level(int64_t pin, int line, int col) {
+    return zeno_levels[zeno_pin(pin, line, col)];
+}
+
+/* The pin, which must be a PWM pin. */
+static int64_t zeno_bench_pwm_pin(int64_t pin, int line, int col) {
+    pin = zeno_pin(pin, line, col);
+    bool pwm = false;
+#ifdef ZENO_PWM_PINS
+    pwm = zeno_pwm_rates[pin] > 0.0;
+#endif /* ZENO_PWM_PINS */
+    if (!pwm) {
+        zeno_fail("ValueError",
+                  zeno_join(5, "pin ", zeno_str_int(pin), " is not a PWM pin: make it one with `pwm_pin(", zeno_str_int(pin),
+                            ", ...)` first"),
+                  line, col);
+    }
+    return pin;
+}
+
+/* What its PWM signal was last set to, as a share of the time. */
+static double zeno_bench_duty(int64_t pin, int line, int col) {
+    pin = zeno_bench_pwm_pin(pin, line, col);
+#ifdef ZENO_PWM_PINS
+    return zeno_pwm_duties[pin];
+#endif /* ZENO_PWM_PINS */
+    return 0.0;
+}
+
+/* Its frequency, in hertz. */
+static double zeno_bench_hertz(int64_t pin, int line, int col) {
+    pin = zeno_bench_pwm_pin(pin, line, col);
+#ifdef ZENO_PWM_PINS
+    return zeno_pwm_rates[pin];
+#endif /* ZENO_PWM_PINS */
+    return 0.0;
+}
+
+static void zeno_bench_reset(void) {
+    for (int pin = 0; pin < ZENO_PINS; pin++) zeno_bench_counts[pin] = 0;
+}
+
+/* `bench.advance(1 ms)`, the time in milliseconds. */
+static void zeno_bench_advance_ms(double ms, int line, int col) {
+    if (!(ms >= 0.0)) {
+        zeno_fail("ValueError", zeno_join(2, "the clock only goes forward, and was asked to move by ", zeno_str_quantity(ms, "ms")),
+                  line, col);
+    }
+    zeno_bench_advance(zeno_bench_whole(ms / 1000.0));
+}
+#endif /* ZENO_BENCH */
+#ifdef ZENO_BENCH_RISES
+/* How many times the program drove the pin from low to high (82.3). */
+static int64_t zeno_bench_rises(int64_t pin, int line, int col) {
+    return zeno_bench_rises_of[zeno_pin(pin, line, col)];
+}
+#endif /* ZENO_BENCH_RISES */
 
 /* ----------------------------------------------------------------- Tickers
  *
@@ -5128,6 +6308,32 @@ static bool zeno_is_text(const unsigned char *bytes, size_t size) {
     }
     return true;
 }
+#ifdef ZENO_STR_BYTES
+
+/* `text.bytes()`: the text as UTF-8, which it is held as, in a new
+ * list[u8] (decision 84.3). */
+static zeno_list *zeno_str_bytes(const char *text) {
+    size_t count = strlen(text);
+    zeno_list *list = zeno_bytes_new((int64_t)count);
+    if (count > 0) memcpy(list->items, text, count);
+    list->len = (int64_t)count;
+    return list;
+}
+#endif /* ZENO_STR_BYTES */
+#ifdef ZENO_STR_FROM_BYTES
+
+/* `str.from_bytes(bytes)`: new text of those bytes, or NULL, which is
+ * `none`, when `files.read` would say they are not text: broken UTF-8,
+ * or a zero byte (decision 84.3). */
+static const char *zeno_str_from_bytes(zeno_list *bytes) {
+    size_t count = (size_t)bytes->len;
+    if (!zeno_is_text(ZENO_BYTES(bytes), count)) return NULL;
+    char *text = zeno_alloc_text(count + 1);
+    if (count > 0) memcpy(text, ZENO_BYTES(bytes), count);
+    text[count] = '\0';
+    return text;
+}
+#endif /* ZENO_STR_FROM_BYTES */
 
 /* The three below do the work. Each gives back NULL when all went well,
  * or the message of the FileError. */
@@ -5439,6 +6645,108 @@ static void zeno_program_exit(int64_t code, int line, int col) {
     zeno_stop((int)code);
 }
 
+#ifdef ZENO_RESTART_PIECE
+/* `restart()` (decision 87.2): the board starts again as from its reset
+ * pin, and the call never returns. A board's header does it, with the
+ * line `#define ZENO_BOARD_RESTARTS` and zeno_board_restart(). The
+ * simulated board has one life: it says so, unless the bench reads the
+ * board, and the program ends here with 0, as `program.exit(0)` ends it.
+ * This piece is written only into a program that calls it. */
+#ifdef ZENO_BOARD
+#ifndef ZENO_BOARD_RESTARTS
+#error "this program calls `restart()`, and the board's header does not say how to start the board again: #define ZENO_BOARD_RESTARTS and write zeno_board_restart (docs/board.md)"
+#define zeno_board_restart() ((void)0) /* the one error, and none after it */
+#endif /* ZENO_BOARD_RESTARTS */
+ZENO_NORETURN static void zeno_restart(void) {
+    zeno_out_now(); /* what was printed goes first */
+    zeno_board_restart();
+    for (;;) {
+    }
+}
+#else /* ZENO_BOARD */
+ZENO_NORETURN static void zeno_restart(void) {
+#ifdef ZENO_BENCH
+    zeno_stop(0); /* the bench reads the board: nothing is printed */
+#endif /* ZENO_BENCH */
+    printf("restart: the simulated board has one life, so the program ends here\n");
+    zeno_stop(0);
+}
+#endif /* ZENO_BOARD */
+
+#endif /* ZENO_RESTART_PIECE */
+#ifdef ZENO_WATCHDOG_PIECE
+/* ------------------------------------------------------------ The watchdog
+ *
+ * `watchdog(400 ms)` starts the board's watchdog: from then on the board
+ * starts again, as from its reset pin, when that long passes with no
+ * feed. `dog.feed()` begins the time again. A board has one, so a
+ * second call sets its time, feeds it, and gives the same; nothing stops
+ * it (decision 88.1). A board's header gives it with the line
+ * `#define ZENO_BOARD_WATCHDOG_LONGEST n`, the longest time it counts in
+ * microseconds, and zeno_board_watchdog_start(microseconds) and
+ * zeno_board_watchdog_feed(). The simulated board's counts to the end of
+ * the clock. This piece is written only into a program that has one. */
+#ifdef ZENO_BOARD
+#ifndef ZENO_BOARD_WATCHDOG_LONGEST
+#error "this program starts a watchdog, and the board's header does not say how: #define ZENO_BOARD_WATCHDOG_LONGEST and write zeno_board_watchdog_start and zeno_board_watchdog_feed (docs/board.md)"
+#define ZENO_BOARD_WATCHDOG_LONGEST 1 /* the one error, and none after it */
+#define zeno_board_watchdog_start(microseconds) ((void)(microseconds))
+#define zeno_board_watchdog_feed() ((void)0)
+#endif /* ZENO_BOARD_WATCHDOG_LONGEST */
+#define ZENO_WATCHDOG_LONGEST ((int64_t)ZENO_BOARD_WATCHDOG_LONGEST)
+static int64_t zeno_watchdog_time = 0;
+#else /* ZENO_BOARD */
+#define ZENO_WATCHDOG_LONGEST ((int64_t)4611686018427387903)
+#endif /* ZENO_BOARD */
+
+/* The time is counted in whole microseconds, rounded up as a sleep is,
+ * and never below one. The value is the board's one watchdog: 0. */
+static int64_t zeno_watchdog(double seconds, int line, int col) {
+#ifndef ZENO_MINIMAL
+#ifdef ZENO_BOARD
+    if (!(seconds > 0.0 && seconds * 1e6 <= (double)ZENO_WATCHDOG_LONGEST)) {
+        zeno_fail("ValueError",
+                  zeno_join(4, "a watchdog's time must be above 0 s and at most ",
+                            zeno_str_quantity((double)ZENO_WATCHDOG_LONGEST / 1e6, "s"), " on this board, not ",
+                            zeno_str_quantity(seconds * 1000.0, "ms")),
+                  line, col);
+    }
+#else
+    /* The simulated board's counts to the end of the clock. */
+    if (!(seconds > 0.0)) {
+        zeno_fail("ValueError",
+                  zeno_join(2, "a watchdog's time must be above 0 s, not ", zeno_str_quantity(seconds * 1000.0, "ms")),
+                  line, col);
+    }
+#endif /* ZENO_BOARD */
+#endif /* ZENO_MINIMAL */
+    double whole = ceil(seconds * 1e6 - 1e-6);
+    zeno_watchdog_time = !(whole >= 1.0) ? 1 : whole < (double)ZENO_WATCHDOG_LONGEST ? (int64_t)whole : ZENO_WATCHDOG_LONGEST;
+#ifdef ZENO_BOARD
+    zeno_board_watchdog_start((uint64_t)zeno_watchdog_time);
+#else
+    zeno_watchdog_begin();
+#endif /* ZENO_BOARD */
+    return 0;
+}
+
+static void zeno_watchdog_feed(int64_t dog) {
+    (void)dog;
+#ifdef ZENO_BOARD
+    zeno_board_watchdog_feed();
+#else
+    if (zeno_watchdog_late()) zeno_watchdog_bite(); /* a late feed bites instead */
+    zeno_watchdog_begin();
+#endif /* ZENO_BOARD */
+}
+
+/* A watchdog as `print` shows it: `Watchdog(400 ms)`. */
+static const char *zeno_str_watchdog(int64_t dog) {
+    (void)dog;
+    return zeno_join(3, "Watchdog(", zeno_str_quantity((double)zeno_watchdog_time / 1000.0, "ms"), ")");
+}
+
+#endif /* ZENO_WATCHDOG_PIECE */
 #ifdef ZENO_FILES_LIST
 /* ------------------------------------------------------------ A folder's names
  *

@@ -1,0 +1,25 @@
+# Text as its UTF-8 bytes and back (decision 84.3): `text.bytes()` and
+# `str.from_bytes(bytes)`, which is `none` where `files.read` would say
+# the bytes are not text: broken UTF-8, or a zero byte.
+const degree: table[u8] = [0xC2, 0xB0]
+
+let words = "21.5°C €, 😀"
+let bytes = words.bytes()
+print(bytes, len(bytes), len(words))
+print(str.from_bytes(bytes))
+print(str.from_bytes([0xE2, 0x82]))
+print(str.from_bytes([65, 0, 66]))
+print(str.from_bytes([0xC0, 0x80]))
+print(str.from_bytes([0xED, 0xA0, 0x80]))
+print(str.from_bytes([0xEF, 0xBB, 0xBF, 65]) == "﻿A")
+print(str.from_bytes([]) == "", "".bytes())
+print(str.from_bytes(degree))
+let x: u8 = 0x41
+let both = str.from_bytes([x, 0x42])
+if both is not none {
+    print(both + "!", both.bytes() == [65, 66])
+}
+var all: list[u8] = "ab".bytes()
+all.append(0x63)
+all.extend("d".bytes())
+print(str.from_bytes(all))

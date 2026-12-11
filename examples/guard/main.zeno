@@ -1,0 +1,44 @@
+# The guard on the LM3S6965 board. UART1 takes commands: `h` makes the
+# work hang, `r` restarts in order, `s` stops in order. On a computer
+# the commands are what is typed, and the program stops when they end.
+#
+#     zeno build --board boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/guard
+import tasks
+import guard
+from board import restart, serial
+
+let line = serial(1, 115200 baud)
+
+function report() {
+    print(f"{guard.passes // 25} quarter seconds of work")
+}
+
+task function commands() {
+    while not line.ended() {
+        wait until line.has_byte() or line.ended()
+        let byte = line.read_byte()
+        if byte == 0x68 {
+            print("the work hangs")
+            while true {
+            }
+        }
+        if byte == 0x72 {
+            guard.leave()
+            print("restarting in order")
+            restart()
+        }
+        if byte == 0x73 {
+            guard.leave()
+            print("stopped in order")
+            print("done")
+            tasks.stop()
+        }
+    }
+    tasks.stop()
+}
+
+guard.begin()
+tasks.every(250 ms, report)
+commands()
+tasks.run()

@@ -516,7 +516,7 @@ module Z
       "Hz" => ["frequency", 1.0], "kHz" => ["frequency", 1e3], "MHz" => ["frequency", 1e6],
       "uV" => ["voltage", 1.0], "mV" => ["voltage", 1e3], "V" => ["voltage", 1e6], "kV" => ["voltage", 1e9],
       "uA" => ["current", 1.0], "mA" => ["current", 1e3], "A" => ["current", 1e6],
-      "ohm" => ["resistance", 1.0], "kohm" => ["resistance", 1e3], "Mohm" => ["resistance", 1e6],
+      "mohm" => ["resistance", 1e-3], "ohm" => ["resistance", 1.0], "kohm" => ["resistance", 1e3], "Mohm" => ["resistance", 1e6],
       "mW" => ["power", 1.0], "W" => ["power", 1e3], "kW" => ["power", 1e6],
       "J" => ["energy", 1.0], "Wh" => ["energy", 3600.0], "kWh" => ["energy", 3600e3],
       "degC" => ["temperature in Celsius", 1.0], "K" => ["temperature in kelvin", 1.0],
@@ -1076,8 +1076,8 @@ module Z
       value.values[at]
     end
 
-    STR_METHODS = %w[upper lower strip split lines replace starts_with ends_with find slice code].freeze
-    LIST_METHODS = %w[append pop map filter reduce insert reverse sort clear find slice join].freeze
+    STR_METHODS = %w[upper lower strip split lines replace starts_with ends_with find slice code bytes].freeze
+    LIST_METHODS = %w[append pop map filter reduce insert reverse sort clear find slice join put].freeze
     DICT_METHODS = %w[get pop keys values clear].freeze
 
     def method?(v, name)
@@ -1584,6 +1584,10 @@ module Z
         arity(name, args, 0, 0, line)
         raise_("ValueError", "`code` needs a str of exactly one character, and this one has " + s.length.to_s, line) if s.length != 1
         s.ord
+      # The text as UTF-8, a new list of bytes (84.3).
+      when "bytes"
+        arity(name, args, 0, 0, line)
+        s.bytes
       else fatal("a str has no method `" + name + "`", line)
       end
     end
@@ -1630,6 +1634,14 @@ module Z
         at = whole(name, args[0], line)
         raise_("IndexError", "cannot insert at " + at.to_s + " in a list of length " + xs.length.to_s, line) if at < 0 || at > xs.length
         xs.insert(at, args[1])
+        nil
+      when "put"
+        # The items of a list over these, from a position (85.1).
+        arity(name, args, 2, 2, line)
+        at = whole(name, args[0], line)
+        ys = args[1].dup
+        raise_("IndexError", "put " + at.to_s + " to " + (at + ys.length).to_s + " is out of range for a list of length " + xs.length.to_s, line) if at < 0 || at + ys.length > xs.length
+        ys.each_with_index { |y, i| xs[at + i] = y }
         nil
       when "reverse"
         arity(name, args, 0, 0, line)
@@ -2079,6 +2091,21 @@ module Z
     end
 
     # `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    # `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    # where `files.read` would say they are not text (84.3).
+    def b_str__from_bytes(args, line)
+      arity("str.from_bytes", args, 1, 1, line)
+      items = args[0]
+      wrong_type("str.from_bytes", "a list[u8]", items, line) unless items.is_a?(Array)
+      items.each do |n|
+        wrong_type("str.from_bytes", "a list[u8]", n, line) unless n.is_a?(Integer)
+        raise_("ValueError", n.to_s + " is not a byte: a byte is a number from 0 to 255", line) if n < 0 || n > 255
+      end
+      s = items.pack("C*").force_encoding(Encoding::UTF_8)
+      return nil if !s.valid_encoding? || s.include?("\0")
+      s
+    end
+
     def b_u64__of(args, line)
       arity("u64.wrap", args, 1, 1, line)
       v = args[0]

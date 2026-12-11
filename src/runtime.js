@@ -325,7 +325,7 @@ const Z = (function () {
     Hz: ["frequency", 1], kHz: ["frequency", 1e3], MHz: ["frequency", 1e6],
     uV: ["voltage", 1], mV: ["voltage", 1e3], V: ["voltage", 1e6], kV: ["voltage", 1e9],
     uA: ["current", 1], mA: ["current", 1e3], A: ["current", 1e6],
-    ohm: ["resistance", 1], kohm: ["resistance", 1e3], Mohm: ["resistance", 1e6],
+    mohm: ["resistance", 1e-3], ohm: ["resistance", 1], kohm: ["resistance", 1e3], Mohm: ["resistance", 1e6],
     mW: ["power", 1], W: ["power", 1e3], kW: ["power", 1e6],
     J: ["energy", 1], Wh: ["energy", 3600], kWh: ["energy", 3600e3],
     degC: ["temperature in Celsius", 1], K: ["temperature in kelvin", 1],
@@ -1131,8 +1131,8 @@ const Z = (function () {
     return [Number(from), Number(to)];
   }
 
-  const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
-  const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
+  const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
+  const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
   const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
   function hasMethod(v, name) {
     if (typeof v === "string") return STR_METHODS.includes(name);
@@ -1196,6 +1196,8 @@ const Z = (function () {
           if (cs.length !== 1) raise("ValueError", "`code` needs a str of exactly one character, and this one has " + cs.length, line);
           return cs[0].codePointAt(0);
         }
+        // The text as UTF-8, a new list of bytes (84.3).
+        case "bytes": arity(name, args, 0, 0, line); return Array.from(new TextEncoder().encode(s));
       }
       fatal("a str has no method `" + name + "`", line);
     }
@@ -1240,6 +1242,14 @@ const Z = (function () {
           const at = whole(name, args[0], line);
           if (at < 0 || at > xs.length) raise("IndexError", "cannot insert at " + at + " in a list of length " + xs.length, line);
           xs.splice(Number(at), 0, args[1]);
+          return null;
+        }
+        case "put": {
+          // The items of a list over these, from a position (85.1).
+          arity(name, args, 2, 2, line);
+          const given = whole(name, args[0], line), at = Number(given), ys = Array.from(args[1]);
+          if (at < 0 || at > xs.length || ys.length > xs.length - at) raise("IndexError", "put " + given + " to " + (BigInt(given) + BigInt(ys.length)) + " is out of range for a list of length " + xs.length, line);
+          for (let i = 0; i < ys.length; i++) xs[at + i] = ys[i];
           return null;
         }
         case "reverse": arity(name, args, 0, 0, line); xs.reverse(); return null;
@@ -1661,6 +1671,20 @@ const Z = (function () {
       wrongType("u64", "a whole number", v, line);
     },
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    // where `files.read` would say they are not text (84.3).
+    "str..from_bytes"(args, line) {
+      arity("str.from_bytes", args, 1, 1, line);
+      const items = args[0];
+      if (!Array.isArray(items)) wrongType("str.from_bytes", "a list[u8]", items, line);
+      for (const n of items) {
+        if (!isInt(n)) wrongType("str.from_bytes", "a list[u8]", n, line);
+        if (n < 0 || n > 255) raise("ValueError", String(n) + " is not a byte: a byte is a number from 0 to 255", line);
+      }
+      const bytes = Uint8Array.from(items, Number);
+      if (bytes.includes(0)) return null;
+      try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch (e) { return null; }
+    },
     "u64..of"(args, line) {
       arity("u64.wrap", args, 1, 1, line);
       const v = args[0];

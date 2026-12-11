@@ -1,0 +1,28 @@
+# chip.zeno: the UNO Q's microcontroller says which chip it is.
+#
+#     zeno build --board boards/arduino-uno-q examples/uno-q/chip.zeno
+#
+# Every STM32 keeps its own name in a register of its debug unit,
+# DBGMCU_IDCODE, at 0xE0044000 on an STM32U5: the device in the low
+# 12 bits, the revision in the high 16. A packed class reads the
+# register as the reference manual draws it (docs/packed.md). An
+# STM32U575 or U585 says device 0x482.
+
+from board import register
+
+packed class IdCode low first {     # bit 0 first, as RM0456 draws it
+    device: u12
+    spare: u4
+    revision: u16
+}
+
+let idcode = register(u32, 0xE004_4000)
+unsafe {
+    let id = IdCode.from_number(idcode.read())
+    print(f"device {id.device} (0x482 is 1154), revision {id.revision}")
+    if id.device == 0x482 {
+        print("an STM32U575 or U585: the right chip")
+    } else {
+        print("not the chip this board was written for")
+    }
+}

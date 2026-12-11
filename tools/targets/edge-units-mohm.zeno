@@ -1,0 +1,6 @@
+# A shunt is milliohms: `mohm`, below `ohm`, as `mV` is below `V`.
+let shunt = 5 mohm
+print(shunt, shunt.ohm, (2 ohm).mohm, (1 Mohm).mohm)
+let drop = (10 A) * shunt
+print(drop, drop.mV, (50 mV) / shunt, (25 mV) / (10 A))
+print(shunt < 1 ohm, shunt == 0.005 ohm, 1500 mohm > 1 ohm)

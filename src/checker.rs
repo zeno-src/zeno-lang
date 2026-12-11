@@ -21,7 +21,7 @@
 //! reporting one it treats the expression as `Invalid`, which is accepted
 //! everywhere, so one mistake does not set off a string of others.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -82,12 +82,21 @@ pub enum Kind {
     /// read, is an `Int`.
     Byte,
     List(Box<Kind>),
+    /// `table[u8]`: a list written into the program's read-only data,
+    /// which nothing changes and nothing frees (decision 83.2). It is
+    /// this kind only where it is kept: a variable, a parameter, a field,
+    /// a function's result. Read, it is a `List` of the same items.
+    Table(Box<Kind>),
     /// `dict[str, int]`: the kind of its keys, and of its values.
     Dict(Box<Kind>, Box<Kind>),
     /// An object of the class with this name.
     Class(String),
-    /// A value of the enum with this name.
-    Enum(String),
+    /// A value of the enum with this name, and whether it is kept by
+    /// value: true for a plain enum, whose cases carry only plain values,
+    /// so that a value is a tag and a few numbers (decision 77.3). False
+    /// for one held by address: an enum whose cases carry nothing (a
+    /// case is a static) or carry what is not plain (a block).
+    Enum(String, bool),
     /// `T or none`: a value of the kind inside, or nothing.
     Optional(Box<Kind>),
     /// A pin of the board: `led`, `pin(7)`. It is the pin's number.
@@ -98,6 +107,18 @@ pub enum Kind {
     /// A serial port of the board: `serial(1, 115200 baud)`. It is the
     /// port's number (decision 46).
     Serial,
+    /// The board's storage, bytes that outlast a reset: `storage(64)`. It
+    /// is how many bytes the program opened (decision 80).
+    Storage,
+    /// The board's watchdog: `watchdog(400 ms)`. A board has one
+    /// (decision 88.1).
+    Watchdog,
+    /// An I2C bus of the board: `i2c(0, 100 kHz)`. It is the bus's number
+    /// (decision 81).
+    I2C,
+    /// An SPI bus of the board: `spi(0, 400 kHz)`. It is the bus's number
+    /// (decision 82).
+    SPI,
     /// A pin whose voltage the program reads: `analog_pin(0)`. It is the
     /// pin's number (decision 47).
     AnalogPin,
@@ -277,12 +298,41 @@ pub struct Types {
     /// class and the function that `Program::with_steps` puts in its
     /// place (decision 71.3).
     steps: HashMap<(usize, usize), Vec<Stmt>>,
+    /// Each quantity given to a function of a library part of Zeno's in
+    /// another unit of its kind than the parameter's, by the file, line
+    /// and column of the argument, with the parameter's unit:
+    /// `Program::with_times` writes it as `(value).unit` (decisions 75.5,
+    /// 78.4).
+    times: HashMap<(usize, usize, usize), String>,
+    /// Each `xs.extend(ys)`, by the file, line and column of the call:
+    /// `Program::with_extends` writes it as a loop of `append` (79.4).
+    /// With the type of the list, as written, for a list that is not a
+    /// place and is kept in a variable of its own first.
+    pub extends: HashMap<(usize, usize, usize), Option<Type>>,
+    /// Each call of an I2C bus's method in a program that uses the bench,
+    /// by its file, line and column, and the method's name:
+    /// `Program::with_buses` makes it the bench's function (81.3).
+    pub buses: HashMap<(usize, usize, usize), String>,
+    /// The items of each table, by the file, line and column of its
+    /// `const`, each as the kind of its items holds it: the C and LLVM
+    /// builds write them as read-only data (decision 83.2).
+    pub tables: HashMap<(usize, usize, usize), Vec<crate::known::Known>>,
+    /// Each call of `spi(...)`, by its file, line and column: it is made
+    /// a call of three plain arguments, the mode by name put third, 0
+    /// where it was left out (82.1). The index of the named argument, and
+    /// the count of arguments written, since a method called on the call
+    /// begins at the same place.
+    pub modes: HashMap<(usize, usize, usize), (Option<usize>, usize)>,
     /// What each packed class is given, by where the class is written:
     /// its methods and the functions put after it (decision 72).
     packed: HashMap<(usize, usize), crate::packed::Made>,
     /// `Request.size` and `Request.from_bytes`, by where each is
     /// written: the number, or the name of the made function.
     packed_names: HashMap<(usize, usize), (String, ExprKind)>,
+    /// `X.from_bytes(b, at = n)` and `x.set_bytes(b, at = n)`, by the place
+    /// of the call: the made function it becomes, and whether the object
+    /// goes in front of the bytes (85.3).
+    pub packed_at: HashMap<(usize, usize, usize), (String, bool)>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -310,6 +360,9 @@ pub struct Types {
     class_copies: HashMap<usize, Vec<Arc<ast::Class>>>,
     /// The same for each generic enum: `Maybe[int]` (decision 58.1).
     enum_copies: HashMap<usize, Vec<Arc<ast::Enum>>>,
+    /// The enums, by name, whose cases carry only plain values, so that a
+    /// value is a tag and its numbers, kept by value (decision 77.3).
+    plain_enums: HashSet<String>,
     /// Each call of a generic function or class, with the name of the
     /// copy that the call reaches. Also each case of a generic enum where
     /// it is used, with the copy of the enum it is a case of there: the
@@ -323,6 +376,10 @@ pub struct Types {
     /// `[Circle(1.0), Square(2.0)]` is a list of `Shape`, and `[1, 2]` a
     /// list of `int or none`, where the place wants one.
     items: HashMap<usize, Kind>,
+    /// Each list written out of more than 32 items the compiler knows, by
+    /// where it is written: its items, which C and LLVM copy from constant data
+    /// (decision 83.1).
+    long_lists: HashMap<(usize, usize, usize), Vec<crate::known::Known>>,
     /// Each list written out, list comprehension and call that makes a
     /// new `list[u8]`, which a compiled program stores a byte an item
     /// (decision 36.2).
@@ -331,6 +388,11 @@ pub struct Types {
     /// and column it starts at, with the size. It means `count =
     /// u8(count + 1)`, and `checked` makes it that.
     fits: HashMap<(usize, usize), Width>,
+    /// Each `a & b`, `a | b`, `a ^ b`, `a >> n` or `a % K` seen to fit
+    /// where an unsigned sized number is wanted, by where its right side
+    /// starts, with that size. It is put in its conversion, `u8(a & b)`,
+    /// by `checked` (84.4).
+    cut_to_fit: HashMap<(usize, usize), Width>,
     /// Each call that turns a case of an enum with numbers into its
     /// number (`int(Ack)`, `u8(Ack)`) or a number into a case
     /// (`Reply(6)`), by where the call starts (decision 35.2). `checked`
@@ -512,7 +574,15 @@ impl Types {
     /// everything has one, if some case carries values: such a value is
     /// kept in a block of its own, which somebody has to free.
     pub fn owned_enum(&self, decl: &ast::Enum) -> bool {
-        self.one_owner && decl.variants.iter().any(|case| !case.fields.is_empty())
+        self.one_owner && decl.variants.iter().any(|case| !case.fields.is_empty()) && !self.plain_enum(&decl.name)
+    }
+
+    /// Do the cases of the enum named `name` carry only plain values, so
+    /// that a value of it is a tag and a few numbers, kept and passed by
+    /// value in every build (decision 77.3)? An enum whose cases carry
+    /// nothing is not counted: it is a number already.
+    pub fn plain_enum(&self, name: &str) -> bool {
+        self.plain_enums.contains(name)
     }
 
     /// Does the variable this statement declares own its value?
@@ -630,6 +700,12 @@ impl Types {
         self.items.get(&(expr as *const ast::Expr as usize))
     }
 
+    /// If `expr` is a list written out of more than 32 items the compiler
+    /// knows: the items (decision 83.1).
+    pub fn long_list(&self, expr: &ast::Expr) -> Option<&[crate::known::Known]> {
+        self.long_lists.get(&(expr.span.file(), expr.span.line, expr.span.col)).map(Vec::as_slice)
+    }
+
     /// If `expr` is a variable read where a check has narrowed it (`user`
     /// inside `if user is not none { ... }`), the type it has there.
     pub fn narrowed(&self, expr: &ast::Expr) -> Option<&Kind> {
@@ -661,11 +737,16 @@ fn kind_within(ty: &Ty, depth: usize) -> Kind {
         list @ (Ty::List(_) | Ty::Fixed(..)) if is_bytes(list) => Kind::List(Box::new(Kind::Byte)),
         // To the compilers a list of a fixed length is a list.
         Ty::Fixed(item, _) => Kind::List(Box::new(kind_within(item, depth))),
+        // A table is a list to read and a value nobody frees (83.2).
+        Ty::Table(item) if matches!(**item, Ty::Sized(width) if width.bits == 8 && !width.signed) => {
+            Kind::Table(Box::new(Kind::Byte))
+        }
+        Ty::Table(item) => Kind::Table(Box::new(kind_within(item, depth))),
         Ty::List(item) => Kind::List(Box::new(kind_within(item, depth))),
         Ty::Dict(key, value) => Kind::Dict(Box::new(kind_within(key, depth)), Box::new(kind_within(value, depth))),
         Ty::Owned(inner) => Kind::Owned(Box::new(kind_within(inner, depth))),
         Ty::Instance(class) if class.owned => Kind::Owned(Box::new(Kind::Class(class.name.clone()))),
-        Ty::EnumValue(info) if info.owned => Kind::Owned(Box::new(Kind::Enum(info.name.clone()))),
+        Ty::EnumValue(info) if info.owned.get() => Kind::Owned(Box::new(Kind::Enum(info.name.clone(), false))),
         // Looking at a value is not owning it.
         Ty::Borrowed(inner) => match kind_within(inner, depth) {
             Kind::Owned(inner) => *inner,
@@ -743,6 +824,10 @@ fn plain_kind(ty: &Ty) -> Kind {
         Ty::Pin => Kind::Pin,
         Ty::InputPin => Kind::InputPin,
         Ty::Serial => Kind::Serial,
+        Ty::Storage => Kind::Storage,
+        Ty::Watchdog => Kind::Watchdog,
+        Ty::I2C => Kind::I2C,
+        Ty::SPI => Kind::SPI,
         Ty::AnalogPin => Kind::AnalogPin,
         Ty::PwmPin => Kind::PwmPin,
         Ty::Ticker => Kind::Ticker,
@@ -758,7 +843,7 @@ fn plain_kind(ty: &Ty) -> Kind {
         Ty::None => Kind::None,
         Ty::Quantity(unit) => Kind::Quantity(unit.to_string()),
         Ty::Instance(class) => Kind::Class(class.name.clone()),
-        Ty::EnumValue(info) => Kind::Enum(info.name.clone()),
+        Ty::EnumValue(info) => Kind::Enum(info.name.clone(), info.plain.get()),
         Ty::CLibrary(library) => Kind::CLibrary(library.number),
         Ty::CPointer(to) => Kind::CPointer(to.to_string()),
         other => Kind::Other(other.to_string()),
@@ -786,9 +871,24 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     // A task function is made into steps first, and the program checked
     // again, so that what follows works on what the steps hold
     // (decision 71.3).
-    let (program, errors, types) = match errors.is_empty() && (!types.steps.is_empty() || !types.packed.is_empty()) {
+    let (program, errors, types) = match errors.is_empty()
+        && (!types.steps.is_empty()
+            || !types.packed.is_empty()
+            || !types.times.is_empty()
+            || !types.extends.is_empty()
+            || !types.buses.is_empty()
+            || !types.modes.is_empty()
+            || !types.packed_at.is_empty())
+    {
         true => {
-            let program = program.with_steps(types.steps).with_packed(types.packed, types.packed_names);
+            let program =
+                program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
+                    .with_packed_at(types.packed_at)
+                    .with_extends(types.extends)
+                    // The modes before the buses: a bus call made the
+                    // bench's has as many arguments as `spi(...)` may.
+                    .with_modes(types.modes)
+                    .with_buses(types.buses);
             let (errors, types) = check_by(&program, rules);
             (program, errors, types)
         }
@@ -796,6 +896,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     };
     if !errors.is_empty()
         || (types.fits.is_empty()
+            && types.cut_to_fit.is_empty()
             && types.numbered.is_empty()
             && types.cases.is_empty()
             && types.f32s.is_empty()
@@ -810,12 +911,13 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
         return (program, errors, types);
     }
     let Types {
-        fits, numbered, numbered_enums, cases, cases_enums, f32s, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
+        fits, cut_to_fit, numbered, numbered_enums, cases, cases_enums, f32s, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
     } =
         types;
     let program = program
         .with_u64s(u64s, wrapping, limits)
         .with_fits(&fits)
+        .with_cut_to_fit(cut_to_fit)
         .with_numbers(numbered, &numbered_enums)
         .with_cases(&cases, &cases_enums)
         .with_f32s(f32s, widened)
@@ -833,6 +935,20 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     // the files of the program.
     let files_part = program.modules.iter().position(|file| file.path == "library/files.zeno").map(|place| place + 1);
     let tasks_part = program.modules.iter().position(|file| file.path == "library/tasks.zeno").map(|place| place + 1);
+    let bench_part = program.modules.iter().position(|file| file.path == "library/bench.zeno").map(|place| place + 1);
+    // The files of Zeno's own library, which may mark a parameter that
+    // only reads (83.6).
+    let library_files: HashSet<usize> =
+        program.modules.iter().enumerate().filter(|(_, file)| file.path.starts_with("library/")).map(|(place, _)| place + 1).collect();
+    let set_bytes_called = calls_set_bytes(program);
+    let packed_at = calls_at(program);
+    let bench_has = |name: &str| program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name == name));
+    let bench_bus = bench_has("bench.i2c_write");
+    let bench_spi = bench_has("bench.spi_transfer");
+    let bench_serial = bench_has("bench.serial_write");
+    let library_parts: Rc<HashSet<usize>> = Rc::new(
+        program.modules.iter().enumerate().filter(|(_, file)| file.asked.is_some()).map(|(place, _)| place + 1).collect(),
+    );
     let strict_files: Vec<bool> =
         std::iter::once(program.strict).chain(program.modules.iter().map(|module| module.strict)).collect();
     let one_owner = rules.one_owner;
@@ -856,6 +972,14 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.strict_files = strict_files.clone();
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
+        checker.bench_part = bench_part;
+        checker.library_files = library_files.clone();
+        checker.bench_bus = bench_bus;
+        checker.bench_spi = bench_spi;
+        checker.bench_serial = bench_serial;
+        checker.set_bytes_called = set_bytes_called;
+        checker.packed_at = packed_at;
+        checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
         checker.taken = taken.clone();
@@ -902,6 +1026,14 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.strict_files = strict_files.clone();
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
+        checker.bench_part = bench_part;
+        checker.library_files = library_files.clone();
+        checker.bench_bus = bench_bus;
+        checker.bench_spi = bench_spi;
+        checker.bench_serial = bench_serial;
+        checker.set_bytes_called = set_bytes_called;
+        checker.packed_at = packed_at;
+        checker.library_parts = library_parts.clone();
         checker.one_owner = one_owner;
         checker.firmware = rules.firmware;
         checker.types.one_owner = one_owner;
@@ -977,6 +1109,14 @@ enum Ty {
     Pull,
     /// A serial port of the board: `serial(1, 115200 baud)`.
     Serial,
+    /// The board's storage: `storage(64)` (decision 80).
+    Storage,
+    /// The board's watchdog: `watchdog(400 ms)` (decision 88.1).
+    Watchdog,
+    /// An I2C bus of the board: `i2c(0, 100 kHz)` (decision 81).
+    I2C,
+    /// An SPI bus of the board: `spi(0, 400 kHz)` (decision 82).
+    SPI,
     /// A pin whose voltage the program reads: `analog_pin(0)`.
     AnalogPin,
     /// A pin that is switched on and off many times a second:
@@ -1008,6 +1148,11 @@ enum Ty {
     /// 36.4). Inside is the type of an item. Anything that only reads a
     /// list reads one of these; nothing can change how long it is.
     Fixed(Box<Ty>, u64),
+    /// `table[u8]`: a list written into the program, which nobody may
+    /// change and nobody owns (decision 83.2). Inside is the type of an
+    /// item, a kind of number or `bool`. Whatever only reads a list
+    /// reads one of these.
+    Table(Box<Ty>),
     /// `dict[str, int]`: the type of its keys, and of its values.
     Dict(Box<Ty>, Box<Ty>),
     /// `T or none`
@@ -1240,8 +1385,13 @@ struct EnumInfo {
     carries: bool,
     /// Does each value have one owner, which frees it? It does where
     /// everything has (a build with no collector), if some case carries
-    /// values: those are what there is to free.
-    owned: bool,
+    /// values and the enum is not plain: those are what there is to free.
+    owned: Cell<bool>,
+    /// Do its cases carry only plain values: numbers, `bool`, quantities
+    /// and other plain enums? Then a value is a tag and a few numbers,
+    /// copied like a number in every build, with no block and no owner
+    /// (decision 77.3). Worked out once every case is known.
+    plain: Cell<bool>,
     /// `Ack = 6`: the number of each case, in order, when the enum has
     /// them (decision 35.1).
     numbers: Option<Vec<i64>>,
@@ -1270,6 +1420,11 @@ struct Slot {
     /// Where the name of the parameter or field is written, for an
     /// editor (13.6). `None` for one that comes with Zeno.
     at: Option<Span>,
+    /// A parameter of a made or library function that only reads the
+    /// list it is given, marked `read_only[u8]` where it is written. The
+    /// checker proves it inside, where the list is a table, so a table
+    /// may be given to it as a list may (decision 83.6).
+    reads: bool,
 }
 
 /// A type in a form that outlives one checking pass. It is `Ty` without
@@ -1284,6 +1439,10 @@ enum Key {
     InputPin,
     Pull,
     Serial,
+    Storage,
+    Watchdog,
+    I2C,
+    SPI,
     AnalogPin,
     PwmPin,
     Ticker,
@@ -1445,7 +1604,7 @@ impl Ty {
     fn has_invalid(&self) -> bool {
         match self {
             Ty::Invalid => true,
-            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
+            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Table(inner) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
                 inner.has_invalid()
             }
             Ty::Dict(key, value) => key.has_invalid() || value.has_invalid(),
@@ -1456,7 +1615,7 @@ impl Ty {
     fn has_dynamic(&self) -> bool {
         match self {
             Ty::Dynamic => true,
-            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
+            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Table(inner) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
                 inner.has_dynamic()
             }
             Ty::Dict(key, value) => key.has_dynamic() || value.has_dynamic(),
@@ -1469,7 +1628,7 @@ impl Ty {
         match self {
             Ty::Owned(_) => true,
             Ty::Instance(class) => class.owned,
-            Ty::EnumValue(info) => info.owned,
+            Ty::EnumValue(info) => info.owned.get(),
             Ty::Callable(callable) => callable.owned,
             // What may be `none` has an owner if what is there has.
             Ty::Optional(inner) => inner.is_owned(),
@@ -1548,6 +1707,10 @@ impl fmt::Display for Ty {
             Ty::InputPin => write!(f, "InputPin"),
             Ty::Pull => write!(f, "Pull"),
             Ty::Serial => write!(f, "Serial"),
+            Ty::Storage => write!(f, "Storage"),
+            Ty::Watchdog => write!(f, "Watchdog"),
+            Ty::I2C => write!(f, "I2C"),
+            Ty::SPI => write!(f, "SPI"),
             Ty::AnalogPin => write!(f, "AnalogPin"),
             Ty::PwmPin => write!(f, "PwmPin"),
             Ty::Ticker => write!(f, "Ticker"),
@@ -1563,6 +1726,7 @@ impl fmt::Display for Ty {
             Ty::Quantity(unit) => write!(f, "a quantity in {unit}"),
             Ty::List(item) => write!(f, "list[{item}]"),
             Ty::Fixed(item, length) => write!(f, "list[{item}, {length}]"),
+            Ty::Table(item) => write!(f, "table[{item}]"),
             Ty::Dict(key, value) => write!(f, "dict[{key}, {value}]"),
             // A function that may itself be `none` is written in brackets,
             // as it is in a program (decision 56.2).
@@ -1705,6 +1869,10 @@ fn same(a: &Ty, b: &Ty) -> bool {
         | (Ty::InputPin, Ty::InputPin)
         | (Ty::Pull, Ty::Pull)
         | (Ty::Serial, Ty::Serial)
+        | (Ty::Storage, Ty::Storage)
+        | (Ty::Watchdog, Ty::Watchdog)
+        | (Ty::I2C, Ty::I2C)
+        | (Ty::SPI, Ty::SPI)
         | (Ty::AnalogPin, Ty::AnalogPin)
         | (Ty::PwmPin, Ty::PwmPin)
         | (Ty::Ticker, Ty::Ticker)
@@ -1726,6 +1894,7 @@ fn same(a: &Ty, b: &Ty) -> bool {
         | (Ty::Borrowed(a), Ty::Borrowed(b)) => same(a, b),
         (Ty::Dict(a_key, a_value), Ty::Dict(b_key, b_value)) => same(a_key, b_key) && same(a_value, b_value),
         (Ty::Fixed(a, a_length), Ty::Fixed(b, b_length)) => a_length == b_length && same(a, b),
+        (Ty::Table(a), Ty::Table(b)) => same(a, b),
         (Ty::Instance(a), Ty::Instance(b)) => Rc::ptr_eq(a, b),
         (Ty::EnumValue(a), Ty::EnumValue(b)) => Rc::ptr_eq(a, b),
         (Ty::Error(a), Ty::Error(b)) => a == b,
@@ -2364,6 +2533,19 @@ fn fresh_id() -> usize {
 
 type Env = Rc<Scope>;
 
+/// An owned variable reached from a function written elsewhere: what
+/// `Checker::reached` keeps of it until the end of the run.
+struct Reached {
+    id: usize,
+    name: String,
+    ty: Ty,
+    top: bool,
+    /// Where the error goes among the others, so that they stay in the
+    /// order of their lines: the number of errors before it.
+    at: usize,
+    places: Vec<Span>,
+}
+
 #[derive(Clone)]
 struct Variable {
     ty: Ty,
@@ -2508,6 +2690,8 @@ fn globals() -> Env {
     for name in ["u64", "u64..of", "u64..add", "u64..sub", "u64..mul", "u64..shl"] {
         env.declare(name, Ty::Builtin(name), false);
     }
+    // And for `str.from_bytes` (84.3).
+    env.declare("str..from_bytes", Ty::Builtin("str..from_bytes"), false);
     for kind in crate::builtins::ERROR_TYPES {
         env.declare(kind, Ty::ErrorType(Rc::from(*kind)), false);
     }
@@ -2564,6 +2748,10 @@ enum Value {
     Ticker,
     AnalogPin,
     Serial,
+    Storage,
+    Watchdog,
+    I2C,
+    SPI,
     Timer,
     Element,
 }
@@ -2586,6 +2774,10 @@ const VALUE_MEMBERS: &[(Value, &[&str], &[&str], fn() -> Ty)] = &[
     (Value::Ticker, TICKER_METHODS, &["period"], || Ty::Quantity(Rc::from("ms"))),
     (Value::AnalogPin, ANALOG_PIN_METHODS, &["number", "max_count"], || Ty::Int),
     (Value::Serial, SERIAL_METHODS, &["number"], || Ty::Int),
+    (Value::Storage, STORAGE_METHODS, &["size"], || Ty::Int),
+    (Value::Watchdog, WATCHDOG_METHODS, &[], || Ty::Invalid),
+    (Value::I2C, I2C_METHODS, &["number"], || Ty::Int),
+    (Value::SPI, SPI_METHODS, &["number"], || Ty::Int),
     (Value::Timer, &["stop"], &[], || Ty::Invalid),
     (Value::Element, crate::builtins::ELEMENT_METHODS, crate::builtins::ELEMENT_FIELDS, || Ty::Str),
 ];
@@ -2601,6 +2793,10 @@ fn value_row(object: &Ty) -> Option<&'static (Value, &'static [&'static str], &'
         Ty::Ticker => Value::Ticker,
         Ty::AnalogPin => Value::AnalogPin,
         Ty::Serial => Value::Serial,
+        Ty::Storage => Value::Storage,
+        Ty::Watchdog => Value::Watchdog,
+        Ty::I2C => Value::I2C,
+        Ty::SPI => Value::SPI,
         Ty::Timer => Value::Timer,
         Ty::Element => Value::Element,
         _ => return None,
@@ -2646,6 +2842,22 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     // counts in, in microseconds, and no program can name (decision 73).
     ("time", "micros", Ty::Builtin("time.micros")),
     ("time", "sleep_micros", Ty::Builtin("time.sleep_micros")),
+    // What library/bench.zeno is made of, and no program can name
+    // (decision 78.1).
+    ("time", "bench_advance", Ty::Builtin("time.bench_advance")),
+    ("board", "bench_voltage", Ty::Builtin("board.bench_voltage")),
+    ("board", "bench_hold", Ty::Builtin("board.bench_hold")),
+    ("board", "bench_duty", Ty::Builtin("board.bench_duty")),
+    ("board", "bench_hertz", Ty::Builtin("board.bench_hertz")),
+    ("board", "bench_level", Ty::Builtin("board.bench_level")),
+    ("board", "bench_reset", Ty::Builtin("board.bench_reset")),
+    ("board", "bench_watchdog_bites", Ty::Builtin("board.bench_watchdog_bites")),
+    ("board", "bench_i2c_check", Ty::Builtin("board.bench_i2c_check")),
+    ("board", "bench_i2c_wrong", Ty::Builtin("board.bench_i2c_wrong")),
+    ("board", "bench_spi_check", Ty::Builtin("board.bench_spi_check")),
+    ("board", "bench_spi_wrong", Ty::Builtin("board.bench_spi_wrong")),
+    ("board", "bench_rises", Ty::Builtin("board.bench_rises")),
+    ("board", "bench_serial_wrong", Ty::Builtin("board.bench_serial_wrong")),
     ("files", "read", Ty::Builtin("files.read")),
     ("files", "write", Ty::Builtin("files.write")),
     ("files", "read_bytes", Ty::Builtin("files.read_bytes")),
@@ -2714,9 +2926,14 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("board", "pull_up", Ty::Pull),
     ("board", "pull_down", Ty::Pull),
     ("board", "serial", Ty::Builtin("serial")),
+    ("board", "storage", Ty::Builtin("storage")),
+    ("board", "i2c", Ty::Builtin("i2c")),
+    ("board", "spi", Ty::Builtin("spi")),
     ("board", "analog_pin", Ty::Builtin("analog_pin")),
     ("board", "pwm_pin", Ty::Builtin("pwm_pin")),
     ("board", "ticker", Ty::Builtin("ticker")),
+    ("board", "restart", Ty::Builtin("restart")),
+    ("board", "watchdog", Ty::Builtin("watchdog")),
     ("board", "rising", Ty::Edge),
     ("board", "falling", Ty::Edge),
     ("board", "either", Ty::Edge),
@@ -2762,6 +2979,9 @@ impl Checker {
             return None;
         }
         if module == "time" && matches!(name, "micros" | "sleep_micros") && Some(span.file()) != self.tasks_part {
+            return None;
+        }
+        if name.starts_with("bench_") && matches!(module, "time" | "board") && Some(span.file()) != self.bench_part {
             return None;
         }
         module_member(module, name)
@@ -2811,6 +3031,9 @@ struct Argument {
     /// The argument is `x & m` or `x >> n` with the number written out,
     /// so that no int it gives is past `int.max` (decision 72.1).
     below_int_max: bool,
+    /// The argument as a message names it, when it is a name or fields
+    /// of one: `font.columns`.
+    text: Option<String>,
 }
 
 struct Checker {
@@ -2882,6 +3105,46 @@ struct Checker {
     /// The number of the file library/tasks.zeno, if it is joined to the
     /// program: its `when` is refused with no collector (decision 68.9).
     tasks_part: Option<usize>,
+    /// The number of the file library/bench.zeno, if it is joined to the
+    /// program: the one file that may call the built-ins of the bench
+    /// (decision 78.1).
+    bench_part: Option<usize>,
+    /// The files of the library's parts, by the number a span gives.
+    library_files: HashSet<usize>,
+    /// The parameters of a function that may mark one `read_only[u8]`
+    /// are being read (83.6).
+    marking: bool,
+    /// The variables declared with a list written out and no type, by
+    /// name, for a hint (83.8).
+    written_lists: HashSet<String>,
+    /// Is the bench the whole of every I2C bus? So when the program uses
+    /// the bench and has a bus (decision 81.3).
+    bench_bus: bool,
+    /// The same for every SPI bus (decision 82.3).
+    bench_spi: bool,
+    /// Is a serial port the bench's where the bench has touched it? So
+    /// when the program uses the bench and spells `serial` (86.2).
+    bench_serial: bool,
+    /// Does the program call a `set_bytes` anywhere? Then each packed
+    /// class is given one (decision 79.3).
+    set_bytes_called: bool,
+    /// Does the program call `from_bytes` or `set_bytes` with `at =`?
+    /// Then each packed class is given what reads or writes at a position
+    /// (85.3), and every other program is what it was.
+    packed_at: crate::packed::At,
+    /// The call `xs.extend(ys)` that is the statement being checked, by
+    /// its place: whether its list is one `extend` can add to, and
+    /// whether `len` and `range` are Zeno's own there (decision 79.4).
+    extend_here: Option<(Span, bool, bool)>,
+    /// Where `xs.put` is called on a list of a fixed length: that length
+    /// (85.1).
+    put_into: HashMap<(usize, usize, usize), u64>,
+    /// The length of the `const` table given to the `put` being checked.
+    put_count: Option<u64>,
+    /// The numbers of the files that are parts of Zeno's library written
+    /// in Zeno: a quantity one of their functions takes is taken in any
+    /// unit of its kind (decision 78.4).
+    library_parts: Rc<HashSet<usize>>,
     /// Each name the body of the task function being checked declares,
     /// with its type, once for each time (decision 71.2).
     task_vars: Vec<(String, (usize, usize), Ty)>,
@@ -2917,6 +3180,15 @@ struct Checker {
     /// The variables that were declared with `const`, by `Variable::id`.
     /// Another `const` may be written from them.
     consts: std::collections::HashSet<usize>,
+    /// The value of each `const` that is a number the compiler knows,
+    /// by its variable's number: an item of a table may name one (83.2).
+    const_numbers: HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
+    /// The files told that a table inside another type is not there yet:
+    /// once is enough for the one thing that is wished (83.4).
+    told_not_in_another: HashSet<usize>,
+    /// How many items each table `const` has, by its variable's number:
+    /// a position written as a number is checked on its name (83.2).
+    table_lengths: HashMap<usize, u64>,
     /// Where a field that may be `none` was read (line and column), and
     /// the field's name, for `none_first`.
     maybe_fields: HashMap<(usize, usize), String>,
@@ -2933,6 +3205,12 @@ struct Checker {
     /// What this pass worked out, kept for the compiler.
     types: Types,
     errors: Vec<Error>,
+    /// Each owned variable that a function written elsewhere reached,
+    /// by its id, said once at the end of the run at its first place,
+    /// with how many more there are (decision 79.1).
+    reached_elsewhere: Vec<Reached>,
+    /// The variables the program gives a new value somewhere, by id.
+    reassigned: HashSet<usize>,
     frames: Vec<Frame>,
     /// The function bodies being checked right now, outermost first.
     early: Vec<Early>,
@@ -2988,6 +3266,13 @@ struct Checker {
     /// about the items than they say themselves: the list, and what each
     /// item is kept as. `[Circle(1.0), Square(2.0)]` for a `list[Shape]`.
     expected_items: Option<(usize, Ty)>,
+    /// The lists written out that were told what their items are, each
+    /// item checked where it is written.
+    told_lists: HashSet<usize>,
+    /// The largest an int worked out with `&`, `|`, `^`, `>>` or `%` can
+    /// be, when that is known from its sides, by the node, with where
+    /// its right side starts (84.4).
+    bounds: HashMap<usize, (u64, (usize, usize))>,
     /// For each function body being checked, innermost last: if it is a
     /// copy of a generic, the words that say which.
     copy_notes: Vec<Option<String>>,
@@ -3037,6 +3322,19 @@ impl Checker {
             strict_files: Vec::new(),
             files_part: None,
             tasks_part: None,
+            bench_part: None,
+            library_files: HashSet::new(),
+            marking: false,
+            written_lists: HashSet::new(),
+            bench_bus: false,
+            bench_spi: false,
+            bench_serial: false,
+            set_bytes_called: false,
+            packed_at: crate::packed::At::default(),
+            extend_here: None,
+            put_into: HashMap::new(),
+            put_count: None,
+            library_parts: Rc::default(),
             task_vars: Vec::new(),
             one_owner: false,
             firmware: false,
@@ -3051,6 +3349,9 @@ impl Checker {
             worked_out: Vec::new(),
             touched: Vec::new(),
             consts: std::collections::HashSet::new(),
+            const_numbers: HashMap::new(),
+            told_not_in_another: HashSet::new(),
+            table_lengths: HashMap::new(),
             maybe_fields: HashMap::new(),
             maybe_waited: HashMap::new(),
             counted: HashMap::new(),
@@ -3058,6 +3359,8 @@ impl Checker {
             enums: HashMap::new(),
             types: Types::default(),
             errors: Vec::new(),
+            reached_elsewhere: Vec::new(),
+            reassigned: HashSet::new(),
             frames: vec![Frame { declared_return: None, returns: Vec::new(), loops: 0, unsafe_blocks: 0, takes_self: None, task: false, no_wait: Vec::new(), waited: HashSet::new(), used_from: 0 }],
             raised: vec![Vec::new()],
             cut_ints: 0,
@@ -3075,6 +3378,8 @@ impl Checker {
             pending: Vec::new(),
             expected: None,
             expected_items: None,
+            told_lists: HashSet::new(),
+            bounds: HashMap::new(),
             copy_notes: Vec::new(),
             functions_used: Vec::new(),
             noted_scope: None,
@@ -3117,6 +3422,7 @@ impl Checker {
         }
         self.statements(&program.statements, &env);
         self.finish_generics();
+        self.say_reached();
         // Say what each function that was used takes and gives back, as
         // its first line says it: `function(n: int) -> int`.
         for (place, function) in std::mem::take(&mut self.functions_used) {
@@ -3198,6 +3504,11 @@ impl Checker {
                     .filter(|(name, _)| open(name))
                     .map(|(name, method)| (name.clone(), Ty::BoundMethod(method.clone()), ItemKind::Method))
                     .collect();
+                // A packed object's `set_bytes` is made only where it is
+                // called (79.3), and offered before it is.
+                if class.layout.borrow().is_some() && !functions.iter().any(|(name, ..)| name == "set_bytes") {
+                    functions.push(("set_bytes".to_string(), Ty::BuiltinMethod(Box::new(bare.clone()), Rc::from("set_bytes")), ItemKind::Method));
+                }
                 functions.sort_by(|a, b| a.0.cmp(&b.0));
                 noted.extend(functions);
                 noted
@@ -3240,6 +3551,9 @@ impl Checker {
                 if *of == "u64" || ints::width(of).is_some() {
                     noted.push(("wrap".to_string(), Ty::Builtin("u64..of"), ItemKind::Function));
                 }
+                if *of == "str" {
+                    noted.push(("from_bytes".to_string(), Ty::Builtin("str..from_bytes"), ItemKind::Function));
+                }
                 noted
             }
             // A packed class: its size, and what makes one (decision 72).
@@ -3258,6 +3572,11 @@ impl Checker {
             Ty::Error(_) => ["message", "kind"].into_iter().map(|name| (name.to_string(), Ty::Str, ItemKind::Field)).collect(),
             Ty::Str => methods(&Ty::Str, STR_METHODS),
             Ty::List(_) => methods(bare, LIST_METHODS),
+            // A table: what reads a list, and nothing that changes it (83.3).
+            Ty::Table(item) => {
+                let reads: Vec<&str> = LIST_METHODS.iter().copied().filter(|name| !CHANGES_A_LIST.contains(name)).collect();
+                methods(&Ty::List(item.clone()), &reads)
+            }
             Ty::Dict(..) => methods(bare, DICT_METHODS),
             Ty::CLibrary(library) => library
                 .functions
@@ -3313,6 +3632,49 @@ impl Checker {
         }
         self.errors.push(error);
         Ty::Invalid
+    }
+
+    /// An owned variable used by a function written elsewhere: noted,
+    /// and said once for the name at the end of the run (79.1).
+    fn reached_from_elsewhere(&mut self, name: &str, variable: &Variable, span: Span) -> Ty {
+        let at = self.errors.len();
+        match self.reached_elsewhere.iter_mut().find(|reached| reached.id == variable.id) {
+            Some(reached) => {
+                if !reached.places.contains(&span) {
+                    reached.places.push(span);
+                }
+            }
+            None => self.reached_elsewhere.push(Reached {
+                id: variable.id,
+                name: name.to_string(),
+                ty: variable.ty.clone(),
+                top: variable.top,
+                at,
+                places: vec![span],
+            }),
+        }
+        Ty::Invalid
+    }
+
+    /// The errors `reached_from_elsewhere` kept, each in its place among
+    /// the others, worded by whether the program gives the name a new
+    /// value.
+    fn say_reached(&mut self) {
+        for reached in std::mem::take(&mut self.reached_elsewhere).into_iter().rev() {
+            let given = self.reassigned.contains(&reached.id);
+            let more = match reached.places.len() - 1 {
+                0 => String::new(),
+                1 => " (and 1 more place)".to_string(),
+                n => format!(" (and {n} more places)"),
+            };
+            let message = format!(
+                "{}{}{more}",
+                elsewhere(&reached.name, &reached.ty, reached.top, given),
+                why_a_block(&reached.ty)
+            );
+            let error = Error::new(message, reached.places[0]);
+            self.errors.insert(reached.at.min(self.errors.len()), error);
+        }
     }
 
     fn frame(&mut self) -> &mut Frame {
@@ -3456,6 +3818,19 @@ impl Checker {
                     message += ". Something else owns it, so it can go to a parameter that looks, \
                                 and not to one that says `take` or to anything else that keeps it"
                 }
+                // A list where a table is wanted (83.2).
+                (Ty::List(_) | Ty::Fixed(..) | Ty::Owned(_), Ty::Table(item)) => {
+                    message += &format!(
+                        ". A list never becomes a table: a table is written out, item by item, in a `const` at the \
+                         top of a file, as in `const name: table[{item}] = [...]`"
+                    )
+                }
+                (Ty::Table(item), _) if matches!(without_owner(to), Ty::List(_) | Ty::Fixed(..)) => {
+                    message += &format!(
+                        ". A table is written into the program, and nobody may change it. Give a copy, made with \
+                         `.slice(0)`, or write `table[{item}]` there"
+                    )
+                }
                 // A list of a fixed length kept as one that may grow.
                 (Ty::Fixed(item, length), Ty::List(_)) => {
                     message += &format!(
@@ -3467,7 +3842,12 @@ impl Checker {
                     message += &format!(
                         ". A list[{item}, {length}] always has {length} items, and how many this one has is only \
                          known when the program runs. Write the {length} items, or `[0] * {length}`"
-                    )
+                    );
+                    // Numbers and `bool` can be copied into it where it is
+                    // (85.4).
+                    if table_item(item) {
+                        message += " and then copy the items into it with `.put(0, items)`";
+                    }
                 }
                 (Ty::Dict(..), Ty::Owned(_)) => {
                     message += ". Only a dict made right here can become an owned one: one written out, \
@@ -3544,11 +3924,48 @@ impl Checker {
         self.arrives(from, to, what, span);
     }
 
+    /// The largest a side of `&`, `|`, `^`, `>>` or `%` can be, when that
+    /// is known and the side is never below 0: a number written out or
+    /// a `const` known as the program is built, a value of an unsigned
+    /// kind, or another such int (84.4).
+    fn bound_of(&self, side: &Expr, ty: &Ty, env: &Env) -> Option<u64> {
+        if let Some(n) = self.known_number(side, env) {
+            return Some(n);
+        }
+        if let Ty::Sized(width) = ty.clone().looked_at() {
+            return (!width.signed).then(|| width_max(&width));
+        }
+        self.bounds.get(&(side as *const Expr as usize)).map(|(bound, _)| *bound)
+    }
+
+    /// A whole number of at least 0 known as the program is built: one
+    /// written out, or a `const` that is one.
+    fn known_number(&self, side: &Expr, env: &Env) -> Option<u64> {
+        match &side.kind {
+            ExprKind::Int(n) => i64::try_from(*n).is_ok().then_some(*n),
+            ExprKind::Name(name) => match const_value(&self.const_numbers, env, name)? {
+                Ok(crate::value::Value::Int(n)) => u64::try_from(n).ok(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A number that is written out adapts to the sized type it is put in:
     /// `let b: u8 = 7` needs no `u8(7)`. This gives the type the value has
     /// there, after checking that the number fits. Anything that is not a
     /// written number keeps the type it was given.
     fn adapted(&mut self, written: Option<Written>, place: usize, given: Ty, wanted: &Ty, span: Span) -> Ty {
+        // `put(x & 0xFF)` where a u8 is wanted: an int seen to fit is
+        // made one, as if `u8( )` were written around it (84.4).
+        if let (Some(&(bound, right)), Ty::Int) = (self.bounds.get(&place), given.clone().looked_at()) {
+            if let Some(width) = unsigned_wanted(wanted) {
+                if bound <= width_max(&width) {
+                    self.types.cut_to_fit.insert(right, width);
+                    return Ty::Sized(width);
+                }
+            }
+        }
         let Some(written) = written else {
             // A list written out with names in it, as in `[start, command]`:
             // only its length is known.
@@ -3571,6 +3988,9 @@ impl Checker {
                 self.types.u64s.extend(wholes.iter().map(|at| (at.line, at.col)));
                 sized_as(&given, wanted)
             }
+            // Each item of a list told what it holds was checked where it
+            // is written, and said so there: one mistake, one message.
+            Some(Err(_)) if self.told_lists.contains(&place) => Ty::Invalid,
             Some(Err(message)) => self.error(message, span),
         };
         // `[0] * 64` where a `list[u8, 64]` is wanted: the length is
@@ -3779,6 +4199,10 @@ impl Checker {
             Ty::InputPin => Key::InputPin,
             Ty::Pull => Key::Pull,
             Ty::Serial => Key::Serial,
+            Ty::Storage => Key::Storage,
+            Ty::Watchdog => Key::Watchdog,
+            Ty::I2C => Key::I2C,
+            Ty::SPI => Key::SPI,
             Ty::AnalogPin => Key::AnalogPin,
             Ty::PwmPin => Key::PwmPin,
             Ty::Ticker => Key::Ticker,
@@ -3858,6 +4282,10 @@ impl Checker {
             Key::InputPin => Ty::InputPin,
             Key::Pull => Ty::Pull,
             Key::Serial => Ty::Serial,
+            Key::Storage => Ty::Storage,
+            Key::Watchdog => Ty::Watchdog,
+            Key::I2C => Ty::I2C,
+            Key::SPI => Ty::SPI,
             Key::AnalogPin => Ty::AnalogPin,
             Key::PwmPin => Ty::PwmPin,
             Key::Ticker => Ty::Ticker,
@@ -4019,6 +4447,12 @@ impl Checker {
     }
 
     // ------------------------------------------------------- Type annotations
+
+    /// Is `name` a type the program declares itself, which comes before
+    /// a type of Zeno's with that name, such as `table` (83.2)?
+    fn own_type(&self, name: &str, env: &Env) -> bool {
+        matches!(env.get(name).map(|variable| variable.ty), Some(Ty::Class(_) | Ty::Enum(_) | Ty::Generic(_) | Ty::Alias(_)))
+    }
 
     /// Turn a type written in the source into a `Ty`.
     fn resolve(&mut self, ty: &ast::Type, env: &Env, span: Span) -> Ty {
@@ -4253,6 +4687,35 @@ impl Checker {
                     ("list", _) => {
                         return self.error("`list` takes one type, as in `list[int]`", span)
                     }
+                    // `read_only[u8]`: a list a parameter only reads, which
+                    // only made and library code may write (83.6). It is a
+                    // list to the caller; `signature` notes the mark.
+                    ("read_only", [item]) if self.marking => {
+                        let item = self.resolve_inside(item, env, span, Inside::List);
+                        Ty::list(item)
+                    }
+                    // `table[u8]`: a list written into the program, which
+                    // nobody may change (decision 83.2). A type of the
+                    // program's own called `table` comes first.
+                    ("table", _) if !self.own_type(name, env) => {
+                        let [item] = &args[..] else {
+                            return self.error("`table` takes one type, the type of its items, as in `table[u8]`", span);
+                        };
+                        let item = self.resolve_inside(item, env, span, Inside::List);
+                        if !table_item(&item) && !matches!(item, Ty::Invalid) {
+                            return self.error(
+                                format!(
+                                    "a table holds numbers or bools, as in `table[u8]`, `table[int]` or `table[float]`, \
+                                     and this says its items are {item}"
+                                ),
+                                span,
+                            );
+                        }
+                        if !matches!(inside, Inside::Front) {
+                            return self.not_in_another(span);
+                        }
+                        Ty::Table(Box::new(item))
+                    }
                     // `dict[str, int]`: what the keys are, then what the
                     // values are. A value is anything a list can hold
                     // (decision 10.11).
@@ -4337,6 +4800,10 @@ impl Checker {
                     }
                     (_, []) => match env.get(name).map(|variable| variable.ty) {
                         // Inside a copy, `T` is the type it was made for.
+                        // A table is the whole type of a place, for now (83.4).
+                        Some(Ty::Alias(ty)) if matches!(*ty, Ty::Table(_)) && !matches!(inside, Inside::Front) => {
+                            return self.not_in_another(span)
+                        }
                         Some(Ty::Alias(ty)) => *ty,
                         Some(Ty::Class(class)) => Ty::Instance(class),
                         Some(Ty::Enum(info)) => Ty::EnumValue(info),
@@ -4354,6 +4821,10 @@ impl Checker {
                         _ if name == "InputPin" => Ty::InputPin,
                         _ if name == "Pull" => Ty::Pull,
                         _ if name == "Serial" => Ty::Serial,
+                        _ if name == "Storage" => Ty::Storage,
+                        _ if name == "Watchdog" => Ty::Watchdog,
+                        _ if name == "I2C" => Ty::I2C,
+                        _ if name == "SPI" => Ty::SPI,
                         _ if name == "AnalogPin" => Ty::AnalogPin,
                         _ if name == "PwmPin" => Ty::PwmPin,
                         _ if name == "Ticker" => Ty::Ticker,
@@ -4560,7 +5031,8 @@ impl Checker {
                         name: decl.name.clone(),
                         cases: RefCell::new(Vec::new()),
                         carries,
-                        owned: carries && self.one_owner,
+                        owned: Cell::new(carries && self.one_owner),
+                        plain: Cell::new(false),
                         numbers,
                         origin: None,
                     });
@@ -4592,6 +5064,11 @@ impl Checker {
                 _ => {}
             }
         }
+
+        // Which enums are plain is known from what their cases are written
+        // to carry, before anything asks whether a value of one has an
+        // owner (decision 77.3).
+        self.plain_enums(&enums, env);
 
         // Then what is inside them.
         for (decl, info, span) in &classes {
@@ -4657,7 +5134,7 @@ impl Checker {
                 .iter()
                 .map(|case| CaseInfo {
                     name: case.name.clone(),
-                    fields: case.fields.iter().map(|f| self.slot(f, &case.name, env, span)).collect(),
+                    fields: case.fields.iter().map(|f| self.case_slot(f, &case.name, env, span)).collect(),
                     at: case.at.span(),
                 })
                 .collect();
@@ -4666,7 +5143,7 @@ impl Checker {
             // (rule 6 of docs/ownership.md).
             if let Some(case) = cases.iter().find(|case| case.fields.iter().any(|field| self.holds_resource(&field.ty))) {
                 self.resource_inside(&format!("the case `{}` of the enum `{}`", case.name, decl.name), span);
-            } else if !info.owned && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
+            } else if !info.owned.get() && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
                 self.error(format!("a case of the enum `{}` cannot carry an owned value yet", decl.name), span);
             }
             for (index, (case, written)) in cases.iter().zip(&decl.variants).enumerate() {
@@ -4794,7 +5271,11 @@ impl Checker {
             }
         }
         let Some(layout) = self.layout_of(info, span, inside) else { return };
-        let made = crate::packed::made(&layout, span);
+        // `set_bytes` is made only for a program that calls one, and
+        // not when the class has its own (79.3).
+        let own_set_bytes = decl.methods.iter().any(|method| method.name == "set_bytes");
+        let at = crate::packed::At { reads: self.packed_at.reads, sets: self.packed_at.sets && !own_set_bytes };
+        let made = crate::packed::made(&layout, span, self.set_bytes_called && !own_set_bytes, at);
         let self_type = match info.owned {
             true => Ty::Borrowed(Box::new(Ty::Instance(info.clone()))),
             false => Ty::Instance(info.clone()),
@@ -4815,7 +5296,9 @@ impl Checker {
         for statement in &made.functions {
             let StmtKind::Function(function) = &statement.kind else { continue };
             let Some(own) = function.name.strip_prefix(&format!("{}.", layout.name)) else { continue };
-            if matches!(own, "from_bytes" | "from_number") {
+            // `.from_bytes_at` and `.set_bytes_at` begin with the dot no
+            // program can write after a class's name (85.3).
+            if matches!(own, "from_bytes" | "from_number" | ".from_bytes_at" | ".set_bytes_at") {
                 self.made.insert(Arc::as_ptr(function) as usize);
                 let made = FunctionInfo {
                     decl: function.clone(),
@@ -5210,6 +5693,16 @@ impl Checker {
         }
     }
 
+    /// `slot`, for what a case of an enum carries, which is not a table
+    /// yet (83.4).
+    fn case_slot(&mut self, field: &ast::Field, owner: &str, env: &Env, span: Span) -> Slot {
+        let mut slot = self.slot(field, owner, env, span);
+        if matches!(slot.ty, Ty::Table(_)) {
+            slot.ty = self.not_in_another(span);
+        }
+        slot
+    }
+
     fn slot(&mut self, field: &ast::Field, owner: &str, env: &Env, span: Span) -> Slot {
         let what = format!("`{}` in `{owner}`", field.name);
         let id = (decl_id(span, owner), field.name.clone());
@@ -5219,6 +5712,7 @@ impl Checker {
             has_default: field.default.is_some(),
             id: field.ty.is_none().then_some(id),
             at: field.at.span(),
+            reads: false,
         }
     }
 
@@ -5240,6 +5734,8 @@ impl Checker {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Inline { .. } | ExprKind::Bool(_) | ExprKind::None => None,
             ExprKind::Name(name) => match env.get(name) {
                 Some(variable) if self.consts.contains(&variable.id) || variable.case.is_some() => None,
+                // A name that is not there, or not yet: its own message says so.
+                None => None,
                 _ => Some(value),
             },
             ExprKind::Give(_) => Some(value),
@@ -5258,13 +5754,17 @@ impl Checker {
             ExprKind::Take(_) => Some(value),
             // `math.pi` and `Mode.Idle`: a name of a module or an enum.
             ExprKind::Field { object, .. } => match &object.kind {
-                ExprKind::Name(name) if matches!(env.get(name), Some(Variable { ty: Ty::Module(_) | Ty::Enum(_), .. })) => None,
+                ExprKind::Name(name) if matches!(env.get(name), Some(Variable { ty: Ty::Module(_) | Ty::Enum(_), .. }) | None) => None,
                 _ => Some(value),
             },
             // `u8(n)`, `u8.wrap(n)`, `int(x)`, `float(n)`.
             ExprKind::Call { callee, args } => {
                 let converts = match &callee.kind {
-                    ExprKind::Name(name) => crate::ints::width(name).is_some() || matches!(name.as_str(), "int" | "float"),
+                    // `f32(0.1)` and `u64..of(n)` are what the checker
+                    // writes for an f32 and a u64 written out.
+                    ExprKind::Name(name) => {
+                        crate::ints::width(name).is_some() || matches!(name.as_str(), "int" | "float" | "f32" | "u64" | "u64..of")
+                    }
                     ExprKind::Field { object, name, .. } => {
                         name == "wrap" && matches!(&object.kind, ExprKind::Name(of) if crate::ints::width(of).is_some())
                     }
@@ -5297,8 +5797,13 @@ impl Checker {
             }
             StmtKind::Const { name, ty, value } => {
                 // A `const` is fixed when the program is built (1.7), so
-                // it is written from what the compiler can work out.
-                if let Some(part) = self.not_constant(value, env) {
+                // it is written from what the compiler can work out. A
+                // table not written out is refused in its own words (83.2).
+                let table = matches!(ty, Some(ast::Type::Named { name, .. }) if name == "table" && !self.own_type(name, env));
+                let mistakes = self.errors.len();
+                let written_out = !table || matches!(value.kind, ExprKind::List(_));
+                let not_constant = if written_out { self.not_constant(value, env) } else { None };
+                if let Some(part) = not_constant {
                     self.error(
                         "this is only known when the program runs, and a `const` is fixed when the program is built. \
                          A `const` is written from numbers, text, other `const`s and operators. \
@@ -5306,9 +5811,38 @@ impl Checker {
                         part.span,
                     );
                 }
+                let said = self.errors.len();
                 self.declaration(name, ty, value, false, env, statement);
+                // One mistake, one message: an item of a table that is only
+                // known as the program runs is not also of the wrong kind.
+                if let (true, Some(part)) = (table, not_constant) {
+                    let mut at = 0;
+                    self.errors.retain(|error| {
+                        at += 1;
+                        at <= said || error.span != part.span
+                    });
+                }
                 if let Some(variable) = env.get_here(name) {
                     self.consts.insert(variable.id);
+                    match variable.ty.clone() {
+                        Ty::Table(item) if env.top && self.errors.len() == mistakes => {
+                            self.table_items(name, &item, value, env, statement)
+                        }
+                        ty @ (Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Float | Ty::F32 | Ty::Bool) => {
+                            match self.work_out(value, env) {
+                                Ok(found) => {
+                                    self.const_numbers.insert(variable.id, Ok(as_kind(found, &ty)));
+                                }
+                                // Not the same in every build, or it fails:
+                                // a table that names it is told why.
+                                Err(why @ (crate::known::Unknown::NotSame(..) | crate::known::Unknown::Raises(..))) => {
+                                    self.const_numbers.insert(variable.id, Err(why));
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 false
             }
@@ -5320,6 +5854,7 @@ impl Checker {
                         let given = self.kept(value, &wanted, env);
                         self.adapted(written(value), value as *const Expr as usize, given, &wanted, value.span)
                     }
+                    Some(_) if matches!(holds.clone().looked_at(), Ty::Table(_)) => self.unchanged_table(target, span),
                     Some(op) => {
                         // `xs[next()] += 1` is `xs[next()] = xs[next()] + 1`,
                         // which would call `next` twice and could read one
@@ -5381,6 +5916,20 @@ impl Checker {
                 false
             }
             StmtKind::Expr(expr) => {
+                // `xs.extend(ys)` is a statement of its own (79.4).
+                self.extend_here = match &expr.kind {
+                    ExprKind::Call { callee, args } => match &callee.kind {
+                        ExprKind::Field { object, name, .. } if name == "extend" => {
+                            // A list written out is added an item at a
+                            // time, with no loop.
+                            let written = matches!(args.first().map(|arg| &arg.value.kind), Some(ExprKind::List(_)));
+                            let zenos = |name: &str| env.get(name).is_some_and(|variable| matches!(variable.ty, Ty::Builtin(_)));
+                            Some((expr.span, ast::extended_place(object), written || (zenos("len") && zenos("range"))))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 // An owned value made here and kept by nobody is freed on
                 // the spot. The compiler needs to know to do that.
                 if self.expr(expr, env).is_owned() {
@@ -5793,8 +6342,14 @@ impl Checker {
         if let Some(wanted) = &wanted {
             self.expecting(value, wanted);
         }
+        if let Some(Ty::Table(item)) = &wanted {
+            if !self.table_made_here(name, item, value, env, statement) {
+                self.declare(env, name, Ty::Table(item.clone()), mutable, span);
+                return;
+            }
+        }
         let wanted_item = match &wanted {
-            Some(Ty::List(item) | Ty::Fixed(item, _)) => Some((**item).clone()),
+            Some(Ty::List(item) | Ty::Fixed(item, _) | Ty::Table(item)) => Some((**item).clone()),
             Some(Ty::Owned(inner)) => match &**inner {
                 Ty::List(item) | Ty::Fixed(item, _) => Some((**item).clone()),
                 _ => None,
@@ -5830,6 +6385,10 @@ impl Checker {
                     // that `[1, "two"]` is caught rather than passing as a
                     // list of mixed, unknown things.
                     (ExprKind::List(items), Some(wanted_item)) => {
+                        // A long list of numbers the compiler knows (83.1).
+                        if items.len() > 32 {
+                            self.long_list_here(value, items, env);
+                        }
                         if matches!(wanted, Ty::Owned(_)) {
                             self.types.fresh.insert(value as *const Expr as usize);
                         }
@@ -5888,6 +6447,9 @@ impl Checker {
         if ty.is_owned() {
             self.types.owners.insert(statement as *const Stmt as usize);
         }
+        if annotation.is_none() && matches!(&value.kind, ExprKind::List(items) if !items.is_empty()) {
+            self.written_lists.insert(name.to_string());
+        }
         // The `let` of a resource releases it when its block ends (59.1).
         if self.is_resource(&ty) {
             match mutable {
@@ -5911,6 +6473,106 @@ impl Checker {
             self.resource_inside(&format!("`{name}`"), span);
         }
         self.declare(env, name, ty, mutable, span);
+    }
+
+    /// Is the `let`, `var` or `const` of `name` one a table may be given
+    /// with `value` (83.2)? Only a `const` at the top of a file is written
+    /// out as a table, and it is written out, item by item; a `let` or a
+    /// `var` is given a table that is already made. False after saying why
+    /// not.
+    fn table_made_here(&mut self, name: &str, item: &Ty, value: &Expr, env: &Env, statement: &Stmt) -> bool {
+        let is_const = matches!(statement.kind, StmtKind::Const { .. });
+        let written_out = matches!(value.kind, ExprKind::List(_));
+        let message = match (is_const, written_out) {
+            (true, true) if env.top => return true,
+            (true, true) => "a table is written at the top of a file, where it is made once, when the program is built",
+            (false, true) => "a table is a `const`, which is made once, when the program is built",
+            (true, false) => "a table is written out, item by item",
+            (false, false) => return true,
+        };
+        self.error(format!("{message}: `const {name}: table[{item}] = [...]`"), value.span);
+        false
+    }
+
+    /// The items of the table `const` written at `statement`, each worked
+    /// out and checked to fit the kind of item, for the C and LLVM builds
+    /// (83.2). The checker has seen to their types already.
+    fn table_items(&mut self, name: &str, item: &Ty, value: &Expr, env: &Env, statement: &Stmt) {
+        use crate::known::{Known, Unknown};
+        use crate::value::Value;
+        let ExprKind::List(items) = &value.kind else { return };
+        let mut known = Vec::new();
+        for written in items {
+            let found = match (&written.kind, item) {
+                // A u64 past the largest int is kept as the int with its bits.
+                (ExprKind::Int(n), Ty::U64) => Ok(Value::U64(*n)),
+                _ => self.work_out(written, env),
+            };
+            let found = match found {
+                Ok(value) => as_kind(value, item),
+                Err(why) => {
+                    self.error(unknown_item(&why), unknown_at(&why));
+                    return;
+                }
+            };
+            let as_item = match (&found, item) {
+                (Value::Int(n), Ty::Sized(width)) if !width.holds(*n) => {
+                    self.error(format!("this item is {n}, which does not fit in a {item}: an item of `{name}` is {item}"), written.span);
+                    return;
+                }
+                (Value::Int(n), Ty::U64) if *n < 0 => {
+                    self.error(format!("this item is {n}, which does not fit in a {item}: an item of `{name}` is {item}"), written.span);
+                    return;
+                }
+                (Value::Int(_), Ty::Int | Ty::Sized(_) | Ty::U64)
+                | (Value::U64(_), Ty::U64)
+                | (Value::Float(_) | Value::F32(_), Ty::Float | Ty::F32)
+                | (Value::Bool(_), Ty::Bool) => Known::of(&found),
+                _ => None,
+            };
+            let Some(as_item) = as_item else {
+                // Of another kind: the check of kinds has said so.
+                self.error(unknown_item(&Unknown::Runs(written.span)), written.span);
+                return;
+            };
+            known.push(as_item);
+        }
+        let span = statement.span;
+        self.types.tables.insert((span.file(), span.line, span.col), known);
+        if let Some(variable) = env.get_here(name) {
+            self.table_lengths.insert(variable.id, items.len() as u64);
+        }
+    }
+
+    /// A table inside another type, told once in a file (83.4): each
+    /// further place wishes the same thing.
+    fn not_in_another(&mut self, span: Span) -> Ty {
+        match self.told_not_in_another.insert(span.file()) {
+            true => self.error(NOT_IN_ANOTHER, span),
+            false => Ty::Invalid,
+        }
+    }
+
+    /// What `expr` is when the program is built, every `const` and
+    /// `math.pi` read as the checker knows them (83.2), or why it is not
+    /// known.
+    fn work_out(&self, expr: &Expr, env: &Env) -> Result<crate::value::Value, crate::known::Unknown> {
+        let numbers = &self.const_numbers;
+        crate::known::work_out(expr, &|name: &str| const_value(numbers, env, name))
+    }
+
+    /// A list written out of more than 32 items, each known when the
+    /// program is built: noted, for C and LLVM to copy it from constant
+    /// data (83.1). What fails, or is not the same in every build, is
+    /// left to the program.
+    fn long_list_here(&mut self, expr: &Expr, items: &[Expr], env: &Env) {
+        let numbers = &self.const_numbers;
+        let found = crate::known::long_list(items, &|name: &str| const_value(numbers, env, name));
+        let at = (expr.span.file(), expr.span.line, expr.span.col);
+        match found {
+            Some(found) => self.types.long_lists.insert(at, found),
+            None => self.types.long_lists.remove(&at),
+        };
     }
 
     /// `let q, r = divide(7, 2)`, `var a, b = 1, 2`, `low, high = high,
@@ -6088,6 +6750,11 @@ impl Checker {
                 self.used(name, &variable, span);
             }
         }
+        if let ExprKind::Name(name) = &target.kind {
+            if let Some(variable) = env.get(name) {
+                self.reassigned.insert(variable.id);
+            }
+        }
         let ty = match &target.kind {
             ExprKind::Name(name) => match (env.get(name), self.too_early(name, env.get(name).as_ref(), env, span)) {
                 (_, Some(mistake)) => mistake,
@@ -6095,6 +6762,16 @@ impl Checker {
                     format!("`{name}` is not declared. Create it with `let` or `var` first"),
                     span,
                 ),
+                // With no collector a list or an object at the top of the
+                // file is one for the whole program: `var` would not let a
+                // function reach it, so the way out is to change what it
+                // holds (79.2).
+                (Some(variable), None) if !variable.mutable && self.one_owner && variable.top && variable.function != env.function => {
+                    match stays_the_same(name, &variable.ty) {
+                        Some(message) => self.error(message, span),
+                        None => self.error(format!("`{name}` cannot be changed. Declare it with `var` to allow that"), span),
+                    }
+                }
                 (Some(variable), None) if !variable.mutable => self.error(
                     format!("`{name}` cannot be changed. Declare it with `var` to allow that"),
                     span,
@@ -6103,7 +6780,7 @@ impl Checker {
                     self.error(shared(name), span)
                 }
                 (Some(variable), None) if variable.ty.is_owned() && variable.function != env.function => {
-                    self.error(elsewhere(name, false), span)
+                    self.reached_from_elsewhere(name, &variable, span)
                 }
                 // A new value frees the old one, items and all, and the
                 // loop is still looking at one of those items.
@@ -6136,7 +6813,19 @@ impl Checker {
                         // owner, who knows nobody is, may do it.
                         Some(field) if field.ty.is_owned() => {
                             let does = format!("replace what `{name}` holds");
-                            match root(object).is_none() || self.takes_out(object, 0, &does, env, span).is_some() {
+                            // A list of numbers or `bool` can be given new
+                            // items where it is, which frees nothing (85.4).
+                            let then = match without_owner(&field.ty) {
+                                Ty::List(item) | Ty::Fixed(item, _) if table_item(&item) => {
+                                    let place = match &object.kind {
+                                        ExprKind::Name(owner) => format!("{owner}.{name}"),
+                                        _ => name.clone(),
+                                    };
+                                    format!(". `{place}.put(0, items)` gives its items new values where it is")
+                                }
+                                _ => String::new(),
+                            };
+                            match root(object).is_none() || self.takes_out_then(object, 0, &does, &then, env, span).is_some() {
                                 true => return (field.ty.clone(), field.ty.clone(), Some(field)),
                                 false => Ty::Invalid,
                             }
@@ -6159,8 +6848,12 @@ impl Checker {
                 ty => self.error(format!("a field cannot be set on {ty}"), span),
             },
             ExprKind::Index { object: list, index } => {
-                let (object, length) = self.look_fixed(list, env);
-                self.index_inside(index, length);
+                let (object, length, table) = self.look_kept(list, env);
+                if table {
+                    self.unchanged_table(list, span);
+                    return (Ty::Invalid, Ty::Invalid, None);
+                }
+                self.index_inside(index, length, "a list");
                 let index_type = self.look(index, env);
                 if let Ty::Dict(key, value) = &object {
                     // `ages["Ada"] = 36` puts the key in, or gives it a
@@ -6881,6 +7574,7 @@ impl Checker {
             Ty::Quantity(unit) => named(&unit, Vec::new()),
             Ty::List(inner) => named("list", vec![self.written_type(&inner)?]),
             Ty::Fixed(inner, length) => named("list", vec![self.written_type(&inner)?, Type::Length(length)]),
+            Ty::Table(inner) => named("table", vec![self.written_type(&inner)?]),
             Ty::Dict(key, value) => named("dict", vec![self.written_type(&key)?, self.written_type(&value)?]),
             Ty::Optional(inner) => Type::Optional(Box::new(self.written_type(&inner)?)),
             Ty::EnumValue(info) if info.origin.is_none() => named(&info.name, Vec::new()),
@@ -6911,6 +7605,27 @@ impl Checker {
                 let first = info.cases.borrow().first()?.name.clone();
                 let object = Box::new(expr(ExprKind::Name(info.name.clone())));
                 expr(ExprKind::Field { object, name: first, at: span })
+            }
+            // A plain enum: its first case, carrying the zero of each of
+            // its values (decision 77.3).
+            Ty::EnumValue(info) if info.plain.get() && info.origin.is_none() => {
+                let (first, fields) = {
+                    let cases = info.cases.borrow();
+                    let case = cases.first()?;
+                    (case.name.clone(), case.fields.iter().map(|field| field.ty.clone()).collect::<Vec<Ty>>())
+                };
+                let object = Box::new(expr(ExprKind::Name(info.name.clone())));
+                let case = expr(ExprKind::Field { object, name: first, at: span });
+                if fields.is_empty() {
+                    case
+                } else {
+                    let mut args = Vec::new();
+                    for field in &fields {
+                        let (_, zero) = self.kept_as(field, span)?;
+                        args.push(Arg { name: None, value: zero, at: At::default() });
+                    }
+                    expr(ExprKind::Call { callee: Box::new(case), args })
+                }
             }
             _ => return None,
         };
@@ -6976,9 +7691,10 @@ impl Checker {
         } else {
             let ty = self.expr(value, env);
             match ty.clone().looked_at() {
-                Ty::Quantity(unit) if &*unit == "ms" => {}
+                // Any time: the steps wait `(time).ms` (decision 75.5).
+                Ty::Quantity(unit) if units::convert(&unit, "ms").is_some() => {}
                 Ty::Quantity(unit) => {
-                    self.error(format!("{both}. This is a quantity in {unit}: convert it with `.ms`"), value.span);
+                    self.error(format!("{both}. This is a quantity in {unit}"), value.span);
                 }
                 _ if ty.is_loose() => {}
                 other => {
@@ -7191,7 +7907,7 @@ impl Checker {
                     }
                     lent(&variable.ty)
                 }
-                None => self.error(elsewhere(name, variable.top), span),
+                None => self.reached_from_elsewhere(name, &variable, span),
             };
         }
         if let Some((_, at)) = self.owned.moved.get(&variable.id) {
@@ -7269,6 +7985,12 @@ impl Checker {
     /// `does` is what is being done, for the message: "take it out".
     /// Returns the owner, if there is one and it may.
     fn takes_out(&mut self, inside: &Expr, looked: usize, does: &str, env: &Env, span: Span) -> Option<usize> {
+        self.takes_out_then(inside, looked, does, "", env, span)
+    }
+
+    /// `takes_out`, whose message for one who is not the owner ends with
+    /// `then`: another way that needs no owner, where there is one.
+    fn takes_out_then(&mut self, inside: &Expr, looked: usize, does: &str, then: &str, env: &Env, span: Span) -> Option<usize> {
         // Something made on this line, as in `make().pop()`: the
         // statement owns it, and nobody else has seen it.
         let name = root(inside)?;
@@ -7281,7 +8003,7 @@ impl Checker {
                 self.error(
                     format!(
                         "only the owner can {does}: somebody else may have been lent it. \
-                         Here `{name}` belongs to the function around this one, which is only looked at from here"
+                         Here `{name}` belongs to the function around this one, which is only looked at from here{then}"
                     ),
                     span,
                 );
@@ -7291,7 +8013,7 @@ impl Checker {
                 self.error(
                     format!(
                         "only the owner can {does}: somebody else may have been lent it. \
-                         Here `{name}` belongs to the top of the file, and a function only looks at it"
+                         Here `{name}` belongs to the top of the file, and a function only looks at it{then}"
                     ),
                     span,
                 );
@@ -7313,7 +8035,7 @@ impl Checker {
             self.error(
                 format!(
                     "only the owner can {does}: somebody else may have been lent it. \
-                     Here {what}"
+                     Here {what}{then}"
                 ),
                 span,
             );
@@ -7432,7 +8154,8 @@ impl Checker {
                 let message = match &expr.kind {
                     ExprKind::Name(name) if item(name) => format!(
                         "`{name}` is a look at an item of the list that the loop is walking. The list owns the item, \
-                         so it cannot be kept, returned or given away. Use it here, or pass it to a parameter that looks"
+                         so it cannot be kept, returned or given away. Use it here, or pass it to a parameter that looks{}",
+                        made_from_fields(&inner, name)
                     ),
                     ExprKind::Name(name) if part(name) => format!(
                         "`{name}` is a look at the value that the `match` is looking at, or at a part of it. \
@@ -7445,7 +8168,18 @@ impl Checker {
                     ExprKind::Name(name) => format!(
                         "`{name}` is only looked at here: its owner still has it. So it cannot be kept, \
                          returned or given away. If it is a parameter, write `take` in front of its type \
-                         to take the value over"
+                         to take the value over{}",
+                        // A list can be copied, and there is one way to (75.7).
+                        // One of numbers at the top of a file could be a
+                        // table, which anybody may keep (83.8).
+                        match inner {
+                            Ty::List(item) if env.get(name).is_some_and(|variable| variable.top) && table_item(&item) => format!(
+                                ", or keep a copy: `{name}.slice(0, len({name}))`, or make it a table, which anybody may \
+                                 keep: `const {name}: table[{item}] = [...]`"
+                            ),
+                            Ty::List(_) => format!(", or keep a copy: `{name}.slice(0, len({name}))`"),
+                            _ => String::new(),
+                        }
                     ),
                     // One that may be `none` can be taken out, leaving
                     // `none` (decision 56.10).
@@ -7507,6 +8241,13 @@ impl Checker {
                 self.fresh_list(expr, list.clone(), &Ty::Owned(Box::new(list)))
             }
             dict @ Ty::Dict(..) if self.one_owner => self.fresh_list(expr, dict.clone(), &Ty::Owned(Box::new(dict))),
+            // A list or none that was just made, as an I2C bus reads (81.1).
+            Ty::Optional(inner)
+                if self.one_owner && matches!(*inner, Ty::List(_)) && self.types.made.contains(&(expr as *const Expr as usize)) =>
+            {
+                let list = (*inner).clone();
+                self.fresh_list(expr, Ty::Optional(inner), &Ty::Owned(Box::new(list)))
+            }
             ty => ty,
         }
     }
@@ -7659,6 +8400,11 @@ impl Checker {
                 self.types.fresh.insert(value as *const Expr as usize);
                 Ty::Owned(Box::new(given))
             }
+            // What an I2C bus reads: a new list, or none (81.1).
+            (Ty::Owned(_), Ty::Optional(inner)) if made && inner.is_collection() => {
+                self.types.fresh.insert(value as *const Expr as usize);
+                Ty::Optional(Box::new(Ty::Owned(inner)))
+            }
             (_, given) => given,
         }
     }
@@ -7670,10 +8416,126 @@ impl Checker {
     }
 
     /// `look`, and the length of the list if it is one of a fixed length.
-    fn look_fixed(&mut self, expr: &Expr, env: &Env) -> (Ty, Option<u64>) {
+    /// And whether the list is a table, which nothing may change (83.2).
+    /// The length of a table `const` is known on its own name.
+    fn look_kept(&mut self, expr: &Expr, env: &Env) -> (Ty, Option<u64>, bool) {
         let ty = self.expr(expr, env);
-        let length = fixed_length(&ty.clone().looked_at());
-        (self.looked(ty, expr), length)
+        let table = matches!(ty.clone().looked_at(), Ty::Table(_));
+        let length = match &expr.kind {
+            ExprKind::Name(name) if table => env.get(name).and_then(|variable| self.table_lengths.get(&variable.id).copied()),
+            _ => fixed_length(&ty.clone().looked_at()),
+        };
+        (self.looked(ty, expr), length, table)
+    }
+
+    /// Is `span` in code that may mark a parameter `read_only[u8]`: what
+    /// packed.rs makes, or a part of the library (83.6)? A program cannot.
+    fn may_mark(&self, span: Span) -> bool {
+        span.col >= crate::packed::PAST_ANY_LINE || self.library_files.contains(&span.file())
+    }
+
+    /// A call of a serial port's method with the bench in use is made the
+    /// bench's function of the same name (86.2), but in the bench itself,
+    /// which calls the port when the bench has not touched it.
+    fn bench_serial_call(&mut self, name: &str, span: Span) {
+        if self.bench_serial && Some(span.file()) != self.bench_part {
+            self.types.buses.insert((span.file(), span.line, span.col), format!("serial_{name}"));
+        }
+    }
+
+    /// A table given to a bus with the bench in use: the bench's function,
+    /// which the call at `span` is made, takes a list, so it is handed a
+    /// copy, as a device on a real bus cannot change its master's frame
+    /// either (83.2).
+    fn bench_copy(&mut self, bench: bool, given: &Ty, span: Span) {
+        if bench && matches!(given.clone().looked_at(), Ty::Table(_)) {
+            if let Some(noted) = self.types.buses.get_mut(&(span.file(), span.line, span.col)) {
+                noted.push_str(" copy");
+            }
+        }
+    }
+
+    /// `expect`, for the bytes given to a built-in. A list of ints that
+    /// is written out where its variable is declared would be a list of
+    /// bytes if its type were written (83.8).
+    fn expect_bytes(&mut self, given: &Ty, bytes: &Ty, what: &str, argument: &Argument) {
+        let written = argument.text.as_ref().filter(|name| self.written_lists.contains(*name));
+        if let (false, Ty::List(item), Some(name)) = (fits(given, bytes), given, written) {
+            if matches!(**item, Ty::Int) {
+                self.error(
+                    format!("{what} should be {bytes}, but this is {given}. Say what `{name}` is: `let {name}: list[u8] = [...]`"),
+                    argument.span,
+                );
+                return;
+            }
+        }
+        self.expect(given, bytes, what, argument.span);
+    }
+
+    /// The refusal of a change to a table (83.2), `list` being where the
+    /// table is read from.
+    fn unchanged_table(&mut self, list: &Expr, span: Span) -> Ty {
+        match place_text(list) {
+            Some(place) => self.error(
+                format!(
+                    "`{place}` is a table: it is written into the program, and nobody may change it. \
+                     For a list that can change, take a copy: `var mine = {place}.slice(0)`"
+                ),
+                span,
+            ),
+            None => self.error(
+                "this is a table: it is written into the program, and nobody may change it. \
+                 For a list that can change, take a copy with `.slice(0)`",
+                span,
+            ),
+        }
+    }
+
+    /// `X.from_bytes(bytes, at = n)` and `x.set_bytes(bytes, at = n)` on a
+    /// packed class (85.3): checked here, and noted to be made calls of
+    /// the functions packed.rs makes for them. `None` for any other call
+    /// of a `from_bytes` or `set_bytes`, which goes on as before.
+    fn packed_at_call(&mut self, object: &Ty, name: &str, args: &[ast::Arg], span: Span, env: &Env) -> Option<Ty> {
+        let (info, reads) = match (object.clone().looked_at(), name) {
+            (Ty::Class(info), "from_bytes") if info.packed.is_some() => (info, true),
+            (Ty::Instance(info), "set_bytes") if info.packed.is_some() => (info, false),
+            _ => return None,
+        };
+        let named = args.iter().position(|arg| arg.name.is_some());
+        let example = if reads { format!("{}.from_bytes(bytes, at = 4)", info.name) } else { "x.set_bytes(bytes, at = 4)".to_string() };
+        let Some(named) = named else {
+            if args.len() == 2 {
+                return Some(self.error(
+                    format!("where in the list `{name}` begins is given by name, as in `{example}`: a second number alone would not say what it is"),
+                    args[1].value.span,
+                ));
+            }
+            return None;
+        };
+        let at_span = args[named].at.span().unwrap_or(args[named].value.span);
+        if args[named].name.as_deref() != Some("at") {
+            return Some(self.error(
+                format!("`{name}` does not take a named argument `{}`. Its one named argument is `at`, as in `{example}`", args[named].name.as_deref().unwrap_or_default()),
+                at_span,
+            ));
+        }
+        if args.len() != 2 || named != 1 {
+            return Some(self.error(format!("`{name}` with `at` takes the bytes and then `at`, as in `{example}`"), span));
+        }
+        let own = info.methods.borrow().get("set_bytes").is_some_and(|method| !self.made.contains(&(Arc::as_ptr(&method.decl) as usize)));
+        if !reads && own {
+            return Some(self.error(format!("`{}` has a `set_bytes` of its own, which takes no `at`", info.name), at_span));
+        }
+        let made = info.statics.borrow().get(if reads { ".from_bytes_at" } else { ".set_bytes_at" }).cloned();
+        let Some(made) = made else { return Some(Ty::Invalid) };
+        let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+        self.expecting(&args[0].value, &bytes);
+        let given = unfixed(read_table(self.look(&args[0].value, env)));
+        self.expect(&given, &bytes, &format!("the bytes given to `{name}`"), args[0].value.span);
+        let start = self.look(&args[1].value, env);
+        self.expect(&start, &Ty::Int, &format!("the `at` of `{name}`"), args[1].value.span);
+        self.types.packed_at.insert((span.file(), span.line, span.col), (made.decl.name.clone(), !reads));
+        Some(if reads { Ty::Optional(Box::new(Ty::Instance(info))) } else { Ty::Bool })
     }
 
     /// `append`, `pop`, `insert` and `clear` change how long a list is,
@@ -7682,7 +8544,7 @@ impl Checker {
         let Some(length) = length else {
             return true;
         };
-        if !matches!(name, "append" | "pop" | "insert" | "clear") {
+        if !matches!(name, "append" | "extend" | "pop" | "insert" | "clear") {
             return true;
         }
         self.error(
@@ -7697,11 +8559,11 @@ impl Checker {
 
     /// `buffer[64]` on a `list[u8, 64]`: a position written as a number
     /// is checked before the program runs.
-    fn index_inside(&mut self, index: &Expr, length: Option<u64>) {
+    fn index_inside(&mut self, index: &Expr, length: Option<u64>, what: &str) {
         if let (Some(length), Some(Written::Number(at, _))) = (length, written(index)) {
             if at >= length as i128 || at < 0 {
                 self.error(
-                    format!("{at} is outside a list of {length} items, whose positions are 0 to {}", length - 1),
+                    format!("{at} is outside {what} of {length} items, whose positions are 0 to {}", length - 1),
                     index.span,
                 );
             }
@@ -7724,7 +8586,11 @@ impl Checker {
     /// The type of an expression whose value goes into a list. The list
     /// keeps it, so an owner named here gives its value to the list.
     fn item(&mut self, expr: &Expr, env: &Env) -> Ty {
-        self.take(expr, env)
+        match self.take(expr, env) {
+            // A table is not an item of a list or a dict yet (83.4).
+            Ty::Table(_) => self.not_in_another(expr.span),
+            ty => ty,
+        }
     }
 
     /// A loop is about to walk `iterable`, and each trip is given `item`.
@@ -7775,7 +8641,7 @@ impl Checker {
                 callable
                     .params
                     .iter()
-                    .map(|ty| Slot { name: String::new(), ty: ty.clone(), has_default: false, id: None, at: None })
+                    .map(|ty| Slot { name: String::new(), ty: ty.clone(), has_default: false, id: None, at: None, reads: false })
                     .collect(),
             ),
             // `map`, `filter` and `reduce` call the function they are
@@ -7786,6 +8652,7 @@ impl Checker {
                 has_default: false,
                 id: None,
                 at: None,
+                reads: false,
             }]),
             // `append` keeps what it is given. For an item that has one
             // owner that matters: the list becomes the owner. So it does
@@ -7795,7 +8662,7 @@ impl Checker {
                 // A float written out goes into a list of f32s as one,
                 // and `Nothing` into a list of `Maybe[int]` as one (58.1).
                 Ty::List(item) if item.is_owned() || asks_more(item) || matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => {
-                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None, reads: false }])
                 }
                 _ => None,
             },
@@ -7803,18 +8670,18 @@ impl Checker {
             // argument itself belongs to the statement, which frees it.
             Ty::BuiltinMethod(receiver, name) if &**name == "find" => match &**receiver {
                 Ty::List(item) if item.is_owned() => {
-                    Some(vec![Slot { name: "item".to_string(), ty: lent(item), has_default: false, id: None, at: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: lent(item), has_default: false, id: None, at: None, reads: false }])
                 }
                 Ty::List(item) | Ty::Fixed(item, _) if matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => {
-                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None }])
+                    Some(vec![Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None, reads: false }])
                 }
                 _ => None,
             },
             // So does `insert`, after the position.
             Ty::BuiltinMethod(receiver, name) if &**name == "insert" => match &**receiver {
                 Ty::List(item) if item.is_owned() || asks_more(item) || matches!(**item, Ty::F32 | Ty::U64) || is_enum_copy(item) => Some(vec![
-                    Slot { name: "position".to_string(), ty: Ty::Int, has_default: false, id: None, at: None },
-                    Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None },
+                    Slot { name: "position".to_string(), ty: Ty::Int, has_default: false, id: None, at: None, reads: false },
+                    Slot { name: "item".to_string(), ty: (**item).clone(), has_default: false, id: None, at: None, reads: false },
                 ]),
                 _ => None,
             },
@@ -8056,13 +8923,18 @@ impl Checker {
                 _ => {
                     let what = format!("the parameter `{}` of `{name}`", param.name);
                     let id = (decl_id(span, &decl.name), param.name.clone());
+                    // Made code is checked first where its class is written.
+                    let markable = self.may_mark(decl.span) || self.may_mark(span);
+                    self.marking = markable;
                     let ty = self.slot_type(&param.ty, &id, &what, &function.env, span, true);
+                    self.marking = false;
+                    let reads = markable && matches!(&param.ty, Some(ast::Type::Named { name, args, .. }) if name == "read_only" && args.len() == 1);
                     let id = param.ty.is_none().then_some(id);
-                    params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id, at: param.at.span() });
+                    params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id, at: param.at.span(), reads });
                     continue;
                 }
             };
-            params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span() });
+            params.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span(), reads: false });
         }
         // `function f(g: function() raises A, B)`: the type ends at the
         // comma, so `B` is a parameter with no type. If it has the name
@@ -8217,7 +9089,13 @@ impl Checker {
                 self.sees(slot, &given, default.span);
                 self.expect(&given, &slot.ty, &format!("`{}`", param.name), default.span);
             }
-            self.declare(&scope, &param.name, slot.ty.clone(), false, param.at.span().unwrap_or(span));
+            // Inside, a parameter that only reads is a table, so that the
+            // checker proves it reads only (83.6).
+            let ty = match (slot.reads, without_owner(&slot.ty)) {
+                (true, Ty::List(item)) => Ty::Table(item),
+                _ => slot.ty.clone(),
+            };
+            self.declare(&scope, &param.name, ty, false, param.at.span().unwrap_or(span));
         }
 
         self.frames.push(Frame {
@@ -8578,9 +9456,29 @@ impl Checker {
                                 "False" | "FALSE" => Some("false"),
                                 _ => None,
                             };
-                            match zeno {
-                                Some(zeno) => self.error(format!("`{name}` is not defined. Zeno spells it `{zeno}`"), span),
-                                None => self.error(format!("`{name}` is not defined"), span),
+                            // A name that a module of Zeno's library has,
+                            // as `clamp` of `math`.
+                            let module = crate::library::PARTS
+                                .iter()
+                                .find(|part| part.names.contains(&name.as_str()))
+                                .map(|part| part.module)
+                                // Or a built-in one of `board` or `time`, as
+                                // `register` of `board` (81.6).
+                                .or_else(|| board_or_time(name));
+                            match (zeno, module) {
+                                (Some(zeno), _) => self.error(format!("`{name}` is not defined. Zeno spells it `{zeno}`"), span),
+                                (None, Some(module)) => {
+                                    // A part written in Zeno is joined in under
+                                    // its full names, as `tasks.every`.
+                                    let imported = matches!(env.get(module).map(|variable| variable.ty), Some(Ty::Module(_)))
+                                        || env.get(&format!("{module}.{name}")).is_some();
+                                    let how = match imported {
+                                        true => format!("write `{module}.{name}`"),
+                                        false => format!("`import {module}`, then write `{module}.{name}`"),
+                                    };
+                                    self.error(format!("`{name}` is not defined. The module `{module}` has one: {how}"), span)
+                                }
+                                (None, None) => self.error(format!("`{name}` is not defined"), span),
                             }
                         }
                     },
@@ -8596,11 +9494,16 @@ impl Checker {
             }
 
             ExprKind::List(items) => {
+                // A long list of numbers the compiler knows (83.1).
+                if items.len() > 32 {
+                    self.long_list_here(expr, items, env);
+                }
                 // A place that says more about the items than they say
                 // themselves: each is checked against it, and the list
                 // is a list of what the place wants.
                 let told = self.expected_items.take().filter(|(place, _)| *place == expr as *const Expr as usize);
                 if let Some((_, wanted_item)) = told {
+                    self.told_lists.insert(expr as *const Expr as usize);
                     for item in items {
                         let item_type = self.kept(item, &wanted_item, env);
                         let item_type = self.adapted(written(item), item as *const Expr as usize, item_type, &wanted_item, item.span);
@@ -8787,7 +9690,7 @@ impl Checker {
                     }
                 }
                 let left = self.real_beside(left_type.clone(), &beside_left, tested);
-                let right = self.real_beside(right_type, &left_type, right_side);
+                let right = self.real_beside(right_type.clone(), &left_type, right_side);
                 // A name that may be `none` is known to be there after a
                 // test or a new value. Testing it again is not a mistake,
                 // so `is none` looks at the type it was declared with.
@@ -8803,6 +9706,28 @@ impl Checker {
                     self.maybe_fields.entry((span.line, span.col)).or_insert(field);
                 }
                 let ty = self.binary(*op, &left, &right, span);
+                if matches!(ty, Ty::Int) {
+                    let (low, high) = (self.bound_of(tested, &left_type, env), self.bound_of(right_side, &right_type, env));
+                    let bound = match op {
+                        // One side known is enough: what `&` gives is
+                        // never above either side that is not below 0.
+                        BinaryOp::BitAnd => low.into_iter().chain(high).min(),
+                        // Both, and then every bit up to the highest.
+                        BinaryOp::BitOr | BinaryOp::BitXor => low.zip(high).map(|(a, b)| all_bits_to(a.max(b))),
+                        BinaryOp::Shr => low.map(|a| match &right_side.kind {
+                            ExprKind::Int(n) if *n < 64 => a >> n,
+                            _ => a,
+                        }),
+                        // `%` takes the sign of the right side in every
+                        // engine, so `a % K` for a K of at least 1 is 0
+                        // to K - 1.
+                        BinaryOp::Mod => self.known_number(right_side, env).filter(|k| *k >= 1).map(|k| k - 1),
+                        _ => None,
+                    };
+                    if let Some(bound) = bound {
+                        self.bounds.insert(expr as *const Expr as usize, (bound, (right_side.span.line, right_side.span.col)));
+                    }
+                }
                 if wraps && matches!(ty, Ty::U64) {
                     let function = match op {
                         BinaryOp::Add => "u64..add",
@@ -8872,7 +9797,7 @@ impl Checker {
                                 }
                             }
                             None => {
-                                self.error(elsewhere(&capture.name, false), span);
+                                self.error(elsewhere(&capture.name, &Ty::Invalid, false, false), span);
                             }
                         }
                         continue;
@@ -8920,6 +9845,27 @@ impl Checker {
                 // The owner a method takes something out of, and how many
                 // looks the line had made by then.
                 let mut taker = None;
+                // `bench.reset()` in a program with an I2C bus takes the
+                // bench's devices off too: it is made `bench.i2c_reset()`,
+                // so that a program with no bus has no devices (81.3).
+                // So does one with an SPI bus, and one with both (82.3).
+                // And one with a serial port takes the bench's ends off the
+                // ports (86.2).
+                if (self.bench_bus || self.bench_spi || self.bench_serial)
+                    && matches!(&callee.kind, ExprKind::Name(name) if name == "bench.reset")
+                    && Some(expr.span.file()) != self.bench_part
+                {
+                    let reset = match (self.bench_bus, self.bench_spi, self.bench_serial) {
+                        (true, false, false) => "i2c_reset",
+                        (false, true, false) => "spi_reset",
+                        (true, true, false) => "buses_reset",
+                        (false, false, _) => "serial_reset",
+                        (true, false, true) => "i2c_serial_reset",
+                        (false, true, true) => "spi_serial_reset",
+                        (true, true, true) => "buses_serial_reset",
+                    };
+                    self.types.buses.insert((expr.span.file(), expr.span.line, expr.span.col), reset.to_string());
+                }
                 let callee = match &callee.kind {
                     // `object.method(...)`: the call looks at the object.
                     ExprKind::Field { object: receiver, name, at } => {
@@ -8927,9 +9873,23 @@ impl Checker {
                             self.note_scope(env);
                         }
                         let looked = self.owned.looking.len();
-                        let (object, length) = self.look_fixed(receiver, env);
+                        let (object, length, table) = self.look_kept(receiver, env);
+                        if matches!(name.as_str(), "from_bytes" | "set_bytes") {
+                            if let Some(ty) = self.packed_at_call(&object, name, args, expr.span, env) {
+                                return ty;
+                            }
+                        }
+                        if table && CHANGES_A_LIST.contains(&name.as_str()) {
+                            self.unchanged_table(receiver, callee.span);
+                            return Ty::Invalid;
+                        }
                         if !self.keeps_length(name, length, callee.span) {
                             return Ty::Invalid;
+                        }
+                        // `name.put(3, [1, 2])` into a list of a fixed length
+                        // is held to that length before the program runs.
+                        if let (Some(length), "put", false) = (length, name.as_str(), table) {
+                            self.put_into.insert((callee.span.file(), callee.span.line, callee.span.col), length);
                         }
                         if matches!(name.as_str(), "pop" | "clear") && owns_items(&object) {
                             // The item leaves the list, and whoever
@@ -9047,9 +10007,23 @@ impl Checker {
                                     place: &arg.value as *const Expr as usize,
                                     at: arg.at.span(),
                                     below_int_max: false,
+                                    text: None,
                                 });
                                 continue;
                             }
+                        }
+                    }
+                    // `bus.write(0x68, [0, b])`: a list written out for a
+                    // built-in's bytes is told so, as one for a parameter
+                    // is (84.1).
+                    if let (None, Some(wanted)) = (slot, builtin_wants(&callee, position)) {
+                        self.expecting(&arg.value, &wanted);
+                    }
+                    // A `const` table given to `put` has a length known
+                    // before the program runs (85.1).
+                    if let (Ty::BuiltinMethod(_, method), 1, ExprKind::Name(given)) = (&callee, position, &arg.value.kind) {
+                        if &**method == "put" {
+                            self.put_count = env.get(given).and_then(|variable| self.table_lengths.get(&variable.id).copied());
                         }
                     }
                     let ty = match slot {
@@ -9063,6 +10037,21 @@ impl Checker {
                         // the length of the statement, which owns it.
                         Some(slot) if slot.ty.is_look() => {
                             self.expecting(&arg.value, &slot.ty);
+                            match self.expr(&arg.value, env) {
+                                ty if ty.is_owned() => {
+                                    self.types.lent.insert(&arg.value as *const Expr as usize);
+                                    lent(&ty)
+                                }
+                                ty => ty,
+                            }
+                        }
+                        // The items `put` copies (85.1), and the bytes a
+                        // board's port, bus or storage sends or keeps, are
+                        // only looked at: a list made in the argument
+                        // itself, as in `xs.put(0, make())` or
+                        // `kept.write(0, notes.bytes())`, is lent for the
+                        // statement, which frees it.
+                        _ if only_looked_at(&callee, position) => {
                             match self.expr(&arg.value, env) {
                                 ty if ty.is_owned() => {
                                     self.types.lent.insert(&arg.value as *const Expr as usize);
@@ -9097,6 +10086,7 @@ impl Checker {
                         place: &arg.value as *const Expr as usize,
                         at: arg.at.span(),
                         below_int_max: below_int_max(&arg.value),
+                        text: place_text(&arg.value),
                     });
                 }
                 // Which parameter a plain argument is for is counted from
@@ -9139,9 +10129,24 @@ impl Checker {
                     // new at each call.
                     self.types.made.insert(expr as *const Expr as usize);
                 }
-                if let (Ty::BuiltinMethod(_, name), Ty::List(_)) = (&callee, &ty) {
-                    if matches!(&**name, "split" | "lines" | "map" | "filter" | "slice" | "keys" | "values") {
-                        // Each of these makes a new list.
+                if let (Ty::BuiltinMethod(receiver, name), Ty::Optional(inner)) = (&callee, &ty) {
+                    // What a bus reads is a new list, or none (81.1).
+                    if matches!(**receiver, Ty::I2C) && matches!(&**name, "read" | "write_read") && matches!(**inner, Ty::List(_)) {
+                        self.types.made.insert(expr as *const Expr as usize);
+                    }
+                }
+                if let (Ty::BuiltinMethod(receiver, name), Ty::List(_)) = (&callee, &ty) {
+                    // What comes back on an SPI bus is a new list (82.1).
+                    if matches!(**receiver, Ty::SPI) && matches!(&**name, "transfer" | "read") {
+                        self.types.made.insert(expr as *const Expr as usize);
+                    }
+                }
+                if let (Ty::BuiltinMethod(receiver, name), Ty::List(_)) = (&callee, &ty) {
+                    // Each of these makes a new list, and so does what is
+                    // read from the board's storage (80.1).
+                    let storage = matches!(**receiver, Ty::Storage) && &**name == "read";
+                    let text = matches!(**receiver, Ty::Str) && &**name == "bytes";
+                    if storage || text || matches!(&**name, "split" | "lines" | "map" | "filter" | "slice" | "keys" | "values") {
                         self.types.made.insert(expr as *const Expr as usize);
                     }
                 }
@@ -9178,8 +10183,48 @@ impl Checker {
                     }
                 }
                 let object_type = self.expr(object, env);
+                // With a bench, each call of a bus is the bench's, made where
+                // it is written; a value of one would be the board's (81.3).
+                let bus = match object_type.clone().looked_at() {
+                    Ty::I2C if self.bench_bus && I2C_METHODS.contains(&name.as_str()) => Some("I2C"),
+                    Ty::SPI if self.bench_spi && SPI_METHODS.contains(&name.as_str()) => Some("SPI"),
+                    _ => None,
+                };
+                // So is each call of a serial port (86.2).
+                if matches!(object_type.clone().looked_at(), Ty::Serial)
+                    && self.bench_serial
+                    && SERIAL_METHODS.contains(&name.as_str())
+                    && Some(span.file()) != self.bench_part
+                {
+                    return self.error(
+                        format!(
+                            "with the bench in use, a serial port may be the bench's, and each call of a port is made the \
+                             bench's where it is written. So `{name}` cannot be taken as a value here: call it, as in \
+                             `port.{name}(...)`"
+                        ),
+                        span,
+                    );
+                }
+                if let Some(bus) = bus {
+                    return self.error(
+                        format!(
+                            "with the bench in use, the bench is the whole {bus} bus, and each call of a bus is made the bench's \
+                             where it is written. So `{name}` cannot be taken as a value here: call it, as in `bus.{name}(...)`"
+                        ),
+                        span,
+                    );
+                }
                 let tied = object_type.is_tied();
                 let length = fixed_length(&object_type.clone().looked_at());
+                if matches!(object_type.clone().looked_at(), Ty::Table(_)) && CHANGES_A_LIST.contains(&name.as_str()) {
+                    return self.unchanged_table(object, span);
+                }
+                // An editor asks what follows the dot: a table has less than
+                // the list it is read as (83.3).
+                if name == crate::modules::HERE && matches!(object_type.clone().looked_at(), Ty::Table(_)) {
+                    self.note_members(&object_type.clone().looked_at(), span);
+                    return Ty::Invalid;
+                }
                 let object = self.looked(object_type, object);
                 if !self.keeps_length(name, length, span) {
                     return Ty::Invalid;
@@ -9196,6 +10241,9 @@ impl Checker {
                         format!("a method of a value that has one owner cannot be kept as a value. Call it here: `.{name}(...)`"),
                         span,
                     ),
+                    // `State.Off` is a case of the enum, not a value kept
+                    // in an object: it is the same as the bare `Off`.
+                    ty if matches!(object, Ty::Enum(_)) => ty,
                     // An owned value in a field stays where it is. This
                     // is a look at it.
                     ty if ty.is_owned() => lent(&ty),
@@ -9204,8 +10252,8 @@ impl Checker {
             }
             ExprKind::Take(place) => self.take_out(place, env),
             ExprKind::Index { object, index } => {
-                let (object, length) = self.look_fixed(object, env);
-                self.index_inside(index, length);
+                let (object, length, table) = self.look_kept(object, env);
+                self.index_inside(index, length, if table { "a table" } else { "a list" });
                 let index_type = self.look(index, env);
                 if let Ty::Dict(key, value) = &object {
                     // `ages["Ada"]`: the value kept under that key. One
@@ -9273,8 +10321,11 @@ impl Checker {
                 (object, found)
             }
             ExprKind::Index { object, index } => {
-                let (object_type, length) = self.look_fixed(object, env);
-                self.index_inside(index, length);
+                let (object_type, length, table) = self.look_kept(object, env);
+                if table {
+                    return self.unchanged_table(object, place.span);
+                }
+                self.index_inside(index, length, "a list");
                 let index_type = self.look(index, env);
                 let item = match object_type {
                     Ty::List(item) => *item,
@@ -9510,6 +10561,13 @@ impl Checker {
                 self.types.limits.insert((span.line, span.col), callee);
                 Ty::Builtin("u64..of")
             }
+            // `str.from_bytes`: text from its UTF-8 bytes, or `none`
+            // (84.3). It becomes `str..from_bytes`, as `u64.wrap` does.
+            Ty::Builtin("str") if name == "from_bytes" => {
+                let callee = Expr { kind: ExprKind::Name("str..from_bytes".to_string()), span };
+                self.types.limits.insert((span.line, span.col), callee);
+                Ty::Builtin("str..from_bytes")
+            }
             // `u8.wrap`: the conversion that keeps the low bits.
             Ty::Builtin(sized) if name == "wrap" && ints::width(sized).is_some() => {
                 ints::width(sized).map_or(Ty::Invalid, |width| Ty::Builtin(width.wrap))
@@ -9557,8 +10615,25 @@ impl Checker {
             ),
             Ty::Serial => self.error(
                 format!(
-                    "a Serial has no `{name}`. It has `write(text)`, `write_bytes(bytes)`, `read_byte()`, `has_byte()` and `number`"
+                    "a Serial has no `{name}`. It has `write(text)`, `write_bytes(bytes)`, `read_byte()`, `has_byte()`, `ended()` \
+                     and `number`"
                 ),
+                span,
+            ),
+            Ty::Storage => self.error(
+                format!("a Storage has no `{name}`. It has `read(at, count)`, `write(at, bytes)`, `erase()` and `size`"),
+                span,
+            ),
+            Ty::Watchdog => self.error(format!("a Watchdog has no `{name}`. It has `feed()`"), span),
+            Ty::I2C => self.error(
+                format!(
+                    "an I2C has no `{name}`. It has `write(address, bytes)`, `read(address, count)`, \
+                     `write_read(address, bytes, count)`, `answers(address)` and `number`"
+                ),
+                span,
+            ),
+            Ty::SPI => self.error(
+                format!("an SPI has no `{name}`. It has `transfer(bytes)`, `write(bytes)`, `read(count)` and `number`"),
                 span,
             ),
             Ty::Timer => self.error(format!("a Timer has no `{name}`. It has `stop()`, which calls off what is waiting"), span),
@@ -9641,7 +10716,7 @@ impl Checker {
         let found = self.errors.len();
         let callee = function.ty.clone().looked_at();
         let arguments = |types: Vec<Ty>| -> Vec<Argument> {
-            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false }).collect()
+            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None }).collect()
         };
         // `on` hands the event to a function that asks for it, and
         // nothing to one that does not.
@@ -9778,6 +10853,7 @@ impl Checker {
             Ty::Function(function) => {
                 let signature = self.signature(function);
                 self.fixed_arguments(&function.decl, &function.env, &signature.params, &mut arguments);
+                self.any_time(&function.decl, &signature, &mut arguments);
                 self.arguments(&signature.name, &signature.params, &arguments, span);
                 for kind in &signature.raises {
                     self.can_raise(kind, span);
@@ -9850,7 +10926,11 @@ impl Checker {
                 self.an_error(kind.clone())
             }
             Ty::Builtin(name) => {
-                self.no_named(name, &arguments, span);
+                // `spi` takes its mode by name: the one built-in that
+                // takes a name, and only in the checker (82.1).
+                if *name != "spi" {
+                    self.no_named(name, &arguments, span);
+                }
                 self.builtin(name, &arguments, span)
             }
             Ty::BuiltinMethod(receiver, name) => {
@@ -9943,6 +11023,51 @@ impl Checker {
         }
     }
 
+    /// `tasks.every(1 s, blink)`, `tasks.after(250 us, f)`: a time of
+    /// `tasks` may be given in any unit of time, as `time.sleep` takes
+    /// one (decision 75.5). The argument is noted, to be written as
+    /// `(time).ms` before anything runs, and is from here on a time in
+    /// `ms`. What is not a time is refused here, in words that say a
+    /// time is wanted. Only the library's own `every` and `after`.
+    fn any_time(&mut self, decl: &ast::Function, signature: &Signature, arguments: &mut [Argument]) {
+        if !self.library_parts.contains(&decl.span.file()) {
+            return;
+        }
+        let mut next = 0;
+        for argument in arguments.iter_mut() {
+            let index = match &argument.name {
+                None => {
+                    next += 1;
+                    next - 1
+                }
+                Some(name) => match signature.params.iter().position(|slot| slot.name == *name) {
+                    Some(index) => index,
+                    None => continue,
+                },
+            };
+            let Some(slot) = signature.params.get(index) else { continue };
+            let Ty::Quantity(wanted) = &slot.ty else { continue };
+            match argument.ty.clone().looked_at() {
+                Ty::Quantity(unit) if unit == *wanted => {}
+                Ty::Quantity(unit) if units::convert(&unit, wanted).is_some() => {
+                    let span = argument.span;
+                    self.types.times.insert((span.file(), span.line, span.col), wanted.to_string());
+                    argument.ty = slot.ty.clone();
+                }
+                _ if argument.ty.is_loose() => {}
+                // What is not of the kind is said in words of the kind,
+                // as `tasks` said it of a time (78.4).
+                other => {
+                    self.error(
+                        format!("`{}` of `{}` should be {}, but this is {other}", slot.name, signature.name, units::wanted(wanted)),
+                        argument.span,
+                    );
+                    argument.ty = Ty::Invalid;
+                }
+            }
+        }
+    }
+
     fn no_named(&mut self, what: &str, arguments: &[Argument], span: Span) {
         if let Some(name) = arguments.iter().find_map(|a| a.name.as_ref()) {
             self.error(format!("`{what}` does not take a named argument `{name}`"), span);
@@ -10009,6 +11134,32 @@ impl Checker {
             let label = format!("`{}` of `{what}`", slots[index].name);
             let given =
                 self.adapted(argument.written.clone(), argument.place, argument.ty.clone(), &slots[index].ty, argument.span);
+            // A table where the program's own function takes a list,
+            // which it may change (83.2).
+            // A table where a parameter only reads (83.6).
+            if let (true, Ty::Table(item), Ty::List(wanted)) = (slots[index].reads, given.clone().looked_at(), without_owner(&slots[index].ty)) {
+                if same(&item, &wanted) {
+                    continue;
+                }
+            }
+            if let (Ty::Table(item), Ty::List(_) | Ty::Fixed(..)) = (given.clone().looked_at(), without_owner(&slots[index].ty)) {
+                let list = unowned_text(&slots[index].ty);
+                let (name, copy) = match &argument.text {
+                    Some(text) => (format!("`{text}`"), format!("`{text}.slice(0)`")),
+                    None => ("this".to_string(), "with `.slice(0)`".to_string()),
+                };
+                // Only the program's own function can be changed to take one.
+                let own = slots[index].at.is_some_and(|at| !self.may_mark(at));
+                let other = if own { format!(", or let `{what}` take a `table[{item}]`") } else { String::new() };
+                self.error(
+                    format!(
+                        "{name} is a table, which nobody may change, and `{what}` takes a {list}, which it may change. \
+                         Give it a copy, {copy}{other}"
+                    ),
+                    argument.span,
+                );
+                continue;
+            }
             self.expect(&given, &slots[index].ty, &label, argument.span);
         }
 
@@ -10360,6 +11511,18 @@ impl Checker {
                 self.can_raise("FileError", span);
                 if short == "list" { Ty::List(Box::new(Ty::Str)) } else { Ty::None }
             }
+            // `str.from_bytes(bytes)`: the text those bytes are in UTF-8,
+            // or `none` when they are not text, as `files.read` refuses
+            // a file: broken UTF-8, or a zero byte (84.3).
+            "str..from_bytes" => {
+                let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+                if self.arity("str.from_bytes", arguments, 1, 1, span) {
+                    let given = &arguments[0];
+                    let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                    self.expect_bytes(&read_table(ty), &bytes, "the bytes given to `str.from_bytes`", given);
+                }
+                Ty::Optional(Box::new(Ty::Str))
+            }
             // `files.read_bytes(path)` and `files.write_bytes(path, bytes)`:
             // a file as the bytes it holds, one `u8` an item (36.1).
             "files.read_bytes" | "files.write_bytes" => {
@@ -10371,7 +11534,7 @@ impl Checker {
                     if count == 2 {
                         let given = &arguments[1];
                         let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
-                        self.expect(&ty, &bytes, "the bytes given to `files.write_bytes`", given.span);
+                        self.expect_bytes(&read_table(ty), &bytes, "the bytes given to `files.write_bytes`", given);
                     }
                 }
                 self.can_raise("FileError", span);
@@ -10757,6 +11920,78 @@ impl Checker {
                 }
                 Ty::None
             }
+            // Only library/bench.zeno reaches these (decision 78.1).
+            "board.bench_duty" | "board.bench_hertz" | "board.bench_level" => {
+                if self.arity(&name["board.".len()..], arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Int, &format!("the pin `{name}` is given"), arguments[0].span);
+                }
+                if name == "board.bench_level" { Ty::Bool } else { Ty::Float }
+            }
+            "time.bench_advance" => {
+                if self.arity("bench_advance", arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Float, "what `time.bench_advance` is given", arguments[0].span);
+                }
+                Ty::None
+            }
+            "board.bench_voltage" | "board.bench_hold" => {
+                if self.arity(&name["board.".len()..], arguments, 2, 2, span) {
+                    self.expect(&first, &Ty::Int, &format!("the pin `{name}` is given"), arguments[0].span);
+                    let wanted = if name == "board.bench_hold" { Ty::Bool } else { Ty::Float };
+                    self.expect(&arguments[1].ty, &wanted, &format!("what `{name}` is given"), arguments[1].span);
+                }
+                Ty::None
+            }
+            "board.bench_reset" => {
+                self.arity("bench_reset", arguments, 0, 0, span);
+                Ty::None
+            }
+            // The times the watchdog bit, for library/bench.zeno (88.3).
+            "board.bench_watchdog_bites" => {
+                self.arity("bench_watchdog_bites", arguments, 0, 0, span);
+                Ty::Int
+            }
+            // The checks a bus makes of an address and a count, and an
+            // error of the bench's own, for library/bench.zeno (81.3).
+            "board.bench_i2c_check" => {
+                if self.arity("bench_i2c_check", arguments, 2, 2, span) {
+                    self.expect(&first, &Ty::Int, "the address `board.bench_i2c_check` is given", arguments[0].span);
+                    self.expect(&arguments[1].ty, &Ty::Int, "the count `board.bench_i2c_check` is given", arguments[1].span);
+                }
+                Ty::None
+            }
+            // A count of bytes to read, checked as the bus checks it, an
+            // error of the bench's own, and how many times the program
+            // has driven a pin high, for library/bench.zeno (82.3).
+            "board.bench_spi_check" | "board.bench_rises" => {
+                if self.arity(name, arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Int, &format!("what `{name}` is given"), arguments[0].span);
+                }
+                if name == "board.bench_rises" { Ty::Int } else { Ty::None }
+            }
+            "board.bench_serial_wrong" => {
+                if self.arity("bench_serial_wrong", arguments, 2, 2, span) {
+                    for argument in arguments {
+                        self.expect(&argument.ty, &Ty::Int, "what `board.bench_serial_wrong` is given", argument.span);
+                    }
+                }
+                Ty::None
+            }
+            "board.bench_spi_wrong" => {
+                if self.arity("bench_spi_wrong", arguments, 5, 5, span) {
+                    for argument in arguments {
+                        self.expect(&argument.ty, &Ty::Int, "what `board.bench_spi_wrong` is given", argument.span);
+                    }
+                }
+                Ty::None
+            }
+            "board.bench_i2c_wrong" => {
+                if self.arity("bench_i2c_wrong", arguments, 5, 5, span) {
+                    for argument in arguments {
+                        self.expect(&argument.ty, &Ty::Int, "what `board.bench_i2c_wrong` is given", argument.span);
+                    }
+                }
+                Ty::None
+            }
             // `u64(n)` checks that `n` is not below 0 (42.4); `u64.wrap(n)`,
             // which `checked` names `u64..of`, keeps its 64 bits (42.6).
             "u64" | "u64..of" => {
@@ -10861,6 +12096,120 @@ impl Checker {
                     self.expect(&first, &Ty::Int, "the number of a pin", arguments[0].span);
                 }
                 Ty::AnalogPin
+            }
+            // `i2c(0, 100 kHz)`: an I2C bus of the board, at a frequency
+            // in any unit of its kind (81.1).
+            "i2c" => {
+                if self.arity(name, arguments, 2, 2, span) {
+                    self.expect(&first, &Ty::Int, "the number of an I2C bus", arguments[0].span);
+                    let rate = &arguments[1];
+                    let frequency = matches!(&rate.ty, Ty::Quantity(unit) if units::convert(unit, "Hz").is_some());
+                    if !frequency && !rate.ty.is_loose() {
+                        self.error(
+                            format!(
+                                "the speed of an I2C bus is a frequency, as in `i2c(0, 100 kHz)`, and this is {}",
+                                rate.ty
+                            ),
+                            rate.span,
+                        );
+                    }
+                }
+                Ty::I2C
+            }
+            // `spi(0, 400 kHz)` and `spi(0, 1 MHz, mode = 3)`: an SPI bus
+            // of the board. The mode is given by name only, and 0 when it
+            // is left out; the call is made one of three plain arguments
+            // after this (82.1).
+            "spi" => {
+                let place = (span.file(), span.line, span.col);
+                let named = arguments.iter().position(|argument| argument.name.is_some());
+                // The third argument of a call made so already.
+                let made = arguments.len() == 3
+                    && named.is_none()
+                    && arguments[2].at.is_some_and(|at| at.col >= crate::ast::MADE_COLUMN);
+                let positional = arguments.iter().filter(|argument| argument.name.is_none()).count();
+                if arguments.iter().filter(|argument| argument.name.as_deref() == Some("mode")).count() > 1 {
+                    self.error("`spi` was given `mode` twice. Give it once, last, as in `spi(0, 1 MHz, mode = 3)`", span);
+                    return Ty::SPI;
+                }
+                if named.is_some_and(|at| at + 1 != arguments.len()) {
+                    self.error("the mode of `spi` goes last, as in `spi(0, 1 MHz, mode = 3)`".to_string(), span);
+                    return Ty::SPI;
+                }
+                if let Some(at) = named {
+                    let argument = &arguments[at];
+                    if argument.name.as_deref() != Some("mode") {
+                        self.error(
+                            format!(
+                                "`spi` does not take a named argument `{}`. Its one named argument is `mode`, as in \
+                                 `spi(0, 1 MHz, mode = 3)`",
+                                argument.name.as_deref().unwrap_or_default()
+                            ),
+                            argument.at.unwrap_or(argument.span),
+                        );
+                    } else {
+                        self.expect(&argument.ty, &Ty::Int, "the mode of an SPI bus", argument.span);
+                    }
+                } else if positional == 3 && !made {
+                    self.error(
+                        "the mode of `spi` is given by name, as in `spi(0, 1 MHz, mode = 3)`: a third number alone would \
+                         not say what it is"
+                            .to_string(),
+                        arguments[2].span,
+                    );
+                }
+                if made {
+                    self.expect(&arguments[2].ty, &Ty::Int, "the mode of an SPI bus", arguments[2].span);
+                } else if positional != 2 && positional != 3 {
+                    self.arity(name, &arguments[..positional], 2, 2, span);
+                }
+                if positional >= 2 {
+                    self.expect(&first, &Ty::Int, "the number of an SPI bus", arguments[0].span);
+                    let rate = &arguments[1];
+                    let frequency = matches!(&rate.ty, Ty::Quantity(unit) if units::convert(unit, "Hz").is_some());
+                    if !frequency && !rate.ty.is_loose() {
+                        self.error(
+                            format!(
+                                "the speed of an SPI bus is a frequency, as in `spi(0, 400 kHz)`, and this is {}",
+                                rate.ty
+                            ),
+                            rate.span,
+                        );
+                    }
+                }
+                if !made {
+                    self.types.modes.insert(place, (named, arguments.len()));
+                }
+                Ty::SPI
+            }
+            // `restart()`: the board starts again as from its reset pin,
+            // and this call never returns (87.2).
+            "restart" => {
+                self.arity(name, arguments, 0, 0, span);
+                Ty::None
+            }
+            // `watchdog(400 ms)`: the board's watchdog, started, which
+            // starts the board again when that long passes with no feed.
+            // A board has one: called again, it gives the same (88.1).
+            "watchdog" => {
+                if self.arity(name, arguments, 1, 1, span) {
+                    let time = matches!(&first, Ty::Quantity(unit) if units::convert(unit, "s").is_some());
+                    if !time && !first.is_loose() {
+                        self.error(
+                            format!("the time of a watchdog has a unit, as in `watchdog(400 ms)`, and this is {first}"),
+                            arguments[0].span,
+                        );
+                    }
+                }
+                Ty::Watchdog
+            }
+            // `storage(64)`: the board's storage, of which the program
+            // uses that many bytes (80.1).
+            "storage" => {
+                if self.arity(name, arguments, 1, 1, span) {
+                    self.expect(&first, &Ty::Int, "how many bytes of storage", arguments[0].span);
+                }
+                Ty::Storage
             }
             // `serial(1, 115200 baud)`: a serial port of the board, at
             // that speed (46.1, 46.2).
@@ -10974,7 +12323,7 @@ impl Checker {
         let apply = |checker: &mut Checker, function: &Argument, types: Vec<Ty>| {
             let arguments = types
                 .into_iter()
-                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false })
+                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None })
                 .collect();
             // Several values are not a value (decision 57): `map` would
             // have nothing to put in its list.
@@ -11069,30 +12418,123 @@ impl Checker {
             // they are. `port.read_byte()`: the next byte, waiting for
             // it, or `none` when no more can come. `port.has_byte()`:
             // has one come, without waiting (46.3, 46.4).
-            (Ty::Serial, "has_byte") => {
+            (Ty::Serial, "has_byte" | "ended") => {
+                self.bench_serial_call(name, span);
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Bool
             }
             (Ty::Serial, "write") => {
+                self.bench_serial_call(name, span);
                 if self.arity(name, arguments, 1, 1, span) {
                     self.expect(&arguments[0].ty, &Ty::Str, "the text given to `write`", arguments[0].span);
                 }
                 Ty::None
             }
             (Ty::Serial, "write_bytes") => {
+                self.bench_serial_call(name, span);
                 if self.arity(name, arguments, 1, 1, span) {
                     let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
                     let given = &arguments[0];
                     let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                    self.bench_copy(self.bench_serial, &ty, span);
                     // The port only looks at the list, so a list with one
                     // owner is lent to it for the call.
-                    self.expect(&ty.looked_at(), &bytes, "the bytes given to `write_bytes`", given.span);
+                    self.expect_bytes(&read_table(ty.looked_at()), &bytes, "the bytes given to `write_bytes`", given);
                 }
                 Ty::None
             }
             (Ty::Serial, _) => {
+                self.bench_serial_call(name, span);
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Optional(Box::new(Ty::Sized(ints::WIDTHS[0])))
+            }
+            // `memory.read(at, count)`: so many bytes from that position;
+            // `memory.write(at, bytes)`; `memory.erase()` (80.1).
+            (Ty::Storage, "read") => {
+                if self.arity(name, arguments, 2, 2, span) {
+                    self.expect(&arguments[0].ty, &Ty::Int, "the position given to `read`", arguments[0].span);
+                    self.expect(&arguments[1].ty, &Ty::Int, "how many bytes `read` gives", arguments[1].span);
+                }
+                Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])))
+            }
+            (Ty::Storage, "write") => {
+                if self.arity(name, arguments, 2, 2, span) {
+                    self.expect(&arguments[0].ty, &Ty::Int, "the position given to `write`", arguments[0].span);
+                    let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+                    let given = &arguments[1];
+                    let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                    // The storage only looks at the list, as a serial
+                    // port does.
+                    self.expect_bytes(&read_table(ty.looked_at()), &bytes, "the bytes given to `write`", given);
+                }
+                Ty::None
+            }
+            (Ty::Storage, _) => {
+                self.arity(name, arguments, 0, 0, span);
+                Ty::None
+            }
+            // `dog.feed()`: the time begins again (88.1).
+            (Ty::Watchdog, _) => {
+                self.arity(name, arguments, 0, 0, span);
+                Ty::None
+            }
+            // `bus.write(address, bytes)`, `bus.read(address, count)`,
+            // `bus.write_read(address, bytes, count)`, `bus.answers(address)`
+            // (81.1). With a bench in use each is the bench's function of
+            // the same name, called in its place (81.3).
+            (Ty::I2C, _) => {
+                if self.bench_bus {
+                    self.types.buses.insert((span.file(), span.line, span.col), name.to_string());
+                }
+                let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+                let takes = match name {
+                    "write" => 2,
+                    "read" => 2,
+                    "write_read" => 3,
+                    _ => 1,
+                };
+                if self.arity(name, arguments, takes, takes, span) {
+                    self.expect(&arguments[0].ty, &Ty::Int, &format!("the address given to `{name}`"), arguments[0].span);
+                    if matches!(name, "write" | "write_read") {
+                        let given = &arguments[1];
+                        let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                        self.bench_copy(self.bench_bus, &ty, span);
+                        // The bus only looks at the list, as a serial port does.
+                        self.expect_bytes(&read_table(ty.looked_at()), &bytes, &format!("the bytes given to `{name}`"), given);
+                    }
+                    if matches!(name, "read" | "write_read") {
+                        let count = &arguments[takes - 1];
+                        self.expect(&count.ty, &Ty::Int, &format!("how many bytes `{name}` reads"), count.span);
+                    }
+                }
+                match name {
+                    "read" | "write_read" => Ty::Optional(Box::new(bytes)),
+                    _ => Ty::Bool,
+                }
+            }
+            // `bus.transfer(bytes)`, `bus.write(bytes)`, `bus.read(count)`
+            // (82.1). With a bench in use each is the bench's function,
+            // called in its place (82.3).
+            (Ty::SPI, _) => {
+                if self.bench_spi {
+                    self.types.buses.insert((span.file(), span.line, span.col), format!("spi_{name}"));
+                }
+                let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+                if self.arity(name, arguments, 1, 1, span) {
+                    let given = &arguments[0];
+                    if name == "read" {
+                        self.expect(&given.ty, &Ty::Int, "how many bytes `read` reads", given.span);
+                    } else {
+                        let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &bytes, given.span);
+                        self.bench_copy(self.bench_spi, &ty, span);
+                        // The bus only looks at the list.
+                        self.expect_bytes(&read_table(ty.looked_at()), &bytes, &format!("the bytes given to `{name}`"), given);
+                    }
+                }
+                match name {
+                    "write" => Ty::None,
+                    _ => bytes,
+                }
             }
             // `button.on("click", pressed)`: the page calls `pressed`
             // with nothing.
@@ -11222,6 +12664,11 @@ impl Checker {
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Int
             }
+            // The text as UTF-8, a new list of bytes (84.3).
+            (Ty::Str, "bytes") => {
+                self.arity(name, arguments, 0, 0, span);
+                Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])))
+            }
             (Ty::Str, _) => {
                 self.arity(name, arguments, 1, 1, span);
                 strs(self);
@@ -11290,6 +12737,89 @@ impl Checker {
                 Ty::None
             }
 
+            // `xs.extend(ys)`: written as a loop of `append` before any
+            // engine sees it, so it is refused here wherever that loop
+            // could not stand, and nowhere else (79.4).
+            (Ty::List(item), "extend") => {
+                let here = self.extend_here.filter(|(at, ..)| *at == span);
+                let Some((_, place, zenos)) = here else {
+                    return self.error("`extend` gives nothing back: write it on a line of its own, as in `xs.extend(ys)`", span);
+                };
+                if !place {
+                    return self.error(
+                        "`extend` adds to a list that has a name: a variable, a field of one, as in `settings.rows`, or \
+                         an item of one at a position that is a name or a number, as in `rows[i]`. Give this list a name first",
+                        span,
+                    );
+                }
+                if !zenos {
+                    return self.error(
+                        "`extend` is a loop over Zeno's `len` and `range`, and this program has its own of one of them. \
+                         Write the loop with `append`",
+                        span,
+                    );
+                }
+                if !self.arity(name, arguments, 1, 1, span) {
+                    return Ty::None;
+                }
+                let list = Ty::List(item.clone());
+                if owns_items(&list) {
+                    return self.error(
+                        "`extend` would put each item of the list it is given in a second list, and each has one owner. \
+                         Move the items across one at a time with `pop()` and `append`",
+                        span,
+                    );
+                }
+                let added = &arguments[0];
+                let given = unfixed(self.adapted(added.written.clone(), added.place, added.ty.clone(), &list, added.span).looked_at());
+                let mistakes = self.errors.len();
+                self.expect(&given, &list, "the list given to `extend`", added.span);
+                if self.errors.len() == mistakes {
+                    let written = self.written_type(&list);
+                    self.types.extends.insert((span.file(), span.line, span.col), written);
+                }
+                Ty::None
+            }
+            // `block.put(32, entry)`: the items of one list written over
+            // another's from a position, where they are (85.1). Nothing
+            // changes length, so it goes wherever `xs[i] = v` goes.
+            (Ty::List(item), "put") => {
+                if !self.arity(name, arguments, 2, 2, span) {
+                    return Ty::None;
+                }
+                if !table_item(item) {
+                    return self.error(
+                        format!(
+                            "`put` copies numbers and `bool`, and this is a list of {item}. Write the loop: \
+                             `for i in range(len(ys)) {{ xs[at + i] = ys[i] }}`"
+                        ),
+                        span,
+                    );
+                }
+                let (at, given) = (&arguments[0], &arguments[1]);
+                self.expect(&at.ty, &Ty::Int, "the position given to `put`", at.span);
+                let list = Ty::List(item.clone());
+                let read = unfixed(read_table(self.adapted(given.written.clone(), given.place, given.ty.clone(), &list, given.span).looked_at()));
+                self.expect(&read, &list, "the list given to `put`", given.span);
+                // Into a list of a fixed length, at a position written as a
+                // number, a list whose length is known: it must fit.
+                let into = self.put_into.remove(&(span.file(), span.line, span.col));
+                let table_count = self.put_count.take();
+                let count = match (&given.written, given.ty.clone().looked_at()) {
+                    (Some(Written::List(items)), _) => Some(items.len() as u64),
+                    (_, ty) => fixed_length(&ty).or(table_count),
+                };
+                if let (Some(length), Some(Written::Number(at, _)), Some(count)) = (into, &at.written, count) {
+                    let to = *at + count as i128;
+                    if *at < 0 || to > length as i128 {
+                        self.error(
+                            format!("put {at} to {to} is out of range for a list of length {length}"),
+                            arguments[0].span,
+                        );
+                    }
+                }
+                Ty::None
+            }
             (Ty::List(item), "append") => {
                 if self.arity(name, arguments, 1, 1, span) {
                     let added = &arguments[0];
@@ -11538,7 +13068,7 @@ impl Checker {
                         Some(ty) => self.resolve_for(ty, &env, span, true),
                         None => Ty::Invalid,
                     };
-                    slots.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span() });
+                    slots.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span(), reads: false });
                 }
                 decl.return_type.as_ref().map(|ty| self.resolve_returns(ty, &env, span))
             }
@@ -11548,7 +13078,7 @@ impl Checker {
                         Some(ty) => self.resolve(ty, &env, span),
                         None => Ty::Invalid,
                     };
-                    slots.push(Slot { name: field.name.clone(), ty, has_default: field.default.is_some(), id: None, at: field.at.span() });
+                    slots.push(Slot { name: field.name.clone(), ty, has_default: field.default.is_some(), id: None, at: field.at.span(), reads: false });
                 }
                 // Building one gives the class with every parameter in place.
                 let params = generic.params.iter().map(|name| Ty::Param(Rc::from(name.as_str()))).collect();
@@ -11631,6 +13161,7 @@ impl Checker {
                     has_default: false,
                     id: None,
                     at: param.at.span(),
+                    reads: false,
                 })
                 .collect();
             self.fixed_arguments(decl, &generic.env, &slots, &mut arguments);
@@ -11687,6 +13218,7 @@ impl Checker {
                 has_default: field.default.is_some(),
                 id: None,
                 at: field.at.span(),
+                reads: false,
             })
             .collect();
         let params = generic.params.iter().map(|name| Ty::Param(Rc::from(name.as_str()))).collect();
@@ -11868,7 +13400,7 @@ impl Checker {
                 || self.callable(&argument.ty).is_some_and(|(slots, _)| slots.len() == takes.len());
             if fits {
                 let takes =
-                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false }).collect();
+                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false, text: None }).collect();
                 let returns = self.call(&argument.ty, takes, argument.span);
                 self.bind(&pattern.returns, &returns, &mut found);
             }
@@ -12478,7 +14010,8 @@ impl Checker {
             name: decl.name.clone(),
             cases: RefCell::new(Vec::new()),
             carries,
-            owned: carries && self.one_owner,
+            owned: Cell::new(carries && self.one_owner),
+            plain: Cell::new(false),
             numbers: None,
             origin: (!alone).then(|| (generic.clone(), types)),
         });
@@ -12492,13 +14025,21 @@ impl Checker {
             .iter()
             .map(|case| CaseInfo {
                 name: case.name.clone(),
-                fields: case.fields.iter().map(|field| self.slot(field, &case.name, &env, span)).collect(),
+                fields: case.fields.iter().map(|field| self.case_slot(field, &case.name, &env, span)).collect(),
                 at: case.at.span(),
             })
             .collect();
+        // Plain when what it carries is, for these types (decision 77.3).
+        // A copy that reaches itself was not plain while its slots were
+        // worked out, and stays a block.
+        if copy.carries && cases.iter().all(|case| case.fields.iter().all(|field| plain_value(&field.ty))) {
+            copy.plain.set(true);
+            copy.owned.set(false);
+            self.types.plain_enums.insert(copy.name.clone());
+        }
         // As for any enum: a value that is shared cannot hold one that
         // has one owner (rule 6 of docs/ownership.md).
-        if !copy.owned && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
+        if !copy.owned.get() && cases.iter().any(|case| case.fields.iter().any(|field| field.ty.is_owned())) {
             self.error(format!("a case of the enum `{}` cannot carry an owned value yet", decl.name), asked.unwrap_or(span));
         }
         self.copy_notes.pop();
@@ -12513,6 +14054,65 @@ impl Checker {
         }
         *copy.cases.borrow_mut() = cases;
         Some(copy)
+    }
+
+    /// Which of the enums declared together are plain (decision 77.3):
+    /// those whose cases are written to carry only numbers, `bool`,
+    /// quantities and plain enums. Read from the written types, so that it
+    /// is known before any type asks whether a value has an owner. Each
+    /// round finds those that carry only what is known to be plain, so an
+    /// enum that reaches itself, or two that reach each other, are never
+    /// found: they stay blocks.
+    fn plain_enums(&mut self, enums: &[(&ast::Enum, Result<Rc<EnumInfo>, Rc<Generic>>, Span)], env: &Env) {
+        let mut plain: HashSet<String> = HashSet::new();
+        let candidates: Vec<(&ast::Enum, Rc<EnumInfo>)> = enums
+            .iter()
+            .filter_map(|(decl, info, _)| info.as_ref().ok().filter(|info| info.carries).map(|info| (*decl, info.clone())))
+            .collect();
+        loop {
+            let found: Vec<String> = candidates
+                .iter()
+                .filter(|(_, info)| !plain.contains(&info.name))
+                .filter(|(decl, _)| {
+                    decl.variants.iter().flat_map(|case| &case.fields).all(|field| match &field.ty {
+                        Some(ast::Type::Named { name, args, .. }) if args.is_empty() => {
+                            plain.contains(name) || self.plain_written(name, env)
+                        }
+                        _ => false,
+                    })
+                })
+                .map(|(_, info)| info.name.clone())
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            plain.extend(found);
+        }
+        for (_, info) in &candidates {
+            if plain.contains(&info.name) {
+                info.plain.set(true);
+                info.owned.set(false);
+                self.types.plain_enums.insert(info.name.clone());
+            }
+        }
+    }
+
+    /// Is the type written `name` plain, as a field of a case: a number,
+    /// a `bool`, a unit, or an enum declared before that is a number or
+    /// plain? The program's own declaration of the name wins.
+    fn plain_written(&self, name: &str, env: &Env) -> bool {
+        // The names of the plain types themselves, whatever else the
+        // name stands for where a value is written: `bool` is also the
+        // function that makes one.
+        if matches!(name, "int" | "float" | "f32" | "bool" | "u64") {
+            return true;
+        }
+        match env.get(name).map(|variable| variable.ty) {
+            Some(Ty::Enum(info)) => !info.carries || info.plain.get(),
+            Some(Ty::Builtin(of)) => matches!(of, "int" | "float" | "f32" | "bool" | "u64") || ints::width(of).is_some(),
+            Some(_) => false,
+            None => units::is_unit(name) || ints::width(name).is_some(),
+        }
     }
 
     /// `Reply.cases`: every case of the enum, in the order they are
@@ -12880,9 +14480,9 @@ fn made_ty(made: units::Made) -> Ty {
 }
 
 const STR_METHODS: &[&str] =
-    &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
+    &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
-    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join",
+    "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -12891,7 +14491,11 @@ const INTERRUPT_METHODS: &[&str] = &["wait", "edges"];
 const ANALOG_PIN_METHODS: &[&str] = &["voltage", "count"];
 const PWM_PIN_METHODS: &[&str] = &["duty", "pulse"];
 const TICKER_METHODS: &[&str] = &["wait", "ticks", "restart"];
-const SERIAL_METHODS: &[&str] = &["write", "write_bytes", "read_byte", "has_byte"];
+const SERIAL_METHODS: &[&str] = &["write", "write_bytes", "read_byte", "has_byte", "ended"];
+const STORAGE_METHODS: &[&str] = &["read", "write", "erase"];
+const WATCHDOG_METHODS: &[&str] = &["feed"];
+const I2C_METHODS: &[&str] = &["write", "read", "write_read", "answers"];
+const SPI_METHODS: &[&str] = &["transfer", "write", "read"];
 const REGISTER_METHODS: &[&str] = &["read", "write"];
 
 /// What is looking at a part of an owner's value, so that the part must
@@ -12956,6 +14560,17 @@ fn lent(ty: &Ty) -> Ty {
     }
 }
 
+/// Is a value of this type plain: a number, a `bool`, a quantity, or a
+/// value of an enum that is a number or a plain enum? Such a value is
+/// copied, and a case of an enum may carry it by value (decision 77.3).
+fn plain_value(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int | Ty::Float | Ty::F32 | Ty::Bool | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) => true,
+        Ty::EnumValue(info) => !info.carries || info.plain.get(),
+        _ => false,
+    }
+}
+
 /// Does a value of this type have an owner, so that a parameter can
 /// look at it or `take` it? A list, an
 /// object, an enum value that is kept in a block of its own, or one of
@@ -12964,7 +14579,7 @@ fn borrowable(ty: &Ty) -> bool {
     match ty {
         Ty::List(_) | Ty::Dict(..) | Ty::Instance(_) | Ty::Applied(..) | Ty::Error(_) | Ty::Callable(_) => true,
         Ty::Owned(inner) | Ty::Optional(inner) => borrowable(inner),
-        Ty::EnumValue(info) => info.carries,
+        Ty::EnumValue(info) => info.carries && !info.plain.get(),
         _ => false,
     }
 }
@@ -12983,9 +14598,170 @@ fn owns_values(ty: &Ty) -> bool {
 
 /// A list of a fixed length, as anything that only reads it sees it: a
 /// list. `owned` and `or none` around it stay.
+/// A table, where a built-in reads its bytes, as the list it reads (83.2).
+fn read_table(ty: Ty) -> Ty {
+    match ty {
+        Ty::Table(item) => Ty::List(item),
+        other => other,
+    }
+}
+
+/// A type without the `owned` in front or the look around it.
+/// What the checker knows `name` stands for when the program is built:
+/// a `const` it worked out, or `math.pi` and `math.e` (83.2).
+fn const_value(
+    numbers: &HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
+    env: &Env,
+    name: &str,
+) -> Option<Result<crate::value::Value, crate::known::Unknown>> {
+    // A name of a module of the program's own is written with its
+    // module's name in front: `fonts.base`.
+    if let Some(variable) = env.get(name) {
+        return numbers.get(&variable.id).cloned();
+    }
+    match name.split_once('.') {
+        Some((module, member)) => match env.get(module) {
+            Some(Variable { ty: Ty::Module("math"), .. }) => {
+                crate::emit_c::math_constant(member).map(|x| Ok(crate::value::Value::Float(x)))
+            }
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+/// A value worked out when the program is built, as a place of type `ty`
+/// holds it: a whole number written out where a u64 or a float goes is
+/// one, as the checker makes it (42.3, 41.2).
+fn as_kind(value: crate::value::Value, ty: &Ty) -> crate::value::Value {
+    use crate::value::Value;
+    match (value, ty) {
+        (Value::Int(n), Ty::U64) if n >= 0 => Value::U64(n as u64),
+        (Value::Int(n), Ty::Float) => Value::Float(n as f64),
+        (Value::Int(n), Ty::F32) => Value::F32(n as f64 as f32),
+        (Value::Float(x), Ty::F32) => crate::value::to_f32(x).map_or(Value::Float(x), Value::F32),
+        (value, _) => value,
+    }
+}
+
+/// Why an item of a table cannot be worked out when the program is built.
+fn unknown_item(why: &crate::known::Unknown) -> String {
+    use crate::known::Unknown;
+    match why {
+        Unknown::Runs(_) => "this is only known when the program runs, and a table is fixed when the program is built. \
+             An item is worked out from numbers, `true` and `false`, other `const`s, `math.pi` and `math.e`, operators, \
+             and the conversions `int( )`, `float( )`, `f32( )`, `u64( )`, `u8( )` and their kin"
+            .to_string(),
+        Unknown::NotSame(_, op) => format!(
+            "`{op}` with a float comes out in other last bits in some of the languages Zeno builds to, \
+             and a table is the same in every build. Write the number it comes to"
+        ),
+        Unknown::Raises(_, kind, message) => format!("working this item out raises {kind}: {message}"),
+    }
+}
+
+/// Where an item of a table cannot be worked out.
+fn unknown_at(why: &crate::known::Unknown) -> Span {
+    use crate::known::Unknown;
+    match why {
+        Unknown::Runs(span) | Unknown::NotSame(span, _) | Unknown::Raises(span, ..) => *span,
+    }
+}
+
+/// The unsigned sized number wanted, if one is: `u8`, or `u8 or none`.
+fn unsigned_wanted(wanted: &Ty) -> Option<Width> {
+    match without_owner(wanted) {
+        Ty::Sized(width) if !width.signed => Some(width),
+        Ty::Optional(inner) => unsigned_wanted(&inner),
+        _ => None,
+    }
+}
+
+/// The largest number of a width: 255 for a u8.
+fn width_max(width: &Width) -> u64 {
+    if width.signed { (1u64 << (width.bits - 1)) - 1 } else { u64::MAX >> (64 - width.bits) }
+}
+
+/// Every bit up to the highest of `n`: 7 for 5.
+fn all_bits_to(n: u64) -> u64 {
+    if n == 0 { 0 } else { u64::MAX >> n.leading_zeros() }
+}
+
+/// The list of a sized kind that a built-in wants as its argument at
+/// `position`, when it wants one: the bytes of `port.write_bytes`,
+/// `storage.write`, `bus.write`, `bus.write_read`, `bus.transfer` and
+/// `files.write_bytes`, and the items `xs.extend` adds to a list of a
+/// sized kind (84.1). A list written out there is then made a list of
+/// that kind, as one written for a parameter is.
+fn builtin_wants(callee: &Ty, position: usize) -> Option<Ty> {
+    let bytes = || Some(Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0]))));
+    match callee {
+        Ty::Builtin("files.write_bytes") if position == 1 => bytes(),
+        Ty::Builtin("str..from_bytes") if position == 0 => bytes(),
+        Ty::BuiltinMethod(receiver, name) => match (without_owner(receiver), &**name, position) {
+            (Ty::Serial, "write_bytes", 0) | (Ty::SPI, "transfer" | "write", 0) => bytes(),
+            (Ty::Storage, "write", 1) | (Ty::I2C, "write" | "write_read", 1) => bytes(),
+            (Ty::List(item) | Ty::Fixed(item, _), "extend", 0) if matches!(*item, Ty::Sized(_)) => Some(Ty::List(item)),
+            (Ty::List(item) | Ty::Fixed(item, _), "put", 1) if matches!(*item, Ty::Sized(_)) => Some(Ty::List(item)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Does the built-in method `callee` only look at its argument at
+/// `position`, a list it copies from: the items of `put`, and the bytes
+/// of `port.write_bytes`, `storage.write`, and an I2C bus's `write` and
+/// `write_read` or an SPI bus's `transfer` and `write`?
+fn only_looked_at(callee: &Ty, position: usize) -> bool {
+    match callee {
+        Ty::BuiltinMethod(receiver, name) => matches!(
+            (without_owner(receiver), &**name, position),
+            (_, "put", 1)
+                | (Ty::Serial, "write_bytes", 0)
+                | (Ty::SPI, "transfer" | "write", 0)
+                | (Ty::Storage, "write", 1)
+                | (Ty::I2C, "write" | "write_read", 1)
+        ),
+        _ => false,
+    }
+}
+
+fn without_owner(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Owned(inner) | Ty::Borrowed(inner) => without_owner(inner),
+        other => other.clone(),
+    }
+}
+
+/// May a table hold items of this type (83.2)?
+fn table_item(item: &Ty) -> bool {
+    matches!(item, Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Bool)
+}
+
+/// Where a table may not be yet (83.4).
+const NOT_IN_ANOTHER: &str = "for now a table is the whole type of a `const`, a parameter, a field, a `let` or a `var`, \
+                              or of what a function gives back. A table inside another type, as in `table[u8] or none` \
+                              or `list[table[u8]]`, is not in Zeno yet";
+
+/// The methods of a list that change it, which a table has none of (83.2).
+const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "put"];
+
+/// `font.columns`, as a message names the place a value is read from: a
+/// name, or fields of one.
+fn place_text(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name.clone()),
+        ExprKind::Field { object, name, .. } => Some(format!("{}.{name}", place_text(object)?)),
+        _ => None,
+    }
+}
+
 fn unfixed(ty: Ty) -> Ty {
     match ty {
         Ty::Fixed(item, _) => Ty::List(item),
+        // A table too (83.2): what only reads cannot tell it from a list.
+        Ty::Table(item) => Ty::List(item),
         Ty::Owned(inner) => Ty::Owned(Box::new(unfixed(*inner))),
         Ty::Borrowed(inner) => Ty::Borrowed(Box::new(unfixed(*inner))),
         Ty::Optional(inner) => Ty::Optional(Box::new(unfixed(*inner))),
@@ -13114,17 +14890,169 @@ fn shared(name: &str) -> String {
 
 /// The error for an owned variable used from another function's body.
 /// `top` says it is a `var` at the top of the file: a `let` there could
-/// be reached.
-fn elsewhere(name: &str, top: bool) -> String {
-    let instead = match top {
-        true => ". Or declare it with `let`, if it is never given a new value: every function can look at a `let` \
-                 at the top of the file",
-        false => "",
+/// be reached. `given` says the program gives it a new value somewhere:
+/// then the way out says how to change it where it is (79.1).
+fn elsewhere(name: &str, ty: &Ty, top: bool, given: bool) -> String {
+    let instead = match (top, held(ty), given) {
+        (false, _, _) => String::new(),
+        (true, Held::List | Held::Object | Held::Packed, false) => ". Or declare it with `let`: every function can look at a `let` at the top of the file, \
+                                     and change what it holds"
+            .to_string(),
+        (true, Held::List, true) => format!(
+            ". Or declare it with `let`: it stays the same list for the whole program, and every function can change \
+             what it holds. Where it is given a new list, empty it and fill it: `{name}.clear()`, then `{name}.extend(...)`"
+        ),
+        (true, Held::Object, true) => {
+            ". Or declare it with `let`, and where it is given a new object, change its fields one by one".to_string()
+        }
+        (true, Held::Packed, true) => format!(
+            ". Or declare it with `let`, and where it is given a new object, change its fields one by one, or all at \
+             once: `{name}.set_bytes(other.bytes())`"
+        ),
+        (true, _, _) => ". Or declare it with `let`, if it is never given a new value: every function can look at a `let` \
+                         at the top of the file"
+            .to_string(),
     };
     format!(
         "`{name}` holds an owned value, which belongs to the block that declares it. \
          A function written elsewhere cannot reach it. Pass it to the function: a parameter looks at what it is given{instead}"
     )
+}
+
+/// Does the program name a `set_bytes` of anything? Read from the names
+/// only, before any type is known (decision 79.3).
+/// The module `board` or `time` if it has a member of this name that a
+/// program may use: not those that only library/bench.zeno and
+/// library/tasks.zeno can call.
+fn board_or_time(name: &str) -> Option<&'static str> {
+    MODULE_MEMBERS
+        .iter()
+        .find(|(module, member, _)| {
+            matches!(*module, "board" | "time") && *member == name && !member.starts_with("bench_") && !matches!(*member, "micros" | "sleep_micros")
+        })
+        .map(|(module, _, _)| *module)
+}
+
+/// For a look at an object whose class has no type parameters, no
+/// private field, and only fields that are numbers, `bool` or `str`: the
+/// end of a message, saying that a new object made from its fields is
+/// one that can be kept (85.4). Empty for any other.
+fn made_from_fields(ty: &Ty, name: &str) -> String {
+    let Ty::Instance(class) = ty else { return String::new() };
+    let fields = class.fields.borrow();
+    let plain = |field: &Slot| table_item(&field.ty) || matches!(field.ty, Ty::Str);
+    if class.origin.is_some() || class.interface || !class.private.is_empty() || fields.is_empty() || !fields.iter().all(plain) {
+        return String::new();
+    }
+    let given: Vec<String> = fields.iter().map(|field| format!("{0} = {name}.{0}", field.name)).collect();
+    format!(". A new object made from its fields can be returned or kept: `{}({})`", class.name, given.join(", "))
+}
+
+/// Does the program call `from_bytes` or `set_bytes` with `at =`? Read
+/// from the names only, before any type is known (85.3).
+fn calls_at(program: &Program) -> crate::packed::At {
+    let mut statements = program.statements.clone();
+    let mut at = crate::packed::At::default();
+    ast::visit(&mut statements, &mut |node| {
+        if let ast::Node::Expr(Expr { kind: ExprKind::Call { callee, args }, .. }) = node {
+            if let ExprKind::Field { name, .. } = &callee.kind {
+                if args.iter().any(|arg| arg.name.as_deref() == Some("at")) {
+                    at.reads |= name == "from_bytes";
+                    at.sets |= name == "set_bytes";
+                }
+            }
+        }
+    });
+    at
+}
+
+fn calls_set_bytes(program: &Program) -> bool {
+    let mut statements = program.statements.clone();
+    let mut found = false;
+    ast::visit(&mut statements, &mut |node| {
+        if let ast::Node::Expr(expr) = node {
+            if matches!(&expr.kind, ExprKind::Field { name, .. } if name == "set_bytes") {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+/// What a variable at the top of the file holds, for the words of the
+/// way out: a list, an object, an object of a packed class, or another
+/// kind (a dict, an enum kept in a block).
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    List,
+    Object,
+    Packed,
+    Other,
+}
+
+fn held(ty: &Ty) -> Held {
+    match ty.clone().looked_at() {
+        Ty::List(_) => Held::List,
+        Ty::Instance(class) if class.packed.is_some() => Held::Packed,
+        Ty::Instance(_) => Held::Object,
+        _ => Held::Other,
+    }
+}
+
+/// The error for a function that gives a new list or object to a `let`
+/// at the top of the file, in a build with no collector (79.2), or
+/// nothing for another kind, which keeps the words of a `let`.
+fn stays_the_same(name: &str, ty: &Ty) -> Option<String> {
+    let start = |what: &str| {
+        format!("`{name}` stays the same {what} for the whole program in a build with no collector, so it cannot be given a new one")
+    };
+    match held(ty) {
+        Held::List => Some(format!("{}. Empty it and fill it: `{name}.clear()`, then `{name}.extend(...)`", start("list"))),
+        Held::Object => Some(format!("{}. Change its fields one by one", start("object"))),
+        Held::Packed => Some(format!(
+            "{}. Change its fields one by one, or all at once: `{name}.set_bytes(other.bytes())`",
+            start("object")
+        )),
+        Held::Other => None,
+    }
+}
+
+/// For a value of an enum that is kept in a block because a case of it
+/// carries what is not plain: which case, and what it carries, and that
+/// one that carries only numbers would be copied like a number
+/// (decision 77.4). Nothing for any other value.
+fn why_a_block(ty: &Ty) -> String {
+    let info = match ty {
+        Ty::EnumValue(info) => info,
+        Ty::Optional(inner) | Ty::Owned(inner) => return why_a_block(inner),
+        _ => return String::new(),
+    };
+    if !info.carries || info.plain.get() {
+        return String::new();
+    }
+    let cases = info.cases.borrow();
+    let Some((case, field)) =
+        cases.iter().find_map(|case| case.fields.iter().find(|field| !plain_value(&field.ty)).map(|field| (case, field)))
+    else {
+        return String::new();
+    };
+    format!(
+        ". A value of `{}` is kept in a block of its own because `{}` carries {}. An enum whose cases carry only \
+         numbers, `bool`, quantities and such enums is copied like a number, and every function can give a variable \
+         at the top of the file a new one",
+        ast::shown_name(&info.name),
+        ast::shown_name(&case.name),
+        article(&field.ty),
+    )
+}
+
+/// `a str`, `a list[int]`, `an Item`: a type with its article, for a message.
+fn article(ty: &Ty) -> String {
+    let written = ty.to_string();
+    match written.chars().next() {
+        Some(first) if "aeiouAEIOU".contains(first) => format!("an `{written}`"),
+        _ => format!("a `{written}`"),
+    }
 }
 
 /// What the checker keeps about a class, before its fields are worked out.
@@ -13244,7 +15172,7 @@ mod tests {
     #[test]
     fn a_value_of_the_board_has_the_names_of_its_row_and_no_others() {
         use super::{value_member, value_row, Ty, VALUE_MEMBERS};
-        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Timer, Ty::Element];
+        let values = [Ty::Pin, Ty::Register(crate::ints::width("u32").unwrap()), Ty::InputPin, Ty::PwmPin, Ty::Interrupt, Ty::Ticker, Ty::AnalogPin, Ty::Serial, Ty::Storage, Ty::Watchdog, Ty::I2C, Ty::SPI, Ty::Timer, Ty::Element];
         assert_eq!(values.len(), VALUE_MEMBERS.len());
         let names: Vec<&str> = VALUE_MEMBERS.iter().flat_map(|(_, methods, fields, _)| methods.iter().chain(fields.iter()).copied()).collect();
         for value in &values {
@@ -13390,9 +15318,239 @@ try {
         }
     }
 
+    /// `table[T]` (decision 83.2): made only as a `const` at the top of
+    /// a file, written out; read as a list; changed nowhere; given only
+    /// where a table or a reading built-in is wanted.
+    #[test]
+    fn a_table_is_made_read_and_never_changed() {
+        let t = "const t: table[u8] = [1, 2, 3]\n";
+        ok(&format!(
+            "{t}class Font {{\n    columns: table[u8]\n}}\nfunction first(x: table[u8]) -> int {{\n    return x[0]\n}}\n\
+             function same() -> table[u8] {{\n    return t\n}}\nlet f = Font(columns=t)\nvar v: table[u8] = same()\nv = f.columns\n\
+             const A = 3\nconst more: table[int] = [A, A * 2 + 1, -1, 1 << 40]\nconst g: table[float] = [0.5]\nconst b: table[bool] = [true]\n\
+             print(first(t), len(t), sum(t), 2 in t, t.find(3), t == [1, 2, 3], t.slice(1), t + [4], t.map(function(n: int) -> int {{ return n * 2 }}), more, g, b)\n"
+        ));
+        let changed = "`t` is a table: it is written into the program, and nobody may change it. For a list that can change, take a copy: `var mine = t.slice(0)`";
+        for change in ["t[0] = 5", "t.append(4)", "t.extend([4])", "let p = t.pop()", "t.insert(0, 4)", "t.clear()", "t.sort()", "t.reverse()", "let r = t.reverse"] {
+            assert_eq!(error(&format!("{t}{change}\n")), changed, "{change}");
+        }
+        assert_eq!(error(&format!("{t}var v: table[u8] = t\nv += [1]\n")), changed.replace("`t`", "`v`").replace("t.slice", "v.slice"));
+        assert_eq!(
+            error(&format!("{t}class F {{\n    c: table[u8]\n}}\nlet f = F(c=t)\nf.c[0] = 1\n")),
+            "`f.c` is a table: it is written into the program, and nobody may change it. For a list that can change, take a copy: `var mine = f.c.slice(0)`"
+        );
+        assert_eq!(
+            error(&format!("{t}function fill(xs: list[u8]) {{\n    xs[0] = 1\n}}\nfill(t)\n")),
+            "`t` is a table, which nobody may change, and `fill` takes a list[u8], which it may change. Give it a copy, `t.slice(0)`, or let `fill` take a `table[u8]`"
+        );
+        assert!(error(&format!("{t}function f(x: table[u8]) -> int {{\n    return x[0]\n}}\nprint(f([1, 2]))\n")).ends_with(
+            "A list never becomes a table: a table is written out, item by item, in a `const` at the top of a file, as in `const name: table[u8] = [...]`"
+        ));
+        assert!(error(&format!("{t}let xs: list[u8] = t\n")).starts_with("`xs` should be list[u8], but this is table[u8]. A table is written into the program"));
+        assert_eq!(error("let x: table[u8] = [1, 2]\n"), "a table is a `const`, which is made once, when the program is built: `const x: table[u8] = [...]`");
+        assert_eq!(
+            error("function g() {\n    const y: table[u8] = [1]\n}\n"),
+            "a table is written at the top of a file, where it is made once, when the program is built: `const y: table[u8] = [...]`"
+        );
+        assert_eq!(error("let xs: list[u8] = [1]\nconst z: table[u8] = xs\n"), "a table is written out, item by item: `const z: table[u8] = [...]`");
+        assert!(error("let a = 5\nconst z: table[int] = [a, 1]\n").starts_with("this is only known when the program runs"));
+        // What fails as the program runs fails as it is checked, in its
+        // words; what another language works out in other bits is refused.
+        assert_eq!(
+            error("const A = 0x80\nconst z: table[int] = [A << 60]\n"),
+            "working this item out raises OverflowError: the result is too big for an int"
+        );
+        assert_eq!(error("const z: table[int] = [1, 7 // 0]\n"), "working this item out raises ZeroDivisionError: division by zero");
+        assert!(error("const z: table[float] = [2.0 ** 0.5]\n").starts_with("`**` with a float comes out in other last bits"));
+        assert!(error("const R = 7.5 % 2.0\nconst z: table[float] = [R]\n").starts_with("`%` with a float comes out in other last bits"));
+        // What 13.4 lets a `const` be written from, an item takes.
+        assert_eq!(
+            errors("import math\nconst N = 4\nconst H = 7 // 2\nconst T = 1.5 * 2.0\n\
+                   const w: table[int] = [7 // 2, -7 % 3, 2 ** 10, ~5, int(2.5), H, N * N, u8(N + 1)]\n\
+                   const r: table[float] = [1.5 + 1.0, 7 / 2, math.pi, 2 * math.e, T, float(N)]\n\
+                   const b: table[bool] = [not true, N > 3, 1 < N < 3, true and false]\n\
+                   const u: table[u64] = [u64(1), u64(N) << 61]\n\
+                   print(w, r, b, u)\n"),
+            Vec::<String>::new()
+        );
+        // One mistake, one message.
+        let all = |source: &str| -> Vec<String> {
+            let program = parser::parse(lexer::lex(source).unwrap()).unwrap();
+            let (_, errors, _) = super::checked(program, super::Rules::default());
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        let said = all("var n = 2\nconst t: table[u8] = [1, n, 3]\n");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("this is only known when the program runs"), "{said:?}");
+        assert_eq!(all(&format!("{t}let x = [t, t]\nlet y = [t]\n")), [super::NOT_IN_ANOTHER]);
+        assert_eq!(all(&format!("{t}function f() -> list[table[u8]] {{\n    return [t]\n}}\n")), [super::NOT_IN_ANOTHER]);
+        assert_eq!(error("const z: table[u8] = [300]\n"), "300 does not fit in a u8 (0 to 255)");
+        assert_eq!(error(&format!("{t}print(t[5])\n")), "5 is outside a table of 3 items, whose positions are 0 to 2");
+        assert!(error("const z: table[str] = [\"a\"]\n").starts_with("a table holds numbers or bools"));
+        for place in ["let z: list[table[u8]] = []\n", "function h(x: table[u8] or none) {\n}\n", "let xs = [t]\n", "let d = [\"a\": t]\n", "enum E {\n    A(x: table[u8])\n}\n"] {
+            assert_eq!(error(&format!("{t}{place}")), super::NOT_IN_ANOTHER, "{place}");
+        }
+        // A type of the program's own called `table` comes first.
+        ok("class table {\n    x: int\n}\nlet q: table = table(x=1)\nprint(q.x)\n");
+    }
+
+    /// The small rows of part M (83.8): a hint at a table, at the type of
+    /// a list written out, and a mode given twice.
+    #[test]
+    fn the_messages_of_part_m() {
+        let one_owner = |source: &str| -> Vec<String> {
+            let program = crate::modules::testing::built(source);
+            let (errors, _) = super::check_by(&program, crate::emit_c::Build::NoCollector.rules());
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        let said = one_owner("let small: list[u8] = [1, 2]\nclass Font {\n    columns: list[u8]\n}\nfunction make() -> Font {\n    return Font(columns=small)\n}\nprint(make().columns)\n");
+        assert!(said[0].ends_with("or make it a table, which anybody may keep: `const small: table[u8] = [...]`"), "{said:?}");
+        assert_eq!(
+            error("from board import spi\nlet x = 5\nlet bus = spi(0, 1 MHz)\nlet frame = [0xFF, x]\nbus.write(frame)\n"),
+            "the bytes given to `write` should be list[u8], but this is list[int]. Say what `frame` is: `let frame: list[u8] = [...]`"
+        );
+        assert_eq!(
+            error("from board import spi\nlet bus = spi(0, 1 MHz, mode=1, mode=2)\n"),
+            "`spi` was given `mode` twice. Give it once, last, as in `spi(0, 1 MHz, mode = 3)`"
+        );
+        // A function of the library cannot be changed to take a table.
+        let program = crate::modules::testing::built("import bench\nconst t: table[u8] = [1, 2]\nbench.i2c_device(0, 0x48, t)\n");
+        let (errors, _) = super::check_by(&program, super::Rules::default());
+        assert_eq!(
+            errors[0].message,
+            "`t` is a table, which nobody may change, and `bench.i2c_device` takes a list[u8], which it may change. Give it a copy, `t.slice(0)`"
+        );
+    }
+
+    /// A list written out for a built-in's bytes, or for `extend` on a
+    /// list of a sized kind, is told what it is a list of, as one
+    /// written for a parameter is (84.1). One that does not fit is
+    /// refused at the item, once.
+    #[test]
+    fn a_list_written_for_a_builtin_is_a_list_of_its_kind() {
+        let start = "from board import i2c, spi, serial, storage\nimport files\nfunction digits(n: int) -> u8 {\n    return u8(n % 10)\n}\nlet b: u8 = 7\nlet x = 5\nlet bus = i2c(0, 100 kHz)\nlet s = spi(0, 1 MHz)\nlet port = serial(0, 9600 baud)\nlet memory = storage(8)\nvar out: list[u8] = []\n";
+        for call in [
+            "bus.write(0x68, [0, digits(3)])",
+            "print(bus.write_read(0x68, [b, 1], 2))",
+            "print(s.transfer([0xFF, u8(x), b]))",
+            "s.write([b])",
+            "port.write_bytes([65, b])",
+            "memory.write(0, [1, b])",
+            "files.write_bytes(\"x.bin\", [b, digits(4)])",
+            "out.extend([0, b, digits(x)])",
+        ] {
+            ok(&format!("{start}{call}\n"));
+        }
+        for call in ["bus.write(0x68, [0, x])", "s.write([x])", "port.write_bytes([x])", "memory.write(0, [x])", "files.write_bytes(\"x.bin\", [x])", "out.extend([x])"] {
+            let said = errors(&format!("{start}{call}\n"));
+            assert_eq!(said, ["this is a list of u8 here, but this item is int"], "{call}");
+        }
+        // A list of ints in a name stays one: say what it is.
+        assert!(error(&format!("{start}let ys = [0, x]\nbus.write(0x68, ys)\n")).ends_with("Say what `ys` is: `let ys: list[u8] = [...]`"));
+    }
+
+    /// Only made and library code may mark a parameter `read_only[u8]`,
+    /// and the checker proves that such a function only reads (83.6):
+    /// inside, the parameter is a table.
+    #[test]
+    fn a_parameter_marked_read_only_is_proved_to_read_only() {
+        assert_eq!(error("function f(b: read_only[u8]) -> int {\n    return b[0]\n}\n"), "`read_only` does not take types in `[ ]`");
+        let made = |body: &str| -> Vec<String> {
+            let source = format!("function f(b: read_only[u8]) -> list[u8] {{\n{body}\n}}\nconst t: table[u8] = [1, 2]\nprint(f(t), f([3]))\n");
+            let mut program = parser::parse(lexer::lex(&source).unwrap()).unwrap();
+            if let crate::ast::StmtKind::Function(function) = &mut program.statements[0].kind {
+                std::sync::Arc::make_mut(function).span.col = crate::packed::PAST_ANY_LINE + 1;
+            }
+            let (_, errors, _) = super::checked(program, super::Rules::default());
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        assert_eq!(made("    print(len(b), b[0], b.find(1))\n    return b.slice(0)"), Vec::<String>::new());
+        for body in [
+            "    b[0] = 1\n    return []",
+            "    b.append(1)\n    return []",
+            "    return b",
+            "    let kept: list[u8] = b\n    return []",
+            "    let keep = function(x: list[u8]) -> int { return x[0] }\n    print(keep(b))\n    return []",
+            "    let all = [b]\n    return []",
+        ] {
+            assert_eq!(made(body).len(), 1, "{body}: {:?}", made(body));
+        }
+    }
+
     /// The messages the checker gives for a program.
     fn errors(source: &str) -> Vec<String> {
         check(source, false)
+    }
+
+    /// A list written out that is told what it holds says once that an
+    /// item does not fit, at the item: for a parameter, a built-in's
+    /// bytes, `put` and a `let` (85.2).
+    #[test]
+    fn an_item_that_does_not_fit_is_said_once() {
+        let start = "from board import i2c\nfunction f(b: list[u8]) {\n    print(b)\n}\nlet bus = i2c(0, 100 kHz)\nvar xs: list[u8] = [0, 0]\n";
+        for line in ["f([1, 300])", "bus.write(1, [2, 300])", "xs.put(0, [1, 300])", "xs.extend([1, 300])", "let g: list[u8] = [1, 300]"] {
+            assert_eq!(error(&format!("{start}{line}\n")), "300 does not fit in a u8 (0 to 255)", "{line}");
+        }
+    }
+
+    /// `from_bytes` and `set_bytes` with `at =` (85.3): each mistake is
+    /// one message, in its own words, and `at` stays a name a program
+    /// may use.
+    #[test]
+    fn where_from_bytes_begins_is_given_by_name() {
+        let start = "packed class P low first {\n    a: u8\n    b: u8\n}\nlet raw: list[u8] = [1, 2, 3]\nlet words = [\"a\"]\n";
+        for (line, said) in [
+            ("let p = P.from_bytes(raw, 1)", "where in the list `from_bytes` begins is given by name, as in `P.from_bytes(bytes, at = 4)`: a second number alone would not say what it is"),
+            ("let p = P.from_bytes(raw, start = 1)", "`from_bytes` does not take a named argument `start`. Its one named argument is `at`, as in `P.from_bytes(bytes, at = 4)`"),
+            ("let p = P.from_bytes(at = 1, raw)", "`from_bytes` with `at` takes the bytes and then `at`, as in `P.from_bytes(bytes, at = 4)`"),
+            ("let p = P.from_bytes(raw, at = \"x\")", "the `at` of `from_bytes` should be int, but this is str"),
+            ("let p = P.from_bytes(words, at = 0)", "the bytes given to `from_bytes` should be list[u8], but this is list[str]"),
+            ("var p = P(a = 1, b = 2)\nprint(p.set_bytes(raw, 1))", "where in the list `set_bytes` begins is given by name, as in `x.set_bytes(bytes, at = 4)`: a second number alone would not say what it is"),
+        ] {
+            assert_eq!(error(&format!("{start}{line}\n")), said, "{line}");
+        }
+        let own = "packed class Q low first {\n    a: u8\n    function set_bytes(self, bytes: list[u8]) -> bool {\n        return false\n    }\n}\n\
+                   var q = Q(a = 1)\nprint(q.set_bytes([1, 2], at = 1))\n";
+        assert_eq!(error(own), "`Q` has a `set_bytes` of its own, which takes no `at`");
+        ok(&format!("{start}let at = 1\nlet p = P.from_bytes(raw, at = at)\nprint(p is none, at)\n"));
+        ok(&format!("{start}const t: table[u8] = [1, 2, 3]\nprint(P.from_bytes(t, at = 1) is none)\n"));
+    }
+
+    /// A list of a fixed length given a list whose length is known only
+    /// when the program runs, and a look at a loop's item kept: each
+    /// message names the way that is taken, where there is one (85.4).
+    #[test]
+    fn a_message_names_put_and_a_new_object_where_they_are_taken() {
+        assert_eq!(
+            error("function named(bytes: list[u8]) {\n    let n: list[u8, 4] = bytes\n    print(n)\n}\n"),
+            "`n` should be list[u8, 4], but this is list[u8]. A list[u8, 4] always has 4 items, and how many this one \
+             has is only known when the program runs. Write the 4 items, or `[0] * 4` and then copy the items into it \
+             with `.put(0, items)`"
+        );
+        ok("function named(bytes: list[u8]) {\n    var n: list[u8, 4] = [0] * 4\n    n.put(0, bytes.slice(0, 4))\n    print(n)\n}\n");
+        // A list of str has no `put`, so its message is as it was.
+        assert!(!error("function named(words: list[str]) {\n    let n: list[str, 2] = words\n    print(n)\n}\n").contains("put"));
+        let file = "class File {\n    name: str\n    size: int\n    first: u16\n}\n";
+        let find = "function find(files: list[File], name: str) -> File or none {\n    for file in files {\n        \
+                    if file.name == name {\n            return RETURNED\n        }\n    }\n    return none\n}\n";
+        assert_eq!(
+            one_owner_error(&format!("{file}{}", find.replace("RETURNED", "file"))),
+            "`file` is a look at an item of the list that the loop is walking. The list owns the item, so it cannot be \
+             kept, returned or given away. Use it here, or pass it to a parameter that looks. A new object made from its \
+             fields can be returned or kept: `File(name = file.name, size = file.size, first = file.first)`"
+        );
+        one_owner_ok(&format!("{file}{}", find.replace("RETURNED", "File(name = file.name, size = file.size, first = file.first)")));
+        // A field that is a list, a type parameter, a private field: the
+        // message stays as it was.
+        for class in [
+            "class File {\n    name: str\n    blocks: list[int]\n}\n",
+            "class File[T] {\n    name: T\n}\n",
+            "class File {\n    private name: str\n    function named(self) -> str {\n        return self.name\n    }\n}\n",
+        ] {
+            let find = find.replace("file.name == name", "true").replace("File or none", if class.contains("[T]") { "File[str] or none" } else { "File or none" }).replace("list[File]", if class.contains("[T]") { "list[File[str]]" } else { "list[File]" });
+            let said = one_owner_error(&format!("{class}{}", find.replace("RETURNED", "file")));
+            assert!(said.ends_with("Use it here, or pass it to a parameter that looks"), "{said}");
+        }
     }
 
     /// The single message expected from a program with one mistake.
@@ -13440,6 +15598,43 @@ try {
         let wrong = parser::parse(lexer::lex("var count: u8 = 250\ncount += 5\nprint(nothing)").unwrap()).unwrap();
         let (back, errors, _) = super::checked(wrong.clone(), super::Rules::default());
         assert_eq!((back, errors.len()), (wrong, 1));
+    }
+
+    /// `text.bytes()` is a new list[u8], and `str.from_bytes` takes a list
+    /// or a table of bytes and gives `str or none` (84.3).
+    #[test]
+    fn text_has_bytes_and_bytes_make_text() {
+        ok("let b: list[u8] = \"é\".bytes()\nconst t: table[u8] = [65]\nlet x: u8 = 66\nlet s: str or none = str.from_bytes(t)\nlet u = str.from_bytes([x, 67])\nif u is not none {\n    print(u.upper())\n}\nprint(b, s)\n");
+        assert!(error("let u: str = str.from_bytes([65])\n").starts_with("`u` should be str, but this is str or none"));
+        assert_eq!(error("let x = 300\nprint(str.from_bytes([x]))\n"), "this is a list of u8 here, but this item is int");
+        assert!(error("print(str.from_bytes(\"A\"))\n").starts_with("the bytes given to `str.from_bytes` should be list[u8], but this is str"));
+        assert!(error("print(\"A\".bytes(1))\n").contains("`bytes`"));
+    }
+
+    /// An int seen to fit an unsigned sized number goes where one is
+    /// wanted, put in its conversion; the program is checked again with
+    /// it, and nothing is said the second time (84.4).
+    #[test]
+    fn an_int_seen_to_fit_goes_where_an_unsigned_number_is_wanted() {
+        let source = "const mask = 0x0F\nfunction put(b: u8) {\n    print(b)\n}\nfunction low(x: int) -> u8 {\n    return x & 0xFF\n}\n\
+                      let x = 300\nlet y: u8 = 5\nlet bytes: list[u8] = [1, 2, 250]\nput(x & 0xFF)\nlet z: u8 = y | 3\nvar w: u8 = 0\n\
+                      w = (x & 0xFF) >> 4\nlet q: u8 = x % 256\nlet r: u4 = x & mask\nlet s: u8 = bytes[2] & x\n\
+                      let t: u8 = (y >> 1) ^ (bytes[0] | 0x80)\nlet n: u8 or none = x & 0x7F\nvar acc: list[u8] = []\nacc.append(x & 0xFF)\n\
+                      print(z, q, r, s, t, n, low(-1), w, acc)\n";
+        let program = parser::parse(lexer::lex(source).unwrap()).unwrap();
+        let (program, said, _) = super::checked(program, super::Rules { strict: true, ..super::Rules::default() });
+        assert!(said.is_empty(), "{:?}", said[0].message);
+        let printed = crate::printer::print(&program);
+        for long in ["return u8((x & 255))", "put(u8((x & 255)))", "u8((y | 3))", "u8(((x & 255) >> 4))", "u8((x % 256))", "u4((x & mask))", "u8((bytes[2] & x))"] {
+            assert!(printed.contains(long), "{long} in {printed}");
+        }
+        // Not seen to fit: a side not known, a signed kind, too big, a
+        // `%` by a value.
+        for wrong in ["let a: u8 = x | 3", "let b: i8 = x & 0x7F", "let c: u8 = x & 0x1FF", "let d: u8 = x >> 4", "let e: u8 = x % 257", "let k = 2\nlet f: u8 = x % k", "let g: u8 = x & -1"] {
+            let said = errors(&format!("let x = 300\n{wrong}\n"));
+            assert_eq!(said.len(), 1, "{wrong}: {said:?}");
+            assert!(said[0].ends_with("but this is int. Convert it with `u8(...)`, which checks that it fits") || said[0].contains("i8"), "{wrong}: {said:?}");
+        }
     }
 
     #[test]
@@ -13801,6 +15996,19 @@ try {
     #[test]
     fn names_must_exist() {
         assert_eq!(error("print(missing)"), "`missing` is not defined");
+        assert_eq!(
+            error("print(clamp(3, 0, 2))"),
+            "`clamp` is not defined. The module `math` has one: `import math`, then write `math.clamp`"
+        );
+        assert_eq!(
+            error("import math\nprint(clamp(3, 0, 2))"),
+            "`clamp` is not defined. The module `math` has one: write `math.clamp`"
+        );
+        // So do `board` and `time`, for their own names and none of the
+        // bench's (81.6).
+        assert_eq!(error("let p = pin(3)"), "`pin` is not defined. The module `board` has one: `import board`, then write `board.pin`");
+        assert_eq!(error("import time\nprint(now())"), "`now` is not defined. The module `time` has one: write `time.now`");
+        assert_eq!(error("bench_reset()"), "`bench_reset` is not defined");
         assert_eq!(error("x = 1"), "`x` is not declared. Create it with `let` or `var` first");
         assert_eq!(error("let x = 1\nlet x = 2"), "`x` is already declared in this block");
         assert_eq!(error("if true {\n let inner = 1\n}\nprint(inner)"), "`inner` is not defined");
@@ -14112,7 +16320,7 @@ try {
         ok("let a: list[int or none] = [none]\nlet b = [1] + a\nvar c = []\nc += [1]\nlet d = [1, \"x\"] + [2]\nprint(b, c, d)");
         assert_eq!(
             error("import radio"),
-            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `order`"
+            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench` and `order`"
         );
         assert_eq!(error("from math import nope"), "module `math` has no `nope`");
         // A name of the part of `math` that is written in Zeno, which
@@ -14951,7 +17159,7 @@ try {
         );
         assert_eq!(
             error("from board import serial\nserial(1, 9600 baud).on()"),
-            "a Serial has no `on`. It has `write(text)`, `write_bytes(bytes)`, `read_byte()`, `has_byte()` and `number`"
+            "a Serial has no `on`. It has `write(text)`, `write_bytes(bytes)`, `read_byte()`, `has_byte()`, `ended()` and `number`"
         );
         assert_eq!(error("from board import serial\nserial(1, 9600 baud).write(65)"), "the text given to `write` should be str, but this is int");
         assert_eq!(
@@ -14969,6 +17177,11 @@ try {
     #[test]
     fn the_clock_is_checked() {
         ok("from time import sleep, now\nlet start: ms = now()\nsleep(1 s)\nsleep(2 min)\nlet took: ms = now() - start");
+        // A program's own parameter in ms still wants ms (1.15).
+        assert_eq!(
+            error("function f(t: ms) {\n}\nf(1 s)"),
+            "`t` of `f` should be a quantity in ms, but this is a quantity in s. Convert it with `.ms`"
+        );
         assert_eq!(error("from time import sleep\nsleep(3 V)"), "`sleep` needs a time with a unit, such as `500 ms`, but this is a quantity in V");
         assert_eq!(error("from time import now\nnow(1)"), "`now` takes 0 arguments, but 1 was given");
         assert_eq!(error("from time import now\nlet t: s = now()"), "`t` should be a quantity in s, but this is a quantity in ms. Convert it with `.s`");
@@ -15478,6 +17691,11 @@ function total(xs: owned list[int]) -> int { return len(xs) }
 
     #[test]
     fn a_value_that_is_only_looked_at_cannot_be_kept() {
+        // A list says how to keep a copy of it.
+        assert_eq!(
+            one_owner_error("function keep(body: list[u8]) -> list[u8] {\n var out = body\n out.append(1)\n return out\n}"),
+            "`body` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: `body.slice(0, len(body))`"
+        );
         assert_eq!(
             owned_error("function keep(p: Packet) -> Packet { return p }"),
             "`p` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over"
@@ -15514,8 +17732,11 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         );
         assert_eq!(
             owned_error("function reset(p: Packet) { p.data = [] }"),
-            "only the owner can replace what `data` holds: somebody else may have been lent it. Here `p` only looks at it"
+            "only the owner can replace what `data` holds: somebody else may have been lent it. Here `p` only looks at it. \
+             `p.data.put(0, items)` gives its items new values where it is"
         );
+        // That way is taken (85.4).
+        owned_ok("function reset(p: Packet) { p.data.put(0, [1]) }");
         owned_ok("let p = make()\np.data = [5, 6]\nprint(p)");
     }
 
@@ -15576,7 +17797,10 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             owned_error("function outer() -> int {\n let p = make()\n function peek() -> int { return p.id }\n return peek()\n}"),
             format!("`p` {elsewhere}")
         );
-        assert_eq!(owned_error("var p = make()\nfunction swap() { p = make() }"), format!("`p` {elsewhere}"));
+        assert_eq!(
+            owned_error("var p = make()\nfunction swap() { p = make() }"),
+            format!("`p` {elsewhere}. Or declare it with `let`, and where it is given a new object, change its fields one by one")
+        );
         // A `let` at the top of the file is the exception: it is there
         // until the program ends, so every function may look at it.
         owned_ok("let p = make()\nfunction peek() -> int { return p.id }\nprint(peek())");
@@ -15589,6 +17813,42 @@ function total(xs: owned list[int]) -> int { return len(xs) }
              If it is a parameter, write `take` in front of its type to take the value over"
         );
         owned_ok("function f(p: take Packet) -> function() -> int {\n return function() -> int { return p.id }\n}");
+    }
+
+    #[test]
+    fn an_enum_that_carries_only_numbers_is_copied_like_a_number() {
+        // Every function may give a variable at the top of the file a new
+        // value of it, a task may keep one, and with one owner it is
+        // never given away (decision 77.3).
+        const STATE: &str = "enum Reading {\n Quiet\n Volts(v: V, at: ms)\n}\n\
+                             enum State {\n Off\n Ramp(step: int)\n Fault(code: u8, last: Reading)\n}\n";
+        one_owner_ok(&format!(
+            "{STATE}var state = State.Off\nfunction step() {{ state = Fault(1, Volts(3 V, 2 ms)) }}\n\
+             step()\nlet a = state\nlet b = state\nprint(a, b, a == b)"
+        ));
+        // A `bool` is carried as a number is.
+        one_owner_ok(
+            "enum State {\n Off\n On(a: bool)\n}\nvar state = State.Off\nfunction set(s: State) { state = s }\nset(On(true))\nprint(state)",
+        );
+        // One whose case carries text is kept in a block of its own, and
+        // the message says which case makes it one.
+        let error = one_owner_error(
+            "enum State {\n Off\n Fault(why: str)\n}\nvar state = State.Off\nfunction step() { state = Fault(\"hot\") }\nstep()",
+        );
+        assert!(
+            error.ends_with(
+                ". A value of `State` is kept in a block of its own because `Fault` carries a `str`. An enum whose \
+                 cases carry only numbers, `bool`, quantities and such enums is copied like a number, and every \
+                 function can give a variable at the top of the file a new one"
+            ),
+            "{error}"
+        );
+        // An enum that reaches itself stays a block, however plain its
+        // other fields are.
+        let error = one_owner_error(
+            "enum Chain {\n End\n Link(n: int, next: Chain)\n}\nvar c = Chain.End\nfunction grow() { c = Link(1, End) }\ngrow()",
+        );
+        assert!(error.contains("because `Link` carries a `Chain`"), "{error}");
     }
 
     #[test]
@@ -15960,6 +18220,83 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         found.remove(0)
     }
 
+    /// A variable at the top of the file that functions reach, with no
+    /// collector, is one error with a count of the other places, and not
+    /// one for each place (79.1). The words fit what it holds.
+    #[test]
+    fn a_top_variable_reached_from_functions_is_one_error_with_a_count() {
+        let source = "var readings: list[int] = []\nfunction add(x: int) {\n    readings.append(x)\n}\n\
+                      function total() -> int {\n    print(len(readings))\n    return readings[0]\n}\nadd(1)\nprint(total())\n";
+        let found = one_owner_error(source);
+        assert!(found.starts_with("`readings` holds an owned value"), "{found}");
+        assert!(found.contains("Pass it to the function: "), "{found}");
+        assert!(found.contains("Or declare it with `let`: every function can look at a `let` at the top of the file"), "{found}");
+        assert!(found.ends_with(" (and 2 more places)"), "{found}");
+        // Two names, two errors, in the order of their lines.
+        let two = "var a: list[int] = []\nvar b: list[int] = []\nfunction f() {\n    b.append(1)\n    a.append(1)\n}\nf()\n";
+        let found = one_owner(two);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with("`b`") && found[1].starts_with("`a`"), "{found:?}");
+        assert!(!found[0].contains("more place"), "{found:?}");
+        // Given a new list at the top: empty it and fill it.
+        let given = "var xs: list[int] = []\nxs = [1]\nfunction f() {\n    xs.append(1)\n}\nf()\n";
+        let found = one_owner_error(given);
+        assert!(found.contains("Where it is given a new list, empty it and fill it: `xs.clear()`, then `xs.extend(...)`"), "{found}");
+        // An object given a new one, and a packed object.
+        let class = "class P {\n    x: int\n}\nvar p = P(x = 1)\np = P(x = 2)\nfunction f() {\n    print(p.x)\n}\nf()\n";
+        let found = one_owner_error(class);
+        assert!(found.ends_with("Or declare it with `let`, and where it is given a new object, change its fields one by one"), "{found}");
+        let packed = class.replace("class P {", "packed class P high first {").replace("x: int", "x: u8").replace("P(x = 1)", "P(x = u8(1))").replace("P(x = 2)", "P(x = u8(2))");
+        let found = one_owner_error(&packed);
+        assert!(found.ends_with("change its fields one by one, or all at once: `p.set_bytes(other.bytes())`"), "{found}");
+    }
+
+    /// With no collector, a function that gives a list or an object at
+    /// the top of the file a new one is told what to do instead (79.2).
+    #[test]
+    fn a_top_let_given_a_new_value_in_a_function_says_what_to_do() {
+        let source = "let readings: list[int] = [1]\nfunction reset() {\n    readings = []\n}\nreset()\n";
+        assert_eq!(
+            one_owner_error(source),
+            "`readings` stays the same list for the whole program in a build with no collector, so it cannot be given a new \
+             one. Empty it and fill it: `readings.clear()`, then `readings.extend(...)`"
+        );
+        let class = "class P {\n    x: int\n}\nlet p = P(x = 1)\nfunction f() {\n    p = P(x = 2)\n}\nf()\n";
+        assert!(one_owner_error(class).ends_with("Change its fields one by one"));
+        // With a collector, today's words.
+        assert!(error(source).contains("Declare it with `var`"), "{}", error(source));
+    }
+
+    /// `xs.extend(ys)` is refused wherever its loop could not stand, with
+    /// words that say what it may be (79.4).
+    #[test]
+    fn extend_is_refused_where_its_loop_could_not_stand() {
+        assert_eq!(error("var xs = [1]\nlet n = xs.extend([2])\n"), "`extend` gives nothing back: write it on a line of its own, as in `xs.extend(ys)`");
+        let place = "`extend` adds to a list that has a name: a variable, a field of one, as in `settings.rows`, or an item of \
+                     one at a position that is a name or a number, as in `rows[i]`. Give this list a name first";
+        assert_eq!(error("function rows() -> list[int] { return [1] }\nrows().extend([3])\n"), place);
+        assert_eq!(error("var grid = [[1]]\ngrid[0 + 0].extend([1])\n"), place);
+        assert_eq!(
+            error("var f: list[int, 3] = [1, 2, 3]\nf.extend([4])\n"),
+            "`extend` would change how many items this list has, and a list of a fixed length always has 3. Give an item a new value instead, as in `list[0] = 7`"
+        );
+        assert_eq!(error("var xs = [1]\nxs.extend([\"a\"])\n"), "the list given to `extend` should be list[int], but this is list[str]");
+        assert_eq!(
+            error("function len(x: list[int]) -> int { return 0 }\nvar xs = [1]\nxs.extend(xs)\n"),
+            "`extend` is a loop over Zeno's `len` and `range`, and this program has its own of one of them. Write the loop with `append`"
+        );
+        // A list written out needs no loop.
+        assert_eq!(errors("function len(x: list[int]) -> int { return 0 }\nvar xs = [1]\nxs.extend([2])\n"), Vec::<String>::new());
+        assert_eq!(
+            one_owner_error("var ls = [[1]]\nls.extend([[2]])\n"),
+            "`extend` would put each item of the list it is given in a second list, and each has one owner. Move the items across one at a time with `pop()` and `append`"
+        );
+        // Each place it may add to.
+        let fine = "class B {\n    rows: list[list[int]]\n}\nlet b = B(rows = [[1], [2]])\nvar i = 1\nvar xs = [1]\n\
+                    xs.extend(xs)\nb.rows[i].extend([7])\nb.rows[0].extend(b.rows[1])\nlet bytes: list[u8] = []\nbytes.extend([1, 2])\n";
+        assert_eq!(errors(fine), Vec::<String>::new());
+    }
+
     #[test]
     fn with_one_owner_a_list_and_an_object_need_no_word() {
         const POINT: &str = "class Point {\n x: int\n y: int\n}\n\
@@ -16031,7 +18368,10 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         // (decision 56.11): this `same` returns what it only looks at.
         let looks = "`x` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
                      If it is a parameter, write `take` in front of its type to take the value over";
-        assert_eq!(error("function same[T](x: T) -> T { return x }\nlet xs = same([1, 2])"), looks);
+        assert_eq!(
+            error("function same[T](x: T) -> T { return x }\nlet xs = same([1, 2])"),
+            format!("{looks}, or keep a copy: `x.slice(0, len(x))`")
+        );
         assert_eq!(error("function same[T](x: T) -> T { return x }\nlet p = same(Point(1, 2))"), looks);
         ok("function same[T](x: take T) -> T { return x }\nlet xs = same([1, 2])\nlet p = same(Point(1, 2))\nprint(xs, p.x)");
     }
@@ -16231,7 +18571,8 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             error("var xs = [1, 2]\nprint(apply(function(n: int) -> int { return n + send(xs) }, 1))"),
             "`xs` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over"
+             If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
+             `xs.slice(0, len(xs))`, or make it a table, which anybody may keep: `const xs: table[int] = [...]`"
         );
         // A function of the program still cannot reach a `var`.
         assert_eq!(
@@ -16341,7 +18682,8 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             one_owner_error(&format!("{TABLE}function all() -> list[int] {{ return table }}")),
             "`table` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over"
+             If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
+             `table.slice(0, len(table))`, or make it a table, which anybody may keep: `const table: table[int] = [...]`"
         );
         assert_eq!(
             one_owner_error(&format!("{TABLE}function last() -> Task {{ return tasks.pop() }}")),
@@ -16353,7 +18695,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             one_owner_error("var table = [1, 2]\nfunction first() -> int { return table[0] }"),
             "`table` holds an owned value, which belongs to the block that declares it. A function written \
              elsewhere cannot reach it. Pass it to the function: a parameter looks at what it is given. Or declare \
-             it with `let`, if it is never given a new value: every function can look at a `let` at the top of the file"
+             it with `let`: every function can look at a `let` at the top of the file, and change what it holds"
         );
         // The same holds for an `owned` value where there is a collector.
         owned_ok("let window: owned list[int] = [1, 2]\nfunction first() -> int { return window[0] }\nprint(first())");

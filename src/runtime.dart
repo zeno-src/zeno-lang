@@ -415,6 +415,24 @@ class Z {
   }
 
   // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+  // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+  // where `files.read` would say they are not text (84.3).
+  static Object? b_str__from_bytes(List<Object?> args, int line) {
+    arity("str.from_bytes", args, 1, 1, line);
+    final items = args[0];
+    if (items is! List<Object?>) wrongType("str.from_bytes", "a list[u8]", items, line);
+    final data = Uint8List(items.length);
+    for (var i = 0; i < data.length; i++) {
+      final n = items[i];
+      if (n is! int) wrongType("str.from_bytes", "a list[u8]", n, line);
+      if (n < 0 || n > 255) raiseError("ValueError", n.toString() + " is not a byte: a byte is a number from 0 to 255", line);
+      data[i] = n;
+    }
+    final s = decoded(data);
+    if (s == null || s.contains("\x00")) return null;
+    return s;
+  }
+
   static Object? b_u64__of(List<Object?> args, int line) {
     arity("u64.wrap", args, 1, 1, line);
     final v = args[0];
@@ -769,7 +787,7 @@ class Z {
     units("frequency", ["Hz", 1, "kHz", 1e3, "MHz", 1e6]);
     units("voltage", ["uV", 1, "mV", 1e3, "V", 1e6, "kV", 1e9]);
     units("current", ["uA", 1, "mA", 1e3, "A", 1e6]);
-    units("resistance", ["ohm", 1, "kohm", 1e3, "Mohm", 1e6]);
+    units("resistance", ["mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6]);
     units("power", ["mW", 1, "W", 1e3, "kW", 1e6]);
     units("energy", ["J", 1, "Wh", 3600, "kWh", 3600e3]);
     units("temperature in Celsius", ["degC", 1]);
@@ -1709,8 +1727,8 @@ class Z {
     return [from, to];
   }
 
-  static const List<String> STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
-  static const List<String> LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
+  static const List<String> STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
+  static const List<String> LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
   static const List<String> DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
 
   static bool hasMethod(Object? v, String name) {
@@ -1811,6 +1829,10 @@ class Z {
           final n = textLength(s);
           if (n != 1) raiseError("ValueError", "`code` needs a str of exactly one character, and this one has " + n.toString(), line);
           return s.runes.first;
+        // The text as UTF-8, a new list of bytes (84.3).
+        case "bytes":
+          arity(name, args, 0, 0, line);
+          return List<Object?>.of(utf8.encode(s));
         default:
           fatal("a str has no method `" + name + "`", line);
       }
@@ -1854,6 +1876,16 @@ class Z {
           if (args.isNotEmpty) return l.removeAt(position(args[0], l.length, "list", line));
           if (l.isEmpty) raiseError("IndexError", "cannot pop from an empty list", line);
           return l.removeLast();
+        case "put":
+          // The items of a list over these, from a position (85.1).
+          arity(name, args, 2, 2, line);
+          final at = wholeArg(name, args[0], line);
+          final ys = List<Object?>.of(args[1] as List<Object?>);
+          if (at < 0 || at > l.length || ys.length > l.length - at) {
+            raiseError("IndexError", "put " + at.toString() + " to " + (at + ys.length).toString() + " is out of range for a list of length " + l.length.toString(), line);
+          }
+          l.setRange(at, at + ys.length, ys);
+          return null;
         case "insert":
           arity(name, args, 2, 2, line);
           final at = wholeArg(name, args[0], line);
@@ -2883,6 +2915,7 @@ class Z {
     "f32": b_f32,
     "u64": b_u64,
     "u64..of": b_u64__of,
+    "str..from_bytes": b_str__from_bytes,
     "u64..add": b_u64__add,
     "u64..sub": b_u64__sub,
     "u64..mul": b_u64__mul,

@@ -42,6 +42,7 @@ A port the board does not have, or a speed of 0 or below, is a
 | `port.write_bytes(frame)` | sends a `list[u8]` as it is |
 | `port.read_byte()` | the next byte, waiting for it: a `u8 or none` |
 | `port.has_byte()` | has a byte come that has not been read? It does not wait |
+| `port.ended()` | can no more bytes ever come? It does not wait, and takes nothing |
 | `port.number` | which port it is |
 
 `read_byte` gives `none` only when no more bytes can ever come. On a
@@ -76,12 +77,36 @@ what is typed, a byte at a time. The end of what was typed (Ctrl-D, or
 the end of a file piped in) is the end of the port: `read_byte` gives
 `none` and `has_byte` is `false`.
 
+`ended()` says so: `true` once the end has come and every byte before
+it was read, and on a board never. A program that serves a port with
+tasks ends there, as the Modbus slave does:
+`wait until port.ended()`. (`has_byte()` is `false` at the end too,
+so a task waiting on it alone waits for ever.)
+
 ```sh
 printf 'on\nstatus\n' | zeno run examples/console.zeno
 ```
 
-A terminal hands over a line at a time, so on a computer `has_byte`
-waits for the next line.
+`has_byte` does not wait there either (new in 0.16): it says whether
+a byte can be read now. A program with tasks that serves a port, as a
+board's firmware does, can so be tried on a computer before it goes on
+the board: [`examples/modbus_slave.zeno`](../examples/modbus_slave.zeno)
+answers a file of Modbus frames piped in ([`modbus.md`](modbus.md)). A
+terminal hands over a line when Enter is pressed: until then
+`has_byte` is `false`, and then every byte of the line is there.
+
+On Windows, a program reading the console itself (no pipe, no file)
+still waits in `has_byte` for the line: what the console holds of a
+line is out of reach of any call that does not wait. Feed it from a
+pipe or a file there, `type frames.bin | zeno run slave.zeno` or
+`zeno run slave.zeno < frames.bin`, and `has_byte` is exact.
+
+A program that asks a port, such as a Modbus master, needs the other
+end to answer it. In a test, `bench.serial_function(1, respond)` makes
+the other end of port 1 a function of the test, and
+`bench.serial_receive(1, bytes)` sends bytes to it (new in 0.26;
+[`bench.md`](bench.md#the-other-end-of-a-serial-port)). A port the
+bench has not touched stays the terminal.
 
 ## On a board
 
@@ -123,6 +148,26 @@ static int zeno_board_serial_read(int port) {
     return byte;
 }
 ```
+
+That sketch reads the UART itself, and the UART holds a byte or a
+few. A program that waits a few milliseconds between reads (a task
+asleep, a `print` of forty characters at 115,200 baud) loses what
+comes meanwhile. What a header owes a port it receives on is to keep
+the bytes that come: the UART's receive interrupt takes them into a
+ring, and `ready` and `read` take them from the ring. No line of the
+program runs in the interrupt. `boards/lm3s6965evb` does so, with a
+ring of 256 for each port (new in 0.27; decision 87.1). Its UARTs hold
+one byte, and the interrupt comes for each: it must come within the
+time of a byte, 87 µs at 115,200 baud, and nothing on that board turns
+interrupts off for longer. When the ring is full, the interrupt leaves
+the byte in the UART and turns itself off, and the read that makes room
+turns it on again, so a byte is lost only when the ring is full and the
+UART holds one. A board with more to do in its interrupts would turn
+the chip's queue on, and take the bytes at a pause too. The header has
+only run on QEMU, which never loses a byte and does not pace bytes at
+the baud rate: what QEMU shows is the time. When that board read the
+UART itself, a program took one byte each time its loop came round,
+whatever the baud asked; now it takes all that came.
 
 Only a program with a port calls them, so a header written without
 them still builds every program that has none. The test

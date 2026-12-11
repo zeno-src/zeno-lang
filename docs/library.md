@@ -48,6 +48,8 @@ Text:
 | `"set speed".slice(0, 3)` | `"set"` | positions 0, 1 and 2 |
 | `"A".code()` | `65` | the number of one character |
 | `char(65)` | `"A"` | and back |
+| `"°C".bytes()` | `[194, 176, 67]` | the text as UTF-8, a new `list[u8]` |
+| `str.from_bytes([194, 176, 67])` | `"°C"` | and back, or `none` |
 
 Lists:
 
@@ -59,6 +61,8 @@ Lists:
 | `xs.sort()` | smallest first, where it is. Numbers or text |
 | `xs.sort(by)` | in the order of what the function `by` gives for each item, smallest first. Any items |
 | `xs.clear()` | empties the list |
+| `xs.extend(ys)` | adds every item of `ys` to the end of `xs`, where it is (0.19.0) |
+| `xs.put(at, ys)` | the items of `ys` over those of `xs` from position `at`, where they are; no length changes (0.25.0) |
 | `xs.find(x)` | the position of the first item equal to `x`, or `none` |
 | `xs.slice(1, 3)` | a new list with the items at 1 and 2 |
 | `words.join(", ")` | one text, with the separator between the items |
@@ -157,6 +161,73 @@ then moves every slot from `at` on up by one, and writes the item into
 the gap. `pop(at)` is the other way round: read the slot, move the rest
 down, and wipe the slot that is now spare, so that a collector does not
 go on thinking the list holds it.
+
+## `extend`
+
+```zeno
+let frame: list[u8] = [address, code]
+frame.extend(request.bytes())   # the bytes of a packed object
+frame.extend([crc_low, crc_high])
+xs.extend(xs)                   # the items xs had when the call began
+```
+
+`xs = xs + ys` makes a new list and gives the name to it. `extend`
+adds to the list where it is, so a `let` at the top of the file can be
+filled again from a function in a build with no collector, where it
+cannot be given a new list (`saved.clear()`, then
+`saved.extend(settings.bytes())`).
+
+It is a line of its own (it gives nothing back), on a list that has a
+name: a variable, a field of one (`settings.rows`), or an item of one
+at a position that is a name or a number (`rows[i]`). The items given
+are of the list's own type, as `+` asks; a fixed list (`list[u8, 4]`)
+has no `extend`, as it has no `append`. With no collector, a list
+whose items have one owner (a list of lists or of objects) has none
+either: each item would be in two lists. Move them with `pop()` and
+`append`.
+
+No engine learns it. After checking, the compiler writes it as the
+loop it means, `for at in range(len(ys)) { xs.append(ys[at]) }` with
+`ys` worked out once, or one `append` an item where `ys` is a list
+written out, so it runs the same in every engine, build, board and
+target language (decision 79.4).
+
+## `put`
+
+```zeno
+var block: list[u8] = [0] * 512
+block.put(32, entry.bytes())        # 32 bytes, at 32 to 63
+block.put(0, header)                # a list, a list[u8, N] or a table
+fresh.name.put(0, [65, 66, 67])     # a fixed list in a field, where it is
+xs.put(1, xs.slice(0, 2))           # the items given are read first
+```
+
+`xs.put(at, ys)` gives the items `xs[at]` to `xs[at + len(ys) - 1]` the
+values of `ys`, in order, and gives nothing back. No length changes,
+so it goes wherever `xs[i] = v` goes: on a list of a fixed length, a
+field's list, a parameter that only looks, and a `let` at the top of
+the file in a build with no collector, which cannot be given a new
+list. It is what C's `memcpy` is for, and in C it is one `memmove`.
+
+The items are numbers of any kind or `bool`, as a table's are; for
+other items write the loop. `ys` is a list of the same kind, a list
+of a fixed length or a table; a list written out there takes its
+numbers as the list's kind, as for `extend`. `ys` may be `xs` itself:
+the items are read before any is written.
+
+Where they do not fit (`at < 0` or `at + len(ys) > len(xs)`) it raises
+IndexError before anything is written, in the words of `slice`:
+`put 510 to 514 is out of range for a list of length 512`. An empty
+`ys` at `len(xs)` fits. Into a list of a fixed length, at a position
+written as a number, from a list whose length is known (one written
+out, a `list[T, N]` or a `const` table), a `put` that cannot fit is
+refused before the program runs. A table cannot be given new items.
+
+Why it raises and does not give `false`: the place and the count are
+the program's own sums, as an index is and as the ends of a `slice`
+are; a wrong one is a mistake in the program. `set_bytes` and
+`from_bytes` answer `false` and `none` because their bytes come from
+outside (decision 85.1).
 
 ## `sort`
 
@@ -307,6 +378,34 @@ in `runtime.c` are those four cases, one way and the other.
 `code()` wants exactly one character, and `char` refuses a number that
 is no character, 0 among them (decision 6.8).
 
+## `bytes` and `str.from_bytes`
+
+A display, a card or a port is given bytes, and gives bytes back. Text
+is those bytes in UTF-8, and these two go from one to the other
+(decision 84.3):
+
+```zeno
+let line = "21.5°C".bytes()          # [50, 49, 46, 53, 194, 176, 67]
+print(str.from_bytes(line))          # 21.5°C
+print(str.from_bytes([0xE2, 0x82]))  # none: the € is cut short
+```
+
+`str.from_bytes` takes a `list[u8]` or a `table[u8]` and gives `str or
+none`: `none` where `files.read` would say a file of those bytes does
+not hold text, which is broken UTF-8 (a character cut short, one written
+in more bytes than it needs, a number Unicode keeps free) or a zero
+byte. Every engine and every target uses the check its `files.read`
+uses already. A loop of `code()` over the text gives the numbers of the
+characters, not their bytes: 176 for `°`, which is two bytes.
+
+In C and LLVM builds the text is held as UTF-8 already, so `bytes` is
+a copy (`zeno_str_bytes`), and `str.from_bytes` checks with
+`zeno_is_text` and copies (`zeno_str_from_bytes`). Each is a piece of
+the runtime, written only into a program that uses it. `str.from_bytes`
+is a name of the type `str`, as `u64.wrap` is of `u64`: the checker
+writes it `str..from_bytes`, a name no program can write, and the
+engines meet a plain call.
+
 ## One method, through five engines
 
 Follow `text.find(part)` from the source to the machine.
@@ -395,6 +494,8 @@ and each new method has to say what it does with what it is handed.
 | `insert(at, item)` | the list keeps it, as `append` does. Text is kept as a copy |
 | `pop(at)` | it leaves the list, and whoever receives it owns it |
 | `clear()` | every item is freed, then the list is emptied |
+| `extend(items)` | each item is appended, as `append` keeps it. Refused for items that have one owner |
+| `put(at, items)` | numbers and `bool` copied over the list's own; a list written out there is freed by the statement |
 | `find(item)` | only looked at. An item made in the brackets is freed by the statement |
 | `slice(from, to)` | numbers are copied, text is copied, objects are refused |
 | `reverse()`, `sort()` | nothing is made and nothing freed |

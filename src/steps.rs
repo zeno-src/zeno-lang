@@ -117,7 +117,14 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
     let now = fresh("now", &taken);
     taken.insert(now.clone());
 
-    let mut steps = Steps { states: vec![Vec::new()], loops: Vec::new(), going: going.clone(), forced: HashSet::new(), counters: Vec::new(), taken };
+    let mut lost: HashSet<String> = task.params.iter().filter(|(_, ty)| matches!(ty, Type::Optional(_))).map(|(name, _)| name.clone()).collect();
+    for (name, keeps) in &vars {
+        if keeps.iter().any(|keep| !matches!(keep, Keep::Kept { ty, .. } if !matches!(ty, Type::Optional(_)))) {
+            lost.insert(name.clone());
+        }
+    }
+    let mut steps =
+        Steps { states: vec![Vec::new()], loops: Vec::new(), going: going.clone(), forced: HashSet::new(), counters: Vec::new(), taken, lost };
     if let Some(last) = steps.seq(0, &function.body)? {
         let set = steps.set(END, span);
         steps.states[last].push(set);
@@ -460,6 +467,9 @@ struct Steps {
     /// Fields of the compiler's own: where a `for` stops.
     counters: Vec<(String, Type, Expr)>,
     taken: HashSet<String>,
+    /// The variables a step of their own would lose something of: those
+    /// that may be `none`, and those the task cannot keep (86.1).
+    lost: HashSet<String>,
 }
 
 impl Steps {
@@ -493,11 +503,10 @@ impl Steps {
                 continue;
             }
             match &statement.kind {
-                StmtKind::Wait { until: false, value } => {
-                    let next = self.state();
-                    let set = self.set(next, span);
-                    self.states[state].push(set);
-                    self.states[state].push(give(call("tasks.waited", vec![value.clone()], value.span), span));
+                StmtKind::Wait { until: false, .. } | StmtKind::If { .. } | StmtKind::Match { .. } => {
+                    let mut written = Vec::new();
+                    let next = self.split(statement, &mut written)?;
+                    self.states[state].extend(written);
                     state = next;
                 }
                 // The condition is worked out in `Steps.due`, with
@@ -529,14 +538,6 @@ impl Steps {
                     };
                     self.states[next].push(asking);
                     state = next;
-                }
-                StmtKind::If { condition, then_block, else_block } => {
-                    let after = self.state();
-                    let then_block = self.branch(then_block, after, span)?;
-                    let else_block = self.branch(else_block.as_deref().unwrap_or(&[]), after, span)?;
-                    let branch = Stmt { kind: StmtKind::If { condition: condition.clone(), then_block, else_block: Some(else_block) }, span };
-                    self.states[state].push(branch);
-                    state = after;
                 }
                 StmtKind::While { condition, body } => {
                     let head = self.state();
@@ -597,22 +598,6 @@ impl Steps {
                     self.states[count].extend(on);
                     state = after;
                 }
-                StmtKind::Match { subject, arms } => {
-                    let after = self.state();
-                    let mut made = Vec::new();
-                    for arm in arms {
-                        let mut body: Block = Vec::new();
-                        let mut bound = Vec::new();
-                        binds(&arm.pattern, &mut bound);
-                        for binding in bound {
-                            body.push(Stmt { kind: StmtKind::Expr(name(&format!("{BINDS}{binding}"), span)), span });
-                        }
-                        body.extend(self.branch(&arm.body, after, span)?);
-                        made.push(Arm { pattern: arm.pattern.clone(), body });
-                    }
-                    self.states[state].push(Stmt { kind: StmtKind::Match { subject: subject.clone(), arms: made }, span });
-                    state = after;
-                }
                 // The checker refuses a `wait` inside `try` and `unsafe`.
                 _ => return Err(Error::new("a `wait` cannot stand here", span)),
             }
@@ -620,10 +605,57 @@ impl Steps {
         Ok(Some(state))
     }
 
+    /// A plain `wait`, an `if` or a `match` that holds a `wait`, written
+    /// into `out` where the lines before it are: the time of the `wait`,
+    /// the condition of the `if`, the subject of the `match` and each
+    /// branch's lines up to its first `wait` are worked out there, so a
+    /// test for `none` that holds for those lines holds for them too
+    /// (decision 86.1). Gives the state that what follows begins in.
+    fn split(&mut self, statement: &Stmt, out: &mut Block) -> Result<usize, Error> {
+        let span = statement.span;
+        let after = self.state();
+        match &statement.kind {
+            StmtKind::Wait { until: false, value } => {
+                out.push(self.set(after, span));
+                // Any time is waited in `ms` (decision 75.5): `.ms` of a
+                // time in `ms` is the time itself.
+                let in_ms = Expr {
+                    kind: ExprKind::Field { object: Box::new(value.clone()), name: "ms".to_string(), at: value.span },
+                    span: value.span,
+                };
+                out.push(give(call("tasks.waited", vec![in_ms], value.span), span));
+            }
+            StmtKind::If { condition, then_block, else_block } => {
+                let then_block = self.branch(then_block, after, span)?;
+                let else_block = self.branch(else_block.as_deref().unwrap_or(&[]), after, span)?;
+                out.push(Stmt { kind: StmtKind::If { condition: condition.clone(), then_block, else_block: Some(else_block) }, span });
+            }
+            StmtKind::Match { subject, arms } => {
+                let mut made = Vec::new();
+                for arm in arms {
+                    let mut body: Block = Vec::new();
+                    let mut bound = Vec::new();
+                    binds(&arm.pattern, &mut bound);
+                    for binding in bound {
+                        body.push(Stmt { kind: StmtKind::Expr(name(&format!("{BINDS}{binding}"), span)), span });
+                    }
+                    body.extend(self.branch(&arm.body, after, span)?);
+                    made.push(Arm { pattern: arm.pattern.clone(), body });
+                }
+                out.push(Stmt { kind: StmtKind::Match { subject: subject.clone(), arms: made }, span });
+            }
+            _ => unreachable!("only a plain `wait`, an `if` and a `match` are split"),
+        }
+        Ok(after)
+    }
+
     /// What a branch (of an `if`, a loop's body, an arm) holds where its
     /// test is: its lines up to its first `wait`, as written, so that
     /// what the test found holds there, and then the state the rest
-    /// begins in. The rest goes on to `after`.
+    /// begins in. The rest goes on to `after`. A plain `wait`, an `if`
+    /// or a `match` that is that first `wait` is split where it is, as
+    /// at the top of the function (86.1); a loop, whose head is worked
+    /// out again after a `wait`, and `wait until` begin the next state.
     fn branch(&mut self, block: &[Stmt], after: usize, span: Span) -> Result<Block, Error> {
         let first = block.iter().position(holds_wait).unwrap_or(block.len());
         let mut out = Vec::new();
@@ -637,6 +669,14 @@ impl Steps {
             out.push(self.set(after, span));
             return Ok(out);
         }
+        if self.reads_here(&block[first]) {
+            let next = self.split(&block[first], &mut out)?;
+            if let Some(last) = self.seq(next, &block[first + 1..])? {
+                let set = self.set(after, span);
+                self.states[last].push(set);
+            }
+            return Ok(out);
+        }
         let rest = self.state();
         out.push(self.set(rest, span));
         if let Some(last) = self.seq(rest, &block[first..])? {
@@ -644,6 +684,40 @@ impl Steps {
             self.states[last].push(set);
         }
         Ok(out)
+    }
+
+    /// Is `statement` a plain `wait`, an `if` or a `match` whose lines
+    /// before its `wait` read a variable of the lines above it that a
+    /// step of its own would lose: one that may be `none` read other than
+    /// to test it, whose test holds only where it was made, or one the
+    /// task cannot keep (86.1)?
+    /// Only then is it split where it is: any other begins a step of its
+    /// own as before, so a program that built before is built the same.
+    fn reads_here(&self, statement: &Stmt) -> bool {
+        if !matches!(statement.kind, StmtKind::Wait { until: false, .. } | StmtKind::If { .. } | StmtKind::Match { .. }) {
+            return false;
+        }
+        let mut parts = Vec::new();
+        let mut bound = Vec::new();
+        before_wait(statement, &mut parts, &mut bound);
+        // A test of a variable for `none` reads it whatever was found
+        // before: what it needs is what a use of it as tested needs.
+        crate::ast::visit(&mut parts, &mut |node| {
+            if let crate::ast::Node::Expr(expr) = node {
+                if let ExprKind::Binary { op: BinaryOp::Is | BinaryOp::IsNot, left, right } = &expr.kind {
+                    if matches!(left.kind, ExprKind::Name(_)) && matches!(right.kind, ExprKind::None) {
+                        expr.kind = ExprKind::Bool(true);
+                    }
+                }
+            }
+        });
+        let mut declared: HashSet<String> = bound.into_iter().collect();
+        let mut used = Vec::new();
+        look(&mut parts, &mut |seen| match seen {
+            Seen::Declared(name, _) => drop(declared.insert(name)),
+            Seen::Used(name) | Seen::Inside(name, _) => used.push(name),
+        });
+        used.iter().any(|name| self.lost.contains(name) && !declared.contains(name))
     }
 
     /// A statement with no `wait` in it, as it was written, but for
@@ -698,11 +772,22 @@ impl Steps {
 
 /// The markers a `case` with a `wait` in it leaves for each name it
 /// binds: the field set from the name where the name is kept, nothing
-/// where it is not.
+/// where it is not. A `match` split inside a branch (86.1) stands in
+/// the branch's `if` or arm, so they are looked into too.
 fn keep(statements: &mut Block, kept: &HashSet<String>, optional: &HashSet<String>) {
     for statement in statements.iter_mut() {
         let span = statement.span;
+        if let StmtKind::If { then_block, else_block, .. } = &mut statement.kind {
+            keep(then_block, kept, optional);
+            if let Some(other) = else_block {
+                keep(other, kept, optional);
+            }
+            continue;
+        }
         let StmtKind::Match { arms, .. } = &mut statement.kind else { continue };
+        for arm in arms.iter_mut() {
+            keep(&mut arm.body, kept, optional);
+        }
         for arm in arms {
             arm.body = std::mem::take(&mut arm.body)
                 .into_iter()
@@ -773,6 +858,37 @@ fn root(target: &Expr) -> Option<String> {
         ExprKind::Name(name) => Some(name.clone()),
         ExprKind::Index { object, .. } | ExprKind::Field { object, .. } => root(object),
         _ => None,
+    }
+}
+
+/// What a plain `wait`, an `if` or a `match` works out before its first
+/// `wait`, into `parts`: the time of the `wait`, a condition, a subject,
+/// and each branch's lines up to its first `wait` and what that works
+/// out in turn. The names its cases bind go into `bound`.
+fn before_wait(statement: &Stmt, parts: &mut Block, bound: &mut Vec<String>) {
+    let span = statement.span;
+    let branch = |block: &[Stmt], parts: &mut Block, bound: &mut Vec<String>| {
+        let first = block.iter().position(holds_wait).unwrap_or(block.len());
+        parts.extend(block[..first].iter().cloned());
+        if let Some(statement) = block.get(first) {
+            before_wait(statement, parts, bound);
+        }
+    };
+    match &statement.kind {
+        StmtKind::Wait { until: false, value } => parts.push(Stmt { kind: StmtKind::Expr(value.clone()), span }),
+        StmtKind::If { condition, then_block, else_block } => {
+            parts.push(Stmt { kind: StmtKind::Expr(condition.clone()), span });
+            branch(then_block, parts, bound);
+            branch(else_block.as_deref().unwrap_or(&[]), parts, bound);
+        }
+        StmtKind::Match { subject, arms } => {
+            parts.push(Stmt { kind: StmtKind::Expr(subject.clone()), span });
+            for arm in arms {
+                binds(&arm.pattern, bound);
+                branch(&arm.body, parts, bound);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -95,6 +95,10 @@ Samples, none of them final:
 - [`examples/signal.zeno`](examples/signal.zeno): a traffic light on three pins, as a state machine. It builds for firmware with no collector.
 - [`examples/doorbell.zeno`](examples/doorbell.zeno): a button on an input pin with a pull-up rings a bell, once for each press.
 - [`examples/console.zeno`](examples/console.zeno): a command line over a serial port that drives the LED.
+- [`examples/supply_settings.zeno`](examples/supply_settings.zeno): the settings console of a power supply, which saves its settings in the board's storage with a checksum and loads them after a reset.
+- [`examples/thermometer/`](examples/thermometer/): a TMP105 temperature sensor on the I2C bus, read every second, with tests that put a sensor on the bench; under QEMU it reads the emulated one.
+- [`examples/card/`](examples/card/): an SD card on the SPI bus: start it, read a block, write one, with tests that put a card on the bench; under QEMU it reads and writes the emulated card's image.
+- [`examples/display/`](examples/display/): a supply's readings drawn on the evaluation board's display in two fonts kept as tables (`table[u8]`, in flash), with tests that put a display on the bench; under QEMU the emulated screen shows them.
 - [`examples/battery.zeno`](examples/battery.zeno): a battery read through a divider on an analog pin, in volts, with the LED on when it is low.
 - [`examples/dimmer.zeno`](examples/dimmer.zeno): a lamp faded up and down and a servo swept, with a PWM signal on two pins.
 - [`examples/steady.zeno`](examples/steady.zeno): a loop that runs at a steady rate on a ticker, and notices the round that took too long.
@@ -118,13 +122,14 @@ piece of the compiler:
 | Using the libraries of other languages | `import python` starts the Python that is installed beside the program, and any package of it is used as it is ([`docs/python.md`](docs/python.md)). `import node` does the same for JavaScript: the library of Node and the packages of npm ([`docs/node.md`](docs/node.md)). `import java` does it for Java: its own classes and any jar ([`docs/java.md`](docs/java.md)). `import ruby` does it for Ruby: its own library and any gem ([`docs/ruby.md`](docs/ruby.md)). `import php` does it for PHP: its own functions and classes and any Composer package ([`docs/php.md`](docs/php.md)). `import lua` does it for Lua: its own library and any module of LuaRocks ([`docs/lua.md`](docs/lua.md)). `import csharp` does it for C# and .NET: its own types and any package of NuGet ([`docs/csharp.md`](docs/csharp.md)). `import c` calls a library of C, or of Go or Rust built with their C interface, from the declarations of the functions the program uses ([`docs/c.md`](docs/c.md)). A few lines of C, Python, JavaScript or Java can be written in the `.zeno` file itself, in an `inline` block ([`docs/inline.md`](docs/inline.md)). A whole file of Python, C, JavaScript, TypeScript or Java can be written again as Zeno with `zeno convert`, which keeps what it cannot rewrite in such a block, so that what it writes always runs ([`docs/convert.md`](docs/convert.md), [`docs/convert-c.md`](docs/convert-c.md), [`docs/convert-js.md`](docs/convert-js.md), [`docs/convert-java.md`](docs/convert-java.md)) |
 | Web front ends | Zeno itself built for WebAssembly, and the `web` module (`zeno build --web`); the program compiled to JavaScript (`--target js`, `--target html`) |
 | Several jobs at once, as firmware runs them | Tasks that take turns, with queues between them: `import tasks` ([`docs/tasks.md`](docs/tasks.md)) |
+| Trying firmware on a computer | The simulated board on a bench: a test says what the analog pins read, reads the PWM pins, and owns the clock, so 200 ms of a control loop take a moment and are the same every time: `import bench` ([`docs/bench.md`](docs/bench.md)) |
 | Web back ends, networking | A standard library for the network. For jobs that wait, Zeno has tasks that take turns, and a `task function` that can `wait` in the middle; `async` and `await` are not in it |
 | Data and numerics | Fast arrays and operator overloading |
 | Mobile apps, games | Native code plus platform bindings |
 
 ## Install
 
-**Windows.** Download `zeno-0.15.0-windows-setup.exe` from the
+**Windows.** Download `zeno-0.28.0-windows-setup.exe` from the
 [releases page](https://github.com/zeno-src/zeno-lang/releases) and
 run it. It installs Zeno for you, puts it on the PATH, and offers to
 install a C compiler and Git if the machine has none. Windows warns
@@ -146,10 +151,10 @@ what both do, line by line, and how to take Zeno off again.
 pacman, snap and flatpak, installed from the file:
 
 ```sh
-sudo apt install ./zeno_0.15.0_amd64.deb                         # Debian, Ubuntu, Raspberry Pi OS
-sudo pacman -U zeno-lang-bin-0.15.0-1-x86_64.pkg.tar.zst         # Arch
-sudo snap install --classic --dangerous zeno_0.15.0_amd64.snap
-flatpak install --user zeno-0.15.0-x86_64.flatpak
+sudo apt install ./zeno_0.28.0_amd64.deb                         # Debian, Ubuntu, Raspberry Pi OS
+sudo pacman -U zeno-lang-bin-0.28.0-1-x86_64.pkg.tar.zst         # Arch
+sudo snap install --classic --dangerous zeno_0.28.0_amd64.snap
+flatpak install --user zeno-0.28.0-x86_64.flatpak
 ```
 
 The `.deb` is also there for `arm64`, `armhf` (every Raspberry Pi with
@@ -179,25 +184,25 @@ an archive, for ten kinds of machine:
 
 | Machine | File |
 |---|---|
-| Linux, x86-64: most PCs and servers | `zeno-0.15.0-linux-x86_64.tar.gz` |
-| Linux, ARM64: a Raspberry Pi 3, 4 or 5 with a 64-bit system, ARM servers | `zeno-0.15.0-linux-arm64.tar.gz` |
-| Linux, 32-bit ARMv7: a Raspberry Pi 2 or later with a 32-bit system | `zeno-0.15.0-linux-armv7.tar.gz` |
-| Linux, 32-bit ARMv6: a Raspberry Pi 1 or Zero | `zeno-0.15.0-linux-armv6.tar.gz` |
-| Linux, 32-bit x86 | `zeno-0.15.0-linux-x86.tar.gz` |
-| macOS, Apple silicon | `zeno-0.15.0-macos-arm64.tar.gz` |
-| macOS, Intel | `zeno-0.15.0-macos-x86_64.tar.gz` |
-| Windows, x86-64 | `zeno-0.15.0-windows-x86_64.zip` |
-| Windows, 32-bit x86 | `zeno-0.15.0-windows-x86.zip` |
-| Windows, ARM64 | `zeno-0.15.0-windows-arm64.zip` |
+| Linux, x86-64: most PCs and servers | `zeno-0.28.0-linux-x86_64.tar.gz` |
+| Linux, ARM64: a Raspberry Pi 3, 4 or 5 with a 64-bit system, ARM servers | `zeno-0.28.0-linux-arm64.tar.gz` |
+| Linux, 32-bit ARMv7: a Raspberry Pi 2 or later with a 32-bit system | `zeno-0.28.0-linux-armv7.tar.gz` |
+| Linux, 32-bit ARMv6: a Raspberry Pi 1 or Zero | `zeno-0.28.0-linux-armv6.tar.gz` |
+| Linux, 32-bit x86 | `zeno-0.28.0-linux-x86.tar.gz` |
+| macOS, Apple silicon | `zeno-0.28.0-macos-arm64.tar.gz` |
+| macOS, Intel | `zeno-0.28.0-macos-x86_64.tar.gz` |
+| Windows, x86-64 | `zeno-0.28.0-windows-x86_64.zip` |
+| Windows, 32-bit x86 | `zeno-0.28.0-windows-x86.zip` |
+| Windows, ARM64 | `zeno-0.28.0-windows-arm64.zip` |
 
 Unpack it and put `zeno` (`zeno.exe` on Windows) somewhere on your
 `PATH`. It is one file and needs nothing else installed. To build web
 pages, put `zeno.wasm` from the same folder beside it.
 
 ```sh
-tar -xzf zeno-0.15.0-linux-x86_64.tar.gz
-cd zeno-0.15.0-linux-x86_64
-./zeno --version                 # zeno 0.15.0
+tar -xzf zeno-0.28.0-linux-x86_64.tar.gz
+cd zeno-0.28.0-linux-x86_64
+./zeno --version                 # zeno 0.28.0
 ./zeno run examples/hello.zeno   # Hello, Zeno!
 ```
 
@@ -348,6 +353,7 @@ cargo run -- playground                         # playground.html: write Zeno pr
 cargo run -- build --firmware --no-collector examples/signal.zeno  # pins and a clock, built for firmware
 cargo run -- build --board boards/qemu-cortex-m3 examples/signal.zeno  # the same for an ARM Cortex-M3, in one step: signal.elf, which QEMU runs
 cargo run -- build --board boards/lm3s6965evb examples/hello.zeno      # the same chip on its own UART, with no printf: hello.elf is 936 bytes of flash
+cargo run -- build --board boards/arduino-uno-q examples/uno-q/hello.zeno  # the Arduino UNO Q's STM32U585, a real board: docs/board-uno-q.md
 cargo run -- build examples/packet.zeno         # u8 and u16 fields, stored in as many bytes in the C struct
 cargo run -- build examples/generics.zeno       # a generic class: one C struct for each type it is used with
 cargo run -- parse examples/tour.zeno           # the syntax tree the parser builds

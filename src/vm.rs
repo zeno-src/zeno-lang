@@ -64,6 +64,7 @@ pub fn run_ending(program: &Program, capture: bool, outside: Outside) -> Ran {
         std::thread::Builder::new()
             .stack_size(STACK_SIZE)
             .spawn_scoped(scope, || {
+                crate::board::bench_clock(crate::board::has_bench(program));
                 let main = emit_bytecode::compile(program);
                 let mut vm = Vm {
                     world: Box::new(World {
@@ -221,6 +222,15 @@ impl Machine for Vm {
         match &mut self.world.output {
             Some(buffer) => buffer.push_str(text),
             None => print_text(text),
+        }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        match &mut self.world.output {
+            // What a test keeps is text; a byte that is not is shown as
+            // the sign that stands for it there, and only there.
+            Some(buffer) => buffer.push_str(&String::from_utf8_lossy(bytes)),
+            None => print_bytes(bytes),
         }
     }
 
@@ -1502,7 +1512,7 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
             ("print(\"before\")\nbreak", "`break` outside a loop"),
             ("function f() { continue }\nprint(\"before\")\nf()", "`continue` outside a loop"),
             ("print(\"before\")\nlet x = 1\nlet x = 2", "`x` is already declared in this block"),
-            ("print(\"before\")\nimport nothing", "there is no module `nothing`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `order`"),
+            ("print(\"before\")\nimport nothing", "there is no module `nothing`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench` and `order`"),
             ("print(\"before\")\nfrom math import nothing", "module `math` has no `nothing`"),
             ("print(\"before\")\nprint(5 parsecs)", "`parsecs` is not a unit Zeno knows"),
         ] {
@@ -1520,22 +1530,38 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
         for example in std::fs::read_dir("examples").expect("the examples folder") {
             let mut path = example.expect("an example").path();
             // A program in several files has a folder to itself, and
-            // starts in the folder's `main.zeno`.
+            // starts in the folder's `main.zeno`. A folder without one,
+            // as examples/uno-q, holds programs for one board.
             if path.is_dir() {
                 path.push("main.zeno");
+                if !path.exists() {
+                    continue;
+                }
             }
             // todo.html is the page of todo.zeno, and not a program.
             if path.extension().is_none_or(|kind| kind != "zeno") {
                 continue;
             }
             let source = std::fs::read_to_string(&path).expect("the example can be read");
-            // blink.zeno blinks for ever, as firmware does.
-            if path.ends_with("blink.zeno") {
+            // blink.zeno blinks for ever, as firmware does, and the
+            // display's program waits for ever once it has drawn.
+            if source.contains("\nwhile true {") && !source.contains("break") {
                 continue;
             }
             let read = |path: &str| std::fs::read_to_string(path).ok();
             let loaded = crate::modules::load(&path.to_string_lossy(), source.clone(), &read);
-            let program = loaded.program.unwrap_or_else(|errors| panic!("{}: {}", path.display(), errors[0].message));
+            let mut program = loaded.program.unwrap_or_else(|errors| panic!("{}: {}", path.display(), errors[0].message));
+            // A task function is made into steps by the checker (71.4),
+            // also one in another file of the program's folder.
+            let folder = path.parent().filter(|folder| *folder != std::path::Path::new("examples"));
+            let in_folder = folder.and_then(|folder| std::fs::read_dir(folder).ok()).is_some_and(|files| {
+                files.flatten().any(|file| std::fs::read_to_string(file.path()).is_ok_and(|text| text.contains("task function")))
+            });
+            if source.contains("task function") || in_folder {
+                let (checked, errors, _) = crate::checker::checked(program, crate::checker::Rules::default());
+                assert!(errors.is_empty(), "{}: {}", path.display(), errors[0].message);
+                program = checked;
+            }
             // `run_both` insists that the two engines agree, which is the test.
             let _ = super::run_both(&program, &source);
         }

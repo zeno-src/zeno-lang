@@ -41,6 +41,17 @@ Some programs are left out, and counted:
     module: a simulated pin prints a line when it changes, and a real
     one does not.
 
+On `lm3s6965evb` the display example (examples/display/) draws on the
+board's small screen, an SSD0323 that QEMU emulates. Once the program
+prints `drawn`, QEMU is asked for a picture of the screen (QMP's
+`screendump`), and its 128 x 64 points, a level from 0 to 15 each, are
+held to examples/display/screen.expected, one hex digit a point.
+
+There too the logger example (examples/logger/) runs with a TMP105 and a
+DS1338 on the I2C bus, an SD card image and the display on SSI0, the
+temperature set over QMP while it runs. Its 24 lines, the card's blocks
+and SSI0's mode once it has drawn are held (decision 84.5).
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -51,12 +62,19 @@ This needs `arm-none-eabi-gcc` with its C library (newlib) and
     sudo apt-get install gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
 """
 
+import binascii
+import json
 import os
 import re
 import shutil
 import subprocess
+import struct
 import sys
+import socket
 import tempfile
+import threading
+import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -135,6 +153,866 @@ def on_board(binary, program):
     command = ["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)]
     status, out, errors = targets.run(command, program.folder, program.stdin, timeout=LONGEST_ON_BOARD)
     return status, out, errors.replace(QEMU_SAYS, "")
+
+
+DISPLAY = targets.REPO / "examples" / "display"
+
+
+def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None):
+    """Run a program built for lm3s6965evb on QEMU, with these `devices`
+    (more words for QEMU), until it prints `until`; QMP is at hand the
+    whole time. `each_line(ask, count)` is called as each line comes, and
+    `at_end(ask)` once `until` is printed, with QEMU still running; what
+    it gives is given back. (what at_end gave, printed, what went wrong)."""
+    sock = scratch / "qmp.sock"
+    if sock.exists():
+        sock.unlink()
+    # What QEMU says goes to a file: a pipe nobody reads could fill and stop it.
+    said = scratch / "qemu-said.txt"
+    with open(said, "wb") as said_file:
+        qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-serial", "stdio",
+                                 "-monitor", "none", "-semihosting", "-kernel", str(binary), "-S",
+                                 "-qmp", f"unix:{sock},server=on,wait=off"] + devices,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said_file)
+    printed = b""
+    try:
+        talk = None
+        for _ in range(100):  # QEMU makes the socket when it is ready
+            try:
+                talk = socket.socket(socket.AF_UNIX)
+                talk.connect(str(sock))
+                break
+            except OSError:
+                talk = None
+                time.sleep(0.05)
+        if talk is None:
+            return None, "", "QEMU made no QMP socket"
+        lines = talk.makefile("rw")
+        lines.readline()  # QEMU's greeting
+
+        def ask(command, **arguments):
+            lines.write(json.dumps({"execute": command, "arguments": arguments}) + "\n")
+            lines.flush()
+            while True:
+                answer = json.loads(lines.readline())
+                if "return" in answer or "error" in answer:
+                    return answer
+
+        ask("qmp_capabilities")
+        # Started stopped (-S), so that what each_line sets is there first.
+        if each_line is not None:
+            each_line(ask, 0)
+        ask("cont")
+        os.set_blocking(qemu.stdout.fileno(), False)
+        start, seen = time.time(), 0
+        while until.encode() not in printed:
+            if qemu.poll() is not None or time.time() - start > LONGEST_ON_BOARD:
+                # What it printed before QEMU ended is read first.
+                printed += qemu.stdout.read() or b""
+                if until.encode() in printed and at_end is None:
+                    break
+                if qemu.poll() is None:
+                    how = f"in {LONGEST_ON_BOARD} s"
+                else:
+                    how = f"before QEMU ended with {qemu.returncode}"
+                how += f"; QEMU said: {said.read_text(errors='replace').strip() or 'nothing'}"
+                return None, printed.decode(errors="replace"), f"the program did not print `{until}` {how}"
+            more = qemu.stdout.read()
+            if more:
+                printed += more
+                while each_line is not None and seen < printed.count(b"\n"):
+                    seen += 1
+                    each_line(ask, seen)
+            else:
+                time.sleep(0.05)
+        return (at_end(ask) if at_end else None), printed.decode(errors="replace").replace("\r", ""), ""
+    finally:
+        qemu.kill()
+        qemu.wait()
+
+
+def screen_of(picture):
+    """QEMU's picture of the SSD0323: rows of 128 hex digits, or None and why."""
+    head, size, _, points = picture.read_bytes().split(b"\n", 3)
+    if head != b"P6" or size.split() != [b"512", b"256"]:
+        return None, f"QEMU's picture is not 512 x 256 points of P6: {head!r} {size!r}"
+    # QEMU draws each point of the screen as 4 x 4 pixels, its level in red.
+    return ["".join("%x" % (points[(y * 4 * 512 + x * 4) * 3] >> 4) for x in range(128)) for y in range(64)], ""
+
+
+def screen_read(binary, scratch):
+    """Run the display example on QEMU until it prints `drawn`, and read
+    back its screen: (rows of 128 hex digits, or None, what went wrong)."""
+    picture = scratch / "screen.ppm"
+    answer, printed, why = qemu_until(binary, scratch, [], "drawn",
+                                      at_end=lambda ask: ask("screendump", filename=str(picture)))
+    if answer is None:
+        return None, why + "; it printed:\n" + printed
+    if "error" in answer:
+        return None, f"QEMU gave no picture: {answer['error']}"
+    return screen_of(picture)
+
+
+def screen_check(scratch):
+    """The display example on lm3s6965evb draws what screen.expected holds: None, or what differs."""
+    program = targets.Program("examples/display", DISPLAY, "main.zeno")
+    binary, said = built(program, scratch / "display", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    rows, why = screen_read(binary, scratch)
+    if rows is None:
+        return why
+    wanted = (DISPLAY / "screen.expected").read_text().split()
+    for number, (row, want) in enumerate(zip(rows, wanted)):
+        if row != want:
+            return f"row {number} of the screen differs:\n  drawn  {row}\n  wanted {want}"
+    return None
+
+
+LOGGER = targets.REPO / "examples" / "logger"
+# What the logger is given to read, in thousandths of a degree: the first
+# before it starts, the next after every fourth line it prints.
+TEMPERATURES = [21500, 22000, 22500, 23000, 23500, 24000]
+LOGGED = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,(-?\d+\.\d\d)")
+
+
+# What the logger's four devices answer, step by step, printed: run when
+# the logger check fails, so that a QEMU that answers otherwise shows how.
+LOGGER_PROBE = """from board import spi, i2c, pin
+
+function exchange(bus: SPI, byte: int) -> int {
+    return int(bus.transfer([u8(byte)])[0])
+}
+
+function command(bus: SPI, number: int, argument: int, check: int) -> list[int] {
+    bus.write([0xFF, u8(0x40 | number), (argument >> 24) & 0xFF, (argument >> 16) & 0xFF, (argument >> 8) & 0xFF, argument & 0xFF, u8(check)])
+    let seen: list[int] = []
+    for turn in range(8) {
+        let answer = exchange(bus, 0xFF)
+        seen.append(answer)
+        if answer & 0x80 == 0 {
+            return seen
+        }
+    }
+    return seen
+}
+
+# The card started again from CMD0, with or without CMD16, and block 0
+# asked for: every answer, and how long the data token takes.
+function card(select: Pin, length: bool) {
+    select.on()
+    let slow = spi(0, 400 kHz)
+    slow.read(10)
+    select.off()
+    print(f"CMD0 {command(slow, 0, 0, 0x95)}")
+    print(f"CMD8 {command(slow, 8, 0x1AA, 0x87)} then {slow.read(4)}")
+    var answer: list[int] = []
+    for turn in range(20) {
+        command(slow, 55, 0, 0x65)
+        answer = command(slow, 41, 0x4000_0000, 0xFF)
+        if answer[len(answer) - 1] == 0 {
+            break
+        }
+    }
+    print(f"ACMD41 {answer}")
+    print(f"CMD58 {command(slow, 58, 0, 0xFF)} then {slow.read(4)}")
+    if length {
+        print(f"CMD16 {command(slow, 16, 512, 0xFF)}")
+    }
+    let fast = spi(0, 1 MHz)
+    print(f"CMD17 at 0 {command(fast, 17, 0, 0xFF)}")
+    var waited = 0
+    var got = 0xFF
+    for turn in range(250) {
+        got = exchange(fast, 0xFF)
+        waited += 1
+        if got != 0xFF {
+            break
+        }
+    }
+    print(f"token {got} after {waited}")
+    if got == 0xFE {
+        let block = fast.read(514)
+        print(f"first bytes {block.slice(0, 8)}")
+    } else {
+        print(f"CMD13 {command(fast, 13, 0, 0xFF)} then {exchange(fast, 0xFF)}")
+    }
+    select.on()
+    fast.write([0xFF])
+}
+
+let wire = i2c(0, 100 kHz)
+print(f"i2c answers 0x48 {wire.answers(0x48)} 0x68 {wire.answers(0x68)}")
+print(f"i2c 0x48 config write {wire.write(0x48, [1, 0x60])}")
+print(f"i2c 0x48 read {wire.write_read(0x48, [0], 2)}")
+print(f"i2c 0x68 read {wire.write_read(0x68, [0], 7)}")
+let select = pin(24)
+print("with CMD16:")
+card(select, true)
+print("without CMD16:")
+card(select, false)
+print("probed")
+# Kept running, so that QEMU can be asked what it holds.
+while true {
+}
+"""
+
+
+# What the probe asks QEMU at its end: its tree of devices, cut to the
+# I2C buses and what is on them.
+def qtree_of(ask):
+    tree = ask("human-monitor-command", **{"command-line": "info qtree"}).get("return", "")
+    kept = [line for line in tree.splitlines() if re.search(r"i2c|tmp105|ds1338|ssd0303|40020|40021|address", line)]
+    return "\n".join(kept)
+
+
+def logger_probe(scratch, devices):
+    """What LOGGER_PROBE printed on QEMU with these devices."""
+    folder = scratch / "logger-probe"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "main.zeno").write_text(LOGGER_PROBE)
+    program = targets.Program("logger-probe", folder, "main.zeno")
+    binary, said = built(program, folder / "out", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "the probe was not built:\n" + said
+    # QEMU's own account of the card, and of what the program did wrong
+    # by its model's lights, goes to its error stream.
+    traced = devices + ["-trace", "sdcard_*", "-trace", "ssi_sd*", "-d", "guest_errors"]
+    tree, printed, why = qemu_until(binary, folder, traced, "probed", at_end=qtree_of)
+    said = (folder / "qemu-said.txt").read_text(errors="replace").splitlines()
+    first = next((at for at, line in enumerate(said) if "CMD16" in line or "CMD 16" in line or "cmd 16" in line.lower()), max(0, len(said) - 150))
+    # A line said many times over is said once, with the count.
+    trace = []
+    for line in said[first:]:
+        if trace and trace[-1][0] == line:
+            trace[-1][1] += 1
+        else:
+            trace.append([line, 1])
+    trace = "\n".join(line + (f"   (x{count})" if count > 1 else "") for line, count in trace[:200])
+    return (printed + (("\n" + why) if why else "") + "\nThe I2C buses in QEMU's tree:\n" + (tree or "(no tree)")
+            + f"\nQEMU's trace from CMD16 on ({len(said)} lines in all):\n" + trace)
+
+
+# QEMU builds whose emulated SD card is known not to do what a card does,
+# so the logger and the volume of examples/fat are left out on them, with
+# the reason (decisions 84.5 and 85.5).
+# On QEMU 10.2.1 (GitHub's ubuntu-26.04) the card answers ACMD41 and
+# CMD58 with 0, as a card that is ready does, and then calls CMD16, CMD17
+# and CMD13 illegal: its trace says "SPI: CMD17 in a wrong state: ready"
+# and "CMD13 in a wrong mode: identification". A card in SPI mode is in
+# its transfer state once ACMD41 answers 0, so no driver can read it.
+LOGGER_LEFT_OUT = {
+    "10.2.1": "the model's card gives no data after CMD17 (its trace: \"SPI: CMD17 in a wrong state: ready\", "
+              "after ACMD41 and CMD58 answered 0)",
+}
+
+
+def qemu_version():
+    """The version `qemu-system-arm --version` says, as "8.2.2", or ""."""
+    try:
+        said = subprocess.run(["qemu-system-arm", "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    found = re.search(r"version (\d+\.\d+\.\d+)", said)
+    return found.group(1) if found else ""
+
+
+FAT = targets.REPO / "examples" / "fat"
+# What is on the image before the program runs: one file, of two clusters.
+FAT_README = b"Zeno reads this from a FAT16 card.\n" + b"Second line.\n" * 40
+FAT_LINES = "".join("2026-12-10 08:15:%02d,%.2f\n" % (n, 20 + n / 4) for n in range(40)).encode()
+# The geometry mkfs.vfat -F 16 -s 1 gives 4 MB: 8192 sectors, one to a
+# cluster, one reserved, two tables of 32 sectors, 512 entries.
+FAT_SECTORS, FAT_TABLE, FAT_TABLES, FAT_ROOT_ENTRIES = 8192, 32, 2, 512
+FAT_ROOT = 1 + FAT_TABLES * FAT_TABLE
+FAT_DATA = FAT_ROOT + FAT_ROOT_ENTRIES * 32 // 512
+
+
+def fat_image():
+    """A FAT16 image made here, by the layout of Microsoft's FAT
+    specification, with README.TXT on it (decision 85.5)."""
+    image = bytearray(FAT_SECTORS * 512)
+    boot = bytes([0xEB, 0x3C, 0x90]) + b"MKFS.FAT" + (512).to_bytes(2, "little") + bytes([1]) \
+        + (1).to_bytes(2, "little") + bytes([FAT_TABLES]) + FAT_ROOT_ENTRIES.to_bytes(2, "little") \
+        + FAT_SECTORS.to_bytes(2, "little") + bytes([0xF8]) + FAT_TABLE.to_bytes(2, "little") \
+        + (32).to_bytes(2, "little") + (64).to_bytes(2, "little") + bytes(8) \
+        + bytes([0x80, 0, 0x29]) + (0x2026_1210).to_bytes(4, "little") + b"NO NAME    " + b"FAT16   "
+    image[:len(boot)] = boot
+    image[510:512] = b"\x55\xaa"
+    clusters = (len(FAT_README) + 511) // 512
+    chain = [0xFFF8, 0xFFFF] + [2 + k + 1 for k in range(clusters - 1)] + [0xFFFF]
+    for copy in range(FAT_TABLES):
+        at = (1 + copy * FAT_TABLE) * 512
+        for k, value in enumerate(chain):
+            image[at + 2 * k:at + 2 * k + 2] = value.to_bytes(2, "little")
+    entry = b"README  TXT" + bytes([0x20]) + bytes(14) + (2).to_bytes(2, "little") + len(FAT_README).to_bytes(4, "little")
+    image[FAT_ROOT * 512:FAT_ROOT * 512 + 32] = entry
+    image[FAT_DATA * 512:FAT_DATA * 512 + len(FAT_README)] = FAT_README
+    return image
+
+
+def fat_read_back(image):
+    """The files of the image's first folder, each read along its chain, or
+    what is wrong: the two tables must be the same and every chain end."""
+    tables = [image[(1 + copy * FAT_TABLE) * 512:(1 + (copy + 1) * FAT_TABLE) * 512] for copy in range(FAT_TABLES)]
+    if any(table != tables[0] for table in tables):
+        return None, "the two tables differ"
+    table = tables[0]
+    clusters = FAT_SECTORS - FAT_DATA
+    files = {}
+    for place in range(FAT_ROOT_ENTRIES):
+        entry = image[FAT_ROOT * 512 + place * 32:FAT_ROOT * 512 + place * 32 + 32]
+        if entry[0] == 0:
+            break
+        if entry[0] == 0xE5 or entry[11] & 0x18:
+            continue
+        name = entry[:8].decode().strip() + "." + entry[8:11].decode().strip()
+        cluster, size = int.from_bytes(entry[26:28], "little"), int.from_bytes(entry[28:32], "little")
+        data, seen = bytearray(), set()
+        while size and cluster < 0xFFF8:
+            if cluster < 2 or cluster >= clusters + 2 or cluster in seen:
+                return None, f"the chain of {name} does not end: it reaches cluster {cluster}"
+            seen.add(cluster)
+            sector = FAT_DATA + cluster - 2
+            data += image[sector * 512:sector * 512 + 512]
+            cluster = int.from_bytes(table[2 * cluster:2 * cluster + 2], "little")
+        if len(data) < size:
+            return None, f"the chain of {name} holds {len(data)} bytes and its entry says {size}"
+        files[name] = bytes(data[:size])
+    return files, ""
+
+
+def fat_check(scratch):
+    """examples/fat on lm3s6965evb with an image made here on the SD card
+    (decision 85.5): None, or what is wrong. Held: what it printed; then,
+    read back here, both tables the same, every chain ending, README.TXT
+    as it was and LOG.CSV the 40 lines; fsck.vfat finds nothing, where
+    the machine has it."""
+    program = targets.Program("examples/fat", FAT, "main.zeno")
+    binary, said = built(program, scratch / "fat", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    image = scratch / "fat-sd.img"
+    image.write_bytes(fat_image())
+    _, printed, why = qemu_until(binary, scratch, ["-drive", f"file={image},if=sd,format=raw"], "done")
+    if why:
+        return why + "; it printed:\n" + printed
+    wanted = [f"{FAT_SECTORS - FAT_DATA} clusters of 512 bytes", f"README.TXT   {len(FAT_README):>7}",
+              FAT_README.decode().strip(), f"LOG.CSV is {len(FAT_LINES)} bytes from cluster 4", "done"]
+    if printed.strip() != "\n".join(wanted):
+        return "it should print:\n" + "\n".join(wanted) + "\nit printed:\n" + printed
+    files, why = fat_read_back(image.read_bytes())
+    if files is None:
+        return why
+    if files.get("README.TXT") != FAT_README:
+        return "README.TXT is not what it was"
+    if files.get("LOG.CSV") != FAT_LINES:
+        return f"LOG.CSV is not the 40 lines: {files.get('LOG.CSV', b'(none)')[:200]!r}"
+    if shutil.which("fsck.vfat"):
+        checked = subprocess.run(["fsck.vfat", "-n", str(image)], capture_output=True, text=True)
+        if checked.returncode != 0:
+            return "fsck.vfat finds the image wrong:\n" + checked.stdout + checked.stderr
+        return None
+    print("lm3s6965evb, the volume: fsck.vfat is not on this machine, so the image was read back here only")
+    return None
+
+
+METER = targets.REPO / "examples" / "meter"
+# What the meter at station 7 reads, in turn: volts in tenths, amps in
+# hundredths, energy in Wh. The fifth is above the master's 5 A.
+METER_READINGS = [(2305, 125, 123456), (2298, 131, 123457), (2301, 140, 123459), (2290, 250, 123460),
+                  (2287, 612, 123470), (2280, 30, 123471), (2311, 0, 123471), (2400, 65535, 4000000000)]
+# What the meter does with each request that comes, in turn; past the
+# end it answers. A slow answer comes a byte at a time, noise is two
+# bytes more after the reply.
+METER_SCRIPT = ["answer", "answer", "silent", "answer", "broken", "answer", "refuse", "answer",
+                "slow", "answer", "answer", "silent", "silent", "silent", "noise", "answer", "answer"]
+
+
+def meter_crc(data):
+    """The check of Modbus RTU, low byte first."""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return struct.pack("<H", crc)
+
+
+def meter_play(server, seen, wanted):
+    """The meter on UART1's socket: each request is answered by the
+    script, and what the master should print is worked out from it, as
+    the master's rules say (three tries to a round, the trip written once
+    in the round that read more than 5 A)."""
+    talk, _ = server.accept()
+    held, n, r, round_, tries, last = b"", 0, 0, 0, 0, None
+    counts = {"silent": 0, "broken": 0, "refused": 0}
+    trip = 0
+    while True:
+        data = talk.recv(64)
+        if not data:
+            break
+        held += data
+        while len(held) >= 8:
+            request, held = held[:8], held[8:]
+            station, code, start, count = struct.unpack(">BBHH", request[:6])
+            what = METER_SCRIPT[n] if n < len(METER_SCRIPT) else "answer"
+            seen.append((request.hex(), meter_crc(request[:6]) == request[6:], what))
+            n += 1
+            if code == 6:
+                trip = count
+                talk.sendall(request)
+                wanted.append(f"{round_}: tripped")
+                round_, tries = round_ + 1, 0
+                continue
+            volts, amps, energy = METER_READINGS[r % len(METER_READINGS)]
+            body = struct.pack(">BBBHHI", station, 3, 8, volts, amps, energy)
+            whole = body + meter_crc(body)
+            if what == "silent":
+                counts["silent"] += 1
+                last = "Silent"
+            elif what == "broken":
+                talk.sendall(whole[:-1] + bytes([whole[-1] ^ 0x55]))
+                counts["broken"] += 1
+                last = "Broken"
+            elif what == "refuse":
+                body = struct.pack(">BBB", station, 0x83, 2)
+                talk.sendall(body + meter_crc(body))
+                counts["refused"] += 1
+                last = "Refused"
+            else:
+                if what == "slow":
+                    for byte in whole:
+                        talk.sendall(bytes([byte]))
+                elif what == "noise":
+                    talk.sendall(whole + b"\x00\x99")
+                else:
+                    talk.sendall(whole)
+                wanted.append("%d: %.1f V %.2f A %d Wh" % (round_, volts / 10, amps / 100, energy))
+                r += 1
+                if amps > 500 and trip == 0:
+                    tries = 0
+                    continue  # the write comes next, in the same round
+                round_, tries = round_ + 1, 0
+                continue
+            tries += 1
+            if tries == 3:
+                wanted.append(f"{round_}: lost ({last})")
+                round_, tries = round_ + 1, 0
+    wanted.append("silent %d, broken %d, refused %d" % (counts["silent"], counts["broken"], counts["refused"]))
+    wanted.append("done")
+
+
+def meter_check(scratch):
+    """examples/meter on lm3s6965evb, with the meter played here on UART1
+    (decision 86.4): None, or what is wrong. Held: every request has a
+    right check, and the lines printed are those the script makes the
+    master print. Nothing here waits a fixed time: the master's 50 ms are
+    the board's clock, and a slow answer comes a byte at a time."""
+    program = targets.Program("examples/meter", METER, "main.zeno")
+    binary, said = built(program, scratch / "meter", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "uart1.sock"
+    if path.exists():
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    seen, wanted = [], []
+    meter = threading.Thread(target=meter_play, args=(server, seen, wanted), daemon=True)
+    meter.start()
+    _, printed, why = qemu_until(binary, scratch, ["-serial", f"unix:{path}"], "done")
+    # QEMU has ended, so the meter has seen the end of the line.
+    meter.join(timeout=10)
+    server.close()
+    if why:
+        return why + "; it printed:\n" + printed
+    got = [line for line in printed.strip().split("\n") if line]
+    if not seen or not all(right for _, right, _ in seen):
+        return "a request came with a wrong check: " + ", ".join(request for request, right, _ in seen if not right)
+    if got != wanted:
+        return ("it should print:\n" + "\n".join(wanted) + "\nit printed:\n" + printed
+                + "\nthe requests:\n" + "\n".join(f"{request} {what}" for request, _, what in seen))
+    return None
+
+
+# The flood (decision 87.1): 5,000 bytes sent to UART1 at once, while
+# the program sleeps 37 ms a round and then takes more than a ring holds.
+# So the ring fills, the interrupt turns itself off with bytes left in
+# the UART's queue, and the read that makes room turns it on again.
+FLOOD = """import time
+from board import serial
+
+let line = serial(1, 115200 baud)
+line.write_bytes([0x47])
+var got = 0
+var sum = 0
+var wrong = 0
+var rounds = 0
+var most = 0
+while got < 5000 {
+    time.sleep(37 ms)
+    var took = 0
+    while line.has_byte() and took < 300 + rounds * 13 {
+        let byte = line.read_byte()
+        if byte is not none {
+            if byte != (got * 7 + got // 256) & 0xFF {
+                wrong += 1
+            }
+            sum += byte
+            got += 1
+            took += 1
+        }
+    }
+    most = max(most, took)
+    rounds += 1
+}
+print(f"{got} bytes, sum {sum}, wrong {wrong}, most in a round {most}")
+print("done")
+"""
+FLOOD_BYTES = bytes((n * 7 + n // 256) & 0xFF for n in range(5000))
+
+
+def flood_send(server):
+    """UART1's other end: at the program's first byte, the whole flood."""
+    talk, _ = server.accept()
+    talk.recv(1)
+    talk.sendall(FLOOD_BYTES)
+    while talk.recv(64):
+        pass
+
+
+def flood_check(scratch):
+    """The flood on lm3s6965evb: None, or what is wrong. Held: every byte
+    comes, in order, and some round took more than the ring's 256, so
+    the interrupt was turned on again by a read."""
+    folder = scratch / "flood"
+    folder.mkdir(exist_ok=True)
+    (folder / "flood.zeno").write_text(FLOOD)
+    program = targets.Program("the flood", folder, "flood.zeno")
+    binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "flood.sock"
+    if path.exists():
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    sender = threading.Thread(target=flood_send, args=(server,), daemon=True)
+    sender.start()
+    _, printed, why = qemu_until(binary, scratch, ["-serial", f"unix:{path}"], "done")
+    sender.join(timeout=10)
+    server.close()
+    if why:
+        return why + "; it printed:\n" + printed
+    found = re.match(r"5000 bytes, sum (\d+), wrong 0, most in a round (\d+)\ndone", printed.strip())
+    if found is None or int(found.group(1)) != sum(FLOOD_BYTES) or int(found.group(2)) <= 256:
+        return f"it should print 5000 bytes, sum {sum(FLOOD_BYTES)}, wrong 0, and more than 256 in a round; it printed:\n" + printed
+    return None
+
+
+UPDATE = targets.REPO / "examples" / "update"
+# What the update's sender does to a block, by its number: sends it late
+# (the receiver asks again), broken, half of it, with its ACK lost (so it
+# comes twice), twice broken, or with a wrong number. As
+# examples/update/tests.zeno has them.
+UPDATE_FAULTS = {1: ["late"], 3: ["broken"], 4: ["half"], 6: ["lost"], 9: ["broken", "broken"], 12: ["number"]}
+UPDATE_SIZE = 5000
+# QEMU builds on which the update is left out, with the reason (decision
+# 87.4). On QEMU 10.2.1 (GitHub's ubuntu-26.04) the board has a second
+# I2C controller, at 0x40021000, and the chip lands on its bus even when
+# it is named onto `i2c`: QEMU's tree shows it there, and the program's
+# bus 0 is the first controller. The restart and the storage are still
+# checked there, by the second life (RESTART below).
+UPDATE_LEFT_OUT = {
+    "10.2.1": "the at24c-eeprom lands on the bus of the second I2C controller (0x40021000), which 8.2.2 does not have, "
+              "even when it is named onto `i2c` (QEMU's tree shows it there)",
+}
+
+# The second life (decisions 87.2 and 87.3): a program that notes in the
+# storage how many lives it has had, and restarts until it has had
+# three. What the storage holds outlasts each restart; the first life
+# finds it erased.
+RESTART = """from board import restart, storage
+
+let notes = storage(4)
+let lives = notes.read(0, 1)[0]
+if lives == 255 {
+    print("the first life finds the storage erased")
+    notes.write(0, [1])
+    restart()
+}
+print(f"life {lives + 1}")
+if lives < 2 {
+    notes.write(0, [u8(lives + 1)])
+    restart()
+}
+print("done")
+"""
+
+
+def restart_check(scratch):
+    """RESTART on lm3s6965evb: None, or what is wrong."""
+    folder = scratch / "restart"
+    folder.mkdir(exist_ok=True)
+    (folder / "lives.zeno").write_text(RESTART)
+    program = targets.Program("the second life", folder, "lives.zeno")
+    binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    _, printed, why = qemu_until(binary, scratch, [], "done")
+    if why:
+        return why + "; it printed:\n" + printed
+    wanted = "the first life finds the storage erased\nlife 2\nlife 3\ndone"
+    if printed.strip() != wanted:
+        return "it should print:\n" + wanted + "\nit printed:\n" + printed
+    return None
+
+
+GUARD = targets.REPO / "examples" / "guard"
+# What examples/guard prints in its four lives (decision 88.4), with the
+# reports of its work left out: two begun in order, two by the watchdog.
+GUARD_LIVES = ["life 1: started in order", "the work hangs",
+               "life 2: the watchdog started me, 1 so far; the pump stays off", "restarting in order",
+               "life 3: started in order", "the work hangs",
+               "life 4: the watchdog started me, 2 so far; the pump stays off", "stopped in order", "done"]
+# What is sent on UART1 once a life has reported its work twice.
+GUARD_COMMANDS = [b"h", b"r", b"h", b"s"]
+
+
+def guard_check(scratch):
+    """examples/guard on lm3s6965evb: None, or what is wrong. Each life
+    is sent its command once it has reported its work twice. Held: the
+    four lives, two begun by the watchdog, and each bite after 400 ms
+    with no feed and not before: the last feed was at most 100 ms before
+    the work hung, so at least 300 ms after it, by the clock here."""
+    program = targets.Program("examples/guard", GUARD, "main.zeno")
+    binary, said = built(program, scratch / "guard", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "guard.sock"
+    if path.exists():
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    talk = []
+    taker = threading.Thread(target=lambda: talk.append(server.accept()[0]), daemon=True)
+    taker.start()
+    said_file = open(scratch / "qemu-said.txt", "wb")
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-monitor", "none", "-semihosting",
+                             "-kernel", str(binary), "-serial", "stdio", "-serial", f"unix:{path}"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said_file)
+    lines, printed, rest = [], "", b""
+    try:
+        os.set_blocking(qemu.stdout.fileno(), False)
+        start, reports, sent = time.time(), 0, 0
+        while "done" not in [line for _, line in lines]:
+            ended = qemu.poll() is not None
+            if time.time() - start > LONGEST_ON_BOARD:
+                return f"the program did not print `done` in {LONGEST_ON_BOARD} s; it printed:\n" + printed
+            # What it printed before QEMU ended is read first.
+            more = qemu.stdout.read()
+            if not more:
+                if ended:
+                    return f"the program did not print `done` before QEMU ended with {qemu.returncode}; it printed:\n" + printed
+                time.sleep(0.01)
+                continue
+            rest += more
+            printed += more.decode(errors="replace").replace("\r", "")
+            while b"\n" in rest:
+                line, rest = rest.split(b"\n", 1)
+                line = line.decode(errors="replace").replace("\r", "")
+                if line.endswith("quarter seconds of work"):
+                    reports += 1
+                    if reports == 2 and sent < len(GUARD_COMMANDS) and talk:
+                        talk[0].sendall(GUARD_COMMANDS[sent])
+                        sent += 1
+                    continue
+                if line.startswith("life "):
+                    reports = 0
+                lines.append((time.time(), line))
+    finally:
+        qemu.kill()
+        qemu.wait()
+        said_file.close()
+        server.close()
+    got = [line for _, line in lines]
+    if got != GUARD_LIVES:
+        return "it should print:\n" + "\n".join(GUARD_LIVES) + "\nit printed:\n" + printed
+    for at in (1, 5):
+        bit = lines[at + 1][0] - lines[at][0]
+        if bit < 0.3:
+            return f"the watchdog bit {bit:.2f} s after the work hung, before its 400 ms could have passed"
+    return None
+
+
+def update_image():
+    """The image the sender sends: a header (magic, version 1.2, kind 1,
+    length, CRC-32 of what follows) and 5,000 bytes, in blocks of 128,
+    the last filled out with 0x1A as XMODEM fills it."""
+    payload = bytes((n * 37 + n // 251) & 0xFF for n in range(UPDATE_SIZE))
+    check = zlib.crc32(payload)
+    image = struct.pack("<IHHII", 0x5A494D47, 0x0102, 1, UPDATE_SIZE, check) + payload
+    blocks = [image[at:at + 128] for at in range(0, len(image), 128)]
+    blocks[-1] += b"\x1a" * (128 - len(blocks[-1]))
+    return check, blocks
+
+
+def update_frame(number, data, spoil=False):
+    """A block as XMODEM with CRC sends it."""
+    crc = binascii.crc_hqx(data, 0)
+    if spoil:
+        data = data[:5] + bytes([data[5] ^ 0x40]) + data[6:]
+    return bytes([1, number & 0xFF, 255 - (number & 0xFF)]) + data + struct.pack(">H", crc)
+
+
+def update_send(server, blocks, sent, log):
+    """The sender on UART1's socket. The first life asks with `C` and is
+    sent every block, with the faults; the second asks again, and is told
+    with CAN that there is nothing more."""
+    talk, _ = server.accept()
+
+    def answer():
+        got = talk.recv(1)
+        return got[0] if got else None
+
+    log.append(("first ask", answer()))
+    for number, data in enumerate(blocks, 1):
+        for fault in UPDATE_FAULTS.get(number, []):
+            if fault == "late":
+                log.append((number, "late", answer()))
+            elif fault == "broken":
+                talk.sendall(update_frame(number, data, spoil=True))
+                log.append((number, "broken", answer()))
+            elif fault == "half":
+                talk.sendall(update_frame(number, data)[:60])
+                log.append((number, "half", answer()))
+            elif fault == "number":
+                frame = update_frame(number, data)
+                talk.sendall(frame[:2] + bytes([frame[2] ^ 1]) + frame[3:])
+                log.append((number, "number", answer()))
+            elif fault == "lost":
+                talk.sendall(update_frame(number, data))
+                log.append((number, "ACK lost", answer()))
+            sent["again"] += 1
+        talk.sendall(update_frame(number, data))
+        log.append((number, "sent", answer()))
+        sent["blocks"] += 1
+    talk.sendall(bytes([4]))
+    log.append(("EOT", answer()))
+    log.append(("second life asks", answer()))
+    talk.sendall(bytes([0x18]))
+    while talk.recv(64):
+        pass
+
+
+def update_check(scratch):
+    """examples/update on lm3s6965evb (decision 87.4): None, or what is
+    wrong. Held: the first life receives the update over UART1 with the
+    sender's faults, keeps it in a 24C256 on I2C bus 0, notes it in the
+    board's storage and restarts; the second reads the note, prints what
+    it holds, asks for another update and is told there is none. The
+    file of the chip holds the image, and nothing after it is touched."""
+    program = targets.Program("examples/update", UPDATE, "main.zeno")
+    binary, said = built(program, scratch / "update", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "update.sock"
+    if path.exists():
+        path.unlink()
+    chip = scratch / "update-chip.bin"
+    chip.write_bytes(b"\xff" * 32768)
+    check, blocks = update_image()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    sent, log = {"blocks": 0, "again": 0}, []
+    sender = threading.Thread(target=update_send, args=(server, blocks, sent, log), daemon=True)
+    sender.start()
+    devices = ["-serial", f"unix:{path}", "-drive", f"if=none,id=chip,format=raw,file={chip}",
+               "-device", "at24c-eeprom,drive=chip,address=0x50,rom-size=32768,bus=i2c"]
+    tree = []
+
+    def each_line(ask, count):
+        if count == 0:
+            tree.append(qtree_of(ask))
+
+    _, printed, why = qemu_until(binary, scratch, devices, "done", each_line)
+    sender.join(timeout=10)
+    server.close()
+    where = "\nThe I2C buses in QEMU's tree:\n" + (tree[0] if tree else "(no tree)")
+    steps = "\nWhat the sender saw:\n" + "\n".join(str(step) for step in log)
+    if why:
+        return why + "; it printed:\n" + printed + where + steps
+    wanted = ["holds no update", f"Complete: {sent['blocks']} blocks, {sent['again']} asked again",
+              f"version 1.2 waits, {UPDATE_SIZE} bytes, check {check:08X}", f"holds version 1.2, {UPDATE_SIZE} bytes",
+              "Cancelled: 0 blocks, 0 asked again", "done"]
+    got = [line for line in printed.strip().split("\n") if line]
+    if got != wanted:
+        return "it should print:\n" + "\n".join(wanted) + "\nit printed:\n" + printed + where + steps
+    held, whole = chip.read_bytes(), b"".join(blocks)
+    if held[:len(whole)] != whole:
+        return "the chip does not hold the image the sender sent" + where
+    if held[len(whole):] != b"\xff" * (len(held) - len(whole)):
+        return "the chip was written after the image"
+    return None
+
+
+def logger_check(scratch):
+    """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
+    and the display (decision 84.5): None, or what is wrong. Held: 24 lines
+    of the right shape, with temperatures that were set, in order; the
+    card's block 0 and blocks of lines hold those same lines; and SSI0 is in
+    mode 3, the display's, once the screen is drawn after the card's last
+    block. No time of day is compared, and nothing waits a fixed time."""
+    program = targets.Program("examples/logger", LOGGER, "main.zeno")
+    binary, said = built(program, scratch / "logger", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    image = scratch / "logger-sd.img"
+    image.write_bytes(bytes(4 * 1024 * 1024))
+    devices = ["-device", "tmp105,id=thermometer,address=0x48", "-device", "ds1338,address=0x68",
+               "-rtc", "base=2026-12-10T08:15:00", "-drive", f"file={image},if=sd,format=raw"]
+    step = [0]
+
+    def each_line(ask, count):
+        if count % 4 == 0 and step[0] < len(TEMPERATURES):
+            ask("qom-set", path="/machine/peripheral/thermometer", property="temperature", value=TEMPERATURES[step[0]])
+            step[0] += 1
+
+    def at_end(ask):
+        return ask("human-monitor-command", **{"command-line": "xp /1wx 0x40008000"})
+
+    answer, printed, why = qemu_until(binary, scratch, devices, "done", each_line, at_end)
+    if answer is None:
+        image.write_bytes(bytes(4 * 1024 * 1024))
+        return why + "; it printed:\n" + printed + "\nThe devices, one by one:\n" + logger_probe(scratch, devices)
+    lines = [line for line in printed.splitlines() if line.strip()]
+    if lines[:1] != ["an empty card"] or lines[-1:] != ["done"]:
+        return "it should begin with `an empty card` and end with `done`; it printed:\n" + printed
+    logged = lines[1:-1]
+    shapes = [LOGGED.fullmatch(line) for line in logged]
+    if len(logged) != 24 or not all(shapes):
+        return "24 lines of a time and a temperature were wanted; it printed:\n" + printed
+    read = [round(float(shape.group(1)) * 1000) for shape in shapes]
+    if read[0] != TEMPERATURES[0] or any(t not in TEMPERATURES for t in read) or read != sorted(read) or len(set(read)) < 2:
+        return f"the temperatures should be those set, in order, from the first: {read}"
+    card = image.read_bytes()
+    if card[:4] != b"ZLOG":
+        return f"block 0 of the card should begin with ZLOG: {card[:8]!r}"
+    blocks = int.from_bytes(card[4:8], "big")
+    held = b"".join(card[512 * n:512 * (n + 1)] for n in range(1, blocks + 1)).decode(errors="replace")
+    on_card = [line for line in held.split("\n") if line]
+    if on_card != logged:
+        return f"the card's {blocks} blocks should hold the lines printed; they hold:\n" + "\n".join(on_card)
+    words = answer.get("return", "").split()
+    format_ = int(words[-1], 16) if words else -1
+    if format_ < 0 or (format_ >> 6) & 3 != 3:
+        return f"SSI0 should be in mode 3 once the screen is drawn; its CR0 reads {answer}"
+    return None
 
 
 def same_text(one, other):
@@ -279,6 +1157,69 @@ def main():
             for program, why in failures:
                 failed_any = True
                 print(f"\n  FAILED {program.name} ({program.folder / program.file})\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
+        why = screen_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the screen: examples/display draws what examples/display/screen.expected holds")
+        else:
+            failed_any = True
+            print("\n  FAILED the screen of examples/display\n    " + why.replace("\n", "\n    "))
+    version = qemu_version()
+    if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
+        print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/fat"):
+        why = fat_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the volume: examples/fat lists the card's folder, reads a file, and adds 40 lines to LOG.CSV")
+        else:
+            failed_any = True
+            print("\n  FAILED the volume of examples/fat\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/meter"):
+        why = meter_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the master: examples/meter asks the meter on UART1, and prints what the meter's script makes it")
+        else:
+            failed_any = True
+            print("\n  FAILED the master of examples/meter\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "the second life"):
+        why = restart_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the second life: restart() starts the board again, and the storage outlasts it, twice")
+        else:
+            failed_any = True
+            print("\n  FAILED the second life\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/update") and version in UPDATE_LEFT_OUT:
+        print(f"lm3s6965evb, the update: left out on QEMU {version}: {UPDATE_LEFT_OUT[version]}")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/update"):
+        why = update_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the update: examples/update receives an image over UART1, keeps it in the 24C256, starts again, and its second life reads the note")
+        else:
+            failed_any = True
+            print("\n  FAILED the update of examples/update\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/guard"):
+        why = guard_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the guard: examples/guard lives four times on UART1's commands, two lives begun by the watchdog after 400 ms with no feed")
+        else:
+            failed_any = True
+            print("\n  FAILED the guard of examples/guard\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "the flood"):
+        why = flood_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the flood: 5000 bytes sent at once to UART1 come whole and in order, past a full ring")
+        else:
+            failed_any = True
+            print("\n  FAILED the flood\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/logger") and version in LOGGER_LEFT_OUT:
+        print(f"lm3s6965evb, the logger: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/logger"):
+        why = logger_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the logger: examples/logger logs 24 readings to the card, and draws in mode 3 after it")
+        else:
+            failed_any = True
+            print("\n  FAILED the logger of examples/logger\n    " + why.replace("\n", "\n    "))
     shutil.rmtree(scratch, ignore_errors=True)
     return 1 if failed_any else 0
 

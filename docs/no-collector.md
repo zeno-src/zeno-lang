@@ -300,6 +300,13 @@ All eleven rows are by design: with no collector nothing is shared,
 and what a block owns ends with the block. A list of `int or none`
 was a row, a limit of version 0.1 (decisions, 11.2), until 0.8.0.
 
+A `let` at the top of the file stays the same list or object for the
+whole program, so a function that would give it a new one is told to
+change it where it is: `clear()` and `extend(...)` for a list, its
+fields for an object, `set_bytes` for a packed object. A `var` there
+that functions reach is one error a name, with a count of the places
+([`one-owner.md`](one-owner.md), decision 79).
+
 A program that every build refuses is not on this list; those are in
 [`compiler.md`](compiler.md), each with its reason. The test
 `what_a_build_with_no_collector_refuses_says_so` holds both lists to

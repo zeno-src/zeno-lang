@@ -70,6 +70,7 @@ pub fn run_ending(program: &Program, capture: bool, outside: Outside) -> Ran {
         std::thread::Builder::new()
             .stack_size(STACK_SIZE)
             .spawn_scoped(scope, || {
+                crate::board::bench_clock(crate::board::has_bench(program));
                 let mut interpreter =
                     Interpreter { output: capture.then(String::new), warned: String::new(), depth: 0, board: Box::new(Board::new()), page: Page::simulated(outside.page.as_deref()), outside, ticks: 0, turn_began: 0.0, top: None };
                 // Built-ins live in the outermost scope; the program gets its own inside it.
@@ -247,6 +248,7 @@ pub fn run_tests(program: &Program, capture: bool, outside: Outside, only: Optio
         std::thread::Builder::new()
             .stack_size(STACK_SIZE)
             .spawn_scoped(scope, || {
+                crate::board::bench_clock(crate::board::has_bench(program));
                 let mut interpreter =
                     Interpreter { output: capture.then(String::new), warned: String::new(), depth: 0, board: Box::new(Board::new()), page: Page::simulated(outside.page.as_deref()), outside, ticks: 0, turn_began: 0.0, top: None };
                 let env = Scope::child(&builtins::globals());
@@ -303,6 +305,7 @@ impl Session {
     /// Run the program from its first line to its last, on this page.
     /// What it printed is given back if `capture` says to keep it.
     pub fn start(program: Program, page: Page, capture: bool) -> (Session, Result<(), Error>) {
+        crate::board::bench_clock(crate::board::has_bench(&program));
         let interpreter = Interpreter {
             output: capture.then(String::new),
             warned: String::new(),
@@ -550,6 +553,15 @@ impl Machine for Interpreter {
         match &mut self.output {
             Some(buffer) => buffer.push_str(text),
             None => print_text(text),
+        }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        match &mut self.output {
+            // What a test keeps is text; a byte that is not is shown as
+            // the sign that stands for it there, and only there.
+            Some(buffer) => buffer.push_str(&String::from_utf8_lossy(bytes)),
+            None => print_bytes(bytes),
         }
     }
 
@@ -1429,7 +1441,7 @@ impl Interpreter {
 
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::{lexer, parser};
 
     /// Run a program and return what it printed and how it ended.
@@ -1599,7 +1611,8 @@ mod tests {
         assert_eq!(
             check_error("let n = 8\nlet b: list[u8, 8] = [0] * n"),
             "`b` should be list[u8, 8], but this is list[u8]. A list[u8, 8] always has 8 items, and how many this one \
-             has is only known when the program runs. Write the 8 items, or `[0] * 8`"
+             has is only known when the program runs. Write the 8 items, or `[0] * 8` and then copy the items into it \
+             with `.put(0, items)`"
         );
         assert_eq!(
             check_error(&format!("{buffer}let grow: list[u8] = buffer")),
@@ -1673,7 +1686,7 @@ mod tests {
         );
         assert_eq!(
             check_error("import files\nlet xs = [1, 2]\nfiles.write_bytes(\"x\", xs)"),
-            "the bytes given to `files.write_bytes` should be list[u8], but this is list[int]"
+            "the bytes given to `files.write_bytes` should be list[u8], but this is list[int]. Say what `xs` is: `let xs: list[u8] = [...]`"
         );
     }
 
@@ -2071,6 +2084,46 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
             tested[0].failure.as_ref().map(|error| error.message.as_str()),
             Some("the program ended here, with `program.exit(2)`")
         );
+    }
+
+    #[test]
+    fn a_test_that_restarts_the_board_fails() {
+        let program = parser::parse(
+            lexer::lex("from board import restart\ntest \"again\" {\n    restart()\n}\ntest \"goes on\" {\n    assert 1 == 1\n}").unwrap(),
+        )
+        .unwrap();
+        let (output, tested) = super::run_tests(&program, true, crate::value::testing::outside(), None);
+        let tested = tested.expect("the tests ran");
+        assert_eq!(
+            output,
+            "restart: the simulated board has one life, so the program ends here\n  FAILED  again\n  ok      goes on\n"
+        );
+        assert_eq!(
+            tested[0].failure.as_ref().map(|error| error.message.as_str()),
+            Some("the program ended here, with `restart()`")
+        );
+    }
+
+    #[test]
+    fn a_test_whose_watchdog_bites_fails() {
+        let program = parser::parse(
+            lexer::lex("import time\nfrom board import watchdog\nlet dog = watchdog(400 ms)\ntest \"hangs\" {\n    time.sleep(1 s)\n}\ntest \"goes on\" {\n    dog.feed()\n    assert 1 == 1\n}")
+                .unwrap(),
+        )
+        .unwrap();
+        let (output, tested) = super::run_tests(&program, true, crate::value::testing::outside(), None);
+        let tested = tested.expect("the tests ran");
+        assert_eq!(
+            output,
+            "watchdog: not fed for 400 ms, so the board would start again. The simulated board has one life, so the program ends here\n  FAILED  hangs\n  ok      goes on\n"
+        );
+        assert_eq!(
+            tested[0].failure.as_ref().map(|error| error.message.as_str()),
+            Some("the program ended here: the watchdog was not fed for 400 ms")
+        );
+        // The bite ended its test, and the time began again: the next
+        // test's feed is not late. One mistake, one failure.
+        assert!(tested[1].failure.is_none());
     }
 
     #[test]
@@ -3697,7 +3750,7 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
         assert_eq!(output("import math\nfrom math import sqrt, floor\nprint(sqrt(16), floor(2.7), math.ceil(2.1), math.pi > 3.14)"), "4.0 2 3 true\n");
         assert_eq!(
             error("import radio"),
-            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `order`"
+            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench` and `order`"
         );
         assert_eq!(error("from math import nope"), "module `math` has no `nope`");
         assert_eq!(error("from time import sleep\nsleep(500)"), "`sleep` needs a time with a unit, such as `500 ms`, but this is an int");
@@ -4827,6 +4880,64 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
              print(\"goes on\")\n",
         );
         assert_eq!(ran.output, "at the write: cannot write `/dev/full`\ngoes on\n");
+    }
+
+    /// A program that reads two analog pins, drives a PWM pin and the
+    /// LED, sleeps, and runs `tasks`, on a bench (decision 78).
+    pub(crate) const ON_A_BENCH: &str = "import bench\nimport tasks\nimport time\n\
+        from board import analog_pin, pwm_pin, input_pin, led\n\
+        let sense = analog_pin(0)\nlet drive = pwm_pin(9, 20 kHz)\nlet button = input_pin(2)\nprint(time.now())\n\
+        bench.voltage(0, 1090 mV)\nprint(sense.count(), sense.voltage())\ndrive.duty(0.25)\nled.on()\n\
+        print(bench.duty(9), bench.frequency(9), bench.is_high(13))\ntime.sleep(1.5 ms)\nbench.advance(50 us)\nprint(time.now())\n\
+        var n = 0\nfunction tick() {\n    n += 1\n}\nlet t = tasks.every(100 us, tick)\nlet enough = tasks.after(10 ms, tasks.stop)\n\
+        tasks.run()\nprint(n, time.now())\nbench.high(2)\nprint(button.is_high())\nbench.reset()\nprint(sense.count())\n";
+
+    #[test]
+    fn a_bench_feeds_the_pins_reads_them_and_keeps_the_clock() {
+        // The clock starts at 0 and moves only by the sleep, the
+        // advance and the pauses of the loop, and to the microsecond:
+        // 100 ticks in 10 ms, the loop's own microsecond after the last
+        // (73.2). 1090 mV is taken where volts are asked (78.4), and is
+        // read back as the nearest of 4096 steps. No line is printed
+        // for the pins: the bench reads them (78.3).
+        let ran = joined(ON_A_BENCH);
+        assert_eq!(
+            ran.output,
+            "0 ms\n1353 1.0903296703296703 V\n0.25 20000 Hz true\n1.55 ms\n100 11.551 ms\ntrue\n0\n"
+        );
+        // A program without a bench prints its pins, on the machine's clock.
+        let ran = joined("from board import led\nled.on()\n");
+        assert_eq!(ran.output, "led on\n");
+    }
+
+    #[test]
+    fn a_bench_says_what_it_cannot_take() {
+        let wrong = [
+            ("bench.voltage(0, 3.4 V)", "the converter of the simulated board reads 0 V to 3.3 V, and was given 3.4 V"),
+            ("bench.voltage(64, 1 V)", "this board has no pin 64. Its pins are 0 to 63"),
+            ("bench.high(-1)", "this board has no pin -1. Its pins are 0 to 63"),
+            ("print(bench.duty(8))", "pin 8 is not a PWM pin: make it one with `pwm_pin(8, ...)` first"),
+            ("print(bench.frequency(7))", "pin 7 is not a PWM pin: make it one with `pwm_pin(7, ...)` first"),
+            ("bench.advance(-1 ms)", "the clock only goes forward, and was asked to move by -1 ms"),
+        ];
+        for (line, message) in wrong {
+            let source = format!("import bench\ntry {{\n    {line}\n}} except ValueError as e {{\n    print(e)\n}}\n");
+            assert_eq!(joined(&source).output, format!("{message}\n"), "{line}");
+        }
+        // Its built-ins are no name a program has, and a quantity it
+        // takes is of its own kind.
+        let refused = [
+            ("import bench\nimport board\nboard.bench_reset()\n", "module `board` has no `bench_reset`"),
+            ("import time\ntime.bench_advance(1.0)\n", "module `time` has no `bench_advance`"),
+            ("import bench\nbench.voltage(0, 5 ms)\n", "`value` of `bench.voltage` should be a voltage, such as `1.2 V`, but this is a quantity in ms"),
+            ("import bench\nbench.advance(5)\n", "`by` of `bench.advance` should be a time, such as `500 ms`, but this is int"),
+            // A program's own function keeps its unit (1.15).
+            ("import bench\nfunction f(x: V) {\n}\nf(5 mV)\n", "`x` of `f` should be a quantity in V, but this is a quantity in mV"),
+        ];
+        for (source, message) in refused {
+            let errors = joined_errors(source);
+            assert!(errors.iter().any(|error| error.starts_with(message)), "{errors:?}\n{source}");
+        }
     }
 
     #[test]

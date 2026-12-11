@@ -1,0 +1,67 @@
+# The lines of a logger as blocks of 512 bytes for a card. Block 0 holds
+# a header that says how many blocks of lines follow it; each of those
+# holds whole lines of text, and line ends after the last.
+
+packed class Header high first {
+    magic: u32
+    blocks: u32
+}
+
+# "ZLOG": a card with this at its start was written by the logger.
+let magic: u32 = 0x5A4C4F47
+
+let block_size = 512
+
+# The bytes of block 0 for a card that holds `blocks` blocks of lines.
+function header(blocks: int) -> list[u8] {
+    var bytes: list[u8] = Header(magic=magic, blocks=u32(blocks)).bytes()
+    while len(bytes) < block_size {
+        bytes.append(0)
+    }
+    return bytes
+}
+
+# How many blocks of lines block 0 says there are: 0 for a card the
+# logger did not write.
+function blocks_in(first: list[u8]) -> int {
+    let found = Header.from_bytes(first.slice(0, Header.size))
+    if found is none or found.magic != magic {
+        return 0
+    }
+    return int(found.blocks)
+}
+
+# A block filled up with line ends, ready for the card.
+function filled(text: list[u8]) -> list[u8] {
+    var block: list[u8] = text.slice(0)
+    while len(block) < block_size {
+        block.append(10)
+    }
+    return block
+}
+
+# Does a line of this many bytes still fit after `text`?
+function room(text: list[u8], line: list[u8]) -> bool {
+    return len(text) + len(line) <= block_size
+}
+
+# The lines a block holds: its text up to each line end, the empty ones
+# left out. A line that is not text is shown as `?`.
+function lines_in(block: list[u8]) -> list[str] {
+    let lines: list[str] = []
+    var start = 0
+    for at in range(len(block)) {
+        if block[at] == 10 {
+            if at > start {
+                let line = str.from_bytes(block.slice(start, at))
+                if line is none {
+                    lines.append("?")
+                } else {
+                    lines.append(line)
+                }
+            }
+            start = at + 1
+        }
+    }
+    return lines
+}

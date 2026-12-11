@@ -219,6 +219,30 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_serial_read_byte", "declare i64 @zeno_serial_read_byte(i64)"),
     ("zeno_serial_has_byte", "declare zeroext i1 @zeno_serial_has_byte(i64)"),
     ("zeno_str_serial", "declare ptr @zeno_str_serial(i64)"),
+    // A storage is how many bytes the program opened (decision 80).
+    ("zeno_storage", "declare i64 @zeno_storage(i64, i32 signext, i32 signext)"),
+    // A bus is its number (decision 81); what it reads is a new list or null.
+    ("zeno_i2c", "declare i64 @zeno_i2c(i64, double, i32 signext, i32 signext)"),
+    ("zeno_i2c_write", "declare zeroext i1 @zeno_i2c_write(i64, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_i2c_read", "declare ptr @zeno_i2c_read(i64, i64, i64, i32 signext, i32 signext)"),
+    ("zeno_i2c_write_read", "declare ptr @zeno_i2c_write_read(i64, i64, ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_i2c_answers", "declare zeroext i1 @zeno_i2c_answers(i64, i64, i32 signext, i32 signext)"),
+    ("zeno_str_i2c", "declare ptr @zeno_str_i2c(i64)"),
+    ("zeno_bench_i2c_check", "declare void @zeno_bench_i2c_check(i64, i64, i32 signext, i32 signext)"),
+    ("zeno_bench_i2c_wrong", "declare void @zeno_bench_i2c_wrong(i64, i64, i64, i64, i64, i32 signext, i32 signext)"),
+    ("zeno_spi", "declare i64 @zeno_spi(i64, double, i64, i32 signext, i32 signext)"),
+    ("zeno_spi_transfer", "declare ptr @zeno_spi_transfer(i64, ptr, i1 zeroext, i32 signext, i32 signext)"),
+    ("zeno_spi_read", "declare ptr @zeno_spi_read(i64, i64, i32 signext, i32 signext)"),
+    ("zeno_str_spi", "declare ptr @zeno_str_spi(i64)"),
+    ("zeno_bench_spi_check", "declare void @zeno_bench_spi_check(i64, i32 signext, i32 signext)"),
+    ("zeno_bench_spi_wrong", "declare void @zeno_bench_spi_wrong(i64, i64, i64, i64, i64, i32 signext, i32 signext)"),
+    ("zeno_bench_serial_wrong", "declare void @zeno_bench_serial_wrong(i64, i64, i32 signext, i32 signext)"),
+    ("zeno_bench_rises", "declare i64 @zeno_bench_rises(i64, i32 signext, i32 signext)"),
+    ("zeno_serial_ended", "declare zeroext i1 @zeno_serial_ended(i64)"),
+    ("zeno_storage_read", "declare ptr @zeno_storage_read(i64, i64, i64, i32 signext, i32 signext)"),
+    ("zeno_storage_write", "declare void @zeno_storage_write(i64, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_storage_erase", "declare void @zeno_storage_erase(i64, i32 signext, i32 signext)"),
+    ("zeno_str_storage", "declare ptr @zeno_str_storage(i64)"),
     // A register is its address, and the `i32` is how many bits it has.
     ("zeno_register_read", "declare i64 @zeno_register_read(i64, i32 signext)"),
     ("zeno_register_write", "declare void @zeno_register_write(i64, i32 signext, i64)"),
@@ -230,6 +254,15 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_now", "declare double @zeno_now()"),
     ("zeno_micros", "declare i64 @zeno_micros()"),
     ("zeno_sleep_micros", "declare void @zeno_sleep_micros(i64)"),
+    // The built-ins of library/bench.zeno (decision 78).
+    ("zeno_bench_start", "declare void @zeno_bench_start()"),
+    ("zeno_bench_advance_ms", "declare void @zeno_bench_advance_ms(double, i32 signext, i32 signext)"),
+    ("zeno_bench_voltage", "declare void @zeno_bench_voltage(i64, double, i32 signext, i32 signext)"),
+    ("zeno_bench_hold", "declare void @zeno_bench_hold(i64, i1 zeroext, i32 signext, i32 signext)"),
+    ("zeno_bench_level", "declare zeroext i1 @zeno_bench_level(i64, i32 signext, i32 signext)"),
+    ("zeno_bench_duty", "declare double @zeno_bench_duty(i64, i32 signext, i32 signext)"),
+    ("zeno_bench_hertz", "declare double @zeno_bench_hertz(i64, i32 signext, i32 signext)"),
+    ("zeno_bench_reset", "declare void @zeno_bench_reset()"),
     ("zeno_abs", "declare i64 @zeno_abs(i64, i32 signext, i32 signext)"),
     ("zeno_shl", "declare i64 @zeno_shl(i64, i64, i32 signext, i32 signext)"),
     ("zeno_fit", "declare i64 @zeno_fit(i64, i64, i64, ptr, i32 signext, i32 signext)"),
@@ -288,9 +321,16 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_split", "declare ptr @zeno_split(ptr, ptr, i32 signext, i32 signext)"),
     ("zeno_lines", "declare ptr @zeno_lines(ptr)"),
     ("zeno_input", "declare ptr @zeno_input(ptr)"),
+    ("zeno_str_bytes", "declare ptr @zeno_str_bytes(ptr)"),
+    ("zeno_str_from_bytes", "declare ptr @zeno_str_from_bytes(ptr)"),
     ("zeno_program_start", "declare void @zeno_program_start(i32 signext, ptr)"),
     ("zeno_program_arguments", "declare ptr @zeno_program_arguments()"),
     ("zeno_program_exit", "declare void @zeno_program_exit(i64, i32 signext, i32 signext)"),
+    ("zeno_restart", "declare void @zeno_restart()"),
+    ("zeno_watchdog", "declare i64 @zeno_watchdog(double, i32 signext, i32 signext)"),
+    ("zeno_watchdog_feed", "declare void @zeno_watchdog_feed(i64)"),
+    ("zeno_bench_watchdog_bites", "declare i64 @zeno_bench_watchdog_bites()"),
+    ("zeno_str_watchdog", "declare ptr @zeno_str_watchdog(i64)"),
     ("zeno_program_environment", "declare ptr @zeno_program_environment(ptr)"),
     ("zeno_program_warn", "declare void @zeno_program_warn(ptr)"),
     ("zeno_chars", "declare ptr @zeno_chars(ptr)"),
@@ -302,6 +342,8 @@ const DECLARED: &[(&str, &str)] = &[
     // each item. A byte goes in and comes out as an i64.
     ("zeno_bytes_new", "declare ptr @zeno_bytes_new(i64)"),
     ("zeno_bytes_of", "declare ptr @zeno_bytes_of(i32 signext, ...)"),
+    ("zeno_bytes_from", "declare ptr @zeno_bytes_from(ptr, i64)"),
+    ("zeno_list_from", "declare ptr @zeno_list_from(ptr, i64)"),
     ("zeno_bytes_append", "declare void @zeno_bytes_append(ptr, i64)"),
     ("zeno_bytes_at", "declare ptr @zeno_bytes_at(ptr, i64, i32 signext, i32 signext)"),
     ("zeno_bytes_copy", "declare ptr @zeno_bytes_copy(ptr)"),
@@ -313,6 +355,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_bytes_str", "declare ptr @zeno_bytes_str(ptr)"),
     ("zeno_bytes_eq", "declare zeroext i1 @zeno_bytes_eq(ptr, ptr)"),
     ("zeno_bytes_eq_ints", "declare zeroext i1 @zeno_bytes_eq_ints(ptr, ptr)"),
+    ("zeno_maybe_bytes_eq_ints", "declare zeroext i1 @zeno_maybe_bytes_eq_ints(ptr, ptr)"),
     ("zeno_bytes_find", "declare i64 @zeno_bytes_find(ptr, i64)"),
     ("zeno_bytes_contains", "declare zeroext i1 @zeno_bytes_contains(ptr, i64)"),
     ("zeno_bytes_reverse", "declare void @zeno_bytes_reverse(ptr)"),
@@ -356,6 +399,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_list_sort_by", "declare void @zeno_list_sort_by(ptr, ptr, i32 signext, i32 signext, i32 signext)"),
     ("zeno_list_slice", "declare ptr @zeno_list_slice(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     ("zeno_list_join", "declare ptr @zeno_list_join(ptr, ptr)"),
+    ("zeno_list_put", "declare void @zeno_list_put(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_bytes_put", "declare void @zeno_bytes_put(ptr, i64, ptr, i32 signext, i32 signext)"),
     // Dicts. A key or a value travels as a slot of 64 bits, as an item
     // of a list does.
     ("zeno_dict_new", "declare ptr @zeno_dict_new(i32 signext, i32 signext)"),
@@ -963,6 +1008,11 @@ struct Passing {
 
 impl Val {
     fn new(code: impl Into<String>, kind: Kind) -> Val {
+        // A table, read, is a list (83.2): only a place keeps it a table.
+        let kind = match kind {
+            Kind::Table(item) => Kind::List(item),
+            kind => kind,
+        };
         Val { code: code.into(), kind, fixed: false, lent: None, made: false, passing: false }
     }
 
@@ -1268,6 +1318,8 @@ struct Emitter<'a> {
     /// The copies of generic enums, `Maybe[int]`, whose cases are not in
     /// `cases`: each copy has a case of the same name (decision 58.1).
     copied_enums: HashSet<String>,
+    /// How many words a value of each plain enum takes (decision 77.3).
+    plain_words: HashMap<String, usize>,
     /// The names brought in by `import`, and the module of each.
     imported: HashMap<String, String>,
     waiting: VecDeque<Waiting>,
@@ -1304,6 +1356,8 @@ struct Emitter<'a> {
     /// Each piece of text the program mentions, and its name in the IR.
     strings: Vec<(String, String)>,
     globals: Vec<String>,
+    /// How many rows of constant data the program has (`long_list`).
+    data: usize,
     /// The globals that may hold an address, which the collector must be
     /// shown.
     roots: Vec<String>,
@@ -1401,6 +1455,10 @@ fn described(kind: &Kind) -> String {
         Kind::Pin => "a pin".to_string(),
         Kind::InputPin => "an input pin".to_string(),
         Kind::Serial => "a serial port".to_string(),
+        Kind::Storage => "a storage".to_string(),
+        Kind::Watchdog => "a watchdog".to_string(),
+        Kind::I2C => "an I2C bus".to_string(),
+        Kind::SPI => "an SPI bus".to_string(),
         Kind::AnalogPin => "an analog pin".to_string(),
         Kind::PwmPin => "a PWM pin".to_string(),
         Kind::Ticker => "a ticker".to_string(),
@@ -1409,10 +1467,10 @@ fn described(kind: &Kind) -> String {
         Kind::Register(_) => "a register".to_string(),
         Kind::None => "a value that is nothing".to_string(),
         Kind::Quantity(unit) => format!("a number with a unit ({unit})"),
-        Kind::List(_) => "a list".to_string(),
+        Kind::List(_) | Kind::Table(_) => "a list".to_string(),
         Kind::Dict(..) => "a dict".to_string(),
         Kind::Class(name) => format!("an object of the class `{name}`"),
-        Kind::Enum(name) => format!("a value of the enum `{name}`"),
+        Kind::Enum(name, _) => format!("a value of the enum `{name}`"),
         Kind::Optional(_) => "a value that may be `none`".to_string(),
         Kind::Error => "an error value".to_string(),
         Kind::Function(_) => "a function used as a value".to_string(),
@@ -1432,7 +1490,7 @@ fn is_pointer(kind: &Kind) -> bool {
             | Kind::List(_)
             | Kind::Dict(..)
             | Kind::Class(_)
-            | Kind::Enum(_)
+            | Kind::Enum(_, false)
             | Kind::Error
             | Kind::Function(_)
             | Kind::Pointer(_)
@@ -1443,7 +1501,9 @@ fn is_pointer(kind: &Kind) -> bool {
 /// the collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
-        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        // A table is in the program's read-only data (83.2).
+        Kind::Table(_) => false,
         Kind::Optional(inner) => holds_pointer(inner),
         _ => true,
     }
@@ -1509,6 +1569,10 @@ fn key(kind: &Kind) -> String {
         Kind::Pin => "pin".to_string(),
         Kind::InputPin => "input_pin".to_string(),
         Kind::Serial => "serial".to_string(),
+        Kind::Storage => "storage".to_string(),
+        Kind::Watchdog => "watchdog".to_string(),
+        Kind::I2C => "i2c".to_string(),
+        Kind::SPI => "spi".to_string(),
         Kind::AnalogPin => "analog_pin".to_string(),
         Kind::PwmPin => "pwm_pin".to_string(),
         Kind::Ticker => "ticker".to_string(),
@@ -1518,9 +1582,9 @@ fn key(kind: &Kind) -> String {
         Kind::Str => "str".to_string(),
         Kind::None => "none".to_string(),
         Kind::Quantity(unit) => format!("in_{unit}"),
-        Kind::List(item) => format!("list_{}", key(item)),
+        Kind::List(item) | Kind::Table(item) => format!("list_{}", key(item)),
         Kind::Dict(keys, values) => format!("dict_{}_{}", key(keys), key(values)),
-        Kind::Class(name) | Kind::Enum(name) => name.clone(),
+        Kind::Class(name) | Kind::Enum(name, _) => name.clone(),
         Kind::Optional(inner) => format!("opt_{}", key(inner)),
         Kind::Error => "error".to_string(),
         Kind::Function(_) => "function".to_string(),
@@ -1557,6 +1621,8 @@ fn list_fn(item: &Kind, what: &'static str) -> &'static str {
         ("clear", false) => "zeno_list_clear",
         ("slice", true) => "zeno_bytes_slice",
         ("slice", false) => "zeno_list_slice",
+        ("put", true) => "zeno_bytes_put",
+        ("put", false) => "zeno_list_put",
         ("sort_by", true) => "zeno_bytes_sort_by",
         ("sort_by", false) => "zeno_list_sort_by",
         _ => unreachable!("no runtime function for `{what}` on a list"),
@@ -1575,7 +1641,7 @@ fn read_kind(item: &Kind) -> Kind {
 fn ir_type(kind: &Kind, span: Span) -> Result<&'static str, Error> {
     Ok(match kind {
         // A pin of the board is its number, and a register its address.
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i64",
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i64",
         // A u64 is the same 64 bits; the operations on it are the
         // unsigned ones (decision 42.8).
         Kind::U64 => "i64",
@@ -1596,16 +1662,20 @@ fn ir_type(kind: &Kind, span: Span) -> Result<&'static str, Error> {
         // memory the collector looks after, and are held by address
         // too, because in Zeno they are shared: `let b = a` makes a
         // second name for the same object, not a copy.
-        Kind::Str | Kind::List(_) | Kind::Dict(..) | Kind::Class(_) | Kind::Enum(_) | Kind::Error | Kind::Function(_) => {
+        // A plain enum is a value, as a number is: its tag and what its
+        // case carries, in a struct of whole words (decision 77.3).
+        Kind::Enum(name, true) => plain_type(name),
+        Kind::Str | Kind::List(_) | Kind::Table(_) | Kind::Dict(..) | Kind::Class(_) | Kind::Enum(_, false) | Kind::Error | Kind::Function(_) => {
             "ptr"
         }
         // An address can already say "nothing": it is null. A number or
         // a bool cannot, so it travels as a pair with a flag in front.
         Kind::Optional(inner) => match &**inner {
             inner if is_pointer(inner) => "ptr",
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "{ i1, i64 }",
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "{ i1, i64 }",
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "{ i1, double }",
             Kind::Bool => "{ i1, i1 }",
+            Kind::Enum(name, true) => interned(format!("{{ i1, {} }}", plain_type(name))),
             _ => return Err(cannot(emit_c::optional_named(inner), span)),
         },
         Kind::Owned(inner) => ir_type(inner, span)?,
@@ -1659,7 +1729,7 @@ fn zero(ty: &str) -> &'static str {
 /// Which of the three flagged kinds holds an optional `inner`.
 fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
     match inner {
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => Ok("float"),
         Kind::Bool => Ok("bool"),
         _ => Err(cannot(emit_c::optional_named(inner), span)),
@@ -1732,7 +1802,32 @@ fn nothing(inner: &Kind, span: Span) -> Result<&'static str, Error> {
         return Ok("null");
     }
     // A flag that says "not here", and whatever is beside it.
+    if matches!(inner, Kind::Enum(_, true)) {
+        return Ok("zeroinitializer");
+    }
     scalar(inner, span).map(|_| "zeroinitializer")
+}
+
+/// The IR type of a value of the plain enum `name`: `%plain.State`
+/// (decision 77.3). Its body, a struct of whole words, is written with
+/// the enum.
+fn plain_type(name: &str) -> &'static str {
+    interned(named('%', "plain.", name))
+}
+
+/// A type name made while the IR is written, kept for as long as the
+/// compiler runs, as the fixed names are: there are as many as the
+/// program has plain enums.
+fn interned(text: String) -> &'static str {
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut names = NAMES.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(known) = names.get(text.as_str()) {
+        return known;
+    }
+    let made: &'static str = Box::leak(text.into_boxed_str());
+    names.insert(made);
+    made
 }
 
 /// The struct type of an enum case that carries values, such as
@@ -1827,6 +1922,7 @@ fn emit_all(
         enums: HashMap::new(),
         cases: HashMap::new(),
         copied_enums: HashSet::new(),
+        plain_words: HashMap::new(),
         imported: HashMap::new(),
         waiting: VecDeque::new(),
         inner_count: 0,
@@ -1842,6 +1938,7 @@ fn emit_all(
         structs: Vec::new(),
         strings: Vec::new(),
         globals: Vec::new(),
+        data: 0,
         roots: Vec::new(),
         helpers: Vec::new(),
         written: HashSet::new(),
@@ -1893,6 +1990,10 @@ fn emit_all(
 
     // The top of the file becomes one function, `zeno_program`. Each
     // function it passes on the way is put aside, and written afterwards.
+    // With a bench the clock is the bench's from the first line (78.2).
+    if crate::board::has_bench(program) {
+        emitter.run("zeno_bench_start", "");
+    }
     for statement in &program.statements {
         emitter.statement(statement)?;
     }
@@ -2510,6 +2611,10 @@ impl Emitter<'_> {
         };
         let mut cases = Vec::new();
         let mut takes = Vec::new();
+        let plain = self.types.plain_enum(&decl.name);
+        // For a plain enum: how many words the biggest case takes, its tag
+        // with them (decision 77.3).
+        let mut words = 1;
         for (index, (case, case_kinds)) in decl.variants.iter().zip(&kinds).enumerate() {
             takes.push(case_kinds.iter().map(|kind| matches!(kind, Kind::Owned(_))).collect());
             // A case of a copy of a generic enum is found through the
@@ -2519,12 +2624,23 @@ impl Emitter<'_> {
             }
             let fields: Vec<(String, Kind)> =
                 case.fields.iter().map(|field| field.name.clone()).zip(case_kinds.iter().map(shared)).collect();
-            if fields.is_empty() {
+            if fields.is_empty() && plain {
+                // A plain enum's bare case is a value written where it is
+                // used (`plain_case`).
+            } else if fields.is_empty() {
                 // A case that carries nothing needs no memory of its own:
                 // one fixed value stands for every use of it.
                 let value = bare_case(&decl.name, &case.name);
                 self.globals.push(format!("{value} = internal constant {{ i64 }} {{ i64 {index} }}"));
             } else {
+                let needs: usize = fields
+                    .iter()
+                    .map(|(_, kind)| match kind {
+                        Kind::Enum(other, true) => self.plain_words.get(other).copied().unwrap_or(1),
+                        _ => 1,
+                    })
+                    .sum();
+                words = words.max(1 + needs);
                 let mut inside = vec!["i64"];
                 for (_, kind) in &fields {
                     inside.push(ir_type(kind, span)?);
@@ -2533,8 +2649,145 @@ impl Emitter<'_> {
             }
             cases.push((case.name.clone(), fields));
         }
+        if plain {
+            // Whole words: every field is at most a word wide, and a
+            // plain enum inside is its own words, so each case's struct
+            // fits, and the cases are read through it (`spilled`).
+            self.structs.push(format!("{} = type {{ [{words} x i64] }}", plain_type(&decl.name)));
+            self.plain_words.insert(decl.name.clone(), words);
+        }
         self.enums.insert(decl.name.clone(), EnumEntry { cases, takes });
         Ok(())
+    }
+
+    /// The bare case `case` of the enum `owner` as a value: the address of
+    /// its one constant, or for a plain enum the value itself, its tag
+    /// and zeros (decision 77.3).
+    fn case_value(&self, owner: &str, case: &str, index: usize) -> Val {
+        let kind = Kind::Enum(owner.to_string(), self.types.plain_enum(owner));
+        if !self.types.plain_enum(owner) {
+            return Val::new(bare_case(owner, case), kind);
+        }
+        let words = self.plain_words.get(owner).copied().unwrap_or(1);
+        let mut parts = vec![format!("i64 {index}")];
+        parts.extend(std::iter::repeat("i64 0".to_string()).take(words - 1));
+        Val::new(format!("{{ [{words} x i64] [{}] }}", parts.join(", ")), kind)
+    }
+
+    /// A plain enum value put into a slot of the stack, so that its tag
+    /// and what its case carries are read through the struct type of the
+    /// case, as those of an enum held by address are (decision 77.3).
+    fn spilled(&mut self, val: &Val, span: Span) -> Result<String, Error> {
+        let ty = ir_type(&val.kind, span)?;
+        let n = self.number();
+        let slot = self.slot(format!("%plain{n}"), ty);
+        self.ins(format!("store {ty} {}, ptr {slot}", val.code));
+        Ok(slot)
+    }
+
+    /// The function that does `what` to the box a list keeps a value of
+    /// the plain enum `owner` in, written the first time it is wanted:
+    /// `box` (in the text room), `box.keep` (in the pool, the list's own),
+    /// `unbox`, `box.take` (and free the box), and `list.keep.boxes`
+    /// (decision 77.3; the same as for an `int or none`, 56.14).
+    fn plain_box(&mut self, what: &str, owner: &str) -> String {
+        let name = named('@', &format!("zeno.plain.{what}."), owner);
+        if !self.written.insert(name.clone()) {
+            return name;
+        }
+        let ty = plain_type(owner);
+        let words = self.plain_words.get(owner).copied().unwrap_or(1);
+        let bytes = 8 * words;
+        // The cases that carry nothing: a list or dict holds the one the
+        // program keeps for each, which is no box of the pool, as such a
+        // case was no block of its own before (decision 77.3).
+        let cases = self.enums.get(owner).map(|entry| entry.cases.clone()).unwrap_or_default();
+        let bare: Vec<usize> = cases.iter().enumerate().filter(|(_, (_, fields))| fields.is_empty()).map(|(index, _)| index).collect();
+        let to = |label: &str| bare.iter().map(|index| format!("i64 {index}, label %{label}")).collect::<Vec<_>>().join(" ");
+        let text = match what {
+            "box" => {
+                self.used.insert("zeno_alloc_text");
+                format!(
+                    "define internal ptr {name}({ty} %value) {{\nentry:\n  %box = call ptr @zeno_alloc_text(i64 {bytes})\n  store {ty} %value, ptr %box\n  ret ptr %box\n}}\n"
+                )
+            }
+            "box.keep" => {
+                self.used.insert("zeno_alloc");
+                let make = format!("  %box = call ptr @zeno_alloc(i64 {bytes})\n  store {ty} %value, ptr %box\n  ret ptr %box\n");
+                match bare.is_empty() {
+                    true => format!("define internal ptr {name}({ty} %value) {{\nentry:\n{make}}}\n"),
+                    false => {
+                        let bares = named('@', "zeno.plain.bares.", owner);
+                        let each: Vec<String> = (0..cases.len())
+                            .map(|index| {
+                                let rest = std::iter::repeat(", i64 0").take(words - 1).collect::<String>();
+                                format!("{ty} {{ [{words} x i64] [i64 {index}{rest}] }}")
+                            })
+                            .collect();
+                        let n = cases.len();
+                        format!(
+                            "{bares} = internal constant [{n} x {ty}] [{}]\n\ndefine internal ptr {name}({ty} %value) {{\nentry:\n  %tag = extractvalue {ty} %value, 0, 0\n  switch i64 %tag, label %make [ {} ]\n\nbare:\n  %kept = getelementptr inbounds [{n} x {ty}], ptr {bares}, i64 0, i64 %tag\n  ret ptr %kept\n\nmake:\n{make}}}\n",
+                            each.join(", "),
+                            to("bare"),
+                        )
+                    }
+                }
+            }
+            "box.free" => {
+                self.used.insert("zeno_free");
+                match bare.is_empty() {
+                    true => format!("define internal void {name}(ptr %box) {{\nentry:\n  call void @zeno_free(ptr %box)\n  ret void\n}}\n"),
+                    false => format!(
+                        "define internal void {name}(ptr %box) {{\nentry:\n  %gone = icmp eq ptr %box, null\n  br i1 %gone, label %done, label %look\n\nlook:\n  %tag = load i64, ptr %box\n  switch i64 %tag, label %free [ {} ]\n\nfree:\n  call void @zeno_free(ptr %box)\n  br label %done\n\ndone:\n  ret void\n}}\n",
+                        to("done")
+                    ),
+                }
+            }
+            "box.maybe" => format!(
+                "define internal {{ i1, {ty} }} {name}(ptr %box) {{\nentry:\n  %gone = icmp eq ptr %box, null\n  br i1 %gone, label %none, label %there\n\nnone:\n  ret {{ i1, {ty} }} zeroinitializer\n\nthere:\n  %value = load {ty}, ptr %box\n  %flag = insertvalue {{ i1, {ty} }} undef, i1 1, 0\n  %whole = insertvalue {{ i1, {ty} }} %flag, {ty} %value, 1\n  ret {{ i1, {ty} }} %whole\n}}\n"
+            ),
+            // A plain enum that may be `none`: NULL is `none`.
+            "opt.box" | "opt.box.keep" => {
+                let make = self.plain_box(&what["opt.".len()..], owner);
+                format!(
+                    "define internal ptr {name}({{ i1, {ty} }} %maybe) {{\nentry:\n  %there = extractvalue {{ i1, {ty} }} %maybe, 0\n  br i1 %there, label %make, label %none\n\nnone:\n  ret ptr null\n\nmake:\n  %value = extractvalue {{ i1, {ty} }} %maybe, 1\n  %box = call ptr {make}({ty} %value)\n  ret ptr %box\n}}\n"
+                )
+            }
+            "opt.box.take" => {
+                let (maybe, free) = (self.plain_box("box.maybe", owner), self.plain_box("box.free", owner));
+                format!(
+                    "define internal {{ i1, {ty} }} {name}(ptr %box) {{\nentry:\n  %value = call {{ i1, {ty} }} {maybe}(ptr %box)\n  call void {free}(ptr %box)\n  ret {{ i1, {ty} }} %value\n}}\n"
+                )
+            }
+            "opt.list.keep.boxes" => {
+                let (maybe, keep) = (self.plain_box("box.maybe", owner), self.plain_box("opt.box.keep", owner));
+                format!(
+                    "define internal ptr {name}(ptr %list) {{\nentry:\n  %len = load i64, ptr %list\n  %items.at = getelementptr inbounds {{ i64, i64, ptr }}, ptr %list, i32 0, i32 2\n  %items = load ptr, ptr %items.at\n  br label %loop\n\nloop:\n  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n  %more = icmp slt i64 %i, %len\n  br i1 %more, label %body, label %done\n\nbody:\n  %slot = getelementptr inbounds i64, ptr %items, i64 %i\n  %box = load ptr, ptr %slot\n  %value = call {{ i1, {ty} }} {maybe}(ptr %box)\n  %kept = call ptr {keep}({{ i1, {ty} }} %value)\n  store ptr %kept, ptr %slot\n  %next = add i64 %i, 1\n  br label %loop\n\ndone:\n  ret ptr %list\n}}\n"
+                )
+            }
+            "unbox" => format!("define internal {ty} {name}(ptr %box) {{\nentry:\n  %value = load {ty}, ptr %box\n  ret {ty} %value\n}}\n"),
+            "box.take" => {
+                let free = self.plain_box("box.free", owner);
+                format!(
+                    "define internal {ty} {name}(ptr %box) {{\nentry:\n  %value = load {ty}, ptr %box\n  call void {free}(ptr %box)\n  ret {ty} %value\n}}\n"
+                )
+            }
+            "list.drop.boxes" => {
+                let free = self.plain_box("box.free", owner);
+                self.used.insert("zeno_list_drop");
+                format!(
+                    "define internal void {name}(ptr %list) {{\nentry:\n  %gone = icmp eq ptr %list, null\n  br i1 %gone, label %end, label %start\n\nstart:\n  %len = load i64, ptr %list\n  %items.at = getelementptr inbounds {{ i64, i64, ptr }}, ptr %list, i32 0, i32 2\n  %items = load ptr, ptr %items.at\n  br label %loop\n\nloop:\n  %i = phi i64 [ 0, %start ], [ %next, %body ]\n  %more = icmp slt i64 %i, %len\n  br i1 %more, label %body, label %done\n\nbody:\n  %slot = getelementptr inbounds i64, ptr %items, i64 %i\n  %box = load ptr, ptr %slot\n  call void {free}(ptr %box)\n  %next = add i64 %i, 1\n  br label %loop\n\ndone:\n  call void @zeno_list_drop(ptr %list)\n  br label %end\n\nend:\n  ret void\n}}\n"
+                )
+            }
+            _ => {
+                let keep = self.plain_box("box.keep", owner);
+                format!(
+                    "define internal ptr {name}(ptr %list) {{\nentry:\n  %len = load i64, ptr %list\n  %items.at = getelementptr inbounds {{ i64, i64, ptr }}, ptr %list, i32 0, i32 2\n  %items = load ptr, ptr %items.at\n  br label %loop\n\nloop:\n  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n  %more = icmp slt i64 %i, %len\n  br i1 %more, label %body, label %done\n\nbody:\n  %slot = getelementptr inbounds i64, ptr %items, i64 %i\n  %box = load ptr, ptr %slot\n  %value = load {ty}, ptr %box\n  %kept = call ptr {keep}({ty} %value)\n  store ptr %kept, ptr %slot\n  %next = add i64 %i, 1\n  br label %loop\n\ndone:\n  ret ptr %list\n}}\n"
+                )
+            }
+        };
+        self.helpers.push(text);
+        name
     }
 
     /// The parameters of a function: as variables for its body, and as
@@ -2672,11 +2925,15 @@ impl Emitter<'_> {
                 Kind::Dict(Box::new(self.kind_of_type(key)?), Box::new(self.kind_of_type(value)?))
             }
             (name, []) if self.classes.contains_key(name) => Kind::Class(name.to_string()),
-            (name, []) if self.enums.contains_key(name) => Kind::Enum(name.to_string()),
+            (name, []) if self.enums.contains_key(name) => Kind::Enum(name.to_string(), self.types.plain_enum(name)),
             (name, []) if units::is_unit(name) => Kind::Quantity(name.to_string()),
             ("Pin", []) => Kind::Pin,
             ("InputPin", []) => Kind::InputPin,
             ("Serial", []) => Kind::Serial,
+            ("Storage", []) => Kind::Storage,
+            ("Watchdog", []) => Kind::Watchdog,
+            ("I2C", []) => Kind::I2C,
+            ("SPI", []) => Kind::SPI,
             ("AnalogPin", []) => Kind::AnalogPin,
             ("PwmPin", []) => Kind::PwmPin,
             ("Ticker", []) => Kind::Ticker,
@@ -3014,6 +3271,13 @@ impl Emitter<'_> {
             // not read.
             StmtKind::Scoped { name, body } => {
                 self.scoped(name, body, span, &mut |this| body.iter().try_for_each(|statement| this.statement(statement)))
+            }
+            StmtKind::Const { name, ty: Some(ty), .. } if self.types.tables.contains_key(&(span.file(), span.line, span.col)) => {
+                let numbers = self.types.tables[&(span.file(), span.line, span.col)].clone();
+                match self.kind_of_type(ty) {
+                    Some(Kind::Table(item)) => self.table(name, &item, &numbers, span),
+                    _ => Err(cannot("this table", span)),
+                }
             }
             StmtKind::Let { name, ty, value, .. } | StmtKind::Const { name, ty, value } => {
                 let mutable = matches!(statement.kind, StmtKind::Let { mutable: true, .. });
@@ -3535,10 +3799,10 @@ impl Emitter<'_> {
                 if let Kind::Dict(_, item) = &object.kind {
                     let new = self.fit(new, item, span)?;
                     let key = self.to_slot(&index, span)?;
-                    let slot = self.to_slot(&new, span)?;
+                    let slot = self.dict_slot(&new, span)?;
                     // A dict that owns its values frees the one that was
                     // under the key (decision 56.12).
-                    if self.drops.owns(item) {
+                    if self.drops.owns_values(item) {
                         let put = self.dict_helper("put", item, span)?;
                         self.ins(format!("call void {put}(ptr {}, i64 {key}, i64 {slot})", object.code));
                         return Ok(());
@@ -3572,7 +3836,8 @@ impl Emitter<'_> {
                 } else if !self.collector && is_boxed(&new.kind) {
                     // And with the box it kept the number in (56.14).
                     let old = self.set(format!("load ptr, ptr {place}"));
-                    self.run("zeno_free", format!("ptr {old}"));
+                    let free = self.box_free(&new.kind);
+                    self.ins(format!("call void {free}(ptr {old})"));
                 }
                 self.store_item(&slot, &place, &item);
             }
@@ -3802,6 +4067,15 @@ impl Emitter<'_> {
     fn keep_items(&mut self, item: &Kind, list: &str, span: Span) -> Result<String, Error> {
         Ok(match item {
             item if is_text(item) => self.call("ptr", "zeno_list_keep_text", format!("ptr {list}")),
+            Kind::Enum(owner, true) => {
+                let keep = self.plain_box("list.keep.boxes", owner);
+                self.set(format!("call ptr {keep}(ptr {list})"))
+            }
+            Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let keep = self.plain_box("opt.list.keep.boxes", owner);
+                self.set(format!("call ptr {keep}(ptr {list})"))
+            }
             Kind::Optional(inner) => {
                 let keep = box_function("list.keep.boxes", scalar(inner, span)?);
                 self.call("ptr", keep, format!("ptr {list}"))
@@ -3813,8 +4087,52 @@ impl Emitter<'_> {
     /// A value on its way into a list that keeps it. With no collector a
     /// number that may be `none` goes into a box of the list's own, in
     /// the pool, which the list frees (decision 56.14).
+    /// What frees a box that a list or dict kept with `box.keep`: a box
+    /// of a plain enum is freed by its own function, which leaves the
+    /// boxes of the cases that carry nothing alone (decision 77.3).
+    fn box_free(&mut self, boxed: &Kind) -> String {
+        match emit_c::plain_of(boxed) {
+            Some(Kind::Enum(owner, _)) => self.plain_box("box.free", owner),
+            _ => {
+                self.uses("zeno_free");
+                "@zeno_free".to_string()
+            }
+        }
+    }
+
+    /// What ends a list of boxes, each with its own value.
+    fn drop_boxes(&mut self, boxed: &Kind) -> String {
+        match emit_c::plain_of(boxed) {
+            Some(Kind::Enum(owner, _)) => self.plain_box("list.drop.boxes", owner),
+            _ => {
+                self.uses("zeno.list.drop.boxes");
+                "@zeno.list.drop.boxes".to_string()
+            }
+        }
+    }
+
+    /// A value put into a slot of a dict: with no collector a plain enum
+    /// goes into a box of the dict's own, as into a list's (77.3).
+    fn dict_slot(&mut self, val: &Val, span: Span) -> Result<String, Error> {
+        match &val.kind {
+            Kind::Enum(_, true) => self.kept_slot(val, span),
+            _ => self.to_slot(val, span),
+        }
+    }
+
     fn kept_slot(&mut self, val: &Val, span: Span) -> Result<String, Error> {
         match &val.kind {
+            Kind::Enum(owner, true) if !self.collector => {
+                let keep = self.plain_box("box.keep", owner);
+                let boxed = self.set(format!("call ptr {keep}({} {})", ir_type(&val.kind, span)?, val.code));
+                Ok(self.set(format!("ptrtoint ptr {boxed} to i64")))
+            }
+            Kind::Optional(inner) if !self.collector && matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let keep = self.plain_box("opt.box.keep", owner);
+                let boxed = self.set(format!("call ptr {keep}({} {})", ir_type(&val.kind, span)?, val.code));
+                Ok(self.set(format!("ptrtoint ptr {boxed} to i64")))
+            }
             Kind::Optional(inner) if !self.collector && !is_pointer(inner) => {
                 let keep = box_function("box.keep", scalar(inner, span)?);
                 let boxed = self.call("ptr", keep, format!("{} {}", ir_type(&val.kind, span)?, val.code));
@@ -3842,6 +4160,17 @@ impl Emitter<'_> {
             item if !self.collector && is_text(item) => {
                 let val = self.from_slot(item, slot, span)?;
                 Ok(Val::new(self.call("ptr", "zeno_text_take", format!("ptr {}", val.code)), val.kind))
+            }
+            Kind::Enum(owner, true) if !self.collector => {
+                let take = self.plain_box("box.take", owner);
+                let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+                Ok(Val::new(self.set(format!("call {} {take}(ptr {boxed})", ir_type(item, span)?)), item.clone()))
+            }
+            Kind::Optional(inner) if !self.collector && matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let take = self.plain_box("opt.box.take", owner);
+                let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+                Ok(Val::new(self.set(format!("call {} {take}(ptr {boxed})", ir_type(item, span)?)), item.clone()))
             }
             Kind::Optional(inner) if !self.collector && !is_pointer(inner) => {
                 let take = box_function("box.take", scalar(inner, span)?);
@@ -3877,13 +4206,26 @@ impl Emitter<'_> {
 
     /// Free the owned value at `value`, a list or an object, if there is
     /// one there.
+    /// Free the value of a dict that owns its values, from its slot: a
+    /// plain enum's box, or the value itself (decision 56.12).
+    fn free_value(&mut self, value: &Kind, slot: &str, span: Span) -> Result<(), Error> {
+        if let Kind::Enum(owner, true) = value {
+            let free = self.plain_box("box.free", owner);
+            let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+            self.ins(format!("call void {free}(ptr {boxed})"));
+            return Ok(());
+        }
+        let each = self.from_slot(value, slot, span)?;
+        self.free(value, &each.code, span)
+    }
+
     fn free(&mut self, kind: &Kind, value: &str, span: Span) -> Result<(), Error> {
         match kind {
             Kind::Class(class) => {
                 let drop = self.drop_class(class, span)?;
                 self.ins(format!("call void {drop}(ptr {value})"));
             }
-            Kind::Enum(owner) => {
+            Kind::Enum(owner, _) => {
                 let drop = self.drop_enum(owner, span)?;
                 self.ins(format!("call void {drop}(ptr {value})"));
             }
@@ -3902,7 +4244,7 @@ impl Emitter<'_> {
             // A dict frees its two lists, its index and, with no
             // collector, its copies of any text.
             // One that owns its values frees each first (decision 56.12).
-            Kind::Dict(_, item) if self.drops.owns(item) => {
+            Kind::Dict(_, item) if self.drops.owns_values(item) => {
                 let drop = self.dict_helper("drop", item, span)?;
                 self.ins(format!("call void {drop}(ptr {value})"));
             }
@@ -3911,7 +4253,10 @@ impl Emitter<'_> {
                 self.run("zeno_list_drop_text", format!("ptr {value}"))
             }
             // Numbers that may be `none`, each in a box the list owns (56.14).
-            Kind::List(item) if !self.collector && is_boxed(item) => self.run("zeno.list.drop.boxes", format!("ptr {value}")),
+            Kind::List(item) if !self.collector && is_boxed(item) => {
+                let drop = self.drop_boxes(item);
+                self.ins(format!("call void {drop}(ptr {value})"));
+            }
             // A list of items that have one owner each, the list: its
             // end is theirs.
             Kind::List(item) if self.drops.owns(item) => {
@@ -4022,8 +4367,7 @@ impl Emitter<'_> {
                 let at = emitter.field_at("{ ptr, ptr }", "%dict", 1);
                 let values = emitter.set(format!("load ptr, ptr {at}"));
                 let (count, slot) = emitter.walk_open("item", &values, &value);
-                let each = emitter.from_slot(&value, &slot, span)?;
-                emitter.free(&value, &each.code, span)?;
+                emitter.free_value(&value, &slot, span)?;
                 emitter.count_close(&count);
                 emitter.run("zeno_dict_clear", "ptr %dict");
                 emitter.end("ret void");
@@ -4032,8 +4376,7 @@ impl Emitter<'_> {
             _ => self.side(format!("define internal void {name}(ptr %dict, i64 %key, i64 %value)"), |emitter| {
                 let at = emitter.call("i64", "zeno_dict_find", "ptr %dict, i64 %key".to_string());
                 let old = emitter.call("i64", "zeno_dict_value", format!("ptr %dict, i64 {at}"));
-                let each = emitter.from_slot(&value, &old, span)?;
-                emitter.free(&value, &each.code, span)?;
+                emitter.free_value(&value, &old, span)?;
                 emitter.run("zeno_dict_set", "ptr %dict, i64 %key, i64 %value");
                 emitter.end("ret void");
                 Ok(())
@@ -4722,15 +5065,38 @@ impl Emitter<'_> {
             kind => kind.clone(),
         };
         let may_be_none = there != val.kind;
+        // A plain enum is read through a copy on the stack, its tag and
+        // what it carries where they are for an enum held by address; one
+        // that may be `none` has its flag looked at first (decision 77.3).
+        let mut seen = val.code.clone();
+        let mut checked = false;
+        if matches!(there, Kind::Enum(_, true)) && matches!(pattern, Pattern::Variant { .. } | Pattern::Name(..)) {
+            let is_case = match pattern {
+                Pattern::Name(name, _) => self.case_in(name, &there).is_some() && self.lookup(name).is_none(),
+                _ => true,
+            };
+            if is_case {
+                let inner = match may_be_none {
+                    true => {
+                        let present = self.is_there(val, span)?;
+                        self.must(&present, fail);
+                        self.inside(val, span)?
+                    }
+                    false => val.clone(),
+                };
+                seen = self.spilled(&inner, span)?;
+                checked = true;
+            }
+        }
         match pattern {
             Pattern::Wildcard => Ok(false),
             Pattern::Name(name, _) => match (self.case_in(name, &there), &there) {
                 // A bare enum case, such as `Idle`, is compared.
-                (Some((owner, index)), Kind::Enum(subject)) if owner == *subject && self.lookup(name).is_none() => {
-                    if may_be_none {
+                (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject && self.lookup(name).is_none() => {
+                    if may_be_none && !checked {
                         self.must_be_there(&val.code, fail);
                     }
-                    self.tag_is(&val.code, index, fail);
+                    self.tag_is(&seen, index, fail);
                     Ok(true)
                 }
                 // Any other name is a new variable holding the value.
@@ -4753,17 +5119,17 @@ impl Emitter<'_> {
             }
             Pattern::Variant { name, fields, .. } => {
                 let (owner, index) = match (self.case_in(name, &there), &there) {
-                    (Some((owner, index)), Kind::Enum(subject)) if owner == *subject => (owner, index),
+                    (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject => (owner, index),
                     _ => return Err(cannot(format!("the pattern `{name}(...)` here"), span)),
                 };
                 let carried = self.enums[&owner].cases[index].1.clone();
                 if carried.len() != fields.len() {
                     return Err(cannot(format!("the pattern `{name}(...)` with this many parts"), span));
                 }
-                if may_be_none {
+                if may_be_none && !checked {
                     self.must_be_there(&val.code, fail);
                 }
-                self.tag_is(&val.code, index, fail);
+                self.tag_is(&seen, index, fail);
                 // Now it is known which case this is, and so which struct
                 // type describes the block. What it carries comes after
                 // the tag.
@@ -4772,7 +5138,7 @@ impl Emitter<'_> {
                     if *field == Pattern::Wildcard {
                         continue;
                     }
-                    let at = self.field_at(&ty, &val.code, position + 1);
+                    let at = self.field_at(&ty, &seen, position + 1);
                     let inside = self.set(format!("load {}, ptr {at}", ir_type(kind, span)?));
                     self.pattern(field, &Val::new(inside, kind.clone()), fail, span)?;
                 }
@@ -5745,13 +6111,13 @@ impl Emitter<'_> {
                 if !self.enums[&owner].cases[index].1.is_empty() {
                     return Err(cannot("an enum case that carries values, used without them", span));
                 }
-                return Ok(Val::new(bare_case(&owner, name), Kind::Enum(owner)));
+                return Ok(self.case_value(&owner, name, index));
             }
             if let Some((owner, index)) = self.cases.get(name).cloned() {
                 if !self.enums[&owner].cases[index].1.is_empty() {
                     return Err(cannot("an enum case that carries values, used without them", span));
                 }
-                return Ok(Val::new(bare_case(&owner, name), Kind::Enum(owner)));
+                return Ok(self.case_value(&owner, name, index));
             }
             if let (Some(number), true) =
                 (emit_c::math_constant(name), self.imported.get(name).is_some_and(|module| module == "math"))
@@ -6209,6 +6575,22 @@ impl Emitter<'_> {
             let same = self.call("i1", "zeno_bytes_eq_ints", format!("ptr {bytes}, ptr {ints}"));
             return Ok(if op == BinaryOp::Eq { same } else { self.set(format!("xor i1 {same}, true")) });
         }
+        // The same where one of them may be `none`, which is equal to no
+        // list (82.8).
+        let maybe = |kind: &Kind, list: &Kind| *kind == Kind::Optional(Box::new(list.clone()));
+        let mixed = match (&left.kind, &right.kind) {
+            (a, b) if (maybe(a, &bytes) && *b == ints) || (*a == bytes && maybe(b, &ints)) => {
+                Some((left.code.clone(), right.code.clone()))
+            }
+            (a, b) if (maybe(a, &ints) && *b == bytes) || (*a == ints && maybe(b, &bytes)) => {
+                Some((right.code.clone(), left.code.clone()))
+            }
+            _ => None,
+        };
+        if let Some((bytes, ints)) = mixed {
+            let same = self.call("i1", "zeno_maybe_bytes_eq_ints", format!("ptr {bytes}, ptr {ints}"));
+            return Ok(if op == BinaryOp::Eq { same } else { self.set(format!("xor i1 {same}, true")) });
+        }
         // Everything else is equal when its contents are. `x == none` and
         // `x == 5`, where `x` may be `none`, first bring both sides to
         // the same kind.
@@ -6369,7 +6751,7 @@ impl Emitter<'_> {
                 if self.enums.contains_key(owner) && self.cases.get(name).is_some_and(|(of, _)| of == owner) {
                     let index = self.cases[name].1;
                     if self.enums[owner].cases[index].1.is_empty() {
-                        return Ok(Val::new(bare_case(owner, name), Kind::Enum(owner.clone())));
+                        return Ok(self.case_value(owner, name, index));
                     }
                 }
             }
@@ -6404,10 +6786,16 @@ impl Emitter<'_> {
                 Ok(Val::new(self.set(format!("load ptr, ptr {at}")), Kind::Str))
             }
             // `led.number`: a pin is its number already.
-            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
+            // `bus.number`: a bus holds its speed and mode above its
+            // number (decision 84.2).
+            Kind::I2C | Kind::SPI if name == "number" => {
+                Ok(Val::new(self.set(format!("and i64 {}, 255", val.code)), Kind::Int))
+            }
+            Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
                 Ok(Val { kind: Kind::Int, ..val })
             }
             Kind::AnalogPin if name == "max_count" => Ok(Val::new(self.call("i64", "zeno_analog_max", ""), Kind::Int)),
+            Kind::Storage if name == "size" => Ok(Val { kind: Kind::Int, ..val }),
             Kind::Ticker if name == "period" => {
                 let period = self.call("double", "zeno_ticker_period", format!("i64 {}", val.code));
                 Ok(Val::new(period, Kind::Quantity("ms".to_string())))
@@ -6431,12 +6819,24 @@ impl Emitter<'_> {
     /// as a whole number, `ptrtoint` does the same for an address.
     fn to_slot(&mut self, val: &Val, span: Span) -> Result<String, Error> {
         Ok(match &val.kind {
-            Kind::Int | Kind::Byte | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => val.code.clone(),
+            Kind::Int | Kind::Byte | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => val.code.clone(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => self.set(format!("bitcast double {} to i64", val.code)),
             // "Zero extend": the one bit, with 63 zeros in front.
             Kind::Bool => self.set(format!("zext i1 {} to i64", val.code)),
             kind if is_pointer(kind) => self.set(format!("ptrtoint ptr {} to i64", val.code)),
             Kind::Optional(inner) if is_pointer(inner) => self.set(format!("ptrtoint ptr {} to i64", val.code)),
+            // Nor does a plain enum: it goes into a box (decision 77.3).
+            Kind::Enum(owner, true) => {
+                let make = self.plain_box("box", owner);
+                let boxed = self.set(format!("call ptr {make}({} {})", ir_type(&val.kind, span)?, val.code));
+                self.set(format!("ptrtoint ptr {boxed} to i64"))
+            }
+            Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let make = self.plain_box("opt.box", owner);
+                let boxed = self.set(format!("call ptr {make}({} {})", ir_type(&val.kind, span)?, val.code));
+                self.set(format!("ptrtoint ptr {boxed} to i64"))
+            }
             // A number and its flag do not fit in a slot; see `zeno.box.int`.
             Kind::Optional(inner) => {
                 let name = match scalar(inner, span)? {
@@ -6457,12 +6857,23 @@ impl Emitter<'_> {
     fn from_slot(&mut self, kind: &Kind, slot: &str, span: Span) -> Result<Val, Error> {
         let code = match kind {
             Kind::Byte => return Ok(Val::new(slot.to_string(), Kind::Int)),
-            Kind::Int | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => slot.to_string(),
+            Kind::Int | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => slot.to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => self.set(format!("bitcast i64 {slot} to double")),
             // "Truncate": keep the lowest bit.
             Kind::Bool => self.set(format!("trunc i64 {slot} to i1")),
             kind if is_pointer(kind) => self.set(format!("inttoptr i64 {slot} to ptr")),
             Kind::Optional(inner) if is_pointer(inner) => self.set(format!("inttoptr i64 {slot} to ptr")),
+            Kind::Enum(owner, true) => {
+                let unbox = self.plain_box("unbox", owner);
+                let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+                self.set(format!("call {} {unbox}(ptr {boxed})", ir_type(kind, span)?))
+            }
+            Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => {
+                let Kind::Enum(owner, _) = &**inner else { unreachable!() };
+                let maybe = self.plain_box("box.maybe", owner);
+                let boxed = self.set(format!("inttoptr i64 {slot} to ptr"));
+                self.set(format!("call {} {maybe}(ptr {boxed})", ir_type(kind, span)?))
+            }
             Kind::Optional(inner) => {
                 let name = match scalar(inner, span)? {
                     "int" => "zeno.unbox.int",
@@ -6480,6 +6891,13 @@ impl Emitter<'_> {
 
     /// `[1, 2, 3]`
     fn list(&mut self, expr: &Expr, items: &[Expr], span: Span) -> Result<Val, Error> {
+        // A long list of numbers the compiler knows is copied from
+        // constant data (83.1).
+        if let Some(numbers) = self.types.long_list(expr).map(<[_]>::to_vec) {
+            if let Some(val) = self.long_list(expr, &numbers) {
+                return Ok(val);
+            }
+        }
         let mut vals = Vec::new();
         let mut held = Vec::new();
         for (index, item) in items.iter().enumerate() {
@@ -6539,6 +6957,91 @@ impl Emitter<'_> {
         Ok(Val::new(list, Kind::List(Box::new(item))))
     }
 
+    /// A list written out of more than 32 numbers the compiler knows: a
+    /// row of constant data, and one copy of it into a new list (decision
+    /// 83.1), as the C build does. A slot is an `i64`: a float's bits, a
+    /// bool's 0 or 1 in its first byte (every target is little-endian).
+    fn long_list(&mut self, expr: &Expr, numbers: &[crate::known::Known]) -> Option<Val> {
+        use crate::known::Known;
+        let item = if self.types.makes_bytes(expr) {
+            Kind::Byte
+        } else if let Some(wanted) = self.types.items(expr) {
+            shared(wanted)
+        } else if numbers.iter().all(|n| matches!(n, Known::Int(_))) {
+            Kind::Int
+        } else if numbers.iter().all(|n| matches!(n, Known::Bool(_))) {
+            Kind::Bool
+        } else if numbers.iter().all(|n| matches!(n, Known::Int(_) | Known::Real(_))) {
+            Kind::Float
+        } else {
+            return None;
+        };
+        let name = self.data_row(&item, numbers)?;
+        let count = numbers.len();
+        let from = if item == Kind::Byte { "zeno_bytes_from" } else { "zeno_list_from" };
+        self.uses(from);
+        let list = self.call("ptr", from, format!("ptr {name}, i64 {count}"));
+        Some(Val::new(list, Kind::List(Box::new(item))))
+    }
+
+    /// The numbers of a list as a row of read-only data, each as an item
+    /// of this kind holds it: bytes for a list of `u8`, words for the
+    /// rest (a float's bits, a bool's 0 or 1). Its name, or `None` for a
+    /// kind of item no row is written for.
+    fn data_row(&mut self, item: &Kind, numbers: &[crate::known::Known]) -> Option<String> {
+        use crate::known::Known;
+        let real = |n: &Known| match n {
+            Known::Int(n) => Some(*n as f64),
+            Known::Real(x) => Some(*x),
+            Known::Bool(_) => None,
+        };
+        let cells: Vec<String> = match item {
+            Kind::Byte => numbers.iter().map(|n| match n {
+                Known::Int(n) if (0..=255).contains(n) => Some(format!("i8 {}", *n as u8 as i8)),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            // A u64 is kept as the int with its bits.
+            Kind::Int | Kind::U64 => numbers.iter().map(|n| match n {
+                Known::Int(n) => Some(format!("i64 {n}")),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            Kind::Float => numbers.iter().map(|n| real(n).map(|x| format!("i64 {}", x.to_bits() as i64))).collect::<Option<_>>()?,
+            Kind::F32 => numbers.iter().map(|n| real(n).map(|x| format!("i64 {}", f64::from(x as f32).to_bits() as i64))).collect::<Option<_>>()?,
+            Kind::Bool => numbers.iter().map(|n| match n {
+                Known::Bool(b) => Some(format!("i64 {}", u8::from(*b))),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            _ => return None,
+        };
+        let name = format!("@zeno.data.{}", self.data);
+        self.data += 1;
+        let count = numbers.len();
+        let row = if *item == Kind::Byte { "i8" } else { "i64" };
+        self.globals.push(format!("{name} = private unnamed_addr constant [{count} x {row}] [{}]", cells.join(", ")));
+        Some(name)
+    }
+
+    /// `const small: table[u8] = [...]` at the top of a file (83.2): its
+    /// items and the list that holds them, `{len, room, items}`, are both
+    /// constants, which a board keeps in flash. Nothing is done as the
+    /// program runs, and the name stands for the list's address.
+    fn table(&mut self, name: &str, item: &Kind, numbers: &[crate::known::Known], span: Span) -> Result<(), Error> {
+        let count = numbers.len();
+        let items = match count {
+            0 => "null".to_string(),
+            _ => match self.data_row(item, numbers) {
+                Some(row) => row,
+                None => return Err(cannot("this table", span)),
+            },
+        };
+        let header = format!("@zeno.table.{}", self.data);
+        self.data += 1;
+        self.globals.push(format!("{header} = private unnamed_addr constant {{ i64, i64, ptr }} {{ i64 {count}, i64 {count}, ptr {items} }}"));
+        let variable = Variable { place: Place::Value(header), kind: Kind::Table(Box::new(item.clone())), open: false, owner: false, inner: None };
+        self.scopes.last_mut().expect("a scope").insert(name.to_string(), variable);
+        Ok(())
+    }
+
     /// `["Ada": 36, "Alan": 41]`: a new dict, and then one call for each
     /// entry, left to right.
     ///
@@ -6590,7 +7093,7 @@ impl Emitter<'_> {
             let a_value = self.keep(a_value, is_written(written));
             let a_value = self.coerce(a_value, &value, span)?;
             let key_slot = self.to_slot(&a_key, span)?;
-            let value_slot = self.to_slot(&a_value, span)?;
+            let value_slot = self.dict_slot(&a_value, span)?;
             self.run("zeno_dict_set", format!("ptr {dict}, i64 {key_slot}, i64 {value_slot}"));
         }
         Ok(Val::new(dict, Kind::Dict(Box::new(key), Box::new(value))))
@@ -6634,10 +7137,7 @@ impl Emitter<'_> {
             // failure half way has to free those as well.
             let whole = match owns {
                 true => self.drop_list(&item.kind, span)?,
-                false if is_boxed(&item.kind) => {
-                    self.uses("zeno.list.drop.boxes");
-                    "@zeno.list.drop.boxes".to_string()
-                }
+                false if is_boxed(&item.kind) => self.drop_boxes(&item.kind),
                 false => {
                     self.uses("zeno_list_drop_text");
                     "@zeno_list_drop_text".to_string()
@@ -6670,8 +7170,21 @@ impl Emitter<'_> {
     /// `T or none`: a plain number going into an `int or none` has a flag
     /// put beside it, and `none` becomes whatever "nothing" is for that
     /// kind.
+    /// `[]` written out where a built-in wants a `list[u8]` (decision
+    /// 81.7): the list of bytes it is, as `let xs: list[u8] = []` makes it.
+    fn bytes_if_empty(&mut self, val: Val, span: Span) -> Result<Val, Error> {
+        match val.kind == Kind::List(Box::new(Kind::Other("nothing yet".to_string()))) {
+            true => self.coerce(val, &Kind::List(Box::new(Kind::Byte)), span),
+            false => Ok(val),
+        }
+    }
+
     fn coerce(&mut self, val: Val, to: &Kind, span: Span) -> Result<Val, Error> {
         if val.kind == *to {
+            return Ok(val);
+        }
+        // A table read is a list, and goes where a table is kept (83.2).
+        if matches!((&val.kind, to), (Kind::List(from), Kind::Table(item)) if from == item) {
             return Ok(val);
         }
         // A Circle arriving where a Shape is wanted: the same address,
@@ -7104,6 +7617,12 @@ impl Emitter<'_> {
             }
             vals.push(self.expr(&arg.value)?);
         }
+        // `[]` where a list[u8] is wanted (81.7).
+        for (_, _, at) in crate::emit_c::BYTE_ARGUMENTS.iter().filter(|(of, called, _)| *of == module && *called == name) {
+            if let Some(val) = vals.get(*at).cloned() {
+                vals[*at] = self.bytes_if_empty(val, span)?;
+            }
+        }
         match (module, name, vals.as_slice()) {
             // The board counts in seconds, whatever unit the program wrote.
             ("time", "sleep", [time]) => {
@@ -7123,6 +7642,93 @@ impl Emitter<'_> {
             ("time", "sleep_micros", [us]) if us.kind == Kind::Int => {
                 self.run("zeno_sleep_micros", format!("i64 {}", us.code));
                 Ok(Val::nothing())
+            }
+            ("time", "bench_advance", [ms]) if ms.kind == Kind::Float => {
+                self.run("zeno_bench_advance_ms", format!("double {}, {}", ms.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_voltage", [pin, volts]) if pin.kind == Kind::Int && volts.kind == Kind::Float => {
+                self.run("zeno_bench_voltage", format!("i64 {}, double {}, {}", pin.code, volts.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_hold", [pin, level]) if pin.kind == Kind::Int && level.kind == Kind::Bool => {
+                self.run("zeno_bench_hold", format!("i64 {}, i1 zeroext {}, {}", pin.code, level.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_level", [pin]) if pin.kind == Kind::Int => {
+                Ok(Val::new(self.call("i1", "zeno_bench_level", format!("i64 {}, {}", pin.code, at(span))), Kind::Bool))
+            }
+            ("board", "bench_duty", [pin]) if pin.kind == Kind::Int => {
+                Ok(Val::new(self.call("double", "zeno_bench_duty", format!("i64 {}, {}", pin.code, at(span))), Kind::Float))
+            }
+            ("board", "bench_hertz", [pin]) if pin.kind == Kind::Int => {
+                Ok(Val::new(self.call("double", "zeno_bench_hertz", format!("i64 {}, {}", pin.code, at(span))), Kind::Float))
+            }
+            ("board", "bench_reset", []) => {
+                self.run("zeno_bench_reset", "");
+                Ok(Val::nothing())
+            }
+            ("board", "bench_watchdog_bites", []) => Ok(Val::new(self.call("i64", "zeno_bench_watchdog_bites", ""), Kind::Int)),
+            // What library/bench.zeno asks of a bus's checks (81.3).
+            ("board", "bench_i2c_check", [address, count]) if address.kind == Kind::Int && count.kind == Kind::Int => {
+                self.run("zeno_bench_i2c_check", format!("i64 {}, i64 {}, {}", address.code, count.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_i2c_wrong", [which, bus, address, given, asked])
+                if [which, bus, address, given, asked].iter().all(|val| val.kind == Kind::Int) =>
+            {
+                let made = format!(
+                    "i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, {}",
+                    which.code, bus.code, address.code, given.code, asked.code, at(span)
+                );
+                self.run("zeno_bench_i2c_wrong", made);
+                Ok(Val::nothing())
+            }
+            // What library/bench.zeno asks of an SPI bus (82.3).
+            ("board", "bench_spi_check", [count]) if count.kind == Kind::Int => {
+                self.run("zeno_bench_spi_check", format!("i64 {}, {}", count.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_serial_wrong", [which, port]) if which.kind == Kind::Int && port.kind == Kind::Int => {
+                self.run("zeno_bench_serial_wrong", format!("i64 {}, i64 {}, {}", which.code, port.code, at(span)));
+                Ok(Val::nothing())
+            }
+            ("board", "bench_spi_wrong", [which, bus, pin, given, asked])
+                if [which, bus, pin, given, asked].iter().all(|val| val.kind == Kind::Int) =>
+            {
+                let made =
+                    format!("i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, {}", which.code, bus.code, pin.code, given.code, asked.code, at(span));
+                self.run("zeno_bench_spi_wrong", made);
+                Ok(Val::nothing())
+            }
+            ("board", "bench_rises", [pin]) if pin.kind == Kind::Int => {
+                Ok(Val::new(self.call("i64", "zeno_bench_rises", format!("i64 {}, {}", pin.code, at(span))), Kind::Int))
+            }
+            // `spi(0, 400 kHz, mode)`, the mode put third by the checker.
+            ("board", "spi", [number, rate, mode]) if number.kind == Kind::Int && mode.kind == Kind::Int => {
+                let scale = match &rate.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "Hz"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`spi` with something that is not a frequency", span));
+                };
+                let hertz = self.scaled(&rate.code, scale);
+                let made = format!("i64 {}, double {hertz}, i64 {}, {}", number.code, mode.code, at(span));
+                Ok(Val::new(self.call("i64", "zeno_spi", made), Kind::SPI))
+            }
+            // `i2c(0, 100 kHz)`.
+            ("board", "i2c", [number, rate]) if number.kind == Kind::Int => {
+                let scale = match &rate.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "Hz"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`i2c` with something that is not a frequency", span));
+                };
+                let hertz = self.scaled(&rate.code, scale);
+                let made = format!("i64 {}, double {hertz}, {}", number.code, at(span));
+                Ok(Val::new(self.call("i64", "zeno_i2c", made), Kind::I2C))
             }
             ("board", "pin", [number]) if number.kind == Kind::Int => {
                 Ok(Val::new(self.call("i64", "zeno_pin", format!("i64 {}, {}", number.code, at(span))), Kind::Pin))
@@ -7161,6 +7767,13 @@ impl Emitter<'_> {
             ("board", "serial", [number, speed]) if number.kind == Kind::Int && speed.kind == Kind::Quantity("baud".to_string()) => {
                 let made = format!("i64 {}, double {}, {}", number.code, speed.code, at(span));
                 Ok(Val::new(self.call("i64", "zeno_serial", made), Kind::Serial))
+            }
+            // `storage(64)`. Opening it may read the file named in the
+            // environment, whose name is text the statement made.
+            ("board", "storage", [size]) if size.kind == Kind::Int => {
+                let made = format!("i64 {}, {}", size.code, at(span));
+                self.code.built = !self.collector;
+                Ok(Val::new(self.call("i64", "zeno_storage", made), Kind::Storage))
             }
             // `input_pin(2, pull_up)`: the pull is the str of its name,
             // or null when nothing pulls the pin.
@@ -7329,6 +7942,24 @@ impl Emitter<'_> {
                 self.run("zeno_program_exit", format!("i64 {}, {}", code.code, at(span)));
                 Ok(Val::nothing())
             }
+            // `restart()`: the board starts again, and this never returns
+            // (decision 87.2).
+            // `watchdog(400 ms)`: the time goes over in seconds (88.1).
+            ("board", "watchdog", [time]) => {
+                let scale = match &time.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "s"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`watchdog` with something that is not a time", span));
+                };
+                let seconds = self.scaled(&time.code, scale);
+                Ok(Val::new(self.call("i64", "zeno_watchdog", format!("double {seconds}, {}", at(span))), Kind::Watchdog))
+            }
+            ("board", "restart", []) => {
+                self.run("zeno_restart", String::new());
+                Ok(Val::nothing())
+            }
             // `program.environment(name)`: a copy of the text, or null.
             ("program", "environment", [name]) if name.kind == Kind::Str => {
                 self.code.built = !self.collector;
@@ -7488,6 +8119,17 @@ impl Emitter<'_> {
             // `char(65)`: the runtime writes the bytes of that character.
             // `input()`, `input("Name: ")`: the runtime reads a line, and
             // gives null, which is `none`, when there are no more.
+            // `str.from_bytes(bytes)`: new text, or null, which is `none`,
+            // when the bytes are not text (84.3).
+            ("str..from_bytes", [val]) => {
+                let val = self.bytes_if_empty(val.clone(), span)?;
+                if val.kind != Kind::List(Box::new(Kind::Byte)) {
+                    return Err(cannot("`str.from_bytes` called this way".to_string(), span));
+                }
+                self.code.built = !self.collector;
+                let text = Val::new(self.call("ptr", "zeno_str_from_bytes", format!("ptr {}", val.code)), Kind::Optional(Box::new(Kind::Str)));
+                self.came_back(text)
+            }
             ("input", []) | ("input", [Val { kind: Kind::Str, .. }]) => {
                 let question = vals.first().map_or("null", |val| val.code.as_str());
                 self.code.built = !self.collector;
@@ -7730,6 +8372,14 @@ impl Emitter<'_> {
                 }
                 Ok(Val::nothing())
             }
+            // `dog.feed()` (88.1).
+            Kind::Watchdog => match (name, args) {
+                ("feed", []) => {
+                    self.run("zeno_watchdog_feed", format!("i64 {}", receiver.code));
+                    Ok(Val::nothing())
+                }
+                _ => Err(cannot(format!("the method `{name}` of a watchdog"), span)),
+            },
             // `beat.wait()`, `beat.ticks()` and `beat.restart()`.
             Kind::Ticker => {
                 let ticker = format!("i64 {}", receiver.code);
@@ -7784,6 +8434,7 @@ impl Emitter<'_> {
                 match (name, args) {
                     ("write" | "write_bytes", [Arg { name: None, value, .. }]) => {
                         let value = self.expr(value)?;
+                        let value = if name == "write_bytes" { self.bytes_if_empty(value, span)? } else { value };
                         let fits = if name == "write" { value.kind == Kind::Str } else { value.kind == Kind::List(Box::new(Kind::Byte)) };
                         if !fits {
                             return Err(cannot(format!("`{name}` on a serial port called this way"), span));
@@ -7793,6 +8444,7 @@ impl Emitter<'_> {
                         Ok(Val::nothing())
                     }
                     ("has_byte", []) => Ok(Val::new(self.call("i1", "zeno_serial_has_byte", port), Kind::Bool)),
+                    ("ended", []) => Ok(Val::new(self.call("i1", "zeno_serial_ended", port), Kind::Bool)),
                     ("read_byte", []) => {
                         let byte = self.call("i64", "zeno_serial_read_byte", port);
                         let present = self.set(format!("icmp sge i64 {byte}, 0"));
@@ -7801,6 +8453,108 @@ impl Emitter<'_> {
                         Ok(Val::new(whole, Kind::Optional(Box::new(Kind::Int))))
                     }
                     _ => Err(cannot(format!("`{name}` on a serial port called this way"), span)),
+                }
+            }
+            // An I2C bus: `read` and `write_read` give a new list[u8], which
+            // is nobody's yet, or null for none; `write` lends its list.
+            Kind::I2C => {
+                let bus = format!("i64 {}", receiver.code);
+                let wrong = || cannot(format!("`{name}` on an I2C bus called this way"), span);
+                let mut vals = Vec::new();
+                for arg in args {
+                    if arg.name.is_some() {
+                        return Err(wrong());
+                    }
+                    vals.push(self.expr(&arg.value)?);
+                }
+                if matches!(name, "write" | "write_read") && vals.len() > 1 {
+                    vals[1] = self.bytes_if_empty(vals[1].clone(), span)?;
+                }
+                let bytes_kind = Kind::List(Box::new(Kind::Byte));
+                let read = Kind::Optional(Box::new(bytes_kind.clone()));
+                match (name, vals.as_slice()) {
+                    ("write", [address, bytes]) if address.kind == Kind::Int && bytes.kind == bytes_kind => {
+                        let made = format!("{bus}, i64 {}, ptr {}, {}", address.code, bytes.code, at(span));
+                        Ok(Val::new(self.call("i1", "zeno_i2c_write", made), Kind::Bool))
+                    }
+                    ("read", [address, count]) if address.kind == Kind::Int && count.kind == Kind::Int => {
+                        let made = format!("{bus}, i64 {}, i64 {}, {}", address.code, count.code, at(span));
+                        let got = Val::new(self.call("ptr", "zeno_i2c_read", made), read);
+                        Ok(self.came_back(got).made())
+                    }
+                    ("write_read", [address, bytes, count])
+                        if address.kind == Kind::Int && bytes.kind == bytes_kind && count.kind == Kind::Int =>
+                    {
+                        let made = format!("{bus}, i64 {}, ptr {}, i64 {}, {}", address.code, bytes.code, count.code, at(span));
+                        let got = Val::new(self.call("ptr", "zeno_i2c_write_read", made), read);
+                        Ok(self.came_back(got).made())
+                    }
+                    ("answers", [address]) if address.kind == Kind::Int => {
+                        let made = format!("{bus}, i64 {}, {}", address.code, at(span));
+                        Ok(Val::new(self.call("i1", "zeno_i2c_answers", made), Kind::Bool))
+                    }
+                    _ => Err(wrong()),
+                }
+            }
+            // An SPI bus: `transfer` and `read` give a new list[u8], which
+            // is nobody's yet; `write` lends its list (82.1).
+            Kind::SPI => {
+                let bus = format!("i64 {}", receiver.code);
+                let wrong = || cannot(format!("`{name}` on an SPI bus called this way"), span);
+                let mut vals = Vec::new();
+                for arg in args {
+                    if arg.name.is_some() {
+                        return Err(wrong());
+                    }
+                    vals.push(self.expr(&arg.value)?);
+                }
+                if matches!(name, "transfer" | "write") && !vals.is_empty() {
+                    vals[0] = self.bytes_if_empty(vals[0].clone(), span)?;
+                }
+                let bytes_kind = Kind::List(Box::new(Kind::Byte));
+                match (name, vals.as_slice()) {
+                    ("transfer" | "write", [bytes]) if bytes.kind == bytes_kind => {
+                        let keeps = name == "transfer";
+                        let made = format!("{bus}, ptr {}, i1 zeroext {keeps}, {}", bytes.code, at(span));
+                        let got = self.call("ptr", "zeno_spi_transfer", made);
+                        Ok(if keeps { self.came_back(Val::new(got, bytes_kind)).made() } else { Val::nothing() })
+                    }
+                    ("read", [count]) if count.kind == Kind::Int => {
+                        let made = format!("{bus}, i64 {}, {}", count.code, at(span));
+                        let got = Val::new(self.call("ptr", "zeno_spi_read", made), bytes_kind);
+                        Ok(self.came_back(got).made())
+                    }
+                    _ => Err(wrong()),
+                }
+            }
+            // The board's storage: `read` gives a new list[u8], which is
+            // nobody's yet; `write` lends its list for the call.
+            Kind::Storage => {
+                let storage = format!("i64 {}", receiver.code);
+                match (name, args) {
+                    ("read", [Arg { name: None, value: at_, .. }, Arg { name: None, value: count, .. }]) => {
+                        let (at_, count) = (self.expr(at_)?, self.expr(count)?);
+                        if at_.kind != Kind::Int || count.kind != Kind::Int {
+                            return Err(cannot(format!("`{name}` on a storage called this way"), span));
+                        }
+                        let made = format!("{storage}, i64 {}, i64 {}, {}", at_.code, count.code, at(span));
+                        let bytes = Val::new(self.call("ptr", "zeno_storage_read", made), Kind::List(Box::new(Kind::Byte)));
+                        Ok(self.came_back(bytes).made())
+                    }
+                    ("write", [Arg { name: None, value: at_, .. }, Arg { name: None, value: bytes, .. }]) => {
+                        let (at_, bytes) = (self.expr(at_)?, self.expr(bytes)?);
+                        let bytes = self.bytes_if_empty(bytes, span)?;
+                        if at_.kind != Kind::Int || bytes.kind != Kind::List(Box::new(Kind::Byte)) {
+                            return Err(cannot(format!("`{name}` on a storage called this way"), span));
+                        }
+                        self.run("zeno_storage_write", format!("{storage}, i64 {}, ptr {}, {}", at_.code, bytes.code, at(span)));
+                        Ok(Val::nothing())
+                    }
+                    ("erase", []) => {
+                        self.run("zeno_storage_erase", format!("{storage}, {}", at(span)));
+                        Ok(Val::nothing())
+                    }
+                    _ => Err(cannot(format!("`{name}` on a storage called this way"), span)),
                 }
             }
             // `button.interrupt(falling)`: the edge is the str of its name.
@@ -7846,6 +8600,11 @@ impl Emitter<'_> {
                     ("code", []) => {
                         let text = format!("ptr {}, {}", receiver.code, at(span));
                         return Ok(Val::new(self.call("i64", "zeno_char_code", text), Kind::Int));
+                    }
+                    // The text as UTF-8, a new list[u8] (84.3).
+                    ("bytes", []) => {
+                        let text = format!("ptr {}", receiver.code);
+                        return Ok(Val::new(self.call("ptr", "zeno_str_bytes", text), Kind::List(Box::new(Kind::Byte))).made());
                     }
                     _ => {}
                 }
@@ -7928,6 +8687,22 @@ impl Emitter<'_> {
                     self.run(list_fn(&item, "insert"), insert);
                     Ok(Val::nothing())
                 }
+                // The items of one list over another's, where they are
+                // (85.1): a piece of the runtime, one `memmove`.
+                ("put", [Arg { name: None, value: place, .. }, Arg { name: None, value: given, .. }]) => {
+                    let place = self.expr(place)?;
+                    let given = self.expr(given)?;
+                    let given = match &given.kind {
+                        Kind::Table(of) if of == &item => given,
+                        _ => self.coerce(given, &Kind::List(item.clone()), span)?,
+                    };
+                    if place.kind != Kind::Int {
+                        return Err(cannot("`put` at a position that is not an int", span));
+                    }
+                    let put = format!("ptr {}, i64 {}, ptr {}, {}", receiver.code, place.code, given.code, at(span));
+                    self.run(list_fn(&item, "put"), put);
+                    Ok(Val::nothing())
+                }
                 ("reverse", []) => {
                     self.run(list_fn(&item, "reverse"), format!("ptr {}", receiver.code));
                     Ok(Val::nothing())
@@ -7957,7 +8732,8 @@ impl Emitter<'_> {
                     if !self.collector && is_boxed(&item) {
                         let (count, slot) = self.walk_open("item", &receiver.code, &item);
                         let each = self.set(format!("inttoptr i64 {slot} to ptr"));
-                        self.run("zeno_free", format!("ptr {each}"));
+                        let free = self.box_free(&item);
+                        self.ins(format!("call void {free}(ptr {each})"));
                         self.count_close(&count);
                     } else if self.drops.owns(&item) || (!self.collector && is_text(&item)) {
                         let (count, slot) = self.walk_open("item", &receiver.code, &item);
@@ -8023,8 +8799,16 @@ impl Emitter<'_> {
                     let slot = self.to_slot(&wanted, span)?;
                     let at = self.call("i64", "zeno_dict_find", format!("ptr {}, i64 {slot}", receiver.code));
                     let found = self.call("i64", "zeno_dict_value", format!("ptr {}, i64 {at}", receiver.code));
-                    let inside = self.from_slot(&value, &found, span)?;
                     let kind = Kind::Optional(value.clone());
+                    if let Kind::Enum(owner, true) = &*value {
+                        // A plain enum is in a box, which is null for a
+                        // key that is not there.
+                        let maybe = self.plain_box("box.maybe", owner);
+                        let boxed = self.set(format!("inttoptr i64 {found} to ptr"));
+                        let whole = self.set(format!("call {} {maybe}(ptr {boxed})", ir_type(&kind, span)?));
+                        return Ok(Val::new(whole, kind));
+                    }
+                    let inside = self.from_slot(&value, &found, span)?;
                     if is_pointer(&value) {
                         return Ok(self.lend(Val::new(inside.code, kind)));
                     }
@@ -8051,6 +8835,11 @@ impl Emitter<'_> {
                     let slot = self.to_slot(&wanted, span)?;
                     let pop = format!("ptr {}, i64 {slot}, {}", receiver.code, at(span));
                     let found = self.call("i64", "zeno_dict_pop", pop);
+                    if self.drops.owns_values(&value) && !self.drops.owns(&value) {
+                        // The box of a plain enum is the dict's: the
+                        // statement gets the value, and the box is freed.
+                        return self.taken(&value, &found, span);
+                    }
                     let val = self.from_slot(&value, &found, span)?;
                     if self.collector || !is_text(&value) {
                         return Ok(val);
@@ -8065,10 +8854,14 @@ impl Emitter<'_> {
                     Ok(Val::new(keys, Kind::List(key.clone())).made())
                 }
                 ("values", []) => {
-                    let values = self.call("ptr", "zeno_dict_values", format!("ptr {}", receiver.code));
+                    let mut values = self.call("ptr", "zeno_dict_values", format!("ptr {}", receiver.code));
+                    if !self.collector && matches!(*value, Kind::Enum(_, true)) {
+                        // The boxes are the dict's: the list has its own.
+                        values = self.keep_items(&value, &values, span)?;
+                    }
                     Ok(Val::new(values, Kind::List(value.clone())).made())
                 }
-                ("clear", []) if self.drops.owns(&value) => {
+                ("clear", []) if self.drops.owns_values(&value) => {
                     let clear = self.dict_helper("clear", &value, span)?;
                     self.ins(format!("call void {clear}(ptr {})", receiver.code));
                     Ok(Val::nothing())
@@ -8300,7 +9093,7 @@ impl Emitter<'_> {
     /// found by its name alone.
     fn case_in(&self, name: &str, there: &Kind) -> Option<(String, usize)> {
         match there {
-            Kind::Enum(subject) if self.copied_enums.contains(subject) => {
+            Kind::Enum(subject, _) if self.copied_enums.contains(subject) => {
                 let index = self.enums[subject].cases.iter().position(|(case, _)| case == name)?;
                 Some((subject.clone(), index))
             }
@@ -8341,8 +9134,15 @@ impl Emitter<'_> {
             for (position, (_, kind)) in fields.iter().enumerate() {
                 params.push(format!("{} %f{position}", ir_type(kind, span)?));
             }
-            self.side(format!("define internal ptr {make}({})", params.join(", ")), |emitter| {
-                let value = emitter.call("ptr", "zeno_alloc", format!("i64 {}", size_of(&ty)));
+            // A plain enum's value is made on the stack of this function
+            // and given back whole (decision 77.3); any other is a block.
+            let plain = self.types.plain_enum(owner);
+            let gives = if plain { plain_type(owner) } else { "ptr" };
+            self.side(format!("define internal {gives} {make}({})", params.join(", ")), |emitter| {
+                let value = match plain {
+                    true => emitter.slot("%made".to_string(), gives),
+                    false => emitter.call("ptr", "zeno_alloc", format!("i64 {}", size_of(&ty))),
+                };
                 // The tag is the first thing in the block.
                 emitter.ins(format!("store i64 {index}, ptr {value}"));
                 for (position, (_, kind)) in fields.iter().enumerate() {
@@ -8353,12 +9153,18 @@ impl Emitter<'_> {
                     };
                     emitter.ins(format!("store {} {carried}, ptr {at}", ir_type(kind, span)?));
                 }
-                emitter.end(format!("ret ptr {value}"));
+                if plain {
+                    let made = emitter.set(format!("load {gives}, ptr {value}"));
+                    emitter.end(format!("ret {gives} {made}"));
+                } else {
+                    emitter.end(format!("ret ptr {value}"));
+                }
                 Ok(())
             })?;
         }
-        let value = self.set(format!("call ptr {make}({})", list.join(", ")));
-        Ok(Val::new(value, Kind::Enum(owner.to_string())))
+        let gives = ir_type(&Kind::Enum(owner.to_string(), self.types.plain_enum(owner)), span)?;
+        let value = self.set(format!("call {gives} {make}({})", list.join(", ")));
+        Ok(Val::new(value, Kind::Enum(owner.to_string(), self.types.plain_enum(owner))))
     }
 
     /// The function that shows an enum value as text: `Idle`, or
@@ -9101,12 +9907,14 @@ impl Emitter<'_> {
             // The copy that was walked was nobody else's.
             // Its items, if they have one owner each, are still the
             // first list's.
-            let drop = match (texts, boxes) {
-                (true, _) => "zeno_list_drop_text",
-                (_, true) => "zeno.list.drop.boxes",
-                _ => "zeno_list_drop",
-            };
-            self.run(drop, format!("ptr {items}"));
+            match (texts, boxes) {
+                (true, _) => self.run("zeno_list_drop_text", format!("ptr {items}")),
+                (_, true) => {
+                    let drop = self.drop_boxes(item);
+                    self.ins(format!("call void {drop}(ptr {items})"));
+                }
+                _ => self.run("zeno_list_drop", format!("ptr {items}")),
+            }
         }
         Ok(match total {
             Some((total, ty)) => Val::new(self.load(ty, &total), kind.returns.clone()),
@@ -9142,6 +9950,10 @@ impl Emitter<'_> {
             Kind::Pin => self.call("ptr", "zeno_str_pin", format!("i64 {}", val.code)),
             Kind::InputPin => self.call("ptr", "zeno_str_input_pin", format!("i64 {}", val.code)),
             Kind::Serial => self.call("ptr", "zeno_str_serial", format!("i64 {}", val.code)),
+            Kind::Storage => self.call("ptr", "zeno_str_storage", format!("i64 {}", val.code)),
+            Kind::Watchdog => self.call("ptr", "zeno_str_watchdog", format!("i64 {}", val.code)),
+            Kind::I2C => self.call("ptr", "zeno_str_i2c", format!("i64 {}", val.code)),
+            Kind::SPI => self.call("ptr", "zeno_str_spi", format!("i64 {}", val.code)),
             Kind::AnalogPin => self.call("ptr", "zeno_str_analog_pin", format!("i64 {}", val.code)),
             Kind::PwmPin => self.call("ptr", "zeno_str_pwm_pin", format!("i64 {}", val.code)),
             Kind::Interrupt => self.call("ptr", "zeno_str_interrupt", format!("i64 {}", val.code)),
@@ -9158,9 +9970,10 @@ impl Emitter<'_> {
                 let show = self.show_class(name, span)?;
                 self.set(format!("call ptr {show}(ptr {})", val.code))
             }
-            Kind::Enum(name) => {
+            Kind::Enum(name, plain) => {
                 let show = self.show_enum(name, span)?;
-                self.set(format!("call ptr {show}(ptr {})", val.code))
+                let at = if *plain { self.spilled(val, span)? } else { val.code.clone() };
+                self.set(format!("call ptr {show}(ptr {at})"))
             }
             // The runtime knows how to lay a list out, and is handed a
             // function that shows one item.
@@ -9214,7 +10027,7 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => self.set(format!("icmp eq i64 {a}, {b}")),
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => self.set(format!("icmp eq i64 {a}, {b}")),
             Kind::Byte | Kind::U64 => self.set(format!("icmp eq i64 {a}, {b}")),
             // Two pointers are equal when they point at the same item.
             Kind::Pointer(_) => self.set(format!("icmp eq ptr {a}, {b}")),
@@ -9228,12 +10041,16 @@ impl Emitter<'_> {
                 let same = self.same_class(name, span)?;
                 self.set(format!("call i1 {same}(ptr {a}, ptr {b})"))
             }
-            Kind::Enum(name) => {
+            Kind::Enum(name, plain) => {
                 let same = self.same_enum(name, span)?;
+                let (a, b) = match plain {
+                    true => (self.spilled(&Val::new(a.to_string(), kind.clone()), span)?, self.spilled(&Val::new(b.to_string(), kind.clone()), span)?),
+                    false => (a.to_string(), b.to_string()),
+                };
                 self.set(format!("call i1 {same}(ptr {a}, ptr {b})"))
             }
-            Kind::List(item) if **item == Kind::Byte => self.call("i1", "zeno_bytes_eq", format!("ptr {a}, ptr {b}")),
-            Kind::List(item) => {
+            Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => self.call("i1", "zeno_bytes_eq", format!("ptr {a}, ptr {b}")),
+            Kind::List(item) | Kind::Table(item) => {
                 let same = self.eq_adapter(item, span)?;
                 self.call("i1", "zeno_list_eq", format!("ptr {a}, ptr {b}, ptr {same}"))
             }
@@ -9368,7 +10185,7 @@ impl Emitter<'_> {
                 FormatPart::Value { value, format } => {
                     let val = self.expr(value)?;
                     match val.kind {
-                        Kind::Int | Kind::Float | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::Str => {
+                        Kind::Int | Kind::Float | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::Str => {
                             Piece::Waiting(val, format)
                         }
                         _ => Piece::Text(self.shown(&val, format, span)?),
@@ -10999,6 +11816,19 @@ for n in [1, 5] {
     }
 
     // ------------------------------------------- Memory by hand (docs/unsafe.md)
+
+    #[test]
+    fn an_enum_that_carries_only_numbers_is_a_value() {
+        // In both builds with a collector, and on the board (the build
+        // with no collector is compared with C by the test in emit_c).
+        let source = include_str!("../tools/targets/edge-plain-enum.zeno");
+        same_as_interpreter("plain-enum", source);
+        // It is a struct of words, made, passed and returned as itself:
+        // no block is asked for it.
+        let ir = compile(source).unwrap();
+        assert!(ir.contains("%plain.State = type { ["), "{ir}");
+        assert!(ir.contains("define internal %plain.State @zeno.new.State.Fault(i64 %f0, %plain.Reading %f1)"), "{ir}");
+    }
 
     #[test]
     fn the_ir_for_memory_by_hand() {

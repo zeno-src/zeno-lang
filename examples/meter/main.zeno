@@ -1,0 +1,66 @@
+# A Modbus RTU master on the LM3S6965 board: every 100 ms it asks the
+# meter at station 7, on UART1, for its four reading registers, prints
+# them, and writes the trip register once the current is above 5 A. A
+# reply that does not come, comes broken or refuses is counted, and
+# asked for again twice.
+#
+#     zeno build --board boards/lm3s6965evb examples/meter/main.zeno
+#     python3 tools/board.py --only examples/meter     (on QEMU, with a meter)
+#     zeno test examples/meter                         (the meter on the bench)
+import tasks
+import link
+
+packed class Reading high first {
+    volts: u16
+    amps: u16
+    energy: u32
+}
+
+let limit = 500
+var tripped = false
+
+# Prints the reading the reply holds, and gives its current.
+function report(round: int) -> int {
+    let reading = Reading.from_bytes(link.reply, at=3)
+    if reading is none {
+        return 0
+    }
+    print(f"{round}: {reading.volts / 10:.1f} V {reading.amps / 100:.2f} A {reading.energy} Wh")
+    return int(reading.amps)
+}
+
+task function master(rounds: int, period: ms) {
+    var round = 0
+    while round < rounds {
+        var tries = 0
+        var outcome = link.Outcome.Silent
+        while tries < 3 and outcome != link.Outcome.Answered {
+            link.ask(3, 0, 4)
+            wait until not link.asking
+            outcome = link.outcome
+            tries += 1
+        }
+        if outcome == link.Outcome.Answered {
+            if report(round) > limit and not tripped {
+                link.ask(6, 4, 1)
+                wait until not link.asking
+                if link.outcome == link.Outcome.Answered {
+                    tripped = true
+                    print(f"{round}: tripped")
+                }
+            }
+        } else {
+            print(f"{round}: lost ({outcome})")
+        }
+        wait period
+        round += 1
+    }
+    print(f"silent {link.silent}, broken {link.broken}, refused {link.refused}")
+    print("done")
+    tasks.stop()
+}
+
+link.listen()
+link.exchanges()
+master(12, 100 ms)
+tasks.run()

@@ -1,0 +1,17 @@
+# A buck converter's firmware: the control loop of `supply.zeno` every
+# 100 us, and a report every half second.
+#
+#     zeno run examples/supply/main.zeno
+#     zeno test examples/supply
+#
+# Nothing is wired to the simulated board, so the pull-up holds the
+# enable pin high and the supply stays Off. `tests.zeno` puts it on a
+# bench, with a model of the converter. A real supply runs for ever;
+# this one stops after its first report, so that it can be tried.
+import supply
+import tasks
+
+let control = tasks.every(supply.period, supply.control)
+let report = tasks.every(500 ms, supply.report)
+let enough = tasks.after(500 ms, tasks.stop)
+tasks.run()

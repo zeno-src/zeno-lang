@@ -1,0 +1,168 @@
+# An SD card on an SPI bus, in the card's SPI mode, from the SD
+# Association's Physical Layer Simplified Specification: start the card,
+# read a block of 512 bytes, write one. The card's select is a pin of the
+# program, low while the card is spoken to.
+#
+# A command is six bytes: 0x40 with its number, a 32-bit argument high
+# byte first, and a check byte that only CMD0 and CMD8 must get right.
+# The card answers within eight bytes with a byte whose top bit is clear;
+# a byte of 255 means nothing yet.
+
+from board import spi
+
+# A card that has been started.
+class Card {
+    bus: SPI
+    select: Pin
+    # A card of more than 2 GB is addressed by block, a smaller one by
+    # byte.
+    by_block: bool
+}
+
+# What a card answers that it took a command with, after a reset: idle
+# while it starts, then ready.
+let idle = 1
+let ready = 0
+
+# The byte that comes before the bytes of a block, both ways.
+let block_begins = 0xFE
+
+# One byte sent, and the byte that came back with it.
+function exchange(bus: SPI, byte: int) -> int {
+    return int(bus.transfer([u8(byte)])[0])
+}
+
+# Sends command `number` and gives the card's first answer byte, or 255
+# when it gave none.
+function command(bus: SPI, number: int, argument: int, check: int) -> int {
+    bus.write([0xFF, u8(0x40 | number), (argument >> 24) & 0xFF, (argument >> 16) & 0xFF, (argument >> 8) & 0xFF, argument & 0xFF, u8(check)])
+    for turn in range(8) {
+        let answer = exchange(bus, 0xFF)
+        if answer & 0x80 == 0 {
+            return answer
+        }
+    }
+    return 0xFF
+}
+
+# An application command: CMD55 says the next one is.
+function application(bus: SPI, number: int, argument: int) -> int {
+    command(bus, 55, 0, 0x65)
+    return command(bus, number, argument, 0xFF)
+}
+
+# The card let go, with one byte more so that it lets go of the data
+# line too.
+function done(card: Card) {
+    card.select.on()
+    card.bus.write([0xFF])
+}
+
+# Starts the card at 400 kHz, as a card must be, and then runs the bus
+# at `fast`. None when no card answers, or it does not start.
+function start(number: int, select: Pin, fast: MHz) -> Card or none {
+    let slow = spi(number, 400 kHz)
+    # 80 clocks with the select high put the card in its SPI mode.
+    select.on()
+    slow.read(10)
+    select.off()
+    if command(slow, 0, 0, 0x95) != idle {
+        select.on()
+        return none
+    }
+    # CMD8 is the voltage the board gives, and a pattern the card says
+    # back. A card made before version 2 does not know it.
+    let second = command(slow, 8, 0x1AA, 0x87) & 0x04 == 0
+    if second {
+        slow.read(4)
+    }
+    # A card of version 2 is told the board takes one of more than 2 GB.
+    var capacity = 0
+    if second {
+        capacity = 0x4000_0000
+    }
+    var started = false
+    for turn in range(1000) {
+        if application(slow, 41, capacity) == ready {
+            started = true
+            break
+        }
+    }
+    if not started {
+        select.on()
+        return none
+    }
+    # The card's conditions register says how it is addressed. Its four
+    # bytes follow any answer but 255, and a card may still say it is
+    # idle there (QEMU's does).
+    var by_block = false
+    if second {
+        let answer = command(slow, 58, 0, 0xFF)
+        if answer != 0xFF {
+            let conditions = slow.read(4)
+            by_block = answer & 0xFE == 0 and int(conditions[0]) & 0x40 != 0
+        }
+    }
+    if not by_block {
+        command(slow, 16, 512, 0xFF)
+    }
+    let card = Card(bus=spi(number, fast), select=select, by_block=by_block)
+    done(card)
+    return card
+}
+
+# Where block `number` is, as the card counts.
+function place(card: Card, number: int) -> int {
+    if card.by_block {
+        return number
+    }
+    return number * 512
+}
+
+# The 512 bytes of block `number`, or none when the card refuses it.
+function read_block(card: Card, number: int) -> list[u8] or none {
+    card.select.off()
+    if command(card.bus, 17, place(card, number), 0xFF) != ready {
+        done(card)
+        return none
+    }
+    for turn in range(1000) {
+        if exchange(card.bus, 0xFF) == block_begins {
+            let bytes = card.bus.read(512)
+            # The two bytes of the block's check, which SPI mode does not
+            # ask for.
+            card.bus.read(2)
+            done(card)
+            return bytes
+        }
+    }
+    done(card)
+    return none
+}
+
+# Writes 512 bytes at block `number`. False when the card refuses them.
+function write_block(card: Card, number: int, bytes: list[u8]) -> bool {
+    if len(bytes) != 512 {
+        return false
+    }
+    card.select.off()
+    if command(card.bus, 24, place(card, number), 0xFF) != ready {
+        done(card)
+        return false
+    }
+    card.bus.write([0xFF, u8(block_begins)])
+    card.bus.write(bytes)
+    card.bus.write([0xFF, 0xFF])
+    # The card says whether it took the bytes (5), then holds the line
+    # low until they are written.
+    let taken = exchange(card.bus, 0xFF) & 0x1F == 0x05
+    var written = false
+    for turn in range(100000) {
+        if exchange(card.bus, 0xFF) != 0 {
+            written = true
+            break
+        }
+    }
+    done(card)
+    return taken and written
+}

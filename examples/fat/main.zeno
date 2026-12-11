@@ -1,0 +1,72 @@
+# The FAT16 volume of the SD card on the LM3S6965 board: lists its first
+# folder, prints README.TXT, and adds 40 lines to LOG.CSV, made where
+# there is none. The card's driver is the one of examples/card.
+#
+#     zeno run examples/fat/main.zeno
+#     python3 tools/board.py --only examples/fat      (on QEMU, with an image)
+#
+# On a computer no card answers: it says `no card` and `done`.
+from board import pin
+import card
+import fat
+
+class OnCard is fat.Disk {
+    card: card.Card
+
+    function read(self, block: int) -> list[u8] or none {
+        return card.read_block(self.card, block)
+    }
+
+    function write(self, block: int, bytes: list[u8]) -> bool {
+        return card.write_block(self.card, block, bytes)
+    }
+
+    function finish(self) -> bool {
+        return true
+    }
+}
+
+function work(volume: fat.Volume) {
+    print(f"{volume.clusters} clusters of {volume.cluster_sectors * 512} bytes")
+    for file in fat.files_of(volume) {
+        print(f"{file.name:<12} {file.size:>7}")
+    }
+    let readme = fat.find(volume, "readme.txt")
+    if readme is not none {
+        let bytes = fat.read(volume, readme)
+        if bytes is not none {
+            let text = str.from_bytes(bytes)
+            if text is not none {
+                print(text.strip())
+            }
+        }
+    }
+    var log = fat.find(volume, "log.csv")
+    if log is none {
+        log = fat.make(volume, "log.csv")
+    }
+    if log is not none {
+        for n in range(40) {
+            if not fat.add(volume, log, f"2026-12-10 08:15:{n:02},{20 + n / 4:.2f}\n".bytes()) {
+                print("full")
+                break
+            }
+        }
+        print(f"{log.name} is {log.size} bytes from cluster {log.cluster}")
+    }
+}
+
+let select = pin(24)
+select.on()
+let sd = card.start(0, select, 1 MHz)
+if sd is none {
+    print("no card")
+} else {
+    let volume = fat.mount(OnCard(card=sd))
+    if volume is none {
+        print("not a FAT16 volume")
+    } else {
+        work(volume)
+    }
+}
+print("done")

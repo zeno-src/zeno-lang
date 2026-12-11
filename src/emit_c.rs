@@ -119,6 +119,22 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_FILES_MAKE_FOLDER", "zeno_files_make_folder"),
     ("ZENO_FILES_PIECES", "zeno_files_handle_open"),
     ("ZENO_WHOLE_CLOCK", "zeno_micros"),
+    ("ZENO_BENCH", "zeno_bench_start"),
+    ("ZENO_STORAGE_PIECE", "zeno_storage"),
+    ("ZENO_RESTART_PIECE", "zeno_restart"),
+    ("ZENO_WATCHDOG_PIECE", "zeno_watchdog"),
+    ("ZENO_I2C_PIECE", "zeno_i2c"),
+    ("ZENO_SERIAL_ENDED", "zeno_serial_ended"),
+    ("ZENO_SPI_PIECE", "zeno_spi"),
+    ("ZENO_BENCH_RISES", "zeno_bench_rises"),
+    ("ZENO_MAYBE_BYTES_EQ", "zeno_maybe_bytes_eq_ints"),
+    ("ZENO_BYTES_FROM", "zeno_bytes_from"),
+    ("ZENO_LIST_FROM", "zeno_list_from"),
+    ("ZENO_STR_BYTES", "zeno_str_bytes"),
+    ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
+    ("ZENO_LIST_PUT", "zeno_list_put"),
+    ("ZENO_BYTES_PUT", "zeno_bytes_put"),
+    ("ZENO_BENCH_SERIAL", "zeno_bench_serial_wrong"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -135,6 +151,13 @@ pub fn handle_arguments(name: &str, kinds: &[&Kind]) -> bool {
     }
 }
 
+/// The arguments of built-ins that are a `list[u8]`, by what has the
+/// built-in (a module, or the kind of a method's object), its name, and
+/// the argument's place, a method's object counted first. A `[]` written
+/// there is a list of bytes (decision 81.7).
+pub const BYTE_ARGUMENTS: &[(&str, &str, usize)] =
+    &[("files", "write_bytes", 1), ("serial", "write_bytes", 1), ("storage", "write", 2), ("i2c", "write", 2), ("i2c", "write_read", 2), ("spi", "transfer", 1), ("spi", "write", 1), ("str", "from_bytes", 0)];
+
 /// `runtime` with each piece of `PIECES` that `used` names, and no other.
 pub fn with_pieces(runtime: &str, used: &[&str]) -> String {
     let names: Vec<&str> = PIECES.iter().map(|(name, _)| *name).collect();
@@ -144,25 +167,33 @@ pub fn with_pieces(runtime: &str, used: &[&str]) -> String {
 /// The pieces of `PIECES` that a program of LLVM IR uses: those whose
 /// function it declares.
 pub fn pieces_in_ir(ir: &str) -> Vec<&'static str> {
-    PIECES.iter().filter(|(_, function)| ir.contains(&format!("@{function}("))).map(|(name, _)| *name).collect()
+    PIECES.iter().chain(PIECES_ALSO).filter(|(_, function)| ir.contains(&format!("@{function}("))).map(|(name, _)| *name).collect()
 }
+
+/// A piece that a program may also use by another of its functions:
+/// `bench.watchdog_bites()` needs the watchdog's, in a program that
+/// starts none (decision 88.3).
+const PIECES_ALSO: &[(&str, &str)] = &[("ZENO_WATCHDOG_PIECE", "zeno_bench_watchdog_bites")];
 
 /// `runtime` with each part marked `#ifdef` one of `names` ... `#endif /*
 /// name */` kept, without the two lines, when `used` names it, and left
 /// out when it does not.
 fn with_marked(runtime: &str, names: &[&str], used: &[&str]) -> String {
     let mut text = String::with_capacity(runtime.len());
-    let mut inside: Option<&str> = None;
+    // A part may lie inside another, as the bench's lines inside the
+    // whole clock (decision 78.6): a line is kept when every part it is
+    // inside is used.
+    let mut inside: Vec<&str> = Vec::new();
     for line in runtime.lines() {
         let trimmed = line.trim();
         let part = |prefix: &str, suffix: &str| {
             names.iter().copied().find(|part| trimmed.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(suffix)) == Some(part))
         };
         if let Some(part) = part("#ifdef ", "") {
-            inside = Some(part);
+            inside.push(part);
         } else if part("#endif /* ", " */").is_some() {
-            inside = None;
-        } else if inside.is_none_or(|part| used.contains(&part)) {
+            inside.pop();
+        } else if inside.iter().all(|part| used.contains(part)) {
             text += line;
             text.push('\n');
         }
@@ -468,10 +499,12 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         temps: 0,
         typedefs: Vec::new(),
         structs: Vec::new(),
+        plain_structs: Vec::new(),
         globals: Vec::new(),
         roots: Vec::new(),
         arguments: false,
         prototypes: Vec::new(),
+        data: 0,
         definitions: Vec::new(),
         adapters: HashSet::new(),
         returns: None,
@@ -554,6 +587,7 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
             _ => {}
         }
     }
+    emitter.plain_first();
     for statement in &declared {
         match &statement.kind {
             // The same for a generic function: `first[int]`, `first[str]`.
@@ -581,6 +615,11 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         names_in_functions(statement, false, &mut emitter.shared);
     }
     emitter.has_try = has_try(&program.statements);
+    // With a bench the clock is the bench's from the first line (78.2).
+    if crate::board::has_bench(program) {
+        emitter.uses_piece("ZENO_BENCH");
+        emitter.line("zeno_bench_start();");
+    }
     for statement in &program.statements {
         emitter.stmt(statement)?;
     }
@@ -1096,6 +1135,11 @@ impl Val {
     /// A value that does nothing and depends on nothing: a literal, or a
     /// temporary that already holds its answer.
     fn plain(code: impl Into<String>, kind: Kind) -> Val {
+        // A table, read, is a list (83.2): only a place keeps it a table.
+        let kind = match kind {
+            Kind::Table(item) => Kind::List(item),
+            kind => kind,
+        };
         Val {
             code: code.into(),
             kind,
@@ -1314,7 +1358,7 @@ impl Drops {
     /// the end of the list is the end of the item.
     pub fn owns(&self, item: &Kind) -> bool {
         match item {
-            Kind::Class(name) | Kind::Enum(name) => self.owned.contains(name),
+            Kind::Class(name) | Kind::Enum(name, _) => self.owned.contains(name),
             // An error is a block too, where there is no collector, and
             // so is a function written where a value goes.
             Kind::List(_) | Kind::Dict(..) | Kind::Error | Kind::Function(_) => self.nested,
@@ -1329,7 +1373,7 @@ impl Drops {
     /// does nothing when handed NULL.
     pub fn name(&self, kind: &Kind) -> String {
         match kind {
-            Kind::Class(name) | Kind::Enum(name) => format!("zeno_drop_{}", ident(name)),
+            Kind::Class(name) | Kind::Enum(name, _) => format!("zeno_drop_{}", ident(name)),
             Kind::Optional(inner) if is_pointer(inner) => self.name(inner),
             // An error that an `except` caught, in a build with no collector.
             Kind::Error => "zeno_error_drop".to_string(),
@@ -1341,13 +1385,17 @@ impl Drops {
             // A dict frees its two lists, its index and, with no
             // collector, its copies of any text. One that owns its values
             // frees each of them first (decision 56.12).
-            Kind::Dict(_, value) if self.owns(value) => self.dict_helper("drop", value),
+            Kind::Dict(_, value) if self.owns_values(value) => self.dict_helper("drop", value),
             Kind::Dict(..) => "zeno_dict_drop".to_string(),
             Kind::List(item) if self.texts && is_text(item) => "zeno_list_drop_text".to_string(),
             // With no collector a number that may be `none` sits in a
             // list as a box that the list owns (decision 56.14).
             Kind::List(item) if self.texts && is_boxed(item) => {
-                let name = "zeno_list_drop_boxes".to_string();
+                // A box of a plain enum has its own way to be freed.
+                let name = match plain_of(item) {
+                    Some(Kind::Enum(name, _)) => format!("zeno_list_drop_boxes_{}", ident(name)),
+                    _ => "zeno_list_drop_boxes".to_string(),
+                };
                 let mut wanted = self.wanted.borrow_mut();
                 if !wanted.iter().any(|(known, _)| *known == name) {
                     wanted.push((name.clone(), (**item).clone()));
@@ -1368,7 +1416,7 @@ impl Drops {
                 // Points. No class can be given a name that makes one
                 // of the other two.
                 let name = match inner {
-                    Kind::Class(name) | Kind::Enum(name) => format!("zeno_list_drop_{depth}_{}", ident(name)),
+                    Kind::Class(name) | Kind::Enum(name, _) => format!("zeno_list_drop_{depth}_{}", ident(name)),
                     Kind::Error => format!("zeno_list_drop_errors{depth}"),
                     Kind::Function(_) => format!("zeno_list_drop_functions{depth}"),
                     // A list of dicts, by what the dicts hold.
@@ -1377,7 +1425,10 @@ impl Drops {
                     }
                     Kind::Dict(..) => format!("zeno_list_drop_dicts{depth}"),
                     Kind::List(text) if self.texts && is_text(text) => format!("zeno_list_drop_texts{depth}"),
-                    Kind::List(boxed) if self.texts && is_boxed(boxed) => format!("zeno_list_drop_boxes{depth}"),
+                    Kind::List(boxed) if self.texts && is_boxed(boxed) => match plain_of(boxed) {
+                        Some(Kind::Enum(name, _)) => format!("zeno_list_drop_boxes{depth}_{}", ident(name)),
+                        _ => format!("zeno_list_drop_boxes{depth}"),
+                    },
                     _ => format!("zeno_list_drop_lists{depth}"),
                 };
                 let mut wanted = self.wanted.borrow_mut();
@@ -1423,18 +1474,31 @@ impl Drops {
     /// the list's own, `box_take` takes it out and frees the box, and
     /// `list_keep_boxes` gives a list that was just made a box of its own
     /// for each item. Each is asked for here and written once.
-    pub fn box_helper(&self, what: &str, scalar: &str) -> String {
-        let name = format!("zeno_{what}_{scalar}");
-        let kind = match scalar {
-            "float" => Kind::Float,
-            "bool" => Kind::Bool,
-            _ => Kind::Int,
-        };
+    pub fn box_helper(&self, what: &str, boxed: &Kind, span: Span) -> Result<String, Error> {
+        let name = format!("zeno_{what}_{}", box_word(boxed, span)?);
         let mut wanted = self.wanted.borrow_mut();
         if !wanted.iter().any(|(known, _)| *known == name) {
-            wanted.push((name.clone(), Kind::Optional(Box::new(kind))));
+            wanted.push((name.clone(), boxed.clone()));
         }
-        name
+        Ok(name)
+    }
+
+    /// Does a dict with values of this kind free each of them? One whose
+    /// values have one owner does (decision 56.12), and, with no
+    /// collector, one whose values are of a plain enum, each in a box
+    /// of the dict's own (decision 77.3).
+    pub fn owns_values(&self, value: &Kind) -> bool {
+        self.owns(value) || (self.texts && matches!(value, Kind::Enum(_, true)))
+    }
+
+    /// What frees a box that a list or dict kept with `box_keep`. A box
+    /// of a plain enum holding a case that carries nothing is the
+    /// program's own and is left alone.
+    pub fn box_free(&self, boxed: &Kind, span: Span) -> Result<String, Error> {
+        match plain_of(boxed) {
+            Some(plain) => self.box_helper("box_free", plain, span),
+            None => Ok("zeno_free".to_string()),
+        }
     }
 
     /// The statement that frees the owned value in `place`, if `place`
@@ -1632,6 +1696,9 @@ struct Emitter<'a> {
     /// The pieces of the C file, in the order they are written out.
     typedefs: Vec<String>,
     structs: Vec<String>,
+    /// The struct of each plain enum, with the plain enums it carries by
+    /// value, which are written before it (decision 77.3).
+    plain_structs: Vec<(String, Vec<String>, String)>,
     globals: Vec<String>,
     /// The C names of the top-level variables that can hold a pointer: the
     /// places, besides the stack, where the collector starts looking.
@@ -1640,6 +1707,8 @@ struct Emitter<'a> {
     /// takes them from the system and hands them to the runtime.
     arguments: bool,
     prototypes: Vec<String>,
+    /// How many rows of constant data the program has (`long_list`).
+    data: usize,
     definitions: Vec<String>,
     /// The small show-one-item and compare-two-items functions written so
     /// far for lists, so that each is written once.
@@ -1910,7 +1979,7 @@ pub fn for_a_page(span: Span) -> Error {
 fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
     Ok(match kind {
         // A pin is its number.
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
         // Only ever an item of a list; read, it is an int.
         Kind::Byte => "uint8_t ".to_string(),
         // A register is its address.
@@ -1928,18 +1997,21 @@ fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
         Kind::U64 => "uint64_t ".to_string(),
         Kind::Bool => "bool ".to_string(),
         Kind::Str => "const char *".to_string(),
-        Kind::List(_) => "zeno_list *".to_string(),
+        Kind::List(_) | Kind::Table(_) => "zeno_list *".to_string(),
         Kind::Dict(..) => "zeno_dict *".to_string(),
-        Kind::Class(name) | Kind::Enum(name) => format!("z_{} *", ident(name)),
+        // A plain enum is a tag and its numbers, kept by value (77.3).
+        Kind::Enum(name, true) => format!("z_{} ", ident(name)),
+        Kind::Class(name) | Kind::Enum(name, false) => format!("z_{} *", ident(name)),
         Kind::Error => "zeno_error *".to_string(),
         Kind::Function(_) => "zeno_closure *".to_string(),
         // A pointer can already say "nothing": it is NULL. A number or a
         // bool cannot, so it is paired with a flag.
         Kind::Optional(inner) => match &**inner {
             inner if is_pointer(inner) => c_type(inner, span)?,
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "zeno_opt_float ".to_string(),
             Kind::Bool => "zeno_opt_bool ".to_string(),
+            Kind::Enum(name, true) => format!("zeno_opt_{} ", ident(name)),
             _ => return Err(cannot(optional_named(inner), span)),
         },
         Kind::None => {
@@ -1967,7 +2039,7 @@ pub(crate) fn optional_named(inner: &Kind) -> &'static str {
 /// A number or a bool that may be `none`. It does not fit in a slot of a
 /// list with its flag, so a list keeps it in a box (`zeno_box_int`).
 pub fn is_boxed(kind: &Kind) -> bool {
-    matches!(kind, Kind::Optional(inner) if !is_pointer(inner))
+    matches!(kind, Kind::Optional(inner) if !is_pointer(inner)) || matches!(kind, Kind::Enum(_, true))
 }
 
 fn is_pointer(kind: &Kind) -> bool {
@@ -1977,7 +2049,7 @@ fn is_pointer(kind: &Kind) -> bool {
             | Kind::List(_)
             | Kind::Dict(..)
             | Kind::Class(_)
-            | Kind::Enum(_)
+            | Kind::Enum(_, false)
             | Kind::Error
             | Kind::Function(_)
             | Kind::Pointer(_)
@@ -1989,9 +2061,10 @@ fn is_pointer(kind: &Kind) -> bool {
 fn nothing(inner: &Kind, span: Span) -> Result<String, Error> {
     Ok(match inner {
         inner if is_pointer(inner) => "NULL".to_string(),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => "(zeno_opt_float){false, 0.0}".to_string(),
         Kind::Bool => "(zeno_opt_bool){false, false}".to_string(),
+        Kind::Enum(name, true) => format!("((zeno_opt_{}){{.present = false}})", ident(name)),
         _ => return Err(cannot(optional_named(inner), span)),
     })
 }
@@ -2028,9 +2101,10 @@ fn joined(a: &Kind, b: &Kind) -> Option<Kind> {
 /// collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
-        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
-        // Memory from `allocate` is not the collector's.
-        Kind::Pointer(_) | Kind::Register(_) => false,
+        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        // Memory from `allocate` is not the collector's, nor is a table
+        // in the program's read-only data (83.2).
+        Kind::Pointer(_) | Kind::Register(_) | Kind::Table(_) => false,
         // Nor is what C gave.
         Kind::CPointer(_) | Kind::CLibrary(_) => false,
         Kind::Optional(inner) => holds_pointer(inner),
@@ -2172,6 +2246,10 @@ fn key(kind: &Kind) -> String {
         Kind::Pin => "pin".to_string(),
         Kind::InputPin => "input_pin".to_string(),
         Kind::Serial => "serial".to_string(),
+        Kind::Storage => "storage".to_string(),
+        Kind::Watchdog => "watchdog".to_string(),
+        Kind::I2C => "i2c".to_string(),
+        Kind::SPI => "spi".to_string(),
         Kind::AnalogPin => "analog_pin".to_string(),
         Kind::PwmPin => "pwm_pin".to_string(),
         Kind::Ticker => "ticker".to_string(),
@@ -2181,9 +2259,9 @@ fn key(kind: &Kind) -> String {
         Kind::Str => "str".to_string(),
         Kind::None => "none".to_string(),
         Kind::Quantity(unit) => format!("in_{unit}"),
-        Kind::List(item) => format!("list_{}", key(item)),
+        Kind::List(item) | Kind::Table(item) => format!("list_{}", key(item)),
         Kind::Dict(keys, values) => format!("dict_{}_{}", key(keys), key(values)),
-        Kind::Class(name) | Kind::Enum(name) => ident(name),
+        Kind::Class(name) | Kind::Enum(name, _) => ident(name),
         Kind::Optional(inner) => format!("opt_{}", key(inner)),
         Kind::Error => "error".to_string(),
         Kind::Function(_) => "function".to_string(),
@@ -2200,22 +2278,28 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
     let member = match kind {
         // A list of bytes holds bytes, not slots (decision 36.2).
         Kind::Byte => return Ok(format!("((int64_t)({code}))")),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
         // A u64 is kept as the int with the same bits.
         Kind::U64 => return Ok(format!("(zeno_slot){{.i = (int64_t)({code})}}")),
         // In a slot an f32 is kept as the float it is exactly.
         Kind::Float | Kind::F32 | Kind::Quantity(_) => "f",
         Kind::Bool => "b",
         Kind::Str => "s",
-        Kind::List(_)
+        Kind::List(_) | Kind::Table(_)
         | Kind::Dict(..)
         | Kind::Class(_)
-        | Kind::Enum(_)
+        | Kind::Enum(_, false)
         | Kind::Error
         | Kind::Function(_)
         | Kind::Pointer(_)
         | Kind::CPointer(_) => "p",
+        // A plain enum does not fit in a slot either: it is kept in a box
+        // in the text room, as a number that may be `none` is (77.3).
+        Kind::Enum(name, true) => return Ok(format!("(zeno_slot){{.p = zeno_box_{}({code})}}", ident(name))),
         Kind::Optional(inner) if is_pointer(inner) => return to_slot(inner, code, span),
+        Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => {
+            return Ok(format!("(zeno_slot){{.p = zeno_box_{}({code})}}", box_word(kind, span)?));
+        }
         // A number and its flag do not fit in a slot; see `zeno_box_int`.
         Kind::Optional(inner) => return Ok(format!("(zeno_slot){{.p = zeno_box_{}({code})}}", scalar(inner, span)?)),
         // `[]` or `[none]` where nothing says what it holds.
@@ -2254,23 +2338,25 @@ fn read_kind(item: &Kind) -> Kind {
 fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
     Ok(match kind {
         Kind::Byte => format!("((int64_t){slot})"),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
         Kind::Float | Kind::Quantity(_) => format!("{slot}.f"),
         Kind::F32 => format!("((float){slot}.f)"),
         Kind::U64 => format!("((uint64_t){slot}.i)"),
         Kind::Bool => format!("{slot}.b"),
         Kind::Str => format!("{slot}.s"),
-        Kind::List(_)
+        Kind::List(_) | Kind::Table(_)
         | Kind::Dict(..)
         | Kind::Class(_)
-        | Kind::Enum(_)
+        | Kind::Enum(_, false)
         | Kind::Error
         | Kind::Function(_)
         | Kind::Pointer(_)
         | Kind::CPointer(_) => {
             format!("(({}){slot}.p)", c_type(kind, span)?.trim_end())
         }
+        Kind::Enum(name, true) => format!("zeno_unbox_{}({slot}.p)", ident(name)),
         Kind::Optional(inner) if is_pointer(inner) => return from_slot(inner, slot, span),
+        Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => format!("zeno_unbox_{}({slot}.p)", box_word(kind, span)?),
         Kind::Optional(inner) => format!("zeno_unbox_{}({slot}.p)", scalar(inner, span)?),
         // `[]` or `[none]` where nothing says what it holds.
         Kind::None | Kind::Other(_) => return Err(untyped_list("`zeno build`", span)),
@@ -2281,10 +2367,32 @@ fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
 /// Which of the runtime's three flagged kinds holds an optional `inner`.
 fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
     match inner {
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => Ok("float"),
         Kind::Bool => Ok("bool"),
         _ => Err(cannot(optional_named(inner), span)),
+    }
+}
+
+/// The word in the names of the functions for the box a list keeps a
+/// value of this kind in: `int`, `float` or `bool` for a number that may
+/// be `none`, and the enum's own for a plain enum (decision 77.3).
+fn box_word(kind: &Kind, span: Span) -> Result<String, Error> {
+    match kind {
+        Kind::Enum(name, true) => Ok(ident(name)),
+        Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => Ok(format!("opt_{}", box_word(inner, span)?)),
+        Kind::Optional(inner) => Ok(scalar(inner, span)?.to_string()),
+        _ => Err(cannot("a list of these", span)),
+    }
+}
+
+/// The plain enum in a box of this kind: of a plain enum, or of one that
+/// may be `none`, whose box is NULL for `none` (decision 77.3).
+pub fn plain_of(kind: &Kind) -> Option<&Kind> {
+    match kind {
+        Kind::Enum(_, true) => Some(kind),
+        Kind::Optional(inner) if matches!(**inner, Kind::Enum(_, true)) => Some(inner),
+        _ => None,
     }
 }
 
@@ -2483,7 +2591,13 @@ impl Emitter<'_> {
                 //         zeno_dict_drop(dict);
                 //     }
                 if let (true, Kind::Dict(_, value)) = (name.starts_with("zeno_dict_"), &item) {
-                    let each = self.drops.code(value, &from_slot(value, "dict->values->items[i]", span)?);
+                    let free = |emitter: &Self, slot: &str| -> Result<String, Error> {
+                        Ok(match value.as_ref() {
+                            boxed @ Kind::Enum(_, true) => format!("{}({slot}.p);", emitter.drops.box_free(boxed, span)?),
+                            _ => emitter.drops.code(value, &from_slot(value, slot, span)?),
+                        })
+                    };
+                    let each = free(self, "dict->values->items[i]")?;
                     let clear = self.drops.dict_helper("clear", value);
                     let (head, body) = if name.starts_with("zeno_dict_drop_") {
                         (
@@ -2496,7 +2610,7 @@ impl Emitter<'_> {
                             format!("    for (int64_t i = 0; i < dict->values->len; i++) {each}\n    zeno_dict_clear(dict);\n"),
                         )
                     } else {
-                        let old = self.drops.code(value, &from_slot(value, "zeno_dict_value(dict, zeno_dict_find(dict, key))", span)?);
+                        let old = free(self, "zeno_dict_value(dict, zeno_dict_find(dict, key))")?;
                         (
                             format!("static void {name}(zeno_dict *dict, zeno_slot key, zeno_slot value)"),
                             format!("    {old}\n    zeno_dict_set(dict, key, value);\n"),
@@ -2530,34 +2644,114 @@ impl Emitter<'_> {
     /// is given back when the statement is over. These make one in the
     /// pool, which the list frees.
     fn box_function(&self, name: &str, item: &Kind, span: Span) -> Result<Option<(String, String)>, Error> {
-        let scalar = match item {
-            Kind::Optional(inner) if !is_pointer(inner) => scalar(inner, span)?,
-            _ => return Ok(None),
+        if !is_boxed(item) {
+            return Ok(None);
+        }
+        let scalar = box_word(item, span)?;
+        // A plain enum that may be `none`: NULL, or the box of the enum.
+        if let (Kind::Optional(inner), Some(plain)) = (item, plain_of(item)) {
+            let id = box_word(inner, span)?;
+            let free = self.drops.box_free(plain, span)?;
+            return Ok(Some(if name.starts_with("zeno_box_keep_") {
+                let keep = self.drops.box_helper("box_keep", plain, span)?;
+                (
+                    format!("static void *{name}(zeno_opt_{id} value)"),
+                    format!("    if (!value.present) return NULL;\n    return {keep}(value.value);\n"),
+                )
+            } else if name.starts_with("zeno_box_take_") {
+                (
+                    format!("static zeno_opt_{id} {name}(void *box)"),
+                    format!("    zeno_opt_{id} value = zeno_unbox_{scalar}(box);\n    {free}(box);\n    return value;\n"),
+                )
+            } else if name.starts_with("zeno_list_keep_boxes_") {
+                let keep = self.drops.box_helper("box_keep", item, span)?;
+                (
+                    format!("static zeno_list *{name}(zeno_list *list)"),
+                    format!(
+                        "    for (int64_t i = 0; i < list->len; i++) list->items[i].p = {keep}(zeno_unbox_{scalar}(list->items[i].p));\n    return list;\n"
+                    ),
+                )
+            } else if name.starts_with("zeno_list_drop_boxes") {
+                (
+                    format!("static void {name}(zeno_list *list)"),
+                    format!("    if (list == NULL) return;\n    for (int64_t i = 0; i < list->len; i++) {free}(list->items[i].p);\n    zeno_list_drop(list);\n"),
+                )
+            } else {
+                return self.box_function(name, plain, span);
+            }));
+        }
+        // What goes into the box, and how: a number that may be `none` is
+        // no box at all when it is `none`; a plain enum is always there.
+        // A case of a plain enum that carries nothing is no box of the
+        // pool: each list and dict holds the one the program keeps for it,
+        // as a case that carries nothing was no block of its own before
+        // (decision 77.3).
+        let bare = |tag: &str| -> Option<String> {
+            let Kind::Enum(owner, true) = item else { return None };
+            let tags: Vec<String> = self.enums.get(owner)?.cases.iter().enumerate()
+                .filter(|(_, (_, fields))| fields.is_empty())
+                .map(|(index, _)| format!("{tag} == {index}"))
+                .collect();
+            (!tags.is_empty()).then(|| tags.join(" || "))
         };
-        let c = match scalar {
-            "float" => "double",
-            "bool" => "bool",
-            _ => "int64_t",
+        let bares = match item {
+            Kind::Enum(owner, true) => self.enums.get(owner).map(|entry| entry.cases.len()).unwrap_or(0),
+            _ => 0,
         };
-        Ok(Some(if name == "zeno_list_drop_boxes" {
+        let check = match (item, bare("value.tag")) {
+            (Kind::Enum(..), Some(test)) => {
+                let c = c_type(item, span)?.trim_end().to_string();
+                let each: Vec<String> = (0..bares).map(|index| format!("{{.tag = {index}}}")).collect();
+                format!("    static const {c} bares[{bares}] = {{{}}};\n    if ({test}) return (void *)&bares[value.tag];\n", each.join(", "))
+            }
+            _ => String::new(),
+        };
+        let (given, c, check, value) = match item {
+            Kind::Enum(..) => (c_type(item, span)?.trim_end().to_string(), c_type(item, span)?.trim_end().to_string(), check.as_str(), "value"),
+            _ => (
+                format!("zeno_opt_{scalar}"),
+                match scalar.as_str() {
+                    "float" => "double",
+                    "bool" => "bool",
+                    _ => "int64_t",
+                }
+                .to_string(),
+                "    if (!value.present) return NULL;\n",
+                "value.value",
+            ),
+        };
+        let free = self.drops.box_free(item, span)?;
+        Ok(Some(if name.starts_with("zeno_list_drop_boxes") {
             (
                 format!("static void {name}(zeno_list *list)"),
-                "    if (list == NULL) return;\n    for (int64_t i = 0; i < list->len; i++) zeno_free(list->items[i].p);\n    zeno_list_drop(list);\n".to_string(),
+                format!("    if (list == NULL) return;\n    for (int64_t i = 0; i < list->len; i++) {free}(list->items[i].p);\n    zeno_list_drop(list);\n"),
             )
+        } else if name.starts_with("zeno_box_maybe_") {
+            // What a dict's `get` found: a box, or NULL for `none`.
+            let c = c_type(item, span)?.trim_end().to_string();
+            (
+                format!("static zeno_opt_{scalar} {name}(const void *box)"),
+                format!("    zeno_opt_{scalar} value = {{0}};\n    if (box == NULL) return value;\n    value.present = true;\n    value.value = *(const {c} *)box;\n    return value;\n"),
+            )
+        } else if name.starts_with("zeno_box_free_") {
+            let c = c_type(item, span)?.trim_end().to_string();
+            let leave = match bare("tag") {
+                Some(test) => format!("    if (box == NULL) return;\n    int tag = ((const {c} *)box)->tag;\n    if ({test}) return;\n"),
+                None => String::new(),
+            };
+            (format!("static void {name}(void *box)"), format!("{leave}    zeno_free(box);\n"))
         } else if name.starts_with("zeno_box_keep_") {
             (
-                format!("static void *{name}(zeno_opt_{scalar} value)"),
-                format!(
-                    "    if (!value.present) return NULL;\n    {c} *box = ({c} *)zeno_alloc_raw(sizeof({c}));\n    *box = value.value;\n    return box;\n"
-                ),
+                format!("static void *{name}({given} value)"),
+                format!("{check}    {c} *box = ({c} *)zeno_alloc_raw(sizeof({c}));\n    *box = {value};\n    return box;\n"),
             )
         } else if name.starts_with("zeno_box_take_") {
             (
-                format!("static zeno_opt_{scalar} {name}(void *box)"),
-                format!("    zeno_opt_{scalar} value = zeno_unbox_{scalar}(box);\n    zeno_free(box);\n    return value;\n"),
+                format!("static {given} {name}(void *box)"),
+                format!("    {given} value = zeno_unbox_{scalar}(box);\n    {free}(box);\n    return value;\n"),
             )
         } else if name.starts_with("zeno_list_keep_boxes_") {
-            let keep = self.drops.box_helper("box_keep", scalar);
+            let keep = self.drops.box_helper("box_keep", item, span)?;
             (
                 format!("static zeno_list *{name}(zeno_list *list)"),
                 format!(
@@ -2576,7 +2770,7 @@ impl Emitter<'_> {
     fn keep_items(&self, item: &Kind, code: &str, span: Span) -> Result<String, Error> {
         Ok(match item {
             item if is_text(item) => format!("zeno_list_keep_text({code})"),
-            Kind::Optional(inner) => format!("{}({code})", self.drops.box_helper("list_keep_boxes", scalar(inner, span)?)),
+            item if is_boxed(item) => format!("{}({code})", self.drops.box_helper("list_keep_boxes", item, span)?),
             _ => code.to_string(),
         })
     }
@@ -2592,9 +2786,18 @@ impl Emitter<'_> {
     /// list's own.
     fn kept_slot(&self, kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
         match kind {
-            Kind::Optional(inner) if !self.collector && !is_pointer(inner) => {
-                Ok(format!("(zeno_slot){{.p = {}({code})}}", self.drops.box_helper("box_keep", scalar(inner, span)?)))
+            kind if !self.collector && is_boxed(kind) => {
+                Ok(format!("(zeno_slot){{.p = {}({code})}}", self.drops.box_helper("box_keep", kind, span)?))
             }
+            _ => to_slot(kind, code, span),
+        }
+    }
+
+    /// C that puts a value into a slot of a dict: with no collector a
+    /// plain enum goes into a box of the dict's own (decision 77.3).
+    fn dict_slot(&self, kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
+        match kind {
+            Kind::Enum(_, true) => self.kept_slot(kind, code, span),
             _ => to_slot(kind, code, span),
         }
     }
@@ -2615,9 +2818,7 @@ impl Emitter<'_> {
     fn taken(&self, item: &Kind, slot: &str, span: Span) -> Result<String, Error> {
         Ok(match item {
             item if !self.collector && is_text(item) => format!("zeno_text_take({})", from_slot(item, slot, span)?),
-            Kind::Optional(inner) if !self.collector && !is_pointer(inner) => {
-                format!("{}({slot}.p)", self.drops.box_helper("box_take", scalar(inner, span)?))
-            }
+            item if !self.collector && is_boxed(item) => format!("{}({slot}.p)", self.drops.box_helper("box_take", item, span)?),
             item => from_slot(item, slot, span)?,
         })
     }
@@ -2930,6 +3131,114 @@ impl Emitter<'_> {
     }
 
     /// Add a C function to the output: its first line, and its body.
+    /// A list written out of more than 32 numbers the compiler knows: a
+    /// row of constant data, and one copy of it into a new list (decision
+    /// 83.1). Handed to a function one by one, each item would take 8
+    /// bytes of the stack and the code to put it there. None where the
+    /// kind of item is not one a row holds; the list is then built as
+    /// any other.
+    fn long_list(&mut self, expr: &Expr, numbers: &[crate::known::Known]) -> Option<Val> {
+        use crate::known::Known;
+        let item = if self.types.makes_bytes(expr) {
+            Kind::Byte
+        } else if let Some(wanted) = self.types.items(expr) {
+            disown(wanted.clone()).0
+        } else if numbers.iter().all(|n| matches!(n, Known::Int(_))) {
+            Kind::Int
+        } else if numbers.iter().all(|n| matches!(n, Known::Bool(_))) {
+            Kind::Bool
+        } else if numbers.iter().all(|n| matches!(n, Known::Int(_) | Known::Real(_))) {
+            Kind::Float
+        } else {
+            return None;
+        };
+        let name = self.data_row(&item, numbers)?;
+        let count = numbers.len();
+        let (from, piece) = match item {
+            Kind::Byte => ("zeno_bytes_from", "ZENO_BYTES_FROM"),
+            _ => ("zeno_list_from", "ZENO_LIST_FROM"),
+        };
+        self.uses_piece(piece);
+        let mut val = Val::plain(format!("{from}({name}, {count})"), Kind::List(Box::new(item)));
+        val.made = true;
+        Some(val)
+    }
+
+    /// The numbers of a list as a row of read-only data, each as an item
+    /// of this kind holds it: bytes for a list of `u8`, slots for the
+    /// rest. Its name, or `None` for a kind of item no row is written for.
+    fn data_row(&mut self, item: &Kind, numbers: &[crate::known::Known]) -> Option<String> {
+        use crate::known::Known;
+        let real = |n: &Known| match n {
+            Known::Int(n) => Some(*n as f64),
+            Known::Real(x) => Some(*x),
+            Known::Bool(_) => None,
+        };
+        let cells: Vec<String> = match item {
+            Kind::Byte => numbers.iter().map(|n| match n {
+                Known::Int(n) if (0..=255).contains(n) => Some(n.to_string()),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            // A u64 is kept as the int with its bits.
+            Kind::Int | Kind::U64 => numbers.iter().map(|n| match n {
+                Known::Int(i64::MIN) => Some("{.i = INT64_MIN}".to_string()),
+                Known::Int(n) => Some(format!("{{.i = INT64_C({n})}}")),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            Kind::Float => numbers.iter().map(|n| real(n).map(float_cell)).collect::<Option<_>>()?,
+            // A list of f32s holds doubles, each rounded to an f32.
+            Kind::F32 => numbers.iter().map(|n| real(n).map(|x| float_cell(f64::from(x as f32)))).collect::<Option<_>>()?,
+            Kind::Bool => numbers.iter().map(|n| match n {
+                Known::Bool(b) => Some(format!("{{.b = {b}}}")),
+                _ => None,
+            }).collect::<Option<_>>()?,
+            _ => return None,
+        };
+        let name = format!("zeno_data_{}", self.data);
+        self.data += 1;
+        let count = numbers.len();
+        let row = if *item == Kind::Byte { "uint8_t" } else { "zeno_slot" };
+        let mut text = format!("static const {row} {name}[{count}] = {{");
+        for (index, cell) in cells.iter().enumerate() {
+            text += if index % 16 == 0 { "\n    " } else { " " };
+            text += cell;
+            text.push(',');
+        }
+        text += "\n};";
+        self.globals.push(text);
+        Some(name)
+    }
+
+    /// `const small: table[u8] = [...]` at the top of a file (83.2): its
+    /// items and the list that holds them are both read-only data, which
+    /// a board keeps in flash. Nothing is written into `main`, and the
+    /// name stands for the address of the list.
+    fn table(&mut self, name: &str, item: &Kind, numbers: &[crate::known::Known], span: Span) -> Result<(), Error> {
+        let count = numbers.len();
+        let items = match count {
+            0 => "NULL".to_string(),
+            _ => match self.data_row(item, numbers) {
+                Some(row) => format!("(zeno_slot *){row}"),
+                None => return Err(cannot(format!("a table of {}", c_type(item, span)?.trim_end()), span)),
+            },
+        };
+        let header = format!("zeno_table_{}", self.data);
+        self.data += 1;
+        self.globals.push(format!("static const zeno_list {header} = {{{count}, {count}, {items}}};"));
+        let variable = Variable {
+            c_name: format!("((zeno_list *)&{header})"),
+            kind: Kind::Table(Box::new(item.clone())),
+            mutable: false,
+            boxed: None,
+            used: Cell::new(false),
+            owner: false,
+            looks: false,
+            inner: None,
+        };
+        self.scopes.last_mut().expect("there is always a scope").insert(name.to_string(), variable);
+        Ok(())
+    }
+
     fn helper(&mut self, first_line: String, body: String) {
         self.prototypes.push(format!("{first_line};"));
         self.definitions.push(format!("{first_line} {{\n{body}}}\n"));
@@ -3233,11 +3542,17 @@ impl Emitter<'_> {
         }
         let c_name = self.c_name(name);
         self.typedefs.push(format!("typedef struct {c_name} {c_name};"));
+        // A plain enum is kept by value: its parts are reached with a dot,
+        // and a value is made where it is wanted, with no block
+        // (decision 77.3).
+        let plain = self.types.plain_enum(name);
+        let to = if plain { "." } else { "->" };
 
         let mut members = String::new();
         let mut bare_cases = Vec::new();
-        let mut show = String::from("    switch (self->tag) {\n");
-        let mut same = String::from("    if (a->tag != b->tag) return false;\n    switch (a->tag) {\n");
+        let mut needs = Vec::new();
+        let mut show = format!("    switch (self{to}tag) {{\n");
+        let mut same = format!("    if (a{to}tag != b{to}tag) return false;\n    switch (a{to}tag) {{\n");
         let mut cases = Vec::new();
         // With no collector a value that carries something is freed by
         // its owner, and has its own copies of the text it carries.
@@ -3257,7 +3572,8 @@ impl Emitter<'_> {
             if fields.is_empty() {
                 // A case that carries nothing needs no memory of its own:
                 // one fixed value stands for every use of it.
-                bare_cases.push(format!("static {c_name} zeno_case_{id}_{} = {{.tag = {index}}};", ident(&case.name)));
+                let constant = if plain { "const " } else { "" };
+                bare_cases.push(format!("static {constant}{c_name} zeno_case_{id}_{} = {{.tag = {index}}};", ident(&case.name)));
                 show += &format!("    case {index}: return {};\n", c_string(shown_name(&case.name)));
             } else {
                 let mut inside = String::new();
@@ -3272,28 +3588,34 @@ impl Emitter<'_> {
                     let given = self.given(field);
                     inside += &format!("{field_type}z_{field}; ");
                     params.push(format!("{field_type}{given}"));
+                    if let Kind::Enum(other, true) = kind {
+                        needs.push(other.clone());
+                    }
                     if texts && is_text(kind) {
-                        fill += &format!("    self->{place} = zeno_text_keep({given});\n");
+                        fill += &format!("    self{to}{place} = zeno_text_keep({given});\n");
                     } else {
-                        fill += &format!("    self->{place} = {given};\n");
+                        fill += &format!("    self{to}{place} = {given};\n");
                     }
                     if owned[position] || (texts && is_text(kind)) {
                         frees += &format!(" {}", self.drops.code(kind, &format!("self->{place}")));
                     }
                     shown.push(if position == 0 { c_string(&format!("{}(", shown_name(&case.name))) } else { c_string(", ") });
-                    shown.push(self.repr(&Val::plain(format!("self->{place}"), kind.clone()), span)?);
-                    tests.push(self.equal(kind, &format!("a->{place}"), &format!("b->{place}"), span)?);
+                    shown.push(self.repr(&Val::plain(format!("self{to}{place}"), kind.clone()), span)?);
+                    tests.push(self.equal(kind, &format!("a{to}{place}"), &format!("b{to}{place}"), span)?);
                 }
                 members += &format!("        struct {{ {inside}}} c{index};\n");
-                self.helper(
-                    format!("static {c_name} *zeno_new_{id}_{}({})", ident(&case.name), params.join(", ")),
-                    format!(
-                        // Only as much as this case carries: the
-                        // union is as big as the biggest case, and most
-                        // values are not that one.
+                let made = match plain {
+                    // A value made where it is wanted, as a number is.
+                    true => format!("    {c_name} self = {{.tag = {index}}};\n{fill}    return self;\n"),
+                    // Only as much as this case carries: the union is as
+                    // big as the biggest case, and most values are not
+                    // that one.
+                    false => format!(
                         "    {c_name} *self = ({c_name} *)zeno_alloc(offsetof({c_name}, as) + sizeof((({c_name} *)0)->as.c{index}));\n    self->tag = {index};\n{fill}    return self;\n"
                     ),
-                );
+                };
+                let star = if plain { "" } else { "*" };
+                self.helper(format!("static {c_name} {star}zeno_new_{id}_{}({})", ident(&case.name), params.join(", ")), made);
                 show += &format!(
                     "    case {index}: return zeno_join({}, {}, \")\");\n",
                     shown.len() + 1,
@@ -3318,19 +3640,93 @@ impl Emitter<'_> {
             body += &format!("    union {{\n{members}    }} as;\n");
         }
         body += "};";
-        self.structs.push(body);
-        self.structs.extend(bare_cases);
+        let star = if plain { "" } else { "*" };
+        if plain {
+            // A struct that is a field of another must be whole before it,
+            // so the plain enums are written first, each after those it
+            // carries (see `plain_first`). With it: the kind that may be
+            // `none`, as a number is, with a flag; and in a list, a box,
+            // as for a number that may be `none` (decision 77.3).
+            body += &format!("\ntypedef struct {{\n    bool present;\n    {c_name} value;\n}} zeno_opt_{id};");
+            for case in bare_cases {
+                body += &format!("\n{case}");
+            }
+            self.plain_structs.push((name.clone(), needs, body));
+            self.helper(
+                format!("static void *zeno_box_{id}({c_name} value)"),
+                format!("    {c_name} *box = ({c_name} *)zeno_alloc_text(sizeof({c_name}));\n    *box = value;\n    return box;\n"),
+            );
+            self.helper(format!("static {c_name} zeno_unbox_{id}(const void *box)"), format!("    return *(const {c_name} *)box;\n"));
+            // One that may be `none`: NULL is `none`.
+            self.helper(
+                format!("static void *zeno_box_opt_{id}(zeno_opt_{id} value)"),
+                format!("    if (!value.present) return NULL;\n    return zeno_box_{id}(value.value);\n"),
+            );
+            self.helper(
+                format!("static zeno_opt_{id} zeno_unbox_opt_{id}(const void *box)"),
+                format!("    zeno_opt_{id} value = {{0}};\n    if (box == NULL) return value;\n    value.present = true;\n    value.value = *(const {c_name} *)box;\n    return value;\n"),
+            );
+            self.helper(
+                format!("static {c_name} zeno_still_{id}(zeno_opt_{id} value, int line, int col)"),
+                format!("#ifndef ZENO_MINIMAL\n    if (!value.present) zeno_gone(line, col);\n#endif /* ZENO_MINIMAL */\n    (void)line;\n    (void)col;\n    return value.value;\n"),
+            );
+        } else {
+            self.structs.push(body);
+            self.structs.extend(bare_cases);
+        }
 
         self.helper(
-            format!("static const char *zeno_show_{id}({c_name} *self)"),
+            format!("static const char *zeno_show_{id}({c_name} {star}self)"),
             format!("{show}    }}\n    return \"\";\n"),
         );
         self.helper(
-            format!("static bool zeno_same_{id}({c_name} *a, {c_name} *b)"),
+            format!("static bool zeno_same_{id}({c_name} {star}a, {c_name} {star}b)"),
             format!("{same}    }}\n    return true;\n"),
         );
         self.enums.insert(name.clone(), EnumEntry { cases, takes });
         Ok(())
+    }
+
+    /// The structs of the plain enums go before every other struct, as an
+    /// object holds one by value; and each after the plain enums it
+    /// carries. They cannot reach each other in a circle: such enums are
+    /// not plain (decision 77.3).
+    fn plain_first(&mut self) {
+        let mut written: Vec<String> = Vec::new();
+        let mut ordered = Vec::new();
+        let mut left = std::mem::take(&mut self.plain_structs);
+        while !left.is_empty() {
+            let before = left.len();
+            let (ready, waiting): (Vec<_>, Vec<_>) = left
+                .into_iter()
+                .partition(|(_, needs, _)| needs.iter().all(|need| written.contains(need) || !self.enums.contains_key(need)));
+            for (name, _, body) in ready {
+                written.push(name);
+                ordered.push(body);
+            }
+            left = waiting;
+            if left.len() == before {
+                ordered.extend(left.drain(..).map(|(_, _, body)| body));
+            }
+        }
+        self.structs.splice(0..0, ordered);
+    }
+
+    /// The kind of a value of the enum `name`: by value if it is plain
+    /// (decision 77.3).
+    fn enum_kind(&self, name: &str) -> Kind {
+        Kind::Enum(name.to_string(), self.types.plain_enum(name))
+    }
+
+    /// The bare case `name` of the enum `owner`, as a value: the address
+    /// of its one static, or a copy of it for a plain enum.
+    fn bare_case(&self, owner: &str, name: &str) -> Val {
+        let kind = self.enum_kind(owner);
+        let code = match kind {
+            Kind::Enum(_, true) => format!("zeno_case_{}_{}", ident(owner), ident(name)),
+            _ => format!("(&zeno_case_{}_{})", ident(owner), ident(name)),
+        };
+        Val::plain(code, kind)
     }
 
     /// The enum and the place of the case `name`, in a pattern matched
@@ -3339,7 +3735,7 @@ impl Emitter<'_> {
     /// found by its name alone.
     fn case_in(&self, name: &str, there: &Kind) -> Option<(String, usize)> {
         match there {
-            Kind::Enum(subject) if self.copied_enums.contains(subject) => {
+            Kind::Enum(subject, _) if self.copied_enums.contains(subject) => {
                 let index = self.enums[subject].cases.iter().position(|(case, _)| case == name)?;
                 Some((subject.clone(), index))
             }
@@ -3839,6 +4235,13 @@ impl Emitter<'_> {
             // did not read.
             StmtKind::Scoped { name, body } => {
                 self.scoped(name, body, span, &mut |this| body.iter().try_for_each(|statement| this.stmt(statement)))?
+            }
+            StmtKind::Const { name, ty: Some(ty), .. } if self.types.tables.contains_key(&(span.file(), span.line, span.col)) => {
+                let numbers = self.types.tables[&(span.file(), span.line, span.col)].clone();
+                match self.kind_of_type(ty) {
+                    Some(Kind::Table(item)) => self.table(name, &item, &numbers, span)?,
+                    _ => return Err(cannot("this table", span)),
+                }
             }
             StmtKind::Let { name, ty, value, .. } | StmtKind::Const { name, ty, value } => {
                 let mutable = matches!(statement.kind, StmtKind::Let { mutable: true, .. });
@@ -4832,11 +5235,15 @@ impl Emitter<'_> {
                 Kind::Dict(Box::new(self.kind_of_type(key)?), Box::new(self.kind_of_type(value)?))
             }
             (name, []) if self.classes.contains_key(name) => Kind::Class(name.to_string()),
-            (name, []) if self.enums.contains_key(name) => Kind::Enum(name.to_string()),
+            (name, []) if self.enums.contains_key(name) => self.enum_kind(name),
             (name, []) if units::is_unit(name) => Kind::Quantity(name.to_string()),
             ("Pin", []) => Kind::Pin,
             ("InputPin", []) => Kind::InputPin,
             ("Serial", []) => Kind::Serial,
+            ("Storage", []) => Kind::Storage,
+            ("Watchdog", []) => Kind::Watchdog,
+            ("I2C", []) => Kind::I2C,
+            ("SPI", []) => Kind::SPI,
             ("AnalogPin", []) => Kind::AnalogPin,
             ("PwmPin", []) => Kind::PwmPin,
             ("Ticker", []) => Kind::Ticker,
@@ -5138,10 +5545,12 @@ impl Emitter<'_> {
                 // above), and the dict frees the one it had.
                 if let Kind::Dict(key, item) = &object.kind {
                     let val = self.coerce(val, item, span)?;
-                    let (key, slot) = (to_slot(key, &index.code, span)?, to_slot(item, &val.code, span)?);
+                    // With no collector a plain enum goes into a box of the
+                    // dict's own, as into a list's (decision 77.3).
+                    let (key, slot) = (to_slot(key, &index.code, span)?, self.dict_slot(item, &val.code, span)?);
                     // A dict that owns its values frees the one that was
                     // under the key (decision 56.12).
-                    let set = match self.drops.owns(item) {
+                    let set = match self.drops.owns_values(item) {
                         true => self.drops.dict_helper("put", item),
                         false => "zeno_dict_set".to_string(),
                     };
@@ -5180,7 +5589,8 @@ impl Emitter<'_> {
                     let (boxed, place) = (self.new_temp(), self.new_temp());
                     self.line(format!("zeno_slot {boxed} = {slot};"));
                     self.line(format!("zeno_slot *{place} = {};", self.slot_address(&object.code, &index.code, span)));
-                    self.line(format!("zeno_free({place}->p);"));
+                    let free = self.drops.box_free(&val.kind, span)?;
+                    self.line(format!("{free}({place}->p);"));
                     self.line(format!("*{place} = {boxed};"));
                 } else {
                     self.line(format!("{} = {slot};", self.slot_at(&object.code, &index.code, &item, span)));
@@ -5210,7 +5620,7 @@ impl Emitter<'_> {
             // covered. So if the last `case` only asks "is it this case?",
             // the answer is already yes, and it can be a plain `else`.
             let last = index + 1 == arms.len();
-            if last && matches!(subject.kind, Kind::Enum(_)) && tests.len() == 1 {
+            if last && matches!(subject.kind, Kind::Enum(..)) && tests.len() == 1 {
                 tests.clear();
             }
             let test = tests.join(" && ");
@@ -5277,15 +5687,24 @@ impl Emitter<'_> {
         // A value that may be `none` is a pointer that may be NULL, and a
         // case of an enum matches only a value that is there.
         let there = some(kind);
+        // How the tag and what a case carries are reached: through the
+        // address, or in the value itself for a plain enum, which may be
+        // `none` as a number is, with a flag (decision 77.3).
+        let (present, at) = match (there != kind, matches!(there, Kind::Enum(_, true))) {
+            (true, true) => (format!("{code}.present"), format!("{code}.value.")),
+            (true, false) => (format!("{code} != NULL"), format!("{code}->")),
+            (false, true) => (String::new(), format!("{code}.")),
+            (false, false) => (String::new(), format!("{code}->")),
+        };
         match pattern {
             Pattern::Wildcard => {}
             Pattern::Name(name, _) => match (self.case_in(name, there), there) {
                 // A bare enum case, such as `Idle`, is compared.
-                (Some((owner, index)), Kind::Enum(subject)) if owner == *subject && self.lookup(name).is_none() => {
+                (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject && self.lookup(name).is_none() => {
                     if there != kind {
-                        tests.push(format!("{code} != NULL"));
+                        tests.push(present);
                     }
-                    tests.push(format!("{code}->tag == {index}"));
+                    tests.push(format!("{at}tag == {index}"));
                 }
                 // Any other name is a new variable holding the value.
                 _ => names.push((name.clone(), code.to_string(), kind.clone())),
@@ -5301,7 +5720,7 @@ impl Emitter<'_> {
             }
             Pattern::Variant { name, fields, .. } => {
                 let (owner, index) = match (self.case_in(name, there), there) {
-                    (Some((owner, index)), Kind::Enum(subject)) if owner == *subject => (owner, index),
+                    (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject => (owner, index),
                     _ => return Err(cannot(format!("the pattern `{name}(...)` here"), span)),
                 };
                 let carried = self.enums[&owner].cases[index].1.clone();
@@ -5309,11 +5728,11 @@ impl Emitter<'_> {
                     return Err(cannot(format!("the pattern `{name}(...)` with this many parts"), span));
                 }
                 if there != kind {
-                    tests.push(format!("{code} != NULL"));
+                    tests.push(present);
                 }
-                tests.push(format!("{code}->tag == {index}"));
+                tests.push(format!("{at}tag == {index}"));
                 for (field, (field_name, field_kind)) in fields.iter().zip(&carried) {
-                    let place = format!("{code}->as.c{index}.z_{field_name}");
+                    let place = format!("{at}as.c{index}.z_{field_name}");
                     self.pattern(field, &place, field_kind, tests, names, span)?;
                 }
             }
@@ -5776,7 +6195,7 @@ impl Emitter<'_> {
                 if !self.enums[&owner].cases[index].1.is_empty() {
                     return Err(cannot("an enum case that carries values, used without them", span));
                 }
-                Ok(Val::plain(format!("(&zeno_case_{}_{})", ident(&owner), ident(name)), Kind::Enum(owner)))
+                Ok(self.bare_case(&owner, name))
             }
             ExprKind::Name(name) if self.lookup(name).is_none() && self.cases.contains_key(name) => {
                 // A bare enum case, such as `Idle`.
@@ -5784,7 +6203,7 @@ impl Emitter<'_> {
                 if !self.enums[&owner].cases[index].1.is_empty() {
                     return Err(cannot("an enum case that carries values, used without them", span));
                 }
-                Ok(Val::plain(format!("(&zeno_case_{}_{})", ident(&owner), ident(name)), Kind::Enum(owner)))
+                Ok(self.bare_case(&owner, name))
             }
             ExprKind::Name(name)
                 if self.lookup(name).is_none()
@@ -6006,6 +6425,13 @@ impl Emitter<'_> {
                 Ok(self.lend(val))
             }
             ExprKind::List(items) => {
+                // A long list of numbers the compiler knows is copied
+                // from constant data (83.1).
+                if let Some(numbers) = self.types.long_list(expr).map(<[_]>::to_vec) {
+                    if let Some(val) = self.long_list(expr, &numbers) {
+                        return Ok(val);
+                    }
+                }
                 // The items, left to right, as `sequence` would work
                 // them out. One that has an owner of its own has left
                 // that owner and not yet reached the list. In a firmware
@@ -6116,7 +6542,7 @@ impl Emitter<'_> {
                         pair[1].code = format!("zeno_text_keep({from})");
                     }
                     slots.push(to_slot(&key, &pair[0].code, span)?);
-                    slots.push(to_slot(&value, &pair[1].code, span)?);
+                    slots.push(self.dict_slot(&value, &pair[1].code, span)?);
                 }
                 let parts: Vec<&Val> = vals.iter().collect();
                 let code = format!("zeno_dict_of('{key_letter}', '{value_letter}', {}, {})", entries.len(), slots.join(", "));
@@ -6198,6 +6624,10 @@ impl Emitter<'_> {
         if val.kind == *to {
             return Ok(val);
         }
+        // A table read is a list, and goes where a table is kept (83.2).
+        if matches!((&val.kind, to), (Kind::List(from), Kind::Table(item)) if from == item) {
+            return Ok(val);
+        }
         // An empty list becomes a list of whatever this place holds.
         let mut val = val;
         if is_empty_list(&val.kind) {
@@ -6237,9 +6667,10 @@ impl Emitter<'_> {
             (Kind::None, Kind::Optional(inner)) => nothing(inner, span)?,
             (from, Kind::Optional(inner)) if from == &**inner => match from {
                 from if is_pointer(from) => val.code.clone(),
-                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
+                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
                 Kind::Float | Kind::F32 | Kind::Quantity(_) => format!("(zeno_opt_float){{true, {}}}", val.code),
                 Kind::Bool => format!("(zeno_opt_bool){{true, {}}}", val.code),
+                Kind::Enum(name, true) => format!("((zeno_opt_{}){{true, {}}})", ident(name), val.code),
                 _ => return Err(cannot(optional_named(inner), span)),
             },
             // In a firmware build the checker has made a function that
@@ -6290,9 +6721,10 @@ impl Emitter<'_> {
         let code = match (&inner, changeable) {
             (inner, false) if is_pointer(inner) => val.code.clone(),
             (_, false) => format!("{}.value", val.code),
-            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
+            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
             (Kind::Float | Kind::F32 | Kind::Quantity(_), true) => format!("zeno_still_float({}, {again})", val.code),
             (Kind::Bool, true) => format!("zeno_still_bool({}, {again})", val.code),
+            (Kind::Enum(name, true), true) => format!("zeno_still_{}({}, {again})", ident(name), val.code),
             (inner, true) => {
                 format!("(({})zeno_still({}, {again}))", c_type(inner, expr.span)?.trim_end(), val.code)
             }
@@ -7372,6 +7804,7 @@ impl Emitter<'_> {
         }
         let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
         let vals = self.sequence(&exprs)?;
+        let vals = self.empty_as_bytes(module, name, vals, span)?;
         match (module, name, vals.as_slice()) {
             // The board counts in seconds, whatever unit the program wrote.
             ("time", "sleep", [time]) => {
@@ -7397,6 +7830,82 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_WHOLE_CLOCK");
                 let call = format!("zeno_sleep_micros({})", us.code);
                 Ok(self.called(call, &vals, Kind::None))
+            }
+            // The built-ins of library/bench.zeno (decision 78). Each
+            // raises a ValueError of its own for what it cannot take.
+            ("time", "bench_advance", [ms]) if ms.kind == Kind::Float => {
+                self.uses_piece("ZENO_BENCH");
+                let call = format!("zeno_bench_advance_ms({}, {})", ms.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None))
+            }
+            ("board", "bench_voltage", [pin, volts]) if pin.kind == Kind::Int && volts.kind == Kind::Float => {
+                self.uses_piece("ZENO_BENCH");
+                let call = format!("zeno_bench_voltage({}, {}, {})", pin.code, volts.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None))
+            }
+            ("board", "bench_hold", [pin, level]) if pin.kind == Kind::Int && level.kind == Kind::Bool => {
+                self.uses_piece("ZENO_BENCH");
+                let call = format!("zeno_bench_hold({}, {}, {})", pin.code, level.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None))
+            }
+            ("board", name @ ("bench_level" | "bench_duty" | "bench_hertz"), [pin]) if pin.kind == Kind::Int => {
+                self.uses_piece("ZENO_BENCH");
+                let kind = if name == "bench_level" { Kind::Bool } else { Kind::Float };
+                let call = format!("zeno_{name}({}, {})", pin.code, self.at(span));
+                Ok(self.called(call, &vals, kind))
+            }
+            ("board", "bench_reset", []) => {
+                self.uses_piece("ZENO_BENCH");
+                Ok(self.called("zeno_bench_reset()".to_string(), &vals, Kind::None))
+            }
+            ("board", "bench_watchdog_bites", []) => {
+                self.uses_piece("ZENO_BENCH");
+                self.uses_piece("ZENO_WATCHDOG_PIECE");
+                Ok(self.called("zeno_bench_watchdog_bites()".to_string(), &vals, Kind::Int))
+            }
+            // What library/bench.zeno asks of a bus's checks (81.3).
+            ("board", "bench_i2c_check", [address, count]) if address.kind == Kind::Int && count.kind == Kind::Int => {
+                self.uses_piece("ZENO_I2C_PIECE");
+                let call = format!("zeno_bench_i2c_check({}, {}, {})", address.code, count.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            ("board", "bench_i2c_wrong", [which, bus, address, given, asked])
+                if [which, bus, address, given, asked].iter().all(|val| val.kind == Kind::Int) =>
+            {
+                self.uses_piece("ZENO_I2C_PIECE");
+                let call = format!(
+                    "zeno_bench_i2c_wrong({}, {}, {}, {}, {}, {})",
+                    which.code, bus.code, address.code, given.code, asked.code, self.at(span)
+                );
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            // What library/bench.zeno asks of an SPI bus's check, its
+            // own mistakes, and of a pin's rises (82.3).
+            ("board", "bench_spi_check", [count]) if count.kind == Kind::Int => {
+                self.uses_piece("ZENO_SPI_PIECE");
+                let call = format!("zeno_bench_spi_check({}, {})", count.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            ("board", "bench_serial_wrong", [which, port]) if which.kind == Kind::Int && port.kind == Kind::Int => {
+                self.uses_piece("ZENO_BENCH_SERIAL");
+                let call = format!("zeno_bench_serial_wrong({}, {}, {})", which.code, port.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            ("board", "bench_spi_wrong", [which, bus, pin, given, asked])
+                if [which, bus, pin, given, asked].iter().all(|val| val.kind == Kind::Int) =>
+            {
+                self.uses_piece("ZENO_SPI_PIECE");
+                let call = format!(
+                    "zeno_bench_spi_wrong({}, {}, {}, {}, {}, {})",
+                    which.code, bus.code, pin.code, given.code, asked.code, self.at(span)
+                );
+                Ok(self.called(call, &vals, Kind::None).failing_if(!self.minimal))
+            }
+            ("board", "bench_rises", [pin]) if pin.kind == Kind::Int => {
+                self.uses_piece("ZENO_BENCH");
+                self.uses_piece("ZENO_BENCH_RISES");
+                let call = format!("zeno_bench_rises({}, {})", pin.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::Int).failing_if(!self.minimal))
             }
             ("board", "pin", [number]) if number.kind == Kind::Int => {
                 Ok(Val::from(format!("zeno_pin({}, {})", number.code, self.at(span)), Kind::Pin, &[number]).failing_if(!self.minimal))
@@ -7442,6 +7951,45 @@ impl Emitter<'_> {
                 self.uses_board_part("ZENO_SERIAL_PORTS");
                 let call = format!("zeno_serial({}, {}, {})", number.code, speed.code, self.at(span));
                 Ok(self.called(call, &vals, Kind::Serial).failing_if(!self.minimal))
+            }
+            // `i2c(0, 100 kHz)`: an I2C bus of the board (decision 81). A
+            // piece of the runtime.
+            ("board", "i2c", [number, rate]) if number.kind == Kind::Int => {
+                let scale = match &rate.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "Hz"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`i2c` with something that is not a frequency", span));
+                };
+                self.uses_piece("ZENO_I2C_PIECE");
+                let call = format!("zeno_i2c({}, {}, {})", number.code, scaled(&rate.code, scale), self.at(span));
+                Ok(self.called(call, &vals, Kind::I2C).failing_if(!self.minimal))
+            }
+            // `spi(0, 400 kHz, mode)`: an SPI bus of the board (decision
+            // 82), the mode put third by the checker. A piece of the runtime.
+            ("board", "spi", [number, rate, mode]) if number.kind == Kind::Int && mode.kind == Kind::Int => {
+                let scale = match &rate.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "Hz"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`spi` with something that is not a frequency", span));
+                };
+                self.uses_piece("ZENO_SPI_PIECE");
+                let call =
+                    format!("zeno_spi({}, {}, {}, {})", number.code, scaled(&rate.code, scale), mode.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::SPI).failing_if(!self.minimal))
+            }
+            // `storage(64)`: the board's one storage, of which the program
+            // uses that many bytes (decision 80). A piece of the runtime.
+            ("board", "storage", [size]) if size.kind == Kind::Int => {
+                self.uses_piece("ZENO_STORAGE_PIECE");
+                // Opening it may read the file named in the environment,
+                // whose name is text the statement made.
+                self.built = !self.collector;
+                let call = format!("zeno_storage({}, {})", size.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::Storage).failing_if(!self.minimal))
             }
             // `input_pin(2, pull_up)`. Making a pin an input is done to
             // the board, so it is a call, and is not worked out twice.
@@ -7571,6 +8119,26 @@ impl Emitter<'_> {
             ("program", "exit", [code]) if code.kind == Kind::Int => {
                 let call = format!("zeno_program_exit({}, {})", code.code, self.at(span));
                 Ok(self.called(call, &vals, Kind::None))
+            }
+            // `watchdog(400 ms)`: the time goes over in seconds, and the
+            // runtime counts it in whole microseconds (decision 88.1).
+            ("board", "watchdog", [time]) => {
+                let scale = match &time.kind {
+                    Kind::Quantity(unit) => units::convert(unit, "s"),
+                    _ => None,
+                };
+                let Some(scale) = scale else {
+                    return Err(cannot("`watchdog` with something that is not a time", span));
+                };
+                self.uses_piece("ZENO_WATCHDOG_PIECE");
+                let call = format!("zeno_watchdog({}, {})", scaled(&time.code, scale), self.at(span));
+                Ok(self.called(call, &vals, Kind::Watchdog).failing_if(!self.minimal))
+            }
+            // `restart()`: the board starts again, and this never returns
+            // (decision 87.2).
+            ("board", "restart", []) => {
+                self.uses_piece("ZENO_RESTART_PIECE");
+                Ok(self.called("zeno_restart()".to_string(), &vals, Kind::None))
             }
             // `program.environment(name)`: a copy of the text, or NULL.
             ("program", "environment", [name]) if name.kind == Kind::Str => {
@@ -7814,6 +8382,21 @@ impl Emitter<'_> {
     }
 
     /// Write the piece `piece` of the runtime (see `PIECES`).
+    /// `[]` written out where a built-in wants a `list[u8]` (decision
+    /// 81.7): the list of bytes it is, as `let xs: list[u8] = []` makes
+    /// it. `owner` and `name` say which built-in; `BYTE_ARGUMENTS` says
+    /// which of its arguments, counting a method's object, is the list.
+    fn empty_as_bytes(&mut self, owner: &str, name: &str, mut vals: Vec<Val>, span: Span) -> Result<Vec<Val>, Error> {
+        let nothing_yet = Kind::List(Box::new(Kind::Other("nothing yet".to_string())));
+        for (_, _, at) in BYTE_ARGUMENTS.iter().filter(|(of, called, _)| *of == owner && *called == name) {
+            if vals.get(*at).is_some_and(|val| val.kind == nothing_yet) {
+                let val = vals[*at].clone();
+                vals[*at] = self.coerce(val, &Kind::List(Box::new(Kind::Byte)), span)?;
+            }
+        }
+        Ok(vals)
+    }
+
     fn uses_piece(&mut self, piece: &'static str) {
         debug_assert!(PIECES.iter().any(|(name, _)| *name == piece), "`{piece}` is not in PIECES");
         if !self.pieces.contains(&piece) {
@@ -8019,7 +8602,7 @@ impl Emitter<'_> {
         let c_function = format!("zeno_new_{}_{}", ident(owner), ident(&case));
         let (call, vals) = self.call_c(&c_function, &slots, &takes, &[], None, args, span)?;
         let parts: Vec<&Val> = vals.iter().collect();
-        Ok(Val::from(call, Kind::Enum(owner.to_string()), &parts))
+        Ok(Val::from(call, self.enum_kind(owner), &parts))
     }
 
     /// `object.name(args)`: a method of a class, or of a list.
@@ -8101,6 +8684,14 @@ impl Emitter<'_> {
                     _ => Err(cannot(format!("the method `{name}`"), span)),
                 }
             }
+            // `dog.feed()`: one call into the runtime (decision 88.1).
+            Kind::Watchdog => match (name, args) {
+                ("feed", []) => {
+                    self.uses_piece("ZENO_WATCHDOG_PIECE");
+                    Ok(self.called(format!("zeno_watchdog_feed({})", receiver.code), &[receiver], Kind::None))
+                }
+                _ => Err(cannot(format!("the method `{name}` of a watchdog"), span)),
+            },
             // `beat.wait()`, `beat.ticks()` and `beat.restart()`: one call
             // into the runtime each. The clock moves by itself, so two
             // calls are two calls.
@@ -8156,6 +8747,7 @@ impl Emitter<'_> {
                 self.uses_board_part("ZENO_SERIAL_PORTS");
                 let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
                 let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let vals = self.empty_as_bytes("serial", name, vals, span)?;
                 match (name, vals.as_slice()) {
                     ("write", [port, text]) if text.kind == Kind::Str => {
                         let call = format!("zeno_serial_write({}, {})", port.code, text.code);
@@ -8173,7 +8765,110 @@ impl Emitter<'_> {
                         let call = format!("zeno_serial_has_byte({})", port.code);
                         Ok(self.called(call, &vals, Kind::Bool))
                     }
+                    ("ended", [port]) => {
+                        self.uses_piece("ZENO_SERIAL_ENDED");
+                        let call = format!("zeno_serial_ended({})", port.code);
+                        Ok(self.called(call, &vals, Kind::Bool))
+                    }
                     _ => Err(cannot(format!("`{name}` on a serial port called this way"), span)),
+                }
+            }
+            // An I2C bus: `bus.write(address, bytes)` and
+            // `bus.answers(address)`, a bool; `bus.read(address, count)` and
+            // `bus.write_read(address, bytes, count)`, a new list[u8] that is
+            // nobody's yet, or none (decision 81).
+            Kind::I2C => {
+                // Also for a function that is handed a bus and opens none.
+                self.uses_piece("ZENO_I2C_PIECE");
+                let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
+                let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let vals = self.empty_as_bytes("i2c", name, vals, span)?;
+                let checked = !self.minimal;
+                let bytes_kind = Kind::List(Box::new(Kind::Byte));
+                let read = Kind::Optional(Box::new(bytes_kind.clone()));
+                match (name, vals.as_slice()) {
+                    ("write", [bus, address, bytes]) if address.kind == Kind::Int && bytes.kind == bytes_kind => {
+                        let call = format!("zeno_i2c_write({}, {}, {}, {})", bus.code, address.code, bytes.code, self.at(span));
+                        Ok(self.called(call, &vals, Kind::Bool).failing_if(checked))
+                    }
+                    ("read", [bus, address, count]) if address.kind == Kind::Int && count.kind == Kind::Int => {
+                        let call = format!("zeno_i2c_read({}, {}, {}, {})", bus.code, address.code, count.code, self.at(span));
+                        let mut got = self.called(call, &vals, read).failing_if(checked);
+                        got.made = true;
+                        Ok(got)
+                    }
+                    ("write_read", [bus, address, bytes, count])
+                        if address.kind == Kind::Int && bytes.kind == bytes_kind && count.kind == Kind::Int =>
+                    {
+                        let call = format!(
+                            "zeno_i2c_write_read({}, {}, {}, {}, {})",
+                            bus.code, address.code, bytes.code, count.code, self.at(span)
+                        );
+                        let mut got = self.called(call, &vals, read).failing_if(checked);
+                        got.made = true;
+                        Ok(got)
+                    }
+                    ("answers", [bus, address]) if address.kind == Kind::Int => {
+                        let call = format!("zeno_i2c_answers({}, {}, {})", bus.code, address.code, self.at(span));
+                        Ok(self.called(call, &vals, Kind::Bool).failing_if(checked))
+                    }
+                    _ => Err(cannot(format!("`{name}` on an I2C bus called this way"), span)),
+                }
+            }
+            // An SPI bus: `bus.transfer(bytes)` and `bus.read(count)`, a new
+            // list[u8] that is nobody's yet; `bus.write(bytes)` (decision 82).
+            Kind::SPI => {
+                // Also for a function that is handed a bus and opens none.
+                self.uses_piece("ZENO_SPI_PIECE");
+                let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
+                let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let vals = self.empty_as_bytes("spi", name, vals, span)?;
+                let checked = !self.minimal;
+                let bytes_kind = Kind::List(Box::new(Kind::Byte));
+                match (name, vals.as_slice()) {
+                    ("transfer" | "write", [bus, bytes]) if bytes.kind == bytes_kind => {
+                        let keeps = name == "transfer";
+                        let call = format!("zeno_spi_transfer({}, {}, {keeps}, {})", bus.code, bytes.code, self.at(span));
+                        let kind = if keeps { bytes_kind } else { Kind::None };
+                        let mut got = self.called(call, &vals, kind).failing_if(checked);
+                        got.made = keeps;
+                        Ok(got)
+                    }
+                    ("read", [bus, count]) if count.kind == Kind::Int => {
+                        let call = format!("zeno_spi_read({}, {}, {})", bus.code, count.code, self.at(span));
+                        let mut got = self.called(call, &vals, bytes_kind).failing_if(checked);
+                        got.made = true;
+                        Ok(got)
+                    }
+                    _ => Err(cannot(format!("`{name}` on an SPI bus called this way"), span)),
+                }
+            }
+            // The board's storage: `memory.read(at, count)`, a new
+            // list[u8] that is nobody's yet; `memory.write(at, bytes)`,
+            // which only looks at the list; `memory.erase()` (decision 80).
+            Kind::Storage => {
+                // Also for a function that is handed one and opens none.
+                self.uses_piece("ZENO_STORAGE_PIECE");
+                let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
+                let vals = self.sequence_after(vec![receiver], &exprs)?;
+                let vals = self.empty_as_bytes("storage", name, vals, span)?;
+                let checked = !self.minimal;
+                match (name, vals.as_slice()) {
+                    ("read", [storage, at, count]) if at.kind == Kind::Int && count.kind == Kind::Int => {
+                        let call = format!("zeno_storage_read({}, {}, {}, {})", storage.code, at.code, count.code, self.at(span));
+                        let mut bytes = self.called(call, &vals, Kind::List(Box::new(Kind::Byte))).failing_if(checked);
+                        bytes.made = true;
+                        Ok(bytes)
+                    }
+                    ("write", [storage, at, bytes]) if at.kind == Kind::Int && bytes.kind == Kind::List(Box::new(Kind::Byte)) => {
+                        let call = format!("zeno_storage_write({}, {}, {}, {})", storage.code, at.code, bytes.code, self.at(span));
+                        Ok(self.called(call, &vals, Kind::None))
+                    }
+                    ("erase", [storage]) => {
+                        let call = format!("zeno_storage_erase({}, {})", storage.code, self.at(span));
+                        Ok(self.called(call, &vals, Kind::None))
+                    }
+                    _ => Err(cannot(format!("`{name}` on a storage called this way"), span)),
                 }
             }
             // `button.is_low()`: what the pin reads now. The board can
@@ -8267,10 +8962,16 @@ impl Emitter<'_> {
                     ("code", [text]) => {
                         Val::from(format!("zeno_char_code({text}, {})", self.at(span)), Kind::Int, &parts).failing_if(!self.minimal)
                     }
+                    // The text as UTF-8, a new list[u8] (84.3).
+                    ("bytes", [text]) => {
+                        self.uses_piece("ZENO_STR_BYTES");
+                        Val::from(format!("zeno_str_bytes({text})"), Kind::List(Box::new(Kind::Byte)), &parts)
+                    }
                     _ => return Err(cannot(format!("the str method `{name}` called this way"), span)),
                 };
-                // The list of pieces is new, and nobody's yet.
-                val.made = name == "split" || name == "lines";
+                // The list of pieces is new, and nobody's yet; so is the
+                // list of bytes.
+                val.made = name == "split" || name == "lines" || name == "bytes";
                 Ok(val)
             }
             Kind::List(item) => {
@@ -8322,6 +9023,16 @@ impl Emitter<'_> {
                         let call = format!("{insert}({}, {}, {slot}, {})", list.code, position.code, self.at(span));
                         Ok(self.called(call, &vals, Kind::None))
                     }
+                    // The items of one list over another's, where they are
+                    // (85.1): a piece of the runtime, one `memmove`.
+                    ("put", [list, at, given]) if at.kind == Kind::Int => {
+                        let piece = if *item == Kind::Byte { "ZENO_BYTES_PUT" } else { "ZENO_LIST_PUT" };
+                        self.uses_piece(piece);
+                        let call = format!("{}({}, {}, {}, {})", list_fn(&item, "put"), list.code, at.code, given.code, self.at(span));
+                        let mut val = self.called(call, &vals, Kind::None);
+                        val.pre_fails = !self.minimal;
+                        Ok(val)
+                    }
                     ("reverse", [list]) => {
                         let call = format!("{}({})", list_fn(&item, "reverse"), list.code);
                         Ok(self.called(call, &vals, Kind::None))
@@ -8352,7 +9063,8 @@ impl Emitter<'_> {
                     ("clear", [list]) => {
                         let list = self.temp(list.clone(), span)?;
                         if !self.collector && is_boxed(&item) {
-                            self.line(format!("for (int64_t i = 0; i < {}->len; i++) zeno_free({}->items[i].p);", list.code, list.code));
+                            let free = self.drops.box_free(&item, span)?;
+                            self.line(format!("for (int64_t i = 0; i < {}->len; i++) {free}({}->items[i].p);", list.code, list.code));
                         } else if self.drops.owns(&item) || (!self.collector && is_text(&item)) {
                             let place = from_slot(&item, &format!("{}->items[i]", list.code), span)?;
                             let each = self.drops.code(&item, &place);
@@ -8425,7 +9137,7 @@ impl Emitter<'_> {
                     // number that may be `none` travels with a flag.
                     ("get", [dict, wanted]) => {
                         let which = match &*value {
-                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
+                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
                             Kind::Float | Kind::F32 | Kind::Quantity(_) => "float",
                             Kind::Bool => "bool",
                             Kind::Str => "str",
@@ -8433,9 +9145,19 @@ impl Emitter<'_> {
                             // `none`, and is what comes back for a key
                             // that is not there.
                             value if is_pointer(value) => "",
+                            // A plain enum is in a box: NULL is `none`.
+                            Kind::Enum(_, true) => "box",
                             _ => return Err(cannot("`get` on a dict with these values", span)),
                         };
                         let code = match which {
+                            "box" => {
+                                let slot = format!(
+                                    "zeno_dict_get({}, {}, (zeno_slot){{.p = NULL}})",
+                                    dict.code,
+                                    to_slot(&key, &wanted.code, span)?
+                                );
+                                format!("{}({slot}.p)", self.drops.box_helper("box_maybe", &value, span)?)
+                            }
                             "" => {
                                 let slot = format!(
                                     "zeno_dict_get({}, {}, (zeno_slot){{.p = NULL}})",
@@ -8470,6 +9192,9 @@ impl Emitter<'_> {
                             // The dict is done with it: the statement gets
                             // it, and the dict's copy is freed.
                             code = format!("zeno_text_take({code})");
+                        } else if self.drops.owns_values(&value) && !self.drops.owns(&value) {
+                            // And with the box of a plain enum.
+                            code = self.taken(&value, &slot, span)?;
                         }
                         let mut val = Val::from(code, (*value).clone(), &parts);
                         // It changes the dict, which is as visible as a call.
@@ -8480,14 +9205,19 @@ impl Emitter<'_> {
                     // A new list each time, which is nobody's yet.
                     ("keys" | "values", [dict]) => {
                         let item = if name == "keys" { key } else { value };
-                        let mut val = Val::from(format!("zeno_dict_{name}({})", dict.code), Kind::List(item), &parts);
+                        let mut code = format!("zeno_dict_{name}({})", dict.code);
+                        if !self.collector && matches!(*item, Kind::Enum(_, true)) {
+                            // The boxes are the dict's: the list has its own.
+                            code = self.keep_items(&item, &code, span)?;
+                        }
+                        let mut val = Val::from(code, Kind::List(item), &parts);
                         val.made = true;
                         val.reads = true;
                         Ok(val)
                     }
                     ("clear", [dict]) => {
                         // A dict that owns its values frees each of them.
-                        let clear = match self.drops.owns(&value) {
+                        let clear = match self.drops.owns_values(&value) {
                             true => self.drops.dict_helper("clear", &value),
                             false => "zeno_dict_clear".to_string(),
                         };
@@ -8548,7 +9278,7 @@ impl Emitter<'_> {
                 if self.enums.contains_key(owner) && self.cases.get(name).is_some_and(|(of, _)| of == owner) {
                     let index = self.cases[name].1;
                     if self.enums[owner].cases[index].1.is_empty() {
-                        return Ok(Val::plain(format!("(&zeno_case_{}_{})", ident(owner), ident(name)), Kind::Enum(owner.clone())));
+                        return Ok(self.bare_case(owner, name));
                     }
                 }
             }
@@ -8616,6 +9346,11 @@ impl Emitter<'_> {
             Kind::Error if matches!(name, "message" | "kind") => {
                 Ok(Val::from(format!("{}->{name}", val.code), Kind::Str, &[&val]))
             }
+            // `memory.size`: a storage is how many bytes it was opened with.
+            Kind::Storage if name == "size" => Ok(Val { kind: Kind::Int, ..val }),
+            // `bus.number`: a bus holds its speed and mode above its
+            // number (decision 84.2).
+            Kind::I2C | Kind::SPI if name == "number" => Ok(Val::from(format!("({} & 255)", val.code), Kind::Int, &[&val])),
             // `led.number`: a pin is its number already.
             Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Interrupt if name == "number" => {
                 Ok(Val { kind: Kind::Int, ..val })
@@ -8688,6 +9423,22 @@ impl Emitter<'_> {
             Kind::Pin => format!("zeno_str_pin({})", val.code),
             Kind::InputPin => format!("zeno_str_input_pin({})", val.code),
             Kind::Serial => format!("zeno_str_serial({})", val.code),
+            Kind::Storage => {
+                self.uses_piece("ZENO_STORAGE_PIECE");
+                format!("zeno_str_storage({})", val.code)
+            }
+            Kind::Watchdog => {
+                self.uses_piece("ZENO_WATCHDOG_PIECE");
+                format!("zeno_str_watchdog({})", val.code)
+            }
+            Kind::I2C => {
+                self.uses_piece("ZENO_I2C_PIECE");
+                format!("zeno_str_i2c({})", val.code)
+            }
+            Kind::SPI => {
+                self.uses_piece("ZENO_SPI_PIECE");
+                format!("zeno_str_spi({})", val.code)
+            }
             Kind::AnalogPin => format!("zeno_str_analog_pin({})", val.code),
             Kind::PwmPin => format!("zeno_str_pwm_pin({})", val.code),
             Kind::Interrupt => format!("zeno_str_interrupt({})", val.code),
@@ -8703,9 +9454,9 @@ impl Emitter<'_> {
             Kind::CLibrary(number) => c_string(&format!("<C library {}>", self.types.c_libraries[*number].label)),
             Kind::Register(_) => format!("zeno_str_register({})", val.code),
             Kind::Quantity(unit) => format!("zeno_str_quantity({}, {})", val.code, c_string(unit)),
-            Kind::Class(name) | Kind::Enum(name) => format!("zeno_show_{}({})", ident(name), val.code),
-            Kind::List(item) if **item == Kind::Byte => format!("zeno_bytes_str({})", val.code),
-            Kind::List(item) => format!("zeno_list_str({}, {})", val.code, self.repr_adapter(item, span)?),
+            Kind::Class(name) | Kind::Enum(name, _) => format!("zeno_show_{}({})", ident(name), val.code),
+            Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => format!("zeno_bytes_str({})", val.code),
+            Kind::List(item) | Kind::Table(item) => format!("zeno_list_str({}, {})", val.code, self.repr_adapter(item, span)?),
             Kind::Byte => format!("zeno_str_int({})", val.code),
             Kind::Dict(_, value) if !plain_value(value) && !matches!(**value, Kind::Other(_)) => {
                 format!("zeno_dict_str_with({}, {})", val.code, self.repr_adapter(value, span)?)
@@ -8738,16 +9489,16 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
+            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
                 format!("({a} == {b})")
             }
             // Two pointers are equal when they point at the same item.
             Kind::Pointer(_) | Kind::Register(_) | Kind::CPointer(_) => format!("({a} == {b})"),
             Kind::CLibrary(_) => "true".to_string(),
             Kind::Str => format!("(strcmp({a}, {b}) == 0)"),
-            Kind::Class(name) | Kind::Enum(name) => format!("zeno_same_{}({a}, {b})", ident(name)),
-            Kind::List(item) if **item == Kind::Byte => format!("zeno_bytes_eq({a}, {b})"),
-            Kind::List(item) => format!("zeno_list_eq({a}, {b}, {})", self.eq_adapter(item, span)?),
+            Kind::Class(name) | Kind::Enum(name, _) => format!("zeno_same_{}({a}, {b})", ident(name)),
+            Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => format!("zeno_bytes_eq({a}, {b})"),
+            Kind::List(item) | Kind::Table(item) => format!("zeno_list_eq({a}, {b}, {})", self.eq_adapter(item, span)?),
             Kind::Dict(_, value) if !plain_value(value) && !matches!(**value, Kind::Other(_)) => {
                 format!("zeno_dict_eq_with({a}, {b}, {})", self.eq_adapter(value, span)?)
             }
@@ -8778,6 +9529,19 @@ impl Emitter<'_> {
         };
         if let Some((bytes, ints)) = mixed {
             let same = format!("zeno_bytes_eq_ints({bytes}, {ints})");
+            return Ok(if op == BinaryOp::NotEq { format!("(!{same})") } else { same });
+        }
+        // The same where one of them may be `none`, which is equal to no
+        // list (82.8): `card.read_block(1) == [1, 2]`.
+        let maybe = |kind: &Kind, list: &Kind| *kind == Kind::Optional(Box::new(list.clone()));
+        let mixed = match (&left.kind, &right.kind) {
+            (a, b) if (maybe(a, &bytes) && *b == ints) || (*a == bytes && maybe(b, &ints)) => Some((&left.code, &right.code)),
+            (a, b) if (maybe(a, &ints) && *b == bytes) || (*a == ints && maybe(b, &bytes)) => Some((&right.code, &left.code)),
+            _ => None,
+        };
+        if let Some((bytes, ints)) = mixed {
+            self.uses_piece("ZENO_MAYBE_BYTES_EQ");
+            let same = format!("zeno_maybe_bytes_eq_ints({bytes}, {ints})");
             return Ok(if op == BinaryOp::NotEq { format!("(!{same})") } else { same });
         }
         // Everything else is equal when its contents are. `x == none` and
@@ -9013,6 +9777,18 @@ impl Emitter<'_> {
                 val
             }
             "str" => Val::from(self.text(one()?, span)?, Kind::Str, &parts),
+            // `str.from_bytes(bytes)`: new text, or NULL, which is `none`,
+            // when the bytes are not text (84.3).
+            "str..from_bytes" if vals.len() == 1 => {
+                let vals = self.empty_as_bytes("str", "from_bytes", vals.clone(), span)?;
+                if vals[0].kind != Kind::List(Box::new(Kind::Byte)) {
+                    return Err(cannot("`str.from_bytes` called this way".to_string(), span));
+                }
+                self.uses_piece("ZENO_STR_FROM_BYTES");
+                let call = format!("zeno_str_from_bytes({})", vals[0].code);
+                self.built = !self.collector;
+                return Ok(self.called(call, &vals, Kind::Optional(Box::new(Kind::Str))));
+            }
             // `input()`, `input("Name: ")`: the runtime reads a line, and
             // gives NULL, which is `none`, when there are no more.
             "input" if vals.len() <= 1 && vals.iter().all(|val| val.kind == Kind::Str) => {
@@ -9852,6 +10628,16 @@ fn names_in_expr(expr: &Expr, inside: bool, names: &mut HashSet<String>) {
                 names_in_functions(statement, true, names);
             }
         }
+    }
+}
+
+/// A float in a row of constant data. Infinity and not-a-number have no
+/// number C reads, so they are written by their bits, the bits the LLVM
+/// build writes too (83.1).
+fn float_cell(x: f64) -> String {
+    match x.is_finite() {
+        true => format!("{{.f = {x:?}}}"),
+        false => format!("{{.i = INT64_C({})}}", x.to_bits() as i64),
     }
 }
 
@@ -12713,6 +13499,39 @@ print(below(), Plain(1).n)
     }
 
     #[test]
+    fn an_enum_that_carries_only_numbers_every_way() {
+        // Kept at the top of the file and given a new one by a function,
+        // passed, returned, `or none`, compared, printed, matched, kept
+        // in an object, a list, a dict and a generic enum (decision
+        // 77.3). Every build prints what `zeno run` prints, and with no
+        // collector nothing is left.
+        let source = include_str!("../tools/targets/edge-plain-enum.zeno");
+        no_collector_as_interpreter("plain-enum", source);
+        firmware_as_interpreter("plain-enum", source);
+        // The value itself is passed, returned and kept: no block, no
+        // drop, and `or none` is the flag struct `int or none` uses.
+        let c = compile_no_collector(source).unwrap();
+        for wanted in [
+            "static z_State zeno_new_State_Fault(",
+            "static const z_State zeno_case_State_Off",
+            "static const char *z_describe(z_State z_s)",
+            "static zeno_opt_Reading z_last;",
+        ] {
+            assert!(c.contains(wanted), "{wanted}\n{c}");
+        }
+        for gone in ["zeno_drop_State", "zeno_drop_Reading", "z_State *z_", "z_Reading *z_"] {
+            assert!(!c.contains(gone), "{gone}\n{c}");
+        }
+        // A task keeps one like a number, across every `wait`.
+        let task = "import tasks\nenum Step {\n    Idle\n    Moving(to: int, speed: float)\n}\n\
+                    function give(n: int) -> Step or none {\n    if n > 0 {\n        return Moving(n, 1.5)\n    }\n    return none\n}\n\
+                    task function mover() {\n    var step = Moving(3, 1.5)\n    let maybe = give(2)\n    wait 1 ms\n\
+                    print(\"first\", step, maybe)\n    step = Idle\n    wait 1 ms\n    print(\"then\", step, step == Idle)\n}\n\
+                    mover()\ntasks.run()\n";
+        no_collector_as_interpreter("plain-enum-task", task);
+    }
+
+    #[test]
     fn a_bound_every_way() {
         // `[T is Ordered]` over every kind of number, a quantity and text,
         // and `[S is Shape]` over circles, squares and shapes, on a
@@ -15095,7 +15914,9 @@ let x = 7
 
         // So is an enum value that carries something, and what may be
         // `none`. (Both were refused outright before.)
-        one_owner("let s = Circle(1.0)\nlet t = s\nprint(s)", "was given away on line");
+        // An enum whose cases carry only numbers is copied like a number
+        // (decision 77.3): nothing is given away.
+        assert!(compile_no_collector(&format!("{SETTING}let s = Circle(1.0)\nlet t = s\nprint(s, t)\n")).is_ok());
         one_owner("var last: Bad or none = Bad(1, \"x\")\nlet other = last\nprint(last is none)", "was given away on line");
 
         // A function value has one owner as well. One that uses a list
@@ -15925,7 +16746,36 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
         no_collector_as_interpreter("enum-values", ENUM_VALUES);
         no_collector_as_interpreter("enum-exits", ENUM_EXITS);
         no_collector_as_interpreter("commands", include_str!("../examples/commands.zeno"));
+        no_collector_as_interpreter("enum-named", ENUM_NAMED);
     }
+
+    /// A case written with its enum's name, `State.Off`, is the case,
+    /// as the bare `Off` is: with no collector it was read as a value
+    /// taken out of an object, and refused.
+    const ENUM_NAMED: &str = r##"enum State {
+    Off
+    Fault(code: int)
+}
+var state = State.Off
+function show(s: State) { print("show", s) }
+function main() {
+    let s = State.Off
+    print(s, State.Off, Off)
+    show(State.Off)
+    var many: list[State] = [State.Off, State.Fault(1), Off]
+    many.append(State.Off)
+    print(many)
+    var now = State.Off
+    now = State.Fault(9)
+    print(now == State.Fault(9), now == State.Off)
+    match State.Off {
+        case Off { print("off") }
+        case Fault(c) { print(c) }
+    }
+}
+main()
+print(state)
+"##;
 
     /// `match` on values that may be `none`: an object, a number, an enum
     /// value and a text, each with a `case none` first.
@@ -17384,6 +18234,33 @@ print(maybe)
     /// one without. A time the program gives is cut once, where it comes
     /// in, rounded up, and held below 2^62 µs.
     #[test]
+    fn a_bench_is_the_same_in_every_build() {
+        // The program of the interpreter's test, built: the clock, the
+        // pins and the loop agree to the microsecond (decision 78).
+        let source = crate::interpreter::tests::ON_A_BENCH;
+        same_as_interpreter("bench", source);
+        let c = compile(source).expect("it builds");
+        assert!(c.contains("zeno_bench_start();") && c.contains("static int64_t zeno_bench_micros"), "{c}");
+        // A program without one has not a line of it.
+        let plain = compile("from board import led\nled.on()\nimport time\ntime.sleep(1 ms)\n").expect("it builds");
+        assert!(!plain.contains("bench"), "{plain}");
+        // What it cannot take ends the program with the same words.
+        same_as_interpreter("bench-too-high", "import bench\nbench.voltage(0, 4 V)\n");
+        same_as_interpreter("bench-not-pwm", "import bench\nprint(bench.duty(3))\n");
+        same_as_interpreter("bench-backwards", "import bench\nbench.advance(-2 us)\n");
+    }
+
+    #[test]
+    fn a_marked_part_may_lie_inside_another() {
+        let runtime = "a\n#ifdef ONE\nb\n#ifdef TWO\nc\n#endif /* TWO */\nd\n#endif /* ONE */\ne\n";
+        let names = ["ONE", "TWO"];
+        assert_eq!(with_marked(runtime, &names, &[]), "a\ne\n");
+        assert_eq!(with_marked(runtime, &names, &["ONE"]), "a\nb\nd\ne\n");
+        assert_eq!(with_marked(runtime, &names, &["TWO"]), "a\ne\n");
+        assert_eq!(with_marked(runtime, &names, &["ONE", "TWO"]), "a\nb\nc\nd\ne\n");
+    }
+
+    #[test]
     fn the_loop_of_tasks_counts_in_whole_microseconds() {
         let source = "import tasks\nvar n = 0\nfunction blink() {\n    n += 1\n    if n == 3 {\n        tasks.stop()\n    }\n}\n\
                       function once() {\n    print(\"once\")\n}\ntask function walker() {\n    wait 2 ms\n    print(\"walked\")\n}\n\
@@ -17437,6 +18314,22 @@ print(maybe)
              task function sleeper(d: ms) {\n    wait d\n    print(\"never either\")\n}\n\
              tasks.after(huge, never)\ntasks.every(huge, never)\ntasks.after(endless, never)\ntasks.every(endless, never)\n\
              tasks.after(nothing, never)\nsleeper(huge)\nsleeper(endless)\nsleeper(nothing)\ntasks.every(1 ms, stopper)\ntasks.run()\nprint(\"stopped at\", n)\n",
+        );
+    }
+
+    #[test]
+    fn tasks_take_a_time_in_any_unit_and_are_never_early() {
+        // Each kind of task with a time in s, us and min, and `wait` with
+        // them: every one is due no sooner than its time (decision 75.5).
+        same_as_interpreter(
+            "tasks-any-unit",
+            "import tasks\nimport time\nlet start = time.now()\nvar ticks = 0\n\
+             function tick() {\n    ticks += 1\n    print(\"tick\", ticks, time.now() - start >= float(ticks) * 0.05 s)\n    if ticks == 4 {\n        tasks.current().stop()\n    }\n}\n\
+             function once() {\n    print(\"once\", time.now() - start >= 0.12 s)\n}\n\
+             task function walker() {\n    wait 0.25 s\n    let after = time.now()\n    print(\"walked\", after - start >= 0.25 s)\n\
+             \x20   wait 500 us\n    print(\"500 us\", time.now() - after >= 500 us)\n    let again = time.now()\n\
+             \x20   wait 4001 us\n    print(\"4001 us\", time.now() - again >= 4001 us)\n}\n\
+             tasks.every(0.05 s, tick)\ntasks.after(delay = 0.002 min, do = once)\nwalker()\ntasks.run()\n",
         );
     }
 
@@ -17503,6 +18396,8 @@ print(maybe)
         no_collector_as_interpreter("task-functions", include_str!("../tools/targets/edge-task-functions.zeno"));
         let board = include_str!("../tools/targets/edge-task-functions-board.zeno");
         no_collector_as_interpreter("task-functions-board", board);
+        // A test for `none` holds up to a branch's first `wait` (86.1).
+        no_collector_as_interpreter("none-before-a-wait", include_str!("../tools/targets/edge-none-before-wait.zeno"));
         // A task that waits keeps no more memory after ten thousand
         // turns than after a hundred.
         let most = |turns: &str| -> Option<String> {
@@ -17540,7 +18435,22 @@ print(maybe)
             ),
             ("import tasks\ntask function f() {\n    unsafe {\n        wait 5 ms\n    }\n}\n", "4:9", "a `wait` cannot stand inside `unsafe { }`"),
             ("import tasks\ntask function f() {\n    wait 5\n}\n", "3:10", "after `wait` comes a time"),
-            ("import tasks\ntask function f() {\n    wait 1 s\n}\n", "3:10", "after `wait` comes a time"),
+            (
+                "import tasks\ntask function f() {\n    wait 3 V\n}\n",
+                "3:10",
+                "after `wait` comes a time, as in `wait 500 ms`, or `until` and a condition, as in `wait until ready`. \
+                 This is a quantity in V",
+            ),
+            (
+                "import tasks\nfunction g() {\n}\ntasks.every(3 V, g)\n",
+                "4:13",
+                "`period` of `tasks.every` should be a time, such as `500 ms`, but this is a quantity in V",
+            ),
+            (
+                "import tasks\nfunction g() {\n}\ntasks.after(do = g, delay = 500)\n",
+                "4:29",
+                "`delay` of `tasks.after` should be a time, such as `500 ms`, but this is int",
+            ),
             ("import tasks\ntask function f() {\n    wait until 3\n}\n", "3:16", "after `wait` comes a time"),
             (
                 "import tasks\nfunction ready() -> bool raises ValueError {\n    raise ValueError(\"no\")\n}\ntask function f() {\n    wait until ready()\n}\n",
@@ -17685,6 +18595,365 @@ print(maybe)
         classes + &uses
     }
 
+    /// `x.set_bytes(b)` (79.3): the bytes known from outside, a length
+    /// that is not the class's own changing nothing, a packed class inside
+    /// and a list of bytes inside, in every build; and a program that
+    /// calls none has none written.
+    #[test]
+    fn set_bytes_gives_a_packed_object_new_bytes_in_every_build() {
+        let source = "packed class Inner high first {\n    a: u4\n    b: u4\n}\n\
+                      packed class Frame high first {\n    kind: u8\n    inner: Inner\n    data: list[u8, 2]\n    size: u16\n}\n\
+                      let f = Frame(kind = 1, inner = Inner(a = 2, b = 3), data = [4, 5], size = 258)\n\
+                      var g = Frame(kind = 0, inner = Inner(a = 0, b = 0), data = [0, 0], size = 0)\n\
+                      print(g.set_bytes([1, 2]), g.kind)\n\
+                      print(g.set_bytes(f.bytes()), g.kind, g.inner.a, g.inner.b, g.data, g.size, g.bytes())\n";
+        assert_eq!(interpreted(source), "false 0\ntrue 1 2 3 [4, 5] 258 [1, 35, 4, 5, 1, 2]\n");
+        same_as_interpreter("set-bytes", source);
+        no_collector_as_interpreter("set-bytes", source);
+        let none = "packed class Inner high first {\n    a: u4\n    b: u4\n}\nprint(Inner(a = 1, b = 2).bytes())\n";
+        assert!(!compile(none).expect("it builds").contains("set_bytes"));
+        assert!(compile(source).expect("it builds").contains("set_bytes"));
+        // A class's own `set_bytes` is the one called.
+        let own = "packed class A high first {\n    x: u8\n    function set_bytes(self, b: list[u8]) -> bool {\n        return false\n    }\n}\n\
+                   var a = A(x = 1)\nprint(a.set_bytes(a.bytes()))\n";
+        assert_eq!(interpreted(own), "false\n");
+    }
+
+    /// `xs.extend(ys)` (79.4) is a loop of `append`, the same in every
+    /// build: a list with itself, an item of a list at a position that is
+    /// a name, the bytes of a packed object, a list written out, a call,
+    /// and in a task function after a `wait`.
+    #[test]
+    fn extend_is_the_same_in_every_build() {
+        let source = "class Box {\n    rows: list[list[int]]\n}\npacked class H high first {\n    kind: u8\n    size: u16\n}\n\
+                      function more() -> list[int] {\n    return [9, 10]\n}\n\
+                      var xs = [1, 2]\nxs.extend([3])\nxs.extend(xs)\nxs.extend(more())\nxs.extend([])\nprint(xs)\n\
+                      let b = Box(rows = [[1], [2]])\nvar i = 1\nb.rows[i].extend([7, 8])\nb.rows[0].extend(b.rows[1])\nprint(b.rows)\n\
+                      let frame: list[u8] = [170]\nlet h = H(kind = 3, size = 258)\nframe.extend(h.bytes())\nframe.extend([1, 2])\nprint(frame)\n\
+                      var extend_at = 5\nvar extend_items = [6]\nxs.extend(extend_items)\nprint(extend_at, xs)\n";
+        assert_eq!(
+            interpreted(source),
+            "[1, 2, 3, 1, 2, 3, 9, 10]\n[[1, 2, 7, 8], [2, 7, 8]]\n[170, 3, 1, 2, 1, 2]\n5 [1, 2, 3, 1, 2, 3, 9, 10, 6]\n"
+        );
+        same_as_interpreter("extend", source);
+        no_collector_as_interpreter("extend", &source.replacen("class Box {\n    rows: list[list[int]]\n}\n", "", 1).replacen(
+            "let b = Box(rows = [[1], [2]])\nvar i = 1\nb.rows[i].extend([7, 8])\nb.rows[0].extend(b.rows[1])\nprint(b.rows)\n",
+            "",
+            1,
+        ));
+        let task = "import tasks\nlet got: list[int] = []\nlet more = [1, 2]\ntask function gather(n: int) {\n    wait 1 ms\n    \
+                    got.extend(more)\n    got.extend([n, n])\n    wait 1 ms\n    got.extend(got)\n    print(got)\n    tasks.stop()\n}\n\
+                    gather(5)\ntasks.run()\n";
+        assert_eq!(interpreted(task), "[1, 2, 5, 5, 1, 2, 5, 5]\n");
+        same_as_interpreter("extend-task", task);
+        no_collector_as_interpreter("extend-task", task);
+    }
+
+    /// `xs.put(at, ys)` (85.1) in every build: the list itself and a
+    /// slice of it given, a table, a list written out (freed again with
+    /// no collector), a fixed list in a field and in a packed object, an
+    /// empty list at the end, and a `put` that does not fit, caught and
+    /// not caught.
+    #[test]
+    fn put_is_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-put.zeno");
+        let fits = &source[..source.find("\ntry {").expect("the program has a try") + 1];
+        same_as_interpreter("put", source);
+        same_as_interpreter("put-fits", fits);
+        no_collector_as_interpreter("put", fits);
+        let stops = "var xs = [1, 2]\nxs.put(2, [])\nprint(xs)\nxs.put(2, [3])\nprint(xs)\n";
+        same_as_interpreter("put-stops", stops);
+        let bytes = "var b: list[u8] = [1, 2]\nb.put(-1, [3])\n";
+        same_as_interpreter("put-stops-bytes", bytes);
+        let c = compile(fits).expect("it builds");
+        assert!(c.contains("zeno_list_put(") && c.contains("zeno_bytes_put("), "{c}");
+        let plain = compile("var xs = [1]\nprint(xs)\n").expect("it builds");
+        assert!(!plain.contains("zeno_list_put(") && !plain.contains("zeno_bytes_put("));
+    }
+
+    /// A list that a function, a method or a packed object's `bytes()`
+    /// gives back, written straight into `put`, is the statement's, and
+    /// freed when it is over: with no collector, at the top of the file
+    /// and inside a function, through C and LLVM, 0 blocks left.
+    #[test]
+    fn a_list_made_for_put_is_freed_with_no_collector() {
+        let source = "packed class E low first {\n\
+                          a: u8\n\
+                          b: u8\n\
+                      }\n\
+                      class K {\n\
+                          n: int\n\
+                          function two(self) -> list[u8] {\n\
+                              return [u8(self.n), 2]\n\
+                          }\n\
+                      }\n\
+                      function make() -> list[u8] {\n\
+                          return [1, 2]\n\
+                      }\n\
+                      function inside(xs: list[u8], k: K, e: E) {\n\
+                          xs.put(0, make())\n\
+                          xs.put(1, k.two())\n\
+                          xs.put(1, e.bytes())\n\
+                          print(xs)\n\
+                      }\n\
+                      var xs: list[u8] = [0, 0, 0]\n\
+                      let k = K(n = 7)\n\
+                      let e = E(a = 5, b = 6)\n\
+                      xs.put(0, make())\n\
+                      print(xs)\n\
+                      xs.put(1, k.two())\n\
+                      print(xs)\n\
+                      xs.put(1, e.bytes())\n\
+                      print(xs)\n\
+                      inside(xs, k, e)\n\
+                      var ints = [0, 0, 0]\n\
+                      function more() -> list[int] {\n\
+                          return [8, 9]\n\
+                      }\n\
+                      ints.put(1, more())\n\
+                      print(ints)\n\
+                      ";
+        assert_eq!(interpreted(source), "[1, 2, 0]\n[1, 7, 2]\n[1, 5, 6]\n[1, 5, 6]\n[0, 8, 9]\n");
+        no_collector_as_interpreter("put-made", source);
+    }
+
+    /// Every built-in and every call of the board and the bench that
+    /// takes a list is given one made by a function of the program, a
+    /// method or `bytes()`, at the top of the file and inside a function:
+    /// with no collector each is freed when its statement is over, 0
+    /// blocks left, through C and LLVM. The bytes of a port, a bus and the
+    /// storage were kept until 0.28.0, two blocks for each call.
+    #[test]
+    fn a_list_made_for_any_call_that_takes_one_is_freed_with_no_collector() {
+        let path = scratch("made-bytes.bin");
+        let plain = MADE_FOR_THE_BOARD.replace("PATH", &path);
+        assert!(interpreted(&plain).ends_with("AB\n [65, 66, 10]\n[65, 66, 10, 255]\n"));
+        no_collector_as_interpreter("made-board", &plain);
+        assert!(interpreted(MADE_FOR_THE_BENCH).ends_with("3 6 true none\n3\n[0, 0, 0, 0]\n"));
+        no_collector_as_interpreter("made-bench", MADE_FOR_THE_BENCH);
+    }
+
+    /// What `a_list_made_for_any_call_that_takes_one_is_freed_with_no_collector`
+    /// gives the simulated board, with no bench.
+    const MADE_FOR_THE_BOARD: &str = r#"
+from board import storage, i2c, spi, serial
+import files
+
+function make() -> list[u8] {
+    return [65, 66, 10]
+}
+
+class Notes {
+    text: str
+    function bytes(self) -> list[u8] {
+        return self.text.bytes()
+    }
+}
+
+function inside(kept: Storage, bus: I2C, wire: SPI, line: Serial) {
+    kept.write(0, make())
+    print(bus.write(0x50, make()), bus.write_read(0x50, make(), 2))
+    print(wire.transfer(make()))
+    wire.write(make())
+    line.write_bytes(make())
+}
+
+let kept = storage(8)
+let bus = i2c(0, 100 kHz)
+let wire = spi(0, 1 MHz)
+let line = serial(1, 115200 baud)
+let notes = Notes(text = "ab")
+for n in range(2) {
+    kept.write(0, make())
+    kept.write(1, notes.bytes())
+    kept.write(1, "cd".bytes())
+    print(bus.write(0x50, make()))
+    print(bus.write_read(0x50, notes.bytes(), 2))
+    print(wire.transfer(make()))
+    wire.write(make())
+    line.write_bytes(make())
+    inside(kept, bus, wire, line)
+    files.write_bytes("PATH", make())
+    if true {
+        let out = files.write_to("PATH")
+        out.write_bytes(make())
+    }
+    print(str.from_bytes(make()), files.read_bytes("PATH"))
+}
+print(kept.read(0, 4))
+files.remove("PATH")
+"#;
+
+    /// And with the bench, which the calls of the buses and the port are
+    /// made.
+    const MADE_FOR_THE_BENCH: &str = r#"
+from board import storage, i2c, spi, serial, pin
+import bench
+import files
+
+packed class Pair low first {
+    a: u8
+    b: u8
+}
+
+function make() -> list[u8] {
+    return [1, 2, 3]
+}
+
+function back(sent: list[u8], first: bool) -> list[u8] {
+    return [0] * len(sent)
+}
+
+function echo(sent: list[u8]) -> list[u8] {
+    return []
+}
+
+let bus = i2c(0, 100 kHz)
+let wire = spi(0, 1 MHz)
+let line = serial(1, 115200 baud)
+let select = pin(5)
+select.on()
+bench.spi_function(0, 5, back)
+bench.serial_function(1, echo)
+var xs: list[u8] = [0, 0, 0, 0]
+let pair = Pair(a = 1, b = 2)
+for n in range(3) {
+    bench.i2c_device(0, 0x50, make())
+    bench.serial_receive(1, make())
+    print(bus.write(0x50, make()))
+    print(bus.write_read(0x50, make(), 2))
+    select.off()
+    print(wire.transfer(make()))
+    wire.write(make())
+    select.on()
+    line.write_bytes(make())
+    print(line.read_byte(), line.read_byte(), line.read_byte())
+    print(str.from_bytes(make()) is not none)
+    xs.put(0, make())
+    xs.extend(make())
+    xs.clear()
+    xs.extend([0, 0, 0, 0])
+    pair.set_bytes(make().slice(0, 2))
+    print(len(make()), sum(make()), make() == make(), Pair.from_bytes(make()))
+    print(len(bench.i2c_registers(0, 0x50)))
+}
+print(xs)
+"#;
+
+    /// The volume of examples/fat, its own code unchanged, over a disk of
+    /// twelve blocks held in memory (the 4 MB of an image would not fit
+    /// the pool of a test): a file made, 40 lines added, listed, found
+    /// and read back, with no collector and 0 blocks left, through C and
+    /// LLVM.
+    #[test]
+    fn the_volume_of_examples_fat_leaves_no_block_with_no_collector() {
+        let source = format!("{}{}", include_str!("../examples/fat/fat.zeno"), FAT_ON_A_MEMORY_DISK);
+        assert_eq!(interpreted(&source), "LOG.CSV is 1040 bytes from cluster 2\nLOG.CSV         1040\n1040 50 10\n");
+        no_collector_as_interpreter("fat-memory", &source);
+    }
+
+    /// What `the_volume_of_examples_fat_leaves_no_block_with_no_collector`
+    /// puts after fat.zeno.
+    const FAT_ON_A_MEMORY_DISK: &str = r#"
+# A disk held in memory: the blocks written, each in a slot of its own
+# in one list of bytes, which `put` fills where it is.
+class MemoryDisk is Disk {
+    numbers: list[int]
+    bytes: list[u8]
+
+    function read(self, block: int) -> list[u8] or none {
+        if block < 0 or block >= 8192 {
+            return none
+        }
+        for slot in range(len(self.numbers)) {
+            if self.numbers[slot] == block {
+                return self.bytes.slice(slot * 512, slot * 512 + 512)
+            }
+        }
+        return [0] * 512
+    }
+
+    function write(self, block: int, bytes: list[u8]) -> bool {
+        if block < 0 or block >= 8192 or len(bytes) != 512 {
+            return false
+        }
+        for slot in range(len(self.numbers)) {
+            if self.numbers[slot] == block or self.numbers[slot] == -1 {
+                self.numbers[slot] = block
+                self.bytes.put(slot * 512, bytes)
+                return true
+            }
+        }
+        return false
+    }
+
+    function finish(self) -> bool {
+        return true
+    }
+}
+
+function format(disk: MemoryDisk) {
+    let boot = Boot(jump=[0xEB, 0x3C, 0x90], maker=[32] * 8, sector_bytes=512, cluster_sectors=1,
+        reserved=1, tables=2, root_entries=512, sectors=8192, media=0xF8, table_sectors=32,
+        track=32, heads=64, hidden=0, many_sectors=0)
+    var first: list[u8] = [0] * 512
+    first.put(0, boot.bytes())
+    first[510] = 0x55
+    first[511] = 0xAA
+    disk.write(0, first)
+    var table: list[u8] = [0] * 512
+    table.put(0, [0xF8, 0xFF, 0xFF, 0xFF])
+    disk.write(1, table)
+    disk.write(33, table)
+}
+
+let disk = MemoryDisk(numbers=[-1] * 12, bytes=[0] * 6144)
+format(disk)
+let volume = mount(disk)
+if volume is not none {
+    let log = make(volume, "log.csv")
+    if log is not none {
+        for n in range(40) {
+            if not add(volume, log, f"2026-12-10 08:15:{n:02},{20 + n / 4:.2f}\n".bytes()) {
+                print("full")
+            }
+        }
+        print(f"{log.name} is {log.size} bytes from cluster {log.cluster}")
+    }
+    for file in files_of(volume) {
+        print(f"{file.name:<12} {file.size:>7}")
+    }
+    let found = find(volume, "log.csv")
+    if found is not none {
+        let bytes = read(volume, found)
+        if bytes is not none {
+            print(len(bytes), bytes[0], bytes[len(bytes) - 1])
+        }
+    }
+}
+"#;
+
+    /// `X.from_bytes(bytes, at = n)` and `x.set_bytes(bytes, at = n)`
+    /// (85.3) in every build: from a list and a table, with a class
+    /// inside, the ends that fit and those that do not; and a program
+    /// that writes no `at` is what it was.
+    #[test]
+    fn from_bytes_and_set_bytes_at_a_place_are_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-packed-at.zeno");
+        assert_eq!(
+            interpreted(source),
+            "[1, 2, 3] 4660 true\nfalse\ntrue\ntrue [2, 3, 52] 274 true\nfalse [2, 3, 52, 18, 1, 7, 8]\n\
+             false [2, 3, 52, 18, 1, 7, 8]\n[1, 2, 3] 4660 7 0 [1, 2, 3, 52, 18, 1, 7]\ntrue false\n"
+        );
+        same_as_interpreter("packed-at", source);
+        no_collector_as_interpreter("packed-at", source);
+        let c = compile(source).expect("it builds");
+        assert!(c.contains("from_bytes_at") && c.contains("set_bytes_at"), "{c}");
+        let without = "packed class P low first {\n    a: u8\n}\nlet p = P.from_bytes([1])\nif p is not none {\n    print(p.set_bytes([2]), p.a)\n}\n";
+        let c = compile(without).expect("it builds");
+        assert!(!c.contains("from_bytes_at") && !c.contains("set_bytes_at"), "{c}");
+    }
+
     /// A packed class (decision 72): the bytes known from outside the
     /// compiler, each class there and back, in every engine and build;
     /// what cannot be one is refused in its own words; a list of three
@@ -17819,11 +19088,34 @@ print(maybe)
             ("var x = give()\nwait 0 ms\nif x is not none {\n    x = none\n}\nwait until x is none\nprint(x)", true),
             ("var x = give()\nif x is not none {\n    wait until true\n    let sure: T = x\n}", false),
         ];
+        // What a branch works out before its first `wait` keeps the
+        // test (86.1), and nothing of `x` is held past the `wait`, so
+        // these run with no collector too, an owned kind as well.
+        let kept = [
+            (
+                "let x = give()\nif x is not none {\n    if use(x) {\n        wait 0 ms\n        print(\"in\")\n    } else if use(x) {\n        wait 0 ms\n    }\n}",
+                true,
+            ),
+            (
+                "let x = give()\nif x is not none {\n    match use(x) {\n        case true {\n            let sure: T = x\n            print(sure)\n            wait 0 ms\n            print(\"after\")\n        }\n        case _ {\n        }\n    }\n}",
+                true,
+            ),
+            ("let x = give()\nif x is not none {\n    wait later(x)\n    print(\"waited\")\n}", true),
+            // What is worked out again after a `wait` does not.
+            ("let x = give()\nif x is not none {\n    while use(x) {\n        wait 0 ms\n    }\n}", false),
+            ("let x = give()\nif x is not none {\n    for i in range(size(x)) {\n        wait 0 ms\n    }\n}", false),
+            ("let x = give()\nif x is not none {\n    wait until use(x)\n}", false),
+            ("let x = give()\nif x is not none {\n    wait 0 ms\n    print(use(x))\n}", false),
+        ];
+        let all = bodies.iter().map(|&(body, runs)| (body, runs, true)).chain(kept.iter().map(|&(body, runs)| (body, runs, false)));
+        let all: Vec<_> = all.collect();
         for (kind, value) in kinds {
-            for (body, runs) in bodies {
+            for &(body, runs, held) in &all {
                 let body = body.replace(": T ", &format!(": {kind} ")).replace('\n', "\n    ");
                 let source = format!(
                     "import tasks\nenum Color {{\n    Red\n    Green\n}}\nfunction give() -> {kind} or none {{\n    return {value}\n}}\n\
+                     function use(v: {kind}) -> bool {{\n    return true\n}}\nfunction size(v: {kind}) -> int {{\n    return 1\n}}\n\
+                     function later(v: {kind}) -> ms {{\n    return 0 ms\n}}\n\
                      task function f() {{\n    {body}\n}}\nf()\ntasks.run()\n"
                 );
                 for build in [Build::Ordinary, Build::NoCollector] {
@@ -17836,7 +19128,7 @@ print(maybe)
                     }
                     let owned = kind.starts_with("list") || kind.starts_with("dict");
                     match (runs, build) {
-                        (true, Build::NoCollector) if owned => assert!(!errors.is_empty(), "{source}"),
+                        (true, Build::NoCollector) if owned && held => assert!(!errors.is_empty(), "{source}"),
                         (true, _) => assert!(errors.is_empty(), "{build:?}: {}\n{source}", errors[0].message),
                         // With no collector an owned value has more to
                         // say of its own.
@@ -17847,7 +19139,12 @@ print(maybe)
                         }
                     }
                 }
-                if runs {
+                if runs && !held && (kind.starts_with("list") || kind.starts_with("dict")) {
+                    // Built with no collector, it prints what `zeno run`
+                    // prints and leaves no block.
+                    let name: String = kind.chars().filter(char::is_ascii_alphanumeric).collect();
+                    no_collector_as_interpreter(&format!("kept-test-{name}-{}", body.len()), &source);
+                } else if runs {
                     interpreted(&source);
                 }
             }
@@ -17910,7 +19207,8 @@ print(maybe)
     fn the_c_for_an_imported_file() {
         let c = compile(MODULES).expect("it compiles");
         // A name of an imported file has the module's name in it.
-        assert!(c.contains("static double z_shapes_area(z_shapes_Shape *"), "{c}");
+        // A plain enum is passed as itself (decision 77.3).
+        assert!(c.contains("static double z_shapes_area(z_shapes_Shape z2_shape)"), "{c}");
         assert!(c.contains("static int64_t z_drivers_uart_send(const char *z_text)"), "{c}");
         assert!(c.contains("static int64_t z_shapes_made;"), "{c}");
         // What the program prints is the name the file gave it.
@@ -20082,7 +21380,8 @@ try {
             (
                 "Replacing a list or an object that a parameter only looks at",
                 "class Box {\n    items: list[int]\n}\nfunction refill(b: Box) {\n    b.items = [7, 8]\n}\nlet b = Box([1])\nrefill(b)\nprint(b.items)\n",
-                "only the owner can replace what `items` holds: somebody else may have been lent it. Here `b` only looks at it",
+                "only the owner can replace what `items` holds: somebody else may have been lent it. Here `b` only looks at it. \
+                 `b.items.put(0, items)` gives its items new values where it is",
             ),
             (
                 "Taking an item out of a list while a `for` walks it",
@@ -20105,7 +21404,8 @@ try {
                 "Returning or keeping what a parameter only looks at",
                 "function same(row: list[int]) -> list[int] {\n    return row\n}\nprint(same([1, 2]))\n",
                 "`row` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-                 If it is a parameter, write `take` in front of its type to take the value over",
+                 If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
+                 `row.slice(0, len(row))`",
             ),
             (
                 "`filter` on a list of lists or of objects",
@@ -20418,8 +21718,12 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // And each piece is there for a program that uses it, through C
         // and through LLVM, and not for one that does not.
         for (name, function) in PIECES {
-            let all = RUNTIME.lines().filter(|line| line.trim() == format!("#ifdef {name}")).count();
-            assert_eq!(all, 1, "`#ifdef {name}` is in runtime.c once");
+            // Once, or in several places for a piece whose lines go
+            // inside functions of the runtime, as the bench's do (78.6);
+            // each opened is closed.
+            let opened = RUNTIME.lines().filter(|line| line.trim() == format!("#ifdef {name}")).count();
+            let closed = RUNTIME.lines().filter(|line| line.trim() == format!("#endif /* {name} */")).count();
+            assert!(opened >= 1 && opened == closed, "`#ifdef {name}` is in runtime.c, and closed each time");
             let with = with_pieces(&runtime_for(false, true, false), &[name]);
             assert!(with.contains(&format!("{function}(")) && !with.contains(name), "{name}");
         }
@@ -22676,6 +23980,809 @@ print("done")
              try {\n    serial(1, 0 baud)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
              serial(-1, 9600 baud)\n",
         );
+    }
+
+    /// The board's storage (decision 80): 255 where nothing was written,
+    /// a line for each run of bytes a write changed and none for a write
+    /// that changes nothing, one opened twice is the same bytes, a run
+    /// longer than the runtime's piece of 32 is one line, and an erase.
+    const STORAGE: &str = "from board import storage\nimport board\n\
+        let memory = storage(64)\nlet again = board.storage(64)\n\
+        print(memory, memory.size, f\"{again}\", memory == again)\n\
+        print(memory.read(0, 4), len(memory.read(64, 0)))\n\
+        memory.write(2, [1, 2, 255, 3])\nmemory.write(2, [1, 2, 255, 3])\nmemory.write(3, [9])\n\
+        print(memory.read(0, 8))\n\
+        function keep(into: Storage, at: int, bytes: list[u8]) {\n    into.write(at, bytes)\n}\n\
+        keep(again, 10, [5, 6])\nprint(memory.read(8, 4))\n\
+        let zeros: list[u8] = [0] * 40\nmemory.write(20, zeros)\nprint(memory.read(58, 6))\n\
+        memory.erase()\nmemory.erase()\nprint(memory.read(0, 64) == [255] * 64)\n\
+        var spare: Storage or none = none\nprint(spare)\nspare = memory\nif spare is not none {\n    print(spare.size)\n}\n";
+
+    #[test]
+    fn the_storage_of_the_board_matches() {
+        let printed = interpreted(STORAGE);
+        let zeros = " 00".repeat(40);
+        assert_eq!(
+            printed,
+            format!(
+                "Storage(64) 64 Storage(64) true\n[255, 255, 255, 255] 0\nstorage 2 = 01 02\nstorage 5 = 03\nstorage 3 = 09\n\
+                 [255, 255, 1, 9, 255, 3, 255, 255]\nstorage 10 = 05 06\n[255, 255, 5, 6]\nstorage 20 ={zeros}\n\
+                 [0, 0, 255, 255, 255, 255]\nstorage 0 to 63 erased\ntrue\nnone\n64\n"
+            )
+        );
+        same_as_interpreter("storage", STORAGE);
+        no_collector_as_interpreter("storage", STORAGE);
+        // What is refused: a size the board does not keep, and bytes not
+        // wholly inside, each with its numbers.
+        let refused = "from board import storage\nlet memory = storage(8)\n\
+             try {\n    storage(0)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    storage(65537)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    memory.read(6, 3)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    memory.write(-1, [1])\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    memory.read(9, 0)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    memory.read(0, -1)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             print(memory.read(0, 1))\n";
+        let printed = interpreted(refused);
+        assert!(printed.starts_with(
+            "no: this board keeps 65536 bytes, so `storage` opens 1 to that many, and was asked for 0\n\
+             no: this board keeps 65536 bytes, so `storage` opens 1 to that many, and was asked for 65537\n\
+             no: 3 bytes at position 6 are not all inside the storage, which has 8 bytes: 0 to 7\n\
+             no: 1 byte at position -1 is not inside the storage, which has 8 bytes: 0 to 7\n\
+             no: position 9 is not inside the storage, which has 8 bytes: 0 to 7\n\
+             no: a count of bytes is 0 or more, and this one is -1\n[255]\n"
+        ), "{printed}");
+        same_as_interpreter("storage-refused", refused);
+        same_as_interpreter("storage-outside", "from board import storage\nlet memory = storage(8)\nmemory.write(8, [1])\n");
+        // A program with no storage asks the board for none.
+        let c = compile("print(1)\n").expect("it builds");
+        assert!(!c.contains("zeno_board_storage") && !c.contains("ZENO_STORAGE"));
+        // With a bench the bench reads the board: no lines (78.3).
+        let benched = "import bench\nfrom board import storage\nbench.advance(1 ms)\nlet memory = storage(4)\nmemory.write(0, [1, 2])\nmemory.erase()\nprint(memory.read(0, 2))\n";
+        assert_eq!(interpreted(benched), "[255, 255]\n");
+        same_as_interpreter("storage-bench", benched);
+    }
+
+    /// `restart()` (87.2): the simulated board has one life, says so, and
+    /// the program ends there with 0, in every build as in `zeno run`; with
+    /// the bench, without the line. A program that does not call it has
+    /// none of it. A header that starts its board again builds it; one
+    /// that cannot stops the build with one error.
+    #[test]
+    fn restart_ends_the_one_life_of_the_simulated_board() {
+        let source = "from board import restart, led\nled.on()\nprint(\"before\")\nrestart()\nprint(\"never\")\n";
+        assert_eq!(
+            interpreted(source),
+            "led on\nbefore\nrestart: the simulated board has one life, so the program ends here\n"
+        );
+        same_as_interpreter("restart", source);
+        no_collector_as_interpreter("restart", source);
+        // Its own `restart` is a program's own, and a ticker's is the ticker's.
+        same_as_interpreter(
+            "restart-own",
+            "from board import ticker\nfunction restart() -> int {\n    return 7\n}\nlet beat = ticker(10 ms)\nbeat.restart()\nprint(restart())\n",
+        );
+        let benched = "import bench\nfrom board import restart\nbench.advance(1 ms)\nprint(1)\nrestart()\nprint(2)\n";
+        assert_eq!(interpreted(benched), "1\n");
+        same_as_interpreter("restart-bench", benched);
+        let c = compile("print(1)\n").expect("it builds");
+        assert!(!c.contains("zeno_restart") && !c.contains("ZENO_BOARD_RESTARTS"));
+
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_BOARD_RESTARTS\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_restart(void) { printf(\"reset pin\\n\"); fflush(stdout); exit(0); }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-restart", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import restart\nprint(\"before\")\nrestart()\nprint(\"never\")\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("restart-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "before\nreset pin\n");
+        }
+        // The same header with no restart.
+        let without: String = header.lines().filter(|line| !line.contains("restart") && !line.contains("RESTARTS")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("does not say how to start the board again: #define ZENO_BOARD_RESTARTS"), "{said}");
+            // One error, Zeno's: none of the C compiler's after it.
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        // A program that does not call it builds over that header as before.
+        let Some((printed, errors, finished)) = build_and_run("restart-not-called", &compile("print(3)\n").unwrap(), &[&flag]) else {
+            return;
+        };
+        assert!(finished, "{errors}");
+        assert_eq!(printed, "3\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `watchdog(t)` (88.1): the board's one watchdog, in every build as
+    /// in `zeno run`: a second call sets its time and gives the same, and
+    /// a time that is not above 0 is a ValueError that says what was
+    /// given, and a board's own names its longest too.
+    /// A program with none has none of it. A header with a watchdog builds
+    /// it, with the time in whole microseconds; one without stops the
+    /// build with one error.
+    #[test]
+    fn the_watchdog_is_the_boards_one() {
+        let source = "from board import watchdog\nlet dog = watchdog(400 ms)\nprint(dog)\ndog.feed()\n\
+                      let again = watchdog(1.5 s)\nprint(dog, again, dog == again)\nwatchdog(5000000000000 s)\nprint(watchdog(250 us))\n\
+                      function no_time() -> ms {\n    return 0 ms\n}\ntry {\n    watchdog(no_time())\n} except ValueError as e {\n    print(e)\n}\n\
+                      try {\n    watchdog(-2 s)\n} except ValueError as e {\n    print(e)\n}\n\
+                      let kept: list[Watchdog] = [dog]\nprint(kept)\n";
+        assert_eq!(
+            interpreted(source),
+            "Watchdog(400 ms)\nWatchdog(1500 ms) Watchdog(1500 ms) true\nWatchdog(0.25 ms)\n\
+             a watchdog's time must be above 0 s, not 0 ms\na watchdog's time must be above 0 s, not -2000 ms\n[Watchdog(0.25 ms)]\n"
+        );
+        same_as_interpreter("watchdog", source);
+        // With no collector the ValueError stops the program, as a
+        // ticker's does: a `try` cannot catch it there.
+        let kept = "from board import watchdog\nfunction long() -> ms {\n    return 400 ms\n}\nlet dog = watchdog(long())\n\
+                    dog.feed()\nlet all: list[Watchdog] = [dog, watchdog(2 * long())]\nprint(all, dog)\n";
+        no_collector_as_interpreter("watchdog-kept", kept);
+        // Its own `watchdog` is a program's own.
+        same_as_interpreter("watchdog-own", "function watchdog(t: ms) -> int {\n    return 7\n}\nprint(watchdog(400 ms))\n");
+        let c = compile("print(1)\n").expect("it builds");
+        assert!(!c.contains("zeno_watchdog") && !c.contains("ZENO_BOARD_WATCHDOG"));
+
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_BOARD_WATCHDOG_LONGEST 2000000u\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_watchdog_start(uint64_t us) { printf(\"watchdog %llu us\\n\", (unsigned long long)us); }\n\
+                      static void zeno_board_watchdog_feed(void) { printf(\"fed\\n\"); }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-watchdog", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import watchdog\nlet dog = watchdog(400 ms)\ndog.feed()\nprint(watchdog(1.0000001 s))\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("watchdog-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "watchdog 400000 us\nfed\nwatchdog 1000001 us\nWatchdog(1000.001 ms)\n");
+        }
+        let longer = "from board import watchdog\ntry {\n    watchdog(3 s)\n} except ValueError as e {\n    print(e)\n}\n";
+        if let Some((printed, errors, finished)) = build_and_run("watchdog-longer", &compile(longer).unwrap(), &[&flag]) {
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "a watchdog's time must be above 0 s and at most 2 s on this board, not 3000 ms\n");
+        }
+        // The same header with no watchdog.
+        let without: String = header.lines().filter(|line| !line.contains("watchdog") && !line.contains("WATCHDOG")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("does not say how: #define ZENO_BOARD_WATCHDOG_LONGEST"), "{said}");
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        let Some((printed, errors, finished)) = build_and_run("watchdog-not-called", &compile("print(3)\n").unwrap(), &[&flag]) else {
+            return;
+        };
+        assert!(finished, "{errors}");
+        assert_eq!(printed, "3\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The simulated board's watchdog bites (88.2) where the program
+    /// sleeps, waits or feeds it too late: it sleeps up to that moment,
+    /// says it in a line, and the program ends with 1, in every build as
+    /// in `zeno run`. A sleep, a ticker's wait and the pause of
+    /// `tasks.run()` are each looked at. A loop that never sleeps is not:
+    /// a late feed is.
+    #[test]
+    fn the_simulated_boards_watchdog_bites_where_it_is_not_fed() {
+        let line = |time: &str| {
+            format!("watchdog: not fed for {time}, so the board would start again. The simulated board has one life, so the program ends here\n")
+        };
+        let slept = "import time\nfrom board import watchdog, ticker\nlet dog = watchdog(400 ms)\ndog.feed()\nprint(\"fed\")\n\
+                     let beat = ticker(1 ms)\nbeat.wait()\nwatchdog(30 ms)\ntime.sleep(10 s)\nprint(\"never\")\n";
+        let waited = "import tasks\nfrom board import watchdog\nlet dog = watchdog(40 ms)\nvar passes = 0\n\
+                      function work() {\n    passes += 1\n}\ntasks.every(10 ms, work)\ntasks.run()\n";
+        let late = "import time\nfrom board import watchdog\nlet dog = watchdog(20 ms)\nlet began = time.now()\n\
+                    while time.now() - began < 30 ms {\n}\nprint(\"late\")\ndog.feed()\nprint(\"never\")\n";
+        let ticked = "from board import watchdog, ticker\nlet dog = watchdog(20 ms)\nlet beat = ticker(1 h)\nprint(beat.wait())\n";
+        for (name, source, printed) in [
+            ("watchdog-slept", slept, format!("fed\n{}", line("30 ms"))),
+            ("watchdog-waited", waited, line("40 ms")),
+            ("watchdog-late", late, format!("late\n{}", line("20 ms"))),
+            ("watchdog-ticked", ticked, line("20 ms")),
+        ] {
+            assert_eq!(interpreted(source), printed, "{name}");
+            assert_eq!(crate::interpreter::run_ending(&crate::modules::testing::built(source), true, Default::default()).status, 1);
+            // The program ends with 1, and says nothing on its error stream.
+            for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+                let Some((compiled, errors, finished)) = build_and_run(name, &c, &[]) else {
+                    return;
+                };
+                assert_eq!(compiled, printed, "{name}");
+                assert!(!finished && errors.is_empty(), "{name}: {errors}");
+            }
+        }
+    }
+
+    /// With the bench (88.3) a bite does not end the program: the bench
+    /// counts it, and the time begins again at that moment. The clock
+    /// passing five times is five bites; `bench.watchdog_bites()` takes
+    /// the count; a feed in time is none; `bench.reset()` leaves it; a
+    /// watchdog never started has none. In every build as in `zeno run`.
+    #[test]
+    fn the_bench_counts_the_bites_of_the_watchdog() {
+        let source = "import bench\nimport time\nfrom board import watchdog\nprint(bench.watchdog_bites())\n\
+                      let dog = watchdog(400 ms)\nbench.advance(2 s)\nprint(bench.watchdog_bites(), bench.watchdog_bites())\n\
+                      bench.advance(399 ms)\ndog.feed()\nbench.advance(399 ms)\nprint(bench.watchdog_bites())\n\
+                      time.sleep(1 ms)\nbench.reset()\nprint(bench.watchdog_bites())\n\
+                      watchdog(100 ms)\ntime.sleep(250 ms)\nprint(bench.watchdog_bites())\nprint(\"goes on\")\n";
+        assert_eq!(interpreted(source), "0\n5 0\n0\n1\n2\ngoes on\n");
+        same_as_interpreter("watchdog-bench", source);
+        no_collector_as_interpreter("watchdog-bench", source);
+    }
+
+    /// A board of its own with 8 bytes of storage, which says what it is
+    /// asked: the runtime reads before it writes, and writes only the
+    /// runs that differ, for an erase as for a write. A header that keeps
+    /// no storage stops the build with one error, whose words name what it
+    /// lacks.
+    #[test]
+    fn the_storage_of_a_board_of_its_own() {
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_STORAGE_BYTES 8\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static uint8_t my_cells[8] = {255, 255, 255, 255, 255, 255, 255, 255};\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_storage_read(size_t at, uint8_t *bytes, size_t count) {\n\
+                      \x20   for (size_t i = 0; i < count; i++) bytes[i] = my_cells[at + i];\n\
+                      }\n\
+                      static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t count) {\n\
+                      \x20   printf(\"cells %zu:\", at);\n\
+                      \x20   for (size_t i = 0; i < count; i++) { printf(\" %02x\", bytes[i]); my_cells[at + i] = bytes[i]; }\n\
+                      \x20   printf(\"\\n\");\n\
+                      }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-storage", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import storage\nlet memory = storage(8)\nmemory.write(1, [1, 2, 3])\nmemory.write(1, [1, 9, 3])\n\
+                      memory.erase()\nmemory.erase()\nprint(memory.read(0, 4))\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("storage-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "cells 1: 01 02 03\ncells 2: 09\ncells 1: ff ff ff\n[255, 255, 255, 255]\n");
+        }
+        // The same header with no storage.
+        let without: String = header.lines().filter(|line| !line.contains("ZENO_STORAGE_BYTES")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES"), "{said}");
+            // One error, Zeno's: none of the C compiler's after it.
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const I2C_BUS: &str = "from board import i2c\nimport board\n\
+        let bus = i2c(0, 100 kHz)\nlet other = board.i2c(3, 0.4 MHz)\n\
+        print(bus, bus.number, other.number, bus == other)\n\
+        print(bus.write(0x50, [1, 0x60]), bus.write(0x50, []))\nprint(bus.read(0x48, 2))\n\
+        print(bus.write_read(0x48, [0], 2))\nprint(bus.answers(0x49))\n\
+        function ask(on: I2C) -> bool {\n    return on.answers(0x10)\n}\nprint(ask(other))\n\
+        let got = bus.write_read(0x48, [0], 1)\nif got is none {\n    print(\"none\")\n}\n";
+
+    #[test]
+    fn the_i2c_bus_of_the_board_matches() {
+        assert_eq!(
+            interpreted(I2C_BUS),
+            "I2C(0) 0 3 false\ni2c 0 to 0x50: 01 60, no answer\ni2c 0 to 0x50, no answer\nfalse false\n\
+             i2c 0 from 0x48, no answer\nnone\ni2c 0 to 0x48: 00, then from 0x48, no answer\nnone\n\
+             i2c 0 at 0x49, no answer\nfalse\ni2c 3 at 0x10, no answer\nfalse\n\
+             i2c 0 to 0x48: 00, then from 0x48, no answer\nnone\n"
+        );
+        same_as_interpreter("i2c", I2C_BUS);
+        no_collector_as_interpreter("i2c", I2C_BUS);
+        // What is refused, each with its numbers.
+        let refused = "from board import i2c\nlet bus = i2c(0, 100 kHz)\n\
+             try {\n    i2c(4, 100 kHz)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    i2c(0, 0 Hz)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.write(128, [1])\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.read(-1, 1)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.read(0x48, -1)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.write_read(0x48, [0], 65536)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n";
+        let printed = interpreted(refused);
+        assert_eq!(
+            printed,
+            "no: this board has no I2C bus 4. Its buses are 0 to 3\nno: the speed of an I2C bus must be above 0 Hz\n\
+             no: an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is 128\n\
+             no: an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is -1\n\
+             no: a count of bytes read on an I2C bus is 0 to 65535, and this one is -1\n\
+             no: a count of bytes read on an I2C bus is 0 to 65535, and this one is 65536\n"
+        );
+        same_as_interpreter("i2c-refused", refused);
+        // A program with no bus asks the board for none, and a bench
+        // program with no bus has none of the bench's devices.
+        let c = compile("print(1)\n").expect("it builds");
+        assert!(!c.contains("zeno_board_i2c") && !c.contains("ZENO_I2C"));
+        let c = compile("import bench\nbench.reset()\nbench.advance(1 ms)\n").expect("it builds");
+        assert!(!c.contains("i2c") && !c.contains("devices"), "{c}");
+    }
+
+    /// The bench's devices are the whole bus: a device of bytes in a row,
+    /// and one that is a function of the test, the same in every build.
+    const I2C_BENCH: &str = "from board import i2c\nimport bench\n\
+        var kept = 0\n\
+        function sensor(sent: list[u8], count: int) -> list[u8] or none {\n    if len(sent) > 0 {\n        kept = int(sent[0])\n    }\n    \
+        let out: list[u8] = []\n    for i in range(count) {\n        out.append(u8(kept + i))\n    }\n    return out\n}\n\
+        function silent(sent: list[u8], count: int) -> list[u8] or none {\n    return none\n}\n\
+        let bus = i2c(0, 100 kHz)\n\
+        bench.i2c_device(0, 0x48, [0x19, 0x80, 0, 0])\nprint(bus.write_read(0x48, [0], 2))\n\
+        print(bus.write(0x48, [1, 0x60]), bench.i2c_registers(0, 0x48))\nprint(bus.read(0x48, 5))\n\
+        print(bus.write(0x48, [7, 1, 2, 3]), bench.i2c_registers(0, 0x48))\n\
+        print(bus.answers(0x48), bus.answers(0x49), bus.read(0x49, 1), bus.write(0x48, []))\n\
+        bench.i2c_function(0, 0x50, sensor)\nprint(bus.write_read(0x50, [7], 3), bus.read(0x50, 2), bus.answers(0x50))\n\
+        bench.i2c_function(0, 0x50, silent)\nprint(bus.read(0x50, 1), bus.answers(0x50))\n\
+        bench.i2c_device(0, 0x50, [9])\nprint(bus.read(0x50, 3))\n\
+        bench.reset()\nprint(bus.answers(0x48), bus.answers(0x50))\n";
+
+    #[test]
+    fn the_bench_is_the_whole_i2c_bus() {
+        assert_eq!(
+            interpreted(I2C_BENCH),
+            "[25, 128]\ntrue [25, 96, 0, 0]\n[0, 0, 25, 96, 0]\ntrue [2, 3, 0, 1]\ntrue false none true\n\
+             [7, 8, 9] [7, 8] true\nnone false\n[9, 9, 9]\nfalse false\n"
+        );
+        same_as_interpreter("i2c-bench", I2C_BENCH);
+        no_collector_as_interpreter("i2c-bench", I2C_BENCH);
+        // What the bench refuses: its own mistakes, and the bus's.
+        for (asked, said) in [
+            ("bench.i2c_function(0, 0x51, wrong)\nbus.read(0x51, 3)\n", "the bench's device at 0x51 on I2C bus 0 gave 2 bytes, and 3 were asked for"),
+            ("bench.i2c_function(0, 0x51, wrong)\nbench.i2c_registers(0, 0x51)\n", "the bench's device at 0x51 on I2C bus 0 is a function of the test, and has no registers to read"),
+            ("bench.i2c_registers(0, 0x52)\n", "there is no device of the bench at 0x52 on I2C bus 0"),
+            ("bench.i2c_device(0, 0x52, [])\n", "the bench's device at 0x52 on I2C bus 0 must hold at least one byte"),
+            ("bench.i2c_device(4, 0x52, [1])\n", "this board has no I2C bus 4. Its buses are 0 to 3"),
+            ("bus.read(0x80, 1)\n", "an I2C address is 0 to 127, seven bits as a data sheet gives it, and this one is 128"),
+        ] {
+            let source = format!(
+                "from board import i2c\nimport bench\nfunction wrong(sent: list[u8], count: int) -> list[u8] or none {{\n    \
+                 return [1, 2]\n}}\nlet bus = i2c(0, 100 kHz)\n{asked}"
+            );
+            let program = crate::modules::testing::program(&source);
+            let (_, result) = crate::vm::run_both(&program, &source);
+            let error = result.expect_err("the bench refuses it").message;
+            assert!(error.contains(said), "{source}\n{error}");
+            same_as_interpreter("i2c-bench-refused", &source);
+        }
+        // With a bench a bus method is not a value.
+        let source = "from board import i2c\nimport bench\nlet bus = i2c(0, 100 kHz)\nlet send = bus.write\n";
+        let loaded = crate::modules::testing::load(source).program.unwrap_or_else(|errors| panic!("{}", errors[0].message));
+        let (_, errors, _) = crate::checker::checked(loaded, crate::checker::Rules::default());
+        assert!(
+            errors.iter().any(|error| error.message.contains("with the bench in use, the bench is the whole I2C bus")),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+    }
+
+    /// A board of its own with one bus and a device at 0x48 that holds
+    /// four bytes, which says what it is asked. A header with no bus stops
+    /// the build with one error, whose words name what it lacks.
+    #[test]
+    fn an_i2c_bus_on_a_board_of_its_own() {
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_I2C_BUSES 1\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static uint8_t my_device[4] = {10, 20, 30, 40};\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_i2c_open(int bus, double hertz) { printf(\"open %d %g\\n\", bus, hertz); }\n\
+                      static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, size_t sent, uint8_t *read, size_t count) {\n\
+                      \x20   printf(\"bus %d at %02x sent %zu asked %zu\\n\", bus, address, sent, count);\n\
+                      \x20   if (address != 0x48) return false;\n\
+                      \x20   size_t at = sent > 0 ? send[0] % 4 : 0;\n\
+                      \x20   for (size_t i = 1; i < sent; i++) my_device[(at + i - 1) % 4] = send[i];\n\
+                      \x20   for (size_t i = 0; i < count; i++) read[i] = my_device[(at + i) % 4];\n\
+                      \x20   return true;\n\
+                      }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-i2c", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import i2c\nlet bus = i2c(0, 400 kHz)\nprint(bus.write(0x48, [1, 99]))\n\
+                      print(bus.write_read(0x48, [0], 3))\nprint(bus.read(0x49, 2), bus.answers(0x48))\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("i2c-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(
+                printed,
+                "open 0 400000\nbus 0 at 48 sent 2 asked 0\ntrue\nbus 0 at 48 sent 1 asked 3\n[10, 99, 30]\n\
+                 bus 0 at 49 sent 0 asked 2\nbus 0 at 48 sent 0 asked 0\nnone true\n"
+            );
+        }
+        // The same header with no bus.
+        let without: String = header.lines().filter(|line| !line.contains("ZENO_I2C_BUSES")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("the board's header does not say how many it has: #define ZENO_I2C_BUSES"), "{said}");
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const SPI_BUS: &str = "from board import spi\nimport board\nlet bus = spi(0, 400 kHz)\n\
+        let other = board.spi(3, 1 MHz, mode = 3)\nprint(bus, bus.number, other.number, bus == other)\n\
+        print(bus.transfer([0x40, 0, 0, 0, 0, 0x95]))\nbus.write([1, 2])\nprint(bus.read(3), bus.read(0))\n\
+        print(bus.transfer([]))\nfunction ask(on: SPI) -> list[u8] {\n    return on.read(1)\n}\nprint(ask(other))\n\
+        print(spi(1, 2 MHz).read(2), board.spi(1, 2 MHz, mode = 1).transfer([7]))\n\
+        let long: list[u8] = []\nfor i in range(20) {\n    long.append(u8(i))\n}\n\
+        print(len(bus.transfer(long)), bus.transfer([1]) == [255], bus.read(1) != [255])\n";
+
+    /// Text as its UTF-8 bytes and back (84.3): every engine agrees,
+    /// with no collector too, and the two runtime pieces are written only
+    /// into a program that uses them.
+    #[test]
+    fn text_as_bytes_and_back() {
+        let source = include_str!("../tools/targets/edge-text-bytes.zeno");
+        let printed = interpreted(source);
+        assert_eq!(
+            printed,
+            "[50, 49, 46, 53, 194, 176, 67, 32, 226, 130, 172, 44, 32, 240, 159, 152, 128] 17 11\n21.5°C €, 😀\n\
+             none\nnone\nnone\nnone\ntrue\ntrue []\n°\nAB! true\nabcd\n"
+        );
+        same_as_interpreter("text-bytes", source);
+        no_collector_as_interpreter("text-bytes", source);
+        let c = compile("print(\"a\".bytes())\n").expect("it builds");
+        assert!(c.contains("zeno_str_bytes(const char") && !c.contains("zeno_str_from_bytes(zeno_list"), "a piece of its own");
+        let c = compile("print(len(\"a\"))\n").expect("it builds");
+        assert!(!c.contains("zeno_str_bytes") && !c.contains("zeno_str_from_bytes"));
+    }
+
+    const TURNS: &str = "from board import spi, i2c\nlet card = spi(0, 400 kHz)\nlet screen = spi(0, 12.5 MHz, mode = 3)\n\
+        print(screen, screen.number, card == screen)\nscreen.write([1])\ncard.write([2])\ncard.write([3])\nscreen.write([4])\n\
+        let other = spi(1, 1 MHz)\nother.write([5])\ncard.write([6])\nlet slow = i2c(0, 100 kHz)\nlet fast = i2c(0, 400 kHz)\n\
+        fast.write(0x48, [1])\nslow.write(0x48, [2])\nprint(slow, slow.number)\nlet odd = spi(2, 1.25 Hz)\n\
+        let odd2 = spi(2, 1234567 Hz, mode = 1)\nodd.write([7])\nodd2.write([8])\n";
+
+    /// Two values of one bus, each with its own speed and mode, take
+    /// turns: the bus is opened again as the one in use says, and the
+    /// simulated board says so; opening one is no line (84.2).
+    #[test]
+    fn two_values_of_one_bus_take_turns() {
+        assert_eq!(
+            interpreted(TURNS),
+            "SPI(0) 0 false\nspi 0: 01\nspi 0: now 400 kHz, mode 0\nspi 0: 02\nspi 0: 03\nspi 0: now 12.5 MHz, mode 3\n\
+             spi 0: 04\nspi 1: 05\nspi 0: now 400 kHz, mode 0\nspi 0: 06\ni2c 0 to 0x48: 01, no answer\ni2c 0: now 100 kHz\n\
+             i2c 0 to 0x48: 02, no answer\nI2C(0) 0\nspi 2: now 1.25 Hz, mode 0\nspi 2: 07\nspi 2: now 1.234567 MHz, mode 1\n\
+             spi 2: 08\n"
+        );
+        same_as_interpreter("turns", TURNS);
+        no_collector_as_interpreter("turns", TURNS);
+    }
+
+    #[test]
+    fn the_spi_bus_of_the_board_matches() {
+        assert_eq!(
+            interpreted(SPI_BUS),
+            "SPI(0) 0 3 false\nspi 0: 40 00 00 00 00 95, back ff ff ff ff ff ff\n[255, 255, 255, 255, 255, 255]\n\
+             spi 0: 01 02\nspi 0: 3 bytes of ff, back ff ff ff\nspi 0: nothing, back nothing\n[255, 255, 255] []\n\
+             spi 0: nothing, back nothing\n[]\nspi 3: 1 byte of ff, back ff\n[255]\n\
+             spi 1: 2 bytes of ff, back ff ff\nspi 1: 07, back ff\n[255, 255] [255]\n\
+             spi 0: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f and 4 more, back ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff and 4 more\n\
+             spi 0: 01, back ff\nspi 0: 1 byte of ff, back ff\n20 true false\n"
+        );
+        same_as_interpreter("spi", SPI_BUS);
+        no_collector_as_interpreter("spi", SPI_BUS);
+        // What is refused when the program runs, each with its numbers.
+        let refused = "from board import spi\nlet bus = spi(0, 1 MHz)\n\
+             try {\n    spi(4, 1 MHz)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    spi(0, 0 Hz)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    spi(0, 1 MHz, mode = 4)\n} except ValueError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    bus.read(-1)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n\
+             try {\n    spi(0, 1 MHz).read(65536)\n} except IndexError as error {\n    print(\"no:\", error.message)\n}\n";
+        assert_eq!(
+            interpreted(refused),
+            "no: this board has no SPI bus 4. Its buses are 0 to 3\nno: the speed of an SPI bus must be above 0 Hz\n\
+             no: the mode of an SPI bus is 0, 1, 2 or 3, as data sheets number them, and this one is 4\n\
+             no: a count of bytes read on an SPI bus is 0 to 65535, and this one is -1\n\
+             no: a count of bytes read on an SPI bus is 0 to 65535, and this one is 65536\n"
+        );
+        same_as_interpreter("spi-refused", refused);
+        // The mode is given by name and only so, and goes last.
+        for (call, said) in [
+            ("spi(0, 1 MHz, 3)", "the mode of `spi` is given by name, as in `spi(0, 1 MHz, mode = 3)`: a third number alone would not say what it is"),
+            ("spi(0, 1 MHz, phase = 1)", "`spi` does not take a named argument `phase`. Its one named argument is `mode`, as in `spi(0, 1 MHz, mode = 3)`"),
+            ("spi(0, 1 MHz, mode = 1.5)", "float"),
+            ("spi(0, 9600)", "the speed of an SPI bus is a frequency, as in `spi(0, 400 kHz)`"),
+            ("spi(0, 1 MHz).send([1])", "an SPI has no `send`. It has `transfer(bytes)`, `write(bytes)`, `read(count)` and `number`"),
+            ("spi(0, 1 MHz).read([1])", "list"),
+        ] {
+            let source = format!("from board import spi\nprint({call})\n");
+            let loaded = crate::modules::testing::load(&source).program.unwrap_or_else(|errors| panic!("{}", errors[0].message));
+            let (_, errors, _) = crate::checker::checked(loaded, crate::checker::Rules::default());
+            assert!(
+                errors.iter().any(|error| error.message.contains(said)),
+                "{call}: {:?}",
+                errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+            );
+        }
+        // A program with no bus asks the board for none.
+        let c = compile("from board import i2c\nprint(i2c(0, 100 kHz))\n").expect("it builds");
+        assert!(!c.contains("zeno_board_spi") && !c.contains("ZENO_SPI"));
+    }
+
+    /// The bench's devices are the whole SPI bus: one heard only while its
+    /// select is low, told when it is first spoken to since, the same in
+    /// every build.
+    const SPI_BENCH: &str = "from board import spi, pin\nimport bench\n\
+        function plus_one(sent: list[u8], first: bool) -> list[u8] {\n    let back: list[u8] = []\n    \
+        for byte in sent {\n        back.append(u8.wrap(int(byte) + 1))\n    }\n    if first {\n        print(\"first\")\n    }\n    \
+        return back\n}\n\
+        let bus = spi(0, 1 MHz, mode = 3)\nlet select = pin(24)\nselect.on()\nbench.spi_function(0, 24, plus_one)\n\
+        print(bus.transfer([1, 2, 255]))\nselect.off()\nprint(bus.transfer([1, 2, 255]))\nprint(bus.read(2))\nbus.write([9])\n\
+        select.on()\nselect.off()\nprint(bus.transfer([]))\nprint(bus.transfer([7]))\n\
+        print(spi(1, 1 MHz).transfer([7]), spi(1, 1 MHz).read(2), spi(1, 1 MHz, mode = 2).transfer([7, 8]))\nbench.reset()\nprint(bus.transfer([1]), bench.is_high(24))\n";
+
+    #[test]
+    fn the_bench_is_the_whole_spi_bus() {
+        assert_eq!(interpreted(SPI_BENCH), "[255, 255, 255]\nfirst\n[2, 3, 0]\n[0, 0]\nfirst\n[]\n[8]\n[255] [255, 255] [255, 255]\n[255] false\n");
+        same_as_interpreter("spi-bench", SPI_BENCH);
+        no_collector_as_interpreter("spi-bench", SPI_BENCH);
+        for (asked, said) in [
+            ("bench.spi_function(0, 25, short)\nother.off()\nbus.transfer([1, 2])\n", "the bench's device on pin 25 of SPI bus 0 gave 1 byte back, and 2 were sent"),
+            ("bench.spi_function(0, 25, short)\nbench.spi_function(0, 24, short)\nselect.off()\nother.off()\nbus.read(1)\n", "the bench's devices on pins 25 and 24 of SPI bus 0 are both selected: on a board that is two chips driving one wire"),
+            ("bench.spi_function(4, 24, short)\n", "this board has no SPI bus 4. Its buses are 0 to 3"),
+            ("bench.spi_function(0, 99, short)\n", "this board has no pin 99"),
+            ("bus.read(-3)\n", "a count of bytes read on an SPI bus is 0 to 65535, and this one is -3"),
+        ] {
+            let source = format!(
+                "from board import spi, pin\nimport bench\nfunction short(sent: list[u8], first: bool) -> list[u8] {{\n    \
+                 return [1]\n}}\nlet bus = spi(0, 1 MHz)\nlet select = pin(24)\nlet other = pin(25)\nselect.on()\nother.on()\n{asked}"
+            );
+            let program = crate::modules::testing::program(&source);
+            let (_, result) = crate::vm::run_both(&program, &source);
+            let error = result.expect_err("the bench refuses it").message;
+            assert!(error.contains(said), "{source}\n{error}");
+            same_as_interpreter("spi-bench-refused", &source);
+        }
+        // With a bench a bus method is not a value.
+        let source = "from board import spi\nimport bench\nlet bus = spi(0, 1 MHz)\nlet send = bus.transfer\n";
+        let loaded = crate::modules::testing::load(source).program.unwrap_or_else(|errors| panic!("{}", errors[0].message));
+        let (_, errors, _) = crate::checker::checked(loaded, crate::checker::Rules::default());
+        assert!(
+            errors.iter().any(|error| error.message.contains("with the bench in use, the bench is the whole SPI bus")),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        // A bench program with no SPI bus has none of its devices.
+        let c = compile("from board import i2c\nimport bench\nlet bus = i2c(0, 100 kHz)\nbench.reset()\n").expect("it builds");
+        assert!(!c.contains("zeno_spi") && !c.contains("listeners"), "{c}");
+    }
+
+    /// The bench at the other end of a serial port (86.2): a function of
+    /// the test answers each write, bytes are sent, both arrive in the
+    /// order they came, and a port the bench has not touched, or let go,
+    /// is the terminal. What the test gives is made by functions, so that
+    /// with no collector each is freed.
+    const SERIAL_BENCH: &str = "import bench\nfrom board import serial\nlet port = serial(1, 9600 baud)\n\
+        function make() -> list[u8] {\n    return [1, 2, 3]\n}\n\
+        function echo(sent: list[u8]) -> list[u8] {\n    var back: list[u8] = []\n    for byte in sent {\n        \
+        back.append(u8(byte + 1))\n    }\n    return back\n}\n\
+        function first_then(sent: list[u8]) -> list[u8] {\n    bench.serial_receive(1, [9])\n    return [u8(len(sent))]\n}\n\
+        function drain() -> list[int] {\n    var got: list[int] = []\n    while port.has_byte() {\n        let b = port.read_byte()\n        \
+        if b is not none {\n            got.append(int(b))\n        }\n    }\n    return got\n}\n\
+        const frame: table[u8] = [7, 8]\n\
+        bench.serial_function(1, echo)\nport.write_bytes([10, 20])\nport.write(\"A\")\nport.write_bytes(frame)\nprint(drain(), port.ended())\n\
+        bench.serial_receive(1, make())\nprint(drain())\n\
+        bench.serial_function(1, first_then)\nport.write(\"hey\")\nprint(drain())\n\
+        bench.reset()\nport.write(\"the terminal\\n\")\nbench.serial_receive(1, make())\nprint(port.read_byte())\n";
+
+    #[test]
+    fn the_bench_is_the_other_end_of_a_serial_port() {
+        let wanted = "[11, 21, 66, 8, 9] false\n[1, 2, 3]\n[9, 3]\nthe terminal\n1\n";
+        assert_eq!(interpreted(SERIAL_BENCH), wanted);
+        same_as_interpreter("serial-bench", SERIAL_BENCH);
+        no_collector_as_interpreter("serial-bench", SERIAL_BENCH);
+        crate::emit_llvm::tests::same_as_interpreter("serial-bench", SERIAL_BENCH);
+        for (asked, said) in [
+            ("bench.serial_receive(1, [5])\nprint(port.read_byte())\nprint(port.read_byte())\n", "read_byte() on serial port 1 would wait for ever: the bench has no byte for it. Ask `has_byte()` first, or send bytes with `bench.serial_receive`"),
+            ("bench.serial_function(1, loud)\nport.write(\"hi\")\n", "a write to serial port 1 from inside the function that answers it: give the bytes back from the function, or send them with `bench.serial_receive`"),
+            ("bench.serial_function(7, quiet)\n", "this board has no serial port 7. Its ports are 0 to 3"),
+            ("bench.serial_receive(-1, [1])\n", "this board has no serial port -1. Its ports are 0 to 3"),
+        ] {
+            let source = format!(
+                "from board import serial\nimport bench\nlet port = serial(1, 9600 baud)\n\
+                 function loud(sent: list[u8]) -> list[u8] {{\n    port.write(\"again\")\n    return []\n}}\n\
+                 function quiet(sent: list[u8]) -> list[u8] {{\n    return []\n}}\n{asked}"
+            );
+            let program = crate::modules::testing::program(&source);
+            let (_, result) = crate::vm::run_both(&program, &source);
+            let error = result.expect_err("the bench refuses it").message;
+            assert!(error.contains(said), "{source}\n{error}");
+            same_as_interpreter("serial-bench-refused", &source);
+        }
+        // `bench.reset()` with a port and both buses takes everything off.
+        let all = "from board import serial, i2c, spi, pin\nimport bench\n\
+                   function back(sent: list[u8]) -> list[u8] {\n    return sent.slice(0)\n}\n\
+                   let port = serial(2, 9600 baud)\nlet bus = i2c(0, 100 kHz)\nlet other = spi(0, 1 MHz)\n\
+                   bench.i2c_device(0, 0x48, [1, 2])\nbench.serial_function(2, back)\nport.write(\"x\")\n\
+                   print(port.has_byte(), bus.answers(0x48))\nbench.reset()\n\
+                   bench.serial_receive(2, [])\nport.write(\"y\")\nprint(port.has_byte(), bus.answers(0x48), other.read(1))\n";
+        assert_eq!(interpreted(all), "true true\nfalse false [255]\n");
+        no_collector_as_interpreter("serial-bench-all", all);
+        // With a bench a port's method is not a value.
+        let source = "from board import serial\nimport bench\nlet port = serial(1, 9600 baud)\nlet send = port.write\n";
+        let loaded = crate::modules::testing::load(source).program.unwrap_or_else(|errors| panic!("{}", errors[0].message));
+        let (_, errors, _) = crate::checker::checked(loaded, crate::checker::Rules::default());
+        assert!(
+            errors.iter().any(|error| error.message.contains("with the bench in use, a serial port may be the bench's")),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        // A bench program with no port has none of the bench's ends, and a
+        // program with a port and no bench calls the port itself.
+        let c = compile("from board import i2c\nimport bench\nlet bus = i2c(0, 100 kHz)\nbench.reset()\n").expect("it builds");
+        assert!(!c.contains("z_bench_serial") && !c.contains("z_bench_answerers"), "{c}");
+        let c = compile("from board import serial\nlet port = serial(1, 9600 baud)\nport.write(\"x\")\n").expect("it builds");
+        assert!(!c.contains("z_bench_"), "{c}");
+    }
+
+    /// A board of its own with one bus whose device gives each byte plus
+    /// one. Two values of the bus take turns, and the bus is opened again
+    /// each time the other is used (84.2). A header with no bus stops the
+    /// build with one error, whose words name what it lacks.
+    #[test]
+    fn an_spi_bus_on_a_board_of_its_own() {
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_SPI_BUSES 1\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      static void zeno_board_spi_open(int bus, double hertz, int mode) { printf(\"open %d %g %d\\n\", bus, hertz, mode); }\n\
+                      static void zeno_board_spi_transfer(int bus, const uint8_t *send, uint8_t *back, size_t count) {\n\
+                      \x20   printf(\"bus %d count %zu%s%s\\n\", bus, count, send == NULL ? \" of 255\" : \"\", back == NULL ? \" dropped\" : \"\");\n\
+                      \x20   for (size_t i = 0; i < count && back != NULL; i++) back[i] = (uint8_t)((send == NULL ? 255 : send[i]) + 1);\n\
+                      }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-spi", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import spi\nlet bus = spi(0, 400 kHz)\nprint(bus.transfer([1, 99]))\nbus.write([5])\n\
+                      print(bus.read(2))\nlet fast = spi(0, 2 MHz, mode = 2)\nprint(fast.transfer([]))\n\
+                      print(bus.transfer([7]))\nbus.write([8])\nfast.write([9])\nprint(bus.number, fast.number, fast)\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("spi-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(
+                printed,
+                "open 0 400000 0\nbus 0 count 2\n[2, 100]\nbus 0 count 1 dropped\nbus 0 count 2 of 255\n[0, 0]\n\
+                 open 0 2e+06 2\n[]\n\
+                 open 0 400000 0\nbus 0 count 1\n[8]\nbus 0 count 1 dropped\nopen 0 2e+06 2\nbus 0 count 1 dropped\n0 0 SPI(0)\n"
+            );
+        }
+        // The same header with no bus.
+        let without: String = header.lines().filter(|line| !line.contains("ZENO_SPI_BUSES")).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("the board's header does not say how many it has: #define ZENO_SPI_BUSES"), "{said}");
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A table is read-only data (83.2): its items and its list are both
+    /// `static const`, nothing is built in `main`, and a list of more than
+    /// 32 known numbers is copied from such a row (83.1), in C and in the
+    /// IR alike. A list of 32 is built as before.
+    #[test]
+    fn a_table_and_a_long_list_are_read_only_data() {
+        let numbers: Vec<String> = (0..40).map(|n| n.to_string()).collect();
+        let source = format!(
+            "const glyphs: table[u8] = [1, 2, 3]\nconst gains: table[float] = [0.5]\n\
+             let long: list[u8] = [{0}]\nlet ints = [{0}]\nlet short = [{1}]\nprint(glyphs, gains, sum(long), sum(ints), len(short))\n\
+             const K: u8 = 9\nconst worked: table[int] = [7 // 2, -7 % 3, 2 ** 10, ~5, int(-2.5), K * K]\n\
+             let named: list[u8] = [K, u8(K + 1), {0}]\nprint(worked, sum(named))\n",
+            numbers.join(", "),
+            numbers[..32].join(", ")
+        );
+        let c = compile(&source).unwrap();
+        assert!(c.contains("static const uint8_t zeno_data_0[3] = {\n    1, 2, 3,\n};"), "{c}");
+        assert!(c.contains("static const zeno_list zeno_table_1 = {3, 3, (zeno_slot *)zeno_data_0};"), "{c}");
+        assert!(c.contains("static const zeno_slot zeno_data_2[1] = {\n    {.f = 0.5},\n};"), "{c}");
+        assert!(c.contains("zeno_bytes_from(zeno_data_4, 40)") && c.contains("zeno_list_from(zeno_data_5, 40)"), "{c}");
+        assert!(c.contains("zeno_bytes_of(") || c.contains("zeno_list_of("), "the short list is built as before:\n{c}");
+        assert!(!c.contains("z_glyphs") && !c.contains("z_gains"), "a table is no variable:\n{c}");
+        let ir = crate::emit_llvm::tests::compile(&source).unwrap();
+        assert!(ir.contains("@zeno.data.0 = private unnamed_addr constant [3 x i8] [i8 1, i8 2, i8 3]"), "{ir}");
+        assert!(ir.contains("@zeno.table.1 = private unnamed_addr constant { i64, i64, ptr } { i64 3, i64 3, ptr @zeno.data.0 }"), "{ir}");
+        assert!(ir.contains("call ptr @zeno_bytes_from(ptr @zeno.data.4, i64 40)"), "{ir}");
+        // A long list with a `const` in it comes from data too.
+        assert!(c.contains("zeno_bytes_from(zeno_data_8, 42)"), "{c}");
+        assert_eq!(interpreted(&source), "[1, 2, 3] [0.5] 780 780 32\n[3, 2, 1024, -6, -2, 81] 799\n");
+        same_as_interpreter("tables-data", &source);
+        no_collector_as_interpreter("tables-data", &source);
+    }
+
+    /// An item that comes to infinity or to not-a-number has no number C
+    /// reads in a row of data, so it is written by its bits, which LLVM
+    /// writes too (83.1). -0.0 keeps its sign. A table, an f32 table and a
+    /// long list, with the collector and without it, in C and in LLVM.
+    #[test]
+    fn infinity_and_not_a_number_are_read_only_data_too() {
+        let halves: Vec<String> = (0..39).map(|n| format!("{n}.5")).collect();
+        let source = format!(
+            "const t: table[float] = [1e308 * 10.0, -1e308 * 10.0, 1e308 * 10.0 - 1e308 * 10.0, -0.0, 0.0 * -1.0]\n\
+             const s: table[f32] = [f32(1e308 * 10.0), f32(-1e308 * 10.0), f32(1e308 * 10.0 - 1e308 * 10.0), f32(-0.0)]\n\
+             let long = [1e308 * 10.0, {}]\nprint(t, s, long[0], long[1], len(long))\n",
+            halves.join(", ")
+        );
+        let c = compile(&source).unwrap();
+        assert!(c.contains("{.i = INT64_C(9218868437227405312)}") && c.contains("{.i = INT64_C(-4503599627370496)}"), "{c}");
+        assert!(c.contains("{.f = -0.0}") && !c.contains("{.f = inf") && !c.contains("{.f = NaN"), "{c}");
+        let ir = crate::emit_llvm::tests::compile(&source).unwrap();
+        assert!(ir.contains("i64 9218868437227405312"), "{ir}");
+        assert_eq!(interpreted(&source), "[inf, -inf, NaN, -0.0, -0.0] [inf, -inf, NaN, -0.0] inf 0.5 40\n");
+        same_as_interpreter("tables-infinity", &source);
+        no_collector_as_interpreter("tables-infinity", &source);
+    }
+
+    /// `==` and `!=` between a list and a list that may be `none` (82.8):
+    /// none is equal to no list, and bytes are equal to ints alike.
+    #[test]
+    fn a_list_and_a_list_or_none_compare() {
+        let source = "function maybe(give: bool) -> list[u8] or none {\n    if give {\n        return [1, 2, 3]\n    }\n    return none\n}\n\
+                      let some = maybe(true)\nlet nothing = maybe(false)\nlet bytes: list[u8] = [1, 2, 3]\n\
+                      print(some == [1, 2, 3], some != [1, 2, 3], some == [1, 2], nothing == [1, 2, 3], nothing != [1, 2, 3])\n\
+                      print(some == bytes, bytes == some, nothing == bytes, [1, 2, 3] == some, [1, 2] != some)\n\
+                      print(maybe(true) == [1, 2, 3], [1] == maybe(false))\n";
+        assert_eq!(interpreted(source), "true false false false true\ntrue true false true true\ntrue false\n");
+        same_as_interpreter("maybe-list-eq", source);
+        no_collector_as_interpreter("maybe-list-eq", source);
     }
 
     /// A board of its own whose serial port 1 is wired back to itself: what

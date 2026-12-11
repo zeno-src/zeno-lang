@@ -42,6 +42,15 @@ once, in a folder, and `--board` names the folder.
 what they always mean. `--collector`, `--llvm`, `--web` and `--target`
 are refused, each with its reason.
 
+`zeno check --board <folder> file.zeno` does the first two steps and
+stops before the compiler: it says what the build would say, the same
+messages in the same order, and ends as `zeno check` ends ("1 error
+found." or "No errors found."). It needs no compiler for the board, so
+an editor or a machine with no ARM tools can check a program for a
+board as the board's build will (new in 0.26). What only the compiler
+finds it does not say: the size of flash and RAM, a library of C the
+board lacks, and a module the board's file says it lacks.
+
 ## A board is a folder
 
 ```
@@ -79,6 +88,7 @@ run "qemu-system-arm" "-M" "lm3s6965evb" "-nographic" "-semihosting" "-kernel"
 | `link "..."` | What the compiler is told only when it links | any number of lines |
 | `run "..." "..."` | The command that runs a built program, or loads it onto the board | once at most |
 | `about "..."` | Which board this is, in one line | once at most |
+| `lacks "files"` | Modules of Zeno's library the board has nothing for: when the link stops, the build says it is this line | any number of lines |
 
 Each word in quotes is one word of the command, so a path with a
 space in it needs nothing special. A file (`header`, `sources`,
@@ -207,6 +217,15 @@ the minimal build for a board either, and a number with a fraction is
 made into text by the runtime itself (decision 53): `primes.zeno`,
 which shows one, was 33,032 bytes when `snprintf` did that.
 
+## A real board: the Arduino UNO Q
+
+[`boards/arduino-uno-q`](../boards/arduino-uno-q) is the STM32U585 on
+the Arduino UNO Q, an ARM Cortex-M33, written as `lm3s6965evb` below
+is: a header on the chip's registers, `print` through the board. Its
+Linux half writes the program into the chip with its own OpenOCD,
+which is the board's `run` line. [`board-uno-q.md`](board-uno-q.md)
+has its pins and the steps.
+
 ## The same chip, on its own registers
 
 `boards/qemu-cortex-m3` leans on two things a real board may not
@@ -227,13 +246,52 @@ qemu-system-arm -M lm3s6965evb -nographic -semihosting -kernel hello.elf
   names.
 - **The clock is the SysTick timer**, and `sleep` puts the processor
   to sleep between its ticks.
-- **`serial(0, ...)` to `serial(2, ...)` are UART0 to UART2.**
+- **`serial(0, ...)` to `serial(2, ...)` are UART0 to UART2.** A port
+  the program opens keeps the bytes that come: the UART holds one byte,
+  and its receive interrupt, one for each, moves it into a ring of 256
+  that `has_byte` and `read_byte` read; once `serial(0, ...)` is open,
+  `input` reads UART0's ring too (decision 87.1,
+  [`serial.md`](serial.md#on-a-board)). The interrupt must come within
+  the time of a byte, 87 µs at 115,200 baud. The chip's interrupts
+  after the processor's sixteen are in a table of `board.h` that
+  `link.ld` puts after them, and only a program that opens a port has
+  it, its handlers and its rings: a blink's flash is what it was, byte
+  for byte. A program with a port pays about 500 bytes of flash (a
+  thousand if it calls `input` too) and 816 of RAM.
+- **`i2c(0, ...)` is I2C0 and `spi(0, ...)` is SSI0** ([`i2c.md`](i2c.md),
+  [`spi.md`](spi.md)).
 - **`print` goes out of UART0, and the header does it**: the line
   `#define ZENO_BOARD_PRINTS` and four functions (decision 52). A
   warning and the message of an error go to the debugger, and so does
   the end of the program. There is no `printf`, no stream and no
   `exit` anywhere in the program, and `startup.c` has no `system.c`
   beside it.
+
+Its pins, as a program names them:
+
+| `pin(n)` | Is | On the evaluation board, and in QEMU |
+|---|---|---|
+| 0 to 7 | PA0 to PA7 | PA0, PA1: UART0, which `print` uses. PA2, PA4, PA5: SSI0's clock, data in and data out once `spi(0, ...)` is opened. `pin(3)`, PA3: the display's select on the evaluation board |
+| 8 to 15 | PB0 to PB7 | PB2, PB3: I2C0's clock and data once `i2c(0, ...)` is opened. PB5 has no number: 13 is the LED |
+| 16 to 23 | PC0 to PC7 | `pin(23)`, PC7: the display's line for data (high) or a command (low) |
+| 24 to 31 | PD0 to PD7 | `pin(24)`, PD0: the SD card's select. In QEMU it also chooses the display: while it is high, the display listens and the card does not |
+| 32 to 39 | PE0 to PE7 | |
+| 40 to 47 | PF0 to PF7 | PF0: the LED |
+| 48 to 55 | PG0 to PG7 | |
+| 13, as `led` | PF0 | the LED: every board has `pin(13)` as its LED, and this one moves it to where the LED is |
+
+`pin(n)` is bit `n % 8` of port `n / 8`, port A being 0.
+
+[`examples/display/`](../examples/display/) draws on the board's small
+screen (an SSD0323 of 128 by 64 points, on SSI0). `tools/board.py`
+runs it in QEMU, waits for the line `drawn`, asks QEMU for a picture of
+the screen and holds it to `examples/display/screen.expected`.
+
+[`examples/logger/`](../examples/logger/) puts four devices on the
+board at once (a TMP105 and a DS1338 on I2C, an SD card and the screen
+on SSI0) and `tools/board.py` checks what it logs ([`logger.md`](logger.md)).
+[`examples/fat/`](../examples/fat/) reads and writes a FAT16 volume on
+the SD card, and `tools/board.py` reads the image back ([`fat.md`](fat.md)).
 
 QEMU emulates those registers, so the program runs with no hardware,
 and that is the only place this folder has run. **It has never run on
@@ -327,6 +385,25 @@ name, and a serial port has no end: a program that reads what is
 typed until there is no more waits there for ever. Zeno does not
 refuse such a program. `files.read` raises its `FileError`, as for a
 file that is not there.
+
+That holds where the board's own C answers the C library's `_open`,
+as `boards/qemu-cortex-m3/system.c` does (no file, every time). A board
+with nothing under it, as `boards/lm3s6965evb`, stops the build at the
+linker when the program calls `files`, and the build used to say that
+was a bug in Zeno. Its `zeno.board` says so instead:
+
+```text
+lacks "files"
+```
+
+and when the link stops and the program imports `files`, the build
+says, after the linker's words: "this board has nothing under `files`,
+which is why the link stopped: line 39 of
+`boards/lm3s6965evb/zeno.board` says the board lacks it". A program
+that imports `files` and never calls it, or calls it only in a function
+nothing calls, builds and runs as before: the linker drops what is
+never reached. Only the linker knows which it is, so nothing is said
+before it, and `zeno check --board` says nothing of it.
 
 A board that prints by itself (`ZENO_BOARD_PRINTS`) has no `printf`
 and no `exit` under the program, and no `snprintf` under a float.

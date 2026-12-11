@@ -503,6 +503,8 @@ impl Loader<'_> {
         // own that the program's first file has given another meaning.
         let mut by_function: HashMap<String, Names> = HashMap::new();
         let mut by_part: HashMap<String, Names> = HashMap::new();
+        // Does a file of the program spell `i2c`, and does one spell `spi`?
+        let mut spelt = (false, false, false);
         for (number, unit) in units.iter_mut().enumerate() {
             let Some(unit) = unit else { continue };
             let is_part = self.parts.contains_key(&number);
@@ -519,6 +521,10 @@ impl Loader<'_> {
                         // A class is joined only if it is reached, as a
                         // function is: `files.Reader` (decision 59.6).
                         StmtKind::Class(class) => drop(by_function.insert(class.name.clone(), names)),
+                        // So is a value kept at the top of the part, by
+                        // the functions that use it: the bench's devices
+                        // are in no program that has no bus (decision 81.3).
+                        StmtKind::Let { name, .. } => drop(by_function.insert(name.clone(), names)),
                         _ => by_part.entry(unit.module.clone()).or_default().add(names),
                     }
                 }
@@ -540,6 +546,37 @@ impl Loader<'_> {
             let tasks = unit.program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.task));
             if !is_part && tasks {
                 named.extend(["tasks.steps", "tasks.waited", "tasks.holds", "tasks.asks", "tasks.over"].map(String::from));
+            }
+            // A call of an I2C bus is made the bench's where the bench
+            // is in use, and `bench.reset()` with it (decision 81.3): a
+            // file that spells `i2c` may have one. Where the bench is not
+            // joined these name nothing.
+            if !is_part && self.files[number].source.contains("i2c") {
+                named.extend(
+                    ["bench.i2c_write", "bench.i2c_read", "bench.i2c_write_read", "bench.i2c_answers", "bench.i2c_reset"]
+                        .map(String::from),
+                );
+                spelt.0 = true;
+            }
+            // So is a call of an SPI bus (decision 82.3).
+            if !is_part && self.files[number].source.contains("spi") {
+                named.extend(["bench.spi_transfer", "bench.spi_write", "bench.spi_read", "bench.spi_reset"].map(String::from));
+                spelt.1 = true;
+            }
+            // So is a call of a serial port (decision 86.2).
+            if !is_part && self.files[number].source.contains("serial") {
+                named.extend(
+                    [
+                        "bench.serial_write",
+                        "bench.serial_write_bytes",
+                        "bench.serial_read_byte",
+                        "bench.serial_has_byte",
+                        "bench.serial_ended",
+                        "bench.serial_reset",
+                    ]
+                    .map(String::from),
+                );
+                spelt.2 = true;
             }
             errors.extend(renamer.errors);
             // The imports of files have done their work. So has the
@@ -581,6 +618,17 @@ impl Loader<'_> {
             .filter(|(number, _)| self.parts.contains_key(number))
             .filter_map(|(_, unit)| unit.as_ref().map(|unit| unit.module.clone()))
             .collect();
+        // With both buses, `bench.reset()` takes the devices of both off.
+        if spelt.0 && spelt.1 {
+            named.push("bench.buses_reset".to_string());
+        }
+        // And with a serial port, the devices and the ports.
+        match spelt {
+            (true, false, true) => named.push("bench.i2c_serial_reset".to_string()),
+            (false, true, true) => named.push("bench.spi_serial_reset".to_string()),
+            (true, true, true) => named.push("bench.buses_serial_reset".to_string()),
+            _ => {}
+        }
         let mut reached: HashSet<String> = HashSet::new();
         let mut parts_in: HashSet<String> = HashSet::new();
         let mut meanings: Vec<(String, String)> = Vec::new();
@@ -619,6 +667,7 @@ impl Loader<'_> {
             unit.program.statements.retain(|statement| match &statement.kind {
                 StmtKind::Function(function) => reached.contains(&function.name),
                 StmtKind::Class(class) => reached.contains(&class.name),
+                StmtKind::Let { name, .. } => reached.contains(name),
                 _ => is_in,
             });
         }
@@ -2025,6 +2074,18 @@ mod tests {
     }
 
     #[test]
+    fn a_bench_is_refused_for_a_board_and_another_language() {
+        // At the program's own `import bench`, not inside the part (78.5).
+        let program = load("print(1)\nimport bench\nbench.high(2)\n").program.expect("the program is joined");
+        for refused in [crate::library::refused_on_a_board(&program), crate::library::refused_for_a_target(&program)] {
+            let refused = refused.expect("refused");
+            assert_eq!((refused.span.file(), refused.span.line_in_file()), (0, 2));
+        }
+        let other = load("import tasks\ntasks.run()\n").program.unwrap();
+        assert!(crate::library::refused_on_a_board(&other).is_none() && crate::library::refused_for_a_target(&other).is_none());
+    }
+
+    #[test]
     fn the_parts_are_what_library_rs_says_they_are() {
         for part in crate::library::PARTS {
             let tokens = crate::lexer::lex(part.source).unwrap_or_else(|errors| panic!("{}: {}", part.path, errors[0].message));
@@ -2226,7 +2287,7 @@ mod tests {
         assert_eq!(
             error("import shapes\nimport drivers.uart\nimport shapes\n"),
             "there is no module `shapes`. `import shapes` reads the file `shapes.zeno`, and there is no such file. \
-             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `order`"
+             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench` and `order`"
         );
         assert_eq!(load("import shapes\nimport shapes\nfrom shapes import x\n").program.unwrap_err().len(), 1);
         assert_eq!(
@@ -2239,7 +2300,7 @@ mod tests {
             "`import shapes` goes at the top of the file, not inside a function or a block. \
              Only a module that comes with Zeno, such as `math`, can be imported in here"
         );
-        assert_eq!(error("import maths\n"), "there is no module `maths`. `import maths` reads the file `maths.zeno`, and there is no such file. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `order`");
+        assert_eq!(error("import maths\n"), "there is no module `maths`. `import maths` reads the file `maths.zeno`, and there is no such file. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench` and `order`");
         assert_eq!(
             error("import test\n"),
             "`test.zeno` is the file the program starts in, and no file imports that one. \
@@ -2476,7 +2537,7 @@ mod tests {
         assert_eq!(
             needs("import filters\nimport control\n", "==> control.zeno\nlet x = 1\n==> lib/filters.zeno\nimport control\n"),
             "there is no module `control`. `import control` reads the file `lib/control.zeno`, and there is no such file. \
-             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks` and `order`"
+             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench` and `order`"
         );
         // A file is one module, and a module is one file.
         assert_eq!(

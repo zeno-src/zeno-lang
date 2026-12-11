@@ -1,0 +1,7 @@
+# The logger uses the drivers of three other examples, each a package
+# of its own folder (decision 84.5).
+package logger
+
+needs card in "../card"
+needs display in "../display"
+needs thermometer in "../thermometer"

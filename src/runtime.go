@@ -292,6 +292,31 @@ func Zb_u64(args []ZV, line int) ZV {
 }
 
 // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+// `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+// where `files.read` would say they are not text (84.3).
+func Zb_str__from_bytes(args []ZV, line int) ZV {
+	zArity("str.from_bytes", args, 1, 1, line)
+	items, ok := args[0].(*ZList)
+	if !ok {
+		zWrongType("str.from_bytes", "a list[u8]", args[0], line)
+	}
+	data := make([]byte, len(items.items))
+	for i, item := range items.items {
+		n, ok := item.(int64)
+		if !ok {
+			zWrongType("str.from_bytes", "a list[u8]", item, line)
+		}
+		if n < 0 || n > 255 {
+			zRaise("ValueError", strconv.FormatInt(n, 10)+" is not a byte: a byte is a number from 0 to 255", line)
+		}
+		data[i] = byte(n)
+	}
+	if !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+		return nil
+	}
+	return string(data)
+}
+
 func Zb_u64__of(args []ZV, line int) ZV {
 	zArity("u64.wrap", args, 1, 1, line)
 	switch v := args[0].(type) {
@@ -697,7 +722,7 @@ var zUnits = map[string]zUnit{
 	"Hz": {"frequency", 1}, "kHz": {"frequency", 1e3}, "MHz": {"frequency", 1e6},
 	"uV": {"voltage", 1}, "mV": {"voltage", 1e3}, "V": {"voltage", 1e6}, "kV": {"voltage", 1e9},
 	"uA": {"current", 1}, "mA": {"current", 1e3}, "A": {"current", 1e6},
-	"ohm": {"resistance", 1}, "kohm": {"resistance", 1e3}, "Mohm": {"resistance", 1e6},
+	"mohm": {"resistance", 1e-3}, "ohm": {"resistance", 1}, "kohm": {"resistance", 1e3}, "Mohm": {"resistance", 1e6},
 	"mW": {"power", 1}, "W": {"power", 1e3}, "kW": {"power", 1e6},
 	"J": {"energy", 1}, "Wh": {"energy", 3600}, "kWh": {"energy", 3600e3},
 	"degC": {"temperature in Celsius", 1}, "K": {"temperature in kelvin", 1},
@@ -2195,8 +2220,8 @@ func zSlice(args []ZV, length int, what string, line int) (int, int) {
 	return int(from), int(to)
 }
 
-var zStrMethods = []string{"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"}
-var zListMethods = []string{"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"}
+var zStrMethods = []string{"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"}
+var zListMethods = []string{"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"}
 var zDictMethods = []string{"get", "pop", "keys", "values", "clear"}
 
 func zHasMethod(v ZV, name string) bool {
@@ -2302,6 +2327,14 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			}
 			c, _ := utf8.DecodeRuneInString(s)
 			return int64(c)
+		// The text as UTF-8, a new list of bytes (84.3).
+		case "bytes":
+			zArity(name, args, 0, 0, line)
+			out := make([]ZV, len(s))
+			for i := 0; i < len(s); i++ {
+				out[i] = int64(s[i])
+			}
+			return &ZList{out}
 		}
 		Zfatal("a str has no method `"+name+"`", line)
 	case *ZDict:
@@ -2373,6 +2406,16 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			l.items = append(l.items, nil)
 			copy(l.items[at+1:], l.items[at:])
 			l.items[at] = args[1]
+			return nil
+		case "put":
+			// The items of a list over these, from a position (85.1).
+			zArity(name, args, 2, 2, line)
+			at := zWhole(name, args[0], line)
+			ys := append([]ZV(nil), args[1].(*ZList).items...)
+			if at < 0 || at > int64(len(l.items)) || int64(len(ys)) > int64(len(l.items))-at {
+				zRaise("IndexError", "put "+strconv.FormatInt(at, 10)+" to "+strconv.FormatInt(at+int64(len(ys)), 10)+" is out of range for a list of length "+strconv.Itoa(len(l.items)), line)
+			}
+			copy(l.items[at:], ys)
 			return nil
 		case "reverse":
 			zArity(name, args, 0, 0, line)
@@ -3731,7 +3774,7 @@ var zBuiltins map[string]func([]ZV, int) ZV
 func init() {
 	zBuiltins = map[string]func([]ZV, int) ZV{
 		"print": Zb_print, "input": Zb_input, "len": Zb_len, "range": Zb_range, "int": Zb_int,
-		"float": Zb_float, "f32": Zb_f32, "u64": Zb_u64, "u64..of": Zb_u64__of, "u64..add": Zb_u64__add, "u64..sub": Zb_u64__sub, "u64..mul": Zb_u64__mul, "u64..shl": Zb_u64__shl, "str": Zb_str, "abs": Zb_abs, "min": Zb_min, "max": Zb_max, "sum": Zb_sum,
+		"float": Zb_float, "f32": Zb_f32, "u64": Zb_u64, "u64..of": Zb_u64__of, "str..from_bytes": Zb_str__from_bytes, "u64..add": Zb_u64__add, "u64..sub": Zb_u64__sub, "u64..mul": Zb_u64__mul, "u64..shl": Zb_u64__shl, "str": Zb_str, "abs": Zb_abs, "min": Zb_min, "max": Zb_max, "sum": Zb_sum,
 		"char": Zb_char, "allocate": Zb_allocate, "free": Zb_free,
 		"math.sqrt": Zb_math_sqrt, "math.floor": Zb_math_floor, "math.ceil": Zb_math_ceil,
 		"math.round": Zb_math_round, "math.sin": Zb_math_sin, "math.cos": Zb_math_cos,

@@ -183,9 +183,19 @@ pub struct Made {
     pub functions: Vec<Stmt>,
 }
 
+/// Which of the readers and writers at a position (85.3) a program calls:
+/// each is made only where one is.
+#[derive(Clone, Copy, Default)]
+pub struct At {
+    /// `X.from_bytes(bytes, at = n)`.
+    pub reads: bool,
+    /// `x.set_bytes(bytes, at = n)`.
+    pub sets: bool,
+}
+
 /// What is written for `layout`, and the layouts of the classes inside
 /// it by name (for their sizes). `span` is where the class is written.
-pub fn made(layout: &Layout, span: Span) -> Made {
+pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
     let mut names = Names { pairs: Vec::new() };
     let class = names.of(&layout.name);
     let put = names.of(&format!("{}..put", layout.name));
@@ -264,7 +274,7 @@ pub fn made(layout: &Layout, span: Span) -> Made {
 
     // ---- at: the object whose bytes begin at `at` in `b`. The caller
     // knows there are enough.
-    let _ = writeln!(text, "function {at}(b: list[u8], at: int) -> {class} {{");
+    let _ = writeln!(text, "function {at}(b: read_only[u8], at: int) -> {class} {{");
     let mut made_fields = Vec::new();
     for (index, (name, part)) in layout.fields.iter().enumerate() {
         let local = format!("v{index}");
@@ -322,8 +332,43 @@ pub fn made(layout: &Layout, span: Span) -> Made {
     // ---- from_bytes: an object, or none for a list of another length.
     let _ = writeln!(
         text,
-        "function {from_bytes}(b: list[u8]) -> {class} or none {{\n    if len(b) != {size} {{\n        return none\n    }}\n    return {at}(b, 0)\n}}"
+        "function {from_bytes}(bytes: read_only[u8]) -> {class} or none {{\n    if len(bytes) != {size} {{\n        return none\n    }}\n    return {at}(bytes, 0)\n}}"
     );
+
+    // ---- from the middle of a list (85.3): `X.from_bytes(bytes, at = n)`
+    // is a call of this, made only for a program that writes one, so
+    // that every other program is what it was. Its name has the dots no
+    // program can write.
+    if wanted.reads {
+        let from_bytes_at = names.of(&format!("{}..from_bytes_at", layout.name));
+        let _ = writeln!(
+            text,
+            "function {from_bytes_at}(bytes: read_only[u8], start: int) -> {class} or none {{\n    if start < 0 or start > len(bytes) - {size} {{\n        return none\n    }}\n    return {at}(bytes, start)\n}}"
+        );
+    }
+    // `x.set_bytes(bytes, at = n)`: the same bytes written into the
+    // object where it is, field by field, as `set_bytes` writes them.
+    if wanted.sets {
+        let set_bytes_at = names.of(&format!("{}..set_bytes_at", layout.name));
+        let _ = writeln!(
+            text,
+            "function {set_bytes_at}(x: {class}, bytes: read_only[u8], start: int) -> bool {{\n    if start < 0 or start > len(bytes) - {size} {{\n        return false\n    }}\n    let v = {at}(bytes, start)"
+        );
+        for (name, part) in &layout.fields {
+            match part {
+                Part::Bytes(_) => {
+                    let _ = writeln!(text, "    x.{name}.put(0, v.{name})");
+                }
+                Part::Class(..) => {
+                    let _ = writeln!(text, "    x.{name}.set_bytes(v.{name}.bytes())");
+                }
+                _ => {
+                    let _ = writeln!(text, "    x.{name} = v.{name}");
+                }
+            }
+        }
+        let _ = writeln!(text, "    return true\n}}");
+    }
 
     // ---- number and from_number, for 8, 16, 32 or 64 bits.
     let number_type = layout.number_type();
@@ -333,6 +378,34 @@ pub fn made(layout: &Layout, span: Span) -> Made {
         methods,
         "    function bytes(self) -> list[u8] {{\n        var out: list[u8] = [0] * {size}\n        {put}(self, out, 0)\n        return out\n    }}"
     );
+    // ---- set_bytes: the bytes written into the object where it is, made
+    // only for a program that calls a `set_bytes` (decision 79.3), so
+    // that every other program is what it was. The bytes are read by
+    // `at`, as `from_bytes` reads them, and each field is set from what
+    // it read: a list item by item, a packed class inside through its
+    // own `set_bytes`.
+    if set_bytes {
+        let _ = writeln!(
+            methods,
+            "    function set_bytes(self, bytes: read_only[u8]) -> bool {{\n        if len(bytes) != {size} {{\n            return false\n        }}\n        let v = {at}(bytes, 0)"
+        );
+        for (name, part) in &layout.fields {
+            match part {
+                Part::Bytes(count) => {
+                    for k in 0..*count {
+                        let _ = writeln!(methods, "        self.{name}[{k}] = v.{name}[{k}]");
+                    }
+                }
+                Part::Class(..) => {
+                    let _ = writeln!(methods, "        self.{name}.set_bytes(v.{name}.bytes())");
+                }
+                _ => {
+                    let _ = writeln!(methods, "        self.{name} = v.{name}");
+                }
+            }
+        }
+        let _ = writeln!(methods, "        return true\n    }}");
+    }
     if let Some(number) = number_type {
         let wide = number == "u64";
         let _ = writeln!(methods, "    function number(self) -> {number} {{");

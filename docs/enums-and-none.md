@@ -105,7 +105,23 @@ usable.
 | The enum | A value of it | In a build with no collector |
 |---|---|---|
 | no case carries anything (`Mode`) | one of a few fixed values | copied freely |
-| some case carries something (`Command`) | a block, or a fixed value for a bare case | one owner, which frees it |
+| its cases carry only numbers, `bool`, quantities and such enums (`Step`) | a tag and its numbers | copied freely |
+| some case carries something else (`Command`) | a block, or a fixed value for a bare case | one owner, which frees it |
+
+An enum such as
+
+```zeno
+enum Step {
+    Idle
+    Moving(to: int, speed: float)
+}
+```
+
+is copied like a number too, since 0.17.0: a function can give a
+variable at the top of the file a new `Step`, and a task keeps one
+across `wait`. In a list or a dict each value is kept in a small box
+of the list's own, as a number that may be `none` is, and a case that
+carries nothing takes no box.
 
 A case owns what it carries. `Say(line)` keeps its own copy of the
 text. `Blink(pins)` is given the list, and frees it when the command

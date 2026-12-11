@@ -227,6 +227,20 @@ final class Z {
         self::wrongType("u64", "a whole number", $v, $line);
     }
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
+    // where `files.read` would say they are not text (84.3).
+    static function b_str__from_bytes(array $args, int $line) {
+        self::arity("str.from_bytes", $args, 1, 1, $line);
+        $items = $args[0];
+        if (!($items instanceof ZList)) self::wrongType("str.from_bytes", "a list[u8]", $items, $line);
+        foreach ($items->v as $n) {
+            if (!is_int($n)) self::wrongType("str.from_bytes", "a list[u8]", $n, $line);
+            if ($n < 0 || $n > 255) self::raise_("ValueError", $n . " is not a byte: a byte is a number from 0 to 255", $line);
+        }
+        $s = count($items->v) === 0 ? "" : pack("C*", ...$items->v);
+        if (preg_match('//u', $s) !== 1 || strpos($s, "\0") !== false) return null;
+        return $s;
+    }
     static function b_u64__of(array $args, int $line) {
         self::arity("u64.wrap", $args, 1, 1, $line);
         $v = $args[0];
@@ -495,7 +509,7 @@ final class Z {
         "Hz" => ["frequency", 1.0], "kHz" => ["frequency", 1e3], "MHz" => ["frequency", 1e6],
         "uV" => ["voltage", 1.0], "mV" => ["voltage", 1e3], "V" => ["voltage", 1e6], "kV" => ["voltage", 1e9],
         "uA" => ["current", 1.0], "mA" => ["current", 1e3], "A" => ["current", 1e6],
-        "ohm" => ["resistance", 1.0], "kohm" => ["resistance", 1e3], "Mohm" => ["resistance", 1e6],
+        "mohm" => ["resistance", 1e-3], "ohm" => ["resistance", 1.0], "kohm" => ["resistance", 1e3], "Mohm" => ["resistance", 1e6],
         "mW" => ["power", 1.0], "W" => ["power", 1e3], "kW" => ["power", 1e6],
         "J" => ["energy", 1.0], "Wh" => ["energy", 3600.0], "kWh" => ["energy", 3600e3],
         "degC" => ["temperature in Celsius", 1.0], "K" => ["temperature in kelvin", 1.0],
@@ -1298,8 +1312,8 @@ final class Z {
         return [$from, $to];
     }
 
-    const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code"];
-    const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join"];
+    const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
+    const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
     const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
     static function hasMethod($v, string $name): bool {
         if (is_string($v)) return in_array($name, self::STR_METHODS, true);
@@ -1387,6 +1401,11 @@ final class Z {
                     if ($count !== 1) self::raise_("ValueError", "`code` needs a str of exactly one character, and this one has " . $count, $line);
                     return self::codeOf($s);
                 }
+                // The text as UTF-8, a new list of bytes (84.3).
+                case "bytes": {
+                    self::arity($name, $args, 0, 0, $line);
+                    return new ZList($s === "" ? [] : array_values(unpack("C*", $s)));
+                }
             }
             self::fatal("a str has no method `" . $name . "`", $line);
         }
@@ -1430,6 +1449,15 @@ final class Z {
                     $at = self::whole($name, $args[0], $line);
                     if ($at < 0 || $at > count($xs->v)) self::raise_("IndexError", "cannot insert at " . $at . " in a list of length " . count($xs->v), $line);
                     array_splice($xs->v, $at, 0, [$args[1]]);
+                    return null;
+                }
+                case "put": {
+                    // The items of a list over these, from a position (85.1).
+                    self::arity($name, $args, 2, 2, $line);
+                    $at = self::whole($name, $args[0], $line);
+                    $ys = $args[1]->v;
+                    if ($at < 0 || $at + count($ys) > count($xs->v)) self::raise_("IndexError", "put " . $at . " to " . ($at + count($ys)) . " is out of range for a list of length " . count($xs->v), $line);
+                    foreach ($ys as $i => $y) $xs->v[$at + $i] = $y;
                     return null;
                 }
                 case "reverse": self::arity($name, $args, 0, 0, $line); $xs->v = array_reverse($xs->v); return null;
