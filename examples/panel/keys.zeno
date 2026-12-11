@@ -1,0 +1,59 @@
+# The five buttons of the LM3S6965 evaluation board. Each joins its pin
+# to ground while it is pressed. The board counts the falling edges, so
+# a press that comes and goes while the screen is drawn is not lost. A
+# button bounces: edges within 30 ms of a press are the same press. A
+# button held down gives its press again and again after half a second.
+import time
+from board import falling, input_pin, pull_up
+
+enum Key {
+    up
+    down
+    left
+    right
+    select
+}
+
+class Button {
+    key: Key
+    pin: InputPin
+    edges: Interrupt
+    # When its last press was taken, and when it next repeats.
+    at: ms
+    again: ms
+    held: bool
+}
+
+let quiet = 30 ms
+let first_repeat = 500 ms
+let next_repeat = 100 ms
+
+function button(key: Key, number: int) -> Button {
+    let pin = input_pin(number, pull_up)
+    return Button(key=key, pin=pin, edges=pin.interrupt(falling), at=time.now() - quiet, again=time.now(), held=false)
+}
+
+# Up, down, left and right are PE0 to PE3, and select is PF1.
+let buttons = [button(Key.up, 32), button(Key.down, 33), button(Key.left, 34), button(Key.right, 35), button(Key.select, 41)]
+
+# The keys pressed since this was last asked, in the order of the
+# buttons. Ask every 10 ms or so.
+function pressed() -> list[Key] {
+    var keys: list[Key] = []
+    let now = time.now()
+    for one in buttons {
+        let came = one.edges.edges()
+        if came > 0 and now - one.at >= quiet {
+            keys.append(one.key)
+            one.at = now
+            one.again = now + first_repeat
+            one.held = true
+        } else if one.held and one.pin.is_high() {
+            one.held = false
+        } else if one.held and now >= one.again {
+            keys.append(one.key)
+            one.again = now + next_repeat
+        }
+    }
+    return keys
+}

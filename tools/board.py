@@ -52,6 +52,11 @@ DS1338 on the I2C bus, an SD card image and the display on SSI0, the
 temperature set over QMP while it runs. Its 24 lines, the card's blocks
 and SSI0's mode once it has drawn are held (decision 84.5).
 
+There too the panel (examples/panel/) is run with its buttons pressed
+over QMP (`input-send-event`; select is the key `ctrl`). Each press
+waits for the line the last one printed. Seven presses, then the screen
+is held to examples/panel/screen.expected; and two keys at once.
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -850,6 +855,73 @@ def clock_check(scratch, board):
     return None
 
 
+PANEL = targets.REPO / "examples" / "panel"
+# QEMU's five buttons of the board, by the keys it takes for them.
+PANEL_KEYS = {"up": "up", "down": "down", "left": "left", "right": "right", "select": "ctrl"}
+# What the panel prints, from the start, for each script: the keys pressed
+# once a line has come, and every line it prints. A program looks at its
+# buttons as time goes, and takes the edges of a button within 30 ms of
+# its last press for bounces, so a press comes at least 50 ms after the
+# one before; nothing else waits for a time.
+PANEL_SCRIPTS = {
+    "seven presses": ([("right",), ("down",), ("left",), ("up",), ("up",), ("right",), ("select",)],
+                      ["ready", "U 12.6 V", "at I", "I 3.1 A", "at U", "at L", "L 9", "kept U 12.6 V, I 3.1 A, L 9"]),
+    "two keys at once": ([("down", "right")], ["ready", "at I", "I 3.3 A"]),
+}
+
+
+def panel_run(binary, scratch, presses, wanted, picture=None):
+    """examples/panel on QEMU with these presses: (what at_end gave, printed, what went wrong)."""
+    def key(ask, name, down):
+        ask("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": PANEL_KEYS[name]}}}])
+
+    def each_line(ask, count):
+        if count == 1:
+            # QEMU's button lines read low until a button is first let
+            # go, and a real button reads high. So once the program says
+            # `ready`, each is pressed, which a low line does not change,
+            # and let go: an edge that rises, which the program does not
+            # count. (QEMU takes no key before the program runs.)
+            for name in PANEL_KEYS:
+                key(ask, name, True)
+                key(ask, name, False)
+        if 1 <= count <= len(presses):
+            time.sleep(0.05)
+            for name in presses[count - 1]:
+                key(ask, name, True)
+            for name in presses[count - 1]:
+                key(ask, name, False)
+
+    at_end = (lambda ask: ask("screendump", filename=str(picture))) if picture else None
+    return qemu_until(binary, scratch, [], wanted[-1], each_line=each_line, at_end=at_end)
+
+
+def panel_check(scratch):
+    """examples/panel on lm3s6965evb, its buttons pressed: None, or what is wrong."""
+    program = targets.Program("examples/panel", PANEL, "main.zeno")
+    binary, said = built(program, scratch / "panel", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    picture = scratch / "panel.ppm"
+    for name, (presses, wanted) in PANEL_SCRIPTS.items():
+        first = name == "seven presses"
+        answer, printed, why = panel_run(binary, scratch, presses, wanted, picture if first else None)
+        if why:
+            return f"{name}: {why}; it printed:\n{printed}"
+        if printed.split("\n")[:len(wanted)] != wanted:
+            return f"{name}: it should print:\n" + "\n".join(wanted) + "\nit printed:\n" + printed
+        if first:
+            if answer is None or "error" in answer:
+                return f"QEMU gave no picture of the panel: {answer}"
+            rows, why = screen_of(picture)
+            if rows is None:
+                return why
+            for number, (row, want) in enumerate(zip(rows, (PANEL / "screen.expected").read_text().split())):
+                if row != want:
+                    return f"row {number} of the panel's screen differs:\n  drawn  {row}\n  wanted {want}"
+    return None
+
+
 GUARD = targets.REPO / "examples" / "guard"
 # What examples/guard prints in its four lives (decision 88.4), with the
 # reports of its work left out: two begun in order, two by the watchdog.
@@ -1251,6 +1323,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the screen of examples/display\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/panel"):
+        why = panel_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the panel: examples/panel takes seven presses of QEMU's buttons and two at once, and its screen is screen.expected")
+        else:
+            failed_any = True
+            print("\n  FAILED the panel of examples/panel\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
     if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")

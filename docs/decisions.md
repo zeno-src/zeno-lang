@@ -25219,3 +25219,39 @@ refused outside an `assert` too; no program has asked for them.
 Test: `an_empty_list_is_compared_in_an_assert`, lists of int, str and
 an enum, passing and failing, in every build, through C and LLVM, and
 with no collector the other side made by a function, 0 blocks left.
+
+### 89.4 The example: `examples/panel/`
+
+The program of the plan, as it was tried with counted edges: `keys.zeno`
+(the five buttons, the bounces, the key held), `panel.zeno` (the three
+settings, their rows, what a key does, the storage), `main.zeno` (a look
+every 10 ms as a task) and `tests.zeno` on the bench. Its tests write
+`assert keys.pressed() == []` now that a built test takes it (89.3).
+
+- **The display's driver is not copied.** `zeno.package` says `needs
+  display in "../display"`, as `examples/logger` does: one driver, and
+  a mend to it reaches both.
+- **On a computer it waits for ever** for its first key, as the
+  display's program waits after drawing: nothing presses a button
+  under `zeno run`. `tools/release-check.sh` and the VM's test of every
+  example leave it out by name, as they leave out the display's.
+  Its tests press the buttons on the bench: a press with its bounces is
+  one key, a press while the program is away is kept, a key held comes
+  again after 500 ms and then every 100 ms.
+- **`tools/board.py` presses QEMU's buttons** over QMP
+  (`input-send-event`; select is `ctrl`). QEMU takes no key before the
+  program runs, and its button lines read low until a button is first
+  let go, where a real one reads high. So once the program says
+  `ready`, each button is pressed, which changes nothing on a low line,
+  and let go, an edge that rises, which is not counted. Then seven
+  presses, each once the line of the last has come and at least 50 ms
+  after it (more than the 30 ms of a bounce, and the program's clock is
+  QEMU's, which never runs behind the computer's), the lines held, and
+  the screen read back and held to `screen.expected`; and two keys sent
+  with nothing between, both counted, taken in the order of the
+  buttons. The scripts of the plan that are times (a press shorter
+  than a look; QEMU at the chip's speed; a key held) stay out of the
+  tool: the key held is in the tests, on the bench's clock.
+- Pages: [`panel.md`](panel.md); `interrupts.md`, `board.md` and
+  `board-build.md` say the LM3S6965 board counts edges and what checks
+  it; the head of `board.h` says what the board has not.

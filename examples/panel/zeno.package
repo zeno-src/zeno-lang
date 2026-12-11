@@ -1,0 +1,5 @@
+# The panel draws with the display's driver of examples/display, a
+# package of its own folder (decision 84.5).
+package panel
+
+needs display in "../display"
