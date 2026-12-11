@@ -95,7 +95,7 @@
 <header class="bar">
   <button class="menu" aria-label="Contents" onclick="document.body.classList.toggle('open')">☰</button>
   <a class="brand" href="index.html">The Zeno Book</a>
-  <span class="version">Zeno 0.15</span>
+  <span class="version">Zeno 0.28</span>
   <a class="site" href="https://zeno-lang.org">zeno-lang.org</a>
 </header>
 <div class="layout">
@@ -278,14 +278,15 @@ the loop ended</code></pre>
 <p><code>tasks.every(period, do)</code> calls <code>do</code> that
 often, the first time one period from now.
 <code>tasks.after(delay, do)</code> calls it once. The time has a unit
-and comes first, as in <code>sleep</code>. <code>tasks.current()</code>
-is the task that is running, and <code>stop()</code> keeps it from being
-called again. <code>tasks.run()</code> returns when
-<code>tasks.stop()</code> is called, or when no task is left that can
-ever be due, as here. Each pass of the loop goes through the tasks in
-the order they were made, and calls each one that is due.
-<code>hello</code> was made first and is due at once, so it comes first
-however slow the machine is.</p>
+and comes first, as in <code>sleep</code>, and any unit of time will do:
+<code>tasks.every(1 s, blink)</code>, or <code>wait 250 us</code> in a
+task function (new in 0.16). <code>tasks.current()</code> is the task
+that is running, and <code>stop()</code> keeps it from being called
+again. <code>tasks.run()</code> returns when <code>tasks.stop()</code>
+is called, or when no task is left that can ever be due, as here. Each
+pass of the loop goes through the tasks in the order they were made, and
+calls each one that is due. <code>hello</code> was made first and is due
+at once, so it comes first however slow the machine is.</p>
 <h3 class="unnumbered" id="queues-between-tasks"><span
 class="number">35.2</span> Queues between tasks</h3>
 <p>A task that measures and a task that shows what was measured run at
@@ -514,8 +515,40 @@ data-reference="ch-board">1</a>). (Decisions 73.1 to 73.5.)</p>
 <code>0 ms</code>, <code>tasks.current()</code> outside a task and
 <code>tasks.run()</code> inside one have no meaning, and end the program
 with a message that says what was asked.</p>
+<h3 class="unnumbered" id="a-port-served-by-tasks"><span
+class="number">35.6</span> A port served by tasks</h3>
+<p>The commonest firmware there is reads bytes from a serial port, cuts
+a frame out of them and answers it, while other work goes on. Two task
+functions do it, sharing the frame being received:</p>
+<div class="sourceCode" id="cb10" data-language="Zeno"
+style="zenostyle"><pre class="sourceCode Zeno"><code class="sourceCode zeno"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>task <span class="kw">function</span> listen() {</span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">while</span> <span class="cn">true</span> {</span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>        wait until port.has_byte()</span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a>        <span class="kw">let</span> byte = port.read_byte()</span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>        <span class="kw">if</span> byte <span class="kw">is</span> <span class="kw">not</span> <span class="cn">none</span> {</span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a>            frame.append(byte)</span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a>            last_byte = time.now()</span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a>        }</span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-12"><a href="#cb10-12" aria-hidden="true" tabindex="-1"></a>task <span class="kw">function</span> frames() {</span>
+<span id="cb10-13"><a href="#cb10-13" aria-hidden="true" tabindex="-1"></a>    <span class="kw">while</span> <span class="cn">true</span> {</span>
+<span id="cb10-14"><a href="#cb10-14" aria-hidden="true" tabindex="-1"></a>        wait until len(frame) &gt; <span class="dv">0</span> <span class="kw">and</span> time.now() - last_byte &gt; <span class="dv">2</span> ms</span>
+<span id="cb10-15"><a href="#cb10-15" aria-hidden="true" tabindex="-1"></a>        serve(frame.slice(<span class="dv">0</span>, len(frame)))</span>
+<span id="cb10-16"><a href="#cb10-16" aria-hidden="true" tabindex="-1"></a>        frame.clear()</span>
+<span id="cb10-17"><a href="#cb10-17" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb10-18"><a href="#cb10-18" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<p><code>has_byte()</code> never waits, on a board or on a computer (new
+in 0.16), so <code>frames</code> has its turns between the bytes and
+sees the silence that ends a frame. On a computer the port is the
+terminal, so the same program answers a file of frames piped in:
+<code>zeno run slave.zeno &lt; frames.bin</code>. The whole of it, a
+Modbus RTU slave with a packed class for each frame and the check
+written in Zeno, is <code>examples/modbus_slave.zeno</code>, and
+<code>docs/modbus.md</code> walks through it.</p>
 <h3 class="unnumbered" id="where-it-runs"><span
-class="number">35.6</span> Where it runs</h3>
+class="number">35.7</span> Where it runs</h3>
 <p>Everywhere a program runs: <code>zeno run</code>, every build of
 <code>zeno build</code>, a board, and every <code>--target</code> but a
 page, which has a loop of its own (<code>web.every</code>).
