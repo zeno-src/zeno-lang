@@ -29,7 +29,7 @@ to be built is in [`docs/missing.md`](docs/missing.md).
 - [**Zeno 0.8.0**](#zeno-080), 20 November 2026, 103 commits: several values, generic enums, and a block that puts back what it opened
 - [**Zeno 0.9.0**](#zeno-090), 8 December 2026, 27 commits: another language's code in a .zeno file, and zeno convert
 - [**Zeno 0.15.0**](#zeno-0150), 9 December 2026, 52 commits: the tools around a program, tasks, packed classes, and a strict command line
-- [**Unreleased**](#unreleased), on `main` now, 1 commit: what has come since 0.15.0
+- [**Unreleased**](#unreleased), on `main` now, 76 commits: firmware parts, the board's buses, the UNO Q, and the module order
 
 ## Zeno 0.1.0
 
@@ -939,12 +939,124 @@ know.
 
 ## Unreleased
 
-*Not in a release yet · 1 commit · 10 December 2026*
+*Not in a release yet · 76 commits · 9 to 11 December 2026*
 
-What is on `main` since 0.15.0 was released.
+Zeno 0.29.0 brings what was made for 0.16.0 to 0.28.0 as well, which
+were not released on their own. A program keeps bytes that outlast a
+reset, talks to devices over I2C and SPI, keeps constant tables in
+flash, reads and writes bytes at any place of a list, keeps the serial
+bytes that come, restarts the board, feeds a watchdog and counts a
+pin's edges. The bench plays the devices and the far end of a serial
+port in a test. The Arduino UNO Q is a board of its own, and the module
+`order` gives a heap and a search in a list in order.
 
 - [`cf1b7a1`](https://github.com/zeno-src/zeno-lang/commit/cf1b7a1708eb8c51f86d2c1c8261a795d0c71cc0) The Homebrew, pacman and winget recipes for 0.15.0, with its checksums.
 
+### 0.16.0 to 0.18.0: a serial program on a computer, enums as values, a bench
+
+*9 December 2026*
+
+- [`f10fe17`](https://github.com/zeno-src/zeno-lang/commit/f10fe17122fa1f7b5dc721a12a3516a53121c3d4) zeno run sends every byte of write_bytes as it is: 255 was written as EF BF BD; version 0.16.0 begins.
+- [`8bff41c`](https://github.com/zeno-src/zeno-lang/commit/8bff41c90bded3154d37efd04031491cb4665cf1) has_byte() does not wait on a computer either; tasks.every, tasks.after and wait take any unit of time; examples/modbus_slave; a list that cannot be kept says how to copy it.
+- [`c65ab5c`](https://github.com/zeno-src/zeno-lang/commit/c65ab5c6de6fb4b84f355837dc4b5fe31fb2ac15) The tests that the copy hint left stale say what the checker says now.
+- [`b24d79a`](https://github.com/zeno-src/zeno-lang/commit/b24d79a212d47522530aaa8dddc90c37d1899e50) A board for the Arduino UNO Q: its STM32U585, on its own pins, serial ports and clock.
+- [`f8c86eb`](https://github.com/zeno-src/zeno-lang/commit/f8c86eb37ca89795eeabc26a7a2f2d0c3452bbe8) State.Off is the case Off with no collector too; version 0.17.0 begins.
+- [`c2eec4a`](https://github.com/zeno-src/zeno-lang/commit/c2eec4a22fe18ed699f6fa0e1d192a074daca566) mohm, a thousandth of an ohm, everywhere; a name a module of Zeno's library has is named with its module.
+- [`9d836a7`](https://github.com/zeno-src/zeno-lang/commit/9d836a7b2f4955bcd3837c15093d5b469ddf8221) An enum whose cases carry only numbers is a value, copied like a number in every build.
+- [`bb03040`](https://github.com/zeno-src/zeno-lang/commit/bb0304023ff3ba2c498a6274ae6c3128f2dd6789) A case that carries a bool keeps its enum plain.
+- [`3279d39`](https://github.com/zeno-src/zeno-lang/commit/3279d39b53539d0a8aa07afed920e80d4b45bfcb) A bench for the simulated board: import bench, and examples/supply (0.18.0).
+- [`b7406f5`](https://github.com/zeno-src/zeno-lang/commit/b7406f5f85bdc50d495483760fe0799ce2644744) A wrong kind for a library parameter is said in words of its kind.
+
+### 0.19.0 to 0.22.0: bytes kept, and the board's buses
+
+*9 December 2026*
+
+- [`b2164bd`](https://github.com/zeno-src/zeno-lang/commit/b2164bda80d0c40cc5b31061cd7c1acb4e126d03) A value at the top of the file is changed whole: set_bytes, extend, and one error a name.
+- [`c7119af`](https://github.com/zeno-src/zeno-lang/commit/c7119afd8c6afd0e417d3450b94709d3bec20728) Bytes that outlast a reset: from board import storage.
+- [`b15b8c6`](https://github.com/zeno-src/zeno-lang/commit/b15b8c634b5e81c0c2793be8f94418f810b5f744) Storage: erase writes only what differs, and one error for a header without the count.
+- [`01f7b83`](https://github.com/zeno-src/zeno-lang/commit/01f7b831fb0abde7e941a5b8d77a341f7bab0d34) I2C: from board import i2c, the bench's devices, the LM3S6965's master, port.ended().
+- [`4bb5fab`](https://github.com/zeno-src/zeno-lang/commit/4bb5fabe45b5413dd36e2aa652b539cc97b240d2) SPI: from board import spi, the mode by name, the bench's devices, the LM3S6965's SSI0, an SD card example.
+
+### 0.23.0 to 0.25.0: tables, bytes in a call, text as bytes, put
+
+*10 December 2026*
+
+- [`e629f85`](https://github.com/zeno-src/zeno-lang/commit/e629f853c175a312076b6d9eb9b1287743f678db) Tables: const font: table[u8] = [...], read-only data in flash; long lists of known numbers built from data; a display example (0.23.0).
+- [`a348d19`](https://github.com/zeno-src/zeno-lang/commit/a348d19cd9d74f7bc19d2c5f363d188b033e1742) Tables: an item is worked out as zeno run does; one mistake, one message.
+- [`d26dd16`](https://github.com/zeno-src/zeno-lang/commit/d26dd16aa85f4899a2a5ff9c599231406bd650f2) Tables: an item that comes to infinity or not-a-number is written into C by its bits.
+- [`3ab4734`](https://github.com/zeno-src/zeno-lang/commit/3ab4734d4660f8fd3d4b79af4f2f8154191af791) Each REPL session in the tests has an empty input of its own.
+- [`a7f8e9b`](https://github.com/zeno-src/zeno-lang/commit/a7f8e9b47f8ec7e52374dd2440167f4cc1e48bf7) Bytes in a call: a list written out for a built-in's bytes is a list of its kind (0.24.0).
+- [`cc3857e`](https://github.com/zeno-src/zeno-lang/commit/cc3857e758f7d88742257dcbc8bfc777258af53c) An int seen to fit goes where an unsigned sized number is wanted.
+- [`607319b`](https://github.com/zeno-src/zeno-lang/commit/607319b2387f1e18b403032b7762a3a6ad0e27a5) A bus keeps its speed and mode: two values of one bus take turns.
+- [`7a7cd4e`](https://github.com/zeno-src/zeno-lang/commit/7a7cd4e6af1a4c85f49cdf024afa18e97ab56111) Text as bytes: text.bytes() and str.from_bytes(bytes), in every engine and target.
+- [`ee4b8c7`](https://github.com/zeno-src/zeno-lang/commit/ee4b8c785be3ff385aaa56974abf710e82ba10a7) examples/logger: a TMP105, a DS1338, an SD card and the display, checked on QEMU.
+- [`5ce064b`](https://github.com/zeno-src/zeno-lang/commit/5ce064bcd1b2a1a31acdb066127df59fa00b9ed5) str.from_bytes is offered after str., and the test of every runtime piece uses the two new ones.
+- [`de65e7b`](https://github.com/zeno-src/zeno-lang/commit/de65e7ba972f1fe5a28a6b375f08b2e8abfdadb9) tools/board.py: what QEMU says goes to a file.
+- [`dbb0e7f`](https://github.com/zeno-src/zeno-lang/commit/dbb0e7f72f94ea436f6afee1376e2a4af57e67c4) tools/board.py: what a program printed before QEMU ended is read before it is told.
+- [`bb31f0b`](https://github.com/zeno-src/zeno-lang/commit/bb31f0beb6371ee0b7573be402620be1af2e12f7) tools/board.py: a probe of the logger's four devices when its check fails.
+- [`f7042d8`](https://github.com/zeno-src/zeno-lang/commit/f7042d82d30df562d2c49329a76f0ad0bb900193) tools/board.py: the logger probe prints QEMU's I2C buses and its trace of the SD card.
+- [`c70902d`](https://github.com/zeno-src/zeno-lang/commit/c70902deb3ecd82702e37133451a2105b3478d0c) The board workflow runs on two kinds of Ubuntu; the logger check is left out on QEMU 10.2.1.
+- [`c4ee6d2`](https://github.com/zeno-src/zeno-lang/commit/c4ee6d236c8a83dc106d643980c7c471d6778d32) xs.put(at, ys) writes the items of one list over another's, in every engine, build and target (0.25.0).
+- [`bc357f1`](https://github.com/zeno-src/zeno-lang/commit/bc357f1f9001585f4923bf28140f6a60d059c21d) put is offered after the dot of a list.
+- [`148f315`](https://github.com/zeno-src/zeno-lang/commit/148f3159ce83e74a5495536c338347c38be9df48) One message for an item that does not fit.
+- [`c1422b4`](https://github.com/zeno-src/zeno-lang/commit/c1422b498abc4de575346a0a34e428ccacc6c849) X.from_bytes(bytes, at = n) and x.set_bytes(bytes, at = n).
+- [`cfda00e`](https://github.com/zeno-src/zeno-lang/commit/cfda00e14140b73b754f22d43366946f8642a920) Four messages name the way.
+- [`f530579`](https://github.com/zeno-src/zeno-lang/commit/f53057999291e245102e6f6fc79ded39efca0a48) examples/fat: a FAT16 volume over an interface Disk, checked on QEMU.
+- [`753a667`](https://github.com/zeno-src/zeno-lang/commit/753a66767a43431cb3e3b504b4ade3213e7a6df9) A list a call gives back, written into put, is lent and freed with no collector.
+
+### 0.26.0 to 0.28.0: the bench's serial port, keeping bytes, restart, a watchdog
+
+*10 to 11 December 2026*
+
+- [`852879a`](https://github.com/zeno-src/zeno-lang/commit/852879a7d0f5e1c074e18425ce6f620cd3d801ec) A test for none holds up to a branch's first wait.
+- [`9346049`](https://github.com/zeno-src/zeno-lang/commit/93460493071e8eb9c2e9494480880e446ca17ffd) The bench at the other end of a serial port: bench.serial_function and bench.serial_receive.
+- [`e58004a`](https://github.com/zeno-src/zeno-lang/commit/e58004a6bddc5ecb70d256a962d59d2148ca05fb) zeno check --board, and a board's file says which modules it lacks.
+- [`46865e1`](https://github.com/zeno-src/zeno-lang/commit/46865e19ae34c24dc12228303c668a107cc91047) examples/meter: a Modbus RTU master, with the meter on the bench and on QEMU.
+- [`9a7d73f`](https://github.com/zeno-src/zeno-lang/commit/9a7d73f0e368301326957127dd1be7cda9de48eb) A board's lacks speaks only when the link fails.
+- [`eb54453`](https://github.com/zeno-src/zeno-lang/commit/eb54453634174ef9c1ad710484a96182eabb53f7) The LM3S6965 board keeps the bytes that come.
+- [`e5c567a`](https://github.com/zeno-src/zeno-lang/commit/e5c567ae212ebfc84f6bfbc2a54c974ee2cad2b2) The LM3S6965's storage outlasts a restart.
+- [`2a3e3a6`](https://github.com/zeno-src/zeno-lang/commit/2a3e3a62486bd9a849edc81aa9389594fb8c1c04) restart(): the board starts again as from its reset pin.
+- [`a2b587e`](https://github.com/zeno-src/zeno-lang/commit/a2b587edeb7997dbccdd16dfe555f5b507656de2) examples/update: an update received over a serial port.
+- [`b393623`](https://github.com/zeno-src/zeno-lang/commit/b3936235aa92f94e5c1bc1caca84b52c17aad710) restart asks only the UARTs whose clock is on.
+- [`93e96db`](https://github.com/zeno-src/zeno-lang/commit/93e96dbd94e6940021f148cd84cf7078dfaf0860) The update check is left out on QEMU 10.2.1; a second-life check needs no chip.
+- [`460d418`](https://github.com/zeno-src/zeno-lang/commit/460d4184a9b60b82508f3c04ca8714c479554508) watchdog(time): the board's watchdog, started and fed.
+- [`77b34b9`](https://github.com/zeno-src/zeno-lang/commit/77b34b91a4579f082f1436abddd8edda83f18d6b) The simulated board's watchdog bites where it is not fed.
+- [`d450de5`](https://github.com/zeno-src/zeno-lang/commit/d450de516dcf4999e07da3895415917dfdb6573e) bench.watchdog_bites() counts the watchdog's bites.
+- [`e24389c`](https://github.com/zeno-src/zeno-lang/commit/e24389c2248bb5b9211a2ca7b372aad9ca41a746) examples/guard: a guard that must not hang.
+- [`e6146a5`](https://github.com/zeno-src/zeno-lang/commit/e6146a50e8f43ca36a66b36fb069c3c9a6e5eb89) A list a call makes, written to a port, a bus or the storage, is lent and freed with no collector.
+- [`881d693`](https://github.com/zeno-src/zeno-lang/commit/881d693c8b518f773301c4ad969acc9aea51a36d) The watchdog's ValueError says what was given.
+- [`44170e1`](https://github.com/zeno-src/zeno-lang/commit/44170e1a24c47dd8f749de9f9cbd26df31716fd0) After a bite that ended a test the watchdog's time begins again.
+- [`c00457a`](https://github.com/zeno-src/zeno-lang/commit/c00457a800e2b56cf7aed2ed6fab7b25d30cd3aa) The UNO Q's page says what its header has not yet.
+- [`040d7f9`](https://github.com/zeno-src/zeno-lang/commit/040d7f938a068f572862215e1b4d887d23fdf048) The VM's test of every example passes over a folder of programs for one board.
+- [`be4ba28`](https://github.com/zeno-src/zeno-lang/commit/be4ba288fd7b0246e6731a7b9c1f6832c0ef9d7e) Zeno 0.28.0: the notes, the book, the README, the packages and the install pages.
+- [`7484890`](https://github.com/zeno-src/zeno-lang/commit/74848905115cf2815681f3a14b669b667285db49) tools/refused.txt holds two hints, and the browser's build has no unused value.
+
+### 0.29.0: a clock that never steps back, counted edges, a front panel
+
+*11 December 2026*
+
+- [`af13548`](https://github.com/zeno-src/zeno-lang/commit/af13548b23b77deea386730d10ee80ed457b2a79) The clock of the two QEMU boards never steps back.
+- [`6637bdb`](https://github.com/zeno-src/zeno-lang/commit/6637bdbffe9c160d7aedf395ca827b841fc13ebd) A header that lacks storage, an I2C or an SPI bus gives one error under gcc 14 too.
+- [`4367d85`](https://github.com/zeno-src/zeno-lang/commit/4367d85b5ab5183de0c882e88b5705da425726d6) Two tests of tasks print in one order whatever order the turns came in.
+- [`21b2efd`](https://github.com/zeno-src/zeno-lang/commit/21b2efdedfde9b91c997695ffa32d8c489b03892) The LM3S6965 board counts a pin's edges.
+- [`644d1ce`](https://github.com/zeno-src/zeno-lang/commit/644d1ce26f93aa18deae2c5f31b05a383fcf38b0) A board that lacks an analog pin, a PWM pin or counted edges says so.
+- [`a043dfc`](https://github.com/zeno-src/zeno-lang/commit/a043dfce41bfc6d77b3a606522f551844b5859da) assert xs == [] in a built test.
+- [`ba1cf7b`](https://github.com/zeno-src/zeno-lang/commit/ba1cf7b4af6bfc0cc82201d8b9826de31d6f17a8) examples/panel: a supply's front panel on the LM3S6965 board's five buttons.
+- [`5a1a38f`](https://github.com/zeno-src/zeno-lang/commit/5a1a38f383ae4cd6094da20682d4255add88ea2d) Zeno 0.29.0: the notes, the book, the README, the packages and the install pages.
+- [`ac252da`](https://github.com/zeno-src/zeno-lang/commit/ac252dac8c3a41e566a038d0f4852a5d2814f9dd) docs/targets.md: the counts of the fifteen targets on 0.29.0.
+
+### The module order
+
+*10 to 11 December 2026*
+
+- [`0bffd5b`](https://github.com/zeno-src/zeno-lang/commit/0bffd5bc84b7118229414569f9e0d1416df8a04f) The module order: a heap that gives back its smallest item first, and a search in a list in order.
+- [`bd76f2c`](https://github.com/zeno-src/zeno-lang/commit/bd76f2c0cf1b2cfedf957d85faa60133855ea27f) order.has compares with ==, so a NaN is held by no list.
+- [`2cc35fe`](https://github.com/zeno-src/zeno-lang/commit/2cc35fe9b719e7ea42552b1584ab3c7e43f843b6) Main merged into the module order: order joins bench in the list of modules.
+- [`a299532`](https://github.com/zeno-src/zeno-lang/commit/a299532424d4fe543d3c463649fa01a67674e7fb) docs/order.md says that nan has no place in a heap or a sorted list.
+- [`4ba6fe0`](https://github.com/zeno-src/zeno-lang/commit/4ba6fe0241614df115924b9ba584e31d9c902344) Main merged into the module order again.
+- [`3834a19`](https://github.com/zeno-src/zeno-lang/commit/3834a19912cc5d91b92d417a022696b0676787c4) Main merged into the module order once more.
+- [`52ba717`](https://github.com/zeno-src/zeno-lang/commit/52ba717cf5aa77acd20e5a0345f27376bbc7aaf3) The module order comes onto main.
+
 ---
 
-This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 518 commits, up to `cf1b7a1` of 10 December 2026. A commit that only brings this file or its notes up to date is not listed.
+This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 593 commits, up to `52ba717` of 11 December 2026. A commit that only brings this file or its notes up to date is not listed.
