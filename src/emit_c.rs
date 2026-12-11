@@ -18262,9 +18262,15 @@ print(maybe)
 
     #[test]
     fn the_loop_of_tasks_counts_in_whole_microseconds() {
-        let source = "import tasks\nvar n = 0\nfunction blink() {\n    n += 1\n    if n == 3 {\n        tasks.stop()\n    }\n}\n\
-                      function once() {\n    print(\"once\")\n}\ntask function walker() {\n    wait 2 ms\n    print(\"walked\")\n}\n\
-                      tasks.every(5 ms, blink)\ntasks.after(1 ms, once)\nwalker()\ntasks.run()\nprint(\"blinks:\", n)\n";
+        // The run ends when every task has ended, not when one of them
+        // stops the loop, so a machine that wakes late cuts no task
+        // short; and each task keeps its line, printed in one order
+        // after the run, whatever order the turns came in.
+        let source = "import tasks\nvar n = 0\nvar once_ran = false\nvar walked = false\n\
+                      function blink() {\n    n += 1\n    if n == 3 {\n        tasks.current().stop()\n    }\n}\n\
+                      function once() {\n    once_ran = true\n}\ntask function walker() {\n    wait 2 ms\n    walked = true\n}\n\
+                      tasks.every(5 ms, blink)\ntasks.after(1 ms, once)\nwalker()\ntasks.run()\n\
+                      print(\"once\", once_ran)\nprint(\"walked\", walked)\nprint(\"blinks:\", n)\n";
         // The functions the loop calls on a pass: its own, and the ones
         // of every kind of task. `cut`, `every`, `after` and `waited`
         // take the program's time, a double, and are not among them.
@@ -18321,16 +18327,22 @@ print(maybe)
     fn tasks_take_a_time_in_any_unit_and_are_never_early() {
         // Each kind of task with a time in s, us and min, and `wait` with
         // them: every one is due no sooner than its time (decision 75.5).
-        same_as_interpreter(
-            "tasks-any-unit",
-            "import tasks\nimport time\nlet start = time.now()\nvar ticks = 0\n\
-             function tick() {\n    ticks += 1\n    print(\"tick\", ticks, time.now() - start >= float(ticks) * 0.05 s)\n    if ticks == 4 {\n        tasks.current().stop()\n    }\n}\n\
-             function once() {\n    print(\"once\", time.now() - start >= 0.12 s)\n}\n\
-             task function walker() {\n    wait 0.25 s\n    let after = time.now()\n    print(\"walked\", after - start >= 0.25 s)\n\
-             \x20   wait 500 us\n    print(\"500 us\", time.now() - after >= 500 us)\n    let again = time.now()\n\
-             \x20   wait 4001 us\n    print(\"4001 us\", time.now() - again >= 4001 us)\n}\n\
-             tasks.every(0.05 s, tick)\ntasks.after(delay = 0.002 min, do = once)\nwalker()\ntasks.run()\n",
-        );
+        // Each task keeps what it saw, printed in one order after the
+        // run: on a machine that wakes late, `once` (120 ms) and the third
+        // tick (150 ms) can come in either order, and what is checked is
+        // only that none came early.
+        let source = "import tasks\nimport time\nlet start = time.now()\nvar ticks = 0\nlet ticked: list[bool] = []\n\
+                      var once_on_time = false\nvar walked = false\nvar waited_500 = false\nvar waited_4001 = false\n\
+                      function tick() {\n    ticks += 1\n    ticked.append(time.now() - start >= float(ticks) * 0.05 s)\n    if ticks == 4 {\n        tasks.current().stop()\n    }\n}\n\
+                      function once() {\n    once_on_time = time.now() - start >= 0.12 s\n}\n\
+                      task function walker() {\n    wait 0.25 s\n    let after = time.now()\n    walked = after - start >= 0.25 s\n\
+                      \x20   wait 500 us\n    waited_500 = time.now() - after >= 500 us\n    let again = time.now()\n\
+                      \x20   wait 4001 us\n    waited_4001 = time.now() - again >= 4001 us\n}\n\
+                      tasks.every(0.05 s, tick)\ntasks.after(delay = 0.002 min, do = once)\nwalker()\ntasks.run()\n\
+                      for n in range(len(ticked)) {\n    print(\"tick\", n + 1, ticked[n])\n}\n\
+                      print(\"once\", once_on_time)\nprint(\"walked\", walked)\nprint(\"500 us\", waited_500)\nprint(\"4001 us\", waited_4001)\n";
+        assert_eq!(interpreted(source), "tick 1 true\ntick 2 true\ntick 3 true\ntick 4 true\nonce true\nwalked true\n500 us true\n4001 us true\n");
+        same_as_interpreter("tasks-any-unit", source);
     }
 
     /// On a board whose clock is whole (`ZENO_BOARD_MICROS`), a program
@@ -18368,7 +18380,7 @@ print(maybe)
         let header = std::fs::read_to_string(folder.join("board.h")).expect("the board has its header");
         let whole = header.find("#define ZENO_BOARD_MICROS").expect("the header says its clock is whole");
         let end = header[whole..].find("/* ---").expect("the clock's part ends") + whole;
-        let old = "static double zeno_board_now(void) {\n    uint32_t whole, millionths;\n    board_time(&whole, &millionths);\n    \
+        let old = "static double zeno_board_now(void) {\n    uint64_t whole;\n    uint32_t millionths;\n    board_time(&whole, &millionths);\n    \
                    return (double)whole + (double)millionths / 1e6;\n}\n\n\
                    static void zeno_board_sleep(double seconds) {\n    double until = zeno_board_now() + seconds * 1000.0;\n    \
                    while (zeno_board_now() < until) board_doze();\n}\n\n";
