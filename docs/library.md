@@ -65,6 +65,7 @@ Lists:
 | `xs.put(at, ys)` | the items of `ys` over those of `xs` from position `at`, where they are; no length changes (0.25.0) |
 | `xs.find(x)` | the position of the first item equal to `x`, or `none` |
 | `xs.slice(1, 3)` | a new list with the items at 1 and 2 |
+| `xs.cut(1, 3)` | the items at 1 and 2 as a new list, taken out of `xs` where it is (0.32.0) |
 | `words.join(", ")` | one text, with the separator between the items |
 
 That is all of it. What was left out, and why, is decision 6.1: if Zeno
@@ -178,8 +179,11 @@ cannot be given a new list (`saved.clear()`, then
 `saved.extend(settings.bytes())`).
 
 It is a line of its own (it gives nothing back), on a list that has a
-name: a variable, a field of one (`settings.rows`), or an item of one
-at a position that is a name or a number (`rows[i]`). The items given
+name: a variable, a field of one (`settings.rows`), an item of one at a
+position that is a name or a number (`rows[i]`), and so on at any step
+(`things[i].waiting`, `grid[i][j]`). Not a list a call gives, and not
+an item at a position worked out (`rows[i + 1]`): give that a name
+first. The items given
 are of the list's own type, as `+` asks; a fixed list (`list[u8, 4]`)
 has no `extend`, as it has no `append`. With no collector, a list
 whose items have one owner (a list of lists or of objects) has none
@@ -191,6 +195,33 @@ loop it means, `for at in range(len(ys)) { xs.append(ys[at]) }` with
 `ys` worked out once, or one `append` an item where `ys` is a list
 written out, so it runs the same in every engine, build, board and
 target language (decision 79.4).
+
+## `cut`
+
+```zeno
+var waiting: list[u8] = [7, 8, 9, 1, 2]
+let request = waiting.cut(0, 3)     # the first three
+print(request, waiting)             # [7, 8, 9] [1, 2]
+```
+
+`xs.cut(start, end)` is to `slice` what `pop(at)` is to `xs[at]`: it
+gives a new list of the items `xs.slice(start, end)` would give, and
+they are no longer in `xs`; the items after them move down.
+`xs.cut(start)` cuts to the end. The numbers mean what `slice`'s mean,
+and outside the list is an `IndexError` with nothing changed:
+
+```
+error: uncaught IndexError: cut 1 to 5 is out of range for a list of length 3
+```
+
+It is what takes a whole request off the front of the bytes that came,
+where the list is: a `let` at the top of the file, or a field of an
+item of one (`callers[who].waiting.cut(0, size)`), which a function
+cannot give a new list in a build with no collector. A list of a fixed
+length and a table have no `cut`, as they have no `pop`. With no
+collector, a list whose items have one owner (a list of lists or of
+objects) is cut only by its owner, as with `pop`, and the items move to
+the new list: nothing is copied.
 
 ## `put`
 

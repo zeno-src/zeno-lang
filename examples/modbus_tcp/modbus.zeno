@@ -1,0 +1,84 @@
+# Modbus over TCP, the part a meter needs: its holding registers read
+# (function 3) and one written (function 6). A request is seven bytes
+# of header (MBAP) and then what Modbus sends on a serial line, without
+# the address and the check.
+
+packed class Mbap high first {
+    transaction: u16
+    protocol: u16
+    length: u16
+    unit: u8
+}
+
+let registers: list[u16] = [0] * 16
+
+# How many bytes the request at the front of `bytes` has, or none when
+# it is not all there yet.
+function whole(bytes: list[u8]) -> int or none {
+    let head = Mbap.from_bytes(bytes, at=0)
+    if head is none {
+        return none
+    }
+    if wrong(bytes) {
+        return none
+    }
+    let size = 6 + int(head.length)
+    if len(bytes) < size {
+        return none
+    }
+    return size
+}
+
+# Whether the request at the front of `bytes` says a length no request
+# has: the unit and the function at least, and at most the 253 bytes of
+# a Modbus message and the unit. Nothing after it can be read.
+function wrong(bytes: list[u8]) -> bool {
+    let head = Mbap.from_bytes(bytes, at=0)
+    if head is none {
+        return false
+    }
+    return int(head.length) < 2 or int(head.length) > 254
+}
+
+function refusal(head: Mbap, function_code: int, why: int) -> list[u8] {
+    var out = Mbap(transaction=head.transaction, protocol=0, length=3, unit=head.unit).bytes()
+    out.extend([u8(function_code | 0x80), u8(why)])
+    return out
+}
+
+# The answer to one whole request.
+function answer(request: list[u8]) -> list[u8] {
+    let head = Mbap.from_bytes(request, at=0)
+    if head is none {
+        return []
+    }
+    if len(request) < 12 {
+        return refusal(head, int(request[7]), 3)
+    }
+    let function_code = int(request[7])
+    let first = int(request[8]) << 8 | int(request[9])
+    let second = int(request[10]) << 8 | int(request[11])
+    if function_code == 3 {
+        if second < 1 or second > 125 {
+            return refusal(head, function_code, 3)
+        }
+        if first + second > len(registers) {
+            return refusal(head, function_code, 2)
+        }
+        var out = Mbap(transaction=head.transaction, protocol=0, length=u16(3 + 2 * second), unit=head.unit).bytes()
+        out.extend([3, u8(2 * second)])
+        for at in range(first, first + second) {
+            out.append(u8(int(registers[at]) >> 8))
+            out.append(u8(int(registers[at]) & 0xFF))
+        }
+        return out
+    }
+    if function_code == 6 {
+        if first >= len(registers) {
+            return refusal(head, function_code, 2)
+        }
+        registers[first] = u16(second)
+        return request.slice(0, 12)
+    }
+    return refusal(head, function_code, 1)
+}

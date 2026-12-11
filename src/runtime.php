@@ -1331,15 +1331,15 @@ final class Z {
         $items->v = $sorted;
     }
 
-    static function slice(array $args, int $length, string $what, int $line): array {
-        $from = self::whole("slice", $args[0], $line);
-        $to = count($args) > 1 ? self::whole("slice", $args[1], $line) : $length;
-        if ($from < 0 || $to < $from || $to > $length) self::raise_("IndexError", "slice " . $from . " to " . $to . " is out of range for a " . $what . " of length " . $length, $line);
+    static function slice(array $args, int $length, string $what, int $line, string $method = "slice"): array {
+        $from = self::whole($method, $args[0], $line);
+        $to = count($args) > 1 ? self::whole($method, $args[1], $line) : $length;
+        if ($from < 0 || $to < $from || $to > $length) self::raise_("IndexError", $method . " " . $from . " to " . $to . " is out of range for a " . $what . " of length " . $length, $line);
         return [$from, $to];
     }
 
     const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-    const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
+    const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"];
     const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
     static function hasMethod($v, string $name): bool {
         if (is_string($v)) return in_array($name, self::STR_METHODS, true);
@@ -1502,6 +1502,11 @@ final class Z {
                     self::arity($name, $args, 1, 2, $line);
                     [$from, $to] = self::slice($args, count($xs->v), "list", $line);
                     return new ZList(array_slice($xs->v, $from, $to - $from));
+                }
+                case "cut": {
+                    self::arity($name, $args, 1, 2, $line);
+                    [$from, $to] = self::slice($args, count($xs->v), "list", $line, "cut");
+                    return new ZList(array_splice($xs->v, $from, $to - $from));
                 }
                 case "join": {
                     self::arity($name, $args, 1, 1, $line);

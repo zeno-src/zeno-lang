@@ -1748,17 +1748,17 @@ void sortBy(List& l, const V& function, int line) {
     l.items = s;
 }
 
-std::pair<int64_t, int64_t> slice(const Args& args, int64_t length, const string& what, int line) {
-    int64_t from = wholeArg("slice", args[0], line);
-    int64_t to = args.size() > 1 ? wholeArg("slice", args[1], line) : length;
+std::pair<int64_t, int64_t> slice(const Args& args, int64_t length, const string& what, int line, const string& method = "slice") {
+    int64_t from = wholeArg(method, args[0], line);
+    int64_t to = args.size() > 1 ? wholeArg(method, args[1], line) : length;
     if (from < 0 || to < from || to > length) {
-        raiseError("IndexError", "slice " + num(from) + " to " + num(to) + " is out of range for a " + what + " of length " + num(length), line);
+        raiseError("IndexError", method + " " + num(from) + " to " + num(to) + " is out of range for a " + what + " of length " + num(length), line);
     }
     return {from, to};
 }
 
 const Names STR_METHODS = {"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"};
-const Names LIST_METHODS = {"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"};
+const Names LIST_METHODS = {"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"};
 const Names DICT_METHODS = {"get", "pop", "keys", "values", "clear"};
 
 bool hasMethod(const V& v, const string& name) {
@@ -1998,6 +1998,13 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
             arity(name, args, 1, 2, line);
             auto [from, to] = slice(args, l.items.size(), "list", line);
             return newList(Args(l.items.begin() + from, l.items.begin() + to));
+        }
+        if (name == "cut") {
+            arity(name, args, 1, 2, line);
+            auto [from, to] = slice(args, l.items.size(), "list", line, "cut");
+            V taken = newList(Args(l.items.begin() + from, l.items.begin() + to));
+            l.items.erase(l.items.begin() + from, l.items.begin() + to);
+            return taken;
         }
         if (name == "join") {
             arity(name, args, 1, 1, line);

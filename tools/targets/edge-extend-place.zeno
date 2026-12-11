@@ -1,0 +1,29 @@
+# `extend` through an item of a list at any step (93.1).
+class Thing {
+    waiting: list[u8]
+}
+
+class Shelf {
+    things: list[Thing]
+}
+
+let things = [Thing(waiting=[]), Thing(waiting=[])]
+let grid: list[list[list[int]]] = [[[1], [2]], [[3]]]
+let shelf = Shelf(things=[Thing(waiting=[5])])
+
+function grow(at: int) {
+    things[at].waiting.append(1)
+    things[at].waiting.extend([2, 3])
+    things[at].waiting.extend(things[at].waiting)
+}
+
+grow(1)
+print(things[1].waiting, things[0].waiting)
+var i = 0
+var j = 1
+grid[i][j].extend([4, 5])
+grid[1][0].extend(grid[i][j])
+print(grid)
+shelf.things[0].waiting.extend(things[1].waiting.slice(0, 2))
+shelf.things[i].waiting.extend(shelf.things[i].waiting)
+print(shelf.things[0].waiting)

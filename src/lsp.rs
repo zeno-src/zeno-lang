@@ -1655,7 +1655,7 @@ print(f\"{x} and {p.x}\")
     fn after_a_dot_on_a_list_a_text_a_dict_a_number_type_and_an_enum() {
         let mut server = Server::default();
         let methods = |server: &mut Server, text: &str| names(&complete(server, "main.zeno", text)).join(" ");
-        assert_eq!(methods(&mut server, "let xs = [1, 2]\nxs.|\n"), "append extend pop map filter reduce insert reverse sort clear find slice join put copy");
+        assert_eq!(methods(&mut server, "let xs = [1, 2]\nxs.|\n"), "append extend pop map filter reduce insert reverse sort clear find slice join put cut copy");
         assert_eq!(methods(&mut server, "let word = \"zeno\"\nprint(word.|)\n"), "upper lower strip split lines replace starts_with ends_with find slice code bytes");
         assert_eq!(methods(&mut server, "let ages = [\"Ada\": 36]\nages.|\n"), "get pop keys values clear");
         assert_eq!(methods(&mut server, "let top = u8.|\n"), "max min wrap");

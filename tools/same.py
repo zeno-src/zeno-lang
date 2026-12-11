@@ -25,13 +25,16 @@ left in the folder, what it printed, and how it ended. So are the
 outputs of `zeno join` and `zeno bytecode`.
 
 A program that both refuse to build is the same if both refuse it in
-the same words. The output names each program and way that differ, and
-the exit code is 1 if any did.
+the same words. A program whose `zeno.package` needs another folder
+(`needs net in "../net"`) is run with a copy of that folder beside its
+own. The output names each program and way that differ, and the exit
+code is 1 if any did.
 """
 
 import argparse
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -79,11 +82,29 @@ def every_program(scratch):
     return found
 
 
+def needed(folder, found=None):
+    """The folders of the packages the program in `folder` needs, as its
+    `zeno.package` names them (`needs net in "../net"`), and theirs."""
+    found = [] if found is None else found
+    package = folder / "zeno.package"
+    if package.exists():
+        for match in re.finditer(r'^needs\s+\w+\s+in\s+"\.\./([^"/]+)"', package.read_text(), re.MULTILINE):
+            other = folder.parent / match.group(1)
+            if other not in found and other != folder:
+                found.append(other)
+                needed(other, found)
+    return found
+
+
 def outcome(zeno, words, folder, file, place):
-    """Run one `zeno` in a fresh copy of the program's folder. What it
-    printed, how it ended, and every file it added, by name."""
+    """Run one `zeno` in a fresh copy of the program's folder, with a copy
+    of each folder its packages are in beside it. What it printed, how it
+    ended, and every file it added to its own folder, by name."""
     if place.exists():
         shutil.rmtree(place)
+    for other in needed(folder):
+        shutil.copytree(other, place / other.name, symlinks=True)
+    place = place / folder.name
     shutil.copytree(folder, place, symlinks=True)
     before = {p.relative_to(place) for p in place.rglob("*")}
     env = dict(os.environ, CC="true", CLANG="true")

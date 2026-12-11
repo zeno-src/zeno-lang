@@ -1077,7 +1077,7 @@ module Z
     end
 
     STR_METHODS = %w[upper lower strip split lines replace starts_with ends_with find slice code bytes].freeze
-    LIST_METHODS = %w[append pop map filter reduce insert reverse sort clear find slice join put].freeze
+    LIST_METHODS = %w[append pop map filter reduce insert reverse sort clear find slice join put cut].freeze
     DICT_METHODS = %w[get pop keys values clear].freeze
 
     def method?(v, name)
@@ -1509,11 +1509,11 @@ module Z
       items.replace(sorted)
     end
 
-    def slice(args, length, what, line)
-      from = whole("slice", args[0], line)
-      to = args.length > 1 ? whole("slice", args[1], line) : length
+    def slice(args, length, what, line, method = "slice")
+      from = whole(method, args[0], line)
+      to = args.length > 1 ? whole(method, args[1], line) : length
       if from < 0 || to < from || to > length
-        raise_("IndexError", "slice " + from.to_s + " to " + to.to_s + " is out of range for a " + what + " of length " + length.to_s, line)
+        raise_("IndexError", method + " " + from.to_s + " to " + to.to_s + " is out of range for a " + what + " of length " + length.to_s, line)
       end
       [from, to]
     end
@@ -1671,6 +1671,10 @@ module Z
         arity(name, args, 1, 2, line)
         from, to = slice(args, xs.length, "list", line)
         xs[from, to - from]
+      when "cut"
+        arity(name, args, 1, 2, line)
+        from, to = slice(args, xs.length, "list", line, "cut")
+        xs.slice!(from, to - from)
       when "join"
         arity(name, args, 1, 1, line)
         sep = text(name, args[0], line)

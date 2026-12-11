@@ -1580,17 +1580,17 @@ object Z {
     }
 
     // {from, to} of a slice.
-    fun slice(args: Array<Any?>, length: Int, what: String, line: Int): IntArray {
-        val from = wholeArg("slice", args[0], line)
-        val to = if (args.size > 1) wholeArg("slice", args[1], line) else length.toLong()
+    fun slice(args: Array<Any?>, length: Int, what: String, line: Int, method: String = "slice"): IntArray {
+        val from = wholeArg(method, args[0], line)
+        val to = if (args.size > 1) wholeArg(method, args[1], line) else length.toLong()
         if (from < 0 || to < from || to > length) {
-            raiseError("IndexError", "slice " + from + " to " + to + " is out of range for a " + what + " of length " + length, line)
+            raiseError("IndexError", method + " " + from + " to " + to + " is out of range for a " + what + " of length " + length, line)
         }
         return intArrayOf(from.toInt(), to.toInt())
     }
 
     val STR_METHODS = listOf("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes")
-    val LIST_METHODS = listOf("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put")
+    val LIST_METHODS = listOf("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut")
     val DICT_METHODS = listOf("get", "pop", "keys", "values", "clear")
 
     fun hasMethod(v: Any?, name: String): Boolean {
@@ -1797,6 +1797,14 @@ object Z {
                 arity(name, args, 1, 2, line)
                 val r = slice(args, l.size, "list", line)
                 return ArrayList<Any?>(l.subList(r[0], r[1]))
+            }
+            "cut" -> {
+                arity(name, args, 1, 2, line)
+                val r = slice(args, l.size, "list", line, "cut")
+                val run = l.subList(r[0], r[1])
+                val taken = ArrayList<Any?>(run)
+                run.clear()
+                return taken
             }
             "join" -> {
                 arity(name, args, 1, 1, line)

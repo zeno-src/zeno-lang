@@ -1530,16 +1530,16 @@ def _sort_by(xs, function, line):
     xs[:] = s
 
 
-def _slice(args, length, what, line):
-    frm = _whole("slice", args[0], line)
-    to = _whole("slice", args[1], line) if len(args) > 1 else length
+def _slice(args, length, what, line, method="slice"):
+    frm = _whole(method, args[0], line)
+    to = _whole(method, args[1], line) if len(args) > 1 else length
     if frm < 0 or to < frm or to > length:
-        _raise("IndexError", "slice " + str(frm) + " to " + str(to) + " is out of range for a " + what + " of length " + str(length), line)
+        _raise("IndexError", method + " " + str(frm) + " to " + str(to) + " is out of range for a " + what + " of length " + str(length), line)
     return frm, to
 
 
 _STR_METHODS = ("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes")
-_LIST_METHODS = ("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put")
+_LIST_METHODS = ("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut")
 _DICT_METHODS = ("get", "pop", "keys", "values", "clear")
 
 
@@ -1695,6 +1695,12 @@ def _call_method_of(receiver, name, args, line):
             _arity(name, args, 1, 2, line)
             frm, to = _slice(args, len(xs), "list", line)
             return xs[frm:to]
+        if name == "cut":
+            _arity(name, args, 1, 2, line)
+            frm, to = _slice(args, len(xs), "list", line, "cut")
+            taken = xs[frm:to]
+            del xs[frm:to]
+            return taken
         if name == "join":
             _arity(name, args, 1, 1, line)
             sep = _text(name, args[0], line)

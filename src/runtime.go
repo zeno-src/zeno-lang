@@ -2248,19 +2248,23 @@ func zSortBy(l *ZList, function ZV, line int) {
 }
 
 func zSlice(args []ZV, length int, what string, line int) (int, int) {
-	from := zWhole("slice", args[0], line)
+	return zEnds("slice", args, length, what, line)
+}
+
+func zEnds(method string, args []ZV, length int, what string, line int) (int, int) {
+	from := zWhole(method, args[0], line)
 	to := int64(length)
 	if len(args) > 1 {
-		to = zWhole("slice", args[1], line)
+		to = zWhole(method, args[1], line)
 	}
 	if from < 0 || to < from || to > int64(length) {
-		zRaise("IndexError", "slice "+strconv.FormatInt(from, 10)+" to "+strconv.FormatInt(to, 10)+" is out of range for a "+what+" of length "+strconv.Itoa(length), line)
+		zRaise("IndexError", method+" "+strconv.FormatInt(from, 10)+" to "+strconv.FormatInt(to, 10)+" is out of range for a "+what+" of length "+strconv.Itoa(length), line)
 	}
 	return int(from), int(to)
 }
 
 var zStrMethods = []string{"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"}
-var zListMethods = []string{"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"}
+var zListMethods = []string{"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"}
 var zDictMethods = []string{"get", "pop", "keys", "values", "clear"}
 
 func zHasMethod(v ZV, name string) bool {
@@ -2486,6 +2490,12 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			zArity(name, args, 1, 2, line)
 			from, to := zSlice(args, len(l.items), "list", line)
 			return &ZList{append([]ZV(nil), l.items[from:to]...)}
+		case "cut":
+			zArity(name, args, 1, 2, line)
+			from, to := zEnds("cut", args, len(l.items), "list", line)
+			taken := append([]ZV(nil), l.items[from:to]...)
+			l.items = append(l.items[:from], l.items[to:]...)
+			return &ZList{taken}
 		case "join":
 			zArity(name, args, 1, 1, line)
 			sep := zText(name, args[0], line)

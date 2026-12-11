@@ -4978,6 +4978,65 @@ static void zeno_bytes_put(zeno_list *list, int64_t at, const zeno_list *given, 
     if (given->len > 0) memmove(ZENO_BYTES(list) + at, (const uint8_t *)given->items, (size_t)given->len);
 }
 #endif /* ZENO_BYTES_PUT */
+#ifdef ZENO_LIST_CUT
+
+/* `xs.cut(from, to)`: the items `slice` would give, taken out of the
+ * list where it is, and the items after them moved down. Nothing moves
+ * unless both ends are inside the list. The slots move to the new list,
+ * so an item that has an owner has the new list as its owner, and
+ * nothing is copied (decision 93.2). */
+static zeno_list *zeno_list_cut(zeno_list *list, int64_t from, int64_t to, bool to_end, int line, int col) {
+    if (to_end) to = list->len;
+#ifndef ZENO_MINIMAL
+    if (from < 0 || to < from || to > list->len) {
+        zeno_fail("IndexError",
+                  zeno_join(6, "cut ", zeno_str_int(from), " to ", zeno_str_int(to), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    int64_t count = to - from;
+    zeno_list *cut = zeno_list_new(count);
+    if (count > 0) {
+        memcpy(cut->items, list->items + from, (size_t)count * sizeof(zeno_slot));
+        memmove(list->items + from, list->items + to, (size_t)(list->len - to) * sizeof(zeno_slot));
+        memset(list->items + list->len - count, 0, (size_t)count * sizeof(zeno_slot));
+    }
+    cut->len = count;
+    list->len -= count;
+    return cut;
+}
+#endif /* ZENO_LIST_CUT */
+#ifdef ZENO_BYTES_CUT
+
+/* The same for a list[u8], a byte an item. */
+static zeno_list *zeno_bytes_cut(zeno_list *list, int64_t from, int64_t to, bool to_end, int line, int col) {
+    if (to_end) to = list->len;
+#ifndef ZENO_MINIMAL
+    if (from < 0 || to < from || to > list->len) {
+        zeno_fail("IndexError",
+                  zeno_join(6, "cut ", zeno_str_int(from), " to ", zeno_str_int(to), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    int64_t count = to - from;
+    zeno_list *cut = zeno_bytes_new(count);
+    if (count > 0) {
+        memcpy(cut->items, ZENO_BYTES(list) + from, (size_t)count);
+        memmove(ZENO_BYTES(list) + from, ZENO_BYTES(list) + to, (size_t)(list->len - to));
+    }
+    cut->len = count;
+    list->len -= count;
+    return cut;
+}
+#endif /* ZENO_BYTES_CUT */
 /* No sum of bytes can overflow an int: a list would need more than
  * 2^55 of them. */
 static int64_t zeno_bytes_sum(zeno_list *list) {

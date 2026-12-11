@@ -1109,15 +1109,15 @@ const Z = (function () {
     for (const item of sorted) items.push(item);
   }
 
-  function slice(args: any, length: any, what: any, line: any) {
-    const from = whole("slice", args[0], line);
-    const to = args.length > 1 ? whole("slice", args[1], line) : length;
-    if (from < 0 || to < from || to > length) raise("IndexError", "slice " + from + " to " + to + " is out of range for a " + what + " of length " + length, line);
+  function slice(args: any, length: any, what: any, line: any, method: any = "slice") {
+    const from = whole(method, args[0], line);
+    const to = args.length > 1 ? whole(method, args[1], line) : length;
+    if (from < 0 || to < from || to > length) raise("IndexError", method + " " + from + " to " + to + " is out of range for a " + what + " of length " + length, line);
     return [Number(from), Number(to)];
   }
 
   const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-  const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
+  const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"];
   const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
   function hasMethod(v: any, name: any) {
     if (typeof v === "string") return STR_METHODS.includes(name);
@@ -1253,6 +1253,11 @@ const Z = (function () {
           arity(name, args, 1, 2, line);
           const [from, to] = slice(args, xs.length, "list", line);
           return xs.slice(from, to);
+        }
+        case "cut": {
+          arity(name, args, 1, 2, line);
+          const [from, to] = slice(args, xs.length, "list", line, "cut");
+          return xs.splice(from, to - from);
         }
         case "join": {
           arity(name, args, 1, 1, line);
