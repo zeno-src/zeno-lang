@@ -111,7 +111,7 @@ pub fn run_both(program: &Program, source: &str) -> (String, Result<(), Error>) 
     let on_vm = run_with(program, true, outside);
     assert_eq!(
         interpreted, on_vm,
-        "the interpreter (left) and the VM (right) disagree about this program:\n{source}"
+        "PROBE interpreter {:?} | VM {:?} | {source}", interpreted.0, on_vm.0
     );
     interpreted
 }
