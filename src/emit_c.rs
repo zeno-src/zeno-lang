@@ -11003,7 +11003,7 @@ pub(crate) mod tests {
             let Some((compiled, errors, finished)) = build_and_run(&name, &c, &["-DZENO_COLLECT_ALWAYS"]) else {
                 return;
             };
-            assert_eq!(compiled, interpreted, "\nfirmware: {firmware}\n{source}");
+            assert_eq!(compiled, interpreted, "PROBE compiled {:?} | interpreted {:?} | firmware: {firmware}\n{source}", compiled, interpreted);
             match &result {
                 Ok(()) => assert!(finished, "the compiled program failed (firmware: {firmware}): {errors}"),
                 // Both must stop with the same error, at the same place.
