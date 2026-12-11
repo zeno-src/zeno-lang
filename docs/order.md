@@ -50,5 +50,9 @@ the count has binary digits, and so does `place`.
   `<` is false both ways for it, so a heap that holds one, or a list
   with one, gives items in no promised order. `has` never finds `nan`.
   Keep `nan` out, or test for it (`x != x`) before putting it in.
+- **A program's own `order.zeno` and a package that imports Zeno's
+  `order`.** The program's file wins in its own files (90.3), but if a
+  package it needs imports Zeno's `order`, the build stops and asks for
+  the file to be renamed (90.4).
 
 The decisions are chapter 90 of [`decisions.md`](decisions.md).
