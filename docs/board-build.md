@@ -193,15 +193,15 @@ How much of the chip a program takes, in bytes, as
 
 | program | flash | flash, `--minimal` | RAM | RAM, `--minimal` |
 |---|---|---|---|---|
-| `hello.zeno` | 9,472 | 9,432 | 1,756 | 1,756 |
-| `buffer.zeno` | 15,888 | 13,776 | 35,700 | 35,692 |
-| `primes.zeno` | 16,172 | 14,876 | 35,684 | 2,800 |
-| `thermostat.zeno` | 17,760 | 15,516 | 35,704 | 35,676 |
-| `tour.zeno` | 22,000 | 19,648 | 35,724 | 35,716 |
-| `blink.zeno` | 29,984 | 29,904 | 2,184 | 2,184 |
-| `signal.zeno` | 31,016 | 30,800 | 2,240 | 2,240 |
-| `doorbell.zeno` | 32,280 | 31,464 | 36,144 | 3,260 |
-| `tachometer.zeno` | 33,488 | 32,144 | 36,896 | 4,012 |
+| `hello.zeno` | 9,484 | 9,440 | 1,760 | 1,760 |
+| `buffer.zeno` | 15,888 | 13,784 | 35,704 | 35,696 |
+| `primes.zeno` | 16,172 | 14,884 | 35,688 | 2,808 |
+| `thermostat.zeno` | 17,684 | 15,524 | 35,712 | 35,680 |
+| `tour.zeno` | 22,168 | 19,800 | 35,728 | 35,720 |
+| `blink.zeno` | 30,104 | 29,960 | 2,188 | 2,188 |
+| `signal.zeno` | 31,136 | 30,856 | 2,244 | 2,244 |
+| `doorbell.zeno` | 32,384 | 31,520 | 36,148 | 3,268 |
+| `tachometer.zeno` | 33,584 | 32,200 | 36,900 | 4,020 |
 
 A program that makes a list or an object, or builds text, has the pool
 and the room for text in its RAM, about 34 KB together, whose sizes
@@ -304,14 +304,14 @@ checks:
 
 | program | flash on `qemu-cortex-m3` | flash on `lm3s6965evb` | RAM on `lm3s6965evb` |
 |---|---|---|---|
-| `hello.zeno` | 9,472 | 936 | 20 |
-| `blink.zeno` | 29,984 | 3,996 | 20 |
-| `signal.zeno` | 31,016 | 4,844 | 76 |
-| `buffer.zeno` | 15,888 | 7,464 | 33,968 |
-| `primes.zeno` | 16,172 | 7,884 | 33,952 |
-| `modbus.zeno` | 14,452 | 9,720 | 35,656 |
-| `words.zeno` | 18,704 | 10,408 | 33,980 |
-| `tour.zeno` | 22,000 | 14,032 | 34,608 |
+| `hello.zeno` | 9,484 | 948 | 24 |
+| `blink.zeno` | 30,104 | 1,836 | 24 |
+| `signal.zeno` | 31,136 | 4,900 | 80 |
+| `buffer.zeno` | 15,888 | 7,464 | 33,972 |
+| `primes.zeno` | 16,172 | 7,884 | 33,956 |
+| `modbus.zeno` | 14,452 | 9,720 | 35,660 |
+| `words.zeno` | 18,700 | 10,404 | 33,984 |
+| `tour.zeno` | 22,168 | 14,200 | 34,612 |
 
 A program carries of the C library `memcpy`, `memset`, `strlen` and
 their like, and the functions of `math` it calls. A number with a

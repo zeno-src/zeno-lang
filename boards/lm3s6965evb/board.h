@@ -36,7 +36,7 @@
 #define ZENO_BOARD_PRINTS
 
 /* startup.c */
-void board_time(uint32_t *whole, uint32_t *millionths);
+void board_time(uint64_t *whole, uint32_t *millionths);
 void board_doze(void);
 void board_says(char one);
 __attribute__((noreturn)) void board_stops(int status);
@@ -108,9 +108,10 @@ static void zeno_board_input(int pin, int pull) {
 #define ZENO_BOARD_MICROS
 
 static uint64_t zeno_board_micros(void) {
-    uint32_t whole, millionths;
+    uint64_t whole;
+    uint32_t millionths;
     board_time(&whole, &millionths);
-    return (uint64_t)whole * 1000u + millionths / 1000u;
+    return whole * 1000u + millionths / 1000u;
 }
 
 /* The processor sleeps between the ticks of the clock. */

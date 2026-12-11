@@ -23,7 +23,7 @@
 #include <time.h>
 
 /* startup.c */
-void board_time(uint32_t *whole, uint32_t *millionths);
+void board_time(uint64_t *whole, uint32_t *millionths);
 void board_doze(void);
 
 /* UART0 of the LM3S6965: its data register, and the flag that says
@@ -135,7 +135,8 @@ int _getpid(void) {
 /* The clock and the sleep of the simulated board. */
 int clock_gettime(clockid_t clock, struct timespec *now) {
     (void)clock;
-    uint32_t whole, millionths;
+    uint64_t whole;
+    uint32_t millionths;
     board_time(&whole, &millionths);
     now->tv_sec = (time_t)(whole / 1000u);
     now->tv_nsec = (long)(whole % 1000u) * 1000000L + (long)millionths;
@@ -144,12 +145,13 @@ int clock_gettime(clockid_t clock, struct timespec *now) {
 
 int nanosleep(const struct timespec *wait, struct timespec *left) {
     (void)left;
-    uint32_t start, start_millionths, now, now_millionths;
+    uint64_t start, now;
+    uint32_t start_millionths, now_millionths;
     board_time(&start, &start_millionths);
-    uint64_t until = (uint64_t)start * 1000000u + start_millionths + (uint64_t)wait->tv_sec * 1000000000u + (uint64_t)wait->tv_nsec;
+    uint64_t until = start * 1000000u + start_millionths + (uint64_t)wait->tv_sec * 1000000000u + (uint64_t)wait->tv_nsec;
     for (;;) {
         board_time(&now, &now_millionths);
-        if ((uint64_t)now * 1000000u + now_millionths >= until) return 0;
+        if (now * 1000000u + now_millionths >= until) return 0;
         board_doze();
     }
 }
