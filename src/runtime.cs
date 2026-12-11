@@ -308,6 +308,34 @@ static class Z
         throw wrongType("u64", "a whole number", args[0], line);
     }
 
+    // `int(text, base = 16)`, which the checker writes `int..base` (92.6):
+    // the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+    // `0b` (2) after the sign if it is there. Built as a negative, which
+    // the smallest int is too.
+    public static object b_int__base(object[] args, int line)
+    {
+        arity("int", args, 2, 2, line);
+        long b = args[1] is long given ? given : 0;
+        if (b != 2 && b != 10 && b != 16) throw raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + b.ToString(C), line);
+        if (b == 10) return b_int(new object[] { args[0] }, line);
+        string v = (string)args[0];
+        string s = strip(v).Replace("_", "");
+        bool negative = s.StartsWith('-');
+        if (negative || s.StartsWith('+')) s = s.Substring(1);
+        if (s.Length >= 2 && s.Substring(0, 2).ToLowerInvariant() == (b == 16 ? "0x" : "0b")) s = s.Substring(2);
+        bool good = s.Length > 0;
+        long n = 0;
+        foreach (char c in s)
+        {
+            int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+            if (d >= b || n < long.MinValue / b || n * b < long.MinValue + d) { good = false; break; }
+            n = n * b - d;
+        }
+        if (good && negative) return n;
+        if (good && n != long.MinValue) return -n;
+        throw raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + b.ToString(C), line);
+    }
+
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
     // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
     // where `files.read` would say they are not text (84.3).
@@ -2950,7 +2978,7 @@ static class Z
         var b = new System.Collections.Generic.Dictionary<string, BuiltinBody>
         {
             ["print"] = b_print, ["input"] = b_input, ["len"] = b_len, ["range"] = b_range, ["int"] = b_int,
-            ["float"] = b_float, ["f32"] = b_f32, ["u64"] = b_u64, ["u64..of"] = b_u64__of, ["str..from_bytes"] = b_str__from_bytes, ["u64..add"] = b_u64__add, ["u64..sub"] = b_u64__sub, ["u64..mul"] = b_u64__mul, ["u64..shl"] = b_u64__shl, ["str"] = b_str, ["abs"] = b_abs, ["min"] = b_min, ["max"] = b_max, ["sum"] = b_sum,
+            ["float"] = b_float, ["f32"] = b_f32, ["u64"] = b_u64, ["u64..of"] = b_u64__of, ["str..from_bytes"] = b_str__from_bytes, ["int..base"] = b_int__base, ["u64..add"] = b_u64__add, ["u64..sub"] = b_u64__sub, ["u64..mul"] = b_u64__mul, ["u64..shl"] = b_u64__shl, ["str"] = b_str, ["abs"] = b_abs, ["min"] = b_min, ["max"] = b_max, ["sum"] = b_sum,
             ["char"] = b_char, ["allocate"] = b_allocate, ["free"] = b_free,
             ["math.sqrt"] = b_math_sqrt, ["math.floor"] = b_math_floor, ["math.ceil"] = b_math_ceil,
             ["math.round"] = b_math_round, ["math.sin"] = b_math_sin, ["math.cos"] = b_math_cos, ["math.tan"] = b_math_tan,

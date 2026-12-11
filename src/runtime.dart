@@ -414,6 +414,36 @@ class Z {
     wrongType("u64", "a whole number", v, line);
   }
 
+  // `int(text, base = 16)`, which the checker writes `int..base` (92.6):
+  // the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+  // `0b` (2) after the sign if it is there. Built as a negative, which the
+  // smallest int is too.
+  static Object? b_int__base(List<Object?> args, int line) {
+    arity("int", args, 2, 2, line);
+    final base = args[1] is int ? args[1] as int : 0;
+    if (base != 2 && base != 10 && base != 16) raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + base.toString(), line);
+    if (base == 10) return b_int([args[0]], line);
+    final v = args[0] as String;
+    var s = strip(v).replaceAll("_", "");
+    final negative = s.startsWith("-");
+    if (negative || s.startsWith("+")) s = s.substring(1);
+    if (s.length >= 2 && s.substring(0, 2).toLowerCase() == (base == 16 ? "0x" : "0b")) s = s.substring(2);
+    var good = s.isNotEmpty;
+    var n = 0;
+    const smallest = -9223372036854775807 - 1;
+    for (final c in s.codeUnits) {
+      final d = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : 99;
+      if (d >= base || n < smallest ~/ base || n * base < smallest + d) {
+        good = false;
+        break;
+      }
+      n = n * base - d;
+    }
+    if (good && negative) return n;
+    if (good && n != smallest) return -n;
+    raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base.toString(), line);
+  }
+
   // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
   // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
   // where `files.read` would say they are not text (84.3).
@@ -2916,6 +2946,7 @@ class Z {
     "u64": b_u64,
     "u64..of": b_u64__of,
     "str..from_bytes": b_str__from_bytes,
+    "int..base": b_int__base,
     "u64..add": b_u64__add,
     "u64..sub": b_u64__sub,
     "u64..mul": b_u64__mul,

@@ -58,6 +58,20 @@ around what should work.
 **A failed `assert` ends its test.** The lines after it do not run,
 and no `except` catches it: it is not an error of the program.
 
+So what an `assert` says holds for the lines after it, as after `if x
+is none { return }` (decision 92.5):
+
+```zeno
+test "the answer to a ping is from the board" {
+    let back = net.answer(ping, my_mac, my_ip)
+    assert back is not none
+    assert back.slice(6, 12) == my_mac
+}
+```
+
+`assert x is not none`, `assert x is none`, several joined with `and`,
+and each of them with a message after the comma.
+
 ## What a failure says
 
 Change `assert queue.get() == 20` in the example to `== 30`:

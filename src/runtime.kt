@@ -309,6 +309,30 @@ object Z {
         wrongType("u64", "a whole number", v, line)
     }
 
+    // `int(text, base = 16)`, which the checker writes `int..base` (92.6):
+    // the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+    // `0b` (2) after the sign if it is there.
+    fun b_int__base(args: Array<Any?>, line: Int): Any? {
+        arity("int", args, 2, 2, line)
+        val base = args[1] as? Long ?: 0L
+        if (base != 2L && base != 10L && base != 16L) raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + base, line)
+        if (base == 10L) return b_int(arrayOf(args[0]), line)
+        val v = args[0] as String
+        var s = strip(v).replace("_", "")
+        val sign = if (s.startsWith("-") || s.startsWith("+")) s.substring(0, 1) else ""
+        s = s.substring(sign.length)
+        if (s.length >= 2 && s.substring(0, 2).lowercase() == (if (base == 16L) "0x" else "0b")) s = s.substring(2)
+        val digits = s.isNotEmpty() && s.all { c -> c == '0' || c == '1' || (base == 16L && (c in '2'..'9' || c in 'a'..'f' || c in 'A'..'F')) }
+        if (digits) {
+            try {
+                return java.lang.Long.parseLong(if (sign == "-") "-" + s else s, base.toInt())
+            } catch (e: NumberFormatException) {
+                // Too big: as below.
+            }
+        }
+        raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base, line)
+    }
+
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
     // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
     // where `files.read` would say they are not text (84.3).
@@ -2732,6 +2756,7 @@ object Z {
         BUILTINS["u64"] = ::b_u64
         BUILTINS["u64..of"] = ::b_u64__of
         BUILTINS["str..from_bytes"] = ::b_str__from_bytes
+        BUILTINS["int..base"] = ::b_int__base
         BUILTINS["u64..add"] = ::b_u64__add
         BUILTINS["u64..sub"] = ::b_u64__sub
         BUILTINS["u64..mul"] = ::b_u64__mul

@@ -1,0 +1,20 @@
+# `int(text, base = 16)`: a number from text in base 2, 10 or 16 (decision 92.6).
+function read(text: str, base: int) -> str {
+    try {
+        return str(int(text, base=base))
+    } except ValueError as e {
+        return e.message
+    }
+}
+print(int("ff", base=16), int("0x1F", base=16), int("101", base=2), int("0b101", base=2), int(" 42 ", base=10))
+print(int("-0x1F", base=16), int("+ff", base=16), int("FF", base=16), int("f_f", base=16), int("1_0", base=10))
+print(read("7fffffffffffffff", 16), read("-0x8000000000000000", 16), read("8000000000000000", 16))
+var wide = "1"
+for i in range(63) {
+    wide = wide + "0"
+}
+print(read("-0b" + wide, 2), read("0b" + wide, 2))
+for text in ["fg", "", "0x", "-", "0X1F", "0x-1", "--1", "1e3", "0b2", "0x1F"] {
+    print(read(text, 16), read(text, 2), read(text, 10))
+}
+print(read("ff", 8), read("ff", 0))

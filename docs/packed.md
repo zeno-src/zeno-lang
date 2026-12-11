@@ -132,8 +132,14 @@ that the padding need not be said where an object is made.
 | `X.from_bytes(bytes, at = n)` | an `X` read from the `X.size` bytes at position `n` of a longer list, or `none` when they are not all there (0.25.0) |
 | `x.set_bytes(bytes, at = n)` | the same bytes written into `x`: `true`, or `false` and nothing changed when they are not all there (0.25.0) |
 
+`X.from_bytes(frame)` wants exactly `X.size` bytes, and is `none` for a
+longer list. To read the front of a longer one, such as the header of a
+frame that came, write `X.from_bytes(frame, at = 0)`.
+
 `from_bytes` and `set_bytes` read the bytes and never change them, so
-they take a `table[u8]` too ([`tables.md`](tables.md)).
+they take a `table[u8]` too ([`tables.md`](tables.md)), and a list of a
+fixed length given to a function's `list[u8]` may go on to them
+([`fixed-lists.md`](fixed-lists.md)).
 
 A sector of a disk holds one record after another. With `at =` a class
 is read from the middle of the list, with no slice and no copy:

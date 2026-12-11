@@ -2534,6 +2534,35 @@ V b_int(const Args& args, int line) {
     wrongType("int", "a number or a str", v, line);
 }
 
+// `int(text, base = 16)`, which the checker writes `int..base` (92.6): the
+// text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or `0b` (2)
+// after the sign if it is there. Built as a negative, which the smallest
+// int is too.
+V b_int__base(const Args& args, int line) {
+    arity("int", args, 2, 2, line);
+    int64_t base = args[1].i;
+    if (base != 2 && base != 10 && base != 16) raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + num(base), line);
+    if (base == 10) return b_int(Args{args[0]}, line);
+    string t;
+    for (char c : strip(str(args[0])))
+        if (c != '_') t += c;
+    bool negative = !t.empty() && t[0] == '-';
+    size_t i = (!t.empty() && (t[0] == '+' || t[0] == '-')) ? 1 : 0;
+    char mark = base == 16 ? 'x' : 'b';
+    if (t.size() >= i + 2 && t[i] == '0' && (t[i + 1] == mark || t[i + 1] == mark - 32)) i += 2;
+    bool good = i < t.size();
+    int64_t n = 0;
+    for (size_t k = i; k < t.size() && good; k++) {
+        char c = t[k];
+        int64_t d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+        good = d < base && n >= INT64_MIN / base && n * base >= INT64_MIN + d;
+        if (good) n = n * base - d;
+    }
+    if (good && negative) return I(n);
+    if (good && n != INT64_MIN) return I(-n);
+    raiseError("ValueError", "cannot turn " + quoted(str(args[0])) + " into an int in base " + num(base), line);
+}
+
 V b_float(const Args& args, int line) {
     arity("float", args, 1, 1, line);
     const V& v = args[0];
@@ -3084,7 +3113,7 @@ const std::unordered_map<string, BuiltinBody>& builtins() {
     static const std::unordered_map<string, BuiltinBody> b = [] {
         std::unordered_map<string, BuiltinBody> b = {
             {"print", b_print}, {"input", b_input}, {"len", b_len}, {"range", b_range}, {"int", b_int},
-            {"float", b_float}, {"f32", b_f32}, {"u64", b_u64}, {"u64..of", b_u64__of}, {"str..from_bytes", b_str__from_bytes}, {"u64..add", b_u64__add}, {"u64..sub", b_u64__sub}, {"u64..mul", b_u64__mul}, {"u64..shl", b_u64__shl}, {"str", b_str}, {"abs", b_abs}, {"min", b_min}, {"max", b_max}, {"sum", b_sum},
+            {"float", b_float}, {"f32", b_f32}, {"u64", b_u64}, {"u64..of", b_u64__of}, {"str..from_bytes", b_str__from_bytes}, {"int..base", b_int__base}, {"u64..add", b_u64__add}, {"u64..sub", b_u64__sub}, {"u64..mul", b_u64__mul}, {"u64..shl", b_u64__shl}, {"str", b_str}, {"abs", b_abs}, {"min", b_min}, {"max", b_max}, {"sum", b_sum},
             {"char", b_char}, {"allocate", b_allocate}, {"free", b_free},
             {"math.sqrt", b_math_sqrt}, {"math.floor", b_math_floor}, {"math.ceil", b_math_ceil},
             {"math.round", b_math_round}, {"math.sin", b_math_sin}, {"math.cos", b_math_cos}, {"math.tan", b_math_tan},

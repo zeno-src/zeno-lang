@@ -1658,6 +1658,25 @@ const Z = (function () {
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
     // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
     // where `files.read` would say they are not text (84.3).
+    // `int(text, base = 16)`, which the checker writes `int..base` (92.6):
+    // the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+    // `0b` (2) after the sign if it is there.
+    "int..base"(args: any, line: any) {
+      arity("int", args, 2, 2, line);
+      const v = args[0], base = args[1];
+      if (base != 2 && base != 10 && base != 16) raise("ValueError", "the base of `int` is 2, 10 or 16, not " + String(base), line);
+      if (base == 10) return BUILTINS.int([v], line);
+      let s = strip(v).replace(/_/g, "");
+      const negative = s.startsWith("-");
+      if (s.startsWith("-") || s.startsWith("+")) s = s.slice(1);
+      const mark = base == 16 ? "0x" : "0b";
+      if (s.slice(0, 2).toLowerCase() === mark) s = s.slice(2);
+      if (base == 16 ? /^[0-9a-fA-F]+$/.test(s) : /^[01]+$/.test(s)) {
+        const b = negative ? -BigInt(mark + s) : BigInt(mark + s);
+        if (b <= MAX && b >= MIN) return int(b, line);
+      }
+      raise("ValueError", "cannot turn " + quoted(v) + " into an int in base " + String(base), line);
+    },
     "str..from_bytes"(args: any, line: any) {
       arity("str.from_bytes", args, 1, 1, line);
       const items = args[0];

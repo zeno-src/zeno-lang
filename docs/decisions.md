@@ -25488,3 +25488,150 @@ not tell; `bench.turn()` (the tests' own `right()` and `left()` are four
 lines each); a position kept by the board; the speed of a shaft;
 `knob.a` and `knob.b`; the chip's QEI; an encoder on
 `boards/arduino-uno-q`.
+
+## 92. A board on a network: frames as packed classes, and what was in the way
+
+Part U, [`plan-frames.md`](plan-frames.md) ("Ruled, 2026-12-11 07:35Z"),
+from the builder's answers in `answers-part-u.md`. Version 0.31.0.
+Found by a program written on 0.30.0 that answers ARP, ping and UDP on
+the LM3S6965 board's Ethernet, each frame a packed class high first.
+It worked on QEMU, but six things were in the way of writing it as its
+page draws it, each mended here. The example is `examples/net/`.
+
+### 92.1 A parameter of a fixed length looks, and `take` takes it
+
+With no collector a parameter written `list[u8, 6]` took its argument,
+as `take` does: the caller's list was gone after the call, and `take
+list[u8, 6]` was refused as "copied". `borrowable` did not name
+`Ty::Fixed`. Now it does, so a plain `list[T, N]` parameter is lent, as
+a plain `list[T]` is, and `take list[T, N]` takes.
+
+The other side, said and not hidden: with no collector a function that
+KEEPS its plain `list[T, N]` parameter (in a field, a `return`, another
+list) built until now and is refused from now, with the ordinary
+message that says to write `take` in front of its type. That is the
+rule of every other list. The one line a program changes: `take` in
+front of the parameter's type, or `.copy()` where it is kept.
+
+Test: `a_parameter_of_a_fixed_length_looks_unless_it_takes` (twice
+looked at, `or none`, a field given, `take`, the refusal), in every
+build and with no collector. `tools/same.py`: the only programs whose
+C changes are `tools/targets/edge-fixed.zeno` in the five builds with no
+collector, where two refusals went away.
+
+### 92.2 A built-in that only reads may be given a list of a fixed length
+
+`lengths.rs` reads a function to say whether it may change the length
+of a parameter, by its syntax alone; a call of another value's method
+was "may keep it". So `out.extend(of)` in a function given a
+`list[u8, 6]` was refused. Now the checker records the arguments that a
+built-in only reads, and `lengths.rs` asks that set; the check of a
+fixed list's length runs once the whole program has been read. The
+errors still come out by place.
+
+Changed: `extend`, `put` and `find` of a list, a storage's `write`, a
+port's `write_bytes`, a bus's `write`, `write_read` and `transfer`,
+`str.from_bytes`, and a packed class's `from_bytes` and `set_bytes`
+(both with and without `at`; the made ones by their `read_only[u8]`
+parameter, so the second check of a rewritten program says the same).
+Unchanged, because they keep it: `append`, `insert`, a class made with
+it, and a method of the program's own class, which is still not read.
+
+Test: `a_builtin_that_only_reads_may_be_given_a_fixed_list`, each row
+with and without a collector, the four that keep, and a file with a
+length mistake and another mistake below it: the two in that order.
+
+### 92.3 A line in another file
+
+The message named a line of another file raw: "(line 1000080)". Now:
+"(line 80 of the file that declares `lib.reply`)" when the line is in
+another file, "(line 80)" when in the same. Test:
+`a_line_in_another_file_says_which_file`.
+
+### 92.4 `xs.copy()`
+
+```zeno
+var out = Ethernet(target=to.copy(), source=my_mac.copy(), kind=ip_kind).bytes()
+```
+
+- A new list of the same items. Of a `list[T, N]` it is a `list[T, N]`,
+  of a `list[T]` a `list[T]`.
+- Only values: the item types `borrowable` says no to (numbers, `bool`,
+  `str`, a quantity, an enum of plain cases) and `or none` of them. For
+  others one message: "`copy()` makes a new list of the same values,
+  and the items of this list[F] are objects, which it does not copy.
+  Make a new list and make each item for it"; "are lists", "are dicts"
+  likewise. A table: "a table has no `copy()`: it is read where it is".
+- It is `slice(0)` in every engine: `checked` writes `xs.slice(0)`, the
+  `0` at a place no program can write, which tells the second check
+  that the slice is a copy and keeps the length. No runtime has a new
+  function.
+- Opt-in: `copy` on a list was refused before; a class's own `copy` is
+  as it was; no word is taken. A dict has no `copy()`.
+
+Tests: `a_copy_of_a_list_is_of_values`,
+`a_copy_of_a_list_is_the_same_in_every_build`, and
+`tools/targets/edge-copy.zeno`.
+
+### 92.5 `assert x is not none` holds for the lines after it
+
+A failed `assert` ends its test, so what follows runs only when the
+condition held, as after `if x is none { return }`. The checker's
+`Assert` arm narrows as `if` does: `is not none`, `is none`, several
+with `and`, and with a message after the comma. Nothing else changes.
+Test: `an_assert_holds_for_the_lines_after_it`, in every build of
+`zeno test --build`.
+
+### 92.6 `int(text, base = 16)`
+
+- `base` by name, 2, 10 or 16, the bases Zeno writes. `int("ff", 16)`
+  stays refused: "`int` takes its base by name, as in `int(text, base =
+  16)`". A base written out that is not one of the three is refused
+  when built; one that comes at run time is a `ValueError` ("the base
+  of `int` is 2, 10 or 16, not 8").
+- The text is what `int(text)` takes (blanks round it, a sign, every
+  `_` taken out), in that base's digits, either case; with base 16 a
+  `0x`, with base 2 a `0b`, after the sign, in either case as the lexer
+  takes them. Otherwise "cannot turn "fg" into an int in base 16".
+  Base 10 is `int(text)` itself, message and all, so `int(t)` and
+  `int(t, base = 10)` never differ. Past the largest int is the same
+  `ValueError`.
+- `checked` writes `int..base(text, base)`. The interpreter and VM have
+  it in `builtins.rs`; C a piece, `ZENO_INT_BASE`, in a program that
+  gives a base and no other (so every other C is the same bytes), also
+  called by LLVM, in both the raising and the firmware form; each of
+  the 13 targets' runtimes a function.
+- Opt-in: `int` took one argument before; `base` is no word.
+
+Tests: `a_base_is_given_to_int_by_name`,
+`a_number_in_a_base_is_read_the_same_in_every_build`, and
+`tools/targets/edge-int-base.zeno` (tried here in every target but
+Dart and Kotlin, which are not installed here).
+
+### 92.7 The example: `examples/net/`
+
+`mac.zeno` (the Ethernet controller by `register`, asking, no
+interrupt), `net.zeno` (the frames, the checksum, `answer`, `beacon`),
+`main.zeno`, `tests.zeno`. `packet` takes the address it sends to as a
+`list[u8, 6]`, so the answer passes `ethernet.source` and the broadcast
+`[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]`. The tests' `frame` reads
+hexadecimal with `int(..., base = 16)`, and so says `raises ValueError`
+for a built test. `tools/board.py` plays the other end over QEMU's
+socket network: ARP, pings of 0, 1, 33, 56, 600 and 1472 bytes, 200 UDP
+echoes, the broadcast that counts 207; as fast as QEMU goes and at the
+chip's speed. `main.zeno` never ends: left out by name in
+`release-check.sh`, `vm.rs` and `repl.rs`. The chip's PHY, link and
+address filter are not tried (QEMU has none).
+
+`docs/packed.md` says that `X.from_bytes(frame)` wants exactly `X.size`
+bytes and `at = 0` reads the front of a longer list.
+
+### 92.8 Rows kept
+
+Ethernet as a part of `board` (`from board import ethernet`); a copy
+of an object, and of a list of objects; a top-of-file `let kind =
+0x0806` where a `u16` is wanted (write `let kind: u16`); the cost of
+moving many bytes an item at a time; octal; IP options, fragments, a
+UDP checksum, TCP, DHCP (the example's, not the language's); a named
+argument given to `float` and its like is said twice (by name and by
+count), seen while trying `base`.

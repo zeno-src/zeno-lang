@@ -227,6 +227,32 @@ final class Z {
         self::wrongType("u64", "a whole number", $v, $line);
     }
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    // `int(text, base = 16)`, which the checker writes `int..base` (92.6):
+    // the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+    // `0b` (2) after the sign if it is there. Built as a negative, which
+    // the smallest int is too.
+    static function b_int__base(array $args, int $line) {
+        self::arity("int", $args, 2, 2, $line);
+        [$v, $base] = $args;
+        if ($base !== 2 && $base !== 10 && $base !== 16) self::raise_("ValueError", "the base of `int` is 2, 10 or 16, not " . $base, $line);
+        if ($base === 10) return self::b_int([$v], $line);
+        $s = str_replace("_", "", self::strip($v));
+        $negative = substr($s, 0, 1) === "-";
+        if ($negative || substr($s, 0, 1) === "+") $s = substr($s, 1);
+        if (strtolower(substr($s, 0, 2)) === ($base === 16 ? "0x" : "0b")) $s = substr($s, 2);
+        if (preg_match($base === 16 ? '/^[0-9a-fA-F]+$/D' : '/^[01]+$/D', $s) === 1) {
+            $n = 0;
+            $good = true;
+            foreach (str_split($s) as $c) {
+                $d = hexdec($c);
+                if ($n < intdiv(PHP_INT_MIN, $base) || $n * $base < PHP_INT_MIN + $d) { $good = false; break; }
+                $n = $n * $base - $d;
+            }
+            if ($good && $negative) return $n;
+            if ($good && $n !== PHP_INT_MIN) return -$n;
+        }
+        self::raise_("ValueError", "cannot turn " . self::quoted($v) . " into an int in base " . $base, $line);
+    }
     // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
     // where `files.read` would say they are not text (84.3).
     static function b_str__from_bytes(array $args, int $line) {

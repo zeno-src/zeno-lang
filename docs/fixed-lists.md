@@ -131,7 +131,38 @@ anything that keeps the list where it could be changed later: a
 variable, another list, a dict, a field, a `return`, or a function the
 checker cannot read, such as one held in a variable. Handing the list
 on to another function of the program is fine when that function keeps
-the length too.
+the length too. So is handing it to a built-in that only reads it:
+`out.extend(data)`, `out.put(0, data)`, `out.find(data)`, a storage's
+`write`, a port's `write_bytes`, a bus's `write`, `write_read` and
+`transfer`, `str.from_bytes(data)`, and a packed class's `from_bytes`
+and `set_bytes` (decision 92.2). A line in another file is named with
+its file: "(line 80 of the file that declares `lib.reply`)".
+
+## Given to a function
+
+A parameter written `list[u8, 6]` is lent the list, as a parameter
+written `list[u8]` is: the function looks at it, and the caller still
+owns it. `take list[u8, 6]` takes it, and the caller's variable gives
+it up (decision 92.1):
+
+```zeno
+class Frame {
+    source: list[u8, 6]
+}
+
+function first(of: list[u8, 6]) -> int {
+    return int(of[0])
+}
+
+function kept(of: take list[u8, 6]) -> Frame {
+    return Frame(of)
+}
+```
+
+With no collector a function that keeps a plain `list[u8, 6]`
+parameter, in a field, a `return` or another list, is refused with the
+message that says to write `take` in front of its type, as for any
+list. To keep it and leave the caller's, keep a copy: `Frame(of.copy())`.
 
 A list of a fixed length is not kept where an ordinary list is, such as
 a `let` that says `list[u8]`: whatever held it there could append to
@@ -141,6 +172,19 @@ it. Copy the items if a list that can grow is wanted:
 let longer: list[u8] = buffer.slice(0)
 longer.append(1)
 ```
+
+`copy()` makes a new list of the same values, and of a `list[u8, 6]`
+it is a `list[u8, 6]` (decision 92.4):
+
+```zeno
+let mac: list[u8, 6] = [2, 0, 0, 0, 0, 1]
+var frame = Ethernet(target=mac.copy(), source=mac.copy(), kind=0x0800)
+```
+
+It copies values: numbers, `bool`, `str`, a quantity, an enum of plain
+cases, and `or none` of them. A list whose items are objects, lists or
+dicts is refused: each item would be the same one in both lists. A
+table has no `copy()`: it is read where it is.
 
 ## In every build
 
@@ -172,8 +216,13 @@ block at all, is the next step (36.5).
 - `cargo test`: `a_list_is_repeated_with_a_star`,
   `a_list_of_a_fixed_length_keeps_its_length` (every message) and
   `a_list_of_a_fixed_length_is_the_same_in_every_build`.
-- `tools/targets.py`: `tools/targets/edge-repeat.zeno` and
-  `tools/targets/edge-fixed.zeno` in all fifteen languages.
+- `cargo test`: `a_parameter_of_a_fixed_length_looks_unless_it_takes`,
+  `a_builtin_that_only_reads_may_be_given_a_fixed_list`,
+  `a_line_in_another_file_says_which_file`, `a_copy_of_a_list_is_of_values`
+  and `a_copy_of_a_list_is_the_same_in_every_build`.
+- `tools/targets.py`: `tools/targets/edge-repeat.zeno`,
+  `tools/targets/edge-fixed.zeno` and `tools/targets/edge-copy.zeno` in
+  all fifteen languages.
 
 ## Things to try
 

@@ -2131,6 +2131,34 @@ function Z.b_u64(args, line)
   wrong_type("u64", "a whole number", v, line)
 end
 -- `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+-- `int(text, base = 16)`, which the checker writes `int..base` (92.6):
+-- the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+-- `0b` (2) after the sign if it is there. Built as a negative, which the
+-- smallest int is too.
+function Z.b_int__base(args, line)
+  arity("int", args, 2, 2, line)
+  local v, base = args[1], args[2]
+  if base ~= 2 and base ~= 10 and base ~= 16 then
+    raise_("ValueError", "the base of `int` is 2, 10 or 16, not " .. tostring(base), line)
+  end
+  if base == 10 then return Z.b_int({v}, line) end
+  local s = strip(v):gsub("_", "")
+  local negative = s:sub(1, 1) == "-"
+  if negative or s:sub(1, 1) == "+" then s = s:sub(2) end
+  if s:sub(1, 2):lower() == (base == 16 and "0x" or "0b") then s = s:sub(3) end
+  if s:match(base == 16 and "^%x+$" or "^[01]+$") then
+    local n, good = 0, true
+    for i = 1, #s do
+      local d = tonumber(s:sub(i, i), 16)
+      if n < MININT // base or n * base < MININT + d then good = false break end
+      n = n * base - d
+    end
+    if good and negative then return n end
+    if good and n ~= MININT then return -n end
+  end
+  raise_("ValueError", "cannot turn " .. quoted(v) .. " into an int in base " .. tostring(base), line)
+end
+
 -- `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
 -- where `files.read` would say they are not text (84.3).
 function Z.b_str__from_bytes(args, line)

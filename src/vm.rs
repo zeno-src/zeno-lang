@@ -1545,11 +1545,13 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
             let source = std::fs::read_to_string(&path).expect("the example can be read");
             // blink.zeno blinks for ever, as firmware does, and the
             // display's program waits for ever once it has drawn. The
-            // panel's waits for its next key and the knob's for its next
-            // turn, and on a computer nothing presses or turns one.
+            // panel's waits for its next key, the knob's for its next turn
+            // and the network's for its next frame, and on a computer
+            // nothing presses, turns or sends one.
             if (source.contains("\nwhile true {") && !source.contains("break"))
                 || path.ends_with("panel/main.zeno")
                 || path.ends_with("knob/main.zeno")
+                || path.ends_with("net/main.zeno")
             {
                 continue;
             }

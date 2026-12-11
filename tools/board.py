@@ -62,6 +62,11 @@ its two pins: three clicks right and two left, a change at a time, each
 once the program has said the step it took, as fast as QEMU goes and at
 the chip's speed; then the screen is held to examples/knob/screen.expected.
 
+There too the network (examples/net/) is joined to this program by
+QEMU's socket network: ARP, pings of 0, 1, 33, 56, 600 and 1472 bytes,
+200 UDP echoes and the broadcast that counts them, as fast as QEMU goes
+and at the chip's speed.
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -1006,6 +1011,156 @@ def knob_check(scratch):
     return None
 
 
+NET = targets.REPO / "examples" / "net"
+# The two ends of examples/net (decision 92.7): this program, at 10.0.0.1,
+# and the board, at 10.0.0.2.
+NET_HERE = bytes.fromhex("52540012aa01")
+NET_BOARD = bytes.fromhex("020000000001")
+NET_HERE_IP = bytes([10, 0, 0, 1])
+NET_BOARD_IP = bytes([10, 0, 0, 2])
+# The sizes of the pings sent: none, one byte, odd, the usual, and the
+# most one frame holds.
+NET_PINGS = (0, 1, 33, 56, 600, 1472)
+NET_ECHOES = 200
+
+
+def net_sum(data):
+    """The Internet checksum of `data`, as the board's `checksum` makes it."""
+    if len(data) % 2:
+        data += b"\0"
+    total = sum(struct.unpack("!%dH" % (len(data) // 2), data))
+    while total > 0xFFFF:
+        total = (total & 0xFFFF) + (total >> 16)
+    return total ^ 0xFFFF
+
+
+def net_ip(protocol, inside):
+    """An IP packet from here to the board round `inside`."""
+    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(inside), 0x1234, 0x4000, 64, protocol, 0, NET_HERE_IP, NET_BOARD_IP)
+    return header[:10] + struct.pack("!H", net_sum(header)) + header[12:] + inside
+
+
+def net_run(binary, devices):
+    """examples/net on QEMU's lm3s6965evb, joined to this program by
+    QEMU's socket network, each frame after four bytes of its length:
+    (what went wrong or None, what it printed)."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    server.settimeout(20)
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-semihosting", "-kernel", str(binary),
+                             "-serial", "stdio", "-nic", f"socket,connect=127.0.0.1:{server.getsockname()[1]}", *devices],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines, frames = [], []
+
+    def read():
+        for line in qemu.stdout:
+            lines.append(line.decode(errors="replace").rstrip())
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        connection, _ = server.accept()
+    except OSError:
+        qemu.kill()
+        return "QEMU did not join the network", "\n".join(lines)
+
+    def hear():
+        held = b""
+        while True:
+            try:
+                data = connection.recv(4096)
+            except OSError:
+                return
+            if not data:
+                return
+            held += data
+            while len(held) >= 4 and len(held) >= 4 + struct.unpack("!I", held[:4])[0]:
+                length = struct.unpack("!I", held[:4])[0]
+                frames.append(held[4:4 + length])
+                held = held[4 + length:]
+
+    threading.Thread(target=hear, daemon=True).start()
+
+    def send(frame):
+        frame = frame + b"\0" * max(0, 60 - len(frame))
+        connection.sendall(struct.pack("!I", len(frame)) + frame)
+
+    def heard(test, seconds=10):
+        end = time.time() + seconds
+        while time.time() < end:
+            for frame in list(frames):
+                if test(frame):
+                    return frame
+            time.sleep(0.005)
+        return None
+
+    def frame(kind, inside, to=NET_BOARD):
+        return to + NET_HERE + struct.pack("!H", kind) + inside
+
+    try:
+        end = time.time() + 30
+        while "ready" not in lines and time.time() < end:
+            time.sleep(0.01)
+        if "ready" not in lines:
+            return "it never said `ready`", "\n".join(lines)
+        arp = lambda operation, mac, ip, other_mac, other_ip: struct.pack("!HHBBH6s4s6s4s", 1, 0x0800, 6, 4, operation, mac, ip, other_mac, other_ip)
+        send(frame(0x0806, arp(1, NET_HERE, NET_HERE_IP, b"\0" * 6, NET_BOARD_IP), to=b"\xff" * 6))
+        wanted = NET_HERE + NET_BOARD + struct.pack("!H", 0x0806) + arp(2, NET_BOARD, NET_BOARD_IP, NET_HERE, NET_HERE_IP)
+        if heard(lambda got: got[:len(wanted)] == wanted) is None:
+            return "no answer to ARP", "\n".join(lines)
+        for size in NET_PINGS:
+            data = bytes((7 * at + size) % 256 for at in range(size))
+            echo = struct.pack("!BBHHH", 8, 0, 0, 0xBEEF, size) + data
+            echo = echo[:2] + struct.pack("!H", net_sum(echo)) + echo[4:]
+            send(frame(0x0800, net_ip(1, echo)))
+            back = heard(lambda got: got[12:14] == b"\x08\x00" and got[23] == 1 and got[34] == 0 and got[38:42] == struct.pack("!HH", 0xBEEF, size))
+            if back is None:
+                return f"no answer to a ping of {size} bytes", "\n".join(lines)
+            if back[:6] != NET_HERE or back[42:42 + size] != data or net_sum(back[14:34]) != 0 or net_sum(back[34:42 + size]) != 0:
+                return f"the answer to a ping of {size} bytes is wrong: {back.hex()}", "\n".join(lines)
+        # Under `-icount align` the board runs up to 3 ms ahead of the
+        # clock and then waits: frames are sent further apart there.
+        gap = 0.02 if devices else 0.002
+        for number in range(NET_ECHOES):
+            send(frame(0x0800, net_ip(17, struct.pack("!HHHH", 40000 + number, 7, 8 + len(b"hello %d" % number), 0) + b"hello %d" % number)))
+            time.sleep(gap)
+        is_echo = lambda got: got[12:14] == b"\x08\x00" and got[23] == 17 and got[34:36] == b"\x00\x07"
+        heard(lambda got: is_echo(got) and got[36:38] == struct.pack("!H", 40000 + NET_ECHOES - 1))
+        echoes = [got for got in list(frames) if is_echo(got)]
+        if len(echoes) != NET_ECHOES:
+            return f"{len(echoes)} of {NET_ECHOES} UDP echoes came back", "\n".join(lines)
+        for number, echo in enumerate(echoes):
+            said = b"hello %d" % number
+            if echo[42:42 + len(said)] != said or echo[:6] != NET_HERE:
+                return f"UDP echo {number} is wrong: {echo.hex()}", "\n".join(lines)
+        # The broadcast, once a second: the last says how many it answered.
+        said = "up %d" % (1 + len(NET_PINGS) + NET_ECHOES)
+        is_beacon = lambda got: got[:6] == b"\xff" * 6 and got[23] == 17 and got[36:38] == struct.pack("!H", 5000)
+        beacon = heard(lambda got: is_beacon(got) and got[42:14 + struct.unpack("!H", got[16:18])[0]] == said.encode(), seconds=5)
+        if beacon is None:
+            return f"no broadcast says `{said}`", "\n".join(lines)
+        if beacon[6:12] != NET_BOARD or net_sum(beacon[14:34]) != 0:
+            return f"the broadcast is wrong: {beacon.hex()}", "\n".join(lines)
+        return None, "\n".join(lines)
+    finally:
+        qemu.kill()
+        qemu.wait()
+        server.close()
+
+
+def net_check(scratch):
+    """examples/net on lm3s6965evb, on a network: None, or what is wrong."""
+    program = targets.Program("examples/net", NET, "main.zeno")
+    binary, said = built(program, scratch / "net", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+        why, printed = net_run(binary, devices)
+        if why:
+            return f"{speed}: {why}; it printed:\n{printed}"
+    return None
+
+
 GUARD = targets.REPO / "examples" / "guard"
 # What examples/guard prints in its four lives (decision 88.4), with the
 # reports of its work left out: two begun in order, two by the watchdog.
@@ -1421,6 +1576,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the knob of examples/knob\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/net"):
+        why = net_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the network: examples/net answers ARP, pings of 0 to 1472 bytes and 200 UDP echoes, and says how many by broadcast, on QEMU's socket network")
+        else:
+            failed_any = True
+            print("\n  FAILED the network of examples/net\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
     if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")

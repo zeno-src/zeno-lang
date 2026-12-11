@@ -54,6 +54,7 @@ pub fn all() -> Vec<(&'static str, Value)> {
         Builtin { name: "u64", call: u64_of },
         Builtin { name: "u64..of", call: u64_bits },
         Builtin { name: "str..from_bytes", call: str_from_bytes },
+        Builtin { name: "int..base", call: int_base },
         Builtin { name: "u64..add", call: u64_wrapping::<0> },
         Builtin { name: "u64..sub", call: u64_wrapping::<1> },
         Builtin { name: "u64..mul", call: u64_wrapping::<2> },
@@ -501,6 +502,48 @@ fn int(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
             Err(_) => raise("ValueError", format!("cannot turn {} into an int", crate::value::quoted(text)), span),
         },
         other => wrong_type("int", "a number or a str", other, span),
+    }
+}
+
+/// `int(text, base = 16)`, which the checker names `int..base` (decision
+/// 92.6): the text `int(text)` takes, in base 2, 10 or 16. In base 10 it
+/// is `int(text)`.
+fn int_base(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("int", &args, 2, 2, span)?;
+    let base = match &args[1] {
+        Value::Int(base @ (2 | 10 | 16)) => *base as u32,
+        Value::Int(base) => return raise("ValueError", format!("the base of `int` is 2, 10 or 16, not {base}"), span),
+        other => return wrong_type("int", "a base that is an int", other, span),
+    };
+    if base == 10 {
+        return int(machine, vec![args[0].clone()], span);
+    }
+    let Value::Str(text) = &args[0] else { return wrong_type("int", "a str", &args[0], span) };
+    match read_int_base(text, base) {
+        Some(n) => Ok(Value::Int(n)),
+        None => raise("ValueError", format!("cannot turn {} into an int in base {base}", crate::value::quoted(text)), span),
+    }
+}
+
+/// A whole number in base 2 or 16, as `int(text)` reads one in base 10:
+/// blanks round it, every `_` taken out, a sign, and then `0x` (16) or
+/// `0b` (2) if it is there, in either case, as the lexer takes them.
+pub fn read_int_base(text: &str, base: u32) -> Option<i64> {
+    let digits = strip(text).replace('_', "");
+    let (negative, rest) = match digits.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, digits.strip_prefix('+').unwrap_or(&digits)),
+    };
+    let prefix = if base == 16 { ["0x", "0X"] } else { ["0b", "0B"] };
+    let rest = prefix.iter().find_map(|prefix| rest.strip_prefix(prefix)).unwrap_or(rest);
+    if rest.is_empty() || !rest.chars().all(|c| c.is_digit(base)) {
+        return None;
+    }
+    let n = u64::from_str_radix(rest, base).ok()?;
+    match negative {
+        false => i64::try_from(n).ok(),
+        true if n <= 1 << 63 => Some((n as i64).wrapping_neg()),
+        true => None,
     }
 }
 

@@ -133,6 +133,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_LIST_FROM", "zeno_list_from"),
     ("ZENO_STR_BYTES", "zeno_str_bytes"),
     ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
+    ("ZENO_INT_BASE", "zeno_parse_int_base"),
     ("ZENO_LIST_PUT", "zeno_list_put"),
     ("ZENO_BYTES_PUT", "zeno_bytes_put"),
     ("ZENO_BENCH_SERIAL", "zeno_bench_serial_wrong"),
@@ -9845,6 +9846,18 @@ impl Emitter<'_> {
                 let call = format!("zeno_str_from_bytes({})", vals[0].code);
                 self.built = !self.collector;
                 return Ok(self.called(call, &vals, Kind::Optional(Box::new(Kind::Str))));
+            }
+            // `int(text, base = 16)`, as `checked` writes it (92.6). Text
+            // may not be a number in that base, so it can raise, as
+            // `int(text)` can.
+            "int..base" if vals.len() == 2 && vals[0].kind == Kind::Str && vals[1].kind == Kind::Int => {
+                self.uses_piece("ZENO_INT_BASE");
+                self.built = !self.collector;
+                let call = format!("zeno_parse_int_base({}, {}, {})", vals[0].code, vals[1].code, self.at(span));
+                if self.firmware {
+                    return self.checked_call(call, Kind::Int, &["ValueError".to_string()], span);
+                }
+                Val::from(call, Kind::Int, &parts).failing()
             }
             // `input()`, `input("Name: ")`: the runtime reads a line, and
             // gives NULL, which is `none`, when there are no more.
@@ -20326,6 +20339,53 @@ print(m)
         );
         // A list of bytes and a list of ints make a list of ints.
         same_as_interpreter("bytes-and-ints", "let a: list[u8] = [1, 2]\nprint(a + [300], [300] + a)\n");
+    }
+
+    /// A parameter `list[T, N]` looks at what it is given, as `list[T]`
+    /// does, and `take` takes it (decision 92.1): with no collector the
+    /// same list is given twice, `or none` and a field are given, and a
+    /// plain one that is kept is refused with the word to write.
+    #[test]
+    fn a_parameter_of_a_fixed_length_looks_unless_it_takes() {
+        let source = "class Frame {\n    source: list[u8, 6]\n}\n\
+                      function first(of: list[u8, 6]) -> int {\n    return int(of[0])\n}\n\
+                      function second(of: list[u8, 6] or none) -> int {\n    if of is none {\n        return -1\n    }\n    return int(of[1])\n}\n\
+                      function kept(of: take list[u8, 6]) -> Frame {\n    return Frame(of)\n}\n\
+                      function main() {\n    let mac: list[u8, 6] = [2, 7, 0, 0, 0, 1]\n    let frame = Frame([3, 8, 0, 0, 0, 9])\n\
+                      \x20   print(first(mac), first(mac), second(mac), second(none), first(frame.source), second(frame.source))\n\
+                      \x20   let made = kept(mac)\n    print(made.source)\n}\nmain()\n";
+        assert_eq!(interpreted(source), "2 2 7 -1 3 8\n[2, 7, 0, 0, 0, 1]\n");
+        same_as_interpreter("fixed-looks", source);
+        no_collector_as_interpreter("fixed-looks", source);
+        // Kept without `take`: refused, as a plain `list[u8]` is.
+        let kept = "class Frame {\n    source: list[u8, 6]\n}\n\
+                    function keep(of: list[u8, 6]) -> Frame {\n    return Frame(of)\n}\nprint(keep([1, 2, 3, 4, 5, 6]))\n";
+        let error = compile_no_collector(kept).expect_err("a parameter that looks cannot be kept");
+        assert!(error.starts_with("`of` is only looked at here") && error.contains("write `take` in front of its type"), "{error}");
+    }
+
+    #[test]
+    fn a_copy_of_a_list_is_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-copy.zeno");
+        assert_eq!(
+            interpreted(source),
+            "[2, 0, 0, 0, 0, 1] [9, 0, 0, 0, 0, 1] 6\n[\"a\", \"b\"] [\"z\", \"b\", \"c\"]\n[1, none]\n[] 0\n[2, 0, 0, 0, 0, 1]\n"
+        );
+        same_as_interpreter("copy", source);
+        no_collector_as_interpreter("copy", source);
+    }
+
+    #[test]
+    fn a_number_in_a_base_is_read_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-int-base.zeno");
+        let printed = interpreted(source);
+        assert!(printed.starts_with("255 31 5 5 42\n-31 255 255 255 10\n"), "{printed}");
+        assert!(printed.ends_with("the base of `int` is 2, 10 or 16, not 8 the base of `int` is 2, 10 or 16, not 0\n"), "{printed}");
+        same_as_interpreter("int-base", source);
+        no_collector_as_interpreter("int-base", source);
+        // A program that gives no base has no piece for one.
+        let c = compile("print(int(\"42\"))\n").expect("compiles");
+        assert!(!c.contains("zeno_read_int_base") && !c.contains("ZENO_INT_BASE"), "a piece of its own");
     }
 
     #[test]

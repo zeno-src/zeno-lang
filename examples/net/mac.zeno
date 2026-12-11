@@ -1,0 +1,71 @@
+# The Ethernet controller of an LM3S6965, by its registers (data sheet,
+# "Ethernet Controller"). Zeno's board has no part for Ethernet, so this
+# is `register` and `unsafe`, and it asks: no interrupt.
+from board import register
+
+let clocks = register(u32, 0x400F_E108)       # RCGC2: bit 28 the MAC, bit 30 the PHY
+let receive_control = register(u32, 0x4004_8008)
+let transmit_control = register(u32, 0x4004_800C)
+let data = register(u32, 0x4004_8010)
+let address_low = register(u32, 0x4004_8014)
+let address_high = register(u32, 0x4004_8018)
+let packets = register(u32, 0x4004_8034)      # frames waiting
+let transmit = register(u32, 0x4004_8038)     # bit 0: send what was written
+
+function open(mac: list[u8]) {
+    unsafe {
+        clocks.write(u32(int(clocks.read()) | 1 << 28 | 1 << 30))
+        address_low.write(u32(int(mac[0]) | int(mac[1]) << 8 | int(mac[2]) << 16 | int(mac[3]) << 24))
+        address_high.write(u32(int(mac[4]) | int(mac[5]) << 8))
+        transmit_control.write(0x17)          # on, pad short frames, add the check, full duplex
+        receive_control.write(0x19)           # on, clear the queue, drop frames with a bad check
+    }
+}
+
+# The oldest frame that came, without its check, or none.
+function receive() -> list[u8] or none {
+    var frame: list[u8] = []
+    unsafe {
+        if packets.read() == 0 {
+            return none
+        }
+        # The first word: the length in its low half (the two bytes of
+        # the length, the frame and its four bytes of check), then the
+        # frame's first two bytes.
+        var word = int(data.read())
+        let length = word & 0xFFFF
+        var have = 2
+        frame.append(u8(word >> 16 & 0xFF))
+        frame.append(u8(word >> 24 & 0xFF))
+        while have + 2 < length {
+            word = int(data.read())
+            for shift in range(0, 4) {
+                if 2 + len(frame) < length - 4 {
+                    frame.append(u8(word >> 8 * shift & 0xFF))
+                }
+            }
+            have += 4
+        }
+    }
+    return frame
+}
+
+function send(frame: list[u8]) {
+    unsafe {
+        # The first word: the length of what follows the 14 bytes of the
+        # header, then the frame's first two bytes.
+        data.write(u32(len(frame) - 14 | int(frame[0]) << 16 | int(frame[1]) << 24))
+        var at = 2
+        while at < len(frame) {
+            var word = 0
+            for shift in range(0, 4) {
+                if at + shift < len(frame) {
+                    word = word | int(frame[at + shift]) << 8 * shift
+                }
+            }
+            data.write(u32(word))
+            at += 4
+        }
+        transmit.write(1)
+    }
+}
