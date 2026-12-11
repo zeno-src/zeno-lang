@@ -13777,7 +13777,7 @@ print(below(), Plain(1).n)
         // stops the program with the message every full pool gives, in C
         // and in LLVM alike.
         let source = "var xs: list[int or none] = []\nprint(\"before\")\nfor n in range(5000) { xs.append(n) }\nprint(len(xs))\n";
-        let full = "error: the memory pool is full (ZENO_POOL is 32768 bytes)\n";
+        let full = "error: the memory pool is full: it is 32768 bytes, and --pool gives it more\n";
         let Some((printed, errors, finished)) = build_and_run("none-list-full", &compile_no_collector(source).unwrap(), &[]) else {
             return;
         };
@@ -14993,7 +14993,7 @@ print(shown, longest, n, label(shown).upper() + "!")
         };
         assert!(!finished);
         assert_eq!(printed, "before\n");
-        assert_eq!(errors, "error: a statement built more text than there is room for (ZENO_TEXT_ROOM is 64 bytes)\n");
+        assert_eq!(errors, "error: a statement built more text than there is room for: the room is 64 bytes, and --text-room gives it more\n");
         // Showing a list gives back each half-built piece as it goes, so
         // the room needs about twice the finished text, not far more.
         let Some((printed, _, finished)) = build_and_run("room", &c, &["-DZENO_TEXT_ROOM=400"]) else { return };
@@ -15019,7 +15019,7 @@ print(shown, longest, n, label(shown).upper() + "!")
         };
         assert!(!finished);
         assert_eq!(printed, "before\n");
-        assert_eq!(errors, "error: the memory pool is full (ZENO_POOL is 1024 bytes)\n");
+        assert_eq!(errors, "error: the memory pool is full: it is 1024 bytes, and --pool gives it more\n");
         // The report says how much of the pool the program took...
         let Some((_, report, finished)) = build_and_run("pool", &c, &["-DZENO_MEMORY_REPORT"]) else { return };
         assert!(finished);
@@ -15036,7 +15036,7 @@ print(shown, longest, n, label(shown).upper() + "!")
         let short = pool(needed - 1);
         let Some((_, errors, finished)) = build_and_run("short-pool", &c, &[&short[0]]) else { return };
         assert!(!finished);
-        assert_eq!(errors, format!("error: the memory pool is full (ZENO_POOL is {} bytes)\n", needed - 1));
+        assert_eq!(errors, format!("error: the memory pool is full: it is {} bytes, and --pool gives it more\n", needed - 1));
     }
 
     #[test]
@@ -21913,12 +21913,14 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // `zeno build --llvm` of 0.7.0 (17453fd) wrote for `print(1)`,
         // which is the runtime of C with `static` taken off: with a
         // collector, `--firmware`, `--no-collector`, and `--owned`. A line
-        // slipped in outside a piece fails here at once.
+        // slipped in outside a piece fails here at once. With no collector
+        // the two messages of a full pool and a full text room are those of
+        // 0.33.0, which name the flag (94.3): 42 bytes more.
         let fnv = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
         for (build, grows, length, hash) in [
             (Build::Ordinary, false, 174_624, 0xf115_5511_d95b_2718_u64),
             (Build::Firmware, false, 172_099, 0x6b81_dc12_3104_db69),
-            (Build::NoCollector, false, 159_740, 0x86f2_432b_57a5_8313),
+            (Build::NoCollector, false, 159_782, 0x63d3_f507_5a18_bc12),
             (Build::NoCollector, true, 165_448, 0xb711_e5da_d632_3ad6),
         ] {
             let runtime = with_board_parts(&with_pieces(&crate::emit_llvm::runtime_for(build, grows), &[]), &[]);

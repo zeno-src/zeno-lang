@@ -25717,3 +25717,111 @@ and does not say `raises`, where the builds refuse it; a table of
 objects written out twice; `net.checksum` with a starting sum, so that
 a TCP checksum need not copy the segment; TCP options, a window, more
 callers, the caller's side.
+
+## 94. A board that asks for its address and calls a server
+
+Part W, [`plan-calls.md`](plan-calls.md) ("Ruled", 2026-12-11), from the
+builder's answers in `answers-part-w.md`. Version 0.33.0. Found by two
+programs written on 0.32.0 on the board of `examples/net`: a DHCP
+client, behind QEMU's own DHCP server, and the caller's side of TCP
+with an HTTP GET to a server on the computer. Both built and ran with
+no change to the language. One message stood in the way: the long
+answer stopped the second program at a full text room, and the message
+named a macro of the C (`ZENO_TEXT_ROOM`), not the flag the reader
+gives. The examples are `examples/dhcp/` and `examples/http_get/`.
+
+### 94.1 `examples/dhcp/`
+
+From the trial, with four changes ruled:
+
+- a REQUEST sent four times with no ACK starts over with a DISCOVER;
+  before, it was sent again for ever;
+- the waits are 2 s, 4 s, then 8 s for every try after that; before,
+  they went on to 16 s;
+- the options are read up to the end that the UDP length gives, and a
+  UDP length longer than the frame drops it; before, they were read to
+  the end of the frame;
+- the number of the question is one more each time the board starts
+  over, so a late answer to an old question is not taken. A DISCOVER
+  sent again keeps its number, so an answer to the one before is still
+  taken.
+
+The page says what it does not do (no ARP probe, no RELEASE, asks again
+by broadcast, no turn to other servers at 7/8 of the time, five
+options, a UDP with no checksum, a lease "for ever" asked again after
+68 years). `tools/board.py` runs it behind `-nic
+user,hostfwd=udp:127.0.0.1:N-10.0.2.15:7`: it must print "I am
+10.0.2.15 for 86400 s, by 10.0.2.2" and answer 50 UDP echoes there, as
+fast as QEMU goes and at the chip's speed. A QEMU with no user network
+leaves it out and says so.
+
+### 94.2 `examples/http_get/`
+
+From the trial, with these changes ruled:
+
+- this side's FIN, once acknowledged, puts the call in a state of its
+  own (`finishing`), where nothing is sent again. Before, `tick` sent
+  the FIN again a second later with the next sequence number, which is
+  wrong. The trial never met it, because the server closed first;
+- five ticks of a second with nothing new, in an open call or in
+  `finishing`, reset the call. Before, a call whose request was
+  acknowledged waited for ever for an answer;
+- no byte beyond the window of 1024 is taken or acknowledged, and the
+  window that is sent is the room left. An answer that is longer than
+  that ends by the rule above;
+- a call that is reset or given up prints `n: no call`;
+- the module is `caller`, and its connection is `caller.link`. Before,
+  `call.call.state` was written;
+- the answer is read from its bytes (`http.zeno`: the status, the blank
+  line, `Content-Length` in either case), and only the first 200 bytes
+  of the body are made into text. So the program builds with the text
+  room as it is. The answer is whole when `Content-Length` bytes of
+  body have come or the server has closed, whichever is first.
+
+The tests send segments made outside Zeno, so the checksums are not
+the board's own: the ARP answer, the opening, an answer in two segments
+with the second first, the close from each side first, a neighbour that
+never answers, a window filled, and a reset each way. `tools/board.py`
+listens at the port `main.zeno` names (8080) before it starts QEMU
+behind `-nic user`, and checks 25 calls at both speeds, every fifth
+answer 600 bytes longer. A taken port, or a QEMU with no user network,
+leaves the check out and says which.
+
+### 94.3 The message names the flag
+
+"error: the memory pool is full: it is N bytes, and --pool gives it
+more" and "error: a statement built more text than there is room for:
+the room is N bytes, and --text-room gives it more". The flag is named
+alone, since `zeno build` and `zeno test --build` both take it. The
+pages that compile the C by hand say that `--pool` is `-DZENO_POOL` and
+`--text-room` is `-DZENO_TEXT_ROOM`. A message is not a feature: no
+program runs otherwise. The runtime that a build with no collector
+writes for a program that uses no piece is 42 bytes longer than 0.7.0's
+for these two lines, and the test that holds it to the byte
+(`a_program_that_uses_no_piece_gets_the_runtime_of_0_7_0`) says so.
+
+### 94.4 One TCP header, and a check that copies nothing
+
+`packed class Tcp`, `tcp_protocol` and the check of a segment move from
+`examples/modbus_tcp/tcp.zeno` into `examples/net/net.zeno`.
+`net.checksum` is made of `net.word_sum(bytes, start, count) -> int`
+(the sum with its carries) and `net.folded(sum) -> u16`, so it is the
+same for its callers. `net.tcp_check(source, target, bytes, start,
+count)` adds the sums of the two addresses, the protocol and the
+length, and of the segment where it is in the frame. Every piece but
+the last has an even count, so the sums add up to the sum of the whole.
+The name `sum` was not taken for the first, because it is a built-in
+function. `examples/modbus_tcp` answers every frame of its tests with
+the same bytes as before, and with no collector makes 1703 blocks for
+its tests where it made 1952.
+
+### 94.5 Rows kept
+
+`from board import ethernet`; DNS; a router (DHCP's mask and router are
+kept, not used); the address given back; TCP options and a window kept
+beyond the room; a `u32` read out of four bytes without four shifts.
+Met while writing the tests, and in 0.29.0 too: with no collector, text
+that a function keeps in a local variable and adds to in a loop
+(`s += "x"`) fills the text room until the statement that called the
+function ends, so 300 rounds stop it. At the top of the file the same
+loop runs. It is not mended here.

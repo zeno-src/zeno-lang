@@ -17,7 +17,7 @@ python3 tools/board.py --only examples/net --board lm3s6965evb    # on QEMU, on 
 | file | what it is |
 |---|---|
 | `mac.zeno` | the chip's Ethernet controller, by its registers: `open`, `receive` and `send` |
-| `net.zeno` | each frame as a packed class (Ethernet, ARP, IP, ICMP, UDP), the Internet checksum, `answer` and `beacon` |
+| `net.zeno` | each frame as a packed class (Ethernet, ARP, IP, ICMP, UDP, TCP), the Internet checksum, the check of a TCP segment, `answer` and `beacon` |
 | `main.zeno` | the firmware: a frame that comes is answered, and the count is said by broadcast |
 | `tests.zeno` | the frames on a computer, written out in hexadecimal |
 
@@ -60,6 +60,28 @@ program is busy waits in the controller's queue until the next look.
 The chip's own PHY, its link and its MAC address filter are not tried:
 QEMU has none of them, and a frame for any address reaches the program:
 `net.answer` looks at the IP address itself.
+
+## The checksum in pieces
+
+`net.checksum(bytes, start, count)` is two functions:
+`net.word_sum(bytes, start, count)` adds the bytes as 16-bit numbers,
+high byte first, and keeps the carries; `net.folded(sum)` folds the
+carries in and gives the ones' complement. Sums of pieces add up to the
+sum of the whole when every piece but the last has an even count, so a
+check over bytes that are not side by side needs no list of them.
+`net.tcp_check(source, target, bytes, start, count)` is the check of a
+TCP segment: the two addresses, the protocol and the length as if they
+stood in front of it, and the segment summed where it is in the frame.
+A segment that came is whole when its check is 0:
+
+```zeno
+if net.tcp_check(ip.source, ip.target, frame, start, end - start) != 0 {
+    return none
+}
+```
+
+`examples/modbus_tcp` and `examples/http_get` take `net.Tcp` and
+`net.tcp_check` from here.
 
 ## On QEMU
 

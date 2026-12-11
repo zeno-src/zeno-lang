@@ -84,7 +84,7 @@ function reset_by(opening: str, request: str) -> bool raises ValueError {
     if opened is none or answer is none {
         return false
     }
-    let head = tcp.Tcp.from_bytes(answer, at=34)
+    let head = net.Tcp.from_bytes(answer, at=34)
     return head is not none and head.reset
 }
 

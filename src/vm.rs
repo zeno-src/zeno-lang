@@ -1553,6 +1553,8 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
                 || path.ends_with("knob/main.zeno")
                 || path.ends_with("net/main.zeno")
                 || path.ends_with("modbus_tcp/main.zeno")
+                || path.ends_with("dhcp/main.zeno")
+                || path.ends_with("http_get/main.zeno")
             {
                 continue;
             }

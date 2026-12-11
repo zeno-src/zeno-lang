@@ -1,0 +1,36 @@
+# A board that asks for its address, then answers ARP, ping and UDP
+# echo at it.
+import net.mac
+import net
+import dhcp
+import time
+
+let my_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+
+net.mac.open(my_mac)
+print("ready")
+var looked = time.now()
+var told = false
+while true {
+    let frame = net.mac.receive()
+    if frame is not none {
+        var back = dhcp.arrive(frame, my_mac, time.now())
+        if back is none and dhcp.lease.state == dhcp.State.bound {
+            back = net.answer(frame, my_mac, dhcp.lease.ip)
+        }
+        if back is not none {
+            net.mac.send(back)
+        }
+    }
+    if time.now() - looked >= 100 ms {
+        looked = looked + 100 ms
+        let again = dhcp.tick(my_mac, time.now())
+        if again is not none {
+            net.mac.send(again)
+        }
+    }
+    if dhcp.lease.state == dhcp.State.bound and not told {
+        told = true
+        print(f"I am {dhcp.lease.ip[0]}.{dhcp.lease.ip[1]}.{dhcp.lease.ip[2]}.{dhcp.lease.ip[3]} for {dhcp.lease.lasts}, by {dhcp.lease.server[0]}.{dhcp.lease.server[1]}.{dhcp.lease.server[2]}.{dhcp.lease.server[3]}")
+    }
+}

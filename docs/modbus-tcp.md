@@ -17,7 +17,7 @@ python3 tools/board.py --only examples/modbus_tcp --board lm3s6965evb    # on QE
 | file | what it is |
 |---|---|
 | `zeno.package` | `needs net in "../net"`: the frames and the Ethernet of `examples/net` |
-| `tcp.zeno` | a TCP that waits to be called: the header as a packed class, two callers in a table |
+| `tcp.zeno` | a TCP that waits to be called: two callers in a table; the header, `net.Tcp`, and its check, `net.tcp_check`, come from `examples/net` |
 | `modbus.zeno` | the seven bytes of header (MBAP), the registers, the answers and the refusals |
 | `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `tcp` |
 | `tests.zeno` | segments on a computer, written out in hexadecimal |

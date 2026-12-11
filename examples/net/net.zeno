@@ -50,15 +50,37 @@ packed class Udp high first {
     checksum: u16
 }
 
+packed class Tcp high first {
+    source: u16
+    target: u16
+    sequence: u32
+    acknowledged: u32
+    header_words: u4
+    spare: u4
+    less: bool          # CWR
+    echo: bool          # ECE
+    urgent_set: bool
+    ack: bool
+    push: bool
+    reset: bool
+    syn: bool
+    fin: bool
+    window: u16
+    checksum: u16
+    urgent: u16
+}
+
 let arp_kind: u16 = 0x0806
 let ip_kind: u16 = 0x0800
 let icmp_protocol = 1
 let udp_protocol = 17
+let tcp_protocol = 6
 let echo_port: u16 = 7
 
-# The Internet checksum of `count` bytes from `start`: the ones'
-# complement of their sum as 16 bit numbers, high byte first.
-function checksum(bytes: list[u8], start: int, count: int) -> u16 {
+# The sum of `count` bytes from `start` as 16 bit numbers, high byte
+# first, with the carries still in it. The sums of pieces add up to the
+# sum of the whole, when every piece but the last has an even count.
+function word_sum(bytes: list[u8], start: int, count: int) -> int {
     var sum = 0
     var at = start
     while at + 1 < start + count {
@@ -68,10 +90,30 @@ function checksum(bytes: list[u8], start: int, count: int) -> u16 {
     if at < start + count {
         sum += int(bytes[at]) << 8
     }
-    while sum > 0xFFFF {
-        sum = (sum & 0xFFFF) + (sum >> 16)
+    return sum
+}
+
+# The Internet checksum of a word sum: its carries folded in, and the
+# ones' complement of what is left.
+function folded(sum: int) -> u16 {
+    var left = sum
+    while left > 0xFFFF {
+        left = (left & 0xFFFF) + (left >> 16)
     }
-    return u16(sum ^ 0xFFFF)
+    return u16(left ^ 0xFFFF)
+}
+
+# The Internet checksum of `count` bytes from `start`: the ones'
+# complement of their sum as 16 bit numbers, high byte first.
+function checksum(bytes: list[u8], start: int, count: int) -> u16 {
+    return folded(word_sum(bytes, start, count))
+}
+
+# The check of a TCP segment of `count` bytes from `start`: over the
+# two addresses, the protocol and the length too, as if they stood in
+# front of it. The segment is summed where it is.
+function tcp_check(source: list[u8, 4], target: list[u8, 4], bytes: list[u8], start: int, count: int) -> u16 {
+    return folded(word_sum(source, 0, 4) + word_sum(target, 0, 4) + tcp_protocol + count + word_sum(bytes, start, count))
 }
 
 # An IP packet from `source` to `target` round `inside`, in a frame to

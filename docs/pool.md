@@ -286,8 +286,11 @@ and now that includes the line about the pool.
 ## When the pool is full
 
 ```
-error: the memory pool is full (ZENO_POOL is 1024 bytes)
+error: the memory pool is full: it is 1024 bytes, and --pool gives it more
 ```
+
+The C compiled by hand is given a bigger pool by `-DZENO_POOL`, which
+is what `--pool` hands the compiler.
 
 The program stops. That is a fault, like an index past the end of a
 list or a statement that overflows the text room: a firmware build

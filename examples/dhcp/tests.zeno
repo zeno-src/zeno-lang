@@ -1,0 +1,127 @@
+import net
+import dhcp
+
+let my_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+let server_mac: list[u8, 6] = [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02]
+
+# What a server sends: `kind` 2 OFFER, 5 ACK, 6 NAK.
+function reply(kind: int, id: u32, yours: list[u8, 4], lasts: int) -> list[u8] {
+    var mac16: list[u8, 16] = [0] * 16
+    mac16.put(0, my_mac)
+    var inside = dhcp.Bootp(operation=2, hardware=1, hardware_size=6, hops=0, id=id, seconds=0, flags=0x8000, client=[0, 0, 0, 0], yours=yours.copy(), next=[10, 0, 2, 2], relay=[0, 0, 0, 0], client_mac=mac16, name=[0] * 64, file=[0] * 128, magic=dhcp.magic).bytes()
+    inside.extend([53, 1, u8(kind), 0, 0, 54, 4, 10, 0, 2, 2, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 2])
+    inside.extend([51, 4, u8(lasts >> 24), u8(lasts >> 16 & 0xFF), u8(lasts >> 8 & 0xFF), u8(lasts & 0xFF), 255])
+    var udp = net.Udp(source=67, target=68, length=u16(net.Udp.size + len(inside)), checksum=0).bytes()
+    udp.extend(inside)
+    return net.packet([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], server_mac, [10, 0, 2, 2], [255, 255, 255, 255], net.udp_protocol, udp)
+}
+
+# The options of a message the board sent.
+function options(frame: list[u8]) -> list[u8] {
+    return frame.slice(net.Ethernet.size + net.Ip.size + net.Udp.size + dhcp.Bootp.size)
+}
+
+# The options of what the board sent, if it sent something.
+function sent(frame: list[u8] or none) -> list[u8] {
+    if frame is none {
+        return []
+    }
+    return options(frame)
+}
+
+test "from nothing to an address, and again at half its time" {
+    let first = dhcp.tick(my_mac, 0 ms)
+    assert first is not none
+    assert len(first) == 14 + 20 + 8 + 240 + 8
+    assert options(first) == [53, 1, 1, 55, 2, 1, 3, 255]
+    assert first.slice(0, 6) == [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+    assert net.checksum(first, 14, 20) == 0
+    let id = dhcp.lease.id
+    # nothing comes: again after 2 s, 4 s, then every 8 s, the same question
+    assert dhcp.tick(my_mac, 1900 ms) is none
+    assert dhcp.tick(my_mac, 2000 ms) is not none
+    assert dhcp.tick(my_mac, 5900 ms) is none
+    assert dhcp.tick(my_mac, 6000 ms) is not none
+    assert dhcp.tick(my_mac, 13900 ms) is none
+    assert dhcp.tick(my_mac, 14000 ms) is not none
+    assert dhcp.tick(my_mac, 21900 ms) is none
+    assert dhcp.tick(my_mac, 22000 ms) is not none
+    assert dhcp.lease.id == id
+    # an answer to somebody else's question
+    assert dhcp.arrive(reply(2, 7, [10, 0, 2, 99], 600), my_mac, 6100 ms) is none
+    assert dhcp.lease.state == dhcp.State.asking
+    # the offer: the board asks for what it was offered
+    let asked = dhcp.arrive(reply(2, dhcp.lease.id, [10, 0, 2, 15], 600), my_mac, 6200 ms)
+    assert asked is not none
+    assert options(asked) == [53, 1, 3, 50, 4, 10, 0, 2, 15, 54, 4, 10, 0, 2, 2, 55, 2, 1, 3, 255]
+    assert dhcp.lease.state == dhcp.State.offered
+    # the ACK: it has the address
+    assert dhcp.arrive(reply(5, dhcp.lease.id, [10, 0, 2, 15], 600), my_mac, 6300 ms) is none
+    assert dhcp.lease.state == dhcp.State.bound
+    assert dhcp.lease.ip == [10, 0, 2, 15] and dhcp.lease.router == [10, 0, 2, 2] and dhcp.lease.mask == [255, 255, 255, 0]
+    assert dhcp.lease.lasts == 600 s
+    # quiet until half the time has gone
+    assert dhcp.tick(my_mac, 6300 ms + 299 s) is none
+    let again = dhcp.tick(my_mac, 6300 ms + 300 s)
+    assert again is not none
+    assert options(again) == [53, 1, 3, 55, 2, 1, 3, 255]
+    assert again.slice(26, 30) == [10, 0, 2, 15]
+    assert dhcp.arrive(reply(5, dhcp.lease.id, [10, 0, 2, 15], 1200), my_mac, 6400 ms + 300 s) is none
+    assert dhcp.lease.state == dhcp.State.bound and dhcp.lease.lasts == 1200 s
+    # at half the new time nobody answers, until the time runs out
+    assert dhcp.tick(my_mac, 6400 ms + 900 s) is not none
+    assert dhcp.lease.state == dhcp.State.renewing
+    let over = dhcp.tick(my_mac, 6400 ms + 1500 s)
+    assert over is not none
+    assert options(over) == [53, 1, 1, 55, 2, 1, 3, 255]
+    assert dhcp.lease.ip == [0, 0, 0, 0] and dhcp.lease.state == dhcp.State.asking
+}
+
+test "a refusal starts again, and a cut message is left" {
+    dhcp.lease.state = dhcp.State.offered
+    let back = dhcp.arrive(reply(6, dhcp.lease.id, [0, 0, 0, 0], 0), my_mac, 10 ms)
+    assert back is not none
+    assert options(back) == [53, 1, 1, 55, 2, 1, 3, 255]
+    let whole = reply(2, dhcp.lease.id, [10, 0, 2, 15], 600)
+    assert dhcp.arrive(whole.slice(0, len(whole) - 4), my_mac, 20 ms) is none
+    assert dhcp.arrive(whole.slice(0, 200), my_mac, 20 ms) is none
+    assert dhcp.lease.state == dhcp.State.asking
+}
+
+test "a request four times unanswered asks from the start, with a new number" {
+    dhcp.lease.state = dhcp.State.asking
+    dhcp.lease.tries = 0
+    assert dhcp.tick(my_mac, 0 ms) is not none
+    let id = dhcp.lease.id
+    let asked = dhcp.arrive(reply(2, id, [10, 0, 2, 15], 600), my_mac, 100 ms)
+    assert asked is not none and dhcp.lease.state == dhcp.State.offered
+    # the REQUEST again after 2 s, 4 s and 8 s: four in all
+    assert sent(dhcp.tick(my_mac, 2100 ms)) == options(asked)
+    assert sent(dhcp.tick(my_mac, 6100 ms)) == options(asked)
+    assert sent(dhcp.tick(my_mac, 14100 ms)) == options(asked)
+    assert dhcp.tick(my_mac, 22000 ms) is none
+    let over = dhcp.tick(my_mac, 22100 ms)
+    assert over is not none
+    assert options(over) == [53, 1, 1, 55, 2, 1, 3, 255]
+    assert dhcp.lease.state == dhcp.State.asking and dhcp.lease.id != id
+    assert dhcp.lease.ip == [0, 0, 0, 0]
+    # the late answer to the old question is not taken
+    assert dhcp.arrive(reply(5, id, [10, 0, 2, 15], 600), my_mac, 22200 ms) is none
+    assert dhcp.lease.state == dhcp.State.asking
+}
+
+test "a message is read only as far as its UDP length says" {
+    dhcp.lease.state = dhcp.State.asking
+    var offer = reply(2, dhcp.lease.id, [10, 0, 2, 15], 600)
+    # the UDP length cut so that the options end before the kind is said
+    let udp_at = net.Ethernet.size + net.Ip.size
+    let cut = net.Udp.size + dhcp.Bootp.size + 2
+    offer[udp_at + 4] = u8(cut >> 8)
+    offer[udp_at + 5] = u8(cut & 0xFF)
+    assert dhcp.arrive(offer, my_mac, 10 ms) is none
+    assert dhcp.lease.state == dhcp.State.asking
+    # a UDP length longer than the frame
+    offer[udp_at + 4] = 0x0F
+    assert dhcp.arrive(offer, my_mac, 10 ms) is none
+    assert dhcp.lease.state == dhcp.State.asking
+}
