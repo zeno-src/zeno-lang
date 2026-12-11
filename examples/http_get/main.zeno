@@ -31,13 +31,6 @@ while true {
             net.mac.send(back)
         }
     }
-    if caller.link.state == caller.State.closed and now >= next {
-        next = next + 200 ms
-        reading += 1
-        asked = false
-        told = false
-        net.mac.send(caller.start(my_mac, my_ip, server, port, now))
-    }
     if caller.link.state == caller.State.open and not asked {
         let out = caller.write(my_mac, my_ip, f"GET /reading?n={reading}&mv={reading * 37 % 5000} HTTP/1.0\r\nHost: 10.0.2.2\r\n\r\n".bytes(), now)
         if out is not none {
@@ -61,6 +54,14 @@ while true {
     if caller.link.state == caller.State.closed and not told {
         told = true
         print(f"{reading}: no call")
+    }
+    # a call that ended is told before the next one begins
+    if caller.link.state == caller.State.closed and now >= next {
+        next = next + 200 ms
+        reading += 1
+        asked = false
+        told = false
+        net.mac.send(caller.start(my_mac, my_ip, server, port, now))
     }
     if now - looked >= 100 ms {
         looked = looked + 100 ms

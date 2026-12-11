@@ -38,10 +38,13 @@ the call waits for the server's FIN and sends nothing again.
 The answer is never made into text whole, so the program builds with
 the text room as it is. `http.status` reads the three digits after
 `HTTP/1.x`. `http.body_at` finds the blank line, and
-`http.content_length` reads `Content-Length` in either case. The answer
+`http.content_length` reads `Content-Length` in either case; more than
+nine digits is no length, since a board could not hold such a body. The
+answer
 is whole when as many bytes of body have come as `Content-Length` says,
 or when the server has closed. Only the first 200 bytes of the body
-are made into text and printed:
+are made into text and printed, cut back to where a character of
+UTF-8 begins:
 
 ```text
 1: 200 ok 1 74
@@ -68,7 +71,8 @@ names (8080). It starts QEMU's `lm3s6965evb` behind QEMU's own network
 (`-nic user`), where the board's 10.0.2.2 is this computer. The board
 calls 25 times, and every fifth answer is 600 bytes longer. Each line
 it prints must be the status and the first 200 bytes of the body that
-was sent. The check runs as fast as QEMU goes and at the chip's speed.
+was sent. The thirteenth call is taken and never answered, and the
+board must print `13: no call` for it. The check runs as fast as QEMU goes and at the chip's speed.
 When the port is taken, or QEMU has no user network, the check is left
 out and says so.
 

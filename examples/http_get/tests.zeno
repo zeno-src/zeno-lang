@@ -140,3 +140,28 @@ test "an answer read from its bytes" {
     assert http.said("HTTP/1.0 200 OK\r\nno end".bytes()) is none
     assert not http.whole("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nh".bytes(), false)
 }
+
+test "a length of more than nine digits is no length" {
+    let huge = "HTTP/1.0 200 OK\r\nContent-Length: 99999999999999999999999999\r\n\r\nhi".bytes()
+    let body = http.body_at(huge)
+    assert body is not none
+    assert http.content_length(huge, body) is none
+    assert not http.whole(huge, false)
+    assert http.said(huge) == "200 hi"
+    let nine = "HTTP/1.0 200 OK\r\nContent-Length: 999999999\r\n\r\nhi".bytes()
+    assert http.body_at(nine) == 46
+    assert http.content_length(nine, 46) == 999999999
+}
+
+test "the body shown is cut where a character begins" {
+    var long = "HTTP/1.0 200 OK\r\n\r\n".bytes()
+    long.extend([0x78] * 199)
+    long.extend("éé".bytes())
+    let xs = str.from_bytes([0x78] * 199)
+    assert xs is not none
+    assert http.said(long) == "200 " + xs
+    var whole = "HTTP/1.0 200 OK\r\n\r\n".bytes()
+    whole.extend([0x78] * 198)
+    whole.extend("éé".bytes())
+    assert http.said(whole) == "200 " + xs.slice(0, 198) + "é"
+}

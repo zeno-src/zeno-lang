@@ -79,7 +79,7 @@ for its address, must say "I am 10.0.2.15 for 86400 s, by 10.0.2.2",
 and then answers 50 UDP echoes there; and the HTTP caller
 (examples/http_get/) calls a server of this program's on the port its
 main.zeno names, 25 times, every fifth answer long, each printed as
-sent. Both run as fast as QEMU goes and at the chip's speed. A QEMU
+sent, and the thirteenth never answered, which it must give up. Both run as fast as QEMU goes and at the chip's speed. A QEMU
 with no user network, or a port that is taken, leaves them out and
 says so.
 
@@ -1384,6 +1384,9 @@ def dhcp_check(scratch):
 
 HTTP_GET = targets.REPO / "examples" / "http_get"
 HTTP_CALLS = 25
+# The call this computer's server takes and never answers: the board
+# must give it up and print "n: no call".
+HTTP_SILENT = 13
 # The most of an answer's body examples/http_get prints.
 HTTP_SHOWN = 200
 
@@ -1402,7 +1405,9 @@ def http_body(n):
 
 def http_serve(server):
     """This computer's end of examples/http_get: answers each GET on
-    `server` until it is closed."""
+    `server` until it is closed, but for the call HTTP_SILENT, which it
+    holds open and never answers."""
+    held = []
     while True:
         try:
             call, _ = server.accept()
@@ -1417,6 +1422,9 @@ def http_serve(server):
                     break
                 got += more
             found = re.match(rb"GET /reading\?n=(\d+)&mv=(\d+) HTTP/1.0\r\nHost: 10.0.2.2\r\n\r\n$", got)
+            if found and int(found.group(1)) == HTTP_SILENT:
+                held.append(call)
+                continue
             if found:
                 body = http_body(int(found.group(1)))
                 call.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
@@ -1448,7 +1456,7 @@ def http_run(binary, devices):
         while len(said()) < HTTP_CALLS and time.time() < end and qemu.poll() is None:
             time.sleep(0.05)
         for n, line in enumerate(said()[:HTTP_CALLS], 1):
-            wanted = f"{n}: 200 " + http_body(n)[:HTTP_SHOWN].decode()
+            wanted = f"{n}: no call" if n == HTTP_SILENT else f"{n}: 200 " + http_body(n)[:HTTP_SHOWN].decode()
             if line != wanted:
                 return f"call {n} of {HTTP_CALLS}: it printed {line[:80]!r}, not {wanted[:80]!r}", printed()
         if len(said()) < HTTP_CALLS:
@@ -1934,7 +1942,7 @@ def main():
         why = http_check(scratch)
         if why is None:
             print(f"lm3s6965evb, a call out over HTTP: examples/http_get calls this computer through QEMU's user network "
-                  f"{HTTP_CALLS} times, and prints each answer, every fifth a long one")
+                  f"{HTTP_CALLS} times, and prints each answer, every fifth a long one, and gives up the one call never answered")
         elif why is False:
             print(f"lm3s6965evb, a call out over HTTP: left out, because port {http_port()} of this computer is taken")
         else:
