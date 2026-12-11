@@ -417,7 +417,9 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_list_slice", "declare ptr @zeno_list_slice(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     ("zeno_list_join", "declare ptr @zeno_list_join(ptr, ptr)"),
     ("zeno_list_put", "declare void @zeno_list_put(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_list_cut", "declare ptr @zeno_list_cut(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     ("zeno_bytes_put", "declare void @zeno_bytes_put(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_bytes_cut", "declare ptr @zeno_bytes_cut(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     // Dicts. A key or a value travels as a slot of 64 bits, as an item
     // of a list does.
     ("zeno_dict_new", "declare ptr @zeno_dict_new(i32 signext, i32 signext)"),
@@ -1643,6 +1645,8 @@ fn list_fn(item: &Kind, what: &'static str) -> &'static str {
         ("slice", false) => "zeno_list_slice",
         ("put", true) => "zeno_bytes_put",
         ("put", false) => "zeno_list_put",
+        ("cut", true) => "zeno_bytes_cut",
+        ("cut", false) => "zeno_list_cut",
         ("sort_by", true) => "zeno_bytes_sort_by",
         ("sort_by", false) => "zeno_list_sort_by",
         _ => unreachable!("no runtime function for `{what}` on a list"),
@@ -8820,6 +8824,13 @@ impl Emitter<'_> {
                     }
                     // The new list is nobody's yet.
                     Ok(Val::new(slice, Kind::List(item.clone())).made())
+                }
+                // The items taken out where the list is (92.2). They move,
+                // so nothing is copied, and the new list is nobody's yet.
+                ("cut", [_]) | ("cut", [_, _]) => {
+                    let ends = self.slice_ends(args, span)?;
+                    let cut = self.call("ptr", list_fn(&item, "cut"), format!("ptr {}, {ends}, {}", receiver.code, at(span)));
+                    Ok(Val::new(cut, Kind::List(item.clone())).made())
                 }
                 ("join", [arg]) if arg.name.is_none() && *item == Kind::Str => {
                     let separator = self.expr(&arg.value)?;

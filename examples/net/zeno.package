@@ -1,0 +1,3 @@
+# The board on a network: ARP, ping and UDP on the LM3S6965 board.
+# examples/modbus_tcp takes its frames and its Ethernet from here.
+package net

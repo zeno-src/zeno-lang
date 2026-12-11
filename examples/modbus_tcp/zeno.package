@@ -1,0 +1,5 @@
+# Modbus over TCP on the board of examples/net, whose frames and
+# Ethernet it takes as a package.
+package modbus_tcp
+
+needs net in "../net"

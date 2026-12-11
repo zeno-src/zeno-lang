@@ -1,0 +1,87 @@
+# Modbus over TCP on the board: `examples/modbus_tcp/`
+
+[`examples/modbus_tcp/`](../examples/modbus_tcp/) is a meter on a
+network: the board of [`examples/net`](net.md) answers Modbus over TCP
+on port 502, its holding registers read (function 3) and one written
+(function 6). The TCP is written in Zeno. It is new in 0.32 (decision
+92.3).
+
+```text
+zeno test examples/modbus_tcp                                            # segments by hand
+zeno build --board boards/lm3s6965evb examples/modbus_tcp/main.zeno
+python3 tools/board.py --only examples/modbus_tcp --board lm3s6965evb    # on QEMU, called by TCP
+```
+
+## The files
+
+| file | what it is |
+|---|---|
+| `zeno.package` | `needs net in "../net"`: the frames and the Ethernet of `examples/net` |
+| `tcp.zeno` | a TCP that waits to be called: the header as a packed class, two callers in a table |
+| `modbus.zeno` | the seven bytes of header (MBAP), the registers, the answers and the refusals |
+| `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `tcp` |
+| `tests.zeno` | segments on a computer, written out in hexadecimal |
+
+`examples/net` is a package (its `zeno.package` says `package net`), so
+nothing of it is copied: `import net` is its `net.zeno`, and `import
+net.mac` its `mac.zeno`, written `net.mac.receive()` where it is used
+([`using-packages.md`](using-packages.md)).
+
+## Bytes that come as a stream
+
+TCP gives bytes in order, not requests: two requests may come in one
+segment, and one in two. What came waits in the caller's list until a
+whole request is there, and then the request is taken off the front:
+
+```zeno
+callers[who].waiting.extend(frame.slice(data_at, end))
+var size = modbus.whole(callers[who].waiting)
+while size is not none {
+    back.extend(modbus.answer(callers[who].waiting.cut(0, size)))
+    size = modbus.whole(callers[who].waiting)
+}
+```
+
+`callers` is a `let` at the top of `tcp.zeno`, so with no collector a
+function changes the lists in it where they are and gives none of them
+a new one. `extend` adds to the field of an item of it, and `cut` takes
+the request off the front ([`library.md`](library.md)).
+
+A request whose header says a length no request has (below 2, or above
+254: the unit and at most 253 bytes of Modbus) can never be read, nor
+anything after it. What waits is dropped, and the caller is reset and
+forgotten.
+
+## What this TCP is not
+
+It is the least a board needs to be called, and no more:
+
+- no options are read or sent, and no window is kept: it says 1024 and
+  sends each answer whole;
+- two callers at once; a third is reset;
+- one answer kept a caller, until it is acknowledged; it is sent again
+  when the caller repeats itself or stays silent, and the caller is
+  given up after eight tries;
+- the answer sent with a close is not kept, so if it is lost nobody
+  sends it again;
+- it waits to be called, and never calls.
+
+The chip's own PHY, its link and its address filter are not tried: QEMU
+has none of them.
+
+## On QEMU
+
+`tools/board.py` starts QEMU's `lm3s6965evb` behind QEMU's own network
+(`-nic user,hostfwd=tcp:127.0.0.1:N-10.0.2.15:502`), so the computer's
+own TCP calls the board with an ordinary socket: a register written and
+read back, refusals, two requests in one send, a request in two parts,
+two callers at once 500 times, and 30 callers one after another, as
+fast as QEMU goes and at the chip's speed (`-icount shift=7,align=on`).
+A QEMU with no user network leaves this check out and says so.
+
+## Things to try
+
+- Read the registers from another Modbus tool on the computer, at the
+  port `tools/board.py` forwards.
+- Answer function 16, several registers written at once.
+- A third caller: one more `Caller` in the table.

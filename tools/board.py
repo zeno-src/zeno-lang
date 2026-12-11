@@ -67,6 +67,13 @@ QEMU's socket network: ARP, pings of 0, 1, 33, 56, 600 and 1472 bytes,
 200 UDP echoes and the broadcast that counts them, as fast as QEMU goes
 and at the chip's speed.
 
+There too Modbus over TCP (examples/modbus_tcp/) is called by this
+computer's own TCP, an ordinary socket, through QEMU's user network:
+a register written and read, refusals, two requests in one send, one
+in two parts, two callers at once 500 times and 30 callers in a row,
+as fast as QEMU goes and at the chip's speed. A QEMU with no user
+network leaves it out and says so.
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -1161,6 +1168,146 @@ def net_check(scratch):
     return None
 
 
+MODBUS_TCP = targets.REPO / "examples" / "modbus_tcp"
+# examples/modbus_tcp (decision 92.3) is called by this computer's own
+# TCP, an ordinary socket, through QEMU's user network: QEMU passes a port
+# of 127.0.0.1 here to port 502 of the board at 10.0.2.15.
+TCP_ROUNDS = 500
+TCP_CALLERS = 30
+
+
+def user_network():
+    """Whether this QEMU has a user network (`-nic user`)."""
+    done = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-netdev", "help"], capture_output=True, text=True)
+    return re.search(r"^user$", done.stdout + done.stderr, re.MULTILINE) is not None
+
+
+def tcp_run(binary, devices):
+    """examples/modbus_tcp on QEMU, called by TCP: (None, printed) when
+    every step answers as wanted, or (what is wrong, printed)."""
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-monitor", "none", "-semihosting",
+                             "-kernel", str(binary), "-serial", "stdio",
+                             "-nic", f"user,hostfwd=tcp:127.0.0.1:{port}-10.0.2.15:502", *devices],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines = []
+
+    def read():
+        for line in qemu.stdout:
+            lines.append(line.decode(errors="replace").rstrip())
+
+    threading.Thread(target=read, daemon=True).start()
+    printed = lambda: "\n".join(line for line in lines if not line.startswith(("Timer", "Warning")))
+    sockets = []
+
+    def call():
+        caller = socket.create_connection(("127.0.0.1", port), timeout=10)
+        caller.settimeout(10)
+        sockets.append(caller)
+        return caller
+
+    def take(caller, count):
+        got = b""
+        while len(got) < count:
+            more = caller.recv(count - len(got))
+            if not more:
+                break
+            got += more
+        return got
+
+    def read_registers(tid, first, count):
+        return struct.pack("!HHHBBHH", tid, 0, 6, 1, 3, first, count)
+
+    def write_register(tid, at, value):
+        return struct.pack("!HHHBBHH", tid, 0, 6, 1, 6, at, value)
+
+    def answer(tid, *values):
+        return struct.pack("!HHHBBB", tid, 0, 3 + 2 * len(values), 1, 3, 2 * len(values)) + b"".join(struct.pack("!H", v) for v in values)
+
+    try:
+        end = time.time() + 20
+        while "ready" not in lines and time.time() < end:
+            time.sleep(0.01)
+        if "ready" not in lines:
+            return "it did not print `ready`", printed()
+        time.sleep(0.3)
+        a = call()
+        a.sendall(write_register(1, 3, 0xBEEF))
+        if take(a, 12) != write_register(1, 3, 0xBEEF):
+            return "a register written: not the request back", printed()
+        a.sendall(read_registers(2, 3, 2))
+        if take(a, 13) != answer(2, 0xBEEF, 0):
+            return "a register read back: another answer", printed()
+        a.sendall(read_registers(3, 10, 9))
+        if take(a, 9) != struct.pack("!HHHBBB", 3, 0, 3, 1, 0x83, 2):
+            return "a read past the end: not refused", printed()
+        a.sendall(struct.pack("!HHHBBHH", 4, 0, 6, 1, 4, 0, 1))
+        if take(a, 9) != struct.pack("!HHHBBB", 4, 0, 3, 1, 0x84, 1):
+            return "an unknown function: not refused", printed()
+        a.sendall(read_registers(5, 1, 1) + read_registers(6, 3, 1))
+        if take(a, 22) != answer(5, 0) + answer(6, 0xBEEF):
+            return "two requests in one send: other answers", printed()
+        a.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        whole = read_registers(7, 3, 1)
+        a.sendall(whole[:5])
+        time.sleep(0.3)
+        a.sendall(whole[5:])
+        if take(a, 11) != answer(7, 0xBEEF):
+            return "a request in two parts: another answer", printed()
+        b = call()
+        b.sendall(write_register(8, 4, 7))
+        if take(b, 12) != write_register(8, 4, 7):
+            return "a second caller: not its request back", printed()
+        a.sendall(read_registers(9, 4, 1))
+        if take(a, 11) != answer(9, 7):
+            return "the first caller does not see what the second wrote", printed()
+        for n in range(TCP_ROUNDS):
+            a.sendall(write_register(100 + n, 5, n))
+            b.sendall(read_registers(1000 + n, 5, 1))
+            if take(a, 12) != write_register(100 + n, 5, n) or take(b, 11)[:8] != struct.pack("!HHHBB", 1000 + n, 0, 5, 1, 3):
+                return f"two callers at once: round {n} of {TCP_ROUNDS} answered wrong", printed()
+        a.close()
+        b.close()
+        time.sleep(0.3)
+        for n in range(TCP_CALLERS):
+            c = call()
+            c.sendall(read_registers(n, 5, 1))
+            if take(c, 11) != answer(n, TCP_ROUNDS - 1):
+                return f"callers one after another: caller {n + 1} of {TCP_CALLERS} answered wrong", printed()
+            c.close()
+            time.sleep(0.05)
+        time.sleep(0.5)
+        c = call()
+        c.sendall(read_registers(1, 0, 1))
+        up = take(c, 11)
+        if len(up) != 11 or struct.unpack("!H", up[9:])[0] < 1:
+            return f"register 0 does not count the seconds: {up.hex()}", printed()
+        return None, printed()
+    except OSError as error:
+        return f"stopped: {error!r}", printed()
+    finally:
+        for caller in sockets:
+            caller.close()
+        qemu.kill()
+        qemu.wait()
+
+
+def tcp_check(scratch):
+    """examples/modbus_tcp on lm3s6965evb, called by TCP: None, or what is wrong."""
+    program = targets.Program("examples/modbus_tcp", MODBUS_TCP, "main.zeno")
+    binary, said = built(program, scratch / "modbus_tcp", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+        why, printed = tcp_run(binary, devices)
+        if why:
+            return f"{speed}: {why}; it printed:\n{printed}"
+    return None
+
+
 GUARD = targets.REPO / "examples" / "guard"
 # What examples/guard prints in its four lives (decision 88.4), with the
 # reports of its work left out: two begun in order, two by the watchdog.
@@ -1583,6 +1730,17 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the network of examples/net\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/modbus_tcp") and not user_network():
+        print("lm3s6965evb, Modbus over TCP: left out, because this QEMU has no user network (`-nic user`)")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/modbus_tcp"):
+        why = tcp_check(scratch)
+        if why is None:
+            print(f"lm3s6965evb, Modbus over TCP: examples/modbus_tcp answers this computer's TCP through QEMU's user network: "
+                  f"writes, reads, refusals, two requests in one send, one in two parts, two callers {TCP_ROUNDS} times and "
+                  f"{TCP_CALLERS} callers in a row")
+        else:
+            failed_any = True
+            print("\n  FAILED Modbus over TCP of examples/modbus_tcp\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
     if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")

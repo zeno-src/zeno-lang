@@ -1666,19 +1666,19 @@ static class Z
         l.items = s;
     }
 
-    static (int, int) slice(object[] args, int length, string what, int line)
+    static (int, int) slice(object[] args, int length, string what, int line, string method = "slice")
     {
-        long from = wholeArg("slice", args[0], line);
-        long to = args.Length > 1 ? wholeArg("slice", args[1], line) : length;
+        long from = wholeArg(method, args[0], line);
+        long to = args.Length > 1 ? wholeArg(method, args[1], line) : length;
         if (from < 0 || to < from || to > length)
         {
-            throw raiseError("IndexError", "slice " + from + " to " + to + " is out of range for a " + what + " of length " + length, line);
+            throw raiseError("IndexError", method + " " + from + " to " + to + " is out of range for a " + what + " of length " + length, line);
         }
         return ((int)from, (int)to);
     }
 
     static readonly string[] STR_METHODS = { "upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes" };
-    static readonly string[] LIST_METHODS = { "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put" };
+    static readonly string[] LIST_METHODS = { "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut" };
     static readonly string[] DICT_METHODS = { "get", "pop", "keys", "values", "clear" };
 
     static bool hasMethod(object v, string name) => v switch
@@ -1908,6 +1908,14 @@ static class Z
                         arity(name, args, 1, 2, line);
                         var (from, to) = slice(args, l.items.Count, "list", line);
                         return new ZList(l.items.GetRange(from, to - from));
+                    }
+                case "cut":
+                    {
+                        arity(name, args, 1, 2, line);
+                        var (from, to) = slice(args, l.items.Count, "list", line, "cut");
+                        var taken = new ZList(l.items.GetRange(from, to - from));
+                        l.items.RemoveRange(from, to - from);
+                        return taken;
                     }
                 case "join":
                     {

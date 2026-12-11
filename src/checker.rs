@@ -3172,7 +3172,7 @@ struct Checker {
     /// The call `xs.extend(ys)` that is the statement being checked, by
     /// its place: whether its list is one `extend` can add to, and
     /// whether `len` and `range` are Zeno's own there (decision 79.4).
-    extend_here: Option<(Span, bool, bool)>,
+    extend_here: Option<(Span, Option<ast::NotAPlace>, bool)>,
     /// Where `xs.put` is called on a list of a fixed length: that length
     /// (85.1).
     put_into: HashMap<(usize, usize, usize), u64>,
@@ -5980,7 +5980,8 @@ impl Checker {
                             // time, with no loop.
                             let written = matches!(args.first().map(|arg| &arg.value.kind), Some(ExprKind::List(_)));
                             let zenos = |name: &str| env.get(name).is_some_and(|variable| matches!(variable.ty, Ty::Builtin(_)));
-                            Some((expr.span, ast::extended_place(object), written || (zenos("len") && zenos("range"))))
+                            let place = (!ast::extended_place(object)).then(|| ast::not_a_place(object));
+                            Some((expr.span, place, written || (zenos("len") && zenos("range"))))
                         }
                         _ => None,
                     },
@@ -8643,7 +8644,7 @@ impl Checker {
         let Some(length) = length else {
             return true;
         };
-        if !matches!(name, "append" | "extend" | "pop" | "insert" | "clear") {
+        if !matches!(name, "append" | "extend" | "pop" | "insert" | "clear" | "cut") {
             return true;
         }
         self.error(
@@ -9996,7 +9997,7 @@ impl Checker {
                         if let (Some(length), "put", false) = (length, name.as_str(), table) {
                             self.put_into.insert((callee.span.file(), callee.span.line, callee.span.col), length);
                         }
-                        if matches!(name.as_str(), "pop" | "clear") && owns_items(&object) {
+                        if matches!(name.as_str(), "pop" | "clear" | "cut") && owns_items(&object) {
                             // The item leaves the list, and whoever
                             // receives it is its owner from here. `clear`
                             // takes every item out, and frees it.
@@ -10266,7 +10267,7 @@ impl Checker {
                     // read from the board's storage (80.1).
                     let storage = matches!(**receiver, Ty::Storage) && &**name == "read";
                     let text = matches!(**receiver, Ty::Str) && &**name == "bytes";
-                    if storage || text || matches!(&**name, "split" | "lines" | "map" | "filter" | "slice" | "keys" | "values") {
+                    if storage || text || matches!(&**name, "split" | "lines" | "map" | "filter" | "slice" | "cut" | "keys" | "values") {
                         self.types.made.insert(expr as *const Expr as usize);
                     }
                 }
@@ -12953,12 +12954,22 @@ impl Checker {
                 let Some((_, place, zenos)) = here else {
                     return self.error("`extend` gives nothing back: write it on a line of its own, as in `xs.extend(ys)`", span);
                 };
-                if !place {
-                    return self.error(
-                        "`extend` adds to a list that has a name: a variable, a field of one, as in `settings.rows`, or \
-                         an item of one at a position that is a name or a number, as in `rows[i]`. Give this list a name first",
-                        span,
-                    );
+                if let Some(why) = place {
+                    let message = match why {
+                        ast::NotAPlace::Call => {
+                            "`extend` adds to a list it can find again, and this is a list a call gives. \
+                             Give it a name first, as in `var rows = make()`, and extend `rows`"
+                        }
+                        ast::NotAPlace::Position => {
+                            "`extend` adds to an item of a list at a position that is a name or a number, as in `rows[i]`, \
+                             and this position is worked out. Give it a name first, as in `let at = i + 1`"
+                        }
+                        ast::NotAPlace::Other => {
+                            "`extend` adds to a list that has a name: a variable, a field of one, an item of one, \
+                             as in `things[i].waiting`. Give this list a name first"
+                        }
+                    };
+                    return self.error(message, span);
                 }
                 if !zenos {
                     return self.error(
@@ -13116,6 +13127,13 @@ impl Checker {
                 span,
             ),
             (Ty::List(_), "slice") => {
+                self.arity(name, arguments, 1, 2, span);
+                positions(self);
+                receiver.clone()
+            }
+            // `xs.cut(2, 5)`: the items taken out (92.2). Items with an
+            // owner move to the new list, as `pop(at)` gives one away.
+            (Ty::List(_), "cut") => {
                 self.arity(name, arguments, 1, 2, span);
                 positions(self);
                 receiver.clone()
@@ -14695,7 +14713,7 @@ fn made_ty(made: units::Made) -> Ty {
 const STR_METHODS: &[&str] =
     &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
-    "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put",
+    "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -14973,7 +14991,7 @@ const NOT_IN_ANOTHER: &str = "for now a table is the whole type of a `const`, a 
                               or `list[table[u8]]`, is not in Zeno yet";
 
 /// The methods of a list that change it, which a table has none of (83.2).
-const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "put"];
+const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "put", "cut"];
 
 /// `font.columns`, as a message names the place a value is read from: a
 /// name, or fields of one.
@@ -18646,10 +18664,15 @@ function total(xs: owned list[int]) -> int { return len(xs) }
     #[test]
     fn extend_is_refused_where_its_loop_could_not_stand() {
         assert_eq!(error("var xs = [1]\nlet n = xs.extend([2])\n"), "`extend` gives nothing back: write it on a line of its own, as in `xs.extend(ys)`");
-        let place = "`extend` adds to a list that has a name: a variable, a field of one, as in `settings.rows`, or an item of \
-                     one at a position that is a name or a number, as in `rows[i]`. Give this list a name first";
-        assert_eq!(error("function rows() -> list[int] { return [1] }\nrows().extend([3])\n"), place);
-        assert_eq!(error("var grid = [[1]]\ngrid[0 + 0].extend([1])\n"), place);
+        let call = "`extend` adds to a list it can find again, and this is a list a call gives. \
+                    Give it a name first, as in `var rows = make()`, and extend `rows`";
+        let position = "`extend` adds to an item of a list at a position that is a name or a number, as in `rows[i]`, \
+                        and this position is worked out. Give it a name first, as in `let at = i + 1`";
+        assert_eq!(error("function rows() -> list[int] { return [1] }\nrows().extend([3])\n"), call);
+        assert_eq!(error("var xs = [1, 2]\nxs.slice(1).extend([3])\n"), call);
+        assert_eq!(error("var grid = [[1]]\ngrid[0 + 0].extend([1])\n"), position);
+        assert_eq!(error("var grid = [[[1]]]\nlet i = 0\ngrid[i + 0][i].extend([1])\n"), position);
+        assert_eq!(error("class T {\n    ys: list[int]\n}\nfunction ts() -> list[T] { return [T(ys = [])] }\nts()[0].ys.extend([1])\n"), call);
         assert_eq!(
             error("var f: list[int, 3] = [1, 2, 3]\nf.extend([4])\n"),
             "`extend` would change how many items this list has, and a list of a fixed length always has 3. Give an item a new value instead, as in `list[0] = 7`"
@@ -18667,8 +18690,30 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         );
         // Each place it may add to.
         let fine = "class B {\n    rows: list[list[int]]\n}\nlet b = B(rows = [[1], [2]])\nvar i = 1\nvar xs = [1]\n\
-                    xs.extend(xs)\nb.rows[i].extend([7])\nb.rows[0].extend(b.rows[1])\nlet bytes: list[u8] = []\nbytes.extend([1, 2])\n";
+                    xs.extend(xs)\nb.rows[i].extend([7])\nb.rows[0].extend(b.rows[1])\nlet bytes: list[u8] = []\nbytes.extend([1, 2])\n\
+                    let bs = [B(rows = [[1]])]\nvar j = 0\nbs[j].rows[0].extend(xs)\nbs[0].rows[j].extend(bs[j].rows[0])\n";
         assert_eq!(errors(fine), Vec::<String>::new());
+    }
+
+    /// `cut` changes how long a list is (92.2): refused for a list of a
+    /// fixed length and a table, and a function that cuts its parameter
+    /// cannot be given a fixed list. Its numbers are positions, and with no
+    /// collector only the owner may cut a list of items that have one.
+    #[test]
+    fn cut_is_refused_where_a_length_cannot_change() {
+        assert_eq!(
+            error("var f: list[u8, 4] = [1, 2, 3, 4]\nprint(f.cut(0, 1))\n"),
+            "`cut` would change how many items this list has, and a list of a fixed length always has 4. Give an item a new value instead, as in `list[0] = 7`"
+        );
+        assert!(error("const t: table[u8] = [1, 2, 3]\nprint(t.cut(0, 1))\n").starts_with("`t` is a table"));
+        let fixed = error("function head(xs: list[u8]) -> list[u8] {\n    return xs.cut(0, 1)\n}\nlet f: list[u8, 3] = [1, 2, 3]\nprint(head(f))\n");
+        assert!(fixed.contains("`head` may change how many its `xs` has: it calls `xs.cut` (line 2)"), "{fixed}");
+        assert_eq!(error("var xs = [1, 2]\nprint(xs.cut(\"a\"))\n"), "a position given to `cut` should be int, but this is str");
+        assert_eq!(error("var xs = [1, 2]\nprint(xs.cut())\n"), "`cut` takes 1 to 2 arguments, but 0 were given");
+        assert_eq!(error("let s = \"abc\"\nprint(s.cut(1))\n"), "str has no field or method `cut`");
+        let owned = "class P {\n    x: int\n}\nlet ps = [P(x = 1), P(x = 2)]\nfunction f() {\n    let some = ps.cut(0, 1)\n    print(some[0].x)\n}\nf()\n";
+        assert!(one_owner_error(owned).starts_with("only the owner can take an item out of this list"), "{}", one_owner_error(owned));
+        one_owner_ok("class P {\n    x: int\n}\nvar ps = [P(x = 1), P(x = 2)]\nlet some = ps.cut(0, 1)\nprint(some[0].x, len(ps))\n");
     }
 
     #[test]

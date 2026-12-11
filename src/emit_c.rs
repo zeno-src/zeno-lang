@@ -136,6 +136,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_INT_BASE", "zeno_parse_int_base"),
     ("ZENO_LIST_PUT", "zeno_list_put"),
     ("ZENO_BYTES_PUT", "zeno_bytes_put"),
+    ("ZENO_LIST_CUT", "zeno_list_cut"),
+    ("ZENO_BYTES_CUT", "zeno_bytes_cut"),
     ("ZENO_BENCH_SERIAL", "zeno_bench_serial_wrong"),
 ];
 
@@ -9167,6 +9169,23 @@ impl Emitter<'_> {
                         // The new list is nobody's yet.
                         val.made = true;
                         val.reads = true;
+                        Ok(val)
+                    }
+                    // The items taken out where the list is (92.2): a piece
+                    // of the runtime. They move, so nothing is copied, and
+                    // the new list is nobody's yet.
+                    ("cut", [list, from]) | ("cut", [list, from, _]) if from.kind == Kind::Int => {
+                        let ends = match vals.get(2) {
+                            Some(to) if to.kind == Kind::Int => format!("{}, false", to.code),
+                            Some(_) => return Err(cannot("`cut` with a position that is not an int", span)),
+                            None => "0, true".to_string(),
+                        };
+                        self.uses_piece(if *item == Kind::Byte { "ZENO_BYTES_CUT" } else { "ZENO_LIST_CUT" });
+                        let cut = format!("{}({}, {}, {ends}, {})", list_fn(&item, "cut"), list.code, from.code, self.at(span));
+                        let mut val = Val::from(cut, Kind::List(item.clone()), &parts).failing_if(!self.minimal);
+                        val.made = true;
+                        // It changes the list, which is as visible as a call.
+                        val.calls = true;
                         Ok(val)
                     }
                     ("join", [list, separator]) if *item == Kind::Str && separator.kind == Kind::Str => {
@@ -18724,6 +18743,12 @@ print(maybe)
             "",
             1,
         ));
+        // Through an item of a list at any step (92.1), and a list
+        // extended by itself there as `xs.extend(xs)` is.
+        let places = include_str!("../tools/targets/edge-extend-place.zeno");
+        assert_eq!(interpreted(places), "[1, 2, 3, 1, 2, 3] []\n[[[1], [2, 4, 5]], [[3, 2, 4, 5]]]\n[5, 1, 2, 5, 1, 2]\n");
+        same_as_interpreter("extend-place", places);
+        no_collector_as_interpreter("extend-place", places);
         let task = "import tasks\nlet got: list[int] = []\nlet more = [1, 2]\ntask function gather(n: int) {\n    wait 1 ms\n    \
                     got.extend(more)\n    got.extend([n, n])\n    wait 1 ms\n    got.extend(got)\n    print(got)\n    tasks.stop()\n}\n\
                     gather(5)\ntasks.run()\n";
@@ -20390,6 +20415,43 @@ print(m)
         assert_eq!(interpreted(source), "320 [[1], [65, 66, 67]] 1\n1\n[[300], [1, 2]]\n");
         same_as_interpreter("told-lists", source);
         no_collector_as_interpreter("told-lists", source);
+    }
+
+    /// `xs.cut(start, end)` (92.2) in every build: the front, the middle,
+    /// the end, `cut(start)`, an empty cut, each IndexError with the list
+    /// unchanged, a list[u8], text, objects and lists. With no collector
+    /// the items move to the new list and every block is given back.
+    #[test]
+    fn cut_is_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-cut.zeno");
+        assert_eq!(
+            interpreted(source),
+            "[0, 1] [2, 3, 4, 5, 6, 7]\n[4, 5] [2, 3, 6, 7]\n[7] [2, 3, 6]\n[] [] [2, 3, 6]\n\
+             cut 2 to 9 is out of range for a list of length 3 [2, 3, 6]\n\
+             cut -1 to 1 is out of range for a list of length 3 [2, 3, 6]\n\
+             cut 2 to 1 is out of range for a list of length 3 [2, 3, 6]\n\
+             cut 4 to 4 is out of range for a list of length 3 [2, 3, 6]\n\
+             [126, 1, 2, 3] [126, 9] 6\n[\"two\", \"three\"] [\"one\", \"four\"]\na 2 b 3\n[[2, 3]] [[1], [4]]\n"
+        );
+        same_as_interpreter("cut", source);
+        let moved = "class Reading {\n    name: str\n    value: int\n}\nvar xs = [0, 1, 2, 3, 4]\nprint(xs.cut(1, 3), xs.cut(2), xs.cut(0, 0), xs)\n\
+                     let bytes: list[u8] = [0x7E, 1, 2, 3, 0x7E, 9]\nlet frame = bytes.cut(0, 4)\nprint(frame, bytes)\n\
+                     var words = [\"one\", \"two\", \"three\"]\nlet some = words.cut(1)\nprint(some, words)\n\
+                     var readings = [Reading(name=\"a\", value=1), Reading(name=\"b\", value=2)]\nlet first = readings.cut(0, 1)\n\
+                     print(first[0].name, readings[0].value)\nvar rows = [[1], [2, 3], [4]]\nlet middle = rows.cut(1, 2)\nprint(middle, rows)\n\
+                     function take_front(waiting: list[u8], size: int) -> int {\n    return len(waiting.cut(0, size))\n}\n\
+                     let buffer: list[u8] = [1, 2, 3, 4, 5]\nprint(take_front(buffer, 2), buffer)\n";
+        assert_eq!(
+            interpreted(moved),
+            "[1, 2] [4] [] [0, 3]\n[126, 1, 2, 3] [126, 9]\n[\"two\", \"three\"] [\"one\"]\na 2\n[[2, 3]] [[1], [4]]\n2 [3, 4, 5]\n"
+        );
+        same_as_interpreter("cut-moved", moved);
+        no_collector_as_interpreter("cut-moved", moved);
+        // Out of range and not caught: the same error, the list as it was.
+        same_as_interpreter("cut-wrong", "var xs = [1, 2, 3]\nprint(xs.cut(1, 2))\nlet ys = xs.cut(1, 5)\nprint(ys)\n");
+        // A program that cuts nothing has no piece for it.
+        let c = compile("var xs = [1, 2]\nprint(xs.slice(1))\n").expect("compiles");
+        assert!(!c.contains("zeno_list_cut") && !c.contains("ZENO_LIST_CUT"), "a piece of its own");
     }
 
     #[test]

@@ -834,6 +834,10 @@ test "a list of lists written out" {
                                      assert xs == [1, 2, 255, 4]\n    xs.put(4, [])\n    assert xs == [1, 2, 255, 4]\n}\n".to_string(),
                 "ZENO_INT_BASE" => "test \"a base\" {\n    assert int(\"ff\", base = 16) == 255\n    assert int(\"-0b101\", base = 2) == -5\n    \
                                     assert raises ValueError {\n        let n = int(\"fg\", base = 16)\n    }\n}\n".to_string(),
+                "ZENO_LIST_CUT" => "test \"cut\" {\n    var xs = [1, 2, 3, 4]\n    assert xs.cut(1, 3) == [2, 3]\n    assert xs == [1, 4]\n    \
+                                    assert xs.cut(2) == []\n    assert xs.cut(0) == [1, 4] and xs == []\n}\n".to_string(),
+                "ZENO_BYTES_CUT" => "test \"cut\" {\n    var xs: list[u8] = [1, 2, 3, 4]\n    assert xs.cut(0, 2) == [1, 2]\n    \
+                                     assert xs == [3, 4]\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

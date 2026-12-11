@@ -25602,3 +25602,118 @@ where a `list[list[u8]]` is wanted (`found(three, [[1], [65, 66,
 lists of u8, so `find` missed and the items were wrong. Each list in it
 is now told its items, as it was in a `let` with the type written. An
 old mistake: 0.30.0's compiler makes it too.
+
+## 92. Bytes that come in a stream: Modbus over TCP on the board
+
+Part V, [`plan-stream.md`](plan-stream.md) ("Ruled, 2026-12-11 12:05Z"),
+from the builder's answers in `answers-part-v.md`. Version 0.32.0.
+Found by a program written on 0.31.0: Modbus over TCP on port 502, a
+TCP written in Zeno on the board of `examples/net`, called by the
+computer's own TCP through QEMU's user network. It answered as wanted,
+but the bytes of a request, which come as a stream and wait in a list
+until a whole request is there, went in one at a time and came out one
+`pop(0)` at a time. Two things were in the way, each mended here. The
+example is `examples/modbus_tcp/`.
+
+### 92.1 `extend` through an item of a list, at any step
+
+`xs.extend(ys)` is written as a loop of `append` before any engine sees
+it (79.4), and the list it adds to is written again in the loop's body,
+so it must be the same list each round and cost nothing to read twice.
+The test of that (`ast::extended_place`) took a name and its fields, and
+one item at a position that is a name or a number, only as the last
+step: `rows[i]` and `b.rows[i]`, but not `things[at].waiting` or
+`grid[i][j]`. `append` has no such rule: it is a call done once.
+
+Now an item may come at any step: a name, a field of a place, or an
+item of a place at a position that is a name (or fields of one) or a
+number written out. Each of those reads the same list every round: the
+loop's variable is a fresh name, so no position changes inside it. What
+stays refused is a list a call gives (`rows().extend`,
+`xs.slice(1).extend`) and an item at a position worked out
+(`rows[i + 1]`), and the message names which of the two it is. With no
+collector the appends are judged as appends are, so `extend` may be
+called wherever `append` may on that list.
+
+Tests: `extend_is_refused_where_its_loop_could_not_stand` (the places,
+the two messages) and `extend_is_the_same_in_every_build`
+(`tools/targets/edge-extend-place.zeno`: a field of an item in a
+function, an item of an item, three steps, and a list extended by itself
+through such a place, which gives what `xs.extend(xs)` gives).
+
+### 92.2 `xs.cut(start, end)`
+
+A receive buffer has one operation: take the first whole request off
+the front. `waiting = waiting.slice(size)` is the short way, and with no
+collector a function may not give a list it only looks at a new one.
+So the list has to be shortened where it is, and nothing did that for
+more than one item.
+
+`xs.cut(start, end)` gives a new list of the items at `start` to `end -
+1`, and they are no longer in `xs`: the items after them move down.
+`xs.cut(start)` cuts to the end. The numbers are `slice`'s, checked
+before anything moves; outside the list is an `IndexError`, "cut 2 to 9
+is out of range for a list of length 3", with the list as it was. It is
+to `slice` what `pop(at)` is to `xs[at]`. Turned down: `pop(at, count)`,
+whose two numbers would be a start and a count beside `slice`'s start
+and end, so that one of the two would be read wrong.
+
+It changes a length: a `list[T, N]` and a table have none, and a
+function that cuts its parameter cannot be given a fixed list (`cut`
+joins `append` in `lengths.rs`). Who may call it with no collector:
+whoever may call `pop(at)` on that list, so for a list of items that
+have an owner, only the owner. Those items move to the new list: the
+slots are moved and nothing is copied, so each item has one owner still.
+
+In C it is a piece of the runtime (`ZENO_LIST_CUT`, `ZENO_BYTES_CUT`):
+one new block and one `memmove`; a `list[u8]` is a byte an item, so a
+request cut off the front of a buffer of `n` bytes moves `n - size`
+bytes. LLVM calls the same functions. The interpreter and the VM take
+the items out with `drain`; the thirteen targets with what each has
+(`splice`, `del`, `array_splice`, `slice!`, `subList(...).clear()`,
+`RemoveRange`, `erase`, `removeRange`, `drain`, and a `table.move` in
+Lua). Opt-in: `cut` was not a method of a list, and no word is taken.
+
+Tests: `cut_is_the_same_in_every_build` (`tools/targets/edge-cut.zeno`:
+the front, the middle, the end, `cut(start)`, an empty cut, each
+`IndexError` with the list unchanged, a `list[u8]`, text, objects and
+lists; with no collector every block given back; an uncaught one), and
+`cut_is_refused_where_a_length_cannot_change`.
+
+### 92.3 The example: `examples/modbus_tcp/`
+
+`tcp.zeno` (a TCP that waits to be called: two callers in a table, the
+header a packed class, one answer kept a caller until acknowledged and
+sent again), `modbus.zeno` (MBAP, functions 3 and 6, the refusals),
+`main.zeno`, `tests.zeno`. It takes `examples/net` as a package (`needs
+net in "../net"`), so `examples/net` has a `zeno.package` of its own,
+and the example writes `import net.mac`.
+
+A request whose MBAP length is below 2 or above 254 can never be read,
+nor anything after it: what waits is cleared and the caller reset and
+forgotten. Without that, a length of 0 or 1 made a request too short to
+read, and one near 65535 let the list grow until the pool was full.
+Tested for 0, 1, 255 and 65535, and 2 and 254 taken.
+
+`tools/board.py` calls it with this computer's TCP through QEMU's user
+network (`-nic user,hostfwd=`), the steps of the trial: writes, reads,
+refusals, two requests in one send, one in two parts, two callers at
+once 500 times, 30 callers in a row, as fast as QEMU goes and at the
+chip's speed. A QEMU with no user network leaves the check out and says
+so; nothing is fetched. `main.zeno` never ends: left out by name in
+`release-check.sh`, `vm.rs` and `repl.rs`.
+
+`tools/same.py` now runs a program with a copy of each folder its
+`zeno.package` needs beside its own. Until now `examples/panel`,
+`examples/knob` and the like were refused alike by both compilers, so
+compared as nothing.
+
+### 92.4 Rows kept
+
+With no collector `examples/fat`'s tests are refused (a `Disk` whose
+`write` replaces what it owns, written through a volume a function only
+looks at); `zeno check` and `zeno run` take a function that can raise
+and does not say `raises`, where the builds refuse it; a table of
+objects written out twice; `net.checksum` with a starting sum, so that
+a TCP checksum need not copy the segment; TCP options, a window, more
+callers, the caller's side.

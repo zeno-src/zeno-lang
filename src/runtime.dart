@@ -1748,17 +1748,17 @@ class Z {
   }
 
   // [from, to] of a slice.
-  static List<int> slice(List<Object?> args, int length, String what, int line) {
-    final from = wholeArg("slice", args[0], line);
-    final to = args.length > 1 ? wholeArg("slice", args[1], line) : length;
+  static List<int> slice(List<Object?> args, int length, String what, int line, [String method = "slice"]) {
+    final from = wholeArg(method, args[0], line);
+    final to = args.length > 1 ? wholeArg(method, args[1], line) : length;
     if (from < 0 || to < from || to > length) {
-      raiseError("IndexError", "slice " + from.toString() + " to " + to.toString() + " is out of range for a " + what + " of length " + length.toString(), line);
+      raiseError("IndexError", method + " " + from.toString() + " to " + to.toString() + " is out of range for a " + what + " of length " + length.toString(), line);
     }
     return [from, to];
   }
 
   static const List<String> STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-  static const List<String> LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
+  static const List<String> LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"];
   static const List<String> DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
 
   static bool hasMethod(Object? v, String name) {
@@ -1953,6 +1953,12 @@ class Z {
           arity(name, args, 1, 2, line);
           final r = slice(args, l.length, "list", line);
           return List<Object?>.of(l.getRange(r[0], r[1]));
+        case "cut":
+          arity(name, args, 1, 2, line);
+          final r = slice(args, l.length, "list", line, "cut");
+          final taken = List<Object?>.of(l.getRange(r[0], r[1]));
+          l.removeRange(r[0], r[1]);
+          return taken;
         case "join":
           arity(name, args, 1, 1, line);
           final sep = text(name, args[0], line);

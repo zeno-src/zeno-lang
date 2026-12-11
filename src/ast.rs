@@ -1378,16 +1378,48 @@ pub fn made_copy(args: &[Arg]) -> bool {
 /// item of one of those at a position that is a name, a field chain or a
 /// whole number written out (decision 79.4).
 pub fn extended_place(object: &Expr) -> bool {
-    fn chain(expr: &Expr) -> bool {
+    // A name and its fields: what a position may be.
+    fn names(expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Name(_) => true,
-            ExprKind::Field { object, .. } => chain(object),
+            ExprKind::Field { object, .. } => names(object),
             _ => false,
         }
     }
+    // Those, and an item at such a position or at a number written out,
+    // at any step: `things[at].waiting`, `grid[i][j]` (92.1).
     match &object.kind {
-        ExprKind::Index { object, index } => chain(object) && (chain(index) || matches!(index.kind, ExprKind::Int(_))),
-        _ => chain(object),
+        ExprKind::Name(_) => true,
+        ExprKind::Field { object, .. } => extended_place(object),
+        ExprKind::Index { object, index } => extended_place(object) && (names(index) || matches!(index.kind, ExprKind::Int(_))),
+        _ => false,
+    }
+}
+
+/// Why a list is not a place `extend` can add to: the step that is not
+/// a name, a field or an item at a name or a number.
+#[derive(Clone, Copy)]
+pub enum NotAPlace {
+    /// A list a call gives (`rows()`, `xs.slice(1)`).
+    Call,
+    /// An item at a position worked out (`rows[i + 1]`).
+    Position,
+    /// Anything else.
+    Other,
+}
+
+pub fn not_a_place(object: &Expr) -> NotAPlace {
+    match &object.kind {
+        ExprKind::Field { object, .. } => not_a_place(object),
+        ExprKind::Index { object: list, .. } => {
+            if extended_place(list) {
+                NotAPlace::Position
+            } else {
+                not_a_place(list)
+            }
+        }
+        ExprKind::Call { .. } => NotAPlace::Call,
+        _ => NotAPlace::Other,
     }
 }
 

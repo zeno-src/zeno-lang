@@ -1960,16 +1960,20 @@ mod z {
     }
 
     fn slice(args: &[V], length: usize, what: &str, line: usize) -> Result<(usize, usize), Exc> {
-        let from = whole_arg("slice", &args[0], line)?;
-        let to = if args.len() > 1 { whole_arg("slice", &args[1], line)? } else { length as i64 };
+        ends("slice", args, length, what, line)
+    }
+
+    fn ends(method: &str, args: &[V], length: usize, what: &str, line: usize) -> Result<(usize, usize), Exc> {
+        let from = whole_arg(method, &args[0], line)?;
+        let to = if args.len() > 1 { whole_arg(method, &args[1], line)? } else { length as i64 };
         if from < 0 || to < from || to > length as i64 {
-            return raise_error("IndexError", format!("slice {from} to {to} is out of range for a {what} of length {length}"), line);
+            return raise_error("IndexError", format!("{method} {from} to {to} is out of range for a {what} of length {length}"), line);
         }
         Ok((from as usize, to as usize))
     }
 
     const STR_METHODS: &[&str] = &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-    const LIST_METHODS: &[&str] = &["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put"];
+    const LIST_METHODS: &[&str] = &["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"];
     const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 
     fn has_method(v: &V, name: &str) -> bool {
@@ -2197,6 +2201,12 @@ mod z {
                     arity(name, &args, 1, 2, line)?;
                     let (from, to) = slice(&args, l.borrow().len(), "list", line)?;
                     Ok(new_list(l.borrow()[from..to].to_vec()))
+                }
+                "cut" => {
+                    arity(name, &args, 1, 2, line)?;
+                    let (from, to) = ends("cut", &args, l.borrow().len(), "list", line)?;
+                    let taken: Vec<V> = l.borrow_mut().drain(from..to).collect();
+                    Ok(new_list(taken))
                 }
                 "join" => {
                     arity(name, &args, 1, 1, line)?;

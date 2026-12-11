@@ -1058,7 +1058,7 @@ local WIDTHS = {
 }
 
 local STR_METHODS = {upper = true, lower = true, strip = true, split = true, lines = true, replace = true, starts_with = true, ends_with = true, find = true, slice = true, code = true, bytes = true}
-local LIST_METHODS = {append = true, pop = true, map = true, filter = true, reduce = true, insert = true, reverse = true, sort = true, clear = true, find = true, slice = true, join = true, put = true}
+local LIST_METHODS = {append = true, pop = true, map = true, filter = true, reduce = true, insert = true, reverse = true, sort = true, clear = true, find = true, slice = true, join = true, put = true, cut = true}
 local DICT_METHODS = {get = true, pop = true, keys = true, values = true, clear = true}
 local function has_method(v, name)
   if type(v) == "string" then return STR_METHODS[name] == true end
@@ -1487,12 +1487,13 @@ local function sort_by(items, fn, line)
   for i = 1, #sorted do items[i] = sorted[i] end
 end
 
-local function slice(args, length, what, line)
-  local from = whole("slice", args[1], line)
+local function slice(args, length, what, line, method)
+  method = method or "slice"
+  local from = whole(method, args[1], line)
   local to = length
-  if #args > 1 then to = whole("slice", args[2], line) end
+  if #args > 1 then to = whole(method, args[2], line) end
   if from < 0 or to < from or to > length then
-    raise_("IndexError", "slice " .. from .. " to " .. to .. " is out of range for a " .. what .. " of length " .. length, line)
+    raise_("IndexError", method .. " " .. from .. " to " .. to .. " is out of range for a " .. what .. " of length " .. length, line)
   end
   return from, to
 end
@@ -1677,6 +1678,15 @@ function LIST.slice(xs, args, line)
   arity("slice", args, 1, 2, line)
   local from, to = slice(args, #xs, "list", line)
   return list(table.move(xs, from + 1, to, 1, {}))
+end
+function LIST.cut(xs, args, line)
+  arity("cut", args, 1, 2, line)
+  local length = #xs
+  local from, to = slice(args, length, "list", line, "cut")
+  local taken = table.move(xs, from + 1, to, 1, {})
+  table.move(xs, to + 1, length, from + 1)
+  for at = length - (to - from) + 1, length do xs[at] = nil end
+  return list(taken)
 end
 function LIST.join(xs, args, line)
   arity("join", args, 1, 1, line)

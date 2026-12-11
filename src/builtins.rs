@@ -992,7 +992,7 @@ fn strip(text: &str) -> &str {
 const STR_METHODS: &[&str] =
     &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
-    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put",
+    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -1048,15 +1048,21 @@ fn whole(method: &str, arg: &Value, span: Span) -> Result<i64> {
 /// Where `slice(from)` or `slice(from, to)` begins and ends, in something
 /// `length` long. The end is not part of the slice, as in `range`.
 fn ends(args: &[Value], length: usize, what: &str, span: Span) -> Result<(usize, usize)> {
-    let from = whole("slice", &args[0], span)?;
+    ends_of("slice", args, length, what, span)
+}
+
+/// The same for `cut` (92.2), whose numbers are `slice`'s: its message
+/// names `cut`.
+fn ends_of(method: &str, args: &[Value], length: usize, what: &str, span: Span) -> Result<(usize, usize)> {
+    let from = whole(method, &args[0], span)?;
     let to = match args.get(1) {
-        Some(to) => whole("slice", to, span)?,
+        Some(to) => whole(method, to, span)?,
         None => length as i64,
     };
     if from < 0 || to < from || to > length as i64 {
         return raise(
             "IndexError",
-            format!("slice {from} to {to} is out of range for a {what} of length {length}"),
+            format!("{method} {from} to {to} is out of range for a {what} of length {length}"),
             span,
         );
     }
@@ -1407,6 +1413,14 @@ pub fn call_method(
                 arity(name, &args, 1, 2, span)?;
                 let (from, to) = ends(&args, items.borrow().len(), "list", span)?;
                 Ok(Value::list(items.borrow()[from..to].to_vec()))
+            }
+            // `xs.cut(2, 5)`: the items `slice(2, 5)` would give, taken
+            // out of the list where it is (92.2).
+            "cut" => {
+                arity(name, &args, 1, 2, span)?;
+                let (from, to) = ends_of("cut", &args, items.borrow().len(), "list", span)?;
+                let taken: Vec<Value> = items.borrow_mut().drain(from..to).collect();
+                Ok(Value::list(taken))
             }
             // `words.join(", ")`: the items, with the separator between.
             "join" => {

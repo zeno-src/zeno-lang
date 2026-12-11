@@ -1493,16 +1493,20 @@ final class Z {
     }
 
     static int[] slice(Object[] args, int length, String what, int line) {
-        long from = wholeArg("slice", args[0], line);
-        long to = args.length > 1 ? wholeArg("slice", args[1], line) : length;
+        return ends("slice", args, length, what, line);
+    }
+
+    static int[] ends(String method, Object[] args, int length, String what, int line) {
+        long from = wholeArg(method, args[0], line);
+        long to = args.length > 1 ? wholeArg(method, args[1], line) : length;
         if (from < 0 || to < from || to > length) {
-            throw raiseError("IndexError", "slice " + from + " to " + to + " is out of range for a " + what + " of length " + length, line);
+            throw raiseError("IndexError", method + " " + from + " to " + to + " is out of range for a " + what + " of length " + length, line);
         }
         return new int[] {(int) from, (int) to};
     }
 
     static final java.util.List<String> STR_METHODS = java.util.List.of("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes");
-    static final java.util.List<String> LIST_METHODS = java.util.List.of("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put");
+    static final java.util.List<String> LIST_METHODS = java.util.List.of("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut");
     static final java.util.List<String> DICT_METHODS = java.util.List.of("get", "pop", "keys", "values", "clear");
 
     static boolean hasMethod(Object v, String name) {
@@ -1701,6 +1705,14 @@ final class Z {
                     arity(name, args, 1, 2, line);
                     int[] r = slice(args, l.items.size(), "list", line);
                     return new ZList(new java.util.ArrayList<>(l.items.subList(r[0], r[1])));
+                }
+                case "cut": {
+                    arity(name, args, 1, 2, line);
+                    int[] r = ends("cut", args, l.items.size(), "list", line);
+                    java.util.List<Object> run = l.items.subList(r[0], r[1]);
+                    ZList taken = new ZList(new java.util.ArrayList<>(run));
+                    run.clear();
+                    return taken;
                 }
                 case "join": {
                     arity(name, args, 1, 1, line);
