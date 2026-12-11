@@ -247,6 +247,74 @@ fn bytecode_of_a_refused_program_says_why() {
 }
 
 
+/// A board whose file says it lacks a part of `board` (decision 89.2):
+/// when the build stops, it says which line of the board's file is why,
+/// and not that it is a bug in Zeno. Under the rule of gcc 14, where a
+/// function nobody declared stops the C compiler and not the linker,
+/// too. A program that asks for nothing lacked builds, and `zeno check
+/// --board` says nothing of it.
+#[test]
+fn a_board_says_which_part_it_lacks_when_the_build_stops() {
+    if Command::new("arm-none-eabi-gcc").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = folder(
+        "lacked-parts",
+        &[
+            ("analog.zeno", "from board import analog_pin\nlet sensor = analog_pin(0)\nprint(sensor.voltage())\n"),
+            ("pwm.zeno", "from board import led, pwm_pin\nled.on()\nlet fan = pwm_pin(3, 1000 Hz)\nfan.duty(0.5)\n"),
+            ("edges.zeno", "import board\nlet press = board.input_pin(2).interrupt(board.either)\nprint(press.edges())\n"),
+            ("files.zeno", "import files\nprint(files.exists(\"a.txt\"))\n"),
+            ("plain.zeno", "from board import led, input_pin\nled.on()\nprint(input_pin(2).is_high())\n"),
+        ],
+    );
+    let boards = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards");
+    for (board, cases) in [
+        ("lm3s6965evb", &[("analog.zeno", "this board has no analog pin", "analog_pin"), ("pwm.zeno", "this board has no PWM pin", "pwm_pin")][..]),
+        ("arduino-uno-q", &[("edges.zeno", "this board cannot count a pin's edges", "interrupt")][..]),
+    ] {
+        for strict in [false, true] {
+            // A copy of the board, with gcc 14's rule when `strict`.
+            let copy = dir.join(format!("{board}-{strict}"));
+            fs::create_dir_all(&copy).expect("a folder");
+            for entry in fs::read_dir(boards.join(board)).expect("the board's folder").flatten() {
+                fs::copy(entry.path(), copy.join(entry.file_name())).expect("a file copied");
+            }
+            let file = copy.join("zeno.board");
+            let mut text = fs::read_to_string(&file).expect("zeno.board");
+            if strict {
+                text += "flags \"-Werror=implicit-function-declaration\"\n";
+            }
+            if board == "lm3s6965evb" {
+                text = text.replace("lacks \"files\" \"analog_pin\" \"pwm_pin\"", "lacks \"files\" \"analog_pin\" \"pwm_pin\" \"interrupt\"");
+            }
+            fs::write(&file, &text).expect("zeno.board written");
+            let line = text.lines().position(|line| line.starts_with("lacks")).expect("a lacks line") + 1;
+            let copy = copy.to_string_lossy().into_owned();
+            for (program, what, word) in cases {
+                let (ok, built) = zeno(&dir, &["build", "--board", &copy, program]);
+                let wanted = format!("{what}, which is why the build stopped: line {line} of `");
+                assert!(!ok && built.contains(&wanted), "{board} {strict} {program}: {built}");
+                assert!(built.contains(&format!("says the board lacks `{word}`\n --> {program}:1:1")), "{board} {strict} {program}: {built}");
+                assert!(!built.contains("a bug in Zeno") && built.matches("which is why the build stopped").count() == 1, "{built}");
+                let (ok, checked) = zeno(&dir, &["check", "--board", &copy, program]);
+                assert!(ok && checked == "No errors found.\n", "{program}: {checked}");
+            }
+            let (ok, built) = zeno(&dir, &["build", "--board", &copy, "plain.zeno"]);
+            assert!(ok, "{board} {strict}: {built}");
+            if board == "lm3s6965evb" {
+                // Counted edges are there now: the board's own lines say
+                // nothing of a part it has.
+                let (ok, built) = zeno(&dir, &["build", "--board", &copy, "edges.zeno"]);
+                assert!(ok, "{strict}: {built}");
+                let (ok, built) = zeno(&dir, &["build", "--board", &copy, "files.zeno"]);
+                assert!(!ok && built.contains("this board has nothing under `files`, which is why the build stopped: line "), "{built}");
+                assert!(!built.contains("a bug in Zeno") && built.matches("which is why the build stopped").count() == 1, "{built}");
+            }
+        }
+    }
+}
+
 /// `zeno check --board` says what `zeno build --board` would say before
 /// the board's C compiler starts, and needs no compiler for the board
 /// (decision 86.3): the checker with no collector, and what the C writer
@@ -302,7 +370,7 @@ fn check_with_a_board_says_what_the_build_would() {
         }
         let (ok, built) = zeno(&dir, &["build", "--board", &lm3s, "reached.zeno"]);
         assert!(!ok, "{built}");
-        assert!(built.contains("this board has nothing under `files`, which is why the link stopped: line "), "{built}");
+        assert!(built.contains("this board has nothing under `files`, which is why the build stopped: line "), "{built}");
         assert!(built.contains("says the board lacks it") && !built.contains("a bug in Zeno"), "{built}");
         assert!(built.contains("reached.zeno:1:1"), "{built}");
     }
