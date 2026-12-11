@@ -19223,6 +19223,8 @@ if volume is not none {
         // Zeno each, that every engine and every build runs as it runs
         // the program's own files. The program tries all of both.
         no_collector_as_interpreter("library", include_str!("../tools/targets/library.zeno"));
+        // `order`: a heap and a search in a list in order.
+        no_collector_as_interpreter("library-order", include_str!("../tools/targets/library-order.zeno"));
         // A mistake inside the library stops the program in every
         // build with the same words, and names the library's file.
         same_as_interpreter(

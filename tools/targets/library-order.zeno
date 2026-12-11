@@ -1,0 +1,85 @@
+# The module `order`: a heap and a search in a list in order. Every
+# engine and every target must print the same.
+strict
+
+import order
+import random
+
+# A heap gives back the smallest first, and none once it is empty.
+let numbers: order.Heap[int] = order.heap()
+print(numbers.count(), numbers.smallest(), numbers.get())
+for x in [5, 3, 9, 1, 7, 3, 8, -2, 0] {
+    numbers.put(x)
+}
+print(numbers.count(), numbers.smallest())
+var taken: list[int] = []
+while numbers.count() > 0 {
+    let x = numbers.get()
+    if x is not none {
+        taken.append(x)
+    }
+}
+print(taken, numbers.get(), numbers.count())
+
+# Text, floats and quantities are Ordered too.
+let words: order.Heap[str] = order.heap()
+for w in ["pear", "apple", "fig", "Apple", "banana"] {
+    words.put(w)
+}
+var spelled: list[str] = []
+while words.count() > 0 {
+    let w = words.get()
+    if w is not none {
+        spelled.append(w)
+    }
+}
+print(spelled)
+let delays: order.Heap[ms] = order.heap()
+delays.put(250 ms)
+delays.put(10 ms)
+delays.put(100 ms)
+print(delays.get(), delays.smallest(), delays.count())
+
+# Putting in and taking out, mixed, against a sorted list.
+random.seed(7)
+let mixed: order.Heap[int] = order.heap()
+var kept: list[int] = []
+var same = true
+for step in range(400) {
+    if step % 3 == 2 {
+        let x = mixed.get()
+        if x is not none {
+            kept.sort()
+            if x != kept[0] {
+                same = false
+            }
+            kept.pop(0)
+        }
+    } else {
+        let x = random.between(-50, 50)
+        mixed.put(x)
+        kept.append(x)
+    }
+}
+print(same, mixed.count(), len(kept))
+
+# place: the first place whose item is not smaller.
+let xs = [1, 3, 3, 3, 8]
+print(order.place(xs, 3), order.place(xs, 0), order.place(xs, 1), order.place(xs, 4), order.place(xs, 9))
+let empty: list[int] = []
+print(order.place(empty, 5), order.has(empty, 5))
+print(order.has(xs, 8), order.has(xs, 1), order.has(xs, 2), order.has(xs, 9))
+let names = ["ada", "bob", "cy"]
+print(order.place(names, "bo"), order.has(names, "bob"), order.has(names, "bo"))
+# A NaN is equal to nothing, so no list holds it.
+let nan = float("nan")
+print(order.has([1.0], nan), order.has([1.0, 2.0], nan), order.has([nan], nan), order.has([1.0, 2.0], 2.0))
+let volts = [0.5 V, 1.2 V, 3.3 V]
+print(order.place(volts, 1.2 V), order.has(volts, 3.3 V), order.has(volts, 3.0 V))
+
+# Inserting at place keeps a list in order.
+var sorted_list: list[int] = []
+for x in [4, 1, 4, 9, 0, 2] {
+    sorted_list.insert(order.place(sorted_list, x), x)
+}
+print(sorted_list)
