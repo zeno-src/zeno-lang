@@ -1028,13 +1028,15 @@ print(\"still\")
                 || path.with_extension("stdin").exists()
                 || path.with_extension("args").exists()
                 // A board's loop, which never ends (`blink.zeno`), and the
-                // panel's, the knob's, the network's and the Modbus meter's
+                // panel's, the knob's, and the network's, Modbus's, DHCP's and the HTTP caller's
                 // on it, which wait for the next key, turn or frame.
                 || (source.contains("\nwhile true {") && !source.contains("break"))
                 || path.ends_with("panel/main.zeno")
                 || path.ends_with("knob/main.zeno")
                 || path.ends_with("net/main.zeno")
-                || path.ends_with("modbus_tcp/main.zeno");
+                || path.ends_with("modbus_tcp/main.zeno")
+                || path.ends_with("dhcp/main.zeno")
+                || path.ends_with("http_get/main.zeno");
             let Some(entries) = entries_of(&source) else { continue };
             if reads {
                 continue;

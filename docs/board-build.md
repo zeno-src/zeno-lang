@@ -194,14 +194,14 @@ How much of the chip a program takes, in bytes, as
 | program | flash | flash, `--minimal` | RAM | RAM, `--minimal` |
 |---|---|---|---|---|
 | `hello.zeno` | 9,484 | 9,440 | 1,760 | 1,760 |
-| `buffer.zeno` | 15,888 | 13,784 | 35,704 | 35,696 |
-| `primes.zeno` | 16,172 | 14,884 | 35,688 | 2,808 |
-| `thermostat.zeno` | 17,684 | 15,524 | 35,712 | 35,680 |
-| `tour.zeno` | 22,168 | 19,800 | 35,728 | 35,720 |
+| `buffer.zeno` | 15,932 | 13,828 | 35,704 | 35,696 |
+| `primes.zeno` | 16,216 | 14,908 | 35,688 | 2,808 |
+| `thermostat.zeno` | 17,728 | 15,564 | 35,712 | 35,680 |
+| `tour.zeno` | 22,216 | 19,840 | 35,728 | 35,720 |
 | `blink.zeno` | 30,104 | 29,960 | 2,188 | 2,188 |
 | `signal.zeno` | 31,136 | 30,856 | 2,244 | 2,244 |
-| `doorbell.zeno` | 32,384 | 31,520 | 36,148 | 3,268 |
-| `tachometer.zeno` | 33,584 | 32,200 | 36,900 | 4,020 |
+| `doorbell.zeno` | 32,424 | 31,544 | 36,148 | 3,268 |
+| `tachometer.zeno` | 33,632 | 32,224 | 36,900 | 4,020 |
 
 A program that makes a list or an object, or builds text, has the pool
 and the room for text in its RAM, about 34 KB together, whose sizes
@@ -312,11 +312,11 @@ checks:
 | `hello.zeno` | 9,484 | 948 | 24 |
 | `blink.zeno` | 30,104 | 1,836 | 24 |
 | `signal.zeno` | 31,136 | 4,900 | 80 |
-| `buffer.zeno` | 15,888 | 7,464 | 33,972 |
-| `primes.zeno` | 16,172 | 7,884 | 33,956 |
-| `modbus.zeno` | 14,452 | 9,720 | 35,660 |
-| `words.zeno` | 18,700 | 10,404 | 33,984 |
-| `tour.zeno` | 22,168 | 14,200 | 34,612 |
+| `buffer.zeno` | 15,932 | 7,508 | 33,972 |
+| `primes.zeno` | 16,216 | 7,928 | 33,956 |
+| `modbus.zeno` | 14,496 | 9,764 | 35,660 |
+| `words.zeno` | 18,744 | 10,448 | 33,984 |
+| `tour.zeno` | 22,216 | 14,248 | 34,612 |
 
 A program carries of the C library `memcpy`, `memset`, `strlen` and
 their like, and the functions of `math` it calls. A number with a

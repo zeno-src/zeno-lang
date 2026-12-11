@@ -1,0 +1,5 @@
+# A board that asks the network for its address (a DHCP client), on the
+# board of examples/net.
+package dhcp
+
+needs net in "../net"

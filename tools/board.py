@@ -74,6 +74,15 @@ in two parts, two callers at once 500 times and 30 callers in a row,
 as fast as QEMU goes and at the chip's speed. A QEMU with no user
 network leaves it out and says so.
 
+There too the DHCP client (examples/dhcp/) asks QEMU's own DHCP server
+for its address, must say "I am 10.0.2.15 for 86400 s, by 10.0.2.2",
+and then answers 50 UDP echoes there; and the HTTP caller
+(examples/http_get/) calls a server of this program's on the port its
+main.zeno names, 25 times, every fifth answer long, each printed as
+sent. Both run as fast as QEMU goes and at the chip's speed. A QEMU
+with no user network, or a port that is taken, leaves them out and
+says so.
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -1308,6 +1317,174 @@ def tcp_check(scratch):
     return None
 
 
+DHCP = targets.REPO / "examples" / "dhcp"
+DHCP_SAYS = "I am 10.0.2.15 for 86400 s, by 10.0.2.2"
+DHCP_ECHOES = 50
+
+
+def dhcp_run(binary, devices):
+    """examples/dhcp on QEMU behind QEMU's own network, whose DHCP server
+    gives 10.0.2.15: (None, printed) when the board says who it is and
+    then echoes UDP at that address, or (what is wrong, printed)."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-monitor", "none", "-semihosting",
+                             "-kernel", str(binary), "-serial", "stdio",
+                             "-nic", f"user,hostfwd=udp:127.0.0.1:{port}-10.0.2.15:7", *devices],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines = []
+
+    def read():
+        for line in qemu.stdout:
+            lines.append(line.decode(errors="replace").rstrip())
+
+    threading.Thread(target=read, daemon=True).start()
+    printed = lambda: "\n".join(line for line in lines if not line.startswith(("Timer", "Warning")))
+    echo = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    echo.settimeout(1)
+    try:
+        end = time.time() + 30
+        while not any(line.startswith("I am") for line in lines) and time.time() < end and qemu.poll() is None:
+            time.sleep(0.02)
+        said = [line for line in lines if line.startswith("I am")]
+        if said != [DHCP_SAYS]:
+            return f"it did not say \"{DHCP_SAYS}\"", printed()
+        for n in range(DHCP_ECHOES):
+            text = b"echo %d " % n + bytes(n)
+            echo.sendto(text, ("127.0.0.1", port))
+            try:
+                back = echo.recv(2000)
+            except socket.timeout:
+                return f"UDP echo {n + 1} of {DHCP_ECHOES}: nothing came back", printed()
+            if back != text:
+                return f"UDP echo {n + 1} of {DHCP_ECHOES}: other bytes came back", printed()
+        return None, printed()
+    except OSError as error:
+        return f"stopped: {error!r}", printed()
+    finally:
+        echo.close()
+        qemu.kill()
+        qemu.wait()
+
+
+def dhcp_check(scratch):
+    """examples/dhcp on lm3s6965evb behind QEMU's user network: None, or what is wrong."""
+    program = targets.Program("examples/dhcp", DHCP, "main.zeno")
+    binary, said = built(program, scratch / "dhcp", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+        why, printed = dhcp_run(binary, devices)
+        if why:
+            return f"{speed}: {why}; it printed:\n{printed}"
+    return None
+
+
+HTTP_GET = targets.REPO / "examples" / "http_get"
+HTTP_CALLS = 25
+# The most of an answer's body examples/http_get prints.
+HTTP_SHOWN = 200
+
+
+def http_port():
+    """The port examples/http_get calls on 10.0.2.2, as its main.zeno says."""
+    found = re.search(r"^let port: u16 = (\d+)$", (HTTP_GET / "main.zeno").read_text(), re.MULTILINE)
+    return int(found.group(1))
+
+
+def http_body(n):
+    """What this computer's server answers to the board's n-th GET: every
+    fifth answer is 600 bytes longer."""
+    return b"ok %d %d" % (n, 2 * (n * 37 % 5000)) + (b" " + b"x" * 600 if n % 5 == 0 else b"")
+
+
+def http_serve(server):
+    """This computer's end of examples/http_get: answers each GET on
+    `server` until it is closed."""
+    while True:
+        try:
+            call, _ = server.accept()
+        except OSError:
+            return
+        call.settimeout(5)
+        got = b""
+        try:
+            while b"\r\n\r\n" not in got:
+                more = call.recv(2000)
+                if not more:
+                    break
+                got += more
+            found = re.match(rb"GET /reading\?n=(\d+)&mv=(\d+) HTTP/1.0\r\nHost: 10.0.2.2\r\n\r\n$", got)
+            if found:
+                body = http_body(int(found.group(1)))
+                call.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            else:
+                call.sendall(b"HTTP/1.0 400 Bad Request\r\n\r\nwhat")
+        except OSError:
+            pass
+        call.close()
+
+
+def http_run(binary, devices):
+    """examples/http_get on QEMU behind QEMU's user network, calling this
+    computer's server at 10.0.2.2: (None, printed) when HTTP_CALLS
+    answers are printed as wanted, or (what is wrong, printed)."""
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-monitor", "none", "-semihosting",
+                             "-kernel", str(binary), "-serial", "stdio", "-nic", "user", *devices],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines = []
+
+    def read():
+        for line in qemu.stdout:
+            lines.append(line.decode(errors="replace").rstrip())
+
+    threading.Thread(target=read, daemon=True).start()
+    printed = lambda: "\n".join(line[:120] for line in lines if not line.startswith(("Timer", "Warning")))
+    said = lambda: [line for line in lines if re.match(r"\d+: ", line)]
+    try:
+        end = time.time() + 60
+        while len(said()) < HTTP_CALLS and time.time() < end and qemu.poll() is None:
+            time.sleep(0.05)
+        for n, line in enumerate(said()[:HTTP_CALLS], 1):
+            wanted = f"{n}: 200 " + http_body(n)[:HTTP_SHOWN].decode()
+            if line != wanted:
+                return f"call {n} of {HTTP_CALLS}: it printed {line[:80]!r}, not {wanted[:80]!r}", printed()
+        if len(said()) < HTTP_CALLS:
+            return f"{len(said())} of {HTTP_CALLS} calls answered", printed()
+        return None, printed()
+    finally:
+        qemu.kill()
+        qemu.wait()
+
+
+def http_check(scratch):
+    """examples/http_get on lm3s6965evb, calling this computer: None, or
+    what is wrong; False when the port is taken and the check is left out."""
+    program = targets.Program("examples/http_get", HTTP_GET, "main.zeno")
+    binary, said = built(program, scratch / "http_get", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        server.bind(("127.0.0.1", http_port()))
+    except OSError:
+        server.close()
+        return False
+    server.listen(8)
+    threading.Thread(target=http_serve, args=(server,), daemon=True).start()
+    try:
+        for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+            why, printed = http_run(binary, devices)
+            if why:
+                return f"{speed}: {why}; it printed:\n{printed}"
+    finally:
+        server.close()
+    return None
+
+
 GUARD = targets.REPO / "examples" / "guard"
 # What examples/guard prints in its four lives (decision 88.4), with the
 # reports of its work left out: two begun in order, two by the watchdog.
@@ -1741,6 +1918,28 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED Modbus over TCP of examples/modbus_tcp\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/dhcp") and not user_network():
+        print("lm3s6965evb, an address by DHCP: left out, because this QEMU has no user network (`-nic user`)")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/dhcp"):
+        why = dhcp_check(scratch)
+        if why is None:
+            print(f"lm3s6965evb, an address by DHCP: examples/dhcp asks QEMU's user network, says \"{DHCP_SAYS}\", "
+                  f"and answers {DHCP_ECHOES} UDP echoes at that address")
+        else:
+            failed_any = True
+            print("\n  FAILED the address by DHCP of examples/dhcp\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/http_get") and not user_network():
+        print("lm3s6965evb, a call out over HTTP: left out, because this QEMU has no user network (`-nic user`)")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/http_get"):
+        why = http_check(scratch)
+        if why is None:
+            print(f"lm3s6965evb, a call out over HTTP: examples/http_get calls this computer through QEMU's user network "
+                  f"{HTTP_CALLS} times, and prints each answer, every fifth a long one")
+        elif why is False:
+            print(f"lm3s6965evb, a call out over HTTP: left out, because port {http_port()} of this computer is taken")
+        else:
+            failed_any = True
+            print("\n  FAILED the call out over HTTP of examples/http_get\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
     if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")

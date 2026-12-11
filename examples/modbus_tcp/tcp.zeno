@@ -7,26 +7,6 @@
 import net
 import modbus
 
-packed class Tcp high first {
-    source: u16
-    target: u16
-    sequence: u32
-    acknowledged: u32
-    header_words: u4
-    spare: u4
-    less: bool          # CWR
-    echo: bool          # ECE
-    urgent_set: bool
-    ack: bool
-    push: bool
-    reset: bool
-    syn: bool
-    fin: bool
-    window: u16
-    checksum: u16
-    urgent: u16
-}
-
 enum State {
     free
     opening
@@ -46,7 +26,6 @@ class Caller {
     tries: int
 }
 
-let tcp_protocol = 6
 let callers = [Caller(state=State.free, mac=[0] * 6, ip=[0] * 4, port=0, sent=0, wanted=0, waiting=[], last=[], quiet=0, tries=0),
     Caller(state=State.free, mac=[0] * 6, ip=[0] * 4, port=0, sent=0, wanted=0, waiting=[], last=[], quiet=0, tries=0)]
 var opened = 0
@@ -55,28 +34,17 @@ function wrapped(number: int) -> int {
     return number & 0xFFFF_FFFF
 }
 
-# The check of a segment: over the two addresses, the protocol and the
-# length too, as if they stood in front of it.
-function check(source: list[u8, 4], target: list[u8, 4], segment: list[u8]) -> u16 {
-    var all: list[u8] = []
-    all.extend(source)
-    all.extend(target)
-    all.extend([0, u8(tcp_protocol), u8(len(segment) >> 8), u8(len(segment) & 0xFF)])
-    all.extend(segment)
-    return net.checksum(all, 0, len(all))
-}
-
 # A segment from this side in a frame.
 function segment(my_mac: list[u8, 6], my_ip: list[u8, 4], my_port: u16, to_mac: list[u8, 6], to_ip: list[u8, 4], to_port: u16,
     sequence: int, acknowledged: int, syn: bool, fin: bool, reset: bool, data: list[u8]) -> list[u8] {
-        var inside = Tcp(source=my_port, target=to_port, sequence=u32(sequence), acknowledged=u32(acknowledged), header_words=5, spare=0,
+        var inside = net.Tcp(source=my_port, target=to_port, sequence=u32(sequence), acknowledged=u32(acknowledged), header_words=5, spare=0,
             less=false, echo=false, urgent_set=false, ack=true, push=len(data) > 0, reset=reset, syn=syn, fin=fin,
             window=1024, checksum=0, urgent=0).bytes()
         inside.extend(data)
-        let sum = check(my_ip, to_ip, inside)
+        let sum = net.tcp_check(my_ip, to_ip, inside, 0, len(inside))
         inside[16] = u8(int(sum) >> 8)
         inside[17] = u8(int(sum) & 0xFF)
-        return net.packet(to_mac, my_mac, my_ip, to_ip, tcp_protocol, inside)
+        return net.packet(to_mac, my_mac, my_ip, to_ip, net.tcp_protocol, inside)
     }
 
 # Which caller this is, or none.
@@ -108,15 +76,15 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], my_por
     }
     let start = net.Ethernet.size + net.Ip.size
     let end = net.Ethernet.size + int(ip.length)
-    if ethernet.kind != net.ip_kind or ip.version != 4 or ip.header_words != 5 or int(ip.protocol) != tcp_protocol or ip.target != my_ip or end > len(frame) {
+    if ethernet.kind != net.ip_kind or ip.version != 4 or ip.header_words != 5 or int(ip.protocol) != net.tcp_protocol or ip.target != my_ip or end > len(frame) {
         return none
     }
-    let tcp = Tcp.from_bytes(frame, at=start)
+    let tcp = net.Tcp.from_bytes(frame, at=start)
     if tcp is none {
         return none
     }
     let data_at = start + 4 * int(tcp.header_words)
-    if tcp.target != my_port or data_at > end or check(ip.source, ip.target, frame.slice(start, end)) != 0 {
+    if tcp.target != my_port or data_at > end or net.tcp_check(ip.source, ip.target, frame, start, end - start) != 0 {
         return none
     }
     let count = end - data_at

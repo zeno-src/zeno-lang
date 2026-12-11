@@ -1145,7 +1145,7 @@ static size_t zeno_pool_top = 0;
 static zeno_spare *zeno_pool_spare[ZENO_POOL_STEPS];
 
 static void zeno_pool_full(void) {
-    zeno_sayf("error: the memory pool is full (ZENO_POOL is %d bytes)\n", (int)ZENO_POOL);
+    zeno_sayf("error: the memory pool is full: it is %d bytes, and --pool gives it more\n", (int)ZENO_POOL);
     zeno_stop(1);
 }
 
@@ -1315,7 +1315,7 @@ static size_t zeno_text_top = 0;
 
 static char *zeno_alloc_text(size_t size) {
     if (size > (size_t)ZENO_TEXT_ROOM - zeno_text_top) {
-        zeno_sayf("error: a statement built more text than there is room for (ZENO_TEXT_ROOM is %d bytes)\n",
+        zeno_sayf("error: a statement built more text than there is room for: the room is %d bytes, and --text-room gives it more\n",
                   (int)ZENO_TEXT_ROOM);
         zeno_stop(1);
     }

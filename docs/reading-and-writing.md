@@ -414,11 +414,18 @@ ends, and text that is kept is copied to the pool
 items in the pool directly.
 
 So the size of the text room is the size of the largest file that can
-be read. It is 1024 bytes unless the C is compiled with another:
+be read. It is 1024 bytes unless the build is given another:
 
 ```
-error: a statement built more text than there is room for (ZENO_TEXT_ROOM is 1024 bytes)
+error: a statement built more text than there is room for: the room is 1024 bytes, and --text-room gives it more
 ```
+
+```sh
+zeno build --no-collector --text-room 8192 copy.zeno
+```
+
+`--text-room` hands `-DZENO_TEXT_ROOM` to the C compiler, so C compiled
+by hand takes the same size by that name:
 
 ```sh
 zeno build --no-collector copy.zeno

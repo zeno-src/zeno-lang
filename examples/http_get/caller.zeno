@@ -1,0 +1,248 @@
+# The caller's side of TCP: one connection that this board opens. It
+# asks who has the address (ARP), opens, sends what it is given a piece
+# at a time and keeps the piece until it is acknowledged, takes what
+# comes in order and no more than its window, and closes. A step that
+# is not answered is sent again each second; after five tries, or five
+# seconds with nothing new, the call is given up.
+import net
+
+enum State {
+    closed
+    finding
+    opening
+    open
+    closing     # this side's FIN sent, not yet acknowledged
+    finishing   # this side's FIN acknowledged, the other's still to come
+}
+
+class Link {
+    state: State
+    mac: list[u8, 6]
+    ip: list[u8, 4]
+    port: u16
+    my_port: u16
+    sent: int           # the number of the next byte this side sends
+    wanted: int         # the number of the next byte it wants
+    came: list[u8]      # what came, in order
+    last: list[u8]      # what was sent and is not yet acknowledged
+    ended: bool         # the other side has closed
+    failed: bool        # reset, or given up
+    since: ms           # when something was last sent or came
+    tries: int
+}
+
+# The most this side takes of what comes: its window.
+let room = 1024
+let everyone: list[u8, 6] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+let link = Link(state=State.closed, mac=[0] * 6, ip=[0] * 4, port=0, my_port=40000, sent=0, wanted=0, came=[], last=[], ended=false, failed=false, since=0 ms, tries=0)
+
+function wrapped(number: int) -> int {
+    return number & 0xFFFF_FFFF
+}
+
+# A segment from this side in a frame.
+function segment(my_mac: list[u8, 6], my_ip: list[u8, 4], sequence: int, ack: bool, syn: bool, fin: bool, reset: bool, data: list[u8]) -> list[u8] {
+    var inside = net.Tcp(source=link.my_port, target=link.port, sequence=u32(wrapped(sequence)), acknowledged=u32(wrapped(link.wanted)), header_words=5, spare=0,
+        less=false, echo=false, urgent_set=false, ack=ack, push=len(data) > 0, reset=reset, syn=syn, fin=fin, window=u16(room - len(link.came)), checksum=0, urgent=0).bytes()
+    inside.extend(data)
+    let sum = net.tcp_check(my_ip, link.ip, inside, 0, len(inside))
+    inside[16] = u8(int(sum) >> 8)
+    inside[17] = u8(int(sum) & 0xFF)
+    return net.packet(link.mac, my_mac, my_ip, link.ip, net.tcp_protocol, inside)
+}
+
+function who_has(my_mac: list[u8, 6], my_ip: list[u8, 4]) -> list[u8] {
+    var out = net.Ethernet(target=everyone.copy(), source=my_mac.copy(), kind=net.arp_kind).bytes()
+    out.extend(net.Arp(hardware=1, protocol=net.ip_kind, hardware_size=6, protocol_size=4, operation=1, sender_mac=my_mac.copy(), sender_ip=my_ip.copy(), target_mac=[0] * 6, target_ip=link.ip.copy()).bytes())
+    return out
+}
+
+# Gives the call up: the reset to send.
+function give_up(my_mac: list[u8, 6], my_ip: list[u8, 4]) -> list[u8] {
+    link.state = State.closed
+    link.failed = true
+    return segment(my_mac, my_ip, link.sent, true, false, false, true, [])
+}
+
+# Begins a call to `to` at `port`: the frame to send.
+function start(my_mac: list[u8, 6], my_ip: list[u8, 4], to: list[u8, 4], port: u16, now: ms) -> list[u8] {
+    link.ip.put(0, to)
+    link.port = port
+    link.my_port = u16(40000 + (int(link.my_port) - 39999) % 20000)
+    link.sent = wrapped(int(link.my_port) * 7919)
+    link.wanted = 0
+    link.came.clear()
+    link.last.clear()
+    link.ended = false
+    link.failed = false
+    link.since = now
+    link.tries = 1
+    link.state = State.finding
+    return who_has(my_mac, my_ip)
+}
+
+# The frame to send for a frame that came, or none.
+function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], now: ms) -> list[u8] or none {
+    let ethernet = net.Ethernet.from_bytes(frame, at=0)
+    if ethernet is none or link.state == State.closed {
+        return none
+    }
+    if ethernet.kind == net.arp_kind {
+        let arp = net.Arp.from_bytes(frame, at=net.Ethernet.size)
+        if arp is none {
+            return none
+        }
+        if link.state != State.finding or arp.operation != 2 or arp.sender_ip != link.ip {
+            return none
+        }
+        link.mac.put(0, arp.sender_mac)
+        link.state = State.opening
+        link.since = now
+        link.tries = 1
+        return segment(my_mac, my_ip, link.sent, false, true, false, false, [])
+    }
+    let ip = net.Ip.from_bytes(frame, at=net.Ethernet.size)
+    if ip is none {
+        return none
+    }
+    let start = net.Ethernet.size + net.Ip.size
+    let end = net.Ethernet.size + int(ip.length)
+    if ethernet.kind != net.ip_kind or ip.header_words != 5 or int(ip.protocol) != net.tcp_protocol or ip.target != my_ip or ip.source != link.ip or end > len(frame) {
+        return none
+    }
+    let tcp = net.Tcp.from_bytes(frame, at=start)
+    if tcp is none {
+        return none
+    }
+    let data_at = start + 4 * int(tcp.header_words)
+    if tcp.target != link.my_port or tcp.source != link.port or data_at > end or net.tcp_check(ip.source, ip.target, frame, start, end - start) != 0 {
+        return none
+    }
+    if tcp.reset {
+        link.state = State.closed
+        link.failed = true
+        return none
+    }
+    if link.state == State.opening {
+        if not tcp.syn or not tcp.ack or int(tcp.acknowledged) != wrapped(link.sent + 1) {
+            return none
+        }
+        link.sent += 1
+        link.wanted = int(tcp.sequence) + 1
+        link.state = State.open
+        link.since = now
+        link.tries = 0
+        return segment(my_mac, my_ip, link.sent, true, false, false, false, [])
+    }
+    # what it says it has
+    if tcp.ack and len(link.last) > 0 and int(tcp.acknowledged) == wrapped(link.sent + len(link.last)) {
+        link.sent += len(link.last)
+        link.last.clear()
+        link.since = now
+        link.tries = 0
+    }
+    if link.state == State.closing and tcp.ack and int(tcp.acknowledged) == wrapped(link.sent + 1) {
+        link.sent += 1
+        link.since = now
+        link.tries = 0
+        link.state = State.finishing
+        if link.ended {
+            link.state = State.closed
+        }
+    }
+    # what it sends: only the bytes wanted next, and no more than the room left
+    var answer = false
+    if int(tcp.sequence) == wrapped(link.wanted) {
+        let size = end - data_at
+        let taken = min(size, room - len(link.came))
+        if size > 0 {
+            link.came.extend(frame.slice(data_at, data_at + taken))
+            link.wanted += taken
+            answer = true
+            if taken > 0 {
+                link.since = now
+                link.tries = 0
+            }
+        }
+        if tcp.fin and taken == size {
+            link.wanted += 1
+            link.ended = true
+            answer = true
+            if link.state == State.finishing {
+                link.state = State.closed
+            }
+        }
+    } else if end > data_at or tcp.fin {
+        answer = true
+    }
+    if answer {
+        return segment(my_mac, my_ip, link.sent, true, false, false, false, [])
+    }
+    return none
+}
+
+# Sends `bytes` if the call is open and nothing waits to be
+# acknowledged: the frame, or none when it cannot go now.
+function write(my_mac: list[u8, 6], my_ip: list[u8, 4], bytes: list[u8], now: ms) -> list[u8] or none {
+    if link.state != State.open or len(link.last) > 0 or len(bytes) > 1000 {
+        return none
+    }
+    link.last.extend(bytes)
+    link.since = now
+    link.tries = 1
+    return segment(my_mac, my_ip, link.sent, true, false, false, false, link.last)
+}
+
+# Closes this side: the frame to send.
+function close(my_mac: list[u8, 6], my_ip: list[u8, 4], now: ms) -> list[u8] or none {
+    if link.state != State.open or len(link.last) > 0 {
+        return none
+    }
+    link.state = State.closing
+    link.since = now
+    link.tries = 1
+    return segment(my_mac, my_ip, link.sent, true, false, true, false, [])
+}
+
+# Called now and then: what was not answered for a second is sent
+# again, and after five tries the call is given up; a call that waits
+# five seconds with nothing new is reset.
+function tick(my_mac: list[u8, 6], my_ip: list[u8, 4], now: ms) -> list[u8] or none {
+    if link.state == State.closed or now - link.since < 1000 ms {
+        return none
+    }
+    link.since = now
+    link.tries += 1
+    let waiting = link.state == State.finishing or (link.state == State.open and len(link.last) == 0)
+    if waiting {
+        if link.tries >= 5 {
+            return give_up(my_mac, my_ip)
+        }
+        return none
+    }
+    if link.tries > 5 {
+        link.state = State.closed
+        link.failed = true
+        return none
+    }
+    match link.state {
+        case State.finding {
+            return who_has(my_mac, my_ip)
+        }
+        case State.opening {
+            return segment(my_mac, my_ip, link.sent, false, true, false, false, [])
+        }
+        case State.open {
+            return segment(my_mac, my_ip, link.sent, true, false, false, false, link.last)
+        }
+        case State.closing {
+            return segment(my_mac, my_ip, link.sent, true, false, true, false, [])
+        }
+        case State.finishing {
+            return none
+        }
+        case State.closed {
+            return none
+        }
+    }
+}

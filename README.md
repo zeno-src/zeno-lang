@@ -845,7 +845,7 @@ written for bytes by hand ([`docs/generics.md`](docs/generics.md)).
     of a float, `{x:.2f}` and `float("2.5")` itself, with whole
     numbers and exactly, where it called `snprintf` and `strtod`. On a
     Cortex-M3 that is 4 KB of flash where the C library took 28:
-    `primes` takes 7,884 bytes there, and took 25,360. Writing a float
+    `primes` takes 7,928 bytes there, and took 25,360. Writing a float
     is five times faster on a computer. A build now prints
     `5.684341886080802e-14` for `2.0 ** -44.0` and `NaN` for a NaN
     with decimals, as `zeno run` always did.

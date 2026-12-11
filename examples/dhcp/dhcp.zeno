@@ -1,0 +1,212 @@
+# A DHCP client: the board asks the network who it is. It sends a
+# DISCOVER, takes the first OFFER, asks for that address with a REQUEST,
+# and has it when the ACK comes; at half the time it was given, it asks
+# again. A message nobody answers is sent again after 2 s, 4 s, then
+# every 8 s; a REQUEST four times unanswered, a refusal, or a lease
+# that ran out start it over with a new DISCOVER.
+import net
+
+packed class Bootp high first {
+    operation: u8
+    hardware: u8
+    hardware_size: u8
+    hops: u8
+    id: u32
+    seconds: u16
+    flags: u16
+    client: list[u8, 4]
+    yours: list[u8, 4]
+    next: list[u8, 4]
+    relay: list[u8, 4]
+    client_mac: list[u8, 16]
+    name: list[u8, 64]
+    file: list[u8, 128]
+    magic: u32
+}
+
+enum State {
+    asking
+    offered
+    bound
+    renewing
+}
+
+class Lease {
+    state: State
+    id: u32
+    ip: list[u8, 4]
+    server: list[u8, 4]
+    router: list[u8, 4]
+    mask: list[u8, 4]
+    lasts: s
+    since: ms
+    sent: ms
+    tries: int
+}
+
+let magic: u32 = 0x63825363
+let client_port: u16 = 68
+let server_port: u16 = 67
+let everyone: list[u8, 6] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+
+let lease = Lease(state=State.asking, id=0x5A454E4F, ip=[0, 0, 0, 0], server=[0, 0, 0, 0], router=[0, 0, 0, 0], mask=[0, 0, 0, 0], lasts=0 s, since=0 ms, sent=0 ms, tries=0)
+
+# A message of `kind` (1 DISCOVER, 3 REQUEST) in a broadcast frame.
+function message(my_mac: list[u8, 6], kind: int) -> list[u8] {
+    var mac16: list[u8, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in range(6) {
+        mac16[i] = my_mac[i]
+    }
+    let renewing = lease.state == State.renewing
+    var client: list[u8, 4] = [0, 0, 0, 0]
+    if renewing {
+        client = lease.ip.copy()
+    }
+    var inside = Bootp(operation=1, hardware=1, hardware_size=6, hops=0, id=lease.id, seconds=0, flags=0x8000, client=client, yours=[0, 0, 0, 0], next=[0, 0, 0, 0], relay=[0, 0, 0, 0], client_mac=mac16, name=[0] * 64, file=[0] * 128, magic=magic).bytes()
+    inside.extend([53, 1, u8(kind)])
+    if kind == 3 and not renewing {
+        inside.extend([50, 4])
+        inside.extend(lease.ip)
+        inside.extend([54, 4])
+        inside.extend(lease.server)
+    }
+    inside.extend([55, 2, 1, 3, 255])
+    var udp = net.Udp(source=client_port, target=server_port, length=u16(net.Udp.size + len(inside)), checksum=0).bytes()
+    udp.extend(inside)
+    var source: list[u8, 4] = [0, 0, 0, 0]
+    if renewing {
+        source = lease.ip.copy()
+    }
+    return net.packet(everyone, my_mac, source, [255, 255, 255, 255], net.udp_protocol, udp)
+}
+
+# Starts over from nothing: a new question, with a new number.
+function start_over(my_mac: list[u8, 6], now: ms) -> list[u8] {
+    lease.state = State.asking
+    lease.id = u32((int(lease.id) + 1) & 0xFFFF_FFFF)
+    lease.ip.put(0, [0, 0, 0, 0])
+    lease.tries = 0
+    return ask(my_mac, now)
+}
+
+# The first thing to send, and the thing to send again.
+function ask(my_mac: list[u8, 6], now: ms) -> list[u8] {
+    lease.sent = now
+    lease.tries += 1
+    if lease.state == State.asking {
+        return message(my_mac, 1)
+    }
+    return message(my_mac, 3)
+}
+
+# A frame that came: the frame to send back, or none. After an ACK the
+# lease is bound and `lease.ip` is the board's address.
+function arrive(frame: list[u8], my_mac: list[u8, 6], now: ms) -> list[u8] or none {
+    let start = net.Ethernet.size + net.Ip.size
+    let ethernet = net.Ethernet.from_bytes(frame, at=0)
+    let ip = net.Ip.from_bytes(frame, at=net.Ethernet.size)
+    let udp = net.Udp.from_bytes(frame, at=start)
+    let bootp = Bootp.from_bytes(frame, at=start + net.Udp.size)
+    if ethernet is none or ip is none or udp is none or bootp is none {
+        return none
+    }
+    if ethernet.kind != net.ip_kind or ip.protocol != net.udp_protocol or ip.header_words != 5 or udp.target != client_port {
+        return none
+    }
+    # the message ends where the UDP length says, and no further
+    let end = start + int(udp.length)
+    if end > len(frame) or end < start + net.Udp.size + Bootp.size {
+        return none
+    }
+    if bootp.operation != 2 or bootp.id != lease.id or bootp.magic != magic or bootp.client_mac.slice(0, 6) != my_mac {
+        return none
+    }
+    # the options: a kind, a length, and that many bytes
+    var kind = 0
+    var at = start + net.Udp.size + Bootp.size
+    var server: list[u8, 4] = [0, 0, 0, 0]
+    var router: list[u8, 4] = [0, 0, 0, 0]
+    var mask: list[u8, 4] = [0, 0, 0, 0]
+    var lasts = 0
+    while at < end and frame[at] != 255 {
+        if frame[at] == 0 {
+            at += 1
+            continue
+        }
+        if at + 1 >= end or at + 2 + int(frame[at + 1]) > end {
+            return none
+        }
+        let option = int(frame[at])
+        let size = int(frame[at + 1])
+        let value = frame.slice(at + 2, at + 2 + size)
+        if option == 53 and size == 1 {
+            kind = int(value[0])
+        }
+        if option == 54 and size == 4 {
+            server.put(0, value)
+        }
+        if option == 3 and size >= 4 {
+            router.put(0, value.slice(0, 4))
+        }
+        if option == 1 and size == 4 {
+            mask.put(0, value)
+        }
+        if option == 51 and size == 4 {
+            lasts = int(value[0]) << 24 | int(value[1]) << 16 | int(value[2]) << 8 | int(value[3])
+        }
+        at += 2 + size
+    }
+    if kind == 2 and lease.state == State.asking {
+        lease.ip.put(0, bootp.yours)
+        lease.server.put(0, server)
+        lease.state = State.offered
+        lease.tries = 0
+        return ask(my_mac, now)
+    }
+    if kind == 5 and (lease.state == State.offered or lease.state == State.renewing) {
+        lease.ip.put(0, bootp.yours)
+        lease.router.put(0, router)
+        lease.mask.put(0, mask)
+        lease.lasts = lasts * 1 s
+        lease.since = now
+        lease.state = State.bound
+        lease.tries = 0
+        return none
+    }
+    if kind == 6 {
+        # refused: start again
+        return start_over(my_mac, now)
+    }
+    return none
+}
+
+# Called now and then: what to send, or none. An unanswered message is
+# sent again after 2 s, 4 s, and then every 8 s; a bound lease is
+# renewed at half its time; one that ran out is given up.
+function tick(my_mac: list[u8, 6], now: ms) -> list[u8] or none {
+    if lease.state == State.bound {
+        if now - lease.since >= lease.lasts / 2 {
+            lease.state = State.renewing
+            lease.tries = 0
+            return ask(my_mac, now)
+        }
+        return none
+    }
+    if lease.state == State.renewing and now - lease.since >= lease.lasts {
+        return start_over(my_mac, now)
+    }
+    var wait = 2000 ms
+    for i in range(min(lease.tries - 1, 2)) {
+        wait = wait * 2
+    }
+    if lease.tries == 0 {
+        return start_over(my_mac, now)
+    }
+    if now - lease.sent >= wait {
+        if lease.state == State.offered and lease.tries >= 4 {
+            return start_over(my_mac, now)
+        }
+        return ask(my_mac, now)
+    }
+    return none
+}

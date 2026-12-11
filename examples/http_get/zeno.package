@@ -1,0 +1,6 @@
+# A board that calls out: it finds its neighbour by ARP, opens a TCP
+# connection, and asks a server a question over HTTP, on the board of
+# examples/net.
+package http_get
+
+needs net in "../net"

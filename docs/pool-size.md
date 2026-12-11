@@ -38,7 +38,7 @@ cargo run -- build --no-collector --pool 2103 readings.zeno
 ```
 
 ```
-error: the memory pool is full (ZENO_POOL is 2103 bytes)
+error: the memory pool is full: it is 2103 bytes, and --pool gives it more
 ```
 
 `--text-room 64` does the same for the text room. The reasons for each

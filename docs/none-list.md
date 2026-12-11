@@ -94,7 +94,7 @@ any list. In the pool of 32,768 bytes a build has by default, a
 program with the message every full pool gives:
 
 ```
-error: the memory pool is full (ZENO_POOL is 32768 bytes)
+error: the memory pool is full: it is 32768 bytes, and --pool gives it more
 ```
 
 `--pool` gives a build a bigger pool, or the exact one `--memory`

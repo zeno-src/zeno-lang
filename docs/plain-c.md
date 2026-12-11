@@ -65,10 +65,10 @@ For `boards/lm3s6965evb`, an ARM Cortex-M3, in bytes of flash:
 | program | with the built-ins | in plain C |
 |---|---|---|
 | `hello.zeno` | 948 | 944 |
-| `scheduler.zeno` | 7,476 | 7,184 |
-| `primes.zeno` | 7,884 | 7,780 |
-| `modbus.zeno` | 9,720 | 9,596 |
-| `tour.zeno` | 14,200 | 14,368 |
+| `scheduler.zeno` | 7,520 | 7,228 |
+| `primes.zeno` | 7,928 | 7,824 |
+| `modbus.zeno` | 9,764 | 9,640 |
+| `tour.zeno` | 14,248 | 14,408 |
 
 ## What it has been tried with, and what not
 

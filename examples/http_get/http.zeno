@@ -1,0 +1,118 @@
+# An HTTP answer read from its bytes: the status, where the body
+# begins, and how long it says the body is. Only the first bytes of the
+# body are made into text.
+
+# The most of the body that is made into text.
+let shown = 200
+
+# Whether `bytes` holds `wanted` at `at`, with letters in either case.
+function holds_at(bytes: list[u8], at: int, wanted: list[u8]) -> bool {
+    if at + len(wanted) > len(bytes) {
+        return false
+    }
+    for i in range(len(wanted)) {
+        var b = int(bytes[at + i])
+        if b >= 0x41 and b <= 0x5A {
+            b += 0x20
+        }
+        if b != int(wanted[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+# Where the body begins: after the first blank line, or none if the
+# head has not all come.
+function body_at(bytes: list[u8]) -> int or none {
+    var at = 0
+    while at + 3 < len(bytes) {
+        if bytes[at] == 13 and bytes[at + 1] == 10 and bytes[at + 2] == 13 and bytes[at + 3] == 10 {
+            return at + 4
+        }
+        at += 1
+    }
+    return none
+}
+
+# The status, as 200 in "HTTP/1.0 200 OK", or none if this is not an
+# HTTP answer.
+function status(bytes: list[u8]) -> int or none {
+    if len(bytes) < 12 or not holds_at(bytes, 0, "http/1.".bytes()) or bytes[8] != 32 {
+        return none
+    }
+    var number = 0
+    for i in range(9, 12) {
+        let b = int(bytes[i])
+        if b < 0x30 or b > 0x39 {
+            return none
+        }
+        number = number * 10 + b - 0x30
+    }
+    return number
+}
+
+# The Content-Length of the head that ends at `end`, or none if it does
+# not say one.
+function content_length(bytes: list[u8], end: int) -> int or none {
+    let name = "\r\ncontent-length:".bytes()
+    var at = 8
+    while at < end {
+        if holds_at(bytes, at, name) {
+            var i = at + len(name)
+            while i < end and bytes[i] == 32 {
+                i += 1
+            }
+            var number = 0
+            var digits = 0
+            while i < end and bytes[i] >= 0x30 and bytes[i] <= 0x39 {
+                number = number * 10 + int(bytes[i]) - 0x30
+                digits += 1
+                i += 1
+            }
+            if digits == 0 {
+                return none
+            }
+            return number
+        }
+        at += 1
+    }
+    return none
+}
+
+# Whether the answer has all come: as many bytes of body as its
+# Content-Length says, or `ended` when the server has closed.
+function whole(bytes: list[u8], ended: bool) -> bool {
+    if ended {
+        return true
+    }
+    let body = body_at(bytes)
+    if body is none {
+        return false
+    }
+    let length = content_length(bytes, body)
+    return length is not none and len(bytes) - body >= length
+}
+
+# What the answer says: its status and the first bytes of its body, or
+# none if it is not an HTTP answer.
+function said(bytes: list[u8]) -> str or none {
+    let number = status(bytes)
+    let body = body_at(bytes)
+    if number is none or body is none {
+        return none
+    }
+    var last = len(bytes)
+    let length = content_length(bytes, body)
+    if length is not none and body + length < last {
+        last = body + length
+    }
+    if last - body > shown {
+        last = body + shown
+    }
+    let text = str.from_bytes(bytes.slice(body, last))
+    if text is none {
+        return f"{number} (a body that is not UTF-8)"
+    }
+    return f"{number} {text}"
+}
