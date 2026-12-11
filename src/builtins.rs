@@ -158,6 +158,9 @@ fn watchdog_look(machine: &mut dyn Machine, micros: i64, span: Span) -> std::res
     if left > 0 {
         std::thread::sleep(std::time::Duration::from_micros(left as u64));
     }
+    // A web page cannot sleep: there the bite comes at once.
+    #[cfg(target_arch = "wasm32")]
+    let _ = left;
     let time = Value::Quantity(board::watchdog_time() as f64 / 1000.0, Rc::from("ms")).to_string();
     machine.write_line(&format!(
         "watchdog: not fed for {time}, so the board would start again. The simulated board has one life, so the program ends here"
