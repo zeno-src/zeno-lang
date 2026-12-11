@@ -1936,6 +1936,20 @@ fn cannot(what: impl AsRef<str>, span: Span) -> Error {
 
 /// A list whose items have no type: `[]` or `[none]` where nothing
 /// around it gives one. A build needs one (decision 56.16).
+/// A side of a comparison in an `assert` that is written `[]`, which
+/// holds nothing that says what a list holds, takes the kind of the other
+/// side when that is a list: the C of an empty list is the same for every
+/// kind, and a failed `assert` shows it by its kind (decision 89.3).
+fn nothing_beside(val: Val, written: &Expr, other: &Kind) -> Val {
+    let untyped = matches!(&val.kind, Kind::List(item) if matches!(**item, Kind::None | Kind::Other(_)));
+    match (&written.kind, other) {
+        (ExprKind::List(items), Kind::List(item)) if items.is_empty() && untyped && !matches!(**item, Kind::None | Kind::Other(_)) => {
+            Val { kind: other.clone(), ..val }
+        }
+        _ => val,
+    }
+}
+
 pub(crate) fn untyped_list(build: &str, span: Span) -> Error {
     Error::new(
         format!(
@@ -4754,9 +4768,14 @@ impl Emitter<'_> {
                     };
                     (left, right, holds)
                 } else {
+                    let written = (left, right);
                     let mut vals = self.sequence(&[left, right])?;
                     let right = vals.pop().expect("two values");
                     let left = vals.pop().expect("two values");
+                    // `[]` holds what the other side holds, so that a
+                    // failed `assert` can show it (decision 89.3).
+                    let left = nothing_beside(left, written.0, &right.kind);
+                    let right = nothing_beside(right, written.1, &left.kind);
                     let left = self.twice(left, span)?;
                     let right = self.twice(right, span)?;
                     let holds = match op {

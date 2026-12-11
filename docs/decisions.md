@@ -25195,3 +25195,27 @@ Test: `a_board_says_which_part_it_lacks_when_the_build_stops`, each of
 the three and `files` on copies of the two boards, with and without
 `-Werror=implicit-function-declaration`; a program that asks for none
 builds.
+
+### 89.3 `assert xs == []` in a built test
+
+`zeno test` took `assert keys.pressed() == []`; `zeno test --build`
+refused the file: "`zeno build` needs to know what a list holds, and
+nothing says it here". Outside an `assert` the same comparison built,
+since the checker gives `[]` the other side's type beside `==`. The
+refusal was in the failed-`assert` path alone: it shows both sides, and
+showing a list goes by what it holds, which for `[]` nothing said. It
+was so since `zeno test --build` (0.8).
+
+The mend is in that path of both C and LLVM: a side written `[]` whose
+kind says nothing takes the other side's when that is a list. The C of
+an empty list is the same for every kind, so only what a failed
+`assert` shows changes; a passing one is the C it would have been. A
+failed one prints what `zeno test` prints: "The left of `==` is [], and
+the right is [up, select]". Both orders, `==` and `!=`.
+
+Not mended, met at review: `[none] != [none, none]` and `3 in []` are
+refused outside an `assert` too; no program has asked for them.
+
+Test: `an_empty_list_is_compared_in_an_assert`, lists of int, str and
+an enum, passing and failing, in every build, through C and LLVM, and
+with no collector the other side made by a function, 0 blocks left.
