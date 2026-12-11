@@ -428,6 +428,20 @@ impl Loader<'_> {
                 self.errors.push(Error::new(format!("a program can have {MOST_FILES} files, and this would be one more"), first.span));
                 continue;
             }
+            if let Some(&own) = self.numbers.get(part.module) {
+                // The program has a file of this name (`own_module`), and a
+                // package of it asks for the one that comes with Zeno. Both
+                // would be the module `order` of one program (decision 90.4).
+                let (module, own) = (part.module, &self.files[own].path);
+                self.errors.push(Error::new(
+                    format!(
+                        "two modules would both be `{module}` of this program: the file `{own}`, and the `{module}` \
+                         that comes with Zeno, which this line of a package imports. Give `{own}` another name"
+                    ),
+                    first.span,
+                ));
+                continue;
+            }
             let number = self.files.len();
             self.parts.insert(number, first.span);
             self.numbers.insert(part.module.to_string(), number);
@@ -2042,6 +2056,17 @@ mod tests {
         assert!(load("let order = 3\nprint(order)\n").program.is_ok());
         let program = load("import order\nprint(order.place([1, 2], 2))\n").program.expect("the program is joined");
         assert_eq!(program.modules.last().map(|file| file.path.as_str()), Some("library/order.zeno"));
+        // A package that imports Zeno's `order` beside the program's own
+        // file of that name: one error, not a module that lost its names.
+        assert_eq!(
+            error(
+                "import order\nimport filters\norder.hello()\n==> order.zeno\nfunction hello() {\n    print(\"mine\")\n}\n\
+                 ==> zeno.package\npackage top\nneeds filters in \"lib\"\n==> lib/zeno.package\npackage filters\n\
+                 ==> lib/filters.zeno\nimport order\nprint(order.place([1, 2], 2))\n"
+            ),
+            "two modules would both be `order` of this program: the file `order.zeno`, and the `order` that comes with \
+             Zeno, which this line of a package imports. Give `order.zeno` another name"
+        );
     }
 
     /// `tasks` came with Zeno after programs could have a file of that

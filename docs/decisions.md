@@ -25291,3 +25291,21 @@ or Rust's `peek` are not used: `take` is a word of the language, and
 package `order` still wins over the library's.
 
 **Why.** A program that ran before must not mean something else now.
+
+### 90.4 A package's `import order` beside the program's own `order.zeno`
+
+**The rule.** When the program has its own `order.zeno` (90.3) and a
+package it needs imports the `order` that comes with Zeno, the build
+stops with one error at the package's line: two modules would both be
+`order`, so the program's file needs another name. The same holds for
+`tasks`.
+
+**Why.** Before, the library's part took the module's place without a
+word, and the program's own `order.hello()` was then refused as a name
+`order` does not have: a true program, a false reason. Giving the two
+modules two names inside the compiler would mean a second name for
+every module that came later, through the checker and every engine,
+for a case no program has met yet. A program that ran before still
+runs: until `order` came with Zeno, no package could import it. It is
+the rule Zeno already has for two files that would both be one module:
+say so, and name the file to rename.
