@@ -25255,3 +25255,39 @@ every 10 ms as a task) and `tests.zeno` on the bench. Its tests write
 - Pages: [`panel.md`](panel.md); `interrupts.md`, `board.md` and
   `board-build.md` say the LM3S6965 board counts edges and what checks
   it; the head of `board.h` says what the board has not.
+
+## 90. The module `order`: a heap and a search in a list in order
+
+The row of [`missing.md`](missing.md) "A queue, a heap, a search in a
+sorted list: write in Zeno once item 1 is done". The page is
+[`order.md`](order.md).
+
+### 90.1 One module, written in Zeno
+
+**The rule.** `library/order.zeno` holds `Heap[T is Ordered]`,
+`heap()`, `place` and `has`. No engine, compiler or target runtime
+changes.
+
+**Why.** It is what item 1 was for: written once, and every engine
+runs it. The queue of the row is already `tasks.Queue`, so it is not
+made twice.
+
+### 90.2 The names: `put`, `get`, `smallest`, `count`
+
+**The rule.** A heap's methods have the names of those of
+`tasks.Queue` (`put`, `get`, `count`), with `smallest` to look without
+taking out. They share the names, not what they promise: `Heap.put`
+never refuses an item and answers nothing, where a full queue's `put`
+answers false, and `Heap.get` gives the smallest item, where a queue's
+gives the oldest.
+
+**Why.** One word for one act in the library. `take`, Python's `pop`
+or Rust's `peek` are not used: `take` is a word of the language, and
+`pop` on a list takes the last item, not the smallest.
+
+### 90.3 `order` came later
+
+**The rule.** As with `tasks` (68.8), a program's own `order.zeno` or
+package `order` still wins over the library's.
+
+**Why.** A program that ran before must not mean something else now.
