@@ -1,0 +1,71 @@
+import bench
+import display
+import keys
+import panel
+from board import pin
+from keys import Key
+
+let screen = display.start(0, pin(3), pin(23))
+let small = display.small()
+let big = display.big()
+
+function tap(number: int) {
+    bench.low(number)
+    bench.advance(5 ms)
+    bench.high(number)
+    bench.advance(45 ms)
+}
+
+test "a press is one key, bounces and all" {
+    bench.high(35)
+    bench.advance(100 ms)
+    assert keys.pressed() == []
+    bench.low(35)
+    bench.high(35)
+    bench.low(35)
+    bench.advance(2 ms)
+    bench.high(35)
+    bench.low(35)
+    assert keys.pressed() == [Key.right]
+    bench.advance(10 ms)
+    bench.high(35)
+    bench.low(35)
+    bench.high(35)
+    assert keys.pressed() == []
+}
+
+test "a press while the program is away is kept" {
+    bench.advance(100 ms)
+    tap(32)
+    tap(41)
+    bench.advance(300 ms)
+    assert keys.pressed() == [Key.up, Key.select]
+}
+
+test "a button held gives its key again" {
+    bench.advance(100 ms)
+    bench.low(33)
+    assert keys.pressed() == [Key.down]
+    bench.advance(499 ms)
+    assert keys.pressed() == []
+    bench.advance(1 ms)
+    assert keys.pressed() == [Key.down]
+    bench.advance(100 ms)
+    assert keys.pressed() == [Key.down]
+    bench.high(33)
+    assert keys.pressed() == []
+    bench.advance(200 ms)
+    assert keys.pressed() == []
+}
+
+test "the panel changes, chooses and keeps" {
+    panel.begin(screen, small, big)
+    assert panel.press(screen, small, big, Key.right) == "U 12.6 V"
+    assert panel.press(screen, small, big, Key.down) == "at I"
+    assert panel.press(screen, small, big, Key.left) == "I 3.1 A"
+    assert panel.press(screen, small, big, Key.up) == "at U"
+    assert panel.press(screen, small, big, Key.up) == "at L"
+    assert panel.press(screen, small, big, Key.right) == "L 9"
+    assert panel.press(screen, small, big, Key.select) == "kept U 12.6 V, I 3.1 A, L 9"
+    assert panel.kept.read(0, 4) == [0xA5, 126, 31, 9]
+}

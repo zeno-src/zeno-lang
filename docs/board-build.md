@@ -454,6 +454,12 @@ with decimals, `f"{x:.2f}"` of 1e308, is 312 of them.
   a real one does not). A number with a fraction may differ after its
   fifteenth digit, because `cosh` and its like come from another C
   library on the board.
+- `tools/board.py` also holds the examples that need a device of QEMU's
+  board: on `lm3s6965evb` it reads the display back, plays a meter and
+  a sender on UART1, and presses the five buttons of
+  [`examples/panel/`](../examples/panel/) over QMP, a press once the
+  line of the last has come ([`panel.md`](panel.md)). On both boards it
+  holds the clock to never going back.
 - The workflow `board` runs all of it on a push that changes the C
   backend, the runtime or a board.
 
