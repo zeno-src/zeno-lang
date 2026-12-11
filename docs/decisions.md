@@ -25067,3 +25067,17 @@ of the board and the bench that takes a list is given one made by a
 function, a method or `bytes()`, at the top of the file and inside a
 function, with and without the bench, through C and LLVM, 0 blocks
 left.
+
+### 88.6 Found at the gate: one error for a header that lacks a part
+
+A header with no storage, no I2C bus or no SPI bus stops the build of a
+program that uses one with one error, which names the lines to write
+(80, 81, 82). That held with gcc 13, where the calls into the part that
+was left out were warnings. The release's rehearsal ran the tests with
+a compiler that makes a function nobody declared an error, as gcc 14
+does, and the three tests counted eight and ten errors. The part is now
+written with stand-ins after the `#error`, as `restart()` and the
+watchdog already were: the one error, and none after it. Test: the
+whole of `cargo test` passes with a `cc` that adds
+`-Werror=implicit-function-declaration`, `-Werror=int-conversion` and
+`-Werror=incompatible-pointer-types`.

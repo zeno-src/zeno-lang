@@ -4926,7 +4926,10 @@ static bool zeno_serial_ended(int64_t port) {
 
 #ifndef ZENO_STORAGE_BYTES
 #error "this program keeps bytes with `storage`, and the board's header does not say how many it keeps: #define ZENO_STORAGE_BYTES and write zeno_board_storage_read and zeno_board_storage_write (docs/storage.md)"
-#else
+#define ZENO_STORAGE_BYTES 1 /* the one error, and none after it */
+#define zeno_board_storage_read(at, bytes, count) ((void)(at), (void)(bytes), (void)(count))
+#define zeno_board_storage_write(at, bytes, count) ((void)(at), (void)(bytes), (void)(count))
+#endif /* ZENO_STORAGE_BYTES */
 
 static int64_t zeno_storage(int64_t size, int line, int col) {
 #ifndef ZENO_MINIMAL
@@ -5054,7 +5057,6 @@ static void zeno_storage_erase(int64_t size, int line, int col) {
 static const char *zeno_str_storage(int64_t size) {
     return zeno_join(3, "Storage(", zeno_str_int(size), ")");
 }
-#endif /* ZENO_STORAGE_BYTES */
 
 #endif /* ZENO_STORAGE_PIECE */
 #ifdef ZENO_I2C_PIECE
@@ -5070,7 +5072,11 @@ static const char *zeno_str_storage(int64_t size) {
 
 #ifndef ZENO_I2C_BUSES
 #error "this program uses an I2C bus, and the board's header does not say how many it has: #define ZENO_I2C_BUSES and write zeno_board_i2c_open and zeno_board_i2c_transfer (docs/i2c.md)"
-#else
+#define ZENO_I2C_BUSES 1 /* the one error, and none after it */
+#define zeno_board_i2c_open(bus, hertz) ((void)(bus), (void)(hertz))
+#define zeno_board_i2c_transfer(bus, address, send, sent, read, count) \
+    ((void)(bus), (void)(address), (void)(send), (void)(sent), (void)(read), (void)(count), false)
+#endif /* ZENO_I2C_BUSES */
 
 /* A bus value holds its number, in bits 0 to 7, and the speed it was set
  * to, in thousandths of a hertz from bit 8 (decision 84.2). What the bus
@@ -5290,7 +5296,6 @@ static void zeno_bench_i2c_wrong(int64_t which, int64_t bus, int64_t address, in
     (void)col;
 }
 
-#endif /* ZENO_I2C_BUSES */
 
 #endif /* ZENO_I2C_PIECE */
 #ifdef ZENO_SPI_PIECE
@@ -5306,7 +5311,10 @@ static void zeno_bench_i2c_wrong(int64_t which, int64_t bus, int64_t address, in
 
 #ifndef ZENO_SPI_BUSES
 #error "this program uses an SPI bus, and the board's header does not say how many it has: #define ZENO_SPI_BUSES and write zeno_board_spi_open and zeno_board_spi_transfer (docs/spi.md)"
-#else
+#define ZENO_SPI_BUSES 1 /* the one error, and none after it */
+#define zeno_board_spi_open(bus, hertz, mode) ((void)(bus), (void)(hertz), (void)(mode))
+#define zeno_board_spi_transfer(bus, send, back, count) ((void)(bus), (void)(send), (void)(back), (void)(count))
+#endif /* ZENO_SPI_BUSES */
 
 /* A bus value holds its number, in bits 0 to 7, its mode, in bits 8 and
  * 9, and the speed it was set to, in thousandths of a hertz from bit 10
@@ -5495,7 +5503,6 @@ static void zeno_bench_spi_wrong(int64_t which, int64_t bus, int64_t pin, int64_
     (void)col;
 }
 
-#endif /* ZENO_SPI_BUSES */
 
 #endif /* ZENO_SPI_PIECE */
 #ifdef ZENO_BENCH_SERIAL
