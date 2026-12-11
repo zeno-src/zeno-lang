@@ -25033,3 +25033,78 @@ of the board and the bench that takes a list is given one made by a
 function, a method or `bytes()`, at the top of the file and inside a
 function, with and without the bench, through C and LLVM, 0 blocks
 left.
+
+## 89. The panel: the LM3S6965 board counts a pin's edges
+
+Part S, [`plan-panel.md`](plan-panel.md) ("Ruled, 2026-12-11 00:45Z"),
+from the builder's answers in `answers-part-s.md`. Version 0.29.0. No
+word of the language changes. Found by the front panel of a supply on
+the LM3S6965 evaluation board: three settings on the display (U, I,
+light), changed with the board's five buttons, a look at the buttons
+every 10 ms as a task. On 0.28.0 each look could only read the pins'
+levels. With QEMU counting 128 ns an instruction and kept in step with
+the clock (`-icount shift=7,align=on`), drawing one row of the panel
+took 37 ms and moving the mark 72 ms, so a look was that late whenever
+a key had just been handled, and a tap of 30 to 50 ms fell inside it:
+the second of two keys was lost in 3 runs of 3, and presses of 2 and 3
+ms in most runs. Counted edges (`pin.interrupt(falling)`, `edges()`,
+chapter 50) keep them, and that board could not build them.
+
+### 89.1 The LM3S6965 header counts edges
+
+`boards/lm3s6965evb/board.h` has the three functions of
+[`interrupts.md`](interrupts.md): `zeno_board_interrupt(pin, edge)`,
+`zeno_board_edges(pin)` and `zeno_board_edges_wait(pin)`.
+
+- **A handler for each port** (A to E are the chip's interrupts 0 to
+  4, F is 30, G is 31) reads which pins asked (`GPIOMIS`), answers them
+  (`GPIOICR`) and adds one to the count of each. Answered before
+  counting: answered after, an edge that came in between would be
+  answered with the rest and never counted.
+- **`zeno_board_interrupt`** in the order the data sheet gives, so
+  that no false edge is counted: the pin may not ask (`GPIOIM`); an
+  edge, not a level (`GPIOIS`); both edges or one (`GPIOIBE`); rising
+  or falling (`GPIOIEV`); what was pending answered; the count to none;
+  the pin may ask; the port's interrupt on in the processor. A second
+  call starts again with the new edge. Every port has an interrupt, so
+  it gives `true` for every pin, the pins the package does not bring
+  out too. The pin stays what `input_pin` made it.
+- **`zeno_board_edges`** takes the count and sets it to none with the
+  interrupts held off (`cpsid i`, `cpsie i`): a count is more than one
+  step to read and set again. **`zeno_board_edges_wait`** does the same
+  and, while there is none, sleeps (`wfi`) with them held off: an edge
+  between the look and the sleep is pending and wakes the processor at
+  once, so it is never lost. It never gives 0 on this board.
+- The counts are `volatile int board_edges[56]`, one for each pin of
+  the seven ports.
+- Nothing nests: every interrupt of the header has the same priority,
+  so the ring of a serial port and a count never run over each other.
+
+**The table of the chip's interrupts is in four pieces.** Until now it
+was one table of 34, linked when a port opened. With the ports'
+handlers in that table, a program that only counted edges carried the
+three rings of the ports, and `examples/modbus_slave.zeno`, which counts
+nothing, grew. So each piece is a section of its own, named only by the
+function that needs it, and `link.ld` puts it where the processor looks:
+
+| section | at | slots | named by |
+|---|---|---|---|
+| `.vectors.pins.low` | 0x40 | ports A to E | `zeno_board_interrupt` |
+| `.vectors.uarts.low` | 0x54 | UART0, UART1 | `zeno_board_serial_open` |
+| `.vectors.pins.high` | 0xB8 | ports F, G | `zeno_board_interrupt` |
+| `.vectors.uarts.high` | 0xC4 | UART2 | `zeno_board_serial_open` |
+
+The code starts after the last piece that is there, or at 0x40 when
+none is. An `ASSERT` in `link.ld` holds each piece to all of its slots
+or none: one with more or fewer would put a handler where another
+interrupt looks, and the link stops with a line that says which. The
+slots between pieces hold nothing: nothing turns those interrupts on,
+and one that came would end in the fault handler of `startup.c`, which
+also stops where it can be found (the handler of 0.27.0 that every
+empty slot pointed to is gone).
+
+Tried: `hello` and `blink` are the same bytes in flash as with 0.28.0's
+files (`objcopy -O binary`, `cmp`); `modbus_slave` and the console have
+the same RAM and 120 bytes less code; the panel has the two pieces of
+the pins and no ring; a program with a port and an edge counter has the
+four pieces, its code at 0xC8, and ran right on QEMU.

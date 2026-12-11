@@ -29,8 +29,10 @@
  * The storage is 256 bytes kept in memory, which outlast a restart and
  * not the power (see "Storage" below).
  *
- * There is no analog pin, PWM pin or interrupt here yet: a program
- * that asks for one is not built for this board. */
+ * A pin's edges are counted by the interrupt of its port (see "A pin's
+ * edges" below). There is no analog pin or PWM pin here yet: a program
+ * that asks for one is not built for this board, and the build says
+ * so (zeno.board's `lacks`). */
 
 /* This board prints, warns, reads and stops itself (decision 52). */
 #define ZENO_BOARD_PRINTS
@@ -225,26 +227,68 @@ static void board_uart2_received(void) {
     board_uart_received(2);
 }
 
-/* An interrupt nothing here turned on: stop where it can be found. */
-static void board_not_asked(void) {
-    for (;;) {
+/* ----------------------------------------------------- A pin's edges */
+
+/* The registers of a port for its pins' interrupts (the data sheet's
+ * GPIOIS, GPIOIBE, GPIOIEV, GPIOIM, GPIOMIS and GPIOICR): an edge or a
+ * level, both edges or one, rising or falling, which pins may ask,
+ * which asked, and the write that answers them. */
+#define BOARD_PIN_LEVELS(port) BOARD_REGISTER((port) + 0x404u)
+#define BOARD_PIN_BOTH(port) BOARD_REGISTER((port) + 0x408u)
+#define BOARD_PIN_RISING(port) BOARD_REGISTER((port) + 0x40Cu)
+#define BOARD_PIN_ASKS(port) BOARD_REGISTER((port) + 0x410u)
+#define BOARD_PIN_ASKED(port) BOARD_REGISTER((port) + 0x418u)
+#define BOARD_PIN_CLEAR(port) BOARD_REGISTER((port) + 0x41Cu)
+
+/* The edges counted for each pin since the program last took them.
+ * Only the interrupt of the pin's port adds, and the program takes
+ * them with the interrupts held off, since a count is more than one
+ * step to read and set again. */
+static volatile int board_edges[ZENO_PINS];
+
+/* Which pins of the port asked: each is answered first, then counted.
+ * Answered after, an edge that came in between would be answered with
+ * the rest and never counted. */
+static void board_port_changed(int number) {
+    uint32_t port = board_ports[number];
+    uint32_t came = BOARD_PIN_ASKED(port);
+    BOARD_PIN_CLEAR(port) = came;
+    for (int bit = 0; bit < 8; bit++) {
+        if (came & (1u << bit)) board_edges[number * 8 + bit]++;
     }
 }
 
-/* The chip's own interrupts, after the sixteen of the processor that
- * startup.c gives: link.ld puts this table right after them. UART0 is
- * the fifth, UART1 the sixth, UART2 the thirty-third. Only
- * zeno_board_serial_open names it, so a program that opens no port has
- * neither the table, nor the rings, nor the handlers: the linker drops
- * them, and its flash is what it was. */
-__attribute__((section(".vectors.uarts"))) static void (*const board_chip_vectors[34])(void) = {
-    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
-    board_uart0_received, board_uart1_received, board_not_asked, board_not_asked, board_not_asked,
-    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
-    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
-    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
-    board_not_asked,      board_not_asked,      board_not_asked, board_not_asked, board_not_asked,
-    board_not_asked,      board_not_asked,      board_not_asked, board_uart2_received,
+static void board_port_a_changed(void) { board_port_changed(0); }
+static void board_port_b_changed(void) { board_port_changed(1); }
+static void board_port_c_changed(void) { board_port_changed(2); }
+static void board_port_d_changed(void) { board_port_changed(3); }
+static void board_port_e_changed(void) { board_port_changed(4); }
+static void board_port_f_changed(void) { board_port_changed(5); }
+static void board_port_g_changed(void) { board_port_changed(6); }
+
+/* ------------------------------------------- The chip's own interrupts */
+
+/* The chip's own interrupts come after the sixteen of the processor
+ * that startup.c gives: ports A to E are the first five (0 to 4), UART0
+ * and UART1 the next two (5 and 6), ports F and G are 30 and 31, and
+ * UART2 is 33. The table is in four pieces, each in a section of its
+ * own that link.ld puts where the processor looks for it, and each named
+ * only by the function that needs it: a program that opens no port has
+ * no rings and no handlers of a port, one that counts no edge has no
+ * counts, and the linker drops what nothing names. The places between
+ * pieces hold nothing: nothing here turns those interrupts on, and one
+ * that came would end in the fault handler of startup.c. */
+__attribute__((section(".vectors.pins.low"))) static void (*const board_pin_vectors_low[5])(void) = {
+    board_port_a_changed, board_port_b_changed, board_port_c_changed, board_port_d_changed, board_port_e_changed,
+};
+__attribute__((section(".vectors.uarts.low"))) static void (*const board_uart_vectors_low[2])(void) = {
+    board_uart0_received, board_uart1_received,
+};
+__attribute__((section(".vectors.pins.high"))) static void (*const board_pin_vectors_high[2])(void) = {
+    board_port_f_changed, board_port_g_changed,
+};
+__attribute__((section(".vectors.uarts.high"))) static void (*const board_uart_vectors_high[1])(void) = {
+    board_uart2_received,
 };
 
 /* The port gets its clock and its two pins, and its speed: a divisor
@@ -275,10 +319,59 @@ static void zeno_board_serial_open(int port, double baud) {
     ring->uart = uart;
     ring->interrupt = interrupts[port];
     if (port == 0) board_console_ring = ring;
-    __asm__ volatile("" : : "r"(board_chip_vectors)); /* linked with the port */
+    __asm__ volatile("" : : "r"(board_uart_vectors_low), "r"(board_uart_vectors_high)); /* linked with the port */
     BOARD_UART_INTERRUPTS(uart) = BOARD_UART_RECEIVED;
     BOARD_INTERRUPT_ON(interrupts[port]);
     BOARD_UART_CONTROL(uart) = 0x301; /* on, sending and receiving */
+}
+
+/* `button.interrupt(falling)`: the pin's edges counted from now on,
+ * starting from none: 1 rising, 2 falling, 3 either. In the order the
+ * data sheet gives, so that no edge that was not one is counted: the
+ * pin may not ask while it is set, the old asking is answered, and only
+ * then may it ask. A second call starts again with the new edge. Every
+ * port has an interrupt, so every pin can; the pin stays what
+ * `input_pin` made it. */
+static bool zeno_board_interrupt(int pin, int edge) {
+    static const uint8_t interrupts[7] = {0, 1, 2, 3, 4, 30, 31};
+    uint32_t bit, port = board_pin(pin, &bit);
+    if (pin == ZENO_LED) pin = 40;
+    BOARD_PIN_ASKS(port) &= ~bit;
+    BOARD_PIN_LEVELS(port) &= ~bit;
+    if (edge == 3) BOARD_PIN_BOTH(port) |= bit; else BOARD_PIN_BOTH(port) &= ~bit;
+    if (edge == 1) BOARD_PIN_RISING(port) |= bit; else BOARD_PIN_RISING(port) &= ~bit;
+    BOARD_PIN_CLEAR(port) = bit;
+    board_edges[pin] = 0;
+    __asm__ volatile("" : : "r"(board_pin_vectors_low), "r"(board_pin_vectors_high)); /* linked with the counts */
+    BOARD_PIN_ASKS(port) |= bit;
+    BOARD_INTERRUPT_ON(interrupts[pin / 8]);
+    return true;
+}
+
+/* The edges counted since the last time, and none from now. */
+static int zeno_board_edges(int pin) {
+    if (pin == ZENO_LED) pin = 40;
+    __asm__ volatile("cpsid i" ::: "memory");
+    int edges = board_edges[pin];
+    board_edges[pin] = 0;
+    __asm__ volatile("cpsie i" ::: "memory");
+    return edges;
+}
+
+/* The same, once there is at least one: the processor sleeps until an
+ * interrupt comes. It sleeps with the interrupts held off, so that an
+ * edge that comes between the look and the sleep is not lost: it is
+ * pending, and wakes the processor at once. */
+static int zeno_board_edges_wait(int pin) {
+    if (pin == ZENO_LED) pin = 40;
+    for (;;) {
+        __asm__ volatile("cpsid i" ::: "memory");
+        int edges = board_edges[pin];
+        board_edges[pin] = 0;
+        if (edges == 0) __asm__ volatile("wfi" ::: "memory");
+        __asm__ volatile("cpsie i" ::: "memory");
+        if (edges > 0) return edges;
+    }
 }
 
 static void zeno_board_serial_write(int port, const uint8_t *bytes, size_t count) {
