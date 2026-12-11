@@ -2087,6 +2087,19 @@ fn asks_more(ty: &Ty) -> bool {
     }
 }
 
+/// Does a list written out for a list of this item have to be told what
+/// its items are? `[0x7E, 1]` for a `list[u8]` does, and so does each
+/// list in `[[1], [2, 3]]` for a `list[list[u8]]`: left alone they would
+/// be lists of int.
+fn told_items(item: &Ty) -> bool {
+    match item {
+        Ty::Sized(_) => true,
+        Ty::List(inner) | Ty::Fixed(inner, _) => told_items(inner),
+        Ty::Owned(inner) | Ty::Borrowed(inner) => told_items(inner),
+        item => asks_more(item),
+    }
+}
+
 /// A function as its first line is written:
 /// `function scale(self, by: float) -> float`.
 fn first_line(signature: &Signature) -> String {
@@ -8285,7 +8298,7 @@ impl Checker {
             // Where everything has one owner, whoever keeps a list that
             // was just made is its owner. So is whoever keeps a list of
             // items that have one owner each, in any build.
-            list @ Ty::List(_) if self.one_owner || owns_items(&list) => {
+            list @ (Ty::List(_) | Ty::Fixed(..)) if self.one_owner || owns_items(&list) => {
                 self.fresh_list(expr, list.clone(), &Ty::Owned(Box::new(list)))
             }
             dict @ Ty::Dict(..) if self.one_owner => self.fresh_list(expr, dict.clone(), &Ty::Owned(Box::new(dict))),
@@ -13225,7 +13238,7 @@ impl Checker {
             };
             // `[0x7E, command, 0]` where a `list[u8]` is wanted: a number
             // written out is a u8 if it fits, and `command` must be one.
-            if let Some(item) = wanted_item.filter(|item| asks_more(item) || matches!(item, Ty::Sized(_))) {
+            if let Some(item) = wanted_item.filter(told_items) {
                 self.expected_items = Some((value as *const Expr as usize, item));
             }
         }
@@ -15741,6 +15754,25 @@ try {
         ] {
             for rules in both {
                 assert_eq!(found(body, rules), Vec::<String>::new(), "{body}");
+            }
+        }
+        // The same with the bench in use, as in a test of the program.
+        let found_on_bench = |body: &str, rules: super::Rules| -> Vec<String> {
+            let source = format!("import bench\n{start}{body}{end}");
+            let loaded = crate::modules::testing::load(&source);
+            let (_, errors, _) = super::checked(loaded.program.unwrap(), rules);
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        for body in [
+            "    kept.write(0, of)",
+            "    port.write_bytes(of)",
+            "    bus.write(0x50, of)",
+            "    print(bus.write_read(0x50, of, 2))",
+            "    dev.write(of)",
+            "    print(dev.transfer(of))",
+        ] {
+            for rules in both {
+                assert_eq!(found_on_bench(body, rules), Vec::<String>::new(), "{body}");
             }
         }
         for (body, to) in [

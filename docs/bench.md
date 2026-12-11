@@ -39,7 +39,10 @@ program's own still wants the unit it says.)
 
 A `table[u8]` ([`tables.md`](tables.md)) goes to a bus with the bench
 in use as it goes to the board's: the bench's device is given a copy
-of it, a `list[u8]` it may keep or change.
+of it, a `list[u8]` it may keep or change. So is every list a device
+of the bench is sent, on a bus or a port: a list of a fixed length
+goes to `write`, `write_read`, `transfer` or `write_bytes` in a test as
+it does in the program ([`fixed-lists.md`](fixed-lists.md)).
 
 What it cannot take is a `ValueError`, as with `pin()` and `serial`: a
 voltage outside 0 V to 3.3 V, a pin the board does not have, `duty` or

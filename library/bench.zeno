@@ -231,7 +231,7 @@ private function transfer(bus: int, address: int, sent: list[u8], count: int) ->
     }
     let responder = responder_at(bus, address)
     if responder >= 0 and responders[responder].on {
-        let got = responders[responder].respond(sent, count)
+        let got = responders[responder].respond(sent.copy(), count)
         if got is not none and len(got) != count {
             board.bench_i2c_wrong(0, bus, address, len(got), count)
         }
@@ -338,7 +338,7 @@ private function exchange(bus: int, sent: list[u8]) -> list[u8] {
     let first = not listeners[chosen].called or listeners[chosen].seen != rises
     listeners[chosen].called = true
     listeners[chosen].seen = rises
-    let back = listeners[chosen].respond(sent, first)
+    let back = listeners[chosen].respond(sent.copy(), first)
     if len(back) != len(sent) {
         board.bench_spi_wrong(0, bus, listeners[chosen].select, len(back), len(sent))
     }
@@ -484,7 +484,7 @@ private function answer(at: int, sent: list[u8]) {
         return
     }
     ends[at].responding = true
-    let back = answerers[who].respond(sent)
+    let back = answerers[who].respond(sent.copy())
     ends[at].responding = false
     for byte in back {
         ends[at].pending.append(byte)

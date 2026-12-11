@@ -605,6 +605,88 @@ mod tests {
         );
     }
 
+    /// A list of a fixed length given to a function that hands it to a
+    /// port, a bus or storage is taken with the bench in use as it is in
+    /// the program (decision 92.2): the bench gives each of its functions
+    /// a copy of what was sent. A list of lists written out where a
+    /// `list[list[u8]]` is wanted is made of lists of u8.
+    #[test]
+    fn a_fixed_list_goes_through_the_bench() {
+        assert!(interpreted(BENCH_FIXED).contains("2 tests: 2 passed, 0 failed."));
+        same_every_way("bench-fixed", BENCH_FIXED, EVERY_BUILD);
+    }
+
+    const BENCH_FIXED: &str = r#"from board import storage, serial, i2c, spi, pin
+import bench
+
+let kept = storage(16)
+let port = serial(1, 9600 baud)
+let bus = i2c(0, 100 kHz)
+let wire = spi(0, 1 MHz)
+let heard: list[u8] = []
+
+function echo(sent: list[u8]) -> list[u8] {
+    heard.extend(sent)
+    return [u8(len(sent))]
+}
+
+function device(sent: list[u8], count: int) -> list[u8] or none {
+    heard.extend(sent)
+    var back: list[u8] = []
+    for step in range(count) {
+        back.append(7)
+    }
+    return back
+}
+
+function chip(sent: list[u8], first: bool) -> list[u8] {
+    heard.extend(sent)
+    var back = sent.copy()
+    back[0] = 99
+    return back
+}
+
+function into(of: list[u8]) -> int {
+    port.write_bytes(of)
+    let ok = bus.write(0x48, of)
+    let read = bus.write_read(0x48, of, 2)
+    let back = wire.transfer(of)
+    wire.write(of)
+    kept.write(0, of)
+    var count = len(back) + int(back[0])
+    if ok {
+        count += 100
+    }
+    if read is not none {
+        count += len(read) * 1000
+    }
+    return count
+}
+
+function found(of: list[u8], rows: list[list[u8]]) -> int or none {
+    return rows.find(of)
+}
+
+test "a fixed list goes through the bench" {
+    bench.serial_function(1, echo)
+    bench.i2c_function(0, 0x48, device)
+    bench.spi_function(0, 5, chip)
+    let select = pin(5)
+    select.off()
+    let three: list[u8, 3] = [65, 66, 67]
+    assert into(three) == 3 + 99 + 100 + 2000
+    assert three == [65, 66, 67]
+    assert heard == [65, 66, 67, 65, 66, 67, 65, 66, 67, 65, 66, 67, 65, 66, 67]
+    assert kept.read(0, 3) == [65, 66, 67]
+    assert port.read_byte() == 3
+}
+
+test "a list of lists written out" {
+    let three: list[u8, 3] = [65, 66, 67]
+    assert found(three, [[1], [65, 66, 67]]) == 1
+}
+"#;
+
     /// `[]` beside a list in an `assert` (decision 89.3): taken in either
     /// order, with `==` and `!=`, for lists of int, str and an enum, and a
     /// failed one shows `[]` as `zeno test` does. The other side is made

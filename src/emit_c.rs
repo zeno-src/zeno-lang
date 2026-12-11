@@ -20373,6 +20373,25 @@ print(m)
         );
         same_as_interpreter("copy", source);
         no_collector_as_interpreter("copy", source);
+        // A copy of a fixed list kept with no type written, in a function
+        // and at the top of the file, is its keeper's with no collector.
+        let kept = "function main() {\n    let mac: list[u8, 6] = [2, 0, 0, 0, 0, 1]\n    var twin = mac.copy()\n    twin[0] = 99\n    print(mac, twin)\n}\nmain()\n\
+                    let top: list[u8, 3] = [1, 2, 3]\nvar other = top.copy()\nother[2] = 9\nprint(top, other)\n";
+        assert_eq!(interpreted(kept), "[2, 0, 0, 0, 0, 1] [99, 0, 0, 0, 0, 1]\n[1, 2, 3] [1, 2, 9]\n");
+        same_as_interpreter("copy-kept", kept);
+        no_collector_as_interpreter("copy-kept", kept);
+    }
+
+    /// A list of lists written out where a `list[list[u8]]` is wanted, as
+    /// an argument too, is made of lists of u8.
+    #[test]
+    fn a_list_of_lists_written_out_is_told_its_items() {
+        let source = "function show(rows: list[list[u8]]) {\n    var x = rows[1].slice(0)\n    x.append(255)\n    print(x[0] + x[3], rows, rows.find([65, 66, 67]))\n}\n\
+                      function one(row: list[u8]) {\n    print(row.find(66))\n}\nshow([[1], [65, 66, 67]])\none([65, 66, 67])\n\
+                      let rows: list[list[u16]] = [[300], [1, 2]]\nprint(rows)\n";
+        assert_eq!(interpreted(source), "320 [[1], [65, 66, 67]] 1\n1\n[[300], [1, 2]]\n");
+        same_as_interpreter("told-lists", source);
+        no_collector_as_interpreter("told-lists", source);
     }
 
     #[test]

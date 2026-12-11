@@ -25635,3 +25635,24 @@ moving many bytes an item at a time; octal; IP options, fragments, a
 UDP checksum, TCP, DHCP (the example's, not the language's); a named
 argument given to `float` and its like is said twice (by name and by
 count), seen while trying `base`.
+
+### 92.9 Mended in review
+
+With no collector a copy of a list of a fixed length kept with no type
+written (`var twin = mac.copy()`) was refused as a list with no owner,
+where `twin: list[u8, 6]` was taken: a list just made is its keeper's,
+of a fixed length too.
+
+With the bench in use a function that gives its `list[u8]` to a port's
+`write_bytes`, or a bus's `write`, `write_read`, `transfer`, was told
+it may keep it, since the bench handed the list to the test's own
+function, which may. The bench now gives that function a copy, as it
+gave one of a table (83.6), so a test takes what the program takes and
+a test's function that keeps what it was sent keeps its own list.
+
+Found while trying it: a list of lists written out as an argument
+where a `list[list[u8]]` is wanted (`found(three, [[1], [65, 66,
+67]])`) was made of lists of int in a C or LLVM build, and read as
+lists of u8, so `find` missed and the items were wrong. Each list in it
+is now told its items, as it was in a `let` with the type written. An
+old mistake: 0.30.0's compiler makes it too.
