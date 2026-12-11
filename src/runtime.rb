@@ -2090,6 +2090,25 @@ module Z
       wrong_type("u64", "a whole number", v, line)
     end
 
+    # `int(text, base = 16)`, which the checker writes `int..base` (91.6):
+    # the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+    # `0b` (2) after the sign if it is there.
+    def b_int__base(args, line)
+      arity("int", args, 2, 2, line)
+      v, base = args
+      raise_("ValueError", "the base of `int` is 2, 10 or 16, not " + base.to_s, line) unless [2, 10, 16].include?(base)
+      return b_int([v], line) if base == 10
+      s = strip(v).delete("_")
+      negative = s.start_with?("-")
+      s = s[1..] if negative || s.start_with?("+")
+      s = s[2..] if s[0, 2].downcase == (base == 16 ? "0x" : "0b")
+      if (base == 16 ? /\A\h+\z/ : /\A[01]+\z/).match?(s)
+        n = negative ? -s.to_i(base) : s.to_i(base)
+        return n if n <= MAX_INT && n >= MIN_INT
+      end
+      raise_("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base.to_s, line)
+    end
+
     # `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
     # `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
     # where `files.read` would say they are not text (84.3).

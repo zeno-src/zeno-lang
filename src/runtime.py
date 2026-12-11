@@ -2108,6 +2108,29 @@ def _b_u64(args, line):
     _wrong_type("u64", "a whole number", v, line)
 
 
+def _b_int_base(args, line):
+    # `int(text, base = 16)`, which the checker writes `int..base` (91.6):
+    # the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+    # `0b` (2) after the sign if it is there.
+    _arity("int", args, 2, 2, line)
+    v, base = args
+    if base not in (2, 10, 16):
+        _raise("ValueError", "the base of `int` is 2, 10 or 16, not " + str(base), line)
+    if base == 10:
+        return _b_int([v], line)
+    s = _strip(v).replace("_", "")
+    negative = s.startswith("-")
+    if s[:1] in ("-", "+"):
+        s = s[1:]
+    if s[:2].lower() == ("0x" if base == 16 else "0b"):
+        s = s[2:]
+    if _re.match(r"^[0-9a-fA-F]+$" if base == 16 else r"^[01]+$", s, _re.ASCII):
+        n = -int(s, base) if negative else int(s, base)
+        if MIN <= n <= MAX:
+            return n
+    _raise("ValueError", "cannot turn " + quoted(v) + " into an int in base " + str(base), line)
+
+
 def _b_str_from_bytes(args, line):
     """`str.from_bytes(bytes)`: the text those bytes are in UTF-8, or None
     where `files.read` would say they are not text (84.3)."""
@@ -2604,6 +2627,7 @@ BUILTINS = {
     "u64": _b_u64,
     "u64..of": _b_u64_bits,
     "str..from_bytes": _b_str_from_bytes,
+    "int..base": _b_int_base,
     "u64..add": _u64_wrapping("+"),
     "u64..sub": _u64_wrapping("-"),
     "u64..mul": _u64_wrapping("*"),

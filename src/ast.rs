@@ -565,6 +565,52 @@ impl Program {
         self
     }
 
+    /// `xs.copy()` of a list becomes `xs.slice(0)` (decision 91.4): the
+    /// calls the checker noted, by their file, line and column. The `0`
+    /// has a place past any column written, which tells the checker that
+    /// the slice is a copy, so that of a `list[T, N]` it is one too.
+    pub fn with_copies(mut self, mut calls: HashSet<(usize, usize, usize)>) -> Program {
+        if calls.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let ExprKind::Call { callee, args } = &mut expr.kind else { return };
+            let ExprKind::Field { name, .. } = &mut callee.kind else { return };
+            if !args.is_empty() || name != "copy" || !calls.remove(&(expr.span.file(), expr.span.line, expr.span.col)) {
+                return;
+            }
+            *name = "slice".to_string();
+            let made = Span { line: expr.span.line, col: MADE_COLUMN + expr.span.col * 64 + 3 };
+            args.push(Arg { name: None, value: Expr { kind: ExprKind::Int(0), span: made }, at: At::default() });
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
+    /// `int(text, base = 16)` becomes `int..base(text, 16)` (decision
+    /// 91.6): the calls the checker noted, by their file, line and column.
+    /// `int..base` is a name only `checked` writes.
+    pub fn with_int_bases(mut self, mut calls: HashSet<(usize, usize, usize)>) -> Program {
+        if calls.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let ExprKind::Call { callee, args } = &mut expr.kind else { return };
+            if !calls.remove(&(expr.span.file(), expr.span.line, expr.span.col)) {
+                return;
+            }
+            callee.kind = ExprKind::Name("int..base".to_string());
+            for arg in args.iter_mut() {
+                arg.name = None;
+                arg.at = At::default();
+            }
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
     /// `tasks.every(1 s, blink)` becomes `tasks.every((1 s).ms, blink)`:
     /// each time the checker noted, by its file, line and column, is
     /// given in `ms`, the unit the library counts in (decision 75.5).
@@ -1317,6 +1363,15 @@ pub fn flat(statements: &[Stmt]) -> Vec<&Stmt> {
 /// The first column of a node the compiler makes in place of what was
 /// written: past any column of a line that was written.
 pub const MADE_COLUMN: usize = 10_000_000;
+
+/// Is this the `0` that `with_copies` gave a `slice` that was a `copy()`?
+/// Its place is past any column written and 3 past a multiple of 64,
+/// which no other `0` that `checked` writes has: the one `with_buses`
+/// gives the slice of a table is 2 past.
+pub fn made_copy(args: &[Arg]) -> bool {
+    matches!(args, [Arg { name: None, value: Expr { kind: ExprKind::Int(0), span }, .. }]
+        if span.col >= MADE_COLUMN && (span.col - MADE_COLUMN) % 64 == 3)
+}
 
 /// Whether `xs` in `xs.extend(ys)` is a list `extend` can add to, which
 /// is also a list it can read twice: a name, a field chain over one, or an

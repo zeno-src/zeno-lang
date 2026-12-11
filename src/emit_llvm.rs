@@ -323,6 +323,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_radix", "declare ptr @zeno_radix(i64, i8 signext)"),
     ("zeno_pad", "declare ptr @zeno_pad(ptr, i32 signext, i8 signext, i1 zeroext)"),
     ("zeno_parse_int", "declare i64 @zeno_parse_int(ptr, i32 signext, i32 signext)"),
+    ("zeno_parse_int_base", "declare i64 @zeno_parse_int_base(ptr, i64, i32 signext, i32 signext)"),
     ("zeno_parse_float", "declare double @zeno_parse_float(ptr, i32 signext, i32 signext)"),
     ("zeno_upper", "declare ptr @zeno_upper(ptr)"),
     ("zeno_lower", "declare ptr @zeno_lower(ptr)"),
@@ -1401,6 +1402,7 @@ struct Emitter<'a> {
 /// worked, and give their answer through one more parameter.
 const DECLARED_FOR_FIRMWARE: &[(&str, &str)] = &[
     ("zeno_parse_int", "declare zeroext i1 @zeno_parse_int(ptr, i32 signext, i32 signext, ptr)"),
+    ("zeno_parse_int_base", "declare zeroext i1 @zeno_parse_int_base(ptr, i64, i32 signext, i32 signext, ptr)"),
     ("zeno_parse_float", "declare zeroext i1 @zeno_parse_float(ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_files_read", "declare zeroext i1 @zeno_files_read(ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_files_write", "declare zeroext i1 @zeno_files_write(ptr, ptr, i32 signext, i32 signext)"),
@@ -8158,6 +8160,18 @@ impl Emitter<'_> {
                 self.code.built = !self.collector;
                 let text = Val::new(self.call("ptr", "zeno_str_from_bytes", format!("ptr {}", val.code)), Kind::Optional(Box::new(Kind::Str)));
                 self.came_back(text)
+            }
+            // `int(text, base = 16)`, as `checked` writes it (91.6): it can
+            // raise, as `int(text)` can.
+            ("int..base", [text, base]) if text.kind == Kind::Str && base.kind == Kind::Int => {
+                self.code.built = !self.collector;
+                if self.firmware {
+                    self.uses("zeno_parse_int_base");
+                    let call = format!("call zeroext i1 @zeno_parse_int_base(ptr {}, i64 {}, {}", text.code, base.code, at(span));
+                    self.checked_call(call, &Kind::Int, &["ValueError".to_string()], span)?
+                } else {
+                    Val::new(self.call("i64", "zeno_parse_int_base", format!("ptr {}, i64 {}, {}", text.code, base.code, at(span))), Kind::Int)
+                }
             }
             ("input", []) | ("input", [Val { kind: Kind::Str, .. }]) => {
                 let question = vals.first().map_or("null", |val| val.code.as_str());

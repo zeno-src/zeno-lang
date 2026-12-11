@@ -593,6 +593,18 @@ mod tests {
         );
     }
 
+    /// `assert x is not none` holds for the lines after it (91.5): with
+    /// `and`, with a message, and `is none` too. A failed one ends its
+    /// test before the line that needs it.
+    #[test]
+    fn an_assert_holds_for_the_lines_after_it() {
+        same_every_way(
+            "narrowed",
+            "class Reply {\n    size: int\n    name: str\n}\nfunction answer(n: int) -> Reply or none {\n    if n < 0 {\n        return none\n    }\n    return Reply(size=n, name=\"r\")\n}\nfunction two(n: int) -> int or none {\n    if n == 0 {\n        return none\n    }\n    return n * 2\n}\ntest \"the answer is a reply\" {\n    let r = answer(4)\n    assert r is not none\n    assert r.size == 4\n    let a = two(3)\n    let b = two(5)\n    assert a is not none and b is not none, \"both came\"\n    assert a + b == 16\n    let c = two(0)\n    assert c is none\n}\ntest \"a failed assert ends its test\" {\n    let r = answer(-1)\n    assert r is not none, \"no reply\"\n    print(r.name)\n}\n",
+            EVERY_BUILD,
+        );
+    }
+
     /// `[]` beside a list in an `assert` (decision 89.3): taken in either
     /// order, with `==` and `!=`, for lists of int, str and an enum, and a
     /// failed one shows `[]` as `zeno test` does. The other side is made
@@ -738,6 +750,8 @@ mod tests {
                                     xs.put(0, xs.slice(2, 4))\n    assert xs == [9, 4, 9, 4]\n}\n".to_string(),
                 "ZENO_BYTES_PUT" => "test \"put\" {\n    var xs: list[u8] = [1, 2, 3, 4]\n    xs.put(2, [255])\n    \
                                      assert xs == [1, 2, 255, 4]\n    xs.put(4, [])\n    assert xs == [1, 2, 255, 4]\n}\n".to_string(),
+                "ZENO_INT_BASE" => "test \"a base\" {\n    assert int(\"ff\", base = 16) == 255\n    assert int(\"-0b101\", base = 2) == -5\n    \
+                                    assert raises ValueError {\n        let n = int(\"fg\", base = 16)\n    }\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

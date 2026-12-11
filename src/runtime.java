@@ -306,6 +306,29 @@ final class Z {
         throw wrongType("u64", "a whole number", v, line);
     }
 
+    // `int(text, base = 16)`, which the checker writes `int..base` (91.6):
+    // the text `int(text)` takes, in base 2, 10 or 16, with `0x` (16) or
+    // `0b` (2) after the sign if it is there.
+    static Object b_int__base(Object[] args, int line) {
+        arity("int", args, 2, 2, line);
+        long base = args[1] instanceof Long given ? given : 0;
+        if (base != 2 && base != 10 && base != 16) throw raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + base, line);
+        if (base == 10) return b_int(new Object[] {args[0]}, line);
+        String v = (String) args[0];
+        String s = strip(v).replace("_", "");
+        String sign = s.startsWith("-") || s.startsWith("+") ? s.substring(0, 1) : "";
+        s = s.substring(sign.length());
+        if (s.length() >= 2 && s.substring(0, 2).toLowerCase().equals(base == 16 ? "0x" : "0b")) s = s.substring(2);
+        if (s.matches(base == 16 ? "[0-9a-fA-F]+" : "[01]+")) {
+            try {
+                return Long.parseLong(sign.equals("-") ? "-" + s : s, (int) base);
+            } catch (NumberFormatException e) {
+                // Too big: as below.
+            }
+        }
+        throw raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base, line);
+    }
+
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
     // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
     // where `files.read` would say they are not text (84.3).
@@ -2682,6 +2705,7 @@ final class Z {
         BUILTINS.put("u64", Z::b_u64);
         BUILTINS.put("u64..of", Z::b_u64__of);
         BUILTINS.put("str..from_bytes", Z::b_str__from_bytes);
+        BUILTINS.put("int..base", Z::b_int__base);
         BUILTINS.put("u64..add", Z::b_u64__add);
         BUILTINS.put("u64..sub", Z::b_u64__sub);
         BUILTINS.put("u64..mul", Z::b_u64__mul);

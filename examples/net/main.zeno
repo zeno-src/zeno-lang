@@ -1,0 +1,32 @@
+# A board on a network: it answers ARP and ping at 10.0.0.2, echoes UDP
+# sent to port 7, and says each second how long it has run, by UDP
+# broadcast to port 5000.
+#
+#     zeno build --board boards/lm3s6965evb examples/net/main.zeno
+#     python3 tools/board.py --only examples/net     (on QEMU, on a network)
+#     zeno test examples/net                         (the frames by hand)
+import mac
+import net
+import time
+
+let my_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+let my_ip: list[u8, 4] = [10, 0, 0, 2]
+
+mac.open(my_mac)
+print("ready")
+var said = time.now()
+var answered = 0
+while true {
+    let frame = mac.receive()
+    if frame is not none {
+        let back = net.answer(frame, my_mac, my_ip)
+        if back is not none {
+            mac.send(back)
+            answered += 1
+        }
+    }
+    if time.now() - said >= 1000 ms {
+        said = said + 1000 ms
+        mac.send(net.beacon(my_mac, my_ip, f"up {answered}"))
+    }
+}

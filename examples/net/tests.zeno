@@ -1,0 +1,57 @@
+import net
+
+let my_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+let my_ip: list[u8, 4] = [10, 0, 0, 2]
+
+function hex(bytes: list[u8] or none) -> str {
+    if bytes is none {
+        return "none"
+    }
+    var text = ""
+    for byte in bytes {
+        text += f"{byte:02x}"
+    }
+    return text
+}
+
+function frame(text: str) -> list[u8] raises ValueError {
+    var bytes: list[u8] = []
+    for at in range(0, len(text) // 2) {
+        bytes.append(u8(int(text.slice(2 * at, 2 * at + 2), base=16)))
+    }
+    return bytes
+}
+
+test "the checksum of the page" {
+    # RFC 1071's own numbers.
+    assert net.checksum([0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7], 0, 8) == 0x220d
+    assert net.checksum([0x00, 0x01, 0xf2], 0, 3) == 0x0dfe
+}
+
+test "an ARP request for the board is answered, one for another is not" {
+    assert hex(net.answer(frame("ffffffffffff52540012aa010806000108000604000152540012aa010a0000010000000000000a000002000000000000000000000000000000000000"), my_mac, my_ip)) == "52540012aa01020000000001080600010800060400020200000000010a00000252540012aa010a000001"
+    assert net.answer(frame("ffffffffffff52540012aa010806000108000604000152540012aa010a0000010000000000000a000003000000000000000000000000000000000000"), my_mac, my_ip) is none
+}
+
+test "a ping is answered with its own bytes, a damaged one is not" {
+    assert hex(net.answer(frame("02000000000152540012aa0108004500003d123440004001148a0a0000010a0000020800f504beef0007303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"), my_mac, my_ip)) == "52540012aa0102000000000108004500003d00004000400126be0a0000020a0000010000fd04beef0007303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"
+    assert net.answer(frame("02000000000152540012aa0108004500003d123440004001148a0a0000010a0000020800f504beef0007303132333435363739393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"), my_mac, my_ip) is none
+}
+
+test "UDP to port 7 comes back, to another port does not" {
+    assert hex(net.answer(frame("02000000000152540012aa01080045000028123440004011148f0a0000010a0000029c4000070014000068656c6c6f2c20626f617264"), my_mac, my_ip)) == "52540012aa0102000000000108004500002800004000401126c30a0000020a00000100079c400014000068656c6c6f2c20626f617264"
+    assert net.answer(frame("02000000000152540012aa01080045000028123440004011148f0a0000010a0000029c4000090014000068656c6c6f2c20626f617264"), my_mac, my_ip) is none
+}
+
+test "the answer to a ping is from the board" {
+    let back = net.answer(frame("02000000000152540012aa0108004500003d123440004001148a0a0000010a0000020800f504beef0007303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"), my_mac, my_ip)
+    assert back is not none
+    assert back.slice(6, 12) == my_mac
+    assert len(back) == 75
+}
+
+test "a frame cut short is no frame" {
+    assert net.answer(frame("02000000000152540012aa0108004500003d123440004001148a0a0000010a0000020800f504beef"), my_mac, my_ip) is none
+    assert net.answer(frame("02000000000152540012aa010800450000281234"), my_mac, my_ip) is none
+    assert net.answer([], my_mac, my_ip) is none
+}

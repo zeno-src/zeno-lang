@@ -52,11 +52,12 @@ if [ "$hello" != "Hello, Zeno!" ]; then
 fi
 
 # blink.zeno blinks until Ctrl-C, the display's program waits for ever
-# once it has drawn, the panel's for its next key and the knob's for its
-# next turn, as firmware does: the four examples not run here.
+# once it has drawn, the panel's for its next key, the knob's for its
+# next turn and the network's for its next frame, as firmware does: the
+# five examples not run here.
 count=0
 for program in examples/*.zeno examples/*/main.zeno; do
-    case $program in examples/blink.zeno | examples/display/main.zeno | examples/panel/main.zeno | examples/knob/main.zeno) continue ;; esac
+    case $program in examples/blink.zeno | examples/display/main.zeno | examples/panel/main.zeno | examples/knob/main.zeno | examples/net/main.zeno) continue ;; esac
     run run "$program" </dev/null >"$work/interpreter.txt" 2>&1 || { echo "$program fails:"; cat "$work/interpreter.txt"; exit 1; }
     run run --vm "$program" </dev/null >"$work/vm.txt" 2>&1 || { echo "$program fails with --vm:"; cat "$work/vm.txt"; exit 1; }
     if ! cmp -s "$work/interpreter.txt" "$work/vm.txt"; then

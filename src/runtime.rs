@@ -388,6 +388,35 @@ mod z {
         }
     }
 
+    /// `int(text, base = 16)`, which the checker writes `int..base`
+    /// (91.6): the text `int(text)` takes, in base 2, 10 or 16, with `0x`
+    /// (16) or `0b` (2) after the sign if it is there.
+    pub fn b_int__base(args: Vec<V>, line: usize) -> R {
+        arity("int", &args, 2, 2, line)?;
+        let base = match &args[1] {
+            V::Int(base @ (2 | 10 | 16)) => *base as u32,
+            V::Int(base) => return raise_error("ValueError", format!("the base of `int` is 2, 10 or 16, not {base}"), line),
+            other => return wrong_type("int", "a base that is an int", other, line),
+        };
+        if base == 10 {
+            return b_int(vec![args[0].clone()], line);
+        }
+        let V::Str(text) = &args[0] else { return wrong_type("int", "a str", &args[0], line) };
+        let digits = strip(text).replace('_', "");
+        let (sign, rest) = match digits.strip_prefix('-') {
+            Some(rest) => ("-", rest),
+            None => ("", digits.strip_prefix('+').unwrap_or(&digits)),
+        };
+        let prefix = if base == 16 { ["0x", "0X"] } else { ["0b", "0B"] };
+        let rest = prefix.iter().find_map(|prefix| rest.strip_prefix(prefix)).unwrap_or(rest);
+        if !rest.is_empty() && rest.chars().all(|c| c.is_digit(base)) {
+            if let Ok(n) = i64::from_str_radix(&format!("{sign}{rest}"), base) {
+                return Ok(V::Int(n));
+            }
+        }
+        raise_error("ValueError", format!("cannot turn {} into an int in base {base}", quoted(text)), line)
+    }
+
     /// `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
     /// where `files.read` would say they are not text (84.3).
     pub fn b_str__from_bytes(args: Vec<V>, line: usize) -> R {
@@ -3286,6 +3315,7 @@ mod z {
             "u64" => b_u64,
             "u64..of" => b_u64__of,
             "str..from_bytes" => b_str__from_bytes,
+            "int..base" => b_int__base,
             "u64..add" => b_u64__add,
             "u64..sub" => b_u64__sub,
             "u64..mul" => b_u64__mul,

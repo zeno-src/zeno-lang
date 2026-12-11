@@ -336,6 +336,12 @@ pub struct Types {
     /// of the call: the made function it becomes, and whether the object
     /// goes in front of the bytes (85.3).
     pub packed_at: HashMap<(usize, usize, usize), (String, bool)>,
+    /// Each `xs.copy()` of a list, by the file, line and column of the
+    /// call: it becomes `xs.slice(0)` (91.4).
+    pub copies: HashSet<(usize, usize, usize)>,
+    /// Each `int(text, base = b)`, by the file, line and column of the
+    /// call: it becomes `int..base(text, b)` (91.6).
+    pub int_bases: HashSet<(usize, usize, usize)>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -882,12 +888,16 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.extends.is_empty()
             || !types.buses.is_empty()
             || !types.modes.is_empty()
-            || !types.packed_at.is_empty())
+            || !types.packed_at.is_empty()
+            || !types.copies.is_empty()
+            || !types.int_bases.is_empty())
     {
         true => {
             let program =
                 program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
                     .with_packed_at(types.packed_at)
+                    .with_copies(types.copies)
+                    .with_int_bases(types.int_bases)
                     .with_extends(types.extends)
                     // The modes before the buses: a bus call made the
                     // bench's has as many arguments as `spi(...)` may.
@@ -2701,6 +2711,7 @@ fn globals() -> Env {
     }
     // And for `str.from_bytes` (84.3).
     env.declare("str..from_bytes", Ty::Builtin("str..from_bytes"), false);
+    env.declare("int..base", Ty::Builtin("int..base"), false);
     for kind in crate::builtins::ERROR_TYPES {
         env.declare(kind, Ty::ErrorType(Rc::from(*kind)), false);
     }
@@ -3239,6 +3250,15 @@ struct Checker {
     /// lines are what callers see, and their bodies are checked once
     /// they are in the tree (decision 72).
     made: HashSet<usize>,
+    /// The arguments given to a method of a built-in value that only
+    /// reads them, by their node: `xs.extend(ys)`, `bus.write(a, ys)`.
+    /// The rule of lengths takes these as looks (decision 91.2).
+    reads_only: HashSet<usize>,
+    /// The lists of a fixed length given to a plain list parameter, to
+    /// be held to the rule of lengths once every body has been checked:
+    /// the function, where it was made, the parameter, the length, and
+    /// where the list is given (decision 91.2).
+    length_checks: Vec<(Arc<ast::Function>, Env, String, u64, Span)>,
     /// Which owned values have been given away, in the function body being
     /// checked. See the section "Owned values".
     owned: Ownership,
@@ -3378,6 +3398,8 @@ impl Checker {
             raised: vec![Vec::new()],
             cut_ints: 0,
             made: HashSet::new(),
+            reads_only: HashSet::new(),
+            length_checks: Vec::new(),
             owned: Ownership::default(),
             reached: HashMap::new(),
             given_top: HashMap::new(),
@@ -3435,6 +3457,7 @@ impl Checker {
         }
         self.statements(&program.statements, &env);
         self.finish_generics();
+        self.check_lengths();
         self.say_reached();
         // Say what each function that was used takes and gives back, as
         // its first line says it: `function(n: int) -> int`.
@@ -3584,7 +3607,11 @@ impl Checker {
             }
             Ty::Error(_) => ["message", "kind"].into_iter().map(|name| (name.to_string(), Ty::Str, ItemKind::Field)).collect(),
             Ty::Str => methods(&Ty::Str, STR_METHODS),
-            Ty::List(_) => methods(bare, LIST_METHODS),
+            Ty::List(_) => {
+                let mut listed = methods(bare, LIST_METHODS);
+                listed.extend(methods(bare, &["copy"]));
+                listed
+            }
             // A table: what reads a list, and nothing that changes it (83.3).
             Ty::Table(item) => {
                 let reads: Vec<&str> = LIST_METHODS.iter().copied().filter(|name| !CHANGES_A_LIST.contains(name)).collect();
@@ -6137,6 +6164,10 @@ impl Checker {
             }
             StmtKind::Assert(condition, message) => {
                 self.condition(condition, env);
+                // A failed `assert` ends its test, so what follows runs
+                // only when the condition held, as after
+                // `if x is none { return }` (91.5).
+                let (when_true, _) = self.narrowings(condition, env);
                 if let Some(message) = message {
                     let ty = self.look(message, env);
                     if !fits(&ty, &Ty::Str) {
@@ -6149,6 +6180,7 @@ impl Checker {
                         );
                     }
                 }
+                narrow_all(env, &when_true);
                 false
             }
             // The block must raise that kind of error: a `try` with one
@@ -8511,6 +8543,43 @@ impl Checker {
     /// packed class (85.3): checked here, and noted to be made calls of
     /// the functions packed.rs makes for them. `None` for any other call
     /// of a `from_bytes` or `set_bytes`, which goes on as before.
+    /// `xs.copy()`: a new list of the same values, made where
+    /// `xs.slice(0)` is (91.4). Of a `list[T, N]` it is a `list[T, N]`.
+    /// Only values are copied: items that have an owner of their own
+    /// are not. `None` when the object is not a list, so a class's own
+    /// `copy` is as it was.
+    fn list_copy(&mut self, expr: &Expr, object: &Ty, length: Option<u64>, table: bool, args: &[ast::Arg], at: Span) -> Option<Ty> {
+        let span = expr.span;
+        let looked = object.clone().looked_at();
+        if table {
+            return Some(self.error("a table has no `copy()`: it is read where it is", at));
+        }
+        let item = match &looked {
+            Ty::List(item) | Ty::Fixed(item, _) => item.clone(),
+            _ => return None,
+        };
+        if !args.is_empty() {
+            return Some(self.error("`copy()` takes nothing: it makes a new list of all the items", span));
+        }
+        if borrowable(&item) {
+            let are = items_are(&item);
+            return Some(self.error(
+                format!(
+                    "`copy()` makes a new list of the same values, and the items of this {} are {are}, which it does not copy. \
+                     Make a new list and make each item for it",
+                    Ty::List(item.clone())
+                ),
+                at,
+            ));
+        }
+        self.types.copies.insert((span.file(), span.line, span.col));
+        self.types.made.insert(expr as *const Expr as usize);
+        Some(match length {
+            Some(length) => Ty::Fixed(item, length),
+            None => Ty::List(item),
+        })
+    }
+
     fn packed_at_call(&mut self, object: &Ty, name: &str, args: &[ast::Arg], span: Span, env: &Env) -> Option<Ty> {
         let (info, reads) = match (object.clone().looked_at(), name) {
             (Ty::Class(info), "from_bytes") if info.packed.is_some() => (info, true),
@@ -8545,6 +8614,7 @@ impl Checker {
         let made = info.statics.borrow().get(if reads { ".from_bytes_at" } else { ".set_bytes_at" }).cloned();
         let Some(made) = made else { return Some(Ty::Invalid) };
         let bytes = Ty::List(Box::new(Ty::Sized(ints::WIDTHS[0])));
+        self.reads_only.insert(&args[0].value as *const Expr as usize);
         self.expecting(&args[0].value, &bytes);
         let given = unfixed(read_table(self.look(&args[0].value, env)));
         self.expect(&given, &bytes, &format!("the bytes given to `{name}`"), args[0].value.span);
@@ -9895,6 +9965,12 @@ impl Checker {
                                 return ty;
                             }
                         }
+                        // `xs.copy()`: a new list of the same values (91.4).
+                        if name == "copy" {
+                            if let Some(ty) = self.list_copy(expr, &object, length, table, args, callee.span) {
+                                return ty;
+                            }
+                        }
                         if table && CHANGES_A_LIST.contains(&name.as_str()) {
                             self.unchanged_table(receiver, callee.span);
                             return Ty::Invalid;
@@ -9922,6 +9998,16 @@ impl Checker {
                             }
                         }
                         let method = self.field(&object, name, callee.span);
+                        // What `xs.copy()` became: of a list of a fixed
+                        // length, a list of that length (91.4).
+                        let method = match (method, length, object.clone().looked_at()) {
+                            (Ty::BuiltinMethod(_, slice), Some(length), Ty::List(item) | Ty::Fixed(item, _))
+                                if &*slice == "slice" && crate::ast::made_copy(args) =>
+                            {
+                                Ty::BuiltinMethod(Box::new(Ty::Fixed(item, length)), slice)
+                            }
+                            (method, ..) => method,
+                        };
                         self.field_used(&object, name, &method, *at);
                         // A method that takes out what its object owns:
                         // calling it is taking out, for whoever calls.
@@ -10042,6 +10128,11 @@ impl Checker {
                             self.put_count = env.get(given).and_then(|variable| self.table_lengths.get(&variable.id).copied());
                         }
                     }
+                    // What packed.rs makes for a packed class, and the
+                    // library, mark a parameter that only reads.
+                    if self.reads_only_argument(&callee, position) || slot.is_some_and(|slot| slot.reads) {
+                        self.reads_only.insert(&arg.value as *const Expr as usize);
+                    }
                     let ty = match slot {
                         // A parameter that takes an owned value keeps it:
                         // the caller's variable gives it up.
@@ -10157,7 +10248,7 @@ impl Checker {
                         self.types.made.insert(expr as *const Expr as usize);
                     }
                 }
-                if let (Ty::BuiltinMethod(receiver, name), Ty::List(_)) = (&callee, &ty) {
+                if let (Ty::BuiltinMethod(receiver, name), Ty::List(_) | Ty::Fixed(..)) = (&callee, &ty) {
                     // Each of these makes a new list, and so does what is
                     // read from the board's storage (80.1).
                     let storage = matches!(**receiver, Ty::Storage) && &**name == "read";
@@ -10945,7 +11036,8 @@ impl Checker {
             Ty::Builtin(name) => {
                 // `spi` takes its mode by name: the one built-in that
                 // takes a name, and only in the checker (82.1).
-                if *name != "spi" {
+                // And `int` its base (91.6).
+                if *name != "spi" && *name != "int" {
                     self.no_named(name, &arguments, span);
                 }
                 self.builtin(name, &arguments, span)
@@ -10993,6 +11085,28 @@ impl Checker {
         }
     }
 
+    /// Does this call only read its argument at `position`, so that a
+    /// list given there keeps its length (decision 91.2)? The bytes a
+    /// port, a bus or the storage sends, the items `put` and `extend`
+    /// copy, what `find` looks for, and the bytes of a packed class's
+    /// `from_bytes` and `set_bytes` and of `str.from_bytes`. `append` and
+    /// `insert` keep what they are given; a method of the program's own
+    /// class is read in its turn, or is not known.
+    fn reads_only_argument(&self, callee: &Ty, position: usize) -> bool {
+        if only_looked_at(callee, position) {
+            return true;
+        }
+        match callee {
+            Ty::BuiltinMethod(receiver, name) => match (without_owner(receiver), &**name, position) {
+                (Ty::List(_) | Ty::Fixed(..), "extend" | "find", 0) => true,
+                (_, "set_bytes", 0) => true,
+                _ => false,
+            },
+            Ty::Builtin("str..from_bytes") => position == 0,
+            _ => false,
+        }
+    }
+
     /// A list of a fixed length given where a plain list is wanted goes
     /// there if the function never changes how many items that list has
     /// (decision 36.4). Then the argument is read as the plain list it
@@ -11021,21 +11135,34 @@ impl Checker {
             if !matches!(slot.ty.clone().looked_at(), Ty::List(_)) || !fits(&plain, &slot.ty) {
                 continue;
             }
+            // Held to the rule once every body has been checked: a
+            // function further down is read after its body is.
+            self.length_checks.push((decl.clone(), env.clone(), slot.name.clone(), length, argument.span));
+            argument.ty = plain;
+        }
+    }
+
+    /// The end of a pass: each list of a fixed length given to a plain
+    /// list parameter, held to the rule of lengths (decision 36.4) now
+    /// that the checker knows which built-in calls only read (91.2).
+    /// What could change the length is said where the list is given.
+    fn check_lengths(&mut self) {
+        let mut said = HashSet::new();
+        for (decl, env, param, length, span) in std::mem::take(&mut self.length_checks) {
+            if !said.insert((span.line, span.col, param.clone())) {
+                continue;
+            }
             let mut seen = HashSet::new();
-            match length_changed(decl, env, &slot.name, &mut seen) {
-                None => argument.ty = plain,
-                Some(why) => {
-                    self.error(
-                        format!(
-                            "this list always has {length} items, and `{}` may change how many its `{}` has: {why}. \
-                             A function that only reads a list, or gives its items new values, can be given one of a \
-                             fixed length",
-                            decl.name, slot.name
-                        ),
-                        argument.span,
-                    );
-                    argument.ty = Ty::Invalid;
-                }
+            if let Some(why) = length_changed(&decl, &env, &param, &self.reads_only, span.file(), &mut seen) {
+                self.error(
+                    format!(
+                        "this list always has {length} items, and `{}` may change how many its `{param}` has: {why}. \
+                         A function that only reads a list, or gives its items new values, can be given one of a \
+                         fixed length",
+                        decl.name
+                    ),
+                    span,
+                );
             }
         }
     }
@@ -11089,6 +11216,36 @@ impl Checker {
         if let Some(name) = arguments.iter().find_map(|a| a.name.as_ref()) {
             self.error(format!("`{what}` does not take a named argument `{name}`"), span);
         }
+    }
+
+    /// `int(text, base = 16)`: text read in base 2, 10 or 16 (91.6). The
+    /// base is given by name; one written out is held to those three.
+    /// `record` notes the call, which `checked` makes `int..base(text,
+    /// base)`.
+    fn int_base(&mut self, arguments: &[Argument], span: Span, record: bool) -> Ty {
+        if let Some(other) = arguments.iter().find_map(|argument| argument.name.as_ref().filter(|name| *name != "base")) {
+            return self.error(format!("`int` does not take a named argument `{other}`. Its one named argument is `base`, as in `int(text, base = 16)`"), span);
+        }
+        let in_order = arguments.len() == 2 && arguments[0].name.is_none() && (!record || arguments[1].name.is_some());
+        if !in_order {
+            return self.error("`int` with a base takes the text and then `base`, as in `int(text, base = 16)`", span);
+        }
+        let (text, base) = (&arguments[0], &arguments[1]);
+        let given = text.ty.widened();
+        if !matches!(given, Ty::Str | Ty::Dynamic | Ty::Invalid) {
+            return self.error(format!("`int` reads a number in a base from text, but this is {given}"), text.span);
+        }
+        self.expect(&base.ty, &Ty::Int, "the base of `int`", base.span);
+        if let Some(Written::Number(n, _)) = &base.written {
+            if !matches!(n, 2 | 10 | 16) {
+                return self.error(format!("the base of `int` is 2, 10 or 16, not {n}"), base.span);
+            }
+        }
+        self.can_raise("ValueError", span);
+        if record {
+            self.types.int_bases.insert((span.file(), span.line, span.col));
+        }
+        Ty::Int
     }
 
     /// Check the arguments of a call against the slots they are for. This
@@ -11471,6 +11628,12 @@ impl Checker {
                     self.expect(&argument.ty, &Ty::Int, "an argument of `range`", argument.span);
                 }
                 Ty::list(Ty::Int)
+            }
+            // `int(text, base = 16)` (91.6), and what `checked` makes of it.
+            "int" if arguments.iter().any(|argument| argument.name.is_some()) => self.int_base(arguments, span, true),
+            "int..base" => self.int_base(arguments, span, false),
+            "int" if arguments.len() == 2 => {
+                self.error("`int` takes its base by name, as in `int(text, base = 16)`", arguments[1].span)
             }
             "int" | "float" => {
                 if self.arity(name, arguments, 1, 1, span) {
@@ -12942,6 +13105,11 @@ impl Checker {
             (Ty::List(_), "slice") => {
                 self.arity(name, arguments, 1, 2, span);
                 positions(self);
+                receiver.clone()
+            }
+            // `xs.copy()` of a list[T, N], as `checked` writes it (91.4).
+            (Ty::Fixed(..), "slice") => {
+                self.arity(name, arguments, 1, 1, span);
                 receiver.clone()
             }
             (Ty::List(item), "join") => {
@@ -14610,10 +14778,24 @@ fn plain_value(ty: &Ty) -> bool {
 /// those that may be `none`.
 fn borrowable(ty: &Ty) -> bool {
     match ty {
-        Ty::List(_) | Ty::Dict(..) | Ty::Instance(_) | Ty::Applied(..) | Ty::Error(_) | Ty::Callable(_) => true,
+        Ty::List(_) | Ty::Fixed(..) | Ty::Dict(..) | Ty::Instance(_) | Ty::Applied(..) | Ty::Error(_) | Ty::Callable(_) => true,
         Ty::Owned(inner) | Ty::Optional(inner) => borrowable(inner),
         Ty::EnumValue(info) => info.carries && !info.plain.get(),
         _ => false,
+    }
+}
+
+/// What the items of a list are, in a message, when they have an owner
+/// of their own: "objects", "lists".
+fn items_are(item: &Ty) -> &'static str {
+    match item {
+        Ty::Owned(inner) | Ty::Borrowed(inner) | Ty::Optional(inner) => items_are(inner),
+        Ty::List(_) | Ty::Fixed(..) => "lists",
+        Ty::Dict(..) => "dicts",
+        Ty::Callable(_) => "functions",
+        Ty::Error(_) => "errors",
+        Ty::EnumValue(_) => "cases that carry values",
+        _ => "objects",
     }
 }
 
@@ -14845,11 +15027,24 @@ fn unowned_text(ty: &Ty) -> String {
 /// the ones being read already: a function that calls itself is taken
 /// to keep the length there, and anything that changes it is found
 /// where it is written.
-fn length_changed(decl: &Arc<ast::Function>, env: &Env, param: &str, seen: &mut HashSet<(usize, String)>) -> Option<String> {
+fn length_changed(
+    decl: &Arc<ast::Function>,
+    env: &Env,
+    param: &str,
+    reads_only: &HashSet<usize>,
+    home: usize,
+    seen: &mut HashSet<(usize, String)>,
+) -> Option<String> {
     if !seen.insert((Arc::as_ptr(decl) as usize, param.to_string())) {
         return None;
     }
-    lengths::changes_length(&decl.body, param, &mut |callee, args, index| {
+    let place = lengths::Where { home, declared_by: &decl.name };
+    lengths::changes_length(&decl.body, param, place, &mut |callee, args, index| {
+        // `out.extend(of)`, `bus.write(0x48, of)`: a built-in's method
+        // that only reads it (91.2).
+        if reads_only.contains(&(&args[index].value as *const Expr as usize)) {
+            return lengths::Callee::Looks;
+        }
         let found = match &callee.kind {
             ExprKind::Name(name) => env.get(name).map(|variable| variable.ty),
             // `files.write_bytes(path, data)`: a module's functions are
@@ -14880,7 +15075,7 @@ fn length_changed(decl: &Arc<ast::Function>, env: &Env, param: &str, seen: &mut 
         let Some(param) = at.and_then(|at| called.params.get(at)) else {
             return lengths::Callee::Unknown;
         };
-        lengths::Callee::Function(length_changed(&called, &called_env, &param.name, seen))
+        lengths::Callee::Function(length_changed(&called, &called_env, &param.name, reads_only, home, seen))
     })
 }
 
@@ -15508,6 +15703,120 @@ try {
         ] {
             assert_eq!(made(body).len(), 1, "{body}: {:?}", made(body));
         }
+    }
+
+    /// A built-in's method that only reads a list may be given a list
+    /// of a fixed length through a parameter, and one that keeps it may
+    /// not (91.2). The length is looked at when the whole program has
+    /// been read, and the messages still come out by place.
+    #[test]
+    fn a_builtin_that_only_reads_may_be_given_a_fixed_list() {
+        let start = "from board import storage, serial, i2c, spi\npacked class P low first {\n    a: u8\n}\n\
+                     class Q {\n    xs: list[u8]\n}\nclass W {\n    n: int = 0\n    function eat(self, xs: list[u8]) {\n        self.n = len(xs)\n    }\n}\n\
+                     let kept = storage(8)\nlet port = serial(0, 9600 baud)\nlet bus = i2c(0, 100 kHz)\nlet dev = spi(0, 1 MHz)\n\
+                     function f(of: list[u8]) {\n    var out: list[list[u8]] = []\n    var outb: list[u8] = []\n";
+        let end = "\n}\nlet mac: list[u8, 6] = [2, 0, 0, 0, 0, 1]\nf(mac)\n";
+        let found = |body: &str, rules: super::Rules| -> Vec<String> {
+            let source = format!("{start}{body}{end}");
+            let loaded = crate::modules::testing::load(&source);
+            let (_, errors, _) = super::checked(loaded.program.unwrap(), rules);
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        let both = [super::Rules::default(), crate::emit_c::Build::NoCollector.rules()];
+        for body in [
+            "    outb.extend(of)",
+            "    var b: list[u8] = [0, 0, 0, 0, 0, 0, 0]\n    b.put(1, of)",
+            "    print(out.find(of))",
+            "    kept.write(0, of)",
+            "    port.write_bytes(of)",
+            "    bus.write(0x50, of)",
+            "    print(bus.write_read(0x50, of, 2))",
+            "    dev.write(of)",
+            "    print(dev.transfer(of))",
+            "    print(str.from_bytes(of))",
+            "    print(P.from_bytes(of) is none)",
+            "    print(P.from_bytes(of, at = 0) is none)",
+            "    var p = P(a = 1)\n    print(p.set_bytes(of))",
+            "    var p = P(a = 1)\n    print(p.set_bytes(of, at = 0))",
+        ] {
+            for rules in both {
+                assert_eq!(found(body, rules), Vec::<String>::new(), "{body}");
+            }
+        }
+        for (body, to) in [
+            ("    out.append(of)", "out.append"),
+            ("    out.insert(0, of)", "out.insert"),
+            ("    let q = Q(xs = of)\n    print(len(q.xs))", "Q"),
+            ("    let w = W()\n    w.eat(of)", "w.eat"),
+        ] {
+            let said = found(body, super::Rules::default());
+            assert_eq!(said.len(), 1, "{body}: {said:?}");
+            assert!(said[0].starts_with(&format!("this list always has 6 items, and `f` may change how many its `of` has: it gives `of` to `{to}`, which may keep it")), "{said:?}");
+        }
+        // A length mistake, and another mistake below it: by place.
+        let said = found("    out.append(of)", super::Rules::default());
+        let source = format!("{start}    out.append(of){end}let wrong: int = \"x\"\n");
+        let (_, errors, _) = super::checked(crate::modules::testing::load(&source).program.unwrap(), super::Rules::default());
+        let lines: Vec<(usize, String)> = errors.into_iter().map(|error| (error.span.line, error.message)).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0].1, said[0]);
+        assert!(lines[0].0 < lines[1].0 && lines[1].1.starts_with("`wrong` should be int"), "{lines:?}");
+    }
+
+    /// A line in another file is said as a line of that file, by the
+    /// function it declares (91.3).
+    #[test]
+    fn a_line_in_another_file_says_which_file() {
+        let loaded = crate::modules::testing::load(
+            "import lib\nlet mac: list[u8, 6] = [2, 0, 0, 0, 0, 1]\nlib.here(mac)\n\
+             ==> lib.zeno\nfunction here(of: list[u8]) {\n    of.append(1)\n}\n",
+        );
+        let said: Vec<String> = super::check_by(&loaded.program.unwrap(), super::Rules::default()).0.into_iter().map(|error| error.message).collect();
+        assert_eq!(
+            said,
+            ["this list always has 6 items, and `lib.here` may change how many its `of` has: it calls `of.append` \
+              (line 2 of the file that declares `lib.here`). A function that only reads a list, or gives its items new \
+              values, can be given one of a fixed length"]
+        );
+    }
+
+    /// `xs.copy()` copies values, and says so when the items are not
+    /// (91.4). A table has none, and a class's own `copy` is its own.
+    #[test]
+    fn a_copy_of_a_list_is_of_values() {
+        let said = |items: &str, are: &str, of: &str| {
+            assert_eq!(
+                error(&format!("{items}print(xs.copy())\n")),
+                format!(
+                    "`copy()` makes a new list of the same values, and the items of this {of} are {are}, which it does not copy. \
+                     Make a new list and make each item for it"
+                )
+            );
+        };
+        said("class F {\n    n: int\n}\nlet xs = [F(1)]\n", "objects", "list[F]");
+        said("let xs = [[1], [2]]\n", "lists", "list[list[int]]");
+        said("let d: dict[str, int] = [\"a\": 1]\nlet xs = [d]\n", "dicts", "list[dict[str, int]]");
+        assert_eq!(error("const t: table[u8] = [1, 2]\nprint(t.copy())\n"), "a table has no `copy()`: it is read where it is");
+        assert_eq!(error("let xs = [1]\nprint(xs.copy(1))\n"), "`copy()` takes nothing: it makes a new list of all the items");
+        ok("let xs: list[int or none] = [1, none]\nlet ys: list[int or none] = xs.copy()\nlet s = [\"a\"].copy()\nprint(ys, s)\n");
+        ok("class F {\n    n: int\n    function copy(self) -> F {\n        return F(self.n)\n    }\n}\nprint(F(1).copy().n)\n");
+        ok("let mac: list[u8, 6] = [1, 2, 3, 4, 5, 6]\nlet again: list[u8, 6] = mac.copy()\nprint(again)\n");
+    }
+
+    /// `int(text, base = 16)` (91.6): the base by name, one of three when
+    /// it is written out, and text to read. `base` stays a name a program
+    /// may use.
+    #[test]
+    fn a_base_is_given_to_int_by_name() {
+        ok("let b = 16\nprint(int(\"ff\", base = b), int(\" 1_0 \", base = 10), int(\"0b1\", base = 2))\nlet base = 3\nprint(base)\n");
+        assert_eq!(error("print(int(\"ff\", 16))\n"), "`int` takes its base by name, as in `int(text, base = 16)`");
+        assert_eq!(error("print(int(\"ff\", base = 8))\n"), "the base of `int` is 2, 10 or 16, not 8");
+        assert_eq!(
+            error("print(int(\"ff\", radix = 16))\n"),
+            "`int` does not take a named argument `radix`. Its one named argument is `base`, as in `int(text, base = 16)`"
+        );
+        assert_eq!(error("print(int(2.5, base = 16))\n"), "`int` reads a number in a base from text, but this is float");
+        assert_eq!(error("print(int(\"1\", base = \"16\"))\n"), "the base of `int` should be int, but this is str");
     }
 
     /// The messages the checker gives for a program.

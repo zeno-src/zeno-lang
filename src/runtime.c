@@ -6214,6 +6214,67 @@ static bool zeno_parse_float(const char *text, int line, int col, double *result
 }
 
 #endif /* ZENO_FIRMWARE */
+#ifdef ZENO_INT_BASE
+
+/* `int(text, base = 16)` (decision 91.6): a whole number in base 2 or 16,
+ * read as `zeno_read_int` reads one in base 10: blanks round it, every
+ * `_` taken out, a sign, and then `0x` (16) or `0b` (2), in either case,
+ * if it is there. Base 10 is `int(text)` itself. */
+static bool zeno_read_int_base(const char *text, int64_t base, int64_t *result) {
+    if (base == 10) return zeno_read_int(text, result);
+    const char *stripped = zeno_strip(text);
+    char *digits = zeno_alloc_text(strlen(stripped) + 1);
+    char *end = digits;
+    for (const char *p = stripped; *p != '\0'; p++) {
+        if (*p != '_') *end++ = *p;
+    }
+    *end = '\0';
+
+    const char *p = digits;
+    bool negative = *p == '-';
+    if (*p == '-' || *p == '+') p++;
+    char mark = base == 16 ? 'x' : 'b';
+    if (p[0] == '0' && (p[1] == mark || p[1] == mark - 32)) p += 2;
+    bool good = *p != '\0';
+    int64_t n = 0;
+    for (; *p != '\0' && good; p++) {
+        int digit = *p >= '0' && *p <= '9' ? *p - '0'
+                    : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10
+                    : *p >= 'A' && *p <= 'F' ? *p - 'A' + 10 : 99;
+        /* As a negative when it is one, as `zeno_read_int` builds it. */
+        good = digit < base && !zeno_mul_overflows(n, base, &n)
+               && !(negative ? zeno_sub_overflows(n, digit, &n) : zeno_add_overflows(n, digit, &n));
+    }
+    *result = n;
+    return good;
+}
+
+/* The ValueError of a base that is not 2, 10 or 16, or of text that is
+ * not a number in that base. NULL when the number was read. */
+static zeno_error *zeno_int_base_wrong(const char *text, int64_t base, int64_t *result) {
+    if (base != 2 && base != 10 && base != 16) {
+        return zeno_error_new("ValueError", zeno_join(2, "the base of `int` is 2, 10 or 16, not ", zeno_str_int(base)), NULL);
+    }
+    if (zeno_read_int_base(text, base, result)) return NULL;
+    return zeno_not_a_number(text, base == 10 ? "an int" : base == 16 ? "an int in base 16" : "an int in base 2");
+}
+
+#ifndef ZENO_FIRMWARE
+static int64_t zeno_parse_int_base(const char *text, int64_t base, int line, int col) {
+    int64_t n = 0;
+    zeno_error *wrong = zeno_int_base_wrong(text, base, &n);
+    if (wrong != NULL) zeno_raise(wrong, line, col);
+    return n;
+}
+#else /* ZENO_FIRMWARE */
+static bool zeno_parse_int_base(const char *text, int64_t base, int line, int col, int64_t *result) {
+    zeno_error *wrong = zeno_int_base_wrong(text, base, result);
+    if (wrong == NULL) return true;
+    zeno_note(wrong, line, col);
+    return false;
+}
+#endif /* ZENO_FIRMWARE */
+#endif /* ZENO_INT_BASE */
 
 /* ------------------------------------------------------- Methods of a str
  *

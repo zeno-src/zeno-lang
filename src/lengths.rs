@@ -18,6 +18,16 @@ use crate::token::Span;
 /// The methods that change how many items a list has.
 pub const GROWS: &[&str] = &["append", "extend", "pop", "insert", "clear"];
 
+/// Where the function being read is, for the lines its reasons name: the
+/// file of the mistake, and the name of the function. A line in another
+/// file is said as the line of the file that declares that function
+/// (decision 91.3).
+#[derive(Clone, Copy)]
+pub struct Where<'a> {
+    pub home: usize,
+    pub declared_by: &'a str,
+}
+
 /// What a call that is given the list does with it, as the checker can
 /// tell from the function called.
 pub enum Callee {
@@ -35,14 +45,15 @@ pub enum Callee {
 /// named `param` has, as a reason a person can read, with where it is.
 /// `callee` is asked about each call that is handed the list itself:
 /// the call, and which of its arguments the list is.
-pub fn changes_length(body: &[Stmt], param: &str, callee: &mut dyn FnMut(&Expr, &[Arg], usize) -> Callee) -> Option<String> {
-    let mut reader = Reader { param, callee, found: None };
+pub fn changes_length(body: &[Stmt], param: &str, place: Where, callee: &mut dyn FnMut(&Expr, &[Arg], usize) -> Callee) -> Option<String> {
+    let mut reader = Reader { param, place, callee, found: None };
     reader.block(body);
     reader.found
 }
 
 struct Reader<'a> {
     param: &'a str,
+    place: Where<'a>,
     callee: &'a mut dyn FnMut(&Expr, &[Arg], usize) -> Callee,
     found: Option<String>,
 }
@@ -54,7 +65,11 @@ impl Reader<'_> {
 
     fn report(&mut self, what: String, span: Span) {
         if self.found.is_none() {
-            self.found = Some(format!("{what} (line {})", span.line));
+            let line = span.line_in_file();
+            self.found = Some(match span.file() == self.place.home {
+                true => format!("{what} (line {line})"),
+                false => format!("{what} (line {line} of the file that declares `{}`)", self.place.declared_by),
+            });
         }
     }
 

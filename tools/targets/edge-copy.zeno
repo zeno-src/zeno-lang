@@ -1,0 +1,23 @@
+# `xs.copy()`: a new list of the same values; of a list[T, N] a list[T, N] (decision 91.4).
+class Frame {
+    target: list[u8, 6]
+    data: list[u8]
+}
+let mac: list[u8, 6] = [2, 0, 0, 0, 0, 1]
+function make(to: list[u8, 6]) -> Frame {
+    return Frame(target=to.copy(), data=[1, 2])
+}
+var f = make(mac)
+f.target[0] = 9
+print(mac, f.target, len(f.target))
+var names = ["a", "b"]
+var other = names.copy()
+other[0] = "z"
+other.append("c")
+print(names, other)
+let maybe: list[int or none] = [1, none]
+print(maybe.copy())
+var e: list[u8] = []
+print(e.copy(), len(e.copy()))
+let fixed: list[u8, 6] = mac.copy()
+print(fixed)

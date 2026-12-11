@@ -1,0 +1,157 @@
+# The least of a network a board needs to be found and asked: it answers
+# ARP for its address, answers a ping, and echoes UDP sent to port 7.
+# Each frame as its page draws it, high byte first.
+
+packed class Ethernet high first {
+    target: list[u8, 6]
+    source: list[u8, 6]
+    kind: u16
+}
+
+packed class Arp high first {
+    hardware: u16
+    protocol: u16
+    hardware_size: u8
+    protocol_size: u8
+    operation: u16
+    sender_mac: list[u8, 6]
+    sender_ip: list[u8, 4]
+    target_mac: list[u8, 6]
+    target_ip: list[u8, 4]
+}
+
+packed class Ip high first {
+    version: u4
+    header_words: u4
+    service: u8
+    length: u16
+    id: u16
+    flags: u3
+    fragment: u13
+    ttl: u8
+    protocol: u8
+    checksum: u16
+    source: list[u8, 4]
+    target: list[u8, 4]
+}
+
+packed class Icmp high first {
+    kind: u8
+    code: u8
+    checksum: u16
+    id: u16
+    sequence: u16
+}
+
+packed class Udp high first {
+    source: u16
+    target: u16
+    length: u16
+    checksum: u16
+}
+
+let arp_kind: u16 = 0x0806
+let ip_kind: u16 = 0x0800
+let icmp_protocol = 1
+let udp_protocol = 17
+let echo_port: u16 = 7
+
+# The Internet checksum of `count` bytes from `start`: the ones'
+# complement of their sum as 16 bit numbers, high byte first.
+function checksum(bytes: list[u8], start: int, count: int) -> u16 {
+    var sum = 0
+    var at = start
+    while at + 1 < start + count {
+        sum += int(bytes[at]) << 8 | int(bytes[at + 1])
+        at += 2
+    }
+    if at < start + count {
+        sum += int(bytes[at]) << 8
+    }
+    while sum > 0xFFFF {
+        sum = (sum & 0xFFFF) + (sum >> 16)
+    }
+    return u16(sum ^ 0xFFFF)
+}
+
+# An IP packet from `source` to `target` round `inside`, in a frame to
+# the address `to`.
+function packet(to: list[u8, 6], my_mac: list[u8, 6], source: list[u8, 4], target: list[u8, 4], protocol: int, inside: list[u8]) -> list[u8] {
+    var out = Ethernet(target=to.copy(), source=my_mac.copy(), kind=ip_kind).bytes()
+    var ip = Ip(version=4, header_words=5, service=0, length=u16(Ip.size + len(inside)), id=0, flags=2, fragment=0, ttl=64, protocol=u8(protocol), checksum=0, source=source.copy(), target=target.copy())
+    ip.checksum = checksum(ip.bytes(), 0, Ip.size)
+    out.extend(ip.bytes())
+    out.extend(inside)
+    return out
+}
+
+# The frame to send back for a frame that came, or none.
+function answer(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4]) -> list[u8] or none {
+    let ethernet = Ethernet.from_bytes(frame, at=0)
+    if ethernet is none {
+        return none
+    }
+    if ethernet.kind == arp_kind {
+        let arp = Arp.from_bytes(frame, at=Ethernet.size)
+        if arp is none {
+            return none
+        }
+        if arp.operation != 1 or arp.target_ip != my_ip {
+            return none
+        }
+        var out = Ethernet(target=ethernet.source.copy(), source=my_mac.copy(), kind=arp_kind).bytes()
+        out.extend(Arp(hardware=1, protocol=ip_kind, hardware_size=6, protocol_size=4, operation=2, sender_mac=my_mac.copy(), sender_ip=my_ip.copy(), target_mac=arp.sender_mac.copy(), target_ip=arp.sender_ip.copy()).bytes())
+        return out
+    }
+    if ethernet.kind != ip_kind {
+        return none
+    }
+    let ip = Ip.from_bytes(frame, at=Ethernet.size)
+    if ip is none {
+        return none
+    }
+    let start = Ethernet.size + Ip.size
+    let end = Ethernet.size + int(ip.length)
+    if ip.version != 4 or ip.header_words != 5 or ip.target != my_ip or ip.fragment != 0 or ip.flags & 1 != 0 or end > len(frame) or end < start {
+        return none
+    }
+    if checksum(frame, Ethernet.size, Ip.size) != 0 {
+        return none
+    }
+    if ip.protocol == icmp_protocol {
+        let icmp = Icmp.from_bytes(frame, at=start)
+        if icmp is none {
+            return none
+        }
+        if icmp.kind != 8 or checksum(frame, start, end - start) != 0 {
+            return none
+        }
+        var inside = Icmp(kind=0, code=0, checksum=0, id=icmp.id, sequence=icmp.sequence).bytes()
+        inside.extend(frame.slice(start + Icmp.size, end))
+        let sum = checksum(inside, 0, len(inside))
+        inside[2] = u8(sum >> 8)
+        inside[3] = u8(sum & 0xFF)
+        return packet(ethernet.source, my_mac, my_ip, ip.source, icmp_protocol, inside)
+    }
+    if ip.protocol == udp_protocol {
+        let udp = Udp.from_bytes(frame, at=start)
+        if udp is none {
+            return none
+        }
+        if udp.target != echo_port or int(udp.length) != end - start {
+            return none
+        }
+        var inside = Udp(source=echo_port, target=udp.source, length=udp.length, checksum=0).bytes()
+        inside.extend(frame.slice(start + Udp.size, end))
+        return packet(ethernet.source, my_mac, my_ip, ip.source, udp_protocol, inside)
+    }
+    return none
+}
+
+# A UDP broadcast from port 5000 to port 5000 with `text` inside.
+function beacon(my_mac: list[u8, 6], my_ip: list[u8, 4], text: str) -> list[u8] {
+    let said = text.bytes()
+    var inside = Udp(source=5000, target=5000, length=u16(Udp.size + len(said)), checksum=0).bytes()
+    inside.extend(said)
+    return packet([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], my_mac, my_ip, [255, 255, 255, 255], udp_protocol, inside)
+}
