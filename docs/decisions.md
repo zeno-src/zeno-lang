@@ -25309,3 +25309,182 @@ for a case no program has met yet. A program that ran before still
 runs: until `order` came with Zeno, no package could import it. It is
 the rule Zeno already has for two files that would both be one module:
 say so, and name the file to rename.
+
+## 91. A knob: the board follows an encoder's two pins
+
+Part T, [`plan-knob.md`](plan-knob.md) ("Ruled, 2026-12-11 04:20Z"),
+from the builder's answers in `answers-part-t.md`. Version 0.30.0.
+Found by the panel of chapter 89 with a knob in place of its left and
+right buttons: a rotary encoder on two pins, A and B. Turned right, A
+changes before B; turned left, B before A; four changes are one click.
+On 0.29.0 a program could only read the two levels at each look. Three
+clicks right while the program was away gave 0 steps, not 12; with QEMU
+at the chip's speed a click was lost, and with a change every 3 ms three
+clicks right gave one right and one left. Counted edges do not mend it:
+`interrupt(either)` on A keeps how many changes came, but which way each
+went is the level of B at that change, and at the look B is back where
+it began. That level has to be read when the edge comes, inside the
+interrupt, where the program's own code never runs (chapter 50). So the
+board does it, as it counts edges and keeps serial bytes.
+
+### 91.1 `encoder(a, b)` and `steps()`
+
+```zeno
+from board import encoder, input_pin, pull_up
+
+let knob = encoder(input_pin(32, pull_up), input_pin(33, pull_up))
+turned += knob.steps()
+```
+
+- `encoder(a, b)` takes two `InputPin`s, made by the program with the
+  pulls its circuit needs, and gives an `Encoder`. From then on the
+  board follows the two.
+- `steps()` is an `int`: the steps since it was last asked, and none
+  from now; above 0 when A changed first, below when B did. A step is
+  one change of one pin. No waiting. The word sits beside `edges()` and
+  `ticks()`, and nothing of the library or the examples used it.
+- `print(knob)` is `Encoder(32, 33)`: the runtime keeps each encoder's
+  two pins for its checks anyway, so it costs nothing. `knob.a` and
+  `knob.b` are left out (a row kept).
+- Opt-in: only a program that imports `encoder` has any of it, and a
+  program's own `encoder` or `Encoder` is used, as for `watchdog`.
+  `hello`, `blink` and the panel are the same bytes as before.
+- An `Encoder` in a built program is a number, which of the board's it
+  is, as a `Ticker` is. The 13 targets refuse it with `board`.
+
+**Mistakes of the program**, each a `ValueError` with one message:
+
+| The program | The message |
+|---|---|
+| a fifth | `this board keeps 4 encoders, and this would be one more. Make each encoder once, outside any loop` |
+| one pin twice | `an encoder needs two pins, and pin 32 is given twice` |
+| a pin of another encoder | `pin 32 is already one of an encoder's two pins` |
+| `interrupt()` on an encoder's pin | `pin 32 is one of an encoder's two pins, so its edges cannot be counted with interrupt( ) too` |
+| an encoder on a pin that counts edges | `pin 32 counts its edges with interrupt( ), so it cannot be one of an encoder's two pins` |
+| the header says no | `pins 32 and 33 of this board cannot be an encoder's` |
+
+Refused both ways, because both would set the same pin's registers and
+the later would win: the count would then count every change, or the
+encoder would see no edge. A `--minimal` build has no checks (chapter
+30): there the later call wins the pin's registers, and
+`zeno_board_encoder` gives false past `ZENO_ENCODERS`, so the steps are
+then 0. The tickers' table in `--minimal` stays as it is.
+
+### 91.2 The header: two functions and `ZENO_ENCODERS`
+
+```c
+#define ZENO_ENCODERS 4
+static bool zeno_board_encoder(int which, int a, int b);
+static int zeno_board_encoder_steps(int which);
+```
+
+A header without the line gives one `#error` that names what to write,
+with stand-ins after it so that nothing more is said (88.6). Code of the
+header that is only for encoders is built only when the runtime says
+`#define ZENO_BOARD_FOLLOWS_ENCODERS` before it reads the header, which
+it does only in a program that makes one: a program that counts edges
+and makes no encoder carries none of it. `ZENO_ENCODERS` is 4 on the
+LM3S6965 and on the simulated board.
+
+`boards/arduino-uno-q` has no encoder; a program with one stops at that
+`#error` (91.6).
+
+### 91.3 How a step is taken
+
+The places of the two pins, in the order of a turn to the right: both
+high, A low, both low, B low. From one look of the board to the next,
+one place on is +1, one back is -1, and none or two (both changed
+between two looks) are no step; the place is the new one either way.
+A turn too fast to see is lost, never turned the wrong way. A bounce of
+a contact is a step and its undoing, so it needs nothing more.
+
+- **The LM3S6965 header** sets both pins to ask on both edges
+  (`GPIOIBE`). The handler of a port answers the pins that asked first,
+  counts them for `interrupt()`, and then each encoder with a pin among
+  them reads its two levels now and takes its step. Answered before the
+  levels are read, a change after the read asks again. The two pins may
+  be on two ports; every handler has one priority, so none runs inside
+  another. `steps` takes and clears with the interrupts held off. The
+  chip's QEI is not used: QEMU has none, so it could not be tried.
+- **The simulated board** takes the step where a pin's level changes:
+  a write by the program and `bench.low`, `bench.high`. It prints
+  nothing of its own. `bench.reset()` leaves an encoder, as it leaves a
+  pin's interrupt.
+- **The step function is one** in the interpreter, the VM, `runtime.c`
+  and the header, and a test holds the C one to the Rust one for every
+  pair of places. Two pins changed at once cannot be made on the bench
+  (one call, one pin), so that case is tested on the step function
+  alone.
+
+### 91.4 The example: `examples/knob/`
+
+- `Key` moved from `examples/panel/keys.zeno` to its own file,
+  `examples/panel/key.zeno`. `panel.zeno` imported `keys` for it, and
+  `keys.zeno` makes the five buttons, with interrupts on pins 32 and 33:
+  a program that takes the panel would count edges on the knob's pins,
+  and its encoder would be refused (91.1). The panel prints and draws
+  what it did.
+- `examples/knob/` needs `panel` and `display` as packages, so neither
+  is copied; `main.zeno` takes `Key` from `panel.key`. It looks at the
+  knob every millisecond as a task, says each look that took a step
+  (`turned 1`), and makes each four steps one key right or left for the
+  panel. Its tests are the plan's: a click looked at after each change
+  is 4; three clicks right while the program is away 12; two left -8.
+  It never ends, so `tools/release-check.sh`, the VM's and the REPL's
+  tests of every example leave it out by name.
+- **`tools/board.py` turns QEMU's keys up (A) and down (B)** over QMP,
+  a change at a time, each once the program has said the step it took:
+  two changes that reach QEMU with nothing between can be one change to
+  the board, which is no step, so the tool never depends on the
+  machine's speed. QEMU takes no key before the program runs, and its
+  button lines read low until first let go. So once the program says
+  `ready`, up and down are pressed together and let go together, each
+  pair in one QMP message: the board sees both change at once, which is
+  no step, and the knob is where a real one starts. Then three clicks
+  right and two left, as fast as QEMU goes and at the chip's speed
+  (`-icount shift=7,align=on`), the lines held and the screen held to
+  `screen.expected`.
+- Pages: [`knob.md`](knob.md); `board.md` (the two functions),
+  `interrupts.md`, `board-build.md`.
+
+### 91.5 Board builds of the tests stop at a warning in a board's file
+
+Counted over the whole `cargo test` of 0.29.0, the builds for a board
+that succeed gave one warning in a file of a board's folder: the header
+that a test makes of the clock before 0.14, whose I2C part calls
+`zeno_board_micros`, which that old header did not define. gcc 14 takes
+that as an error. That header now has a `zeno_board_micros` made from
+its old clock, and every board build of the tests (`on_the_board_in`,
+and `zeno build --board` in the tests of the command line, serial, I2C,
+SPI and storage) fails on a warning whose file is in the board's folder,
+which a test may have made. The program's own C is not looked at, and
+no `zeno.board` takes a flag for it.
+
+### 91.6 A header that lacks a part: not "a bug in Zeno"
+
+A program that uses storage, an I2C bus, an SPI bus, `restart()`, a
+watchdog or an encoder, built for a board whose header has no such part,
+stops at the one `#error` of the runtime that names what to write (88.6).
+After it `zeno build --board` said "If it names `st.c`, that is a bug in
+Zeno", which it is not. It reads what the compiler said, and when that
+is one of those lines (each says "this program ..., and the board's
+header does not say ..."), it closes with: "The board in `<folder>` has
+no such part: the error above says what its header would have to give".
+What the compiler says is shown as before.
+
+There is no `lacks "encoder"`: `lacks` (86.3, 89.2) is for parts whose
+absence a header cannot say, and a part with a line in the header
+already has its one `#error`. Nothing is refused earlier than before,
+and `zeno check --board` says nothing of it.
+
+Test: `a_header_that_lacks_a_part_is_not_a_bug_in_zeno`, the six on a
+copy of `boards/arduino-uno-q`, under gcc 13's rule and gcc 14's: one
+error, the closing line, no "bug in Zeno".
+
+### 91.7 Rows kept
+
+`knob.wait()`, as an interrupt has; how many changes an encoder could
+not tell; `bench.turn()` (the tests' own `right()` and `left()` are four
+lines each); a position kept by the board; the speed of a shaft;
+`knob.a` and `knob.b`; the chip's QEI; an encoder on
+`boards/arduino-uno-q`.

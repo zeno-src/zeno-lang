@@ -123,6 +123,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_STORAGE_PIECE", "zeno_storage"),
     ("ZENO_RESTART_PIECE", "zeno_restart"),
     ("ZENO_WATCHDOG_PIECE", "zeno_watchdog"),
+    ("ZENO_ENCODER_PIECE", "zeno_encoder"),
     ("ZENO_I2C_PIECE", "zeno_i2c"),
     ("ZENO_SERIAL_ENDED", "zeno_serial_ended"),
     ("ZENO_SPI_PIECE", "zeno_spi"),
@@ -2008,7 +2009,7 @@ pub fn for_a_page(span: Span) -> Error {
 fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
     Ok(match kind {
         // A pin is its number.
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
         // Only ever an item of a list; read, it is an int.
         Kind::Byte => "uint8_t ".to_string(),
         // A register is its address.
@@ -2037,7 +2038,7 @@ fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
         // bool cannot, so it is paired with a flag.
         Kind::Optional(inner) => match &**inner {
             inner if is_pointer(inner) => c_type(inner, span)?,
-            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
+            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "zeno_opt_int ".to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => "zeno_opt_float ".to_string(),
             Kind::Bool => "zeno_opt_bool ".to_string(),
             Kind::Enum(name, true) => format!("zeno_opt_{} ", ident(name)),
@@ -2090,7 +2091,7 @@ fn is_pointer(kind: &Kind) -> bool {
 fn nothing(inner: &Kind, span: Span) -> Result<String, Error> {
     Ok(match inner {
         inner if is_pointer(inner) => "NULL".to_string(),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "(zeno_opt_int){false, 0}".to_string(),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => "(zeno_opt_float){false, 0.0}".to_string(),
         Kind::Bool => "(zeno_opt_bool){false, false}".to_string(),
         Kind::Enum(name, true) => format!("((zeno_opt_{}){{.present = false}})", ident(name)),
@@ -2130,7 +2131,7 @@ fn joined(a: &Kind, b: &Kind) -> Option<Kind> {
 /// collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
     match kind {
-        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
+        Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) | Kind::None => false,
         // Memory from `allocate` is not the collector's, nor is a table
         // in the program's read-only data (83.2).
         Kind::Pointer(_) | Kind::Register(_) | Kind::Table(_) => false,
@@ -2277,6 +2278,7 @@ fn key(kind: &Kind) -> String {
         Kind::Serial => "serial".to_string(),
         Kind::Storage => "storage".to_string(),
         Kind::Watchdog => "watchdog".to_string(),
+        Kind::Encoder => "encoder".to_string(),
         Kind::I2C => "i2c".to_string(),
         Kind::SPI => "spi".to_string(),
         Kind::AnalogPin => "analog_pin".to_string(),
@@ -2307,7 +2309,7 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
     let member = match kind {
         // A list of bytes holds bytes, not slots (decision 36.2).
         Kind::Byte => return Ok(format!("((int64_t)({code}))")),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
         // A u64 is kept as the int with the same bits.
         Kind::U64 => return Ok(format!("(zeno_slot){{.i = (int64_t)({code})}}")),
         // In a slot an f32 is kept as the float it is exactly.
@@ -2367,7 +2369,7 @@ fn read_kind(item: &Kind) -> Kind {
 fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
     Ok(match kind {
         Kind::Byte => format!("((int64_t){slot})"),
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
         Kind::Float | Kind::Quantity(_) => format!("{slot}.f"),
         Kind::F32 => format!("((float){slot}.f)"),
         Kind::U64 => format!("((uint64_t){slot}.i)"),
@@ -2396,7 +2398,7 @@ fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
 /// Which of the runtime's three flagged kinds holds an optional `inner`.
 fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
     match inner {
-        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
+        Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => Ok("int"),
         Kind::Float | Kind::F32 | Kind::Quantity(_) => Ok("float"),
         Kind::Bool => Ok("bool"),
         _ => Err(cannot(optional_named(inner), span)),
@@ -5276,6 +5278,7 @@ impl Emitter<'_> {
             ("Serial", []) => Kind::Serial,
             ("Storage", []) => Kind::Storage,
             ("Watchdog", []) => Kind::Watchdog,
+            ("Encoder", []) => Kind::Encoder,
             ("I2C", []) => Kind::I2C,
             ("SPI", []) => Kind::SPI,
             ("AnalogPin", []) => Kind::AnalogPin,
@@ -6701,7 +6704,7 @@ impl Emitter<'_> {
             (Kind::None, Kind::Optional(inner)) => nothing(inner, span)?,
             (from, Kind::Optional(inner)) if from == &**inner => match from {
                 from if is_pointer(from) => val.code.clone(),
-                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
+                Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => format!("(zeno_opt_int){{true, {}}}", val.code),
                 Kind::Float | Kind::F32 | Kind::Quantity(_) => format!("(zeno_opt_float){{true, {}}}", val.code),
                 Kind::Bool => format!("(zeno_opt_bool){{true, {}}}", val.code),
                 Kind::Enum(name, true) => format!("((zeno_opt_{}){{true, {}}})", ident(name), val.code),
@@ -6755,7 +6758,7 @@ impl Emitter<'_> {
         let code = match (&inner, changeable) {
             (inner, false) if is_pointer(inner) => val.code.clone(),
             (_, false) => format!("{}.value", val.code),
-            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
+            (Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt, true) => format!("zeno_still_int({}, {again})", val.code),
             (Kind::Float | Kind::F32 | Kind::Quantity(_), true) => format!("zeno_still_float({}, {again})", val.code),
             (Kind::Bool, true) => format!("zeno_still_bool({}, {again})", val.code),
             (Kind::Enum(name, true), true) => format!("zeno_still_{}({}, {again})", ident(name), val.code),
@@ -8168,6 +8171,13 @@ impl Emitter<'_> {
                 let call = format!("zeno_watchdog({}, {})", scaled(&time.code, scale), self.at(span));
                 Ok(self.called(call, &vals, Kind::Watchdog).failing_if(!self.minimal))
             }
+            // `encoder(a, b)`: the board follows the two pins from now on
+            // (decision 91).
+            ("board", "encoder", [a, b]) if a.kind == Kind::InputPin && b.kind == Kind::InputPin => {
+                self.uses_piece("ZENO_ENCODER_PIECE");
+                let call = format!("zeno_encoder({}, {}, {})", a.code, b.code, self.at(span));
+                Ok(self.called(call, &vals, Kind::Encoder).failing_if(!self.minimal))
+            }
             // `restart()`: the board starts again, and this never returns
             // (decision 87.2).
             ("board", "restart", []) => {
@@ -8718,6 +8728,15 @@ impl Emitter<'_> {
                     _ => Err(cannot(format!("the method `{name}`"), span)),
                 }
             }
+            // `knob.steps()`: one call into the runtime; the board's
+            // steps come by themselves, so two calls are two calls (91).
+            Kind::Encoder => match (name, args) {
+                ("steps", []) => {
+                    self.uses_piece("ZENO_ENCODER_PIECE");
+                    Ok(self.called(format!("zeno_encoder_steps({})", receiver.code), &[receiver], Kind::Int))
+                }
+                _ => Err(cannot(format!("the method `{name}` of an encoder"), span)),
+            },
             // `dog.feed()`: one call into the runtime (decision 88.1).
             Kind::Watchdog => match (name, args) {
                 ("feed", []) => {
@@ -9171,7 +9190,7 @@ impl Emitter<'_> {
                     // number that may be `none` travels with a flag.
                     ("get", [dict, wanted]) => {
                         let which = match &*value {
-                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
+                            Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "int",
                             Kind::Float | Kind::F32 | Kind::Quantity(_) => "float",
                             Kind::Bool => "bool",
                             Kind::Str => "str",
@@ -9465,6 +9484,10 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_WATCHDOG_PIECE");
                 format!("zeno_str_watchdog({})", val.code)
             }
+            Kind::Encoder => {
+                self.uses_piece("ZENO_ENCODER_PIECE");
+                format!("zeno_str_encoder({})", val.code)
+            }
             Kind::I2C => {
                 self.uses_piece("ZENO_I2C_PIECE");
                 format!("zeno_str_i2c({})", val.code)
@@ -9523,7 +9546,7 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
+            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
                 format!("({a} == {b})")
             }
             // Two pointers are equal when they point at the same item.
@@ -18417,7 +18440,8 @@ print(maybe)
         let old = "static double zeno_board_now(void) {\n    uint64_t whole;\n    uint32_t millionths;\n    board_time(&whole, &millionths);\n    \
                    return (double)whole + (double)millionths / 1e6;\n}\n\n\
                    static void zeno_board_sleep(double seconds) {\n    double until = zeno_board_now() + seconds * 1000.0;\n    \
-                   while (zeno_board_now() < until) board_doze();\n}\n\n";
+                   while (zeno_board_now() < until) board_doze();\n}\n\n\
+                   static uint64_t zeno_board_micros(void) {\n    return (uint64_t)(zeno_board_now() * 1000.0);\n}\n\n";
         let made = std::env::temp_dir().join(format!("zeno-test-{}-old-clock-board", std::process::id()));
         std::fs::create_dir_all(&made).expect("a temporary folder");
         for file in ["link.ld", "startup.c", crate::board_build::FILE] {
@@ -22925,6 +22949,8 @@ print(d.value)
         let built = Command::new(&board.compiler).args(&asks).output().expect("the compiler runs");
         let complaints: String = String::from_utf8_lossy(&built.stderr).chars().take(1500).collect();
         assert!(built.status.success(), "the C does not build for the board:\n{complaints}");
+        let warned = board_warnings(&String::from_utf8_lossy(&built.stderr), folder);
+        assert!(warned.is_empty(), "the board's own files warn:\n{}", warned.join("\n"));
         look(&program);
         let run = board.runs(&program.to_string_lossy()).expect("the board says how a program is run");
         let ran = crate::value::testing::run(Command::new(&run[0]).args(&run[1..])).expect("QEMU runs");
@@ -22932,6 +22958,29 @@ print(d.value)
         // QEMU says one thing of its own as this board starts.
         let errors = String::from_utf8_lossy(&ran.stderr).replace("Timer with period zero, disabling\n", "");
         Some((String::from_utf8_lossy(&ran.stdout).into_owned(), errors, ran.status.success()))
+    }
+
+    /// The compiler's warnings about a file of the board's `folder`,
+    /// which may be one a test has made: the program's own C is not
+    /// looked at here. A warning there is a fault of the board's files,
+    /// which another compiler may call an error.
+    fn board_warnings(said: &str, folder: &std::path::Path) -> Vec<String> {
+        let folder = folder.to_string_lossy();
+        said.lines()
+            .filter(|line| line.contains("warning:"))
+            .filter(|line| line.starts_with(folder.as_ref()))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// A warning is found in the board's folder and nowhere else.
+    #[test]
+    fn a_warning_in_a_boards_file_is_found() {
+        let folder = std::path::Path::new("/tmp/board");
+        let said = "/tmp/board/board.h:12:5: warning: implicit declaration of function 'f'\n\
+                    /tmp/zeno-test-1/test.c:3:1: warning: unused variable 'x'\n\
+                    /tmp/board/startup.c:1:1: note: here\n";
+        assert_eq!(board_warnings(said, folder), ["/tmp/board/board.h:12:5: warning: implicit declaration of function 'f'"]);
     }
 
     /// The folder of the board that comes with Zeno is whole: every file
@@ -24162,6 +24211,146 @@ print("done")
     /// A program with none has none of it. A header with a watchdog builds
     /// it, with the time in whole microseconds; one without stops the
     /// build with one error.
+    /// `encoder(a, b)`: the board follows two input pins as a knob, and
+    /// `steps()` takes the steps since the last look (decision 91). On
+    /// the simulated board the changes are the ones the program drives;
+    /// every build says the same, a program with none has none of it,
+    /// and a board's header gives it or stops the build with one error.
+    #[test]
+    fn an_encoder_follows_a_knob_in_every_build() {
+        let source = "from board import encoder, input_pin, pin, pull_up, falling\n\
+                      let knob = encoder(input_pin(32, pull_up), input_pin(33, pull_up))\nprint(knob, knob.steps())\n\
+                      let a = pin(32)\nlet b = pin(33)\n\
+                      function right() {\n    a.off()\n    b.off()\n    a.on()\n    b.on()\n}\n\
+                      function left() {\n    b.off()\n    a.off()\n    b.on()\n    a.on()\n}\n\
+                      right()\nright()\nprint(knob.steps())\nleft()\nprint(knob.steps(), knob.steps())\n\
+                      a.off()\nb.off()\nprint(knob.steps())\na.on()\nprint(knob.steps())\n\
+                      let other = encoder(input_pin(34), input_pin(35))\nlet all: list[Encoder] = [knob, other]\n\
+                      print(all, knob == other, knob == knob)\nlet button = input_pin(41, pull_up).interrupt(falling)\n\
+                      function made(x: int, y: int) -> str {\n    try {\n        return str(encoder(input_pin(x), input_pin(y)))\n    \
+                      } except ValueError as e {\n        return e.message\n    }\n}\n\
+                      print(made(36, 36))\nprint(made(37, 32))\nprint(made(41, 38))\n\
+                      try {\n    input_pin(33).interrupt(falling)\n} except ValueError as e {\n    print(e)\n}\n\
+                      print(made(1, 2))\nprint(made(3, 4))\nprint(made(5, 6))\n";
+        assert_eq!(
+            interpreted(source),
+            "Encoder(32, 33) 0\npin 32 off\npin 33 off\npin 32 on\npin 33 on\npin 32 off\npin 33 off\npin 32 on\npin 33 on\n8\n\
+             pin 33 off\npin 32 off\npin 33 on\npin 32 on\n-4 0\npin 32 off\npin 33 off\n2\npin 32 on\n1\n\
+             [Encoder(32, 33), Encoder(34, 35)] false true\n\
+             an encoder needs two pins, and pin 36 is given twice\npin 32 is already one of an encoder's two pins\n\
+             pin 41 counts its edges with interrupt( ), so it cannot be one of an encoder's two pins\n\
+             pin 33 is one of an encoder's two pins, so its edges cannot be counted with interrupt( ) too\n\
+             Encoder(1, 2)\nEncoder(3, 4)\n\
+             this board keeps 4 encoders, and this would be one more. Make each encoder once, outside any loop\n"
+        );
+        same_as_interpreter("encoder", source);
+        // With no collector, and kept in a list made by a function.
+        let kept = "from board import encoder, input_pin, pin, pull_up\nfunction knobs() -> list[Encoder] {\n    \
+                    return [encoder(input_pin(32, pull_up), input_pin(33, pull_up))]\n}\nlet all = knobs()\n\
+                    pin(32).off()\nprint(all, all[0].steps())\n";
+        no_collector_as_interpreter("encoder-kept", kept);
+        same_as_interpreter("encoder-own", "function encoder(a: int, b: int) -> int {\n    return a + b\n}\nclass Encoder {\n    n: int\n}\nprint(encoder(1, 2), Encoder(3))\n");
+        let c = compile("from board import input_pin, falling\nprint(input_pin(3).interrupt(falling))\n").expect("it builds");
+        assert!(!c.contains("zeno_encoder") && !c.contains("ZENO_ENCODERS") && !c.contains("ZENO_BOARD_FOLLOWS_ENCODERS"));
+
+        // A board's header: it follows two encoders, and says no to pin 9.
+        let header = "#define ZENO_PINS 10\n\
+                      #define ZENO_ENCODERS 2\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static int my_steps[ZENO_ENCODERS];\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_input(int pin, int pull) { my_levels[pin] = pull == 1; }\n\
+                      static void zeno_board_sleep(double seconds) { (void)seconds; }\n\
+                      static double zeno_board_now(void) { return 0.0; }\n\
+                      #ifdef ZENO_BOARD_FOLLOWS_ENCODERS\n\
+                      static bool zeno_board_encoder(int which, int a, int b) {\n    \
+                          printf(\"encoder %d on %d %d\\n\", which, a, b);\n    my_steps[which] = 3 - which;\n    return which < ZENO_ENCODERS && a != 9 && b != 9;\n}\n\
+                      static int zeno_board_encoder_steps(int which) { int steps = my_steps[which]; my_steps[which] = 0; return steps; }\n\
+                      #endif\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-encoder", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import encoder, input_pin\nlet knob = encoder(input_pin(1), input_pin(2))\nprint(knob.steps(), knob.steps())\n\
+                      let other = encoder(input_pin(3), input_pin(4))\nprint(other.steps(), other)\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("encoder-header", &c, &[&flag]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "encoder 0 on 1 2\n3 0\nencoder 1 on 3 4\n2 Encoder(3, 4)\n");
+        }
+        let refused = "from board import encoder, input_pin\nlet knob = encoder(input_pin(8), input_pin(9))\n";
+        if let Some((printed, errors, finished)) = build_and_run("encoder-no", &compile(refused).unwrap(), &[&flag]) {
+            assert!(!finished && printed == "encoder 0 on 8 9\n", "{printed}");
+            assert!(errors.contains("ValueError: pins 8 and 9 of this board cannot be an encoder's"), "{errors}");
+        }
+        let three = "from board import encoder, input_pin\nencoder(input_pin(1), input_pin(2))\nencoder(input_pin(3), input_pin(4))\n\
+                     encoder(input_pin(5), input_pin(6))\n";
+        if let Some((_, errors, finished)) = build_and_run("encoder-three", &compile(three).unwrap(), &[&flag]) {
+            assert!(!finished);
+            assert!(errors.contains("this board keeps 2 encoders, and this would be one more"), "{errors}");
+        }
+        // A header that does not say how: one error, and none after it.
+        let without: String = header.lines().filter(|line| !line.contains("ENCODER") && !line.contains("encoder") && !line.contains("my_steps") && !line.starts_with("#endif") && !line.starts_with("    ") && !line.starts_with('}')).map(|line| format!("{line}\n")).collect();
+        std::fs::write(&file, without).expect("the header is written");
+        let c_file = dir.join("lacks.c");
+        std::fs::write(&c_file, compile(source).unwrap()).expect("the C is written");
+        if let Ok(built) = Command::new("cc").arg(&flag).arg("-c").arg("-o").arg(dir.join("lacks.o")).arg(&c_file).output() {
+            let said = String::from_utf8_lossy(&built.stderr);
+            assert!(!built.status.success());
+            assert!(said.contains("does not say how: #define ZENO_ENCODERS"), "{said}");
+            assert_eq!(said.matches("error:").count(), 1, "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The step an encoder takes from one place to the next is the same
+    /// function in the interpreter, the runtime's simulated board and
+    /// the LM3S6965's header: one on is +1, one back -1, and two (both
+    /// pins changed between two looks) or none is no step (decision 91).
+    /// Both pins at once cannot happen on the bench, so the C is tried
+    /// here alone, cut from where it is written.
+    #[test]
+    fn an_encoders_step_is_the_same_function_everywhere() {
+        let cut = |text: &str, start: &str| -> String {
+            let at = text.find(start).unwrap_or_else(|| panic!("no `{start}`"));
+            let end = text[at..].find("\n}\n").expect("it ends") + at + 3;
+            text[at..end].to_string()
+        };
+        let runtime = include_str!("runtime.c");
+        let header = std::fs::read_to_string("boards/lm3s6965evb/board.h").expect("the board's header");
+        let mut program = String::from("#include <stdbool.h>\n#include <stdio.h>\n");
+        program += &cut(runtime, "static int zeno_encoder_place(");
+        program += &cut(runtime, "static int zeno_encoder_step(");
+        program += &cut(&header, "static int board_encoder_place(");
+        program += &cut(&header, "static int board_encoder_step(");
+        program += "int main(void) {\n    for (int bits = 0; bits < 16; bits++) {\n        bool a1 = bits & 8, b1 = bits & 4, a2 = bits & 2, b2 = bits & 1;\n        \
+                    printf(\"%d %d\\n\", zeno_encoder_step(zeno_encoder_place(a1, b1), zeno_encoder_place(a2, b2)), \
+                    board_encoder_step(board_encoder_place(a1, b1), board_encoder_place(a2, b2)));\n    }\n    return 0;\n}\n";
+        let mut wanted = String::new();
+        for bits in 0..16 {
+            let (a1, b1, a2, b2) = (bits & 8 != 0, bits & 4 != 0, bits & 2 != 0, bits & 1 != 0);
+            let step = crate::board::encoder_step(crate::board::encoder_place(a1, b1), crate::board::encoder_place(a2, b2));
+            // By hand: A falls while B is high, or rises while B is low,
+            // is a step to the right; B the same is one to the left.
+            let by_hand = match (a1 != a2, b1 != b2) {
+                (true, false) => if a2 != b2 { 1 } else { -1 },
+                (false, true) => if a2 == b2 { 1 } else { -1 },
+                _ => 0,
+            };
+            assert_eq!(step, by_hand, "{a1} {b1} -> {a2} {b2}");
+            wanted += &format!("{step} {step}\n");
+        }
+        let Some((printed, errors, finished)) = build_and_run("encoder-step", &program, &[]) else {
+            return;
+        };
+        assert!(finished, "{errors}");
+        assert_eq!(printed, wanted);
+    }
+
     #[test]
     fn the_watchdog_is_the_boards_one() {
         let source = "from board import watchdog\nlet dog = watchdog(400 ms)\nprint(dog)\ndog.feed()\n\

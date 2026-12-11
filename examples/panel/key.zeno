@@ -1,0 +1,11 @@
+# The five keys of the panel, apart from the buttons that make them, so
+# that a program can press them some other way: examples/knob turns
+# left and right with a knob.
+
+enum Key {
+    up
+    down
+    left
+    right
+    select
+}

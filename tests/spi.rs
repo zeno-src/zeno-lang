@@ -92,6 +92,8 @@ fn built_for_the_board(dir: &Path, file: &str) -> PathBuf {
     let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards").join("lm3s6965evb");
     let done = Command::new(ZENO).args(["build", "--board"]).arg(&board).arg(file).current_dir(dir).output().expect("zeno runs");
     assert!(done.status.success(), "{}", said(&done));
+    let warned = board_warnings(&board, &done.stderr);
+    assert!(warned.is_empty(), "the board's own files warn:\n{}", warned.join("\n"));
     dir.join(file.replace(".zeno", ".elf"))
 }
 
@@ -170,4 +172,12 @@ fn the_reader_reads_and_writes_the_emulated_card() {
     // With no drive the slot is empty.
     assert_eq!(printed(qemu(&main, &[])), "no card\n");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The compiler's warnings about a file of the board in `board`: a
+/// warning there is a fault of the board's files, which another
+/// compiler may call an error. The program's own C is not looked at.
+fn board_warnings(board: &Path, said: &[u8]) -> Vec<String> {
+    let board = board.to_string_lossy();
+    String::from_utf8_lossy(said).lines().filter(|line| line.contains("warning:") && line.starts_with(board.as_ref())).map(str::to_string).collect()
 }

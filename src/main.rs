@@ -1149,6 +1149,11 @@ fn read_board(folder: &str) -> Option<board_build::Board> {
     Some(board)
 }
 
+/// What each of the runtime's own `#error` lines says when the board's
+/// header lacks a part the program uses: storage, an I2C or SPI bus,
+/// `restart()`, a watchdog, an encoder (decision 91.6).
+const HEADER_LACKS_A_PART: &str = ", and the board's header does not say ";
+
 /// The last step of `zeno build --board`: the board's own compiler makes
 /// `<name>.elf` of the program's C, the board's files and its linker
 /// script, in one command (decision 51).
@@ -1163,21 +1168,34 @@ fn build_for_board(
 ) -> Option<()> {
     let asks = board.asks(Path::new(folder), before, c_file, &program_file, after);
     let compiler = &board.compiler;
-    match Command::new(compiler).args(&asks).status() {
-        Ok(status) if status.success() => {
+    // What the compiler says is shown as it is, and read once it ends:
+    // one of the runtime's own `#error` lines means the board's header
+    // lacks a part (decision 91.6).
+    let ran = Command::new(compiler).args(&asks).stdout(std::process::Stdio::inherit()).stderr(std::process::Stdio::piped()).output();
+    if let Ok(ran) = &ran {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(&ran.stderr);
+    }
+    match ran.map(|ran| (ran.status, String::from_utf8_lossy(&ran.stderr).contains(HEADER_LACKS_A_PART))) {
+        Ok((status, _)) if status.success() => {
             println!("Built {program_file} for the board in `{folder}`.");
             if let Some(run) = board.runs(&program_file) {
                 println!("Run it with: {}", board_build::typed(&run));
             }
             Some(())
         }
-        Ok(_) => {
+        Ok((_, header_lacks)) => {
             eprintln!("zeno: `{compiler}` could not build `{c_file}` for the board in `{folder}`. What it said is above.");
             // What the board's file says it lacks is the likely reason,
             // and the board's file says why (86.3, 89.2).
             if !lacked() {
-                eprintln!("      If it names a file of the board, the mistake is in the board's folder. If it names");
-                eprintln!("      `{c_file}`, that is a bug in Zeno, not in your program");
+                if header_lacks {
+                    eprintln!("      The board in `{folder}` has no such part: the error above says what its header would");
+                    eprintln!("      have to give");
+                } else {
+                    eprintln!("      If it names a file of the board, the mistake is in the board's folder. If it names");
+                    eprintln!("      `{c_file}`, that is a bug in Zeno, not in your program");
+                }
             }
             None
         }

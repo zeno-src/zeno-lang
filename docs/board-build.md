@@ -260,6 +260,11 @@ qemu-system-arm -M lm3s6965evb -nographic -semihosting -kernel hello.elf
   thousand if it calls `input` too) and 816 of RAM.
 - **`i2c(0, ...)` is I2C0 and `spi(0, ...)` is SSI0** ([`i2c.md`](i2c.md),
   [`spi.md`](spi.md)).
+- **A pin's edges and a knob go by the interrupt of its port.**
+  `interrupt()` counts a pin's edges ([`interrupts.md`](interrupts.md)),
+  and `encoder(a, b)` follows four knobs at most, each on two pins, at
+  each change of either ([`knob.md`](knob.md), new in 0.30). The code
+  of the knobs is built only in a program that makes one.
 - **`print` goes out of UART0, and the header does it**: the line
   `#define ZENO_BOARD_PRINTS` and four functions (decision 52). A
   warning and the message of an error go to the debugger, and so does
@@ -275,7 +280,7 @@ Its pins, as a program names them:
 | 8 to 15 | PB0 to PB7 | PB2, PB3: I2C0's clock and data once `i2c(0, ...)` is opened. PB5 has no number: 13 is the LED |
 | 16 to 23 | PC0 to PC7 | `pin(23)`, PC7: the display's line for data (high) or a command (low) |
 | 24 to 31 | PD0 to PD7 | `pin(24)`, PD0: the SD card's select. In QEMU it also chooses the display: while it is high, the display listens and the card does not |
-| 32 to 39 | PE0 to PE7 | |
+| 32 to 39 | PE0 to PE7 | PE0 to PE3: the buttons up, down, left and right. [`examples/knob/`](../examples/knob/) has its knob on PE0 and PE1, turned on QEMU with the keys up and down |
 | 40 to 47 | PF0 to PF7 | PF0: the LED |
 | 48 to 55 | PG0 to PG7 | |
 | 13, as `led` | PF0 | the LED: every board has `pin(13)` as its LED, and this one moves it to where the LED is |
@@ -342,7 +347,7 @@ with no floating point of its own.
    ([`board.md`](board.md), and the pages of each part:
    [`inputs.md`](inputs.md), [`serial.md`](serial.md),
    [`analog.md`](analog.md), [`pwm.md`](pwm.md),
-   [`interrupts.md`](interrupts.md)). Name it with `header "board.h"`.
+   [`interrupts.md`](interrupts.md), [`knob.md`](knob.md)). Name it with `header "board.h"`.
    The vendor's own C can be listed under `sources`.
 4. **Say how a program is loaded**, in `run`.
 5. **If the compiler is neither GCC nor Clang**, the C still builds:
@@ -419,6 +424,13 @@ function nobody declared, as gcc 14 does, says the same. It is said
 when the C of the program has that part, which is when the program
 makes such a pin or counts a pin's edges, and only when the build
 stopped.
+
+A part that a header gives with a line of its own (storage, an I2C or
+SPI bus, `restart()`, a watchdog, an encoder) needs no `lacks`: a
+program that uses one on a board whose header lacks it stops at one
+`#error` that names what to write, and the build closes with "The board
+in `<folder>` has no such part: the error above says what its header
+would have to give" (new in 0.30).
 
 A board that prints by itself (`ZENO_BOARD_PRINTS`) has no `printf`
 and no `exit` under the program, and no `snprintf` under a float.

@@ -113,6 +113,7 @@ Each is a `ValueError`:
 | The program | The message |
 |---|---|
 | a pin with no interrupt | `pin 7 of this board cannot count its edges` |
+| a pin that is one of an encoder's two | ``pin 32 is one of an encoder's two pins, so its edges cannot be counted with interrupt( ) too`` |
 | `press.wait()` on a computer, with no edge counted | ``the board says no edge can ever come on pin 2, so the program would wait for ever. On a computer nothing is wired to a pin: drive it with `pin(2)` before the wait`` |
 
 ## On a computer
@@ -172,6 +173,13 @@ Looking at the count and going to sleep is one step there, with the
 interrupts off, so an edge between the two is not slept through. That
 is why the wait belongs to the board. Only a program with an interrupt
 calls these three.
+
+## Two pins that are a knob
+
+Edges counted on one pin say how many changes came, not which way a
+knob was turned. `encoder(a, b)` follows two pins as a rotary encoder,
+at each change of either ([`knob.md`](knob.md), new in 0.30). A pin is
+either an encoder's or counts its own edges, never both.
 
 ## In a built program
 

@@ -277,10 +277,20 @@ fn the_modbus_slave_answers_on_the_emulated_board() {
         .output()
         .expect("zeno runs");
     assert!(done.status.success(), "{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    let warned = board_warnings(&board, &done.stderr);
+    assert!(warned.is_empty(), "the board's own files warn:\n{}", warned.join("\n"));
     let answers = from_hex(ANSWERS);
     let mut qemu = Command::new("qemu-system-arm");
     qemu.args(["-M", "lm3s6965evb", "-nographic", "-semihosting", "-monitor", "none", "-serial", "null", "-serial", "stdio"])
         .arg("-kernel")
         .arg(dir.join("modbus_slave.elf"));
     assert_eq!(answers_of(&mut qemu, &dir, &from_hex(FRAMES), answers.len()), answers);
+}
+
+/// The compiler's warnings about a file of the board in `board`: a
+/// warning there is a fault of the board's files, which another
+/// compiler may call an error. The program's own C is not looked at.
+fn board_warnings(board: &Path, said: &[u8]) -> Vec<String> {
+    let board = board.to_string_lossy();
+    String::from_utf8_lossy(said).lines().filter(|line| line.contains("warning:") && line.starts_with(board.as_ref())).map(str::to_string).collect()
 }

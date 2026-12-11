@@ -2962,6 +2962,12 @@ static double zeno_acos(double x, int line, int col) {
 #define ZENO_LED ((int64_t)13)
 
 #ifdef ZENO_BOARD
+#ifdef ZENO_ENCODER_PIECE
+/* Said to the board's header before it is read: this program makes an
+ * encoder, so the header builds the following of one into what it has
+ * (decision 91). A program with none reads the header as before. */
+#define ZENO_BOARD_FOLLOWS_ENCODERS 1
+#endif /* ZENO_ENCODER_PIECE */
 #include ZENO_BOARD
 #ifdef ZENO_BOARD_CLOCK
 /* A board may give its clock whole (decision 73): `ZENO_BOARD_MICROS`,
@@ -3389,6 +3395,55 @@ static int zeno_board_edges_wait(int pin) {
     return zeno_board_edges(pin);
 }
 #endif /* ZENO_INTERRUPTS */
+#ifdef ZENO_ENCODER_PIECE
+/* The simulated board follows each encoder's two pins as it counts
+ * edges: at each change the program drives, or the bench holds, the
+ * place of the two is read and the step taken (decision 91). */
+#define ZENO_ENCODERS 4
+static int zeno_followed[ZENO_ENCODERS][2];
+static int zeno_followed_place[ZENO_ENCODERS];
+static int zeno_followed_steps[ZENO_ENCODERS];
+static int zeno_followed_count = 0;
+
+/* Where the two pins are, in the order of a turn to the right: both
+ * high, A low, both low, B low. */
+static int zeno_encoder_place(bool a, bool b) {
+    return a ? (b ? 0 : 3) : (b ? 1 : 2);
+}
+
+/* One place on is a step to the right, one back a step to the left;
+ * two places (both pins changed) and none are no step. */
+static int zeno_encoder_step(int before, int now) {
+    int moved = (now - before + 4) % 4;
+    return moved == 1 ? 1 : moved == 3 ? -1 : 0;
+}
+
+static bool zeno_board_encoder(int which, int a, int b) {
+    if (which < 0 || which >= ZENO_ENCODERS) return false;
+    zeno_followed[which][0] = a;
+    zeno_followed[which][1] = b;
+    zeno_followed_place[which] = zeno_encoder_place(zeno_levels[a], zeno_levels[b]);
+    zeno_followed_steps[which] = 0;
+    if (which >= zeno_followed_count) zeno_followed_count = which + 1;
+    return true;
+}
+
+static int zeno_board_encoder_steps(int which) {
+    int steps = zeno_followed_steps[which];
+    zeno_followed_steps[which] = 0;
+    return steps;
+}
+
+/* A pin changed: each encoder it is one of takes its step. */
+static void zeno_encoders_see(int pin) {
+    for (int which = 0; which < zeno_followed_count; which++) {
+        if (zeno_followed[which][0] != pin && zeno_followed[which][1] != pin) continue;
+        int now = zeno_encoder_place(zeno_levels[zeno_followed[which][0]], zeno_levels[zeno_followed[which][1]]);
+        zeno_followed_steps[which] += zeno_encoder_step(zeno_followed_place[which], now);
+        zeno_followed_place[which] = now;
+    }
+}
+#endif /* ZENO_ENCODER_PIECE */
 
 static void zeno_board_write(int pin, bool level) {
     /* A pin that is already there does not move, and shows nothing. */
@@ -3400,6 +3455,9 @@ static void zeno_board_write(int pin, bool level) {
 #ifdef ZENO_INTERRUPTS
     if (zeno_watched[pin] & (level ? 1 : 2)) zeno_edges[pin]++;
 #endif /* ZENO_INTERRUPTS */
+#ifdef ZENO_ENCODER_PIECE
+    zeno_encoders_see(pin);
+#endif /* ZENO_ENCODER_PIECE */
 #ifdef ZENO_BENCH
     return; /* the bench reads the pins: nothing is printed */
 #endif /* ZENO_BENCH */
@@ -3769,12 +3827,108 @@ static int64_t zeno_input_pin(int64_t number, const char *pull, int line, int co
 }
 #endif /* ZENO_INPUT_PINS */
 
+#ifdef ZENO_ENCODER_PIECE
+/* ------------------------------------------------------------ An encoder
+ *
+ * `encoder(a, b)`: the board follows the two input pins as a knob from
+ * now on, starting from no step, and `knob.steps()` takes the steps
+ * since the last look: above 0 when A changed first (to the right),
+ * below when B did; four steps are one whole turn of the two signals
+ * (decision 91). A board's header gives it with the line
+ * `#define ZENO_ENCODERS n`, how many it follows, and
+ * zeno_board_encoder(which, a, b), false if these pins cannot be one,
+ * and zeno_board_encoder_steps(which). The simulated board follows 4.
+ * This piece is written only into a program that makes one. */
+#ifdef ZENO_BOARD
+#ifndef ZENO_ENCODERS
+#error "this program follows a knob with `encoder`, and the board's header does not say how: #define ZENO_ENCODERS and write zeno_board_encoder and zeno_board_encoder_steps (docs/board.md)"
+#define ZENO_ENCODERS 1 /* the one error, and none after it */
+#define zeno_board_encoder(which, a, b) ((void)(which), (void)(a), (void)(b), true)
+#define zeno_board_encoder_steps(which) ((void)(which), 0)
+#endif /* ZENO_ENCODERS */
+#endif /* ZENO_BOARD */
+/* The two pins of each encoder made, A then B, and how many were made. */
+static int64_t zeno_encoder_pins[ZENO_ENCODERS][2];
+static int64_t zeno_encoders_made = 0;
+#ifdef ZENO_INTERRUPTS
+/* The pins that count their edges: such a pin cannot be an encoder's. */
+static bool zeno_counting[ZENO_PINS];
+#endif /* ZENO_INTERRUPTS */
+
+static bool zeno_encoder_has(int64_t pin) {
+    for (int64_t which = 0; which < zeno_encoders_made && which < ZENO_ENCODERS; which++) {
+        if (zeno_encoder_pins[which][0] == pin || zeno_encoder_pins[which][1] == pin) return true;
+    }
+    return false;
+}
+
+static int64_t zeno_encoder(int64_t a, int64_t b, int line, int col) {
+    int64_t which = zeno_encoders_made;
+#ifndef ZENO_MINIMAL
+    if (a == b) {
+        zeno_fail("ValueError", zeno_join(3, "an encoder needs two pins, and pin ", zeno_str_int(a), " is given twice"), line, col);
+    }
+    int64_t pins[2] = {a, b};
+    for (int at = 0; at < 2; at++) {
+        if (zeno_encoder_has(pins[at])) {
+            zeno_fail("ValueError", zeno_join(3, "pin ", zeno_str_int(pins[at]), " is already one of an encoder's two pins"), line, col);
+        }
+#ifdef ZENO_INTERRUPTS
+        if (zeno_counting[pins[at]]) {
+            zeno_fail("ValueError",
+                      zeno_join(3, "pin ", zeno_str_int(pins[at]), " counts its edges with interrupt( ), so it cannot be one of an encoder's two pins"),
+                      line, col);
+        }
+#endif /* ZENO_INTERRUPTS */
+    }
+    if (which == ZENO_ENCODERS) {
+        zeno_fail("ValueError",
+                  zeno_join(3, "this board keeps ", zeno_str_int(ZENO_ENCODERS),
+                            " encoders, and this would be one more. Make each encoder once, outside any loop"),
+                  line, col);
+    }
+    if (!zeno_board_encoder((int)which, (int)a, (int)b)) {
+        zeno_fail("ValueError", zeno_join(5, "pins ", zeno_str_int(a), " and ", zeno_str_int(b), " of this board cannot be an encoder's"), line, col);
+    }
+#else /* ZENO_MINIMAL */
+    zeno_board_encoder((int)which, (int)a, (int)b);
+#endif /* ZENO_MINIMAL */
+    if (which < ZENO_ENCODERS) {
+        zeno_encoder_pins[which][0] = a;
+        zeno_encoder_pins[which][1] = b;
+    }
+    zeno_encoders_made++;
+    return which;
+}
+
+/* `knob.steps()`: one that the board could not follow has none. */
+static int64_t zeno_encoder_steps(int64_t which) {
+    return which < ZENO_ENCODERS ? zeno_board_encoder_steps((int)which) : 0;
+}
+
+/* An encoder as `print` shows it: `Encoder(32, 33)`. */
+static const char *zeno_str_encoder(int64_t which) {
+    int64_t at = which < ZENO_ENCODERS ? which : 0;
+    return zeno_join(5, "Encoder(", zeno_str_int(zeno_encoder_pins[at][0]), ", ", zeno_str_int(zeno_encoder_pins[at][1]), ")");
+}
+
+#endif /* ZENO_ENCODER_PIECE */
 #ifdef ZENO_INTERRUPTS
 /* `button.interrupt(falling)`: the board counts those edges of the pin
  * from now on. The edge comes as the program holds it, the str of its
  * name. */
 static int64_t zeno_interrupt(int64_t pin, const char *edge, int line, int col) {
     int which = strcmp(edge, "rising") == 0 ? 1 : strcmp(edge, "falling") == 0 ? 2 : 3;
+#ifdef ZENO_ENCODER_PIECE
+#ifndef ZENO_MINIMAL
+    if (zeno_encoder_has(pin)) {
+        zeno_fail("ValueError",
+                  zeno_join(3, "pin ", zeno_str_int(pin), " is one of an encoder's two pins, so its edges cannot be counted with interrupt( ) too"),
+                  line, col);
+    }
+#endif /* ZENO_MINIMAL */
+    zeno_counting[pin] = true;
+#endif /* ZENO_ENCODER_PIECE */
 #ifndef ZENO_MINIMAL
     if (!zeno_board_interrupt((int)pin, which)) {
         zeno_fail("ValueError", zeno_join(3, "pin ", zeno_str_int(pin), " of this board cannot count its edges"), line, col);
@@ -5659,6 +5813,9 @@ static void zeno_bench_hold(int64_t pin, bool level, int line, int col) {
 #ifdef ZENO_INTERRUPTS
     if (zeno_watched[pin] & (level ? 1 : 2)) zeno_edges[pin]++;
 #endif /* ZENO_INTERRUPTS */
+#ifdef ZENO_ENCODER_PIECE
+    zeno_encoders_see((int)pin);
+#endif /* ZENO_ENCODER_PIECE */
 }
 
 static bool zeno_bench_level(int64_t pin, int line, int col) {

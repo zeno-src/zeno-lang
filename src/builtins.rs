@@ -975,6 +975,7 @@ pub fn has_method(receiver: &Value, name: &str) -> bool {
         Value::SPI(_) => matches!(name, "transfer" | "write" | "read"),
         Value::Storage(_) => matches!(name, "read" | "write" | "erase"),
         Value::Watchdog => name == "feed",
+        Value::Encoder(..) => name == "steps",
         Value::AnalogPin(_) => name == "voltage" || name == "count",
         Value::PwmPin(_) => name == "duty" || name == "pulse",
         Value::Ticker(..) => matches!(name, "wait" | "ticks" | "restart"),
@@ -1721,6 +1722,13 @@ pub fn call_method(
                 Value::Str(edge) if &**edge == "either" => board::RISING | board::FALLING,
                 other => return wrong_type("interrupt", "`rising`, `falling` or `either`", other, span),
             };
+            if machine.board().is_encoder_pin(*pin) {
+                return raise(
+                    "ValueError",
+                    format!("pin {pin} is one of an encoder's two pins, so its edges cannot be counted with interrupt( ) too"),
+                    span,
+                );
+            }
             machine.board().interrupt(*pin, edge);
             Ok(Value::Interrupt(*pin))
         }
@@ -1737,6 +1745,15 @@ pub fn call_method(
                 "wait" if edges > 0 => Ok(Value::Int(edges)),
                 "wait" => raise("ValueError", no_edge_can_come(*pin), span),
                 _ => fatal(format!("an interrupt has no method `{name}`"), span),
+            }
+        }
+        // `knob.steps()`: the steps since the program last took them,
+        // above 0 to the right (decision 91).
+        Value::Encoder(which, ..) => {
+            arity(name, &args, 0, 0, span)?;
+            match name {
+                "steps" => Ok(Value::Int(machine.board().encoder_steps(*which))),
+                _ => fatal(format!("an encoder has no method `{name}`"), span),
             }
         }
         // `button.is_low()`: what the pin reads now.
@@ -1956,6 +1973,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("ticker", Value::Builtin(Builtin { name: "ticker", call: ticker })),
                 ("restart", Value::Builtin(Builtin { name: "restart", call: restart })),
                 ("watchdog", Value::Builtin(Builtin { name: "watchdog", call: watchdog })),
+                ("encoder", Value::Builtin(Builtin { name: "encoder", call: encoder })),
                 // What library/bench.zeno does to the board (decision 78).
                 ("bench_voltage", Value::Builtin(Builtin { name: "bench_voltage", call: bench_voltage })),
                 ("bench_hold", Value::Builtin(Builtin { name: "bench_hold", call: bench_hold })),
@@ -2818,6 +2836,23 @@ fn ticker(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
             ),
             span,
         ),
+    }
+}
+
+/// `encoder(a, b)`: the board follows the two input pins as a knob from
+/// now on, starting from no step (decision 91).
+fn encoder(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("encoder", &args, 2, 2, span)?;
+    let mut pins = [0; 2];
+    for (at, arg) in args.iter().enumerate() {
+        match arg {
+            Value::InputPin(number) => pins[at] = *number,
+            other => return wrong_type("encoder", "an input pin, such as `input_pin(32, pull_up)`", other, span),
+        }
+    }
+    match machine.board().encoder(pins[0], pins[1]) {
+        Ok(which) => Ok(Value::Encoder(which, pins[0], pins[1])),
+        Err(message) => raise("ValueError", message, span),
     }
 }
 

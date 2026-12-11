@@ -183,8 +183,10 @@ rule ([`serial.md`](serial.md), [`analog.md`](analog.md),
 [`pwm.md`](pwm.md), [`interrupts.md`](interrupts.md), [`storage.md`](storage.md),
 [`i2c.md`](i2c.md), [`spi.md`](spi.md)), and one that calls `restart()`
 one, `zeno_board_restart`, with the line `#define ZENO_BOARD_RESTARTS`
-([below](#starting-again)), and one with a watchdog two, with the line
-`#define ZENO_BOARD_WATCHDOG_LONGEST` ([below](#the-watchdog)). A board
+([below](#starting-again)), one with a watchdog two, with the line
+`#define ZENO_BOARD_WATCHDOG_LONGEST` ([below](#the-watchdog)), and one
+that follows a knob two, with the line `#define ZENO_ENCODERS`
+([below](#a-knob)). A board
 whose header has no analog pin, no PWM pin or no counted edges says so
 in its `zeno.board` (`lacks "analog_pin" "pwm_pin" "interrupt"`), and
 a build that stops for it says that line is why
@@ -419,6 +421,53 @@ error: the program ended here: the watchdog was not fed for 400 ms
 
 A loop that never sleeps, waits or feeds is not caught on a computer.
 Only a chip's watchdog catches that.
+
+## A knob
+
+A rotary encoder is followed by the board itself, at each change of
+either of its two pins, so that a turn made while the program is busy
+is counted, and counted the right way (new in 0.30; decision 91;
+[`knob.md`](knob.md)):
+
+```zeno
+from board import encoder, input_pin, pull_up
+
+let knob = encoder(input_pin(32, pull_up), input_pin(33, pull_up))
+let steps = knob.steps()     # since the last look: above 0 to the right, below to the left
+```
+
+On a board of its own the header does it, with the line that says how
+many encoders it follows and two functions:
+
+```c
+#define ZENO_ENCODERS 4
+static bool zeno_board_encoder(int which, int a, int b);  /* follow pins a and b from now; false if they cannot be one */
+static int zeno_board_encoder_steps(int which);           /* the steps since the last time, and none from now */
+```
+
+`which` counts from 0 in the order the program makes them. The runtime
+has checked the pins already: each is an input pin, each is one
+encoder's, and no pin's edges are counted with `interrupt()` too. A
+header whose encoder shares code with its counted edges builds that
+code only when the runtime says `#define ZENO_BOARD_FOLLOWS_ENCODERS`
+before it reads the header, which it does only in a program that makes
+an encoder. So every other program is the bytes it was.
+
+Only a program with an encoder calls them, so a header without them
+builds every other program, and that program stops at the build with
+one error:
+
+```
+#error "this program follows a knob with `encoder`, and the board's header does not say how: #define ZENO_ENCODERS and write zeno_board_encoder and zeno_board_encoder_steps (docs/board.md)"
+```
+
+`boards/lm3s6965evb` follows 4. Both pins ask on both edges by the
+interrupt of their port, the handler of which answers first and then
+reads both levels; one place on in the order of a turn to the right
+(both high, A low, both low, B low) is +1, one back is -1, and two
+places or none are no step. The chip's quadrature encoder is not used:
+QEMU has none. The simulated board follows 4 the same way, and a
+test turns the knob with `bench.low` and `bench.high`.
 
 ## What `blink` compiles to
 

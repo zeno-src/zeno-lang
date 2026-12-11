@@ -1,0 +1,50 @@
+# The front panel of examples/panel with a knob: a rotary encoder on two
+# pins. A click to the right is the key right, a click to the left the
+# key left. The board follows the knob's two pins itself, so a turn made
+# while a row is drawn is counted, and counted the right way
+# (docs/knob.md).
+#
+#     zeno test examples/knob
+#     zeno build --board boards/lm3s6965evb examples/knob/main.zeno
+#     python3 tools/board.py --only examples/knob      (on QEMU, the knob turned)
+#
+# On QEMU's board the knob is on the pins of the buttons up and down. It
+# prints a line for each look that took a step and one for each click,
+# and waits for ever for the next, as firmware does; on a computer
+# nothing turns a knob.
+import tasks
+import display
+import knob
+import panel
+from board import pin
+from panel.key import Key
+
+let card = pin(24)
+card.on()
+let screen = display.start(0, pin(3), pin(23))
+let small = display.small()
+let big = display.big()
+var turned = 0
+
+# Each look that took a step says so, and four steps are one click.
+function look() {
+    let came = knob.steps()
+    if came == 0 {
+        return
+    }
+    print(f"turned {came}")
+    turned += came
+    while turned >= 4 {
+        turned -= 4
+        print(panel.press(screen, small, big, Key.right))
+    }
+    while turned <= -4 {
+        turned += 4
+        print(panel.press(screen, small, big, Key.left))
+    }
+}
+
+panel.begin(screen, small, big)
+print("ready")
+tasks.every(1 ms, look)
+tasks.run()

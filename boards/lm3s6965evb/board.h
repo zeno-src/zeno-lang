@@ -247,6 +247,54 @@ static void board_uart2_received(void) {
  * step to read and set again. */
 static volatile int board_edges[ZENO_PINS];
 
+/* ---------------------------------------------------------- An encoder
+ *
+ * A knob on two pins, A and B (decision 91). The program's runtime says
+ * ZENO_BOARD_FOLLOWS_ENCODERS before it reads this file when the program
+ * makes one: only then is any of this built, so a program that counts
+ * edges and makes no encoder is the bytes it was. Both pins ask on both
+ * edges; the handler of the port answers first and then reads the two
+ * levels, so a change after the read asks again. Where the two are, in
+ * the order of a turn to the right: both high, A low, both low, B low.
+ * One place on is +1, one back is -1; two places (both changed between
+ * two looks) and none are no step, and the place is the new one either
+ * way. A bounce is a step and its undoing. The chip's QEI is not used:
+ * QEMU has none, so it could not be tried. */
+#define ZENO_ENCODERS 4
+
+#ifdef ZENO_BOARD_FOLLOWS_ENCODERS
+struct board_encoder {
+    uint32_t port[2];
+    uint32_t bit[2];
+    int place;
+    int steps;
+};
+static struct board_encoder board_encoders[ZENO_ENCODERS];
+static int board_encoders_made;
+
+static int board_encoder_place(bool a, bool b) {
+    return a ? (b ? 0 : 3) : (b ? 1 : 2);
+}
+
+static int board_encoder_step(int before, int now) {
+    int moved = (now - before + 4) % 4;
+    return moved == 1 ? 1 : moved == 3 ? -1 : 0;
+}
+
+/* Inside a port's handler, after it has answered: each encoder with a
+ * pin among those that asked takes its step from the levels now. */
+static void board_encoders_see(uint32_t port, uint32_t came) {
+    for (int which = 0; which < board_encoders_made; which++) {
+        struct board_encoder *one = &board_encoders[which];
+        bool asked = (one->port[0] == port && (one->bit[0] & came) != 0u) || (one->port[1] == port && (one->bit[1] & came) != 0u);
+        if (!asked) continue;
+        int now = board_encoder_place(BOARD_PIN_LEVEL(one->port[0], one->bit[0]) != 0u, BOARD_PIN_LEVEL(one->port[1], one->bit[1]) != 0u);
+        one->steps += board_encoder_step(one->place, now);
+        one->place = now;
+    }
+}
+#endif /* ZENO_BOARD_FOLLOWS_ENCODERS */
+
 /* Which pins of the port asked: each is answered first, then counted.
  * Answered after, an edge that came in between would be answered with
  * the rest and never counted. */
@@ -257,6 +305,9 @@ static void board_port_changed(int number) {
     for (int bit = 0; bit < 8; bit++) {
         if (came & (1u << bit)) board_edges[number * 8 + bit]++;
     }
+#ifdef ZENO_BOARD_FOLLOWS_ENCODERS
+    board_encoders_see(port, came);
+#endif /* ZENO_BOARD_FOLLOWS_ENCODERS */
 }
 
 static void board_port_a_changed(void) { board_port_changed(0); }
@@ -358,6 +409,47 @@ static int zeno_board_edges(int pin) {
     __asm__ volatile("cpsie i" ::: "memory");
     return edges;
 }
+
+#ifdef ZENO_BOARD_FOLLOWS_ENCODERS
+/* `encoder(a, b)`: both pins ask on both edges from now on, starting
+ * from no step and the place they are at. As for an edge, the pins may
+ * not ask while they are set, and what they asked before is answered. */
+static bool zeno_board_encoder(int which, int a, int b) {
+    static const uint8_t interrupts[7] = {0, 1, 2, 3, 4, 30, 31};
+    if (which < 0 || which >= ZENO_ENCODERS) return false;
+    struct board_encoder *one = &board_encoders[which];
+    int pins[2] = {a, b};
+    for (int at = 0; at < 2; at++) {
+        uint32_t bit, port = board_pin(pins[at], &bit);
+        BOARD_PIN_ASKS(port) &= ~bit;
+        BOARD_PIN_LEVELS(port) &= ~bit;
+        BOARD_PIN_BOTH(port) |= bit;
+        BOARD_PIN_CLEAR(port) = bit;
+        one->port[at] = port;
+        one->bit[at] = bit;
+    }
+    one->place = board_encoder_place(BOARD_PIN_LEVEL(one->port[0], one->bit[0]) != 0u, BOARD_PIN_LEVEL(one->port[1], one->bit[1]) != 0u);
+    one->steps = 0;
+    if (which >= board_encoders_made) board_encoders_made = which + 1;
+    __asm__ volatile("" : : "r"(board_pin_vectors_low), "r"(board_pin_vectors_high)); /* linked with the encoders */
+    for (int at = 0; at < 2; at++) {
+        int pin = pins[at] == ZENO_LED ? 40 : pins[at];
+        BOARD_PIN_ASKS(one->port[at]) |= one->bit[at];
+        BOARD_INTERRUPT_ON(interrupts[pin / 8]);
+    }
+    return true;
+}
+
+/* The steps since the last time, and none from now, with the
+ * interrupts held off, as the edges are taken. */
+static int zeno_board_encoder_steps(int which) {
+    __asm__ volatile("cpsid i" ::: "memory");
+    int steps = board_encoders[which].steps;
+    board_encoders[which].steps = 0;
+    __asm__ volatile("cpsie i" ::: "memory");
+    return steps;
+}
+#endif /* ZENO_BOARD_FOLLOWS_ENCODERS */
 
 /* The same, once there is at least one: the processor sleeps until an
  * interrupt comes. It sleeps with the interrupts held off, so that an

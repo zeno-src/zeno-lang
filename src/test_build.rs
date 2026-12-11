@@ -727,6 +727,11 @@ mod tests {
                                         assert port.read_byte() == u8(111)\n}\n".to_string(),
                 "ZENO_WATCHDOG_PIECE" => "from board import watchdog\ntest \"fed\" {\n    let dog = watchdog(10 s)\n    dog.feed()\n    \
                                          assert str(dog) == \"Watchdog(10000 ms)\"\n}\n".to_string(),
+                "ZENO_ENCODER_PIECE" => "from board import encoder, input_pin, pin, pull_up\nimport bench\ntest \"a click\" {\n    \
+                                        let knob = encoder(input_pin(32, pull_up), input_pin(33, pull_up))\n    \
+                                        bench.low(32)\n    bench.low(33)\n    bench.high(32)\n    bench.high(33)\n    \
+                                        assert knob.steps() == 4\n    assert knob.steps() == 0\n    \
+                                        assert str(knob) == \"Encoder(32, 33)\"\n}\n".to_string(),
                 "ZENO_RESTART_PIECE" => "from board import restart\ntest \"not reached\" {\n    if 1 > 2 {\n        restart()\n    }\n}\n"
                     .to_string(),
                 "ZENO_LIST_PUT" => "test \"put\" {\n    var xs = [1, 2, 3, 4]\n    xs.put(1, [8, 9])\n    assert xs == [1, 8, 9, 4]\n    \
