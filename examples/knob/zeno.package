@@ -1,0 +1,6 @@
+# The knob turns the first setting of the front panel of examples/panel,
+# which draws with the driver of examples/display.
+package knob
+
+needs panel in "../panel"
+needs display in "../display"

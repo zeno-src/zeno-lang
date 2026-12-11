@@ -1816,6 +1816,7 @@ print(f\"{x} and {p.x}\")
         assert_eq!(offered(&mut server, "from board import i2c\nlet bus = i2c(0, 100 kHz)\nbus.|\n"), "write:2 read:2 write_read:2 answers:2 number:5");
         assert_eq!(offered(&mut server, "from board import spi\nlet bus = spi(0, 1 MHz)\nbus.|\n"), "transfer:2 write:2 read:2 number:5");
         assert_eq!(offered(&mut server, "from board import watchdog\nlet dog = watchdog(400 ms)\ndog.|\n"), "feed:2");
+        assert_eq!(offered(&mut server, "from board import encoder, input_pin\nlet knob = encoder(input_pin(32), input_pin(33))\nknob.|\n"), "steps:2");
         let period = complete(&mut server, "main.zeno", "from board import ticker\nlet beat = ticker(10 ms)\nbeat.|\n").into_iter().find(|item| item.0 == "period");
         assert_eq!(period.map(|item| item.2), Some("a quantity in ms".to_string()));
     }

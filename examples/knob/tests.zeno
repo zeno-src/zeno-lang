@@ -1,0 +1,51 @@
+import bench
+import knob
+
+function right() {
+    bench.low(32)
+    bench.low(33)
+    bench.high(32)
+    bench.high(33)
+}
+
+function left() {
+    bench.low(33)
+    bench.low(32)
+    bench.high(33)
+    bench.high(32)
+}
+
+test "a click looked at after each change" {
+    bench.high(32)
+    bench.high(33)
+    knob.steps()
+    var turned = 0
+    bench.low(32)
+    turned += knob.steps()
+    bench.low(33)
+    turned += knob.steps()
+    bench.high(32)
+    turned += knob.steps()
+    bench.high(33)
+    turned += knob.steps()
+    assert turned == 4
+}
+
+test "three clicks right while the program is away" {
+    bench.high(32)
+    bench.high(33)
+    knob.steps()
+    right()
+    right()
+    right()
+    assert knob.steps() == 12
+}
+
+test "two clicks left while the program is away" {
+    bench.high(32)
+    bench.high(33)
+    knob.steps()
+    left()
+    left()
+    assert knob.steps() == -8
+}

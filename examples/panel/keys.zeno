@@ -5,14 +5,7 @@
 # button held down gives its press again and again after half a second.
 import time
 from board import falling, input_pin, pull_up
-
-enum Key {
-    up
-    down
-    left
-    right
-    select
-}
+from key import Key
 
 class Button {
     key: Key

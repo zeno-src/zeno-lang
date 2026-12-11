@@ -1028,9 +1028,10 @@ print(\"still\")
                 || path.with_extension("stdin").exists()
                 || path.with_extension("args").exists()
                 // A board's loop, which never ends (`blink.zeno`), and the
-                // panel's, which waits for its next key.
+                // panel's and the knob's, which wait for the next key or turn.
                 || (source.contains("\nwhile true {") && !source.contains("break"))
-                || path.ends_with("panel/main.zeno");
+                || path.ends_with("panel/main.zeno")
+                || path.ends_with("knob/main.zeno");
             let Some(entries) = entries_of(&source) else { continue };
             if reads {
                 continue;

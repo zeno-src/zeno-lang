@@ -59,6 +59,9 @@ pub enum Value {
     /// The edges of an input pin, counted by the board, by the pin's
     /// number: `button.interrupt(falling)`
     Interrupt(i64),
+    /// A knob on two input pins, followed by the board: which of the
+    /// board's encoders it is, and its pins A and B: `encoder(a, b)`
+    Encoder(i64, i64, i64),
     /// A beat the program keeps time by, `ticker(10 ms)`: which ticker
     /// of the board it is, and its period in milliseconds
     Ticker(i64, f64),
@@ -1007,6 +1010,7 @@ impl Value {
             Value::PwmPin(_) => "a PWM pin".to_string(),
             Value::Ticker(..) => "a ticker".to_string(),
             Value::Interrupt(_) => "an interrupt".to_string(),
+            Value::Encoder(..) => "an encoder".to_string(),
             Value::Element(..) => "an element".to_string(),
             Value::Event(_) => "an Event".to_string(),
             Value::Timer(_) => "a Timer".to_string(),
@@ -1177,6 +1181,7 @@ fn equal_other(a: &Value, b: &Value) -> bool {
         (PwmPin(a), PwmPin(b)) => a == b,
         (Ticker(a, _), Ticker(b, _)) => a == b,
         (Interrupt(a), Interrupt(b)) => a == b,
+        (Encoder(a, ..), Encoder(b, ..)) => a == b,
         // Two elements are equal when they are one element of the page.
         (Element(a, _), Element(b, _)) => a == b,
         // An event is equal only to itself.
@@ -1270,6 +1275,7 @@ impl fmt::Display for Value {
             Value::AnalogPin(number) => write!(f, "AnalogPin({number})"),
             Value::PwmPin(number) => write!(f, "PwmPin({number})"),
             Value::Interrupt(number) => write!(f, "Interrupt({number})"),
+            Value::Encoder(_, a, b) => write!(f, "Encoder({a}, {b})"),
             Value::Ticker(_, period) => write!(f, "Ticker({})", Value::Quantity(*period, Rc::from("ms"))),
             Value::Element(_, name) => write!(f, "Element({name})"),
             Value::Event(event) => write!(f, "Event({})", event.kind),

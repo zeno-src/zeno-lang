@@ -3,7 +3,7 @@
 # change it, select keeps all three in the board's storage.
 import display
 from board import storage
-from keys import Key
+from key import Key
 
 class Setting {
     name: str

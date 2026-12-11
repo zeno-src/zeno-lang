@@ -57,6 +57,11 @@ over QMP (`input-send-event`; select is the key `ctrl`). Each press
 waits for the line the last one printed. Seven presses, then the screen
 is held to examples/panel/screen.expected; and two keys at once.
 
+There too the knob (examples/knob/) is turned on QEMU's keys up and down,
+its two pins: three clicks right and two left, a change at a time, each
+once the program has said the step it took, as fast as QEMU goes and at
+the chip's speed; then the screen is held to examples/knob/screen.expected.
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -163,12 +168,14 @@ def on_board(binary, program):
 DISPLAY = targets.REPO / "examples" / "display"
 
 
-def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None):
+def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None, heard=None):
     """Run a program built for lm3s6965evb on QEMU, with these `devices`
     (more words for QEMU), until it prints `until`; QMP is at hand the
     whole time. `each_line(ask, count)` is called as each line comes, and
     `at_end(ask)` once `until` is printed, with QEMU still running; what
-    it gives is given back. (what at_end gave, printed, what went wrong)."""
+    it gives is given back. Each line is added to `heard`, when given,
+    before `each_line` hears of it. (what at_end gave, printed, what went
+    wrong)."""
     sock = scratch / "qmp.sock"
     if sock.exists():
         sock.unlink()
@@ -227,6 +234,8 @@ def qemu_until(binary, scratch, devices, until, each_line=None, at_end=None):
                 printed += more
                 while each_line is not None and seen < printed.count(b"\n"):
                     seen += 1
+                    if heard is not None:
+                        heard.append(printed.split(b"\n")[seen - 1].decode(errors="replace").strip("\r"))
                     each_line(ask, seen)
             else:
                 time.sleep(0.05)
@@ -922,6 +931,81 @@ def panel_check(scratch):
     return None
 
 
+KNOB = targets.REPO / "examples" / "knob"
+# A click of the knob, as QEMU's keys up (the knob's A) and down (its B):
+# to the right A goes low before B and comes back first; to the left B
+# leads. Four changes, a step each.
+KNOB_CLICKS = {"right": [("up", True), ("down", True), ("up", False), ("down", False)],
+               "left": [("down", True), ("up", True), ("down", False), ("up", False)]}
+# Three clicks to the right, then two to the left: the first setting goes
+# up three tenths and back two. The program says each step it takes, and
+# each change waits for that line: two changes that reached QEMU with
+# nothing between could be one change to the board, which is no step.
+KNOB_TURNS = ["right", "right", "right", "left", "left"]
+KNOB_WANTED = (["ready"]
+               + sum((["turned 1"] * 4 + [shown] for shown in ("U 12.6 V", "U 12.7 V", "U 12.8 V")), [])
+               + sum((["turned -1"] * 4 + [shown] for shown in ("U 12.7 V", "U 12.6 V")), []))
+
+
+def knob_run(binary, scratch, devices, picture):
+    """examples/knob on QEMU, turned a change at a time: (what at_end gave, printed, what went wrong)."""
+    changes = [change for turn in KNOB_TURNS for change in KNOB_CLICKS[turn]]
+    lines = []
+
+    def keys(ask, *pressed):
+        ask("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": name}}}
+                                        for name, down in pressed])
+
+    def each_line(ask, count):
+        if count == 0:
+            return
+        line = lines[count - 1]
+        if line == "ready":
+            # QEMU's button lines read low until a button is first let
+            # go, and a real knob's read high. The two are pressed and
+            # let go together, each pair in one message: the board sees
+            # both lines change at once, which is no step, and its knob
+            # is then where a real one starts. The other three buttons
+            # are let go as for the panel.
+            keys(ask, ("up", True), ("down", True))
+            keys(ask, ("up", False), ("down", False))
+            for name in ("left", "right", "ctrl"):
+                keys(ask, (name, True))
+                keys(ask, (name, False))
+        if (line == "ready" or line.startswith("turned")) and changes:
+            name, down = changes.pop(0)
+            keys(ask, (name, down))
+
+    until = "\n".join(KNOB_WANTED) + "\n"
+    return qemu_until(binary, scratch, devices, until, each_line=each_line, heard=lines,
+                      at_end=lambda ask: ask("screendump", filename=str(picture)))
+
+
+def knob_check(scratch):
+    """examples/knob on lm3s6965evb, the knob turned: None, or what is wrong."""
+    program = targets.Program("examples/knob", KNOB, "main.zeno")
+    binary, said = built(program, scratch / "knob", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    picture = scratch / "knob.ppm"
+    # As fast as QEMU goes, and at about the chip's speed.
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+        answer, printed, why = knob_run(binary, scratch, devices, picture)
+        if why:
+            return f"{speed}: {why}; it printed:\n{printed}"
+        if printed.split("\n")[:len(KNOB_WANTED)] != KNOB_WANTED:
+            return f"{speed}: it should print:\n" + "\n".join(KNOB_WANTED) + "\nit printed:\n" + printed
+        if answer is None or "error" in answer:
+            return f"QEMU gave no picture of the panel: {answer}"
+        rows, why = screen_of(picture)
+        if rows is None:
+            return why
+        for number, (row, want) in enumerate(zip(rows, (KNOB / "screen.expected").read_text().split())):
+            if row != want:
+                return f"row {number} of the knob's screen differs:\n  drawn  {row}\n  wanted {want}"
+    return None
+
+
 GUARD = targets.REPO / "examples" / "guard"
 # What examples/guard prints in its four lives (decision 88.4), with the
 # reports of its work left out: two begun in order, two by the watchdog.
@@ -1330,6 +1414,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the panel of examples/panel\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/knob"):
+        why = knob_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the knob: examples/knob takes three clicks right and two left on QEMU's keys up and down, a step a change, and its screen is screen.expected")
+        else:
+            failed_any = True
+            print("\n  FAILED the knob of examples/knob\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
     if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")

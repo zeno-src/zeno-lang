@@ -27,10 +27,21 @@ fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
     root
 }
 
+/// The compiler's warnings about a file of the board in `board`: a
+/// warning there is a fault of the board's files, which another
+/// compiler may call an error. The program's own C is not looked at.
+fn board_warnings(board: &str, said: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(said).lines().filter(|line| line.contains("warning:") && line.starts_with(board)).map(str::to_string).collect()
+}
+
 /// `zeno` with these words, in this folder: whether it ended well, and
 /// what it printed and said.
 fn zeno(dir: &Path, words: &[&str]) -> (bool, String) {
     let done = Command::new(ZENO).args(words).current_dir(dir).output().expect("zeno runs");
+    if done.status.success() && words.len() > 2 && words[0] == "build" && words[1] == "--board" {
+        let warned = board_warnings(words[2], &done.stderr);
+        assert!(warned.is_empty(), "the board's own files warn:\n{}", warned.join("\n"));
+    }
     (done.status.success(), format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)))
 }
 
@@ -311,6 +322,51 @@ fn a_board_says_which_part_it_lacks_when_the_build_stops() {
                 assert!(!ok && built.contains("this board has nothing under `files`, which is why the build stopped: line "), "{built}");
                 assert!(!built.contains("a bug in Zeno") && built.matches("which is why the build stopped").count() == 1, "{built}");
             }
+        }
+    }
+}
+
+/// A board whose header lacks a part the program uses stops at the one
+/// `#error` of the runtime that names what to write, and the build says
+/// the board has no such part, not "a bug in Zeno" (decision 90.6):
+/// storage, an I2C bus, an SPI bus, `restart()`, a watchdog and an
+/// encoder, on a copy of the UNO Q, whose header has none of them, with
+/// gcc 13's rule and gcc 14's.
+#[test]
+fn a_header_that_lacks_a_part_is_not_a_bug_in_zeno() {
+    if Command::new("arm-none-eabi-gcc").arg("--version").output().is_err() {
+        return;
+    }
+    let cases = [
+        ("storage.zeno", "from board import storage\nlet kept = storage(4)\nprint(kept.read(0, 4))\n", "keeps bytes with `storage`"),
+        ("i2c.zeno", "from board import i2c\nlet bus = i2c(0, 100 kHz)\nprint(bus.answers(0x48))\n", "uses an I2C bus"),
+        ("spi.zeno", "from board import spi\nlet bus = spi(0, 1 MHz)\nprint(bus.transfer([1, 2]))\n", "uses an SPI bus"),
+        ("restart.zeno", "from board import restart\nprint(\"again\")\nrestart()\n", "calls `restart()`"),
+        ("watchdog.zeno", "from board import watchdog\nlet dog = watchdog(400 ms)\ndog.feed()\n", "starts a watchdog"),
+        ("encoder.zeno", "from board import encoder, input_pin\nlet knob = encoder(input_pin(2), input_pin(3))\nprint(knob.steps())\n", "follows a knob with `encoder`"),
+    ];
+    let dir = folder("header-lacks", &cases.map(|(file, source, _)| (file, source)));
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards").join("arduino-uno-q");
+    for strict in [false, true] {
+        let copy = dir.join(format!("uno-q-{strict}"));
+        fs::create_dir_all(&copy).expect("a folder");
+        for entry in fs::read_dir(&board).expect("the board's folder").flatten() {
+            fs::copy(entry.path(), copy.join(entry.file_name())).expect("a file copied");
+        }
+        if strict {
+            let file = copy.join("zeno.board");
+            let text = fs::read_to_string(&file).expect("zeno.board") + "flags \"-Werror=implicit-function-declaration\"\n";
+            fs::write(&file, text).expect("zeno.board written");
+        }
+        let copy = copy.to_string_lossy().into_owned();
+        for (file, _, what) in cases {
+            let (ok, built) = zeno(&dir, &["build", "--board", &copy, file]);
+            assert!(!ok && built.contains(&format!("this program {what}, and the board's header does not say ")), "{strict} {file}: {built}");
+            assert_eq!(built.matches("error:").count(), 1, "{strict} {file}: {built}");
+            assert!(built.contains(&format!("The board in `{copy}` has no such part: the error above says what its header would\n      have to give\n")), "{strict} {file}: {built}");
+            assert!(!built.contains("a bug in Zeno"), "{strict} {file}: {built}");
+            let (ok, checked) = zeno(&dir, &["check", "--board", &copy, file]);
+            assert!(ok && checked == "No errors found.\n", "{file}: {checked}");
         }
     }
 }

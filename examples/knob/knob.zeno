@@ -1,0 +1,13 @@
+# A knob: a rotary encoder on two pins, A and B. Turning it right, A
+# changes before B; turning it left, B changes before A. Four changes
+# make one click. The board follows the two pins itself, at each change,
+# so a turn made while the program draws is counted, and counted the
+# right way.
+from board import encoder, input_pin, pull_up
+
+let turns = encoder(input_pin(32, pull_up), input_pin(33, pull_up))
+
+# Steps since the last look: above 0 to the right, below to the left.
+function steps() -> int {
+    return turns.steps()
+}

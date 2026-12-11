@@ -192,6 +192,39 @@ pub const FALLING: u8 = 2;
 /// (decision 49.5).
 pub const TICKERS: usize = 16;
 
+/// How many encoders the simulated board follows (decision 90).
+pub const ENCODERS: usize = 4;
+
+/// Where an encoder's two pins are, in the order of a turn to the
+/// right: both high, A low, both low, B low (decision 90).
+pub fn encoder_place(a: bool, b: bool) -> u8 {
+    match (a, b) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+        (true, false) => 3,
+    }
+}
+
+/// The step from one place to the next: one on is +1, one back is -1;
+/// both pins changed (two places) and nothing changed are no step.
+pub fn encoder_step(before: u8, now: u8) -> i64 {
+    match (now + 4 - before) % 4 {
+        1 => 1,
+        3 => -1,
+        _ => 0,
+    }
+}
+
+/// An encoder the board follows: its pins A and B, where they were at
+/// the last change, and the steps since the program last took them.
+struct Followed {
+    a: i64,
+    b: i64,
+    place: u8,
+    steps: i64,
+}
+
 /// The pin the LED is on. 13 is where an Arduino Uno has its LED, which
 /// makes it the number most people have already met.
 pub const LED: i64 = 13;
@@ -224,6 +257,9 @@ pub struct Board {
     /// What each I2C bus, then each SPI bus, was last opened as: the bus
     /// value, which holds its speed and mode (decision 84.2).
     buses: [[Option<i64>; 4]; 2],
+    /// The encoders the program made, in the order it made them
+    /// (decision 90).
+    encoders: Vec<Followed>,
 }
 
 /// The bytes of the simulated board's storage, 255 where nothing was
@@ -236,7 +272,7 @@ struct Kept {
 
 impl Board {
     pub fn new() -> Board {
-        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], storage: None, rises: [0; PINS as usize], buses: [[None; 4]; 2] }
+        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], storage: None, rises: [0; PINS as usize], buses: [[None; 4]; 2], encoders: Vec::new() }
     }
 
     /// `spi(0, 1 MHz)` opens the bus as the value says, and that is no
@@ -298,6 +334,55 @@ impl Board {
     pub fn interrupt(&mut self, pin: i64, edge: u8) {
         self.watched[pin as usize] = edge;
         self.edges[pin as usize] = 0;
+    }
+
+    /// Is the pin one of an encoder's two pins?
+    pub fn is_encoder_pin(&self, pin: i64) -> bool {
+        self.encoders.iter().any(|one| one.a == pin || one.b == pin)
+    }
+
+    /// Does the pin count its edges with `interrupt( )`?
+    pub fn counts_edges(&self, pin: i64) -> bool {
+        self.watched[pin as usize] != 0
+    }
+
+    /// Follow these two pins as an encoder from now on, starting from
+    /// no step: which of the board's encoders it is, or what is wrong
+    /// with it, for a ValueError (decision 90).
+    pub fn encoder(&mut self, a: i64, b: i64) -> Result<i64, String> {
+        if a == b {
+            return Err(format!("an encoder needs two pins, and pin {a} is given twice"));
+        }
+        for pin in [a, b] {
+            if self.is_encoder_pin(pin) {
+                return Err(format!("pin {pin} is already one of an encoder's two pins"));
+            }
+            if self.counts_edges(pin) {
+                return Err(format!("pin {pin} counts its edges with interrupt( ), so it cannot be one of an encoder's two pins"));
+            }
+        }
+        if self.encoders.len() == ENCODERS {
+            return Err(format!("this board keeps {ENCODERS} encoders, and this would be one more. Make each encoder once, outside any loop"));
+        }
+        let place = encoder_place(self.levels[a as usize], self.levels[b as usize]);
+        self.encoders.push(Followed { a, b, place, steps: 0 });
+        Ok(self.encoders.len() as i64 - 1)
+    }
+
+    /// The steps of the encoder since this was last asked: taken, so
+    /// the count starts again from none.
+    pub fn encoder_steps(&mut self, which: i64) -> i64 {
+        self.encoders.get_mut(which as usize).map_or(0, |one| std::mem::take(&mut one.steps))
+    }
+
+    /// A pin changed: each encoder it is one of takes its step.
+    fn encoders_see(&mut self, pin: i64) {
+        let levels = &self.levels;
+        for one in self.encoders.iter_mut().filter(|one| one.a == pin || one.b == pin) {
+            let now = encoder_place(levels[one.a as usize], levels[one.b as usize]);
+            one.steps += encoder_step(one.place, now);
+            one.place = now;
+        }
     }
 
     /// The edges counted on the pin since this was last asked. They are
@@ -493,6 +578,7 @@ impl Board {
         if self.watched[pin as usize] & (if level { RISING } else { FALLING }) != 0 {
             self.edges[pin as usize] += 1;
         }
+        self.encoders_see(pin);
     }
 
     /// The share of the time the pin's PWM signal is on, or `None` for
@@ -535,6 +621,7 @@ impl Board {
         if self.watched[pin as usize] & (if level { RISING } else { FALLING }) != 0 {
             self.edges[pin as usize] += 1;
         }
+        self.encoders_see(pin);
         // With a bench nothing is printed: the bench reads the pins
         // (decision 78.3).
         (!bench_on()).then(|| format!("{} {}", name(pin), if level { "on" } else { "off" }))

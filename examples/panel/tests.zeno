@@ -3,7 +3,7 @@ import display
 import keys
 import panel
 from board import pin
-from keys import Key
+from key import Key
 
 let screen = display.start(0, pin(3), pin(23))
 let small = display.small()
