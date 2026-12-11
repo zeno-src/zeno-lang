@@ -49,7 +49,7 @@ found." or "No errors found."). It needs no compiler for the board, so
 an editor or a machine with no ARM tools can check a program for a
 board as the board's build will (new in 0.26). What only the compiler
 finds it does not say: the size of flash and RAM, a library of C the
-board lacks, and a module the board's file says it lacks.
+board lacks, and what the board's file says it lacks.
 
 ## A board is a folder
 
@@ -88,7 +88,7 @@ run "qemu-system-arm" "-M" "lm3s6965evb" "-nographic" "-semihosting" "-kernel"
 | `link "..."` | What the compiler is told only when it links | any number of lines |
 | `run "..." "..."` | The command that runs a built program, or loads it onto the board | once at most |
 | `about "..."` | Which board this is, in one line | once at most |
-| `lacks "files"` | Modules of Zeno's library the board has nothing for: when the link stops, the build says it is this line | any number of lines |
+| `lacks "files" "analog_pin"` | What the board has nothing for: modules of Zeno's library, and `analog_pin`, `pwm_pin` or `interrupt` of `board`. When the build stops, it says it is this line | any number of lines |
 
 Each word in quotes is one word of the command, so a path with a
 space in it needs nothing special. A file (`header`, `sources`,
@@ -393,17 +393,32 @@ linker when the program calls `files`, and the build used to say that
 was a bug in Zeno. Its `zeno.board` says so instead:
 
 ```text
-lacks "files"
+lacks "files" "analog_pin" "pwm_pin"
 ```
 
-and when the link stops and the program imports `files`, the build
+and when the build stops and the program imports `files`, the build
 says, after the linker's words: "this board has nothing under `files`,
-which is why the link stopped: line 39 of
+which is why the build stopped: line 40 of
 `boards/lm3s6965evb/zeno.board` says the board lacks it". A program
 that imports `files` and never calls it, or calls it only in a function
 nothing calls, builds and runs as before: the linker drops what is
 never reached. Only the linker knows which it is, so nothing is said
 before it, and `zeno check --board` says nothing of it.
+
+The same line names the parts of `board` that a board's header has no
+functions for (new in 0.29): `analog_pin`, `pwm_pin` and `interrupt`
+(a pin's counted edges, [`interrupts.md`](interrupts.md)). The header
+of `boards/lm3s6965evb` has no analog pin and no PWM pin, so a program
+that makes one stops at the C compiler or the linker, and the build
+says, after their words: "this board has no analog pin, which is why
+the build stopped: line 40 of `boards/lm3s6965evb/zeno.board` says the
+board lacks `analog_pin`", at the line that imports it from `board`.
+For `pwm_pin` it says "this board has no PWM pin", and for `interrupt`
+"this board cannot count a pin's edges". A C compiler that stops at a
+function nobody declared, as gcc 14 does, says the same. It is said
+when the C of the program has that part, which is when the program
+makes such a pin or counts a pin's edges, and only when the build
+stopped.
 
 A board that prints by itself (`ZENO_BOARD_PRINTS`) has no `printf`
 and no `exit` under the program, and no `snprintf` under a float.
@@ -439,6 +454,12 @@ with decimals, `f"{x:.2f}"` of 1e308, is 312 of them.
   a real one does not). A number with a fraction may differ after its
   fifteenth digit, because `cosh` and its like come from another C
   library on the board.
+- `tools/board.py` also holds the examples that need a device of QEMU's
+  board: on `lm3s6965evb` it reads the display back, plays a meter and
+  a sender on UART1, and presses the five buttons of
+  [`examples/panel/`](../examples/panel/) over QMP, a press once the
+  line of the last has come ([`panel.md`](panel.md)). On both boards it
+  holds the clock to never going back.
 - The workflow `board` runs all of it on a push that changes the C
   backend, the runtime or a board.
 

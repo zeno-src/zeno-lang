@@ -35,6 +35,11 @@ script "link.ld"
 # The start is startup.c, not the one that comes with the compiler.
 link "-nostartfiles" "-Wl,--gc-sections"
 
+# board.h has no analog pin, no PWM pin and no counted edges yet. A
+# program that calls one of them stops at the C compiler or the linker,
+# and the build says it is this line, not a bug in Zeno.
+lacks "analog_pin" "pwm_pin" "interrupt"
+
 # Writing the program into the chip and starting it. This is the
 # OpenOCD that comes on the board's Linux side, so the command is typed
 # there (in `adb shell`, over ssh, or in the board's own terminal).

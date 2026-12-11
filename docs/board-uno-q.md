@@ -44,7 +44,12 @@ The six colours of the two RGB LEDs are pins 122 to 127 (LED 3 red,
 green, blue, then LED 4), each lit by a low pin: as plain pins,
 `off()` lights them. Pins 13 and 14 (PA13, PA14) are the wires the
 Linux side programs the chip through: a program leaves them alone.
-There are no analog pins, PWM or pin interrupts on this board yet.
+There are no analog pins, PWM or counted edges on this board yet. Its
+`zeno.board` says so (`lacks "analog_pin" "pwm_pin" "interrupt"`), so a
+program that makes such a pin, or counts a pin's edges, stops at the C
+compiler or the linker, and the build says which line of `zeno.board`
+is why, as in `this board cannot count a pin's edges, which is why the
+build stopped`.
 
 What the lm3s6965evb board has since and this board does not have yet:
 its header has no lines for the storage, an I2C bus, an SPI bus,

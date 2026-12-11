@@ -1,0 +1,35 @@
+# The front panel of a supply on the LM3S6965 evaluation board: three
+# settings on its display, changed with its five buttons. Up and down
+# choose a setting, left and right change it, select keeps all three in
+# the board's storage. The buttons are looked at every 10 ms, and the
+# board counts their edges in between, so a press that comes and goes
+# while a row is drawn is not lost (docs/panel.md).
+#
+#     zeno test examples/panel
+#     zeno build --board boards/lm3s6965evb examples/panel/main.zeno
+#     python3 tools/board.py --only examples/panel      (on QEMU, its buttons pressed)
+#
+# It prints a line for each key and waits for ever for the next, as
+# firmware does; on a computer nothing presses a button.
+import tasks
+import display
+import keys
+import panel
+from board import pin
+
+let card = pin(24)
+card.on()
+let screen = display.start(0, pin(3), pin(23))
+let small = display.small()
+let big = display.big()
+
+function look() {
+    for key in keys.pressed() {
+        print(panel.press(screen, small, big, key))
+    }
+}
+
+panel.begin(screen, small, big)
+print("ready")
+tasks.every(10 ms, look)
+tasks.run()

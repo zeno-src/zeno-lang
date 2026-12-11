@@ -51,4 +51,4 @@ the count has binary digits, and so does `place`.
   with one, gives items in no promised order. `has` never finds `nan`.
   Keep `nan` out, or test for it (`x != x`) before putting it in.
 
-The decisions are chapter 89 of [`decisions.md`](decisions.md).
+The decisions are chapter 90 of [`decisions.md`](decisions.md).

@@ -59,11 +59,16 @@ pub struct Board {
     /// `run ...`: the command that runs a built program, or loads it
     /// onto the board. `zeno build` shows it and does not run it.
     pub run: Vec<String>,
-    /// `lacks "files"`: modules of Zeno's library the board has nothing
-    /// under, each with the line that says so. A build for the board
-    /// refuses them at their import (decision 86.3).
+    /// `lacks "files" "analog_pin"`: modules of Zeno's library and parts
+    /// of `board` the board has nothing under, each with the line that
+    /// says so. When the board's build stops, the build says which
+    /// (decisions 86.3, 89.2).
     pub lacks: Vec<(String, usize)>,
 }
+
+/// The parts of `board` a board's file can say it lacks, by the names a
+/// program writes (decision 89.2).
+pub const BOARD_PARTS: &[&str] = &["analog_pin", "pwm_pin", "interrupt"];
 
 const LINES: &str = "A line of `zeno.board` is one of:\n    \
     about \"which board this is, in one line\"\n    \
@@ -74,7 +79,7 @@ const LINES: &str = "A line of `zeno.board` is one of:\n    \
     script \"link.ld\"                   (the linker script)\n    \
     link \"-nostartfiles\"               (what the compiler is told when it links)\n    \
     run \"qemu-system-arm\" \"-kernel\"    (the command that runs or loads a built program)\n    \
-    lacks \"files\"                      (modules of Zeno's library the board has nothing for)\n\
+    lacks \"files\" \"analog_pin\"         (what the board has nothing under: modules, or analog_pin, pwm_pin, interrupt)\n\
     Each word in quotes is one word of the command. A file is named as it is in the board's folder";
 
 /// Read a `zeno.board`. The words are split by Zeno's own lexer, as a
@@ -125,10 +130,10 @@ pub fn parse(source: &str) -> Result<Board, Vec<Error>> {
             }
             "flags" => Ok(board.flags.extend(words)),
             "sources" => Ok(board.sources.extend(words)),
-            "lacks" => match words.iter().find(|module| !crate::builtins::comes_with_zeno(module)) {
-                Some(module) => Err(format!(
-                    "`lacks` names modules of Zeno's library that the board has nothing for, as in `lacks \"files\"`, \
-                     and `{module}` is not one"
+            "lacks" => match words.iter().find(|word| !crate::builtins::comes_with_zeno(word) && !BOARD_PARTS.contains(&word.as_str())) {
+                Some(word) => Err(format!(
+                    "`lacks` names modules of Zeno's library, or `analog_pin`, `pwm_pin` and `interrupt` of `board`, that \
+                     the board has nothing for, as in `lacks \"files\" \"analog_pin\"`, and `{word}` is not one"
                 )),
                 None => Ok(board.lacks.extend(words.into_iter().map(|module| (module, span.line)))),
             },
@@ -324,6 +329,7 @@ run \"qemu-system-arm\" \"-M\" \"lm3s6965evb\" \"-kernel\"
         assert!(mistake("compiler \"cc\"\nrun \"a\"\nrun \"b\"\n").contains("says `run` once"));
         assert!(mistake("compiler \"cc\"\n\"flags\"\n").contains("this is not a line of a `zeno.board`"));
         assert!(mistake("compiler \"cc\"\nlacks \"files\" \"disk\"\n").contains("`disk` is not one"));
+        assert!(mistake("compiler \"cc\"\nlacks \"analog_pin\" \"adc\"\n").contains("`adc` is not one"));
         assert!(mistake("compiler \"cc\"\nlacks\n").contains("`lacks` is followed by one or more words in quotes"));
     }
 
@@ -332,6 +338,9 @@ run \"qemu-system-arm\" \"-M\" \"lm3s6965evb\" \"-kernel\"
     fn a_board_says_which_modules_it_lacks() {
         let board = parse("compiler \"cc\"\n# none\nlacks \"files\"\nlacks \"json\" \"random\"\n").expect("a board");
         assert_eq!(board.lacks, vec![("files".to_string(), 3), ("json".to_string(), 4), ("random".to_string(), 4)]);
+        let board = parse("compiler \"cc\"\nlacks \"files\" \"analog_pin\" \"pwm_pin\" \"interrupt\"\n").expect("a board");
+        let words: Vec<&str> = board.lacks.iter().map(|(word, _)| word.as_str()).collect();
+        assert_eq!(words, ["files", "analog_pin", "pwm_pin", "interrupt"]);
         assert!(parse("compiler \"cc\"\n").expect("a board").lacks.is_empty());
     }
 }

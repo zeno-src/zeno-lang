@@ -593,6 +593,31 @@ mod tests {
         );
     }
 
+    /// `[]` beside a list in an `assert` (decision 89.3): taken in either
+    /// order, with `==` and `!=`, for lists of int, str and an enum, and a
+    /// failed one shows `[]` as `zeno test` does. The other side is made
+    /// by a function, so with no collector both are given back.
+    #[test]
+    fn an_empty_list_is_compared_in_an_assert() {
+        same_every_way(
+            "empty",
+            "enum Key {\n    up\n    down\n    select\n}\n\
+             function keys(any: bool) -> list[Key] {\n    if any {\n        return [Key.up, Key.select]\n    }\n    return []\n}\n\
+             function ints(any: bool) -> list[int] {\n    if any {\n        return [1, 2]\n    }\n    return []\n}\n\
+             function names(any: bool) -> list[str] {\n    if any {\n        return [\"a\"]\n    }\n    return []\n}\n\
+             test \"held\" {\n    assert keys(false) == []\n    assert [] == ints(false)\n    assert names(true) != []\n    \
+             assert [] != keys(true)\n    assert ints(false) == [] and [] == names(false)\n}\n\
+             test \"keys\" {\n    assert [] == keys(true)\n}\n\
+             test \"ints\" {\n    assert ints(true) == []\n}\n\
+             test \"names\" {\n    assert [] == names(true)\n}\n\
+             test \"not\" {\n    assert keys(false) != []\n}\n\
+             test \"not either\" {\n    assert [] != ints(false)\n}\n",
+            EVERY_BUILD,
+        );
+        let printed = interpreted("enum Key {\n    up\n    select\n}\ntest \"keys\" {\n    assert [] == [Key.up, Key.select]\n}\n");
+        assert!(printed.contains("The left of `==` is [], and the right is [up, select]"), "{printed}");
+    }
+
     /// Tables (decision 83): read where they are kept, a field, a
     /// parameter, a result, a `let`, given to a built-in, to a packed
     /// class and to a bus of the bench, in every build. With no collector

@@ -82,6 +82,19 @@ use crate::units;
 /// Here the program is in a second file, of IR, so the word has to go.
 /// Only a `static` at the start of a line is removed, which is one that
 /// stands outside any function.
+/// A side of a comparison in an `assert` that is written `[]` takes the
+/// kind of the other side when that is a list, as in `emit_c` (decision
+/// 89.3).
+fn nothing_beside(val: Val, written: &Expr, other: &Kind) -> Val {
+    let untyped = matches!(&val.kind, Kind::List(item) if matches!(**item, Kind::None | Kind::Other(_)));
+    match (&written.kind, other) {
+        (ExprKind::List(items), Kind::List(item)) if items.is_empty() && untyped && !matches!(**item, Kind::None | Kind::Other(_)) => {
+            Val { kind: other.clone(), ..val }
+        }
+        _ => val,
+    }
+}
+
 #[cfg(test)]
 pub fn runtime(build: Build) -> String {
     runtime_for(build, false)
@@ -5369,8 +5382,13 @@ impl Emitter<'_> {
                     };
                     (left, right, holds)
                 } else {
+                    let written = (left, right);
                     let left = self.expr(left)?;
                     let right = self.expr(right)?;
+                    // `[]` holds what the other side holds, so that a
+                    // failed `assert` can show it (decision 89.3).
+                    let left = nothing_beside(left, written.0, &right.kind);
+                    let right = nothing_beside(right, written.1, &left.kind);
                     let holds = match op {
                         BinaryOp::In | BinaryOp::NotIn => self.contains(*op, left.clone(), right.clone(), span)?.code,
                         _ => self.compare(*op, &left, &right, span)?,

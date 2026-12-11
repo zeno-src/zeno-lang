@@ -17,12 +17,31 @@ _stack_top = ORIGIN(RAM) + LENGTH(RAM);
 SECTIONS {
     /* The code and the constants stay in flash. The table of vectors
      * must be the first thing there: the processor reads its first
-     * stack pointer and the address of its first instruction from it. */
-    .text : {
+     * stack pointer and the address of its first instruction from it.
+     * The processor's own sixteen are 0x40 bytes. */
+    .vectors : {
         KEEP(*(.vectors))
-        /* The chip's own interrupts, right after the processor's: only
-         * a program that opens a serial port has them (board.h). */
-        *(.vectors.uarts)
+    } > FLASH
+
+    /* The chip's own interrupts, each piece of their table where the
+     * processor looks for it, and only in a program that asks for it
+     * (board.h): the ports A to E, UART0 and UART1, the ports F and G,
+     * UART2. */
+    .vectors.pins.low 0x40 : { *(.vectors.pins.low) } > FLASH
+    .vectors.uarts.low 0x54 : { *(.vectors.uarts.low) } > FLASH
+    .vectors.pins.high 0xB8 : { *(.vectors.pins.high) } > FLASH
+    .vectors.uarts.high 0xC4 : { *(.vectors.uarts.high) } > FLASH
+
+    /* A piece is all of its slots or none: one that had more or fewer
+     * would put a handler where another interrupt looks. */
+    ASSERT(SIZEOF(.vectors.pins.low) == 0 || SIZEOF(.vectors.pins.low) == 0x14, "board.h: the ports A to E are five slots")
+    ASSERT(SIZEOF(.vectors.uarts.low) == 0 || SIZEOF(.vectors.uarts.low) == 0x8, "board.h: UART0 and UART1 are two slots")
+    ASSERT(SIZEOF(.vectors.pins.high) == 0 || SIZEOF(.vectors.pins.high) == 0x8, "board.h: the ports F and G are two slots")
+    ASSERT(SIZEOF(.vectors.uarts.high) == 0 || SIZEOF(.vectors.uarts.high) == 0x4, "board.h: UART2 is one slot")
+
+    /* The code starts after the last piece that is there, or right
+     * after the processor's sixteen when none is. */
+    .text (SIZEOF(.vectors.uarts.high) ? 0xC8 : SIZEOF(.vectors.pins.high) ? 0xC0 : SIZEOF(.vectors.uarts.low) ? 0x5C : SIZEOF(.vectors.pins.low) ? 0x54 : 0x40) : {
         *(.text*)
         *(.rodata*)
         . = ALIGN(4);

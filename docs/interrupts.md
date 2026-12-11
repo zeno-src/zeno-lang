@@ -184,3 +184,9 @@ A function of the program run at each edge, waiting for the first of
 several interrupts and tickers, the time an edge came, and debouncing
 in the board. No interrupt has run on a real board. See 50.6 in
 [`decisions.md`](decisions.md).
+
+`boards/lm3s6965evb` counts edges with the interrupt of each port of
+the chip, and has run them on QEMU (new in 0.29): the five buttons of
+[`examples/panel/`](../examples/panel/), pressed by `tools/board.py`
+([`panel.md`](panel.md)). `boards/arduino-uno-q` does not count edges
+yet; its `zeno.board` says so.

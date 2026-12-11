@@ -25082,13 +25082,187 @@ whole of `cargo test` passes with a `cc` that adds
 `-Werror=implicit-function-declaration`, `-Werror=int-conversion` and
 `-Werror=incompatible-pointer-types`.
 
-## 89. The module `order`: a heap and a search in a list in order
+## 89. The panel: the LM3S6965 board counts a pin's edges
+
+Part S, [`plan-panel.md`](plan-panel.md) ("Ruled, 2026-12-11 00:45Z"),
+from the builder's answers in `answers-part-s.md`. Version 0.29.0. No
+word of the language changes. Found by the front panel of a supply on
+the LM3S6965 evaluation board: three settings on the display (U, I,
+light), changed with the board's five buttons, a look at the buttons
+every 10 ms as a task. On 0.28.0 each look could only read the pins'
+levels. With QEMU counting 128 ns an instruction and kept in step with
+the clock (`-icount shift=7,align=on`), drawing one row of the panel
+took 37 ms and moving the mark 72 ms, so a look was that late whenever
+a key had just been handled, and a tap of 30 to 50 ms fell inside it:
+the second of two keys was lost in 3 runs of 3, and presses of 2 and 3
+ms in most runs. Counted edges (`pin.interrupt(falling)`, `edges()`,
+chapter 50) keep them, and that board could not build them.
+
+### 89.1 The LM3S6965 header counts edges
+
+`boards/lm3s6965evb/board.h` has the three functions of
+[`interrupts.md`](interrupts.md): `zeno_board_interrupt(pin, edge)`,
+`zeno_board_edges(pin)` and `zeno_board_edges_wait(pin)`.
+
+- **A handler for each port** (A to E are the chip's interrupts 0 to
+  4, F is 30, G is 31) reads which pins asked (`GPIOMIS`), answers them
+  (`GPIOICR`) and adds one to the count of each. Answered before
+  counting: answered after, an edge that came in between would be
+  answered with the rest and never counted.
+- **`zeno_board_interrupt`** in the order the data sheet gives, so
+  that no false edge is counted: the pin may not ask (`GPIOIM`); an
+  edge, not a level (`GPIOIS`); both edges or one (`GPIOIBE`); rising
+  or falling (`GPIOIEV`); what was pending answered; the count to none;
+  the pin may ask; the port's interrupt on in the processor. A second
+  call starts again with the new edge. Every port has an interrupt, so
+  it gives `true` for every pin, the pins the package does not bring
+  out too. The pin stays what `input_pin` made it.
+- **`zeno_board_edges`** takes the count and sets it to none with the
+  interrupts held off (`cpsid i`, `cpsie i`): a count is more than one
+  step to read and set again. **`zeno_board_edges_wait`** does the same
+  and, while there is none, sleeps (`wfi`) with them held off: an edge
+  between the look and the sleep is pending and wakes the processor at
+  once, so it is never lost. It never gives 0 on this board.
+- The counts are `volatile int board_edges[56]`, one for each pin of
+  the seven ports.
+- Nothing nests: every interrupt of the header has the same priority,
+  so the ring of a serial port and a count never run over each other.
+
+**The table of the chip's interrupts is in four pieces.** Until now it
+was one table of 34, linked when a port opened. With the ports'
+handlers in that table, a program that only counted edges carried the
+three rings of the ports, and `examples/modbus_slave.zeno`, which counts
+nothing, grew. So each piece is a section of its own, named only by the
+function that needs it, and `link.ld` puts it where the processor looks:
+
+| section | at | slots | named by |
+|---|---|---|---|
+| `.vectors.pins.low` | 0x40 | ports A to E | `zeno_board_interrupt` |
+| `.vectors.uarts.low` | 0x54 | UART0, UART1 | `zeno_board_serial_open` |
+| `.vectors.pins.high` | 0xB8 | ports F, G | `zeno_board_interrupt` |
+| `.vectors.uarts.high` | 0xC4 | UART2 | `zeno_board_serial_open` |
+
+The code starts after the last piece that is there, or at 0x40 when
+none is. An `ASSERT` in `link.ld` holds each piece to all of its slots
+or none: one with more or fewer would put a handler where another
+interrupt looks, and the link stops with a line that says which. The
+slots between pieces hold nothing: nothing turns those interrupts on,
+and one that came would end in the fault handler of `startup.c`, which
+also stops where it can be found (the handler of 0.27.0 that every
+empty slot pointed to is gone).
+
+Tried: `hello` and `blink` are the same bytes in flash as with 0.28.0's
+files (`objcopy -O binary`, `cmp`); `modbus_slave` and the console have
+the same RAM and 120 bytes less code; the panel has the two pieces of
+the pins and no ring; a program with a port and an edge counter has the
+four pieces, its code at 0xC8, and ran right on QEMU.
+
+### 89.2 A board that cannot: one line, not "a bug in Zeno"
+
+For a board whose header has no functions for an analog pin, a PWM pin
+or counted edges, a program that asks for one stopped with warnings of
+the C compiler, lines of the linker, and then "that is a bug in Zeno";
+`zeno check --board` said nothing. Under the rule of gcc 14, where a
+function nobody declared is an error, the C compiler stopped instead.
+
+- **One list.** `zeno.board`'s `lacks` (86.3) takes the parts of
+  `board` too, by the names a program writes: `analog_pin`, `pwm_pin`,
+  `interrupt`. `lacks "files" "analog_pin" "pwm_pin"` for
+  `boards/lm3s6965evb`; `lacks "analog_pin" "pwm_pin" "interrupt"` for
+  `boards/arduino-uno-q`, whose header has `zeno_board_input` and none
+  of the others. Any other word is refused, as before.
+- **What the program asked for is what its C has.** The runtime's
+  parts for an analog pin, a PWM pin and counted edges are written into
+  the C only when the program uses them (`ZENO_ANALOG_PINS`,
+  `ZENO_PWM_PINS`, `ZENO_INTERRUPTS`); `emit_c::board_parts_in_c` finds
+  them by the functions only those parts define. An import alone is not
+  asking: `import board` is the start of most programs for a board.
+- **The messages**, where the line of `files` stands, after what the
+  compiler or the linker said, and with no "a bug in Zeno":
+  `this board has no analog pin, which is why the build stopped: line
+  40 of `boards/lm3s6965evb/zeno.board` says the board lacks
+  `analog_pin``; "this board has no PWM pin"; "this board cannot count
+  a pin's edges". Each at the line that imports the part's name from
+  `board` (for `interrupt`, `rising`, `falling` or `either`), or else
+  the first line that imports from `board`. The line of `files` says
+  "the build stopped" now too, not "the link": under gcc 14's rule it
+  is the compiler that stops.
+- **Nothing is refused before the build stops**, as in 86.3: a header
+  may have what its file says it lacks, and then the build goes on and
+  says nothing. `zeno check --board` says nothing of it.
+
+Test: `a_board_says_which_part_it_lacks_when_the_build_stops`, each of
+the three and `files` on copies of the two boards, with and without
+`-Werror=implicit-function-declaration`; a program that asks for none
+builds.
+
+### 89.3 `assert xs == []` in a built test
+
+`zeno test` took `assert keys.pressed() == []`; `zeno test --build`
+refused the file: "`zeno build` needs to know what a list holds, and
+nothing says it here". Outside an `assert` the same comparison built,
+since the checker gives `[]` the other side's type beside `==`. The
+refusal was in the failed-`assert` path alone: it shows both sides, and
+showing a list goes by what it holds, which for `[]` nothing said. It
+was so since `zeno test --build` (0.8).
+
+The mend is in that path of both C and LLVM: a side written `[]` whose
+kind says nothing takes the other side's when that is a list. The C of
+an empty list is the same for every kind, so only what a failed
+`assert` shows changes; a passing one is the C it would have been. A
+failed one prints what `zeno test` prints: "The left of `==` is [], and
+the right is [up, select]". Both orders, `==` and `!=`.
+
+Not mended, met at review: `[none] != [none, none]` and `3 in []` are
+refused outside an `assert` too; no program has asked for them.
+
+Test: `an_empty_list_is_compared_in_an_assert`, lists of int, str and
+an enum, passing and failing, in every build, through C and LLVM, and
+with no collector the other side made by a function, 0 blocks left.
+
+### 89.4 The example: `examples/panel/`
+
+The program of the plan, as it was tried with counted edges: `keys.zeno`
+(the five buttons, the bounces, the key held), `panel.zeno` (the three
+settings, their rows, what a key does, the storage), `main.zeno` (a look
+every 10 ms as a task) and `tests.zeno` on the bench. Its tests write
+`assert keys.pressed() == []` now that a built test takes it (89.3).
+
+- **The display's driver is not copied.** `zeno.package` says `needs
+  display in "../display"`, as `examples/logger` does: one driver, and
+  a mend to it reaches both.
+- **On a computer it waits for ever** for its first key, as the
+  display's program waits after drawing: nothing presses a button
+  under `zeno run`. `tools/release-check.sh` and the VM's test of every
+  example leave it out by name, as they leave out the display's.
+  Its tests press the buttons on the bench: a press with its bounces is
+  one key, a press while the program is away is kept, a key held comes
+  again after 500 ms and then every 100 ms.
+- **`tools/board.py` presses QEMU's buttons** over QMP
+  (`input-send-event`; select is `ctrl`). QEMU takes no key before the
+  program runs, and its button lines read low until a button is first
+  let go, where a real one reads high. So once the program says
+  `ready`, each button is pressed, which changes nothing on a low line,
+  and let go, an edge that rises, which is not counted. Then seven
+  presses, each once the line of the last has come and at least 50 ms
+  after it (more than the 30 ms of a bounce, and the program's clock is
+  QEMU's, which never runs behind the computer's), the lines held, and
+  the screen read back and held to `screen.expected`; and two keys sent
+  with nothing between, both counted, taken in the order of the
+  buttons. The scripts of the plan that are times (a press shorter
+  than a look; QEMU at the chip's speed; a key held) stay out of the
+  tool: the key held is in the tests, on the bench's clock.
+- Pages: [`panel.md`](panel.md); `interrupts.md`, `board.md` and
+  `board-build.md` say the LM3S6965 board counts edges and what checks
+  it; the head of `board.h` says what the board has not.
+
+## 90. The module `order`: a heap and a search in a list in order
 
 The row of [`missing.md`](missing.md) "A queue, a heap, a search in a
 sorted list: write in Zeno once item 1 is done". The page is
 [`order.md`](order.md).
 
-### 89.1 One module, written in Zeno
+### 90.1 One module, written in Zeno
 
 **The rule.** `library/order.zeno` holds `Heap[T is Ordered]`,
 `heap()`, `place` and `has`. No engine, compiler or target runtime
@@ -25098,7 +25272,7 @@ changes.
 runs it. The queue of the row is already `tasks.Queue`, so it is not
 made twice.
 
-### 89.2 The names: `put`, `get`, `smallest`, `count`
+### 90.2 The names: `put`, `get`, `smallest`, `count`
 
 **The rule.** A heap's methods have the names of those of
 `tasks.Queue` (`put`, `get`, `count`), with `smallest` to look without
@@ -25111,7 +25285,7 @@ gives the oldest.
 or Rust's `peek` are not used: `take` is a word of the language, and
 `pop` on a list takes the last item, not the smallest.
 
-### 89.3 `order` came later
+### 90.3 `order` came later
 
 **The rule.** As with `tasks` (68.8), a program's own `order.zeno` or
 package `order` still wins over the library's.

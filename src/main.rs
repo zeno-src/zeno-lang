@@ -567,7 +567,6 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         eprintln!("1 error found. No test of {path} was run.");
         return None;
     }
-    let lacked = board.as_ref().map(|(folder, board)| lacked_on(&program, folder, board)).unwrap_or_default();
     let built = test_build::TestBuild {
         tests: tests.clone(),
         sources: files.iter().map(|file| file.source.clone()).collect(),
@@ -599,6 +598,7 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
                 return None;
             }
         };
+        let lacked = lacked_on(&program, folder, board, &c);
         let c_file = format!("{name}.c");
         if let Err(err) = fs::write(&c_file, c) {
             eprintln!("zeno: cannot write `{c_file}`: {err}");
@@ -972,7 +972,8 @@ fn build(
         eprintln!("1 error found. Nothing was built.");
         return None;
     }
-    let lacked = board.as_ref().map(|(folder, board)| lacked_on(&program, folder, board)).unwrap_or_default();
+    // What the board lacks is said as the program was written.
+    let asked = board.as_ref().map(|_| program.clone());
     let (program, errors, types) = checker::checked(program.without_tests(), kind.rules());
     for error in &errors {
         report(&files, error);
@@ -1018,6 +1019,10 @@ fn build(
             return None;
         }
     }
+    let lacked = match (&board, &asked) {
+        (Some((folder, board)), Some(asked)) => lacked_on(asked, folder, board, &c),
+        _ => Vec::new(),
+    };
     if let Err(err) = fs::write(&c_file, c) {
         eprintln!("zeno: cannot write `{c_file}`: {err}");
         return None;
@@ -1096,16 +1101,18 @@ fn build(
     None
 }
 
-/// The modules the program imports that the board's file says it lacks,
-/// as messages at the program's first import of each (86.3). They are
-/// said only if the board's link fails: whether the program reaches what
-/// is lacked, only the linker knows.
-fn lacked_on(program: &ast::Program, folder: &str, board: &board_build::Board) -> Vec<error::Error> {
+/// What the program asks for that the board's file says it lacks: the
+/// modules it imports (86.3) and the parts of `board` its C has (89.2),
+/// as messages where it imports them. They are said only if the
+/// board's build stops: whether the program reaches what is lacked,
+/// only the compiler and the linker know.
+fn lacked_on(program: &ast::Program, folder: &str, board: &board_build::Board, c: &str) -> Vec<error::Error> {
     let file = modules::shown(&Path::new(folder).join(board_build::FILE));
-    library::lacked_on_a_board(program, &board.lacks, &file)
+    library::lacked_on_a_board(program, &board.lacks, &file, &emit_c::board_parts_in_c(c))
 }
 
-/// Says the lacked modules after a failed link; false when there are none.
+/// Says what the board lacks after its build stopped; false when there
+/// is nothing.
 fn say_lacked(files: &[modules::File], lacked: &[error::Error]) -> bool {
     lacked.iter().for_each(|error| report(files, error));
     !lacked.is_empty()
@@ -1166,8 +1173,8 @@ fn build_for_board(
         }
         Ok(_) => {
             eprintln!("zeno: `{compiler}` could not build `{c_file}` for the board in `{folder}`. What it said is above.");
-            // A module the board's file says it lacks is the likely
-            // reason, and the board's file says why (86.3).
+            // What the board's file says it lacks is the likely reason,
+            // and the board's file says why (86.3, 89.2).
             if !lacked() {
                 eprintln!("      If it names a file of the board, the mistake is in the board's folder. If it names");
                 eprintln!("      `{c_file}`, that is a bug in Zeno, not in your program");
