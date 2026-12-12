@@ -3345,6 +3345,9 @@ fn to_json(value: &Value, out: &mut String, span: Span) -> Result<()> {
         Value::Int(n) => out.push_str(&n.to_string()),
         Value::Float(x) if x.is_finite() => out.push_str(&Value::Float(*x).to_string()),
         Value::Float(x) => return raise("ValueError", format!("JSON has no way to write {x}"), span),
+        // An f32 as `print` writes it (decision 97).
+        Value::F32(x) if x.is_finite() => out.push_str(&Value::F32(*x).to_string()),
+        Value::F32(x) => return raise("ValueError", format!("JSON has no way to write {x}"), span),
         Value::Str(text) => crate::json::write_text(text, out),
         Value::List(items) => {
             out.push('[');

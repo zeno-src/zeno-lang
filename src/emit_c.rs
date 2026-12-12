@@ -135,6 +135,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
     ("ZENO_INT_BASE", "zeno_parse_int_base"),
     ("ZENO_JSON_READ", "zeno_json_scan"),
+    ("ZENO_JSON_WRITE", "zeno_json_room"),
     ("ZENO_LIST_PUT", "zeno_list_put"),
     ("ZENO_BYTES_PUT", "zeno_bytes_put"),
     ("ZENO_LIST_CUT", "zeno_list_cut"),
@@ -2434,6 +2435,103 @@ pub fn plain_of(kind: &Kind) -> Option<&Kind> {
 /// What stands for the place in the source in a minimal build, until
 /// the C is put together. See `Emitter::at`.
 const NO_PLACE: &str = "\u{1}";
+
+/// Is a value of this kind one JSON can be (decision 97)? If not, the
+/// build stops with the words `zeno run` has when the line runs, naming
+/// the field where the kind is inside a class: one mistake, one message.
+/// `what` names the value: "this", or "`f` of C"; `inside` is true for an
+/// item of a list or a dict, or a value that may be `none`. `classes`
+/// gives, for a class, whether it is an interface, and its fields;
+/// `seen` the classes looked into already, for one that holds itself.
+pub fn json_writable(
+    kind: &Kind,
+    what: &str,
+    inside: bool,
+    span: Span,
+    classes: &dyn Fn(&str) -> Option<(bool, Vec<(String, Kind)>)>,
+    seen: &mut Vec<String>,
+) -> Result<(), Error> {
+    let verb = if inside { "holds" } else { "is" };
+    let refused =
+        |thing: String| Err(Error::new(format!("JSON has objects, lists, text, numbers, bools and none, and {what} {verb} {thing}"), span));
+    match kind {
+        Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::Str | Kind::Bool | Kind::None => Ok(()),
+        Kind::Owned(inner) => json_writable(inner, what, inside, span, classes, seen),
+        Kind::Optional(inner) | Kind::List(inner) | Kind::Table(inner) => json_writable(inner, what, true, span, classes, seen),
+        Kind::Dict(key, value) => {
+            if !matches!(**key, Kind::Int | Kind::Float | Kind::Bool | Kind::Str) {
+                return refused(format!("a dict whose keys are {}", json_kind_words(key)));
+            }
+            json_writable(value, what, true, span, classes, seen)
+        }
+        Kind::Quantity(unit) => Err(Error::new(
+            format!("JSON has no units, and {what} {verb} a quantity in {unit}. Write its number, and put the unit in the name: `[\"{unit}\": ...]`"),
+            span,
+        )),
+        Kind::Class(name) => match classes(name) {
+            Some((true, _)) => refused(format!("a value of the interface `{}`", crate::ast::shown_name(name))),
+            Some((false, _)) if seen.contains(name) => Ok(()),
+            Some((false, fields)) => {
+                seen.push(name.clone());
+                for (field, kind) in &fields {
+                    json_writable(kind, &format!("`{field}` of {}", crate::ast::shown_name(name)), false, span, classes, seen)?;
+                }
+                Ok(())
+            }
+            None => refused(json_kind_words(kind)),
+        },
+        other => refused(json_kind_words(other)),
+    }
+}
+
+/// A kind in the words `zeno run` has for a value of it, where
+/// `json.write` cannot take it (decision 97).
+pub fn json_kind_words(kind: &Kind) -> String {
+    match kind {
+        Kind::U64 => "a u64".to_string(),
+        Kind::Pin => "a pin".to_string(),
+        Kind::InputPin => "an input pin".to_string(),
+        Kind::Serial => "a serial port".to_string(),
+        Kind::Storage => "a storage".to_string(),
+        Kind::Watchdog => "a watchdog".to_string(),
+        Kind::Encoder => "an encoder".to_string(),
+        Kind::I2C => "an I2C bus".to_string(),
+        Kind::SPI => "an SPI bus".to_string(),
+        Kind::AnalogPin => "an analog pin".to_string(),
+        Kind::PwmPin => "a PWM pin".to_string(),
+        Kind::Ticker => "a ticker".to_string(),
+        Kind::Interrupt => "an interrupt".to_string(),
+        Kind::Pointer(_) => "a pointer".to_string(),
+        Kind::Register(_) => "a register".to_string(),
+        Kind::Enum(name, _) => format!("a {}", crate::ast::shown_name(name)),
+        Kind::Error => "an error".to_string(),
+        Kind::Function(_) => "a function".to_string(),
+        Kind::CPointer(_) | Kind::CLibrary(_) => "a C value".to_string(),
+        Kind::Float => "a float".to_string(),
+        Kind::Int => "an int".to_string(),
+        Kind::F32 => "an f32".to_string(),
+        Kind::Bool => "a bool".to_string(),
+        Kind::Str => "a str".to_string(),
+        Kind::Quantity(unit) => format!("a quantity in {unit}"),
+        Kind::List(_) | Kind::Table(_) => "a list".to_string(),
+        Kind::Dict(..) => "a dict".to_string(),
+        Kind::Class(name) => format!("a {}", crate::ast::shown_name(name)),
+        Kind::Optional(inner) => json_kind_words(inner),
+        _ => "a value of another kind".to_string(),
+    }
+}
+
+/// How a value that `json.write` writes is handed to the function that
+/// writes it: as C holds it, but an item of a list of bytes as a whole
+/// number, an f32 in a `float`, and `none` as nothing.
+fn json_c_type(kind: &Kind, span: Span) -> Result<String, Error> {
+    Ok(match kind {
+        Kind::Byte => "int64_t ".to_string(),
+        Kind::F32 => "float ".to_string(),
+        Kind::None => "const void *".to_string(),
+        kind => c_type(kind, span)?,
+    })
+}
 
 /// A Zeno string as a C string literal.
 fn c_string(text: &str) -> String {
@@ -7776,7 +7874,7 @@ impl Emitter<'_> {
                             };
                         }
                         // `time.sleep(1 s)`, `board.pin(7)`, `files.read(path)`
-                        if matches!(owner.as_str(), "time" | "board" | "files" | "program") {
+                        if matches!(owner.as_str(), "time" | "board" | "files" | "program" | "json") {
                             return self.device(owner, name, args, span);
                         }
                         // `u8.wrap(n)`: the low bits of `n`, which cannot fail.
@@ -8218,6 +8316,15 @@ impl Emitter<'_> {
                 let call = format!("zeno_program_warn({})", text.code);
                 Ok(self.called(call, &vals, Kind::None))
             }
+            // `json.write(value)`: the value as JSON text, by a function
+            // the compiler writes for its type (decision 97).
+            ("json", "write", [value]) => {
+                let value = value.clone();
+                let top = self.json_writer_top(&value.kind, span)?;
+                let call = format!("{top}({}, {})", value.code, self.at(span));
+                self.built = !self.collector;
+                Ok(self.called(call, &vals, Kind::Str).failing_if(!self.minimal))
+            }
             // `program.run(name, words)` starts another program, which
             // only `zeno run` does so far.
             ("program", "run", _) => Err(cannot("`program.run`", span)),
@@ -8645,6 +8752,82 @@ impl Emitter<'_> {
         }
         let parts: Vec<&Val> = vals.iter().collect();
         Ok(Val::from(call, returns, &parts).failing())
+    }
+
+    /// `json.write(value)` of a value of this kind: the name of a C
+    /// function that takes the value and gives its JSON text. It counts
+    /// the bytes, takes the text once at that size, and writes into it.
+    fn json_writer_top(&mut self, kind: &Kind, span: Span) -> Result<String, Error> {
+        let classes = |name: &str| {
+            let entry = self.classes.get(name)?;
+            Some((self.is_a.contains_key(name), entry.fields.iter().map(|(field, kind, _)| (field.clone(), kind.clone())).collect()))
+        };
+        json_writable(kind, "this", false, span, &classes, &mut Vec::new())?;
+        self.uses_piece("ZENO_JSON_WRITE");
+        let writer = self.json_writer(kind, span)?;
+        let name = format!("zeno_json_of_{}", key(kind));
+        if self.adapters.insert(name.clone()) {
+            let (place, params) = if self.minimal { (NO_PLACE, String::new()) } else { ("line, col", ", int line, int col".to_string()) };
+            let body = format!(
+                "    zeno_json_begin();\n    int64_t n = {writer}(NULL, v);\n    char *out = zeno_json_room(n, {place});\n    {writer}(out, v);\n    return out;\n"
+            );
+            self.helper(format!("static const char *{name}({}v{params})", json_c_type(kind, span)?), body);
+        }
+        Ok(name)
+    }
+
+    /// The C function that writes a value of this kind as JSON at `out`,
+    /// or only counts the bytes when `out` is NULL (see `json_writer_top`).
+    fn json_writer(&mut self, kind: &Kind, span: Span) -> Result<String, Error> {
+        let name = format!("zeno_jw_{}", key(kind));
+        if !self.adapters.insert(name.clone()) {
+            return Ok(name);
+        }
+        let body = match kind {
+            Kind::Int | Kind::Byte => "    return zeno_json_put_int(out, v);\n".to_string(),
+            Kind::Float => "    return zeno_json_put_float(out, v);\n".to_string(),
+            Kind::F32 => "    return zeno_json_put_f32(out, v);\n".to_string(),
+            Kind::Bool => "    return zeno_json_put_bool(out, v);\n".to_string(),
+            Kind::Str => "    return zeno_json_put_text(out, v);\n".to_string(),
+            Kind::None => "    return zeno_json_put(out, \"null\", 4);\n".to_string(),
+            Kind::Optional(inner) => {
+                let (present, value) = if is_pointer(inner) { ("v != NULL", "v".to_string()) } else { ("v.present", "v.value".to_string()) };
+                let value = if **inner == Kind::F32 { format!("(float){value}") } else { value };
+                let inner = self.json_writer(inner, span)?;
+                format!("    return {present} ? {inner}(out, {value}) : zeno_json_put(out, \"null\", 4);\n")
+            }
+            Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => "    return zeno_json_put_bytes(out, v);\n".to_string(),
+            Kind::List(item) | Kind::Table(item) => format!("    return zeno_json_put_list(out, v, {});\n", self.json_slot_writer(item, span)?),
+            Kind::Dict(_, value) => format!("    return zeno_json_put_dict(out, v, {});\n", self.json_slot_writer(value, span)?),
+            Kind::Class(class) => {
+                let fields = self.classes[class].fields.clone();
+                let mut body = String::from("    int64_t n = 0;\n");
+                for (index, (field, kind, _)) in fields.iter().enumerate() {
+                    let words = format!("{}\"{field}\":", if index == 0 { "{" } else { "," });
+                    let writer = self.json_writer(kind, span)?;
+                    body += &format!("    n += zeno_json_put(zeno_json_after(out, n), {}, {});\n", c_string(&words), words.len());
+                    body += &format!("    n += {writer}(zeno_json_after(out, n), v->z_{field});\n");
+                }
+                let end = if fields.is_empty() { "{}" } else { "}" };
+                body += &format!("    return n + zeno_json_put(zeno_json_after(out, n), {}, {});\n", c_string(end), end.len());
+                body
+            }
+            _ => return Err(cannot("`json.write` of this", span)),
+        };
+        self.helper(format!("static int64_t {name}(char *out, {}v)", json_c_type(kind, span)?), body);
+        Ok(name)
+    }
+
+    /// The same for an item of a list or a value of a dict, which the
+    /// runtime hands over in its slot.
+    fn json_slot_writer(&mut self, kind: &Kind, span: Span) -> Result<String, Error> {
+        let writer = self.json_writer(kind, span)?;
+        let name = format!("zeno_jws_{}", key(kind));
+        if self.adapters.insert(name.clone()) {
+            let item = from_slot(kind, "item", span)?;
+            self.helper(format!("static int64_t {name}(char *out, zeno_slot item)"), format!("    return {writer}(out, {item});\n"));
+        }
+        Ok(name)
     }
 
     /// A call to one of the program's own functions.

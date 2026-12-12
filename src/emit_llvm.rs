@@ -338,6 +338,18 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_json_next", "declare i64 @zeno_json_next(ptr, i64)"),
     ("zeno_json_value_at", "declare i64 @zeno_json_value_at(ptr, i64)"),
     ("zeno_json_null", "declare zeroext i1 @zeno_json_null(ptr, i64)"),
+    ("zeno_json_begin", "declare void @zeno_json_begin()"),
+    ("zeno_json_room", "declare ptr @zeno_json_room(i64, i32 signext, i32 signext)"),
+    ("zeno_json_after", "declare ptr @zeno_json_after(ptr, i64)"),
+    ("zeno_json_put", "declare i64 @zeno_json_put(ptr, ptr, i64)"),
+    ("zeno_json_put_int", "declare i64 @zeno_json_put_int(ptr, i64)"),
+    ("zeno_json_put_float", "declare i64 @zeno_json_put_float(ptr, double)"),
+    ("zeno_json_put_f32", "declare i64 @zeno_json_put_f32(ptr, float)"),
+    ("zeno_json_put_bool", "declare i64 @zeno_json_put_bool(ptr, i1 zeroext)"),
+    ("zeno_json_put_text", "declare i64 @zeno_json_put_text(ptr, ptr)"),
+    ("zeno_json_put_bytes", "declare i64 @zeno_json_put_bytes(ptr, ptr)"),
+    ("zeno_json_put_list", "declare i64 @zeno_json_put_list(ptr, ptr, ptr)"),
+    ("zeno_json_put_dict", "declare i64 @zeno_json_put_dict(ptr, ptr, ptr)"),
     ("zeno_parse_float", "declare double @zeno_parse_float(ptr, i32 signext, i32 signext)"),
     ("zeno_upper", "declare ptr @zeno_upper(ptr)"),
     ("zeno_lower", "declare ptr @zeno_lower(ptr)"),
@@ -7441,7 +7453,7 @@ impl Emitter<'_> {
                             return self.math(name, args, span);
                         }
                         // `time.sleep(1 s)`, `board.pin(7)`
-                        if matches!(owner.as_str(), "time" | "board" | "files" | "program") {
+                        if matches!(owner.as_str(), "time" | "board" | "files" | "program" | "json") {
                             return self.device(owner, name, args, span);
                         }
                         // `u8.wrap(n)`: cut `n` down to eight bits and
@@ -7665,6 +7677,125 @@ impl Emitter<'_> {
     /// statement built itself.
     fn came_back(&self, val: Val) -> Val {
         if !self.collector && is_text(emit_c::first_value(&val.kind)) { val } else { val.fixed() }
+    }
+
+    /// `json.write(value)`: the value as JSON text, by a function the
+    /// compiler writes for its type, which goes over the value twice:
+    /// first counting the bytes, then writing them into text taken once
+    /// at that size (decision 97).
+    fn json_write(&mut self, value: &Val, span: Span) -> Result<Val, Error> {
+        let classes = |name: &str| {
+            let entry = self.classes.get(name)?;
+            Some((entry.interface, entry.fields.iter().map(|(field, kind, _)| (field.clone(), emit_c::disowned(kind.clone()))).collect()))
+        };
+        emit_c::json_writable(&value.kind, "this", false, span, &classes, &mut Vec::new())?;
+        let writer = self.json_writer(&value.kind, span)?;
+        let (ty, code) = match value.kind {
+            Kind::None => ("ptr", "null".to_string()),
+            _ => (ir_type(&value.kind, span)?, value.code.clone()),
+        };
+        self.run("zeno_json_begin", String::new());
+        let n = self.set(format!("call i64 {writer}(ptr null, {ty} {code})"));
+        let out = self.call("ptr", "zeno_json_room", format!("i64 {n}, {}", at(span)));
+        self.ins(format!("call i64 {writer}(ptr {out}, {ty} {code})"));
+        // The text, and a message, are made in the text room.
+        self.code.built = !self.collector;
+        Ok(self.came_back(Val::new(out, Kind::Str)))
+    }
+
+    /// The function that writes a value of this kind as JSON at `out`, or
+    /// only counts the bytes when `out` is null, and gives how many.
+    fn json_writer(&mut self, kind: &Kind, span: Span) -> Result<String, Error> {
+        let name = named('@', "zeno.jw.", &key(kind));
+        if !self.written.insert(name.clone()) {
+            return Ok(name);
+        }
+        let ty = match kind {
+            Kind::None => "ptr",
+            kind => ir_type(kind, span)?,
+        };
+        let kind = kind.clone();
+        self.side(format!("define internal i64 {name}(ptr %out, {ty} %v)"), |emitter| {
+            let n = match &kind {
+                Kind::Int | Kind::Byte => emitter.call("i64", "zeno_json_put_int", "ptr %out, i64 %v"),
+                Kind::Float => emitter.call("i64", "zeno_json_put_float", "ptr %out, double %v"),
+                Kind::F32 => {
+                    let near = emitter.set("fptrunc double %v to float");
+                    emitter.call("i64", "zeno_json_put_f32", format!("ptr %out, float {near}"))
+                }
+                Kind::Bool => emitter.call("i64", "zeno_json_put_bool", "ptr %out, i1 zeroext %v"),
+                Kind::Str => emitter.call("i64", "zeno_json_put_text", "ptr %out, ptr %v"),
+                Kind::None => emitter.json_words("%out", "null"),
+                Kind::Optional(inner) => {
+                    let x = Val::new("%v", kind.clone());
+                    let there = emitter.is_there(&x, span)?;
+                    emitter.jump_if(&there, "some", "none");
+                    emitter.place("some");
+                    let value = emitter.inside(&x, span)?;
+                    let writer = emitter.json_writer(inner, span)?;
+                    let written = emitter.set(format!("call i64 {writer}(ptr %out, {} {})", ir_type(inner, span)?, value.code));
+                    emitter.end(format!("ret i64 {written}"));
+                    emitter.place("none");
+                    emitter.json_words("%out", "null")
+                }
+                Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => emitter.call("i64", "zeno_json_put_bytes", "ptr %out, ptr %v"),
+                Kind::List(item) | Kind::Table(item) => {
+                    let each = emitter.json_slot_writer(item, span)?;
+                    emitter.call("i64", "zeno_json_put_list", format!("ptr %out, ptr %v, ptr {each}"))
+                }
+                Kind::Dict(_, value) => {
+                    let each = emitter.json_slot_writer(value, span)?;
+                    emitter.call("i64", "zeno_json_put_dict", format!("ptr %out, ptr %v, ptr {each}"))
+                }
+                Kind::Class(class) => {
+                    let fields = emitter.classes[class].fields.clone();
+                    let mut n = "0".to_string();
+                    for (index, (field, kind, _)) in fields.iter().enumerate() {
+                        let kind = emit_c::disowned(kind.clone());
+                        let words = format!("{}\"{field}\":", if index == 0 { "{" } else { "," });
+                        let after = emitter.call("ptr", "zeno_json_after", format!("ptr %out, i64 {n}"));
+                        let put = emitter.json_words(&after, &words);
+                        n = emitter.set(format!("add i64 {n}, {put}"));
+                        let value = emitter.load_field(class, "%v", index, span)?;
+                        let writer = emitter.json_writer(&kind, span)?;
+                        let after = emitter.call("ptr", "zeno_json_after", format!("ptr %out, i64 {n}"));
+                        let put = emitter.set(format!("call i64 {writer}(ptr {after}, {} {value})", ir_type(&kind, span)?));
+                        n = emitter.set(format!("add i64 {n}, {put}"));
+                    }
+                    let after = emitter.call("ptr", "zeno_json_after", format!("ptr %out, i64 {n}"));
+                    let put = emitter.json_words(&after, if fields.is_empty() { "{}" } else { "}" });
+                    emitter.set(format!("add i64 {n}, {put}"))
+                }
+                _ => return Err(cannot("`json.write` of this", span)),
+            };
+            emitter.end(format!("ret i64 {n}"));
+            Ok(())
+        })?;
+        Ok(name)
+    }
+
+    /// Words of the program's own, such as `"name":`, put at `out`.
+    fn json_words(&mut self, out: &str, words: &str) -> String {
+        let text = self.string(words);
+        self.call("i64", "zeno_json_put", format!("ptr {out}, ptr {text}, i64 {}", words.len()))
+    }
+
+    /// The same for an item of a list or a value of a dict, which the
+    /// runtime hands over in its slot.
+    fn json_slot_writer(&mut self, kind: &Kind, span: Span) -> Result<String, Error> {
+        let writer = self.json_writer(kind, span)?;
+        let name = named('@', "zeno.jws.", &key(kind));
+        if !self.written.insert(name.clone()) {
+            return Ok(name);
+        }
+        let kind = kind.clone();
+        self.side(format!("define internal i64 {name}(ptr %out, i64 %item)"), |emitter| {
+            let item = emitter.from_slot(&kind, "%item", span)?;
+            let written = emitter.set(format!("call i64 {writer}(ptr %out, {} {})", ir_type(&kind, span)?, item.code));
+            emitter.end(format!("ret i64 {written}"));
+            Ok(())
+        })?;
+        Ok(name)
     }
 
     /// `sqrt`, `floor` and the rest of `import math`.
@@ -8047,6 +8178,8 @@ impl Emitter<'_> {
                 self.run("zeno_program_warn", format!("ptr {}", text.code));
                 Ok(Val::nothing())
             }
+            // `json.write(value)` (decision 97).
+            ("json", "write", [value]) => self.json_write(value, span),
             // `program.run(name, words)` starts another program, which
             // only `zeno run` does so far.
             ("program", "run", _) => Err(cannot("`program.run`", span)),

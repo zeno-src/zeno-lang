@@ -6395,7 +6395,6 @@ static bool zeno_parse_int_base(const char *text, int64_t base, int line, int co
 }
 #endif /* ZENO_FIRMWARE */
 #endif /* ZENO_INT_BASE */
-
 #ifdef ZENO_JSON_READ
 
 /* `json.parse(text, Class)` (decision 97). The compiler writes the reader
@@ -8396,6 +8395,157 @@ static bool zeno_still_bool(zeno_opt_bool value, int line, int col) {
 #endif /* ZENO_MINIMAL */
     return value.value;
 }
+#ifdef ZENO_JSON_WRITE
+
+/* `json.write(value)` in a build (decision 97). The compiler writes one
+ * function for each type that is written, which goes over the value
+ * twice: first it only counts the bytes (`out` is NULL), then it writes
+ * them into text of that size, taken once. Each of these gives how many
+ * bytes it wrote, or would write. */
+
+static bool zeno_json_bad;
+static double zeno_json_bad_number;
+
+static char *zeno_json_after(char *out, int64_t n) {
+    return out == NULL ? NULL : out + n;
+}
+
+static int64_t zeno_json_put(char *out, const char *text, int64_t length) {
+    if (out != NULL) memcpy(out, text, (size_t)length);
+    return length;
+}
+
+static int64_t zeno_json_put_words(char *out, const char *text) {
+    return zeno_json_put(out, text, (int64_t)strlen(text));
+}
+
+static int64_t zeno_json_put_bool(char *out, bool b) {
+    return b ? zeno_json_put(out, "true", 4) : zeno_json_put(out, "false", 5);
+}
+
+static int64_t zeno_json_put_int(char *out, int64_t n) {
+    char buffer[24];
+    char *end = buffer + sizeof buffer, *p = end;
+    uint64_t u = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
+    do {
+        *--p = (char)('0' + u % 10);
+        u /= 10;
+    } while (u != 0);
+    if (n < 0) *--p = '-';
+    return zeno_json_put(out, p, (int64_t)(end - p));
+}
+
+/* An inf or a NaN has no JSON to be. The first one met is kept, and
+ * `zeno_json_room` says so once the counting is done. */
+static int64_t zeno_json_unwritten(double x) {
+    if (!zeno_json_bad) {
+        zeno_json_bad = true;
+        zeno_json_bad_number = x;
+    }
+    return 0;
+}
+
+static int64_t zeno_json_put_float(char *out, double x) {
+    char buffer[64];
+    if (x != x || x == INFINITY || x == -INFINITY) return zeno_json_unwritten(x);
+    return zeno_json_put_words(out, zeno_float_text(x, buffer));
+}
+
+static int64_t zeno_json_put_f32(char *out, float x) {
+    char buffer[64];
+    if (x != x || x == INFINITY || x == -INFINITY) return zeno_json_unwritten(x);
+    return zeno_json_put_words(out, zeno_f32_text(x, buffer));
+}
+
+/* Text in quotes, with `"`, `\` and the control characters marked, and
+ * all else as it is. */
+static int64_t zeno_json_put_text(char *out, const char *text) {
+    static const char hex[] = "0123456789abcdef";
+    int64_t n = zeno_json_put(out, "\"", 1);
+    for (const unsigned char *c = (const unsigned char *)text; *c != 0; c++) {
+        char *at = zeno_json_after(out, n);
+        switch (*c) {
+        case '"': n += zeno_json_put(at, "\\\"", 2); break;
+        case '\\': n += zeno_json_put(at, "\\\\", 2); break;
+        case '\n': n += zeno_json_put(at, "\\n", 2); break;
+        case '\r': n += zeno_json_put(at, "\\r", 2); break;
+        case '\t': n += zeno_json_put(at, "\\t", 2); break;
+        default:
+            if (*c < 0x20) {
+                char marked[6] = {'\\', 'u', '0', '0', hex[*c >> 4], hex[*c & 15]};
+                n += zeno_json_put(at, marked, 6);
+            } else {
+                n += zeno_json_put(at, (const char *)c, 1);
+            }
+        }
+    }
+    return n + zeno_json_put(zeno_json_after(out, n), "\"", 1);
+}
+
+/* A list, each item by the function the compiler wrote for its type. */
+static int64_t zeno_json_put_list(char *out, zeno_list *list, int64_t (*item)(char *, zeno_slot)) {
+    int64_t n = zeno_json_put(out, "[", 1);
+    for (int64_t i = 0; i < list->len; i++) {
+        if (i > 0) n += zeno_json_put(zeno_json_after(out, n), ",", 1);
+        n += item(zeno_json_after(out, n), list->items[i]);
+    }
+    return n + zeno_json_put(zeno_json_after(out, n), "]", 1);
+}
+
+/* A list of bytes, which keeps one byte an item. */
+static int64_t zeno_json_put_bytes(char *out, zeno_list *list) {
+    int64_t n = zeno_json_put(out, "[", 1);
+    for (int64_t i = 0; i < list->len; i++) {
+        if (i > 0) n += zeno_json_put(zeno_json_after(out, n), ",", 1);
+        n += zeno_json_put_int(zeno_json_after(out, n), ZENO_BYTES(list)[i]);
+    }
+    return n + zeno_json_put(zeno_json_after(out, n), "]", 1);
+}
+
+/* A key of a dict. JSON's keys are text: any other is written as the
+ * text `print` shows for it. */
+static int64_t zeno_json_put_key(char *out, char kind, zeno_slot key) {
+    char buffer[64];
+    switch (kind) {
+    case 's': return zeno_json_put_text(out, key.s);
+    case 'f': return zeno_json_put_text(out, zeno_float_text(key.f, buffer));
+    case 'b': return zeno_json_put_text(out, key.b ? "true" : "false");
+    default: {
+        int64_t n = zeno_json_put(out, "\"", 1);
+        n += zeno_json_put_int(zeno_json_after(out, n), key.i);
+        return n + zeno_json_put(zeno_json_after(out, n), "\"", 1);
+    }
+    }
+}
+
+/* A dict, as JSON's object: each key, then its value by the function the
+ * compiler wrote for the type of the values. */
+static int64_t zeno_json_put_dict(char *out, zeno_dict *dict, int64_t (*value)(char *, zeno_slot)) {
+    int64_t n = zeno_json_put(out, "{", 1);
+    for (int64_t i = 0; i < dict->keys->len; i++) {
+        if (i > 0) n += zeno_json_put(zeno_json_after(out, n), ",", 1);
+        n += zeno_json_put_key(zeno_json_after(out, n), dict->key_kind, dict->keys->items[i]);
+        n += zeno_json_put(zeno_json_after(out, n), ":", 1);
+        n += value(zeno_json_after(out, n), dict->values->items[i]);
+    }
+    return n + zeno_json_put(zeno_json_after(out, n), "}", 1);
+}
+
+static void zeno_json_begin(void) {
+    zeno_json_bad = false;
+}
+
+/* The text, once the bytes are counted: taken once, at its size. */
+static char *zeno_json_room(int64_t length, int line, int col) {
+    if (zeno_json_bad) {
+        zeno_json_bad = false;
+        zeno_fail("ValueError", zeno_join(2, "JSON has no way to write ", zeno_str_float(zeno_json_bad_number)), line, col);
+    }
+    char *text = zeno_alloc_text((size_t)length + 1);
+    text[length] = '\0';
+    return text;
+}
+#endif /* ZENO_JSON_WRITE */
 
 /* ----------------------------------------------------- Functions as values
  *
