@@ -52,7 +52,16 @@ static void every_millisecond(void) {
  * has not been counted yet, and SysTick's interrupt is waiting: it is
  * counted here, and SysTick read again, surely after it began the next.
  * Interrupts are left as they were found, so that this is right when it
- * is called with them held off. */
+ * is called with them held off.
+ *
+ * A reading is never below the last one given: that one is kept, and
+ * given again. QEMU's SysTick shows its count begun again a little
+ * before its interrupt waits, and a reading in between would be a
+ * millisecond back; a real chip does both at once, and there this never
+ * acts (decision 95.7). */
+static uint64_t last_whole;
+static uint32_t last_millionths;
+
 void board_time(uint64_t *whole, uint32_t *millionths) {
     uint32_t held;
     __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(held)::"memory");
@@ -62,9 +71,16 @@ void board_time(uint64_t *whole, uint32_t *millionths) {
         counted++;
         left = SYSTICK_CURRENT;
     }
+    uint32_t part = (uint32_t)(((uint64_t)(CLOCK_HZ / 1000u - 1u - left) * 1000000u) / (CLOCK_HZ / 1000u));
+    if (counted < last_whole || (counted == last_whole && part < last_millionths)) {
+        counted = last_whole;
+        part = last_millionths;
+    }
+    last_whole = counted;
+    last_millionths = part;
     __asm__ volatile("msr primask, %0" ::"r"(held) : "memory");
     *whole = counted;
-    *millionths = (uint32_t)(((uint64_t)(CLOCK_HZ / 1000u - 1u - left) * 1000000u) / (CLOCK_HZ / 1000u));
+    *millionths = part;
 }
 
 /* Sleep until the next interrupt: at most a millisecond. */

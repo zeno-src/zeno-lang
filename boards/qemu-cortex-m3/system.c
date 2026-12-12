@@ -150,13 +150,17 @@ int clock_gettime(clockid_t clock, struct timespec *now) {
 
 /* The processor dozes while a whole tick or more is left, and reads the
  * clock for the rest: a doze lasts until the next tick, so a short sleep
- * would last to its end. */
+ * would last to its end. It sleeps two nanoseconds more than asked: one
+ * for the part of a nanosecond its caller may have cut off the time,
+ * one for the caller's sums on doubles, so that a program's own clock
+ * never finds a sleep short (decision 95.6). A sleep may always be
+ * longer than asked. */
 int nanosleep(const struct timespec *wait, struct timespec *left) {
     (void)left;
     uint64_t start, now;
     uint32_t start_millionths, now_millionths;
     board_time(&start, &start_millionths);
-    uint64_t until = start * 1000000u + start_millionths + (uint64_t)wait->tv_sec * 1000000000u + (uint64_t)wait->tv_nsec;
+    uint64_t until = start * 1000000u + start_millionths + (uint64_t)wait->tv_sec * 1000000000u + (uint64_t)wait->tv_nsec + 2u;
     for (;;) {
         board_time(&now, &now_millionths);
         uint64_t at = now * 1000000u + now_millionths;

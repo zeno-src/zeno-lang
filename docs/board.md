@@ -271,7 +271,11 @@ static void zeno_board_sleep_micros(uint64_t us) {
 `BOARD_TICK_MICROS` is the period of the board's tick, written beside
 the line that sets it, so `sleep(100 us)`, a ticker's wait and a task
 of `every(300 us)` last what they say and not a millisecond. The boards
-of Zeno all do this; a header of your own should too.
+of Zeno all do this; a header of your own should too. With a header
+the runtime asks the sleep for a microsecond more than the time, so a
+program's own `now()` never finds it short; a board with no header,
+whose `nanosleep` ends at the very nanosecond asked, should sleep two
+more itself, as `boards/qemu-cortex-m3` does.
 
 ## Printing, reading and stopping
 

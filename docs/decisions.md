@@ -26070,24 +26070,56 @@ both boards.
 ### 95.6 The same where the clock is the C library's
 
 Found by the next run of `board.yml` on QEMU 10.2.1: a test on
-`boards/qemu-cortex-m3`, which has no header, so its clock is the
-runtime's own one for a computer (`clock_gettime` and `nanosleep`),
-printed `false` for `sleep(3 ms)` and then `now() - started >= 3 ms`.
-The runtime made the nanoseconds by cutting: 3 ms asked for 2999999
-ns. Since 95.1 that board's `nanosleep` ends at the very nanosecond
-asked, so the cut showed.
+`boards/qemu-cortex-m3`, which has no header, so its clock is the C
+library's (`clock_gettime` and `nanosleep` of its `system.c`), printed
+`false` for `sleep(3 ms)` and then `now() - started >= 3 ms`. The
+runtime makes the nanoseconds by cutting: 3 ms asks for 2999999 ns.
+Since 95.1 that board's `nanosleep` ends at the very nanosecond asked,
+so the cut showed.
 
-The POSIX form of `zeno_board_sleep` in `runtime.c` asks for the time
-rounded up to a whole nanosecond and one more, worked out as one whole
-number of nanoseconds and then split into seconds and the rest. Not
-the board's `system.c`: its `nanosleep` does what it is asked. The
-Windows form stays: `Sleep` takes whole milliseconds, rounded. On a
-computer nothing of this is seen, since the system's sleep runs over;
-it matters only where a sleep ends exactly where it was asked to. A
-test gives the program a `nanosleep` and a `clock_gettime` of its own
-whose sleeps end exactly so, for 1000 starts and six times: before, 800
-of 6000 were short; `tools/board.py`'s "beat" runs its loop on
-qemu-cortex-m3 too. The lines are in the runtime every program gets,
-not in a piece: they mend what is there (56.19's rule is for what is
-added), so the runtime of 0.7.0 that a program with no piece gets is
-336 bytes longer, as its test now says.
+The board's `nanosleep` sleeps two nanoseconds more than asked: one
+for the part of a nanosecond its caller may have cut, one for the
+caller's sums on doubles. A sleep may always be longer than asked.
+Not in the runtime: its sleep on a computer is in the runtime every
+program gets, and changing it would give every program that uses
+nothing new another runtime text (56.19), for a nanosecond that
+matters only where a sleep is exact, which on a computer it never is.
+Mended there first and taken back for that reason. `docs/board.md`
+says it for a board of one's own with no header; with a header the
+runtime adds its own microsecond (95.5). `tools/board.py`'s "beat"
+runs its loop of 1000 starts and five times on qemu-cortex-m3 too,
+and the cargo test that met the fault runs on it.
+
+### 95.7 A reading of a QEMU board's clock is never below the last
+
+Found while trying 95.6's loop on `boards/qemu-cortex-m3` under
+`-icount shift=0,sleep=off`: 3818 of 5000 sleeps were short, by 4 to
+21 µs, with 95.6's two nanoseconds and without them. A loop of 100,000
+readings of `now()` found the clock a millisecond back at a tick,
+`32.99992 ms` and then `32.0008 ms`: 7 times at shift 0 on both boards,
+7 times at shift 3 on qemu-cortex-m3, never at shift 7 or at QEMU's own
+pace. QEMU's SysTick shows its count begun again a little before its
+interrupt waits (its timer wraps the count when it is read, before the
+timer's callback has run), and with few nanoseconds an instruction the
+program runs in between. `board_time` trusts the waiting interrupt
+(`PENDSTSET`), so that millisecond was not counted. A real chip sets
+both at once. 73.8's check ran at QEMU's own pace only. This may also
+be what QEMU 10.2.1 met in 95.5 and 95.6; "false" alone cannot tell.
+
+`board_time` of `boards/lm3s6965evb` and `boards/qemu-cortex-m3` never
+gives a time below the last it gave: the last reading is kept, with
+interrupts held as before, and a reading below it gives the last
+again. One compare keeps 73.5's "only forward" whatever QEMU does
+between its count and its interrupt; on a chip it never acts. Not
+counting a wrap the interrupt has not shown (a count above the last
+read with the same milliseconds): a second reading in the same window
+has the count below the first again, so it would step back unless a
+third thing were kept, and it gains only a few microseconds of truth
+inside a window only QEMU has. The UNO Q's files are not touched: a
+chip, and its stand-in `tools/uno-q.py` is counted.
+
+`tools/board.py`'s clock check also reads the clock 100,000 times in
+a row, none below the one before, at QEMU's own pace and under
+`-icount shift=0` and `shift=3`, on both boards: before this, both
+failed it at shift 0. The loop of 95.5 then finds no sleep short on
+either board at shifts 0, 3, 7 and at QEMU's own pace.

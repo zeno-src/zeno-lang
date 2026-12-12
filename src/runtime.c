@@ -3565,17 +3565,9 @@ static void zeno_board_sleep(double seconds) {
     if (bites) seconds = (double)until / 1e6;
 #endif /* ZENO_WATCHDOG_PIECE */
     fflush(stdout);
-    /* The time asked, rounded up to a whole nanosecond, and one more
-     * (decision 95.6): a sleep that ends exactly where it was asked to,
-     * as on a board, is then never found short by the program's own
-     * clock. */
-    double asked = seconds * 1e9;
-    uint64_t ns = (uint64_t)asked;
-    if ((double)ns < asked) ns++;
-    ns += 1u;
     struct timespec wait;
-    wait.tv_sec = (time_t)(ns / 1000000000u);
-    wait.tv_nsec = (long)(ns % 1000000000u);
+    wait.tv_sec = (time_t)seconds;
+    wait.tv_nsec = (long)((seconds - (double)wait.tv_sec) * 1e9);
     nanosleep(&wait, NULL);
 #ifdef ZENO_WATCHDOG_PIECE
     if (bites) zeno_watchdog_bite();

@@ -21955,14 +21955,13 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // collector, `--firmware`, `--no-collector`, and `--owned`. A line
         // slipped in outside a piece fails here at once. With no collector
         // the two messages of a full pool and a full text room are those of
-        // 0.33.0, which name the flag (94.3): 42 bytes more. And the sleep
-        // on a computer asks for its time rounded up (95.6): 336 more.
+        // 0.33.0, which name the flag (94.3): 42 bytes more.
         let fnv = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
         for (build, grows, length, hash) in [
-            (Build::Ordinary, false, 174_960, 0xe37c_4a29_d12a_2d71_u64),
-            (Build::Firmware, false, 172_435, 0x490a_7437_07ed_643c),
-            (Build::NoCollector, false, 160_118, 0xa0a0_8d0c_eef2_2dfd),
-            (Build::NoCollector, true, 165_784, 0x10a1_0b1c_0d64_2a37),
+            (Build::Ordinary, false, 174_624, 0xf115_5511_d95b_2718_u64),
+            (Build::Firmware, false, 172_099, 0x6b81_dc12_3104_db69),
+            (Build::NoCollector, false, 159_782, 0x63d3_f507_5a18_bc12),
+            (Build::NoCollector, true, 165_448, 0xb711_e5da_d632_3ad6),
         ] {
             let runtime = with_board_parts(&with_pieces(&crate::emit_llvm::runtime_for(build, grows), &[]), &[]);
             assert_eq!((runtime.len(), fnv(&runtime)), (length, hash), "{build:?}, growing: {grows}");
@@ -23093,45 +23092,6 @@ print(d.value)
             return;
         };
         assert_eq!((printed.as_str(), finished), ("5000 0\n", true), "{errors}");
-    }
-
-    /// The same where a board's clock is the C library's
-    /// (`boards/qemu-cortex-m3`), the runtime's own clock on a computer
-    /// (decision 95.6): `nanosleep` and `clock_gettime` are the test's,
-    /// and each sleep ends at the very nanosecond asked, as on that board.
-    /// Before, `sleep(3 ms)` asked for 2999999 ns.
-    #[cfg(unix)]
-    #[test]
-    fn a_sleep_on_the_c_librarys_clock_is_never_found_short() {
-        let header = "#include <time.h>\n#include <stdint.h>\n\
-                      static uint64_t my_nanoseconds = 123456789123ull;\n\
-                      int nanosleep(const struct timespec *asked, struct timespec *left) {\n\
-                      \x20   (void)left;\n\
-                      \x20   my_nanoseconds += (uint64_t)asked->tv_sec * 1000000000ull + (uint64_t)asked->tv_nsec;\n\
-                      \x20   return 0;\n\
-                      }\n\
-                      int clock_gettime(clockid_t which, struct timespec *now) {\n\
-                      \x20   (void)which;\n\
-                      \x20   now->tv_sec = (time_t)(my_nanoseconds / 1000000000ull);\n\
-                      \x20   now->tv_nsec = (long)(my_nanoseconds % 1000000000ull);\n\
-                      \x20   return 0;\n\
-                      }\n";
-        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-exact-nanosleep", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a temporary folder");
-        let file = dir.join("my_clock.h");
-        std::fs::write(&file, header).expect("the header is written");
-        let include = file.display().to_string();
-        let source = "from time import sleep, now\nvar short = 0\nvar count = 0\n\
-                      let times: list[ms] = [0.1 ms, 1 ms, 1.1 ms, 3 ms, 20 ms, 1000 ms]\nfor t in times {\n    for i in range(1000) {\n        \
-                      let start = now()\n        sleep(t)\n        if now() - start < t {\n            short += 1\n        }\n        \
-                      count += 1\n    }\n}\nprint(count, short)\n";
-        let c = compile_for_board(source).unwrap();
-        let ran = build_and_run("exact-nanosleep", &c, &["-Dnanosleep=my_nanosleep", "-Dclock_gettime=my_clock_gettime", "-include", &include]);
-        let _ = std::fs::remove_dir_all(&dir);
-        let Some((printed, errors, finished)) = ran else {
-            return;
-        };
-        assert_eq!((printed.as_str(), finished), ("6000 0\n", true), "{errors}");
     }
 
     /// Interrupts (decision 50). Nothing is wired to the simulated board,

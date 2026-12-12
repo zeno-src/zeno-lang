@@ -858,6 +858,12 @@ int main(int count, char **words) {
         __asm__ volatile("cpsie i" ::: "memory");
         if (after < before) return 2;
     }
+    uint64_t last = board_now();
+    for (int reading = 0; reading < 100000; reading++) {
+        uint64_t here = board_now();
+        if (here < last) return 3;
+        last = here;
+    }
     return 0;
 }
 """
@@ -888,12 +894,19 @@ def clock_check(scratch, board):
     made = subprocess.run(command, capture_output=True, text=True)
     if made.returncode != 0:
         return "it does not build:\n" + made.stderr
-    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)],
-                         capture_output=True, text=True, timeout=120)
-    if ran.returncode == 2:
-        return "the clock went back when SysTick began a millisecond with interrupts held off"
-    if ran.returncode != 0:
-        return f"it ended with {ran.returncode}:\n" + ran.stdout + ran.stderr
+    # At QEMU's own pace, and with few nanoseconds an instruction, where
+    # QEMU's SysTick shows its count begun again a little before its
+    # interrupt waits: a reading in between must not go back.
+    for how, words in (("", []), (" under -icount shift=0", ["-icount", "shift=0,sleep=off"]),
+                       (" under -icount shift=3", ["-icount", "shift=3,sleep=off"])):
+        ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + words,
+                             capture_output=True, text=True, timeout=300)
+        if ran.returncode == 2:
+            return "the clock went back when SysTick began a millisecond with interrupts held off" + how
+        if ran.returncode == 3:
+            return "a reading of the clock was below the one before it" + how
+        if ran.returncode != 0:
+            return f"it ended with {ran.returncode}{how}:\n" + ran.stdout + ran.stderr
     return None
 
 
@@ -2061,7 +2074,7 @@ def main():
         if only is None or only in "the clock":
             why = clock_check(scratch, board)
             if why is None:
-                print(f"{board}, the clock: it never goes back, also when SysTick begins a millisecond with interrupts held off")
+                print(f"{board}, the clock: it never goes back, also when SysTick begins a millisecond with interrupts held off, and 100,000 readings in a row never go back, also under -icount shift=0 and 3")
             else:
                 failed_any = True
                 print(f"\n  FAILED the clock of {board}\n    " + why.replace("\n", "\n    "))

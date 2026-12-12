@@ -198,10 +198,10 @@ How much of the chip a program takes, in bytes, as
 | `primes.zeno` | 16,216 | 14,908 | 35,688 | 2,808 |
 | `thermostat.zeno` | 17,728 | 15,564 | 35,712 | 35,680 |
 | `tour.zeno` | 22,216 | 19,840 | 35,728 | 35,720 |
-| `blink.zeno` | 30,104 | 29,960 | 2,188 | 2,188 |
-| `signal.zeno` | 31,136 | 30,856 | 2,244 | 2,244 |
-| `doorbell.zeno` | 32,424 | 31,544 | 36,148 | 3,268 |
-| `tachometer.zeno` | 33,632 | 32,224 | 36,900 | 4,020 |
+| `blink.zeno` | 30,216 | 30,056 | 2,204 | 2,204 |
+| `signal.zeno` | 31,248 | 30,960 | 2,260 | 2,260 |
+| `doorbell.zeno` | 32,536 | 31,648 | 36,164 | 3,276 |
+| `tachometer.zeno` | 33,752 | 32,320 | 36,916 | 4,028 |
 
 A program that makes a list or an object, or builds text, has the pool
 and the room for text in its RAM, about 34 KB together, whose sizes
@@ -310,8 +310,8 @@ checks:
 | program | flash on `qemu-cortex-m3` | flash on `lm3s6965evb` | RAM on `lm3s6965evb` |
 |---|---|---|---|
 | `hello.zeno` | 9,484 | 948 | 24 |
-| `blink.zeno` | 30,104 | 1,836 | 24 |
-| `signal.zeno` | 31,136 | 4,900 | 80 |
+| `blink.zeno` | 30,216 | 1,920 | 40 |
+| `signal.zeno` | 31,248 | 4,992 | 96 |
 | `buffer.zeno` | 15,932 | 7,508 | 33,972 |
 | `primes.zeno` | 16,216 | 7,928 | 33,956 |
 | `modbus.zeno` | 14,496 | 9,764 | 35,660 |
