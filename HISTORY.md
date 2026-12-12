@@ -30,7 +30,7 @@ to be built is in [`docs/missing.md`](docs/missing.md).
 - [**Zeno 0.9.0**](#zeno-090), 8 December 2026, 27 commits: another language's code in a .zeno file, and zeno convert
 - [**Zeno 0.15.0**](#zeno-0150), 9 December 2026, 52 commits: the tools around a program, tasks, packed classes, and a strict command line
 - [**Zeno 0.29.0**](#zeno-0290), 11 December 2026, 78 commits: firmware parts, the board's buses, the UNO Q, and the module order
-- [**Unreleased**](#unreleased), on `main` now, 3 commits: after 0.29.0
+- [**Unreleased**](#unreleased), on `main` now, 12 commits: a knob, a board on a network, Modbus over TCP, an address and a call out
 
 ## Zeno 0.1.0
 
@@ -1062,12 +1062,44 @@ port in a test. The Arduino UNO Q is a board of its own, and the module
 
 ## Unreleased
 
-*Not in a release yet · 3 commits · 11 to 12 December 2026*
+*Not in a release yet · 12 commits · 11 to 12 December 2026*
+
+Zeno 0.33.0 brings what was made for 0.30.0 to 0.32.0 as well, which
+were not released on their own. The board follows a rotary encoder's
+two pins and counts its steps the right way. The LM3S6965 board answers
+ARP, ping and UDP, Modbus over TCP, asks for its address by DHCP and
+calls a server with an HTTP GET, each written in Zeno. A list is copied
+with `copy()` and cut with `cut(start, end)`, `int` reads base 16, and
+a list of a fixed length goes where a built-in only reads it.
 
 - [`e710668`](https://github.com/zeno-src/zeno-lang/commit/e7106680a5aa413e01484e24bac63d8f3770d70c) The Homebrew, pacman and winget recipes for 0.29.0, with its checksums.
 - [`b7c7571`](https://github.com/zeno-src/zeno-lang/commit/b7c7571ee76dcbe4084f1f3a6a7c4356a3cb34c0) The notes of 0.29.0 name the module order, and the history lists what came between 0.15.0 and 0.29.0.
 - [`b5585b8`](https://github.com/zeno-src/zeno-lang/commit/b5585b88947291720b7c929249fed7dede537de0) The notes of 0.29.0 say what was checked: 965 tests on Linux, 963 on macOS, 961 on Windows, and the programs of each target.
 
+### 0.30.0: a knob
+
+*11 December 2026*
+
+- [`a66d7fe`](https://github.com/zeno-src/zeno-lang/commit/a66d7feb7ccc35eadd16dbf917969dc1623a98e6) The board follows a knob: encoder(a, b) and steps() on two input pins; examples/knob; a header that lacks a part is not called a bug in Zeno; board builds in the tests stop at a warning in a board's file.
+- [`0d29a0b`](https://github.com/zeno-src/zeno-lang/commit/0d29a0b844d954a1757450b4718972da1a9fe8e0) Zeno 0.30.0: the version, and notes for the knob.
+- [`b86ca67`](https://github.com/zeno-src/zeno-lang/commit/b86ca67738d22bc452d1f2d5da2918fc62cf1d77) docs/knob.md: the tool turns the knob a change at a time.
+
+### 0.31.0: a board on a network
+
+*11 December 2026*
+
+- [`bd2f977`](https://github.com/zeno-src/zeno-lang/commit/bd2f97754205d3fc46b4082fb6a3720d40312efe) A fixed-length parameter is lent and take takes it; a built-in that only reads may be given a fixed list; xs.copy(); assert narrows the lines after it; int(text, base = 16); examples/net answers ARP, ping and UDP on the LM3S6965 board.
+- [`6d40803`](https://github.com/zeno-src/zeno-lang/commit/6d408031466e3d0bc54c5afe8dddc7f5c8c0b75a) Zeno 0.31.0: the version, and notes for the network.
+- [`81d274a`](https://github.com/zeno-src/zeno-lang/commit/81d274a760bce8e00d462d1eea2f460e05019837) A copy of a fixed list kept with no type written is its keeper's; the bench gives its devices a copy; a list of lists written out as an argument is told its items.
+
+### 0.32.0 and 0.33.0: Modbus over TCP, an address and a call out
+
+*11 December 2026*
+
+- [`083db51`](https://github.com/zeno-src/zeno-lang/commit/083db5147c26d3963ce844b67b52fb516c9f1476) xs.cut(start, end), extend on an item of a list at any step, examples/modbus_tcp over QEMU's user network; Zeno 0.32.0.
+- [`fc4fb5f`](https://github.com/zeno-src/zeno-lang/commit/fc4fb5ff73eb70fe86ed3efd8c915b288587c475) examples/dhcp and examples/http_get; the messages of a full pool and a full text room name --pool and --text-room; net.Tcp and net.tcp_check; Zeno 0.33.0.
+- [`e7d432e`](https://github.com/zeno-src/zeno-lang/commit/e7d432ee8463c3eb79b649d3029cc4e8500eda86) s += text on a local variable gives the text room back with no collector; examples/http_get after review.
+
 ---
 
-This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 598 commits, up to `b5585b8` of 11 December 2026. A commit that only brings this file or its notes up to date is not listed.
+This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 607 commits, up to `e7d432e` of 11 December 2026. A commit that only brings this file or its notes up to date is not listed.

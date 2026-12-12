@@ -888,8 +888,34 @@ a299532 docs/order.md says that nan has no place in a heap or a sorted list.
 3d9bb37 One error when a package imports Zeno's order or tasks beside the program's own file of that name.
 ebe2bc1 That error comes onto main.
 
-= Unreleased: after 0.29.0
+= Unreleased: a knob, a board on a network, Modbus over TCP, an address and a call out
+
+Zeno 0.33.0 brings what was made for 0.30.0 to 0.32.0 as well, which
+were not released on their own. The board follows a rotary encoder's
+two pins and counts its steps the right way. The LM3S6965 board answers
+ARP, ping and UDP, Modbus over TCP, asks for its address by DHCP and
+calls a server with an HTTP GET, each written in Zeno. A list is copied
+with `copy()` and cut with `cut(start, end)`, `int` reads base 16, and
+a list of a fixed length goes where a built-in only reads it.
 
 e710668 The Homebrew, pacman and winget recipes for 0.29.0, with its checksums.
 b7c7571 The notes of 0.29.0 name the module order, and the history lists what came between 0.15.0 and 0.29.0.
 b5585b8 The notes of 0.29.0 say what was checked: 965 tests on Linux, 963 on macOS, 961 on Windows, and the programs of each target.
+
+== 0.30.0: a knob
+
+a66d7fe The board follows a knob: encoder(a, b) and steps() on two input pins; examples/knob; a header that lacks a part is not called a bug in Zeno; board builds in the tests stop at a warning in a board's file.
+0d29a0b Zeno 0.30.0: the version, and notes for the knob.
+b86ca67 docs/knob.md: the tool turns the knob a change at a time.
+
+== 0.31.0: a board on a network
+
+bd2f977 A fixed-length parameter is lent and take takes it; a built-in that only reads may be given a fixed list; xs.copy(); assert narrows the lines after it; int(text, base = 16); examples/net answers ARP, ping and UDP on the LM3S6965 board.
+6d40803 Zeno 0.31.0: the version, and notes for the network.
+81d274a A copy of a fixed list kept with no type written is its keeper's; the bench gives its devices a copy; a list of lists written out as an argument is told its items.
+
+== 0.32.0 and 0.33.0: Modbus over TCP, an address and a call out
+
+083db51 xs.cut(start, end), extend on an item of a list at any step, examples/modbus_tcp over QEMU's user network; Zeno 0.32.0.
+fc4fb5f examples/dhcp and examples/http_get; the messages of a full pool and a full text room name --pool and --text-room; net.Tcp and net.tcp_check; Zeno 0.33.0.
+e7d432e s += text on a local variable gives the text room back with no collector; examples/http_get after review.
