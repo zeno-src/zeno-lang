@@ -1784,9 +1784,21 @@ class _NotJson(Exception):
     pass
 
 
-def _json_parse(s):
+class _TooDeep(Exception):
+    pass
+
+
+def _json_parse(s, deepest=0):
+    """The value of the JSON text `s`, or MISSING. With `deepest`, a list
+    or an object opened inside that many is `_TooDeep` (decision 97)."""
     cs = s
     at = [0]
+    depth = [0]
+
+    def opened():
+        depth[0] += 1
+        if deepest and depth[0] > deepest:
+            raise _TooDeep()
 
     def spaces():
         while at[0] < len(cs) and cs[at[0]] in " \t\n\r":
@@ -1867,22 +1879,26 @@ def _json_parse(s):
         if c == '"':
             return text()
         if c == "[":
+            opened()
             at[0] += 1
             out = []
             while True:
                 spaces()
                 if word("]"):
+                    depth[0] -= 1
                     return out
                 if out and not word(","):
                     raise _NotJson()
                 out.append(value())
         if c == "{":
+            opened()
             at[0] += 1
             d = {}
             count = 0
             while True:
                 spaces()
                 if word("}"):
+                    depth[0] -= 1
                     return d
                 if count and not word(","):
                     raise _NotJson()
@@ -1952,6 +1968,10 @@ def _json_write(v, line):
         if v != v or v in (_math.inf, -_math.inf):
             _raise("ValueError", "JSON has no way to write " + ("NaN" if v != v else ("inf" if v > 0 else "-inf")), line)
         return show_float(v)
+    if t is F32:
+        if v.v != v.v or v.v in (_math.inf, -_math.inf):
+            _raise("ValueError", "JSON has no way to write " + ("NaN" if v.v != v.v else ("inf" if v.v > 0 else "-inf")), line)
+        return show(v)
     if t is str:
         return _json_text(v)
     if t is list:
@@ -2612,6 +2632,154 @@ def _b_files_handle_close(args, line):
     return None
 
 
+def _json_not_json(s, line):
+    start = s.lstrip(" \t\n\r")
+    _raise("ValueError", "this text is not JSON: `" + start[:30] + ("..." if len(start) > 30 else "") + "`", line)
+
+
+def _json_shape(words, at):
+    """One type of SHAPE (decision 97), from the word at `at`: the type
+    and where the next one begins."""
+    w = words[at]
+    if w == "sized":
+        return ("sized", words[at + 1], int(words[at + 2]), int(words[at + 3])), at + 4
+    if w in ("none", "list", "dict"):
+        inner, at = _json_shape(words, at + 1)
+        return (w, inner), at
+    if w == "fixed":
+        inner, after = _json_shape(words, at + 2)
+        return ("fixed", int(words[at + 1]), inner), after
+    if w == "class":
+        return ("class", int(words[at + 1])), at + 2
+    return (w,), at + 1
+
+
+def _json_kind(v):
+    t = type(v)
+    if t is str:
+        return "text"
+    if t is list:
+        return "a list"
+    if t is dict:
+        return "an object"
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    return show(v)
+
+
+def _json_word(shape):
+    w = shape[0]
+    if w == "sized":
+        return ("an " if shape[1].startswith("i") else "a ") + shape[1]
+    if w == "fixed":
+        return "a list of " + str(shape[1])
+    if w == "none":
+        return _json_word(shape[1])
+    return {"int": "an int", "float": "a float", "f32": "an f32", "bool": "a bool", "str": "text", "list": "a list",
+            "dict": "an object", "class": "an object"}[w]
+
+
+def _b_json_fit(args, line):
+    # `json.parse(text, Class)`, which the checker writes `json..fit(text,
+    # SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+    # fitted to the class, as SHAPE says the class is.
+    s, words, classes = args[0], args[1].split(" "), args[2:]
+    shapes = []
+    at = 0
+    while at < len(words):
+        name, count, at = words[at], int(words[at + 1]), at + 2
+        fields = []
+        for _ in range(count):
+            field, default = words[at], words[at + 1] == "d"
+            shape, at = _json_shape(words, at + 2)
+            fields.append((field, default, shape))
+        shapes.append((name, fields))
+
+    def wrong(what, shape, v):
+        _raise("ValueError", what + " should be " + _json_word(shape) + ", and the JSON has " + _json_kind(v), line)
+
+    def text(what, v):
+        if "\0" in v:
+            _raise("ValueError", what + " should be text, and the JSON has text with a zero in it", line)
+        return v
+
+    def obj(k, d):
+        name, fields = shapes[k]
+        values = []
+        for i, (field, default, shape) in enumerate(fields):
+            if field in d:
+                v = d[field]
+                if shape[0] == "none":
+                    shape = shape[1]
+                values.append(fit(shape, v, "`" + field + "` of " + name, field, name))
+            elif default:
+                values.append(classes[k].defaults[i]())
+            elif shape[0] == "none":
+                values.append(None)
+            else:
+                _raise("ValueError", "the JSON has no `" + field + "`, which " + name + " needs", line)
+        return Instance(classes[k], values)
+
+    def fit(shape, v, what, field, name):
+        w, t = shape[0], type(v)
+        if w == "int" or w == "sized":
+            if t is not int or (w == "sized" and not shape[2] <= v <= shape[3]):
+                wrong(what, shape, v)
+            return v
+        if w == "float" or w == "f32":
+            if t is not int and t is not float:
+                wrong(what, shape, v)
+            x = float(v)
+            if w == "float":
+                return x
+            if x == x and abs(x) != _math.inf and abs(x) > 3.4028234663852886e38:
+                wrong(what, shape, v)
+            return F32(_fround(x))
+        if w == "bool":
+            if t is not bool:
+                wrong(what, shape, v)
+            return v
+        if w == "str":
+            if t is not str:
+                wrong(what, shape, v)
+            return text(what, v)
+        if w == "none":
+            return None if v is None else fit(shape[1], v, what, field, name)
+        if w == "class":
+            if t is not dict:
+                wrong(what, shape, v)
+            return obj(shape[1], v)
+        if w == "dict":
+            if t is not dict:
+                wrong(what, shape, v)
+            out = {}
+            for key, value in v.items():
+                text("a name in `" + field + "` of " + name, key)
+                out[key] = fit(shape[1], value, "a member of `" + field + "` of " + name, field, name)
+            return out
+        if t is not list:
+            wrong(what, shape, v)
+        if w == "fixed" and len(v) != shape[1]:
+            _raise("ValueError", what + " should be a list of " + str(shape[1]) + ", and the JSON has a list of " + str(len(v)), line)
+        inner = shape[2] if w == "fixed" else shape[1]
+        return [fit(inner, item, "an item of `" + field + "` of " + name, field, name) for item in v]
+
+    try:
+        v = _json_parse(s, 32)
+    except _TooDeep:
+        _raise("ValueError", "the JSON is nested deeper than 32", line)
+    if v is MISSING:
+        _json_not_json(s, line)
+    if type(v) is not dict:
+        name = shapes[0][0]
+        _raise("ValueError", ("an " if name[:1] in "AEIOUaeiou" and name else "a ") + name + " is read from an object, and the JSON is " + _json_kind(v), line)
+    return obj(0, v)
+
+
 def _b_json_parse(args, line):
     _arity("parse", args, 1, 1, line)
     s = _text("parse", args[0], line)
@@ -2682,6 +2850,7 @@ BUILTINS = {
     "program.warn": _b_program_warn,
     "program.arguments": lambda args, line: (_arity("arguments", args, 0, 0, line), list(_sys.argv[1:]))[1],
     "json.parse": _b_json_parse,
+    "json..fit": _b_json_fit,
     "json.write": lambda args, line: (_arity("write", args, 1, 1, line), _json_write(args[0], line))[1],
 }
 

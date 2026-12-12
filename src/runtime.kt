@@ -72,14 +72,38 @@ class ZFatal(val text: String, val line: Int) : RuntimeException(null, null, fal
 
 class ZNotJson : RuntimeException(null, null, false, false)
 
+// A list or an object opened inside more than `deepest` (decision 97).
+class ZTooDeep : RuntimeException(null, null, false, false)
+
+// What SHAPE says a member is, for `json..fit` (decision 97).
+class ZShape(val w: String) {
+    var name = ""
+    var least = 0L
+    var most = 0L
+    var n = 0
+    var inner: ZShape? = null
+}
+
+class ZShapeField(val name: String, val given: Boolean, val shape: ZShape)
+
+class ZShapeClass(val name: String) {
+    val fields = ArrayList<ZShapeField>()
+}
+
 class ZUnitInfo(val kind: String, val size: Double)
 
 class ZWidth(val lo: Long, val hi: Long, val bits: Int, val signed: Boolean)
 
 // Reads JSON, a character at a time.
-class ZJson(s: String) {
+class ZJson(s: String, val deepest: Int = 0) {
     val cs: IntArray = s.codePoints().toArray()
     var at = 0
+    var depth = 0
+
+    fun opened() {
+        depth++
+        if (deepest > 0 && depth > deepest) throw ZTooDeep()
+    }
 
     fun spaces() {
         while (at < cs.size && (cs[at] == 0x20 || cs[at] == 0x09 || cs[at] == 0x0a || cs[at] == 0x0d)) at++
@@ -157,22 +181,30 @@ class ZJson(s: String) {
         }
         if (c == '"'.code) return text()
         if (c == '['.code) {
+            opened()
             at++
             val out = ArrayList<Any?>()
             while (true) {
                 spaces()
-                if (word("]")) return out
+                if (word("]")) {
+                    depth--
+                    return out
+                }
                 if (!out.isEmpty() && !word(",")) throw ZNotJson()
                 out.add(value())
             }
         }
         if (c == '{'.code) {
+            opened()
             at++
             val d = LinkedHashMap<Any?, Any?>()
             var count = 0
             while (true) {
                 spaces()
-                if (word("}")) return d
+                if (word("}")) {
+                    depth--
+                    return d
+                }
                 if (count > 0 && !word(",")) throw ZNotJson()
                 spaces()
                 val name = text()
@@ -1908,9 +1940,9 @@ object Z {
 
     val NOT_JSON = Any()
 
-    fun jsonParse(s: String): Any? {
+    fun jsonParse(s: String, deepest: Int = 0): Any? {
         try {
-            val j = ZJson(s)
+            val j = ZJson(s, deepest)
             val v = j.value()
             j.spaces()
             return if (j.at == j.cs.size) v else NOT_JSON
@@ -1940,6 +1972,10 @@ object Z {
         if (v is Double) {
             if (v.isNaN() || v.isInfinite()) raiseError("ValueError", "JSON has no way to write " + showFloat(v), line)
             return showFloat(v)
+        }
+        if (v is Float) {
+            if (v.isNaN() || v.isInfinite()) raiseError("ValueError", "JSON has no way to write " + showFloat(v.toDouble()), line)
+            return show(v)
         }
         if (v is String) return jsonText(v)
         if (v is ArrayList<*>) {
@@ -2690,6 +2726,160 @@ object Z {
         return out
     }
 
+    // `json.parse(text, Class)`, which the checker writes `json..fit(text,
+    // SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+    // fitted to the class, as SHAPE says the class is.
+    fun jsonShape(words: List<String>, at: IntArray): ZShape {
+        val w = words[at[0]]
+        val shape = ZShape(w)
+        at[0]++
+        if (w == "sized") {
+            shape.name = words[at[0]]
+            shape.least = words[at[0] + 1].toLong()
+            shape.most = words[at[0] + 2].toLong()
+            at[0] += 3
+        } else if (w == "none" || w == "list" || w == "dict") {
+            shape.inner = jsonShape(words, at)
+        } else if (w == "fixed") {
+            shape.n = words[at[0]].toInt()
+            at[0]++
+            shape.inner = jsonShape(words, at)
+        } else if (w == "class") {
+            shape.n = words[at[0]].toInt()
+            at[0]++
+        }
+        return shape
+    }
+
+    fun jsonKind(v: Any?): String {
+        if (v is String) return "text"
+        if (v is ArrayList<*>) return "a list"
+        if (v is LinkedHashMap<*, *>) return "an object"
+        if (v == null) return "null"
+        if (v is Boolean) return if (v) "true" else "false"
+        return show(v)
+    }
+
+    val JSON_WORDS = hashMapOf("int" to "an int", "float" to "a float", "f32" to "an f32", "bool" to "a bool", "str" to "text", "list" to "a list", "dict" to "an object", "class" to "an object")
+
+    fun jsonWord(shape: ZShape): String {
+        if (shape.w == "sized") return (if (shape.name.startsWith("i")) "an " else "a ") + shape.name
+        if (shape.w == "fixed") return "a list of " + shape.n
+        if (shape.w == "none") return jsonWord(shape.inner!!)
+        return JSON_WORDS[shape.w]!!
+    }
+
+    fun jsonWrong(what: String, shape: ZShape, v: Any?, line: Int): Nothing =
+        raiseError("ValueError", what + " should be " + jsonWord(shape) + ", and the JSON has " + jsonKind(v), line)
+
+    fun jsonTaken(what: String, v: String, line: Int): String {
+        if (v.indexOf('\u0000') >= 0) raiseError("ValueError", what + " should be text, and the JSON has text with a zero in it", line)
+        return v
+    }
+
+    fun jsonObject(shapes: ArrayList<ZShapeClass>, classes: ArrayList<ZClass>, k: Int, d: LinkedHashMap<*, *>, line: Int): Any? {
+        val shape = shapes[k]
+        val values = arrayOfNulls<Any?>(shape.fields.size)
+        for (i in 0 until shape.fields.size) {
+            val field = shape.fields[i]
+            if (d.containsKey(field.name)) {
+                val s = if (field.shape.w == "none") field.shape.inner!! else field.shape
+                values[i] = jsonFitted(shapes, classes, s, d[field.name], "`" + field.name + "` of " + shape.name, field.name, shape.name, line)
+            } else if (field.given) {
+                values[i] = (classes[k].defaults[i] as ZFunc).body!!(NO_VALUES)
+            } else if (field.shape.w != "none") {
+                raiseError("ValueError", "the JSON has no `" + field.name + "`, which " + shape.name + " needs", line)
+            }
+        }
+        return ZInstance(classes[k], values)
+    }
+
+    fun jsonFitted(shapes: ArrayList<ZShapeClass>, classes: ArrayList<ZClass>, shape: ZShape, v: Any?, what: String, field: String, name: String, line: Int): Any? {
+        val w = shape.w
+        if (w == "int" || w == "sized") {
+            if (v !is Long || (w == "sized" && (v < shape.least || v > shape.most))) jsonWrong(what, shape, v, line)
+            return v
+        }
+        if (w == "float" || w == "f32") {
+            val x: Double = if (v is Long) v.toDouble() else if (v is Double) v else jsonWrong(what, shape, v, line)
+            if (w == "float") return x
+            if (!x.isInfinite() && !x.isNaN() && Math.abs(x) > 3.4028234663852886e38) jsonWrong(what, shape, v, line)
+            return x.toFloat()
+        }
+        if (w == "bool") {
+            if (v !is Boolean) jsonWrong(what, shape, v, line)
+            return v
+        }
+        if (w == "str") {
+            if (v !is String) jsonWrong(what, shape, v, line)
+            return jsonTaken(what, v, line)
+        }
+        if (w == "none") {
+            if (v == null) return null
+            return jsonFitted(shapes, classes, shape.inner!!, v, what, field, name, line)
+        }
+        if (w == "class") {
+            if (v !is LinkedHashMap<*, *>) jsonWrong(what, shape, v, line)
+            return jsonObject(shapes, classes, shape.n, v, line)
+        }
+        if (w == "dict") {
+            if (v !is LinkedHashMap<*, *>) jsonWrong(what, shape, v, line)
+            val out = LinkedHashMap<Any?, Any?>()
+            for (entry in v.entries) {
+                jsonTaken("a name in `" + field + "` of " + name, entry.key as String, line)
+                out[entry.key] = jsonFitted(shapes, classes, shape.inner!!, entry.value, "a member of `" + field + "` of " + name, field, name, line)
+            }
+            return out
+        }
+        if (v !is ArrayList<*>) jsonWrong(what, shape, v, line)
+        if (w == "fixed" && v.size != shape.n) {
+            raiseError("ValueError", what + " should be a list of " + shape.n + ", and the JSON has a list of " + v.size, line)
+        }
+        val items = ArrayList<Any?>()
+        for (item in v) items.add(jsonFitted(shapes, classes, shape.inner!!, item, "an item of `" + field + "` of " + name, field, name, line))
+        return items
+    }
+
+    fun b_json__fit(args: Array<Any?>, line: Int): Any? {
+        val s = args[0] as String
+        val words = (args[1] as String).split(" ")
+        val classes = ArrayList<ZClass>()
+        for (i in 2 until args.size) classes.add(args[i] as ZClass)
+        val shapes = ArrayList<ZShapeClass>()
+        val at = intArrayOf(0)
+        while (at[0] < words.size) {
+            val shape = ZShapeClass(words[at[0]])
+            val count = words[at[0] + 1].toInt()
+            at[0] += 2
+            for (i in 0 until count) {
+                val name = words[at[0]]
+                val given = words[at[0] + 1] == "d"
+                at[0] += 2
+                shape.fields.add(ZShapeField(name, given, jsonShape(words, at)))
+            }
+            shapes.add(shape)
+        }
+        val v = try {
+            jsonParse(s, 32)
+        } catch (e: ZTooDeep) {
+            raiseError("ValueError", "the JSON is nested deeper than 32", line)
+        }
+        if (v === NOT_JSON) {
+            var a = 0
+            while (a < s.length && " \t\n\r".indexOf(s[a]) >= 0) a++
+            val start = s.substring(a)
+            val n = textLength(start)
+            val shown = if (n > 30) part(start, 0, 30) + "..." else start
+            raiseError("ValueError", "this text is not JSON: `" + shown + "`", line)
+        }
+        if (v !is LinkedHashMap<*, *>) {
+            val name = shapes[0].name
+            val article = if ("AEIOUaeiou".indexOf(name[0]) >= 0) "an " else "a "
+            raiseError("ValueError", article + name + " is read from an object, and the JSON is " + jsonKind(v), line)
+        }
+        return jsonObject(shapes, classes, 0, v, line)
+    }
+
     fun b_json_parse(args: Array<Any?>, line: Int): Any? {
         arity("parse", args, 1, 1, line)
         val s = text("parse", args[0], line)
@@ -2814,6 +3004,7 @@ object Z {
         BUILTINS["program.environment"] = ::b_program_environment
         BUILTINS["program.warn"] = ::b_program_warn
         BUILTINS["json.parse"] = ::b_json_parse
+        BUILTINS["json..fit"] = ::b_json__fit
         BUILTINS["json.write"] = ::b_json_write
         for (name in WIDTHS.keys) {
             BUILTINS[name] = { args, line -> sized(name, false, args, line) }

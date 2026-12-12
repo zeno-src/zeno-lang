@@ -1,0 +1,71 @@
+import json
+
+class Line {
+    count: int
+    name: str = "a \"b\"\n\\ \t\r"
+}
+
+class Status {
+    voltage: float = 3.25
+    gain: f32 = 1.5
+    level: u8 = 200
+    small: i16 = -300
+    on: bool = true
+    name: str = "board"
+    last: list[int] = [1, 2, 3]
+    bytes: list[u8] = [0, 255]
+    mac: list[u8, 6] = [1, 2, 3, 4, 5, 6]
+    setpoint: int or none = none
+    level2: float or none = 2.5
+    gain2: f32 or none = 0.1
+    flag: bool or none = none
+    line: Line or none = none
+    lines: list[Line] = []
+    names: dict[str, int] = [:]
+    byint: dict[int, str] = [:]
+    nested: list[list[float]] = []
+}
+
+function main() raises OverflowError {
+    var s = Status()
+    var odd = "é"
+    let one = str.from_bytes([1, 27])
+    if one is not none {
+        odd = odd + one
+    }
+    print(json.write(s))
+    s.line = Line(3)
+    s.lines.append(Line(1, "x"))
+    s.lines.append(Line(2, odd))
+    s.names["a"] = 1
+    s.names["b\"q"] = 2
+    s.byint[7] = "seven"
+    s.byint[-1] = "minus"
+    s.nested.append([1.0, 0.1, 1e300])
+    s.setpoint = 5
+    s.flag = false
+    s.gain2 = none
+    print(json.write(s))
+    print(json.write([1, 2]))
+    print(json.write("text"))
+    print(json.write(12))
+    print(json.write(f32(0.1)))
+    print(json.write(true))
+    print(json.write(none))
+    let empty: list[int] = []
+    print(json.write(empty))
+    s.voltage = 1e308 * 10.0
+    try {
+        print(json.write(s))
+    } except ValueError as error {
+        print("refused:", error.message)
+    }
+    s.voltage = 2.0
+    s.gain = f32(-1e308 * 10.0)
+    try {
+        print(json.write(s))
+    } except ValueError as error {
+        print("refused:", error.message)
+    }
+}
+main()

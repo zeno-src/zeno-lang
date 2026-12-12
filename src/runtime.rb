@@ -209,6 +209,13 @@ class ZNotJson < Exception
   end
 end
 
+# A text nested deeper than `json.parse(text, Class)` reads (decision 97).
+class ZTooDeep < Exception
+  def backtrace
+    []
+  end
+end
+
 module Z
   # What a call gives a parameter it leaves out.
   MISSING = Object.new.freeze
@@ -1835,6 +1842,13 @@ module Z
       end
     end
 
+    # With a deepest, a list or an object opened inside that many is a
+    # ZTooDeep (decision 97).
+    def json_opened
+      @json_depth += 1
+      raise ZTooDeep if @json_deepest > 0 && @json_depth > @json_deepest
+    end
+
     def json_value
       json_spaces
       c = @json.getbyte(@json_at)
@@ -1851,21 +1865,29 @@ module Z
         raise ZNotJson
       when 34 then return json_text
       when 91 # [
+        json_opened
         @json_at += 1
         items = []
         while true
           json_spaces
-          return items if json_word("]")
+          if json_word("]")
+            @json_depth -= 1
+            return items
+          end
           raise ZNotJson if !items.empty? && !json_word(",")
           items << json_value
         end
       when 123 # {
+        json_opened
         @json_at += 1
         d = {}
         count = 0
         while true
           json_spaces
-          return d if json_word("}")
+          if json_word("}")
+            @json_depth -= 1
+            return d
+          end
           raise ZNotJson if count > 0 && !json_word(",")
           json_spaces
           name = json_text
@@ -1886,9 +1908,11 @@ module Z
     end
 
     # The value a JSON text holds, or MISSING if the text is not JSON.
-    def json_parse(s)
+    def json_parse(s, deepest = 0)
       @json = s.b
       @json_at = 0
+      @json_depth = 0
+      @json_deepest = deepest
       begin
         v = json_value
         json_spaces
@@ -1923,6 +1947,9 @@ module Z
       when Float
         raise_("ValueError", "JSON has no way to write " + show_float(v), line) unless v.finite?
         show_float(v)
+      when ZF32
+        raise_("ValueError", "JSON has no way to write " + show_float(v.v), line) unless v.v.finite?
+        show(v)
       when String then json_quoted(v)
       when Array then "[" + v.map { |item| json_write(item, line) }.join(",") + "]"
       when Hash then "{" + v.map { |k, value| json_quoted(k.to_s) + ":" + json_write(value, line) }.join(",") + "}"
@@ -2652,6 +2679,149 @@ module Z
         raise_("ValueError", "this text is not JSON: `" + rest[0, 30] + (rest.length > 30 ? "..." : "") + "`", line)
       end
       v
+    end
+
+    # `json.parse(text, Class)`, which the checker writes `json..fit(text,
+    # SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+    # fitted to the class, as SHAPE says the class is.
+    def json_shape(words, at)
+      w = words[at]
+      case w
+      when "sized" then [[w, words[at + 1], words[at + 2].to_i, words[at + 3].to_i], at + 4]
+      when "none", "list", "dict"
+        inner, after = json_shape(words, at + 1)
+        [[w, inner], after]
+      when "fixed"
+        inner, after = json_shape(words, at + 2)
+        [[w, words[at + 1].to_i, inner], after]
+      when "class" then [[w, words[at + 1].to_i], at + 2]
+      else [[w], at + 1]
+      end
+    end
+
+    def json_kind(v)
+      case v
+      when String then "text"
+      when Array then "a list"
+      when Hash then "an object"
+      when nil then "null"
+      when true then "true"
+      when false then "false"
+      else show(v)
+      end
+    end
+
+    JSON_WORDS = { "int" => "an int", "float" => "a float", "f32" => "an f32", "bool" => "a bool", "str" => "text",
+                   "list" => "a list", "dict" => "an object", "class" => "an object" }.freeze
+
+    def json_word_of(shape)
+      case shape[0]
+      when "sized" then (shape[1].start_with?("i") ? "an " : "a ") + shape[1]
+      when "fixed" then "a list of " + shape[1].to_s
+      when "none" then json_word_of(shape[1])
+      else JSON_WORDS[shape[0]]
+      end
+    end
+
+    def json_wrong(what, shape, v, line)
+      raise_("ValueError", what + " should be " + json_word_of(shape) + ", and the JSON has " + json_kind(v), line)
+    end
+
+    def json_taken(what, v, line)
+      raise_("ValueError", what + " should be text, and the JSON has text with a zero in it", line) if v.include?("\0")
+      v
+    end
+
+    def json_object(shapes, classes, k, d, line)
+      name, fields = shapes[k]
+      values = fields.each_with_index.map do |(field, given, shape), i|
+        if d.key?(field)
+          json_fitted(shapes, classes, shape[0] == "none" ? shape[1] : shape, d[field], "`" + field + "` of " + name, field, name, line)
+        elsif given
+          classes[k].defaults[i].fn.call
+        elsif shape[0] == "none"
+          nil
+        else
+          raise_("ValueError", "the JSON has no `" + field + "`, which " + name + " needs", line)
+        end
+      end
+      ZInstance.new(classes[k], values)
+    end
+
+    def json_fitted(shapes, classes, shape, v, what, field, name, line)
+      w = shape[0]
+      case w
+      when "int", "sized"
+        json_wrong(what, shape, v, line) if !v.is_a?(Integer) || (w == "sized" && (v < shape[2] || v > shape[3]))
+        v
+      when "float", "f32"
+        json_wrong(what, shape, v, line) unless v.is_a?(Integer) || v.is_a?(Float)
+        x = v.to_f
+        return x if w == "float"
+        json_wrong(what, shape, v, line) if x.finite? && x.abs > 3.4028234663852886e38
+        ZF32.new(fround(x))
+      when "bool"
+        json_wrong(what, shape, v, line) unless v == true || v == false
+        v
+      when "str"
+        json_wrong(what, shape, v, line) unless v.is_a?(String)
+        json_taken(what, v, line)
+      when "none"
+        v.nil? ? nil : json_fitted(shapes, classes, shape[1], v, what, field, name, line)
+      when "class"
+        json_wrong(what, shape, v, line) unless v.is_a?(Hash)
+        json_object(shapes, classes, shape[1], v, line)
+      when "dict"
+        json_wrong(what, shape, v, line) unless v.is_a?(Hash)
+        out = {}
+        v.each do |key, value|
+          json_taken("a name in `" + field + "` of " + name, key, line)
+          out[key] = json_fitted(shapes, classes, shape[1], value, "a member of `" + field + "` of " + name, field, name, line)
+        end
+        out
+      else
+        json_wrong(what, shape, v, line) unless v.is_a?(Array)
+        if w == "fixed" && v.length != shape[1]
+          raise_("ValueError", what + " should be a list of " + shape[1].to_s + ", and the JSON has a list of " + v.length.to_s, line)
+        end
+        inner = w == "fixed" ? shape[2] : shape[1]
+        v.map { |item| json_fitted(shapes, classes, inner, item, "an item of `" + field + "` of " + name, field, name, line) }
+      end
+    end
+
+    def b_json__fit(args, line)
+      s = args[0]
+      words = args[1].split(" ")
+      classes = args[2..]
+      shapes = []
+      at = 0
+      while at < words.length
+        name = words[at]
+        count = words[at + 1].to_i
+        at += 2
+        fields = []
+        count.times do
+          field = words[at]
+          given = words[at + 1] == "d"
+          shape, at = json_shape(words, at + 2)
+          fields << [field, given, shape]
+        end
+        shapes << [name, fields]
+      end
+      begin
+        v = json_parse(s, 32)
+      rescue ZTooDeep
+        raise_("ValueError", "the JSON is nested deeper than 32", line)
+      end
+      if v.equal?(MISSING)
+        rest = s.sub(/\A[ \t\n\r]+/, "")
+        raise_("ValueError", "this text is not JSON: `" + rest[0, 30] + (rest.length > 30 ? "..." : "") + "`", line)
+      end
+      unless v.is_a?(Hash)
+        name = shapes[0][0]
+        raise_("ValueError", (name.match?(/\A[AEIOUaeiou]/) ? "an " : "a ") + name + " is read from an object, and the JSON is " + json_kind(v), line)
+      end
+      json_object(shapes, classes, 0, v, line)
     end
 
     def b_json_write(args, line)

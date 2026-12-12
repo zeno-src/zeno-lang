@@ -2334,9 +2334,23 @@ mod z {
     struct Json {
         cs: Vec<char>,
         at: usize,
+        depth: usize,
+        /// With a deepest, a list or an object opened inside that many
+        /// stops the reading, and `deep` says so (decision 97).
+        deepest: usize,
+        deep: bool,
     }
 
     impl Json {
+        fn opened(&mut self) -> Option<()> {
+            self.depth += 1;
+            if self.deepest > 0 && self.depth > self.deepest {
+                self.deep = true;
+                return None;
+            }
+            Some(())
+        }
+
         fn spaces(&mut self) {
             while self.at < self.cs.len() && matches!(self.cs[self.at], ' ' | '\t' | '\n' | '\r') {
                 self.at += 1;
@@ -2420,11 +2434,13 @@ mod z {
                 return self.text().map(|t| st(t));
             }
             if c == '[' {
+                self.opened()?;
                 self.at += 1;
                 let mut out = Vec::new();
                 loop {
                     self.spaces();
                     if self.word("]") {
+                        self.depth -= 1;
                         return Some(new_list(out));
                     }
                     if !out.is_empty() && !self.word(",") {
@@ -2434,12 +2450,14 @@ mod z {
                 }
             }
             if c == '{' {
+                self.opened()?;
                 self.at += 1;
                 let mut d = Dict::default();
                 let mut count = 0;
                 loop {
                     self.spaces();
                     if self.word("}") {
+                        self.depth -= 1;
                         return Some(V::Dict(Rc::new(RefCell::new(d))));
                     }
                     if count > 0 && !self.word(",") {
@@ -2472,10 +2490,19 @@ mod z {
     }
 
     fn json_parse(s: &str) -> Option<V> {
-        let mut j = Json { cs: s.chars().collect(), at: 0 };
-        let v = j.value()?;
+        json_parse_to(s, 0).ok()
+    }
+
+    /// The value, or whether the text was nested deeper than `deepest`.
+    fn json_parse_to(s: &str, deepest: usize) -> Result<V, bool> {
+        let mut j = Json { cs: s.chars().collect(), at: 0, depth: 0, deepest, deep: false };
+        let v = j.value().ok_or(j.deep)?;
         j.spaces();
-        (j.at == j.cs.len()).then_some(v)
+        if j.at == j.cs.len() {
+            Ok(v)
+        } else {
+            Err(false)
+        }
     }
 
     fn json_text(s: &str) -> String {
@@ -2502,6 +2529,8 @@ mod z {
             V::Int(n) => n.to_string(),
             V::Float(x) if !x.is_finite() => return raise_error("ValueError", format!("JSON has no way to write {}", float_text(*x)), line),
             V::Float(x) => float_text(*x),
+            V::F32(x) if !x.is_finite() => return raise_error("ValueError", format!("JSON has no way to write {}", float_text(*x as f64)), line),
+            V::F32(_) => show(v),
             V::Str(s) => json_text(s),
             V::List(l) => {
                 let parts: Result<Vec<String>, Exc> = l.borrow().iter().map(|item| json_write(item, line)).collect();
@@ -3262,6 +3291,226 @@ mod z {
         }
     }
 
+    // `json.parse(text, Class)`, which the checker writes `json..fit(text,
+    // SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+    // fitted to the class, as SHAPE says the class is.
+    enum Shape {
+        Int,
+        Sized(String, i64, i64),
+        Float,
+        F32,
+        Bool,
+        Str,
+        None(Box<Shape>),
+        List(Box<Shape>),
+        Fixed(usize, Box<Shape>),
+        Dict(Box<Shape>),
+        Class(usize),
+    }
+
+    fn json_shape(words: &[&str], at: &mut usize) -> Shape {
+        let w = words[*at];
+        *at += 1;
+        match w {
+            "sized" => {
+                let shape = Shape::Sized(words[*at].to_string(), words[*at + 1].parse().unwrap_or(0), words[*at + 2].parse().unwrap_or(0));
+                *at += 3;
+                shape
+            }
+            "none" => Shape::None(Box::new(json_shape(words, at))),
+            "list" => Shape::List(Box::new(json_shape(words, at))),
+            "dict" => Shape::Dict(Box::new(json_shape(words, at))),
+            "fixed" => {
+                let n = words[*at].parse().unwrap_or(0);
+                *at += 1;
+                Shape::Fixed(n, Box::new(json_shape(words, at)))
+            }
+            "class" => {
+                *at += 1;
+                Shape::Class(words[*at - 1].parse().unwrap_or(0))
+            }
+            "int" => Shape::Int,
+            "float" => Shape::Float,
+            "f32" => Shape::F32,
+            "bool" => Shape::Bool,
+            _ => Shape::Str,
+        }
+    }
+
+    fn json_kind(v: &V) -> String {
+        match v {
+            V::Str(_) => "text".into(),
+            V::List(_) => "a list".into(),
+            V::Dict(_) => "an object".into(),
+            V::None => "null".into(),
+            V::Bool(b) => b.to_string(),
+            other => show(other),
+        }
+    }
+
+    fn json_word(shape: &Shape) -> String {
+        match shape {
+            Shape::Sized(name, ..) => format!("{} {name}", if name.starts_with('i') { "an" } else { "a" }),
+            Shape::Fixed(n, _) => format!("a list of {n}"),
+            Shape::None(inner) => json_word(inner),
+            Shape::Int => "an int".into(),
+            Shape::Float => "a float".into(),
+            Shape::F32 => "an f32".into(),
+            Shape::Bool => "a bool".into(),
+            Shape::Str => "text".into(),
+            Shape::List(_) => "a list".into(),
+            Shape::Dict(_) | Shape::Class(_) => "an object".into(),
+        }
+    }
+
+    struct JsonFit {
+        classes: Vec<(String, Vec<(String, bool, Shape)>)>,
+        given: Vec<V>,
+        line: usize,
+    }
+
+    impl JsonFit {
+        fn wrong<T>(&self, what: &str, shape: &Shape, v: &V) -> Result<T, Exc> {
+            raise_error("ValueError", format!("{what} should be {}, and the JSON has {}", json_word(shape), json_kind(v)), self.line)
+        }
+
+        fn taken(&self, what: &str, v: &str) -> Result<(), Exc> {
+            if v.contains('\0') {
+                return raise_error("ValueError", format!("{what} should be text, and the JSON has text with a zero in it"), self.line);
+            }
+            Ok(())
+        }
+
+        fn object(&self, k: usize, d: &Dict) -> R {
+            let (name, fields) = &self.classes[k];
+            let V::Class(class) = &self.given[k] else { return fatal("`json.parse` was given no class", self.line) };
+            let mut values = Vec::new();
+            for (i, (field, given, shape)) in fields.iter().enumerate() {
+                if let Some(v) = d.map.get(&Key::Str(Rc::from(field.as_str()))) {
+                    let shape = match shape {
+                        Shape::None(inner) => inner,
+                        other => other,
+                    };
+                    values.push(self.fit(shape, v, &format!("`{field}` of {name}"), field, name)?);
+                } else if *given {
+                    match &class.defaults[i] {
+                        V::Func(f) => values.push((f.body.as_ref().unwrap())(Vec::new())?),
+                        _ => return fatal(format!("`{name}` needs a value for `{field}`"), self.line),
+                    }
+                } else if matches!(shape, Shape::None(_)) {
+                    values.push(V::None);
+                } else {
+                    return raise_error("ValueError", format!("the JSON has no `{field}`, which {name} needs"), self.line);
+                }
+            }
+            Ok(V::Instance(Rc::new(Instance { cls: class.clone(), fields: RefCell::new(values) })))
+        }
+
+        fn fit(&self, shape: &Shape, v: &V, what: &str, field: &str, name: &str) -> R {
+            match shape {
+                Shape::Int | Shape::Sized(..) => match (shape, v) {
+                    (Shape::Sized(_, least, most), V::Int(n)) if n < least || n > most => self.wrong(what, shape, v),
+                    (_, V::Int(n)) => Ok(V::Int(*n)),
+                    _ => self.wrong(what, shape, v),
+                },
+                Shape::Float | Shape::F32 => {
+                    let x = match v {
+                        V::Int(n) => *n as f64,
+                        V::Float(x) => *x,
+                        _ => return self.wrong(what, shape, v),
+                    };
+                    if matches!(shape, Shape::Float) {
+                        return Ok(V::Float(x));
+                    }
+                    if x.is_finite() && x.abs() > f32::MAX as f64 {
+                        return self.wrong(what, shape, v);
+                    }
+                    Ok(V::F32(x as f32))
+                }
+                Shape::Bool => match v {
+                    V::Bool(_) => Ok(v.clone()),
+                    _ => self.wrong(what, shape, v),
+                },
+                Shape::Str => match v {
+                    V::Str(t) => {
+                        self.taken(what, t)?;
+                        Ok(v.clone())
+                    }
+                    _ => self.wrong(what, shape, v),
+                },
+                Shape::None(inner) => match v {
+                    V::None => Ok(V::None),
+                    _ => self.fit(inner, v, what, field, name),
+                },
+                Shape::Class(k) => match v {
+                    V::Dict(d) => self.object(*k, &d.borrow()),
+                    _ => self.wrong(what, shape, v),
+                },
+                Shape::Dict(inner) => {
+                    let V::Dict(d) = v else { return self.wrong(what, shape, v) };
+                    let d = d.borrow();
+                    let mut out = Dict::default();
+                    for key in &d.keys {
+                        if let V::Str(t) = key {
+                            self.taken(&format!("a name in `{field}` of {name}"), t)?;
+                        }
+                        let value = self.fit(inner, &d.map[&key_of(key)], &format!("a member of `{field}` of {name}"), field, name)?;
+                        dict_set(&mut out, key.clone(), value);
+                    }
+                    Ok(V::Dict(Rc::new(RefCell::new(out))))
+                }
+                Shape::List(inner) | Shape::Fixed(_, inner) => {
+                    let V::List(l) = v else { return self.wrong(what, shape, v) };
+                    let l = l.borrow();
+                    if let Shape::Fixed(n, _) = shape {
+                        if l.len() != *n {
+                            return raise_error("ValueError", format!("{what} should be a list of {n}, and the JSON has a list of {}", l.len()), self.line);
+                        }
+                    }
+                    let mut items = Vec::new();
+                    for item in l.iter() {
+                        items.push(self.fit(inner, item, &format!("an item of `{field}` of {name}"), field, name)?);
+                    }
+                    Ok(new_list(items))
+                }
+            }
+        }
+    }
+
+    pub fn b_json__fit(args: Vec<V>, line: usize) -> R {
+        let (V::Str(t), V::Str(said)) = (&args[0], &args[1]) else { return fatal("`json.parse` was given no text", line) };
+        let words: Vec<&str> = said.split(' ').collect();
+        let mut classes = Vec::new();
+        let mut at = 0;
+        while at < words.len() {
+            let name = words[at].to_string();
+            let count: usize = words[at + 1].parse().unwrap_or(0);
+            at += 2;
+            let mut fields = Vec::new();
+            for _ in 0..count {
+                let (field, given) = (words[at].to_string(), words[at + 1] == "d");
+                at += 2;
+                fields.push((field, given, json_shape(&words, &mut at)));
+            }
+            classes.push((name, fields));
+        }
+        let fit = JsonFit { classes, given: args[2..].to_vec(), line };
+        match json_parse_to(t, 32) {
+            Err(true) => raise_error("ValueError", "the JSON is nested deeper than 32", line),
+            Err(false) => {
+                let start = t.trim_start_matches([' ', '\t', '\n', '\r']);
+                let shown = if start.chars().count() > 30 { format!("{}...", start.chars().take(30).collect::<String>()) } else { start.to_string() };
+                raise_error("ValueError", format!("this text is not JSON: `{shown}`"), line)
+            }
+            Ok(V::Dict(d)) => fit.object(0, &d.borrow()),
+            Ok(other) => {
+                let name = &fit.classes[0].0;
+                let article = if name.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+                raise_error("ValueError", format!("{article} {name} is read from an object, and the JSON is {}", json_kind(&other)), line)
+            }
+        }
+    }
+
     pub fn b_json_write(args: Vec<V>, line: usize) -> R {
         arity("write", &args, 1, 1, line)?;
         Ok(st(json_write(&args[0], line)?))
@@ -3376,6 +3625,7 @@ mod z {
             "program.warn" => b_program_warn,
             "json.parse" => b_json_parse,
             "json.write" => b_json_write,
+            "json..fit" => b_json__fit,
             "Error" => b_Error,
             "ValueError" => b_ValueError,
             "IndexError" => b_IndexError,

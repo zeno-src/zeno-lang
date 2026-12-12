@@ -28,6 +28,7 @@
 //
 // The steps the printed program calls are the static functions of `Z`.
 
+final class ZTooDeep extends Exception {}
 final class ZList { public $v; function __construct(array $v) { $this->v = $v; } }
 final class ZDict { public $map = []; }
 final class ZF32 { public $v; function __construct(float $v) { $this->v = $v; } }
@@ -1599,6 +1600,12 @@ final class Z {
     // byte, and the bytes of a longer character pass through as they are.
     private static $json = "";
     private static $jsonAt = 0;
+    private static $jsonDepth = 0;
+    private static $jsonDeepest = 0;
+    private static function jsonOpened() {
+        self::$jsonDepth++;
+        if (self::$jsonDeepest > 0 && self::$jsonDepth > self::$jsonDeepest) throw new ZTooDeep();
+    }
 
     private static function jsonSpaces() {
         self::$jsonAt += strspn(self::$json, " \t\n\r", self::$jsonAt);
@@ -1658,22 +1665,24 @@ final class Z {
         if ($c === "f") { if (self::jsonWord("false")) return false; throw new ZNotJson(); }
         if ($c === '"') return self::jsonTextValue();
         if ($c === "[") {
+            self::jsonOpened();
             self::$jsonAt++;
             $items = [];
             for (;;) {
                 self::jsonSpaces();
-                if (self::$jsonAt < $n && self::jsonWord("]")) return new ZList($items);
+                if (self::$jsonAt < $n && self::jsonWord("]")) { self::$jsonDepth--; return new ZList($items); }
                 if (count($items) > 0 && !(self::$jsonAt < $n && self::jsonWord(","))) throw new ZNotJson();
                 $items[] = self::jsonValue();
             }
         }
         if ($c === "{") {
+            self::jsonOpened();
             self::$jsonAt++;
             $d = new ZDict();
             $count = 0;
             for (;;) {
                 self::jsonSpaces();
-                if (self::$jsonAt < $n && self::jsonWord("}")) return $d;
+                if (self::$jsonAt < $n && self::jsonWord("}")) { self::$jsonDepth--; return $d; }
                 if ($count > 0 && !(self::$jsonAt < $n && self::jsonWord(","))) throw new ZNotJson();
                 self::jsonSpaces();
                 $name = self::jsonTextValue();
@@ -1695,9 +1704,13 @@ final class Z {
     }
 
     // The value a JSON text holds, or MISSING if the text is not JSON.
-    static function jsonParse(string $s) {
+    // With `$deepest`, a list or an object opened inside that many is a
+    // ZTooDeep (decision 97).
+    static function jsonParse(string $s, int $deepest = 0) {
         self::$json = $s;
         self::$jsonAt = 0;
+        self::$jsonDepth = 0;
+        self::$jsonDeepest = $deepest;
         try {
             $v = self::jsonValue();
             self::jsonSpaces();
@@ -1730,6 +1743,10 @@ final class Z {
         if (is_float($v)) {
             if (!is_finite($v)) self::raise_("ValueError", "JSON has no way to write " . (is_nan($v) ? "NaN" : ($v > 0 ? "inf" : "-inf")), $line);
             return self::showFloat($v);
+        }
+        if ($v instanceof ZF32) {
+            if (!is_finite($v->v)) self::raise_("ValueError", "JSON has no way to write " . (is_nan($v->v) ? "NaN" : ($v->v > 0 ? "inf" : "-inf")), $line);
+            return self::show($v);
         }
         if (is_string($v)) return self::jsonText($v);
         if ($v instanceof ZList) {
@@ -2212,6 +2229,136 @@ final class Z {
             self::raise_("ValueError", "this text is not JSON: `" . $m[0] . (strlen($m[0]) < strlen($rest) ? "..." : "") . "`", $line);
         }
         return $v;
+    }
+    // `json.parse(text, Class)`, which the checker writes `json..fit(text,
+    // SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+    // fitted to the class, as SHAPE says the class is.
+    private static function jsonShape(array $words, int &$at): array {
+        $w = $words[$at];
+        if ($w === "sized") { $shape = [$w, $words[$at + 1], (int)$words[$at + 2], (int)$words[$at + 3]]; $at += 4; return $shape; }
+        if ($w === "none" || $w === "list" || $w === "dict") { $at++; return [$w, self::jsonShape($words, $at)]; }
+        if ($w === "fixed") { $n = (int)$words[$at + 1]; $at += 2; return [$w, $n, self::jsonShape($words, $at)]; }
+        if ($w === "class") { $at += 2; return [$w, (int)$words[$at - 1]]; }
+        $at++;
+        return [$w];
+    }
+    private static function jsonKind($v): string {
+        if (is_string($v)) return "text";
+        if ($v instanceof ZList) return "a list";
+        if ($v instanceof ZDict) return "an object";
+        if ($v === null) return "null";
+        if ($v === true) return "true";
+        if ($v === false) return "false";
+        return self::show($v);
+    }
+    private static function jsonWordOf(array $shape): string {
+        $w = $shape[0];
+        if ($w === "sized") return (strncmp($shape[1], "i", 1) === 0 ? "an " : "a ") . $shape[1];
+        if ($w === "fixed") return "a list of " . $shape[1];
+        if ($w === "none") return self::jsonWordOf($shape[1]);
+        return ["int" => "an int", "float" => "a float", "f32" => "an f32", "bool" => "a bool", "str" => "text", "list" => "a list", "dict" => "an object", "class" => "an object"][$w];
+    }
+    private static function jsonWrong(string $what, array $shape, $v, int $line) {
+        self::raise_("ValueError", $what . " should be " . self::jsonWordOf($shape) . ", and the JSON has " . self::jsonKind($v), $line);
+    }
+    private static function jsonTaken(string $what, string $v, int $line): string {
+        if (strpos($v, "\0") !== false) self::raise_("ValueError", $what . " should be text, and the JSON has text with a zero in it", $line);
+        return $v;
+    }
+    private static function jsonObject(array $shapes, array $classes, int $k, ZDict $d, int $line): ZInstance {
+        [$name, $fields] = $shapes[$k];
+        $values = [];
+        foreach ($fields as $i => [$field, $given, $shape]) {
+            if (array_key_exists("s" . $field, $d->map)) {
+                $values[] = self::jsonFitted($shapes, $classes, $shape[0] === "none" ? $shape[1] : $shape, $d->map["s" . $field], "`" . $field . "` of " . $name, $field, $name, $line);
+            } elseif ($given) {
+                $values[] = ($classes[$k]->defaults[$i]->fn)();
+            } elseif ($shape[0] === "none") {
+                $values[] = null;
+            } else {
+                self::raise_("ValueError", "the JSON has no `" . $field . "`, which " . $name . " needs", $line);
+            }
+        }
+        return new ZInstance($classes[$k], $values);
+    }
+    private static function jsonFitted(array $shapes, array $classes, array $shape, $v, string $what, string $field, string $name, int $line) {
+        $w = $shape[0];
+        if ($w === "int" || $w === "sized") {
+            if (!is_int($v) || ($w === "sized" && ($v < $shape[2] || $v > $shape[3]))) self::jsonWrong($what, $shape, $v, $line);
+            return $v;
+        }
+        if ($w === "float" || $w === "f32") {
+            if (!is_int($v) && !is_float($v)) self::jsonWrong($what, $shape, $v, $line);
+            $x = (float)$v;
+            if ($w === "float") return $x;
+            if (is_finite($x) && abs($x) > 3.4028234663852886e38) self::jsonWrong($what, $shape, $v, $line);
+            return new ZF32(self::fround($x));
+        }
+        if ($w === "bool") {
+            if (!is_bool($v)) self::jsonWrong($what, $shape, $v, $line);
+            return $v;
+        }
+        if ($w === "str") {
+            if (!is_string($v)) self::jsonWrong($what, $shape, $v, $line);
+            return self::jsonTaken($what, $v, $line);
+        }
+        if ($w === "none") return $v === null ? null : self::jsonFitted($shapes, $classes, $shape[1], $v, $what, $field, $name, $line);
+        if ($w === "class") {
+            if (!($v instanceof ZDict)) self::jsonWrong($what, $shape, $v, $line);
+            return self::jsonObject($shapes, $classes, $shape[1], $v, $line);
+        }
+        if ($w === "dict") {
+            if (!($v instanceof ZDict)) self::jsonWrong($what, $shape, $v, $line);
+            $out = new ZDict();
+            foreach ($v->map as $key => $value) {
+                self::jsonTaken("a name in `" . $field . "` of " . $name, substr((string)$key, 1), $line);
+                $out->map[$key] = self::jsonFitted($shapes, $classes, $shape[1], $value, "a member of `" . $field . "` of " . $name, $field, $name, $line);
+            }
+            return $out;
+        }
+        if (!($v instanceof ZList)) self::jsonWrong($what, $shape, $v, $line);
+        if ($w === "fixed" && count($v->v) !== $shape[1]) {
+            self::raise_("ValueError", $what . " should be a list of " . $shape[1] . ", and the JSON has a list of " . count($v->v), $line);
+        }
+        $inner = $w === "fixed" ? $shape[2] : $shape[1];
+        $items = [];
+        foreach ($v->v as $item) $items[] = self::jsonFitted($shapes, $classes, $inner, $item, "an item of `" . $field . "` of " . $name, $field, $name, $line);
+        return new ZList($items);
+    }
+    static function b_json__fit(array $args, int $line) {
+        $s = $args[0];
+        $words = explode(" ", $args[1]);
+        $classes = array_slice($args, 2);
+        $shapes = [];
+        for ($at = 0; $at < count($words); ) {
+            $name = $words[$at];
+            $count = (int)$words[$at + 1];
+            $at += 2;
+            $fields = [];
+            for ($i = 0; $i < $count; $i++) {
+                $field = $words[$at];
+                $given = $words[$at + 1] === "d";
+                $at += 2;
+                $fields[] = [$field, $given, self::jsonShape($words, $at)];
+            }
+            $shapes[] = [$name, $fields];
+        }
+        try {
+            $v = self::jsonParse($s, 32);
+        } catch (ZTooDeep $e) {
+            self::$json = "";
+            self::raise_("ValueError", "the JSON is nested deeper than 32", $line);
+        }
+        if ($v === self::$MISSING) {
+            $rest = ltrim($s, " \t\n\r");
+            preg_match('/^.{0,30}/su', $rest, $m);
+            self::raise_("ValueError", "this text is not JSON: `" . $m[0] . (strlen($m[0]) < strlen($rest) ? "..." : "") . "`", $line);
+        }
+        if (!($v instanceof ZDict)) {
+            $name = $shapes[0][0];
+            self::raise_("ValueError", (preg_match('/^[AEIOUaeiou]/', $name) ? "an " : "a ") . $name . " is read from an object, and the JSON is " . self::jsonKind($v), $line);
+        }
+        return self::jsonObject($shapes, $classes, 0, $v, $line);
     }
     static function b_json_write(array $args, int $line) { self::arity("write", $args, 1, 1, $line); return self::jsonWrite($args[0], $line); }
 

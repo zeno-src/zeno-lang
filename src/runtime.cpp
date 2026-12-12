@@ -2131,9 +2131,19 @@ V format(const V& v, const V& spec, int line) { return format(v, str(spec), line
 
 struct NotJson {};
 
+// A list or an object opened inside more than `deepest` (decision 97).
+struct TooDeep {};
+
 struct Json {
     std::vector<int> cs;
     size_t at = 0;
+    int depth = 0;
+    int deepest = 0;
+
+    void opened() {
+        depth++;
+        if (deepest > 0 && depth > deepest) throw TooDeep();
+    }
 
     explicit Json(const string& s) {
         for (auto& c : codePoints(s)) cs.push_back(codePointAt(c));
@@ -2206,22 +2216,30 @@ struct Json {
         if (c == 'f') { if (word("false")) return B(false); throw NotJson(); }
         if (c == '"') return S(text());
         if (c == '[') {
+            opened();
             at++;
             Args out;
             while (true) {
                 spaces();
-                if (word("]")) return newList(std::move(out));
+                if (word("]")) {
+                    depth--;
+                    return newList(std::move(out));
+                }
                 if (!out.empty() && !word(",")) throw NotJson();
                 out.push_back(value());
             }
         }
         if (c == '{') {
+            opened();
             at++;
             auto d = std::make_shared<Dict>();
             int count = 0;
             while (true) {
                 spaces();
-                if (word("}")) return O(d);
+                if (word("}")) {
+                    depth--;
+                    return O(d);
+                }
                 if (count > 0 && !word(",")) throw NotJson();
                 spaces();
                 string name = text();
@@ -2243,9 +2261,10 @@ struct Json {
     }
 };
 
-bool jsonParse(const string& s, V& out) {
+bool jsonParse(const string& s, V& out, int deepest = 0) {
     try {
         Json j(s);
+        j.deepest = deepest;
         out = j.value();
         j.spaces();
         return j.at == j.cs.size();
@@ -2277,6 +2296,9 @@ string jsonWrite(const V& v, int line) {
     case V::FLOAT:
         if (std::isnan(v.f) || std::isinf(v.f)) raiseError("ValueError", "JSON has no way to write " + showFloat(v.f), line);
         return showFloat(v.f);
+    case V::F32:
+        if (std::isnan(v.f) || std::isinf(v.f)) raiseError("ValueError", "JSON has no way to write " + showFloat(v.f), line);
+        return show(v);
     default: break;
     }
     if (v.is(K::STR)) return jsonText(str(v));
@@ -3081,6 +3103,196 @@ V b_json_parse(const Args& args, int line) {
     return v;
 }
 
+// `json.parse(text, Class)`, which the checker writes `json..fit(text,
+// SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+// fitted to the class, as SHAPE says the class is.
+struct Shape {
+    string w, name;
+    int64_t least = 0, most = 0;
+    int n = 0;
+    std::shared_ptr<Shape> inner;
+};
+
+struct JsonFit {
+    std::vector<string> words;
+    size_t at = 0;
+    std::vector<string> names;
+    std::vector<std::vector<string>> fields;
+    std::vector<std::vector<bool>> given;
+    std::vector<std::vector<std::shared_ptr<Shape>>> shapes;
+    Args classes;
+    int line;
+
+    JsonFit(const string& said, Args classes, int line) : classes(std::move(classes)), line(line) {
+        size_t from = 0;
+        for (;;) {
+            size_t space = said.find(' ', from);
+            words.push_back(said.substr(from, space == string::npos ? string::npos : space - from));
+            if (space == string::npos) break;
+            from = space + 1;
+        }
+        while (at < words.size()) {
+            names.push_back(words[at]);
+            int count = std::stoi(words[at + 1]);
+            at += 2;
+            std::vector<string> f;
+            std::vector<bool> g;
+            std::vector<std::shared_ptr<Shape>> s;
+            for (int i = 0; i < count; i++) {
+                f.push_back(words[at]);
+                g.push_back(words[at + 1] == "d");
+                at += 2;
+                s.push_back(shape());
+            }
+            fields.push_back(f);
+            given.push_back(g);
+            shapes.push_back(s);
+        }
+    }
+
+    std::shared_ptr<Shape> shape() {
+        auto s = std::make_shared<Shape>();
+        s->w = words[at++];
+        if (s->w == "sized") {
+            s->name = words[at];
+            s->least = std::stoll(words[at + 1]);
+            s->most = std::stoll(words[at + 2]);
+            at += 3;
+        } else if (s->w == "none" || s->w == "list" || s->w == "dict") {
+            s->inner = shape();
+        } else if (s->w == "fixed") {
+            s->n = std::stoi(words[at++]);
+            s->inner = shape();
+        } else if (s->w == "class") {
+            s->n = std::stoi(words[at++]);
+        }
+        return s;
+    }
+
+    static string kind(const V& v) {
+        if (v.is(K::STR)) return "text";
+        if (v.is(K::LIST)) return "a list";
+        if (v.is(K::DICT)) return "an object";
+        if (v.t == V::NONE) return "null";
+        if (v.t == V::BOOL) return v.b ? "true" : "false";
+        return show(v);
+    }
+
+    static string word(const Shape& s) {
+        if (s.w == "sized") return (s.name.rfind("i", 0) == 0 ? "an " : "a ") + s.name;
+        if (s.w == "fixed") return "a list of " + std::to_string(s.n);
+        if (s.w == "none") return word(*s.inner);
+        if (s.w == "int") return "an int";
+        if (s.w == "float") return "a float";
+        if (s.w == "f32") return "an f32";
+        if (s.w == "bool") return "a bool";
+        if (s.w == "str") return "text";
+        if (s.w == "list") return "a list";
+        return "an object";
+    }
+
+    [[noreturn]] void wrong(const string& what, const Shape& s, const V& v) {
+        raiseError("ValueError", what + " should be " + word(s) + ", and the JSON has " + kind(v), line);
+    }
+
+    V taken(const string& what, const V& v) {
+        if (str(v).find('\0') != string::npos) raiseError("ValueError", what + " should be text, and the JSON has text with a zero in it", line);
+        return v;
+    }
+
+    V object(size_t k, Dict& d) {
+        const string& name = names[k];
+        Args values;
+        auto cls = ptr<Class>(classes[k]);
+        for (size_t i = 0; i < fields[k].size(); i++) {
+            const string& field = fields[k][i];
+            auto s = shapes[k][i];
+            auto found = d.map.find(Key{false, 0, field});
+            if (found != d.map.end()) {
+                values.push_back(fit(s->w == "none" ? *s->inner : *s, found->second, "`" + field + "` of " + name, field, name));
+            } else if (given[k][i]) {
+                values.push_back(as<Func>(cls->defaults[i]).body(NO_VALUES));
+            } else if (s->w == "none") {
+                values.push_back(V());
+            } else {
+                raiseError("ValueError", "the JSON has no `" + field + "`, which " + name + " needs", line);
+            }
+        }
+        return O(std::make_shared<Instance>(cls, std::move(values)));
+    }
+
+    V fit(const Shape& s, const V& v, const string& what, const string& field, const string& name) {
+        if (s.w == "int" || s.w == "sized") {
+            if (v.t != V::INT || (s.w == "sized" && (v.i < s.least || v.i > s.most))) wrong(what, s, v);
+            return v;
+        }
+        if (s.w == "float" || s.w == "f32") {
+            double x;
+            if (v.t == V::INT) x = (double)v.i;
+            else if (v.t == V::FLOAT) x = v.f;
+            else wrong(what, s, v);
+            if (s.w == "float") return F(x);
+            if (!std::isinf(x) && !std::isnan(x) && std::fabs(x) > 3.4028234663852886e38) wrong(what, s, v);
+            return F32V(x);
+        }
+        if (s.w == "bool") {
+            if (v.t != V::BOOL) wrong(what, s, v);
+            return v;
+        }
+        if (s.w == "str") {
+            if (!v.is(K::STR)) wrong(what, s, v);
+            return taken(what, v);
+        }
+        if (s.w == "none") return v.t == V::NONE ? V() : fit(*s.inner, v, what, field, name);
+        if (s.w == "class") {
+            if (!v.is(K::DICT)) wrong(what, s, v);
+            return object((size_t)s.n, as<Dict>(v));
+        }
+        if (s.w == "dict") {
+            if (!v.is(K::DICT)) wrong(what, s, v);
+            Dict& d = as<Dict>(v);
+            auto out = std::make_shared<Dict>();
+            for (auto& key : d.keys) {
+                taken("a name in `" + field + "` of " + name, key);
+                dictSet(*out, key, fit(*s.inner, d.map[keyOf(key)], "a member of `" + field + "` of " + name, field, name));
+            }
+            return O(out);
+        }
+        if (!v.is(K::LIST)) wrong(what, s, v);
+        const Args& items = as<List>(v).items;
+        if (s.w == "fixed" && (int)items.size() != s.n) {
+            raiseError("ValueError", what + " should be a list of " + std::to_string(s.n) + ", and the JSON has a list of " + std::to_string(items.size()), line);
+        }
+        Args out;
+        for (auto& item : items) out.push_back(fit(*s.inner, item, "an item of `" + field + "` of " + name, field, name));
+        return newList(std::move(out));
+    }
+};
+
+V b_json__fit(const Args& args, int line) {
+    const string& t = str(args[0]);
+    JsonFit f(str(args[1]), Args(args.begin() + 2, args.end()), line);
+    V v;
+    bool ok;
+    try {
+        ok = jsonParse(t, v, 32);
+    } catch (TooDeep&) {
+        raiseError("ValueError", "the JSON is nested deeper than 32", line);
+    }
+    if (!ok) {
+        size_t a = 0;
+        while (a < t.size() && (t[a] == ' ' || t[a] == '\t' || t[a] == '\n' || t[a] == '\r')) a++;
+        V start = S(t.substr(a));
+        string shown = textLength(start) > 30 ? sub(start, 0, 30) + "..." : str(start);
+        raiseError("ValueError", "this text is not JSON: `" + shown + "`", line);
+    }
+    if (!v.is(K::DICT)) {
+        const string& name = f.names[0];
+        raiseError("ValueError", (string("AEIOUaeiou").find(name[0]) != string::npos ? "an " : "a ") + name + " is read from an object, and the JSON is " + JsonFit::kind(v), line);
+    }
+    return f.object(0, as<Dict>(v));
+}
+
 V b_json_write(const Args& args, int line) {
     arity("write", args, 1, 1, line);
     return S(jsonWrite(args[0], line));
@@ -3131,7 +3343,7 @@ const std::unordered_map<string, BuiltinBody>& builtins() {
             {"files.exists", b_files_exists}, {"files.remove", b_files_remove}, {"files.list", b_files_list}, {"files.make_folder", b_files_make_folder},
             {"files.handle_open", b_files_handle_open}, {"files.handle_line", b_files_handle_line}, {"files.handle_bytes", b_files_handle_bytes},
             {"files.handle_write", b_files_handle_write}, {"files.handle_write_bytes", b_files_handle_write_bytes}, {"files.handle_close", b_files_handle_close},
-            {"program.arguments", b_program_arguments}, {"program.exit", b_program_exit}, {"program.environment", b_program_environment}, {"program.warn", b_program_warn}, {"json.parse", b_json_parse}, {"json.write", b_json_write},
+            {"program.arguments", b_program_arguments}, {"program.exit", b_program_exit}, {"program.environment", b_program_environment}, {"program.warn", b_program_warn}, {"json.parse", b_json_parse}, {"json.write", b_json_write}, {"json..fit", b_json__fit},
         };
         for (auto& w : WIDTHS) {
             b[w.first] = sized(w.first, false);

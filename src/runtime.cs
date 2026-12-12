@@ -2036,10 +2036,21 @@ static class Z
 
     sealed class NotJson : System.Exception { }
 
+    // A list or an object opened inside more than `deepest` (decision 97).
+    sealed class TooDeep : System.Exception { }
+
     sealed class Json
     {
         public readonly int[] cs;
         public int at = 0;
+        public int depth = 0;
+        public int deepest = 0;
+
+        void opened()
+        {
+            depth++;
+            if (deepest > 0 && depth > deepest) throw new TooDeep();
+        }
 
         public Json(string s)
         {
@@ -2122,25 +2133,27 @@ static class Z
             if (c == '"') return text();
             if (c == '[')
             {
+                opened();
                 at++;
                 var out_ = new System.Collections.Generic.List<object>();
                 while (true)
                 {
                     spaces();
-                    if (word("]")) return new ZList(out_);
+                    if (word("]")) { depth--; return new ZList(out_); }
                     if (out_.Count > 0 && !word(",")) throw new NotJson();
                     out_.Add(value());
                 }
             }
             if (c == '{')
             {
+                opened();
                 at++;
                 var d = new ZDict();
                 int count = 0;
                 while (true)
                 {
                     spaces();
-                    if (word("}")) return d;
+                    if (word("}")) { depth--; return d; }
                     if (count > 0 && !word(",")) throw new NotJson();
                     spaces();
                     string name = text();
@@ -2165,11 +2178,14 @@ static class Z
 
     static readonly object NOT_JSON = new object();
 
-    static object jsonParse(string s)
+    static object jsonParse(string s) => jsonParse(s, 0);
+
+    static object jsonParse(string s, int deepest)
     {
         try
         {
             var j = new Json(s);
+            j.deepest = deepest;
             object v = j.value();
             j.spaces();
             return j.at == j.cs.Length ? v : NOT_JSON;
@@ -2207,6 +2223,9 @@ static class Z
             case double x:
                 if (double.IsNaN(x) || double.IsInfinity(x)) throw raiseError("ValueError", "JSON has no way to write " + showFloat(x), line);
                 return showFloat(x);
+            case float f:
+                if (float.IsNaN(f) || float.IsInfinity(f)) throw raiseError("ValueError", "JSON has no way to write " + showFloat((double)f), line);
+                return show(f);
             case string s: return jsonText(s);
             case ZList l:
                 {
@@ -2940,6 +2959,207 @@ static class Z
         return v;
     }
 
+    // `json.parse(text, Class)`, which the checker writes `json..fit(text,
+    // SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+    // fitted to the class, as SHAPE says the class is.
+    sealed class Shape
+    {
+        public string w, name;
+        public long least, most;
+        public int n;
+        public Shape inner;
+    }
+
+    sealed class JsonFit
+    {
+        readonly string[] words;
+        int at = 0;
+        public readonly System.Collections.Generic.List<string> names = new();
+        readonly System.Collections.Generic.List<string[]> fields = new();
+        readonly System.Collections.Generic.List<bool[]> given = new();
+        readonly System.Collections.Generic.List<Shape[]> shapes = new();
+        readonly object[] classes;
+        readonly int line;
+
+        public JsonFit(string said, object[] classes, int line)
+        {
+            words = said.Split(' ');
+            this.classes = classes;
+            this.line = line;
+            while (at < words.Length)
+            {
+                names.Add(words[at]);
+                int count = int.Parse(words[at + 1], C);
+                at += 2;
+                var f = new string[count];
+                var g = new bool[count];
+                var s = new Shape[count];
+                for (int i = 0; i < count; i++)
+                {
+                    f[i] = words[at];
+                    g[i] = words[at + 1] == "d";
+                    at += 2;
+                    s[i] = shape();
+                }
+                fields.Add(f);
+                given.Add(g);
+                shapes.Add(s);
+            }
+        }
+
+        Shape shape()
+        {
+            var s = new Shape { w = words[at++] };
+            switch (s.w)
+            {
+                case "sized": s.name = words[at]; s.least = long.Parse(words[at + 1], C); s.most = long.Parse(words[at + 2], C); at += 3; break;
+                case "none": case "list": case "dict": s.inner = shape(); break;
+                case "fixed": s.n = int.Parse(words[at++], C); s.inner = shape(); break;
+                case "class": s.n = int.Parse(words[at++], C); break;
+            }
+            return s;
+        }
+
+        public static string kind(object v)
+        {
+            switch (v)
+            {
+                case string: return "text";
+                case ZList: return "a list";
+                case ZDict: return "an object";
+                case null: return "null";
+                case bool b: return b ? "true" : "false";
+            }
+            return show(v);
+        }
+
+        static string word(Shape s)
+        {
+            switch (s.w)
+            {
+                case "sized": return (s.name.StartsWith("i", System.StringComparison.Ordinal) ? "an " : "a ") + s.name;
+                case "fixed": return "a list of " + s.n.ToString(C);
+                case "none": return word(s.inner);
+                case "int": return "an int";
+                case "float": return "a float";
+                case "f32": return "an f32";
+                case "bool": return "a bool";
+                case "str": return "text";
+                case "list": return "a list";
+            }
+            return "an object";
+        }
+
+        System.Exception wrong(string what, Shape s, object v) =>
+            raiseError("ValueError", what + " should be " + word(s) + ", and the JSON has " + kind(v), line);
+
+        string taken(string what, string v)
+        {
+            if (v.IndexOf('\0') >= 0) throw raiseError("ValueError", what + " should be text, and the JSON has text with a zero in it", line);
+            return v;
+        }
+
+        public object objectOf(int k, ZDict d)
+        {
+            string name = names[k];
+            string[] f = fields[k];
+            var values = new object[f.Length];
+            var cls = (ZClass)classes[k];
+            for (int i = 0; i < f.Length; i++)
+            {
+                Shape s = shapes[k][i];
+                if (d.map.TryGetValue(f[i], out object found))
+                    values[i] = fit(s.w == "none" ? s.inner : s, found, "`" + f[i] + "` of " + name, f[i], name);
+                else if (given[k][i])
+                    values[i] = ((Func)cls.defaults[i]).body(NO_VALUES);
+                else if (s.w == "none")
+                    values[i] = null;
+                else
+                    throw raiseError("ValueError", "the JSON has no `" + f[i] + "`, which " + name + " needs", line);
+            }
+            return new Instance(cls, values);
+        }
+
+        object fit(Shape s, object v, string what, string field, string name)
+        {
+            switch (s.w)
+            {
+                case "int":
+                case "sized":
+                    if (v is not long n || (s.w == "sized" && (n < s.least || n > s.most))) throw wrong(what, s, v);
+                    return n;
+                case "float":
+                case "f32":
+                    {
+                        double x;
+                        if (v is long whole) x = whole;
+                        else if (v is double d) x = d;
+                        else throw wrong(what, s, v);
+                        if (s.w == "float") return x;
+                        if (!double.IsInfinity(x) && !double.IsNaN(x) && System.Math.Abs(x) > 3.4028234663852886e38) throw wrong(what, s, v);
+                        return (float)x;
+                    }
+                case "bool":
+                    if (v is not bool) throw wrong(what, s, v);
+                    return v;
+                case "str":
+                    if (v is not string t) throw wrong(what, s, v);
+                    return taken(what, t);
+                case "none":
+                    return v == null ? null : fit(s.inner, v, what, field, name);
+                case "class":
+                    if (v is not ZDict members) throw wrong(what, s, v);
+                    return objectOf(s.n, members);
+                case "dict":
+                    {
+                        if (v is not ZDict d) throw wrong(what, s, v);
+                        var out_ = new ZDict();
+                        foreach (var key in d.keys)
+                        {
+                            taken("a name in `" + field + "` of " + name, (string)key);
+                            out_.Set(key, fit(s.inner, d.map[key], "a member of `" + field + "` of " + name, field, name));
+                        }
+                        return out_;
+                    }
+            }
+            if (v is not ZList l) throw wrong(what, s, v);
+            if (s.w == "fixed" && l.items.Count != s.n)
+                throw raiseError("ValueError", what + " should be a list of " + s.n.ToString(C) + ", and the JSON has a list of " + l.items.Count.ToString(C), line);
+            var items = new System.Collections.Generic.List<object>();
+            foreach (var item in l.items) items.Add(fit(s.inner, item, "an item of `" + field + "` of " + name, field, name));
+            return new ZList(items);
+        }
+    }
+
+    public static object b_json__fit(object[] args, int line)
+    {
+        string s = (string)args[0];
+        var f = new JsonFit((string)args[1], args[2..], line);
+        object v;
+        try
+        {
+            v = jsonParse(s, 32);
+        }
+        catch (TooDeep)
+        {
+            throw raiseError("ValueError", "the JSON is nested deeper than 32", line);
+        }
+        if (v == NOT_JSON)
+        {
+            int a = 0;
+            while (a < s.Length && " \t\n\r".IndexOf(s[a]) >= 0) a++;
+            string start = s.Substring(a);
+            string shown = textLength(start) > 30 ? sub(start, 0, 30) + "..." : start;
+            throw raiseError("ValueError", "this text is not JSON: `" + shown + "`", line);
+        }
+        if (v is not ZDict top)
+        {
+            string name = f.names[0];
+            throw raiseError("ValueError", ("AEIOUaeiou".IndexOf(name[0]) >= 0 ? "an " : "a ") + name + " is read from an object, and the JSON is " + JsonFit.kind(v), line);
+        }
+        return f.objectOf(0, top);
+    }
+
     public static object b_json_write(object[] args, int line)
     {
         arity("write", args, 1, 1, line);
@@ -2997,7 +3217,7 @@ static class Z
             ["files.exists"] = b_files_exists, ["files.remove"] = b_files_remove, ["files.list"] = b_files_list, ["files.make_folder"] = b_files_make_folder,
             ["files.handle_open"] = b_files_handle_open, ["files.handle_line"] = b_files_handle_line, ["files.handle_bytes"] = b_files_handle_bytes,
             ["files.handle_write"] = b_files_handle_write, ["files.handle_write_bytes"] = b_files_handle_write_bytes, ["files.handle_close"] = b_files_handle_close,
-            ["program.arguments"] = b_program_arguments, ["program.exit"] = b_program_exit, ["program.environment"] = b_program_environment, ["program.warn"] = b_program_warn, ["json.parse"] = b_json_parse, ["json.write"] = b_json_write,
+            ["program.arguments"] = b_program_arguments, ["program.exit"] = b_program_exit, ["program.environment"] = b_program_environment, ["program.warn"] = b_program_warn, ["json.parse"] = b_json_parse, ["json.write"] = b_json_write, ["json..fit"] = b_json__fit,
         };
         foreach (var name in WIDTHS.Keys)
         {

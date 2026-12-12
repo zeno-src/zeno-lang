@@ -1344,7 +1344,9 @@ const Z = (function () {
 
   // ------------------------------------------------------------ JSON
 
-  function jsonParse(s: any) {
+  function jsonParse(s: any, deepest: any = 0) {
+    let depth = 0;
+    const opened = () => { if (deepest > 0 && ++depth > deepest) throw TOO_DEEP; };
     const cs: any[] = Array.from(s);
     let at = 0;
     const spaces = () => { while (at < cs.length && " \t\n\r".includes(cs[at])) at++; };
@@ -1397,22 +1399,24 @@ const Z = (function () {
       if (c === "f") { if (word("false")) return false; throw 0; }
       if (c === '"') return textValue();
       if (c === "[") {
+        opened();
         at++;
         const items = [];
         for (;;) {
           spaces();
-          if (word("]")) return items;
+          if (word("]")) { depth--; return items; }
           if (items.length > 0 && !word(",")) throw 0;
           items.push(value());
         }
       }
       if (c === "{") {
+        opened();
         at++;
         const d = new Dict();
         let count = 0;
         for (;;) {
           spaces();
-          if (word("}")) return d;
+          if (word("}")) { depth--; return d; }
           if (count > 0 && !word(",")) throw 0;
           spaces();
           const name = textValue();
@@ -1443,6 +1447,141 @@ const Z = (function () {
     }
   }
 
+  // `json.parse(text, Class)` (decision 97): what `json.parse(text)`
+  // gives, fitted to the class as SHAPE, which the compiler writes, says.
+  const TOO_DEEP = {};
+
+  function notJson(s: any, line: any) {
+    const start = Array.from(s.replace(/^[ \t\n\r]+/, ""));
+    raise("ValueError", "this text is not JSON: `" + start.slice(0, 30).join("") + (start.length > 30 ? "..." : "") + "`", line);
+  }
+
+  function jsonShape(words: any, at: any): any {
+    const w = words[at];
+    if (w === "sized") return [[w, words[at + 1], Number(words[at + 2]), Number(words[at + 3])], at + 4];
+    if (w === "none" || w === "list" || w === "dict") {
+      const [inner, next] = jsonShape(words, at + 1);
+      return [[w, inner], next];
+    }
+    if (w === "fixed") {
+      const [inner, next] = jsonShape(words, at + 2);
+      return [[w, Number(words[at + 1]), inner], next];
+    }
+    if (w === "class") return [[w, Number(words[at + 1])], at + 2];
+    return [[w], at + 1];
+  }
+
+  function jsonKind(v: any) {
+    if (typeof v === "string") return "text";
+    if (Array.isArray(v)) return "a list";
+    if (v instanceof Dict) return "an object";
+    if (v === null) return "null";
+    if (v === true) return "true";
+    if (v === false) return "false";
+    return show(v);
+  }
+
+  function jsonWord(shape: any): any {
+    const w = shape[0];
+    if (w === "sized") return (shape[1].startsWith("i") ? "an " : "a ") + shape[1];
+    if (w === "fixed") return "a list of " + shape[1];
+    if (w === "none") return jsonWord(shape[1]);
+    return ({ int: "an int", float: "a float", f32: "an f32", bool: "a bool", str: "text", list: "a list", dict: "an object", class: "an object" } as any)[w];
+  }
+
+  function jsonFit(args: any, line: any) {
+    const s = args[0], words = args[1].split(" "), classes = args.slice(2);
+    const shapes: any = [];
+    for (let at = 0; at < words.length; ) {
+      const name = words[at], count = Number(words[at + 1]);
+      at += 2;
+      const fields: any = [];
+      for (let i = 0; i < count; i++) {
+        const field = words[at], given = words[at + 1] === "d";
+        const [shape, next] = jsonShape(words, at + 2);
+        at = next;
+        fields.push([field, given, shape]);
+      }
+      shapes.push([name, fields]);
+    }
+    const wrong = (what: any, shape: any, v: any) => raise("ValueError", what + " should be " + jsonWord(shape) + ", and the JSON has " + jsonKind(v), line);
+    const textOf = (what: any, v: any) => {
+      if (v.includes("\0")) raise("ValueError", what + " should be text, and the JSON has text with a zero in it", line);
+      return v;
+    };
+    const object = (k: any, d: any): any => {
+      const [name, fields] = shapes[k];
+      const values: any = [];
+      fields.forEach(([field, given, shape]: any, i: any) => {
+        if (d.map.has(field)) {
+          values.push(fit(shape[0] === "none" ? shape[1] : shape, d.map.get(field), "`" + field + "` of " + name, field, name));
+        } else if (given) {
+          values.push(classes[k].defaults[i]());
+        } else if (shape[0] === "none") {
+          values.push(null);
+        } else {
+          raise("ValueError", "the JSON has no `" + field + "`, which " + name + " needs", line);
+        }
+      });
+      return new Instance(classes[k], values);
+    };
+    const fit = (shape: any, v: any, what: any, field: any, name: any): any => {
+      const w = shape[0];
+      if (w === "int" || w === "sized") {
+        if (typeof v !== "number" || (w === "sized" && (v < shape[2] || v > shape[3]))) wrong(what, shape, v);
+        return v;
+      }
+      if (w === "float" || w === "f32") {
+        if (typeof v !== "number" && !(v instanceof Float)) wrong(what, shape, v);
+        const x = typeof v === "number" ? v : v.v;
+        if (w === "float") return float(x);
+        if (Number.isFinite(x) && Math.abs(x) > 3.4028234663852886e38) wrong(what, shape, v);
+        return f32(Math.fround(x));
+      }
+      if (w === "bool") {
+        if (typeof v !== "boolean") wrong(what, shape, v);
+        return v;
+      }
+      if (w === "str") {
+        if (typeof v !== "string") wrong(what, shape, v);
+        return textOf(what, v);
+      }
+      if (w === "none") return v === null ? null : fit(shape[1], v, what, field, name);
+      if (w === "class") {
+        if (!(v instanceof Dict)) wrong(what, shape, v);
+        return object(shape[1], v);
+      }
+      if (w === "dict") {
+        if (!(v instanceof Dict)) wrong(what, shape, v);
+        const out = new Dict();
+        for (const [key, value] of v.map) {
+          textOf("a name in `" + field + "` of " + name, key);
+          out.map.set(key, fit(shape[1], value, "a member of `" + field + "` of " + name, field, name));
+        }
+        return out;
+      }
+      if (!Array.isArray(v)) wrong(what, shape, v);
+      if (w === "fixed" && v.length !== shape[1]) {
+        raise("ValueError", what + " should be a list of " + shape[1] + ", and the JSON has a list of " + v.length, line);
+      }
+      const inner = w === "fixed" ? shape[2] : shape[1];
+      return v.map((item: any) => fit(inner, item, "an item of `" + field + "` of " + name, field, name));
+    };
+    let v;
+    try {
+      v = jsonParse(s, 32);
+    } catch (e) {
+      if (e === TOO_DEEP) raise("ValueError", "the JSON is nested deeper than 32", line);
+      throw e;
+    }
+    if (v === undefined) notJson(s, line);
+    if (!(v instanceof Dict)) {
+      const name = shapes[0][0];
+      raise("ValueError", (/^[AEIOUaeiou]/.test(name) ? "an " : "a ") + name + " is read from an object, and the JSON is " + jsonKind(v), line);
+    }
+    return object(0, v);
+  }
+
   function jsonText(s: any) {
     let out = '"';
     for (const c of s) {
@@ -1466,6 +1605,10 @@ const Z = (function () {
     if (v instanceof Float) {
       if (!Number.isFinite(v.v)) raise("ValueError", "JSON has no way to write " + (Number.isNaN(v.v) ? "NaN" : v.v > 0 ? "inf" : "-inf"), line);
       return showFloat(v.v);
+    }
+    if (v instanceof F32) {
+      if (!Number.isFinite(v.v)) raise("ValueError", "JSON has no way to write " + (Number.isNaN(v.v) ? "NaN" : v.v > 0 ? "inf" : "-inf"), line);
+      return show(v);
     }
     if (typeof v === "string") return jsonText(v);
     if (Array.isArray(v)) return "[" + v.map((item: any) => jsonWrite(item, line)).join(",") + "]";
@@ -1992,6 +2135,7 @@ const Z = (function () {
       }
       return v;
     },
+    "json..fit"(args: any, line: any) { return jsonFit(args, line); },
     "json.write"(args: any, line: any) { arity("write", args, 1, 1, line); return jsonWrite(args[0], line); },
   };
 

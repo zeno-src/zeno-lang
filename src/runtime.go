@@ -2669,11 +2669,23 @@ func Zformat(v ZV, spec string, line int) ZV {
 // ------------------------------------------------------------ JSON
 
 type zJSON struct {
-	cs []rune
-	at int
+	cs      []rune
+	at      int
+	depth   int
+	deepest int
 }
 
 type zNotJSON struct{}
+
+// A list or an object opened inside more than `deepest` (decision 97).
+type zTooDeep struct{}
+
+func (j *zJSON) opened() {
+	j.depth++
+	if j.deepest > 0 && j.depth > j.deepest {
+		panic(zTooDeep{})
+	}
+}
 
 func (j *zJSON) fail() { panic(zNotJSON{}) }
 
@@ -2782,11 +2794,13 @@ func (j *zJSON) value() ZV {
 	case '"':
 		return j.text()
 	case '[':
+		j.opened()
 		j.at++
 		var out []ZV
 		for {
 			j.spaces()
 			if j.word("]") {
+				j.depth--
 				return &ZList{out}
 			}
 			if len(out) > 0 && !j.word(",") {
@@ -2795,12 +2809,14 @@ func (j *zJSON) value() ZV {
 			out = append(out, j.value())
 		}
 	case '{':
+		j.opened()
 		j.at++
 		d := zNewDict()
 		count := 0
 		for {
 			j.spaces()
 			if j.word("}") {
+				j.depth--
 				return d
 			}
 			if count > 0 && !j.word(",") {
@@ -2834,6 +2850,10 @@ func (j *zJSON) value() ZV {
 }
 
 func zJSONParse(s string) (result ZV, ok bool) {
+	return zJSONParseTo(s, 0)
+}
+
+func zJSONParseTo(s string, deepest int) (result ZV, ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			if _, is := r.(zNotJSON); !is {
@@ -2842,7 +2862,7 @@ func zJSONParse(s string) (result ZV, ok bool) {
 			result, ok = nil, false
 		}
 	}()
-	j := &zJSON{[]rune(s), 0}
+	j := &zJSON{[]rune(s), 0, 0, deepest}
 	v := j.value()
 	j.spaces()
 	if j.at != len(j.cs) {
@@ -2893,6 +2913,11 @@ func zJSONWrite(v ZV, line int) string {
 			zRaise("ValueError", "JSON has no way to write "+ZshowFloat(x), line)
 		}
 		return ZshowFloat(x)
+	case float32:
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			zRaise("ValueError", "JSON has no way to write "+ZshowFloat(float64(x)), line)
+		}
+		return Zshow(x)
 	case string:
 		return zJSONText(x)
 	case *ZList:
@@ -3761,6 +3786,250 @@ func Zb_json_parse(args []ZV, line int) ZV {
 	return v
 }
 
+// `json.parse(text, Class)`, which the checker writes `json..fit(text,
+// SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+// fitted to the class, as SHAPE says the class is.
+type zShape struct {
+	w           string
+	name        string
+	least, most int64
+	n           int
+	inner       *zShape
+}
+
+type zShapeField struct {
+	name  string
+	given bool
+	shape *zShape
+}
+
+type zShapeClass struct {
+	name   string
+	fields []zShapeField
+}
+
+func zJSONShape(words []string, at int) (*zShape, int) {
+	w := words[at]
+	switch w {
+	case "sized":
+		least, _ := strconv.ParseInt(words[at+2], 10, 64)
+		most, _ := strconv.ParseInt(words[at+3], 10, 64)
+		return &zShape{w: w, name: words[at+1], least: least, most: most}, at + 4
+	case "none", "list", "dict":
+		inner, next := zJSONShape(words, at+1)
+		return &zShape{w: w, inner: inner}, next
+	case "fixed":
+		n, _ := strconv.Atoi(words[at+1])
+		inner, next := zJSONShape(words, at+2)
+		return &zShape{w: w, n: n, inner: inner}, next
+	case "class":
+		n, _ := strconv.Atoi(words[at+1])
+		return &zShape{w: w, n: n}, at + 2
+	}
+	return &zShape{w: w}, at + 1
+}
+
+func zJSONKind(v ZV) string {
+	switch x := v.(type) {
+	case string:
+		return "text"
+	case *ZList:
+		return "a list"
+	case *ZDict:
+		return "an object"
+	case nil:
+		return "null"
+	case bool:
+		if x {
+			return "true"
+		}
+		return "false"
+	}
+	return Zshow(v)
+}
+
+func zJSONWord(shape *zShape) string {
+	switch shape.w {
+	case "sized":
+		if strings.HasPrefix(shape.name, "i") {
+			return "an " + shape.name
+		}
+		return "a " + shape.name
+	case "fixed":
+		return "a list of " + strconv.Itoa(shape.n)
+	case "none":
+		return zJSONWord(shape.inner)
+	}
+	return map[string]string{"int": "an int", "float": "a float", "f32": "an f32", "bool": "a bool", "str": "text", "list": "a list", "dict": "an object", "class": "an object"}[shape.w]
+}
+
+type zJSONFit struct {
+	shapes  []zShapeClass
+	classes []*ZClass
+	line    int
+}
+
+func (f *zJSONFit) wrong(what string, shape *zShape, v ZV) {
+	zRaise("ValueError", what+" should be "+zJSONWord(shape)+", and the JSON has "+zJSONKind(v), f.line)
+}
+
+func (f *zJSONFit) taken(what string, v string) string {
+	if strings.ContainsRune(v, 0) {
+		zRaise("ValueError", what+" should be text, and the JSON has text with a zero in it", f.line)
+	}
+	return v
+}
+
+func (f *zJSONFit) object(k int, d *ZDict) ZV {
+	shape := f.shapes[k]
+	values := make([]ZV, len(shape.fields))
+	for i, field := range shape.fields {
+		if v, has := d.vals[field.name]; has {
+			s := field.shape
+			if s.w == "none" {
+				s = s.inner
+			}
+			values[i] = f.fit(s, v, "`"+field.name+"` of "+shape.name, field.name, shape.name)
+		} else if field.given {
+			values[i] = f.classes[k].defaults[i].(*ZFunc).fn(nil)
+		} else if field.shape.w == "none" {
+			values[i] = nil
+		} else {
+			zRaise("ValueError", "the JSON has no `"+field.name+"`, which "+shape.name+" needs", f.line)
+		}
+	}
+	return &ZInstance{f.classes[k], values}
+}
+
+func (f *zJSONFit) fit(shape *zShape, v ZV, what, field, name string) ZV {
+	switch shape.w {
+	case "int", "sized":
+		n, is := v.(int64)
+		if !is || (shape.w == "sized" && (n < shape.least || n > shape.most)) {
+			f.wrong(what, shape, v)
+		}
+		return n
+	case "float", "f32":
+		var x float64
+		switch y := v.(type) {
+		case int64:
+			x = float64(y)
+		case float64:
+			x = y
+		default:
+			f.wrong(what, shape, v)
+		}
+		if shape.w == "float" {
+			return x
+		}
+		if !math.IsInf(x, 0) && !math.IsNaN(x) && math.Abs(x) > 3.4028234663852886e38 {
+			f.wrong(what, shape, v)
+		}
+		return float32(x)
+	case "bool":
+		b, is := v.(bool)
+		if !is {
+			f.wrong(what, shape, v)
+		}
+		return b
+	case "str":
+		t, is := v.(string)
+		if !is {
+			f.wrong(what, shape, v)
+		}
+		return f.taken(what, t)
+	case "none":
+		if v == nil {
+			return nil
+		}
+		return f.fit(shape.inner, v, what, field, name)
+	case "class":
+		d, is := v.(*ZDict)
+		if !is {
+			f.wrong(what, shape, v)
+		}
+		return f.object(shape.n, d)
+	case "dict":
+		d, is := v.(*ZDict)
+		if !is {
+			f.wrong(what, shape, v)
+		}
+		out := zNewDict()
+		for _, key := range d.keys {
+			f.taken("a name in `"+field+"` of "+name, key.(string))
+			out.set(key, f.fit(shape.inner, d.vals[key], "a member of `"+field+"` of "+name, field, name))
+		}
+		return out
+	}
+	list, is := v.(*ZList)
+	if !is {
+		f.wrong(what, shape, v)
+	}
+	if shape.w == "fixed" && len(list.items) != shape.n {
+		zRaise("ValueError", what+" should be a list of "+strconv.Itoa(shape.n)+", and the JSON has a list of "+strconv.Itoa(len(list.items)), f.line)
+	}
+	items := make([]ZV, len(list.items))
+	for i, item := range list.items {
+		items[i] = f.fit(shape.inner, item, "an item of `"+field+"` of "+name, field, name)
+	}
+	return &ZList{items}
+}
+
+func zJSONParseDeep(s string) (v ZV, ok bool, deep bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, is := r.(zTooDeep); !is {
+				panic(r)
+			}
+			v, ok, deep = nil, false, true
+		}
+	}()
+	v, ok = zJSONParseTo(s, 32)
+	return v, ok, false
+}
+
+func Zb_json__fit(args []ZV, line int) ZV {
+	s := args[0].(string)
+	words := strings.Split(args[1].(string), " ")
+	f := &zJSONFit{line: line}
+	for _, c := range args[2:] {
+		f.classes = append(f.classes, c.(*ZClass))
+	}
+	for at := 0; at < len(words); {
+		class := zShapeClass{name: words[at]}
+		count, _ := strconv.Atoi(words[at+1])
+		at += 2
+		for i := 0; i < count; i++ {
+			field := zShapeField{name: words[at], given: words[at+1] == "d"}
+			field.shape, at = zJSONShape(words, at+2)
+			class.fields = append(class.fields, field)
+		}
+		f.shapes = append(f.shapes, class)
+	}
+	v, ok, deep := zJSONParseDeep(s)
+	if deep {
+		zRaise("ValueError", "the JSON is nested deeper than 32", line)
+	}
+	if !ok {
+		start := []rune(strings.TrimLeft(s, " \t\n\r"))
+		shown := string(start)
+		if len(start) > 30 {
+			shown = string(start[:30]) + "..."
+		}
+		zRaise("ValueError", "this text is not JSON: `"+shown+"`", line)
+	}
+	d, is := v.(*ZDict)
+	if !is {
+		name := f.shapes[0].name
+		article := "a "
+		if strings.ContainsAny(name[:1], "AEIOUaeiou") {
+			article = "an "
+		}
+		zRaise("ValueError", article+name+" is read from an object, and the JSON is "+zJSONKind(v), line)
+	}
+	return f.object(0, d)
+}
+
 func Zb_json_write(args []ZV, line int) ZV {
 	zArity("write", args, 1, 1, line)
 	return zJSONWrite(args[0], line)
@@ -3835,7 +4104,7 @@ func init() {
 		"files.exists": Zb_files_exists, "files.remove": Zb_files_remove, "files.list": Zb_files_list, "files.make_folder": Zb_files_make_folder,
 		"files.handle_open": Zb_files_handle_open, "files.handle_line": Zb_files_handle_line, "files.handle_bytes": Zb_files_handle_bytes,
 		"files.handle_write": Zb_files_handle_write, "files.handle_write_bytes": Zb_files_handle_write_bytes, "files.handle_close": Zb_files_handle_close,
-		"program.arguments": Zb_program_arguments, "program.exit": Zb_program_exit, "program.environment": Zb_program_environment, "program.warn": Zb_program_warn, "json.parse": Zb_json_parse, "json.write": Zb_json_write,
+		"program.arguments": Zb_program_arguments, "program.exit": Zb_program_exit, "program.environment": Zb_program_environment, "program.warn": Zb_program_warn, "json.parse": Zb_json_parse, "json..fit": Zb_json__fit, "json.write": Zb_json_write,
 		"u8": Zb_u8, "u8.wrap": Zb_u8_wrap, "u16": Zb_u16, "u16.wrap": Zb_u16_wrap,
 		"u32": Zb_u32, "u32.wrap": Zb_u32_wrap, "i8": Zb_i8, "i8.wrap": Zb_i8_wrap,
 		"i16": Zb_i16, "i16.wrap": Zb_i16_wrap, "i32": Zb_i32, "i32.wrap": Zb_i32_wrap,

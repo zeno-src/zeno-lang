@@ -672,6 +672,11 @@ impl Lowerer {
         let mut hoisted = Vec::new();
         for &statement in &every {
             match &statement.kind {
+                // The readers the checker writes for `json.parse(text,
+                // Class)` are for the interpreter, the VM and C. A target
+                // has a `json..fit` of its own, which follows the shape
+                // it is given (decision 97).
+                StmtKind::Function(decl) if decl.name.starts_with("json..") => {}
                 StmtKind::Function(decl) => {
                     let params = decl.params.iter().map(|p| (p.name.clone(), p.default.is_some())).collect();
                     hoisted.push((statement, vec![self.declare(&decl.name, Known::Function(params))]));
@@ -1649,6 +1654,12 @@ impl Lowerer {
             if let (Some(width), [value]) = (crate::ints::width(size).filter(|width| !width.in_runtimes()), values.as_slice()) {
                 let value = self.expr(value, out)?;
                 return Ok(self.sized(width, wraps, value, at, out));
+            }
+            // `json..fit(text, reader, SHAPE, Class, ...)`: a target
+            // follows SHAPE, and has no reader.
+            let mut values = values;
+            if name == "json..fit" && values.len() > 1 {
+                values.remove(1);
             }
             return self.ordered(&values, out, |args| Expr::CallBuiltin { name, args, line: at });
         }

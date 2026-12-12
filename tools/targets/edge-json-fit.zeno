@@ -1,0 +1,125 @@
+import json
+
+class Point {
+    x: int
+    y: int = 0
+}
+
+class Reading {
+    count: int
+    level: u8 = 1
+    offset: i16 = 0
+    ratio: float = 0.5
+    gain: f32 = 1.5
+    on: bool = false
+    name: str = "none"
+    setpoint: int or none
+    note: str or none
+    tags: list[str] = []
+    mac: list[u8, 4] = [0, 0, 0, 0]
+    limits: dict[str, int] = [:]
+    at: Point or none
+    path: list[Point] = []
+    grid: list[list[float]] = []
+    gaps: list[int or none] = []
+}
+
+function show(text: str) {
+    try {
+        let r = json.parse(text, Reading)
+        print(r)
+    } except ValueError as error {
+        print(error.message)
+    }
+}
+
+function nested(depth: int) -> str {
+    var text = "{\"extra\": "
+    for _ in range(depth) {
+        text += "["
+    }
+    for _ in range(depth) {
+        text += "]"
+    }
+    return text + ", \"count\": 1}"
+}
+
+let texts = [
+    "{\"count\": 1}",
+    " \t\n{ \"count\" : 2 , \"level\" : 255 , \"offset\" : -32768 }\r\n",
+    "{\"count\": 1, \"ratio\": 2, \"gain\": 0.1, \"on\": true, \"name\": \"a \\\"b\\\" \\\\ \\n \\u00e9 \\ud83d\\ude00\"}",
+    "{\"count\": 1e2, \"setpoint\": -0, \"note\": null, \"tags\": [], \"mac\": [1, 2, 3, 255]}",
+    "{\"count\": 1, \"limits\": {\"a\": 1, \"b\": null, \"c\": 3}, \"at\": {\"x\": 4}, \"path\": [{\"x\": 1, \"y\": 2}, {\"x\": 3}]}",
+    "{\"count\": 1, \"grid\": [[1, 2.5], [], [1e300]], \"gaps\": [1, null, 3]}",
+    "{\"count\": 1, \"count\": 2, \"count\": null, \"unknown\": {\"a\": [true, false, null]}}",
+    "{\"count\": 1, \"gain\": -1e400, \"ratio\": 1e400}",
+    "{\"count\": 1, \"gain\": 3.4e38}",
+    "{\"coun\\u0074\": 5}",
+    "{}",
+    "{\"level\": 1}",
+    "{\"count\": \"1\"}",
+    "{\"count\": [1]}",
+    "{\"count\": {\"a\": 1}}",
+    "{\"count\": true}",
+    "{\"count\": false}",
+    "{\"count\": 12.5}",
+    "{\"count\": 1e20}",
+    "{\"count\": 1, \"level\": 256}",
+    "{\"count\": 1, \"level\": -1}",
+    "{\"count\": 1, \"offset\": 40000}",
+    "{\"count\": 1, \"offset\": 1.5}",
+    "{\"count\": 1, \"ratio\": \"x\"}",
+    "{\"count\": 1, \"ratio\": null}",
+    "{\"count\": 1, \"gain\": 1e39}",
+    "{\"count\": 1, \"gain\": true}",
+    "{\"count\": 1, \"on\": 1}",
+    "{\"count\": 1, \"on\": \"true\"}",
+    "{\"count\": 1, \"name\": 5}",
+    "{\"count\": 1, \"name\": \"a\\u0000b\"}",
+    "{\"count\": 1, \"setpoint\": \"5\"}",
+    "{\"count\": 1, \"note\": 5}",
+    "{\"count\": 1, \"tags\": {}}",
+    "{\"count\": 1, \"tags\": [\"a\", 2]}",
+    "{\"count\": 1, \"tags\": [\"a\", null]}",
+    "{\"count\": 1, \"tags\": [\"a\\u0000\"]}",
+    "{\"count\": 1, \"mac\": [1, 2, 3]}",
+    "{\"count\": 1, \"mac\": [1, 2, 3, 4, 5]}",
+    "{\"count\": 1, \"mac\": [1, 2, 3, 256]}",
+    "{\"count\": 1, \"mac\": \"1234\"}",
+    "{\"count\": 1, \"limits\": []}",
+    "{\"count\": 1, \"limits\": {\"a\": \"x\"}}",
+    "{\"count\": 1, \"limits\": {\"a\\u0000\": 1}}",
+    "{\"count\": 1, \"at\": 5}",
+    "{\"count\": 1, \"at\": {}}",
+    "{\"count\": 1, \"at\": {\"x\": 1.5}}",
+    "{\"count\": 1, \"path\": [{\"x\": 1}, 7]}",
+    "{\"count\": 1, \"path\": [{\"y\": 1}]}",
+    "{\"count\": 1, \"grid\": [[1], [\"a\"]]}",
+    "{\"count\": 1, \"grid\": [1]}",
+    "{\"count\": 1, \"gaps\": [1, \"x\"]}",
+    "{\"count\": 1, \"ignored\\u0000\": 1}",
+    "[1, 2]",
+    "5",
+    "-2.5",
+    "\"text\"",
+    "null",
+    "true",
+    "false",
+    "",
+    "   ",
+    "{",
+    "{\"count\": 1,}",
+    "{\"count\": 1} x",
+    "{count: 1}",
+    "{\"count\": 01}",
+    "{\"count\": 1, \"name\": \"\\x\"}",
+    "{\"count\": 1, \"name\": \"\\ud83d\"}",
+    "this is a long text that is not JSON at all, and goes on",
+]
+for text in texts {
+    show(text)
+}
+show(nested(31))
+show(nested(32))
+show(nested(40))
+show(nested(32) + " oops")

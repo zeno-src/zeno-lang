@@ -1830,6 +1830,15 @@ end
 -- It gives back the value and the place after it.
 local json_value
 
+-- With a deepest, a list or an object opened inside that many is
+-- TOO_DEEP (decision 97).
+local TOO_DEEP = {}
+local json_depth, json_deepest = 0, 0
+local function json_opened()
+  json_depth = json_depth + 1
+  if json_deepest > 0 and json_depth > json_deepest then error(TOO_DEEP, 0) end
+end
+
 local function json_spaces(s, at)
   return s:find("[^ \t\n\r]", at) or #s + 1
 end
@@ -1888,11 +1897,15 @@ function json_value(s, at)
   end
   if c == '"' then return json_text(s, at) end
   if c == "[" then
+    json_opened()
     at = at + 1
     local items = {}
     while true do
       at = json_spaces(s, at)
-      if s:sub(at, at) == "]" then return list(items), at + 1 end
+      if s:sub(at, at) == "]" then
+        json_depth = json_depth - 1
+        return list(items), at + 1
+      end
       if #items > 0 then
         if s:sub(at, at) ~= "," then error(NOT_JSON, 0) end
         at = at + 1
@@ -1901,11 +1914,15 @@ function json_value(s, at)
     end
   end
   if c == "{" then
+    json_opened()
     at = at + 1
     local d, count = new_dict(), 0
     while true do
       at = json_spaces(s, at)
-      if s:sub(at, at) == "}" then return d, at + 1 end
+      if s:sub(at, at) == "}" then
+        json_depth = json_depth - 1
+        return d, at + 1
+      end
       if count > 0 then
         if s:sub(at, at) ~= "," then error(NOT_JSON, 0) end
         at = at + 1
@@ -1930,7 +1947,8 @@ function json_value(s, at)
 end
 
 -- The value a JSON text holds, or MISSING if the text is not JSON.
-local function json_parse(s)
+local function json_parse(s, deepest)
+  json_depth, json_deepest = 0, deepest or 0
   local ok, v, at = pcall(json_value, s, 1)
   if not ok then
     if v ~= NOT_JSON then error(v, 0) end
@@ -1958,6 +1976,10 @@ local function json_write(v, line)
   end
   if type(v) == "string" then return json_quoted(v) end
   local mt = getmt(v)
+  if mt == F32 then
+    if not is_finite(v.v) then raise_("ValueError", "JSON has no way to write " .. show_float(v.v), line) end
+    return show(v)
+  end
   local parts = {}
   if mt == List then
     for i = 1, #v do parts[i] = json_write(v[i], line) end
@@ -2661,6 +2683,151 @@ function Z.b_json_parse(args, line)
     raise_("ValueError", "this text is not JSON: `" .. shown .. (#shown < #rest and "..." or "") .. "`", line)
   end
   return v
+end
+-- `json.parse(text, Class)`, which the checker writes `json..fit(text,
+-- SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+-- fitted to the class, as SHAPE says the class is.
+local function json_shape(words, at)
+  local w = words[at]
+  if w == "sized" then return {w, words[at + 1], tonumber(words[at + 2]), tonumber(words[at + 3])}, at + 4 end
+  if w == "none" or w == "list" or w == "dict" then
+    local inner, next = json_shape(words, at + 1)
+    return {w, inner}, next
+  end
+  if w == "fixed" then
+    local inner, next = json_shape(words, at + 2)
+    return {w, tonumber(words[at + 1]), inner}, next
+  end
+  if w == "class" then return {w, tonumber(words[at + 1])}, at + 2 end
+  return {w}, at + 1
+end
+
+local function json_kind(v)
+  if type(v) == "string" then return "text" end
+  local mt = getmt(v)
+  if mt == List then return "a list" end
+  if mt == Dict then return "an object" end
+  if v == NONE then return "null" end
+  if v == true then return "true" end
+  if v == false then return "false" end
+  return show(v)
+end
+
+local JSON_WORDS = {int = "an int", float = "a float", f32 = "an f32", bool = "a bool", str = "text", list = "a list", dict = "an object", class = "an object"}
+local function json_word(shape)
+  local w = shape[1]
+  if w == "sized" then return (shape[2]:sub(1, 1) == "i" and "an " or "a ") .. shape[2] end
+  if w == "fixed" then return "a list of " .. shape[2] end
+  if w == "none" then return json_word(shape[2]) end
+  return JSON_WORDS[w]
+end
+
+function Z.b_json__fit(args, line)
+  local s, words = args[1], {}
+  for word in args[2]:gmatch("[^ ]+") do words[#words + 1] = word end
+  local shapes, at = {}, 1
+  while at <= #words do
+    local name, count = words[at], tonumber(words[at + 1])
+    at = at + 2
+    local fields = {}
+    for _ = 1, count do
+      local field, given = words[at], words[at + 1] == "d"
+      local shape
+      shape, at = json_shape(words, at + 2)
+      fields[#fields + 1] = {field, given, shape}
+    end
+    shapes[#shapes + 1] = {name, fields}
+  end
+  local function wrong(what, shape, v)
+    raise_("ValueError", what .. " should be " .. json_word(shape) .. ", and the JSON has " .. json_kind(v), line)
+  end
+  local function taken(what, v)
+    if v:find("\0", 1, true) then raise_("ValueError", what .. " should be text, and the JSON has text with a zero in it", line) end
+    return v
+  end
+  local fit
+  local function object(k, d)
+    local name, fields = shapes[k + 1][1], shapes[k + 1][2]
+    local class = args[k + 3]
+    local values = {}
+    for i, f in ipairs(fields) do
+      local field, given, shape = f[1], f[2], f[3]
+      local v = d.map[field]
+      if v ~= nil then
+        values[i] = fit(shape[1] == "none" and shape[2] or shape, v, "`" .. field .. "` of " .. name, field, name)
+      elseif given then
+        values[i] = class.defaults[i].fn()
+      elseif shape[1] == "none" then
+        values[i] = NONE
+      else
+        raise_("ValueError", "the JSON has no `" .. field .. "`, which " .. name .. " needs", line)
+      end
+    end
+    return setmt({cls = class, fields = values}, Instance)
+  end
+  function fit(shape, v, what, field, name)
+    local w, kind = shape[1], mtype(v)
+    if w == "int" or w == "sized" then
+      if kind ~= "integer" or (w == "sized" and (v < shape[3] or v > shape[4])) then wrong(what, shape, v) end
+      return v
+    end
+    if w == "float" or w == "f32" then
+      if not kind then wrong(what, shape, v) end
+      local x = v + 0.0
+      if w == "float" then return x end
+      if is_finite(x) and math.abs(x) > 3.4028234663852886e38 then wrong(what, shape, v) end
+      return f32(fround(x))
+    end
+    if w == "bool" then
+      if type(v) ~= "boolean" then wrong(what, shape, v) end
+      return v
+    end
+    if w == "str" then
+      if type(v) ~= "string" then wrong(what, shape, v) end
+      return taken(what, v)
+    end
+    if w == "none" then
+      if v == NONE then return NONE end
+      return fit(shape[2], v, what, field, name)
+    end
+    local mt = getmt(v)
+    if w == "class" then
+      if mt ~= Dict then wrong(what, shape, v) end
+      return object(shape[2], v)
+    end
+    if w == "dict" then
+      if mt ~= Dict then wrong(what, shape, v) end
+      local out = new_dict()
+      for _, key in ipairs(v.keys) do
+        taken("a name in `" .. field .. "` of " .. name, key)
+        dict_set(out, key, fit(shape[2], v.map[key], "a member of `" .. field .. "` of " .. name, field, name))
+      end
+      return out
+    end
+    if mt ~= List then wrong(what, shape, v) end
+    if w == "fixed" and #v ~= shape[2] then
+      raise_("ValueError", what .. " should be a list of " .. shape[2] .. ", and the JSON has a list of " .. #v, line)
+    end
+    local inner = w == "fixed" and shape[3] or shape[2]
+    local items = {}
+    for i = 1, #v do items[i] = fit(inner, v[i], "an item of `" .. field .. "` of " .. name, field, name) end
+    return list(items)
+  end
+  local ok, v = pcall(json_parse, s, 32)
+  if not ok then
+    if v ~= TOO_DEEP then error(v, 0) end
+    raise_("ValueError", "the JSON is nested deeper than 32", line)
+  end
+  if v == MISSING then
+    local rest = s:match("^[ \t\n\r]*(.*)$")
+    local shown = str_len(rest) > 30 and str_part(rest, 0, 30) or rest
+    raise_("ValueError", "this text is not JSON: `" .. shown .. (#shown < #rest and "..." or "") .. "`", line)
+  end
+  if getmt(v) ~= Dict then
+    local name = shapes[1][1]
+    raise_("ValueError", (name:match("^[AEIOUaeiou]") and "an " or "a ") .. name .. " is read from an object, and the JSON is " .. json_kind(v), line)
+  end
+  return object(0, v)
 end
 function Z.b_json_write(args, line)
   arity("write", args, 1, 1, line)

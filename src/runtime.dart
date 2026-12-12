@@ -160,6 +160,33 @@ class ZNotJson {
   const ZNotJson();
 }
 
+// A list or an object opened inside more than `deepest` (decision 97).
+class ZTooDeep {
+  const ZTooDeep();
+}
+
+// What SHAPE says a member is, for `json..fit` (decision 97).
+class ZShape {
+  final String w;
+  String name = "";
+  int least = 0, most = 0, n = 0;
+  ZShape? inner;
+  ZShape(this.w);
+}
+
+class ZShapeField {
+  final String name;
+  final bool given;
+  final ZShape shape;
+  ZShapeField(this.name, this.given, this.shape);
+}
+
+class ZShapeClass {
+  final String name;
+  final List<ZShapeField> fields = <ZShapeField>[];
+  ZShapeClass(this.name);
+}
+
 class ZUnitInfo {
   final String kind;
   final double size;
@@ -186,7 +213,14 @@ class ZWidth {
 class ZJson {
   final List<int> cs;
   int at = 0;
-  ZJson(String s) : cs = s.runes.toList();
+  int depth = 0;
+  final int deepest;
+  ZJson(String s, [this.deepest = 0]) : cs = s.runes.toList();
+
+  void opened() {
+    depth++;
+    if (deepest > 0 && depth > deepest) throw const ZTooDeep();
+  }
 
   void spaces() {
     while (at < cs.length && (cs[at] == 0x20 || cs[at] == 0x09 || cs[at] == 0x0a || cs[at] == 0x0d)) at++;
@@ -280,22 +314,30 @@ class ZJson {
     }
     if (c == 0x22) return text();
     if (c == 0x5b) {
+      opened();
       at++;
       final out = <Object?>[];
       while (true) {
         spaces();
-        if (word("]")) return out;
+        if (word("]")) {
+          depth--;
+          return out;
+        }
         if (out.isNotEmpty && !word(",")) throw const ZNotJson();
         out.add(value());
       }
     }
     if (c == 0x7b) {
+      opened();
       at++;
       final d = <Object?, Object?>{};
       var count = 0;
       while (true) {
         spaces();
-        if (word("}")) return d;
+        if (word("}")) {
+          depth--;
+          return d;
+        }
         if (count > 0 && !word(",")) throw const ZNotJson();
         spaces();
         final name = text();
@@ -2058,9 +2100,9 @@ class Z {
 
   static const Object NOT_JSON = ZNotJson();
 
-  static Object? jsonParse(String s) {
+  static Object? jsonParse(String s, [int deepest = 0]) {
     try {
-      final j = ZJson(s);
+      final j = ZJson(s, deepest);
       final v = j.value();
       j.spaces();
       return j.at == j.cs.length ? v : NOT_JSON;
@@ -2099,6 +2141,10 @@ class Z {
     if (v is double) {
       if (v.isNaN || v.isInfinite) raiseError("ValueError", "JSON has no way to write " + showFloat(v), line);
       return showFloat(v);
+    }
+    if (v is ZF32) {
+      if (v.v.isNaN || v.v.isInfinite) raiseError("ValueError", "JSON has no way to write " + showFloat(v.v), line);
+      return show(v);
     }
     if (v is String) return jsonText(v);
     if (v is List<Object?>) {
@@ -2880,6 +2926,171 @@ class Z {
     return List<Object?>.of(arguments);
   }
 
+  // `json.parse(text, Class)`, which the checker writes `json..fit(text,
+  // SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+  // fitted to the class, as SHAPE says the class is.
+  static ZShape jsonShape(List<String> words, List<int> at) {
+    final w = words[at[0]];
+    final shape = ZShape(w);
+    at[0]++;
+    if (w == "sized") {
+      shape.name = words[at[0]];
+      shape.least = int.parse(words[at[0] + 1]);
+      shape.most = int.parse(words[at[0] + 2]);
+      at[0] += 3;
+    } else if (w == "none" || w == "list" || w == "dict") {
+      shape.inner = jsonShape(words, at);
+    } else if (w == "fixed") {
+      shape.n = int.parse(words[at[0]]);
+      at[0]++;
+      shape.inner = jsonShape(words, at);
+    } else if (w == "class") {
+      shape.n = int.parse(words[at[0]]);
+      at[0]++;
+    }
+    return shape;
+  }
+
+  static String jsonKind(Object? v) {
+    if (v is String) return "text";
+    if (v is List<Object?>) return "a list";
+    if (v is Map<Object?, Object?>) return "an object";
+    if (v == null) return "null";
+    if (v is bool) return v ? "true" : "false";
+    return show(v);
+  }
+
+  static const Map<String, String> JSON_WORDS = {"int": "an int", "float": "a float", "f32": "an f32", "bool": "a bool", "str": "text", "list": "a list", "dict": "an object", "class": "an object"};
+
+  static String jsonWord(ZShape shape) {
+    if (shape.w == "sized") return (shape.name.startsWith("i") ? "an " : "a ") + shape.name;
+    if (shape.w == "fixed") return "a list of " + shape.n.toString();
+    if (shape.w == "none") return jsonWord(shape.inner!);
+    return JSON_WORDS[shape.w]!;
+  }
+
+  static Never jsonWrong(String what, ZShape shape, Object? v, int line) =>
+      raiseError("ValueError", what + " should be " + jsonWord(shape) + ", and the JSON has " + jsonKind(v), line);
+
+  static String jsonTaken(String what, String v, int line) {
+    if (v.contains("\u0000")) raiseError("ValueError", what + " should be text, and the JSON has text with a zero in it", line);
+    return v;
+  }
+
+  static Object? jsonObject(List<ZShapeClass> shapes, List<ZClass> classes, int k, Map<Object?, Object?> d, int line) {
+    final shape = shapes[k];
+    final values = <Object?>[];
+    for (var i = 0; i < shape.fields.length; i++) {
+      final field = shape.fields[i];
+      if (d.containsKey(field.name)) {
+        final s = field.shape.w == "none" ? field.shape.inner! : field.shape;
+        values.add(jsonFitted(shapes, classes, s, d[field.name], "`" + field.name + "` of " + shape.name, field.name, shape.name, line));
+      } else if (field.given) {
+        values.add((classes[k].defaults[i] as ZFunc).body!(NO_VALUES));
+      } else if (field.shape.w == "none") {
+        values.add(null);
+      } else {
+        raiseError("ValueError", "the JSON has no `" + field.name + "`, which " + shape.name + " needs", line);
+      }
+    }
+    return ZInstance(classes[k], values);
+  }
+
+  static Object? jsonFitted(List<ZShapeClass> shapes, List<ZClass> classes, ZShape shape, Object? v, String what, String field, String name, int line) {
+    final w = shape.w;
+    if (w == "int" || w == "sized") {
+      if (v is! int || (w == "sized" && (v < shape.least || v > shape.most))) jsonWrong(what, shape, v, line);
+      return v;
+    }
+    if (w == "float" || w == "f32") {
+      double x;
+      if (v is int) {
+        x = v.toDouble();
+      } else if (v is double) {
+        x = v;
+      } else {
+        jsonWrong(what, shape, v, line);
+      }
+      if (w == "float") return x;
+      if (x.isFinite && x.abs() > 3.4028234663852886e38) jsonWrong(what, shape, v, line);
+      return ZF32(fround(x));
+    }
+    if (w == "bool") {
+      if (v is! bool) jsonWrong(what, shape, v, line);
+      return v;
+    }
+    if (w == "str") {
+      if (v is! String) jsonWrong(what, shape, v, line);
+      return jsonTaken(what, v, line);
+    }
+    if (w == "none") {
+      if (v == null) return null;
+      return jsonFitted(shapes, classes, shape.inner!, v, what, field, name, line);
+    }
+    if (w == "class") {
+      if (v is! Map<Object?, Object?>) jsonWrong(what, shape, v, line);
+      return jsonObject(shapes, classes, shape.n, v, line);
+    }
+    if (w == "dict") {
+      if (v is! Map<Object?, Object?>) jsonWrong(what, shape, v, line);
+      final out = <Object?, Object?>{};
+      for (final entry in v.entries) {
+        jsonTaken("a name in `" + field + "` of " + name, entry.key as String, line);
+        out[entry.key] = jsonFitted(shapes, classes, shape.inner!, entry.value, "a member of `" + field + "` of " + name, field, name, line);
+      }
+      return out;
+    }
+    if (v is! List<Object?>) jsonWrong(what, shape, v, line);
+    if (w == "fixed" && v.length != shape.n) {
+      raiseError("ValueError", what + " should be a list of " + shape.n.toString() + ", and the JSON has a list of " + v.length.toString(), line);
+    }
+    final items = <Object?>[];
+    for (final item in v) {
+      items.add(jsonFitted(shapes, classes, shape.inner!, item, "an item of `" + field + "` of " + name, field, name, line));
+    }
+    return items;
+  }
+
+  static Object? b_json__fit(List<Object?> args, int line) {
+    final s = args[0] as String;
+    final words = (args[1] as String).split(" ");
+    final classes = <ZClass>[for (final c in args.sublist(2)) c as ZClass];
+    final shapes = <ZShapeClass>[];
+    final at = <int>[0];
+    while (at[0] < words.length) {
+      final shape = ZShapeClass(words[at[0]]);
+      final count = int.parse(words[at[0] + 1]);
+      at[0] += 2;
+      for (var i = 0; i < count; i++) {
+        final name = words[at[0]];
+        final given = words[at[0] + 1] == "d";
+        at[0] += 2;
+        shape.fields.add(ZShapeField(name, given, jsonShape(words, at)));
+      }
+      shapes.add(shape);
+    }
+    Object? v;
+    try {
+      v = jsonParse(s, 32);
+    } on ZTooDeep {
+      raiseError("ValueError", "the JSON is nested deeper than 32", line);
+    }
+    if (identical(v, NOT_JSON)) {
+      var a = 0;
+      while (a < s.length && " \t\n\r".contains(s[a])) a++;
+      final start = s.substring(a);
+      final n = textLength(start);
+      final shown = n > 30 ? part(start, 0, 30) + "..." : start;
+      raiseError("ValueError", "this text is not JSON: `" + shown + "`", line);
+    }
+    if (v is! Map<Object?, Object?>) {
+      final name = shapes[0].name;
+      final article = "AEIOUaeiou".contains(name[0]) ? "an " : "a ";
+      raiseError("ValueError", article + name + " is read from an object, and the JSON is " + jsonKind(v), line);
+    }
+    return jsonObject(shapes, classes, 0, v, line);
+  }
+
   static Object? b_json_parse(List<Object?> args, int line) {
     arity("parse", args, 1, 1, line);
     final s = text("parse", args[0], line);
@@ -3002,6 +3213,7 @@ class Z {
     "program.environment": b_program_environment,
     "program.warn": b_program_warn,
     "json.parse": b_json_parse,
+    "json..fit": b_json__fit,
     "json.write": b_json_write,
     "u8": b_u8,
     "u8.wrap": b_u8_wrap,

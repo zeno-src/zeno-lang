@@ -1812,10 +1812,22 @@ final class Z {
         NotJson() { super(null, null, false, false); }
     }
 
+    // A list or an object opened inside more than `deepest` (decision 97).
+    static final class TooDeep extends RuntimeException {
+        TooDeep() { super(null, null, false, false); }
+    }
+
     static final class Json {
         final int[] cs;
         int at = 0;
+        int depth = 0;
+        int deepest = 0;
         Json(String s) { cs = s.codePoints().toArray(); }
+
+        void opened() {
+            depth++;
+            if (deepest > 0 && depth > deepest) throw new TooDeep();
+        }
 
         void spaces() { while (at < cs.length && (cs[at] == ' ' || cs[at] == '\t' || cs[at] == '\n' || cs[at] == '\r')) at++; }
 
@@ -1880,22 +1892,24 @@ final class Z {
             if (c == 'f') { if (word("false")) return false; throw new NotJson(); }
             if (c == '"') return text();
             if (c == '[') {
+                opened();
                 at++;
                 var out = new java.util.ArrayList<Object>();
                 while (true) {
                     spaces();
-                    if (word("]")) return new ZList(out);
+                    if (word("]")) { depth--; return new ZList(out); }
                     if (!out.isEmpty() && !word(",")) throw new NotJson();
                     out.add(value());
                 }
             }
             if (c == '{') {
+                opened();
                 at++;
                 ZDict d = new ZDict();
                 int count = 0;
                 while (true) {
                     spaces();
-                    if (word("}")) return d;
+                    if (word("}")) { depth--; return d; }
                     if (count > 0 && !word(",")) throw new NotJson();
                     spaces();
                     String name = text();
@@ -1917,9 +1931,12 @@ final class Z {
 
     static final Object NOT_JSON = new Object();
 
-    static Object jsonParse(String s) {
+    static Object jsonParse(String s) { return jsonParse(s, 0); }
+
+    static Object jsonParse(String s, int deepest) {
         try {
             Json j = new Json(s);
+            j.deepest = deepest;
             Object v = j.value();
             j.spaces();
             return j.at == j.cs.length ? v : NOT_JSON;
@@ -1949,6 +1966,10 @@ final class Z {
         if (v instanceof Double x) {
             if (Double.isNaN(x) || Double.isInfinite(x)) throw raiseError("ValueError", "JSON has no way to write " + showFloat(x), line);
             return showFloat(x);
+        }
+        if (v instanceof Float f) {
+            if (Float.isNaN(f) || Float.isInfinite(f)) throw raiseError("ValueError", "JSON has no way to write " + showFloat((double) (float) f), line);
+            return show(f);
         }
         if (v instanceof String s) return jsonText(s);
         if (v instanceof ZList l) {
@@ -2671,6 +2692,191 @@ final class Z {
         return v;
     }
 
+    // `json.parse(text, Class)`, which the checker writes `json..fit(text,
+    // SHAPE, Class, ...)` (decision 97): what `json.parse(text)` gives,
+    // fitted to the class, as SHAPE says the class is.
+    static final class Shape {
+        String w, name;
+        long least, most;
+        int n;
+        Shape inner;
+    }
+
+    static final class JsonFit {
+        final String[] words;
+        int at = 0;
+        final java.util.ArrayList<String> names = new java.util.ArrayList<>();
+        final java.util.ArrayList<String[]> fields = new java.util.ArrayList<>();
+        final java.util.ArrayList<boolean[]> given = new java.util.ArrayList<>();
+        final java.util.ArrayList<Shape[]> shapes = new java.util.ArrayList<>();
+        final Object[] classes;
+        final int line;
+
+        JsonFit(String shape, Object[] classes, int line) {
+            this.words = shape.split(" ");
+            this.classes = classes;
+            this.line = line;
+            while (at < words.length) {
+                names.add(words[at]);
+                int count = Integer.parseInt(words[at + 1]);
+                at += 2;
+                String[] f = new String[count];
+                boolean[] g = new boolean[count];
+                Shape[] s = new Shape[count];
+                for (int i = 0; i < count; i++) {
+                    f[i] = words[at];
+                    g[i] = words[at + 1].equals("d");
+                    at += 2;
+                    s[i] = shape();
+                }
+                fields.add(f);
+                given.add(g);
+                shapes.add(s);
+            }
+        }
+
+        Shape shape() {
+            Shape s = new Shape();
+            s.w = words[at++];
+            switch (s.w) {
+                case "sized" -> { s.name = words[at]; s.least = Long.parseLong(words[at + 1]); s.most = Long.parseLong(words[at + 2]); at += 3; }
+                case "none", "list", "dict" -> s.inner = shape();
+                case "fixed" -> { s.n = Integer.parseInt(words[at++]); s.inner = shape(); }
+                case "class" -> s.n = Integer.parseInt(words[at++]);
+                default -> {}
+            }
+            return s;
+        }
+
+        static String kind(Object v) {
+            if (v instanceof String) return "text";
+            if (v instanceof ZList) return "a list";
+            if (v instanceof ZDict) return "an object";
+            if (v == null) return "null";
+            if (v instanceof Boolean b) return b ? "true" : "false";
+            return show(v);
+        }
+
+        static String word(Shape s) {
+            return switch (s.w) {
+                case "sized" -> (s.name.startsWith("i") ? "an " : "a ") + s.name;
+                case "fixed" -> "a list of " + s.n;
+                case "none" -> word(s.inner);
+                case "int" -> "an int";
+                case "float" -> "a float";
+                case "f32" -> "an f32";
+                case "bool" -> "a bool";
+                case "str" -> "text";
+                case "list" -> "a list";
+                default -> "an object";
+            };
+        }
+
+        RuntimeException wrong(String what, Shape s, Object v) {
+            return raiseError("ValueError", what + " should be " + word(s) + ", and the JSON has " + kind(v), line);
+        }
+
+        String taken(String what, String v) {
+            if (v.indexOf('\0') >= 0) throw raiseError("ValueError", what + " should be text, and the JSON has text with a zero in it", line);
+            return v;
+        }
+
+        Object object(int k, ZDict d) {
+            String name = names.get(k);
+            String[] f = fields.get(k);
+            Object[] values = new Object[f.length];
+            ZClass cls = (ZClass) classes[k];
+            for (int i = 0; i < f.length; i++) {
+                Shape s = shapes.get(k)[i];
+                if (d.map.containsKey(f[i])) {
+                    values[i] = fit(s.w.equals("none") ? s.inner : s, d.map.get(f[i]), "`" + f[i] + "` of " + name, f[i], name);
+                } else if (given.get(k)[i]) {
+                    values[i] = ((Func) cls.defaults[i]).body.call(NO_VALUES);
+                } else if (s.w.equals("none")) {
+                    values[i] = null;
+                } else {
+                    throw raiseError("ValueError", "the JSON has no `" + f[i] + "`, which " + name + " needs", line);
+                }
+            }
+            return new Instance(cls, values);
+        }
+
+        Object fit(Shape s, Object v, String what, String field, String name) {
+            switch (s.w) {
+                case "int", "sized" -> {
+                    if (!(v instanceof Long n) || (s.w.equals("sized") && (n < s.least || n > s.most))) throw wrong(what, s, v);
+                    return n;
+                }
+                case "float", "f32" -> {
+                    double x;
+                    if (v instanceof Long n) x = (double) n;
+                    else if (v instanceof Double d) x = d;
+                    else throw wrong(what, s, v);
+                    if (s.w.equals("float")) return x;
+                    if (!Double.isInfinite(x) && !Double.isNaN(x) && Math.abs(x) > 3.4028234663852886e38) throw wrong(what, s, v);
+                    return (float) x;
+                }
+                case "bool" -> {
+                    if (!(v instanceof Boolean)) throw wrong(what, s, v);
+                    return v;
+                }
+                case "str" -> {
+                    if (!(v instanceof String t)) throw wrong(what, s, v);
+                    return taken(what, t);
+                }
+                case "none" -> {
+                    return v == null ? null : fit(s.inner, v, what, field, name);
+                }
+                case "class" -> {
+                    if (!(v instanceof ZDict d)) throw wrong(what, s, v);
+                    return object(s.n, d);
+                }
+                case "dict" -> {
+                    if (!(v instanceof ZDict d)) throw wrong(what, s, v);
+                    ZDict out = new ZDict();
+                    for (var entry : d.map.entrySet()) {
+                        taken("a name in `" + field + "` of " + name, (String) entry.getKey());
+                        out.map.put(entry.getKey(), fit(s.inner, entry.getValue(), "a member of `" + field + "` of " + name, field, name));
+                    }
+                    return out;
+                }
+                default -> {
+                    if (!(v instanceof ZList l)) throw wrong(what, s, v);
+                    if (s.w.equals("fixed") && l.items.size() != s.n) {
+                        throw raiseError("ValueError", what + " should be a list of " + s.n + ", and the JSON has a list of " + l.items.size(), line);
+                    }
+                    var items = new java.util.ArrayList<Object>();
+                    for (Object item : l.items) items.add(fit(s.inner, item, "an item of `" + field + "` of " + name, field, name));
+                    return new ZList(items);
+                }
+            }
+        }
+    }
+
+    static Object b_json__fit(Object[] args, int line) {
+        String s = (String) args[0];
+        JsonFit f = new JsonFit((String) args[1], java.util.Arrays.copyOfRange(args, 2, args.length), line);
+        Object v;
+        try {
+            v = jsonParse(s, 32);
+        } catch (TooDeep e) {
+            throw raiseError("ValueError", "the JSON is nested deeper than 32", line);
+        }
+        if (v == NOT_JSON) {
+            int a = 0;
+            while (a < s.length() && " \t\n\r".indexOf(s.charAt(a)) >= 0) a++;
+            String start = s.substring(a);
+            int n = textLength(start);
+            String shown = n > 30 ? sub(start, 0, 30) + "..." : start;
+            throw raiseError("ValueError", "this text is not JSON: `" + shown + "`", line);
+        }
+        if (!(v instanceof ZDict d)) {
+            String name = f.names.get(0);
+            throw raiseError("ValueError", ("AEIOUaeiou".indexOf(name.charAt(0)) >= 0 ? "an " : "a ") + name + " is read from an object, and the JSON is " + JsonFit.kind(v), line);
+        }
+        return f.object(0, d);
+    }
+
     static Object b_json_write(Object[] args, int line) {
         arity("write", args, 1, 1, line);
         return jsonWrite(args[0], line);
@@ -2768,6 +2974,7 @@ final class Z {
         BUILTINS.put("program.warn", Z::b_program_warn);
         BUILTINS.put("json.parse", Z::b_json_parse);
         BUILTINS.put("json.write", Z::b_json_write);
+        BUILTINS.put("json..fit", Z::b_json__fit);
         for (String name : WIDTHS.keySet()) {
             BUILTINS.put(name, sized(name, false));
             BUILTINS.put(name + ".wrap", sized(name, true));
