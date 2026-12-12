@@ -406,7 +406,7 @@ On a board of its own the header does it, with two functions and the
 line that says it has one and the longest time it counts:
 
 ```c
-#define ZENO_BOARD_WATCHDOG_LONGEST 687194767u              /* microseconds */
+#define ZENO_BOARD_WATCHDOG_LONGEST 171798691u              /* microseconds */
 static void zeno_board_watchdog_start(uint64_t microseconds);  /* start it, or set its time again; feed it */
 static void zeno_board_watchdog_feed(void);                   /* the time begins again */
 ```
@@ -421,7 +421,8 @@ one error:
 
 `boards/lm3s6965evb` uses the chip's Watchdog Timer 0. It counts the
 processor's clock and resets the chip at its second time-out, so it is
-loaded with half the time, rounded up; its longest is 687.194767 s.
+loaded with half the time, rounded up; its longest is 171.798691 s,
+twice 2^32 - 1 ticks of 50 MHz.
 
 On a chip that runs alone, a program that ends, or stops at an error,
 with its watchdog started is started again after the time. Under QEMU

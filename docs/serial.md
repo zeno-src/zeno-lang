@@ -156,7 +156,8 @@ comes meanwhile. What a header owes a port it receives on is to keep
 the bytes that come: the UART's receive interrupt takes them into a
 ring, and `ready` and `read` take them from the ring. No line of the
 program runs in the interrupt. `boards/lm3s6965evb` does so, with a
-ring of 256 for each port (new in 0.27; decision 87.1). Its UARTs hold
+ring of 256 for each port (new in 0.27; decision 87.1), at 47.7 to
+3,125,000 baud. Its UARTs hold
 one byte, and the interrupt comes for each: it must come within the
 time of a byte, 87 µs at 115,200 baud, and nothing on that board turns
 interrupts off for longer. When the ring is full, the interrupt leaves

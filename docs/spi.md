@@ -186,7 +186,8 @@ error and none of the C compiler's after it:
 `boards/lm3s6965evb/board.h` drives SSI0 as a master, from the chip's
 registers: the clock on PA2, data in on PA4, data out on PA5. The
 speed is the nearest the chip makes that is not faster than asked
-(6.25 MHz at most, 192 Hz at least), and each byte has a deadline of
+(25 MHz at most, 769 Hz at least: a speed asked below that runs at
+769 Hz), and each byte has a deadline of
 1 ms or 32 bit-times, whichever is longer. Its pins are listed in
 [`board-build.md`](board-build.md).
 

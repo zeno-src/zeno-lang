@@ -27,11 +27,10 @@ int main(int count, char **words);
 #define SYSTICK_RELOAD (*(volatile uint32_t *)0xE000E014u)
 #define SYSTICK_CURRENT (*(volatile uint32_t *)0xE000E018u)
 
-/* The processor's clock, in Hz, as QEMU sets it after a reset. (A real
- * LM3S6965 starts on an oscillator of its own that is 30% uncertain,
- * and a program for one would switch to the crystal here, and say its
- * speed on this line and on the same line of board.h.) */
-#define CLOCK_HZ 12500000u
+/* The processor's clock, in Hz: the evaluation board's 8 MHz crystal
+ * through the PLL (200 MHz) divided by 4, as start_the_crystal() below
+ * sets it. The same number is on the same line of board.h. */
+#define CLOCK_HZ 50000000u
 
 /* Milliseconds since the reset: one more at each interrupt. 64 bits, so
  * that the clock does not go back to nothing after 49.7 days. */
@@ -162,12 +161,89 @@ __attribute__((noreturn)) void __assert_func(const char *file, int line, const c
 #define UART0_CONTROL (*(volatile uint32_t *)0x4000C030u)
 #define CONSOLE_BAUD 115200u
 
+/* The system control registers that start the clock. */
+#define SYSTEM_DEVICE (*(volatile uint32_t *)0x400FE000u)     /* DID0 */
+#define SYSTEM_LDO (*(volatile uint32_t *)0x400FE034u)        /* LDOPCTL */
+#define SYSTEM_RAW (*(volatile uint32_t *)0x400FE050u)        /* RIS */
+#define SYSTEM_CLEAR (*(volatile uint32_t *)0x400FE058u)      /* MISC */
+#define SYSTEM_CLOCK (*(volatile uint32_t *)0x400FE060u)      /* RCC */
+#define SYSTEM_CLOCK_TWO (*(volatile uint32_t *)0x400FE070u)  /* RCC2 */
+#define CLOCK_MAIN_OFF (1u << 0)      /* MOSCDIS */
+#define CLOCK_SOURCE (3u << 4)        /* OSCSRC: 0 is the main oscillator */
+#define CLOCK_CRYSTAL (0xFu << 6)     /* XTAL */
+#define CLOCK_CRYSTAL_8_MHZ (0xEu << 6)
+#define CLOCK_BYPASS (1u << 11)       /* the PLL left out */
+#define CLOCK_PLL_OUT (1u << 12)      /* OEN, cleared with PWRDN */
+#define CLOCK_PLL_OFF (1u << 13)      /* PWRDN */
+#define CLOCK_USE_DIVIDER (1u << 22)  /* USESYSDIV */
+#define CLOCK_DIVIDER (0xFu << 23)    /* SYSDIV: the PLL's 200 MHz over this + 1 */
+#define CLOCK_TWO_USED (1u << 31)     /* USERCC2: RCC2 overrides RCC */
+#define PLL_LOCKED (1u << 6)          /* PLLLRIS in RIS, cleared through MISC */
+
+/* `turns` times three cycles of the processor: a subtraction and a
+ * branch taken, in assembly so that no compiler changes the count. */
+static void board_cycles(uint32_t turns) {
+    __asm__ volatile("1: subs %0, %0, #1\n bne 1b" : "+r"(turns)::"cc");
+}
+
+/* The clock: from the oscillator inside the chip (12 MHz, 30%
+ * uncertain) to the crystal of 8 MHz through the PLL, at 50 MHz. This
+ * runs only after a reset, which puts these registers back as they
+ * were (the PLL off).
+ *
+ * The data sheet could not be read when this was written. The order
+ * and the numbers are those of TI's own library for this class of
+ * chip (StellarisWare's SysCtlClockSet, and its examples for this
+ * board), as they are known; the pages of the data sheet (spms144i)
+ * they are to be read against are named at each step. Reading the
+ * flash needs nothing at 50 MHz; USECRL (p. 275) is for writing it,
+ * which this board never does. It has run only on QEMU, whose model
+ * takes the divider and lets everything else pass. */
+static void start_the_crystal(void) {
+    /* RCC2 left to RCC (p. 200). */
+    SYSTEM_CLOCK_TWO &= ~CLOCK_TWO_USED;
+    /* Revision A2 runs its PLL reliably only with the LDO raised to
+     * 2.75 V (LDOPCTL, p. 190; TI's examples for this board, and the
+     * revision's errata). DID0's major and minor numbers say A2. */
+    if ((SYSTEM_DEVICE & 0xFFFFu) == 0x0002u) SYSTEM_LDO = 0x1Bu;
+    /* 1. The processor runs from the raw oscillator: no PLL, no divider
+     * (RCC, p. 195; "Initialization and Configuration", p. 184). */
+    uint32_t clock = SYSTEM_CLOCK;
+    clock |= CLOCK_BYPASS;
+    clock &= ~CLOCK_USE_DIVIDER;
+    SYSTEM_CLOCK = clock;
+    /* 2. The main oscillator on, and the time it takes to start
+     * (TI's library waits so many turns): counted on the oscillator
+     * inside the chip, since nothing else is running yet, and long
+     * enough at its fastest. */
+    clock &= ~CLOCK_MAIN_OFF;
+    SYSTEM_CLOCK = clock;
+    board_cycles(524288u);
+    /* 3. The crystal's frequency (8 MHz, p. 195), the main oscillator
+     * as the source, and the PLL on. */
+    clock = (clock & ~(CLOCK_CRYSTAL | CLOCK_SOURCE)) | CLOCK_CRYSTAL_8_MHZ;
+    clock &= ~(CLOCK_PLL_OFF | CLOCK_PLL_OUT);
+    SYSTEM_CLEAR = PLL_LOCKED;
+    SYSTEM_CLOCK = clock;
+    /* 4. The divider: 200 MHz over 4 is 50 MHz, the most the chip runs
+     * at (SYSDIV, p. 181). */
+    clock = (clock & ~CLOCK_DIVIDER) | (3u << 23) | CLOCK_USE_DIVIDER;
+    SYSTEM_CLOCK = clock;
+    /* 5. The PLL is waited for (RIS, p. 191), then used. TI's library
+     * stops waiting after 32768 looks; so does this. */
+    for (uint32_t looks = 32768u; looks > 0u && (SYSTEM_RAW & PLL_LOCKED) == 0u; looks--) {}
+    clock &= ~CLOCK_BYPASS;
+    SYSTEM_CLOCK = clock;
+    board_cycles(16u);
+}
+
 static void reset(void) {
     /* The first values of the variables are in flash; the variables are in RAM. */
     uint32_t *from = &_data_in_flash;
     for (uint32_t *to = &_data_start; to < &_data_end; to++) *to = *from++;
     for (uint32_t *to = &_bss_start; to < &_bss_end; to++) *to = 0;
 
+    start_the_crystal();
     SYSTICK_RELOAD = CLOCK_HZ / 1000u - 1u; /* a tick a millisecond: BOARD_TICK_MICROS in board.h */
     SYSTICK_CURRENT = 0;
     SYSTICK_CONTROL = 7; /* on, with its interrupt, at the processor's speed */

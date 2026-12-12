@@ -244,8 +244,14 @@ qemu-system-arm -M lm3s6965evb -nographic -semihosting -kernel hello.elf
   the board's LED is. `pin(3).on()` gives port A its clock, makes PA3
   an output and writes its bit, through the registers the data sheet
   names.
-- **The clock is the SysTick timer**, and `sleep` puts the processor
-  to sleep between its ticks.
+- **The processor runs at 50 MHz from the board's 8 MHz crystal**,
+  through the PLL: `startup.c` starts them before anything else, and
+  `CLOCK_HZ` there and `BOARD_CLOCK_HZ` in `board.h` say 50,000,000
+  (new in 0.35; before, it ran on the oscillator inside the chip,
+  12 MHz and 30% uncertain, which QEMU calls 12.5 MHz). Every speed of
+  a port or a bus and the watchdog's longest time are counted from it.
+- **The clock is the SysTick timer**, a tick a millisecond, and `sleep`
+  puts the processor to sleep between its ticks.
 - **`serial(0, ...)` to `serial(2, ...)` are UART0 to UART2.** A port
   the program opens keeps the bytes that come: the UART holds one byte,
   and its receive interrupt, one for each, moves it into a ring of 256
@@ -303,6 +309,25 @@ and that is the only place this folder has run. **It has never run on
 the chip itself.** What QEMU does not emulate (a pull-up, the speed of
 a UART, the clocks of the ports) is written from the data sheet and
 has been tried nowhere.
+
+**The start of the crystal and the PLL is TI's.** The data sheet
+(spms144i) could not be read when it was written, so the order of the
+steps and their numbers are those of TI's own library for this class
+of chip (StellarisWare's `SysCtlClockSet`, and its examples for this
+board), as they are known. Each is to be read against the data sheet
+at the page `startup.c` names beside it:
+
+| what | as TI's library has it | the data sheet |
+|---|---|---|
+| RCC's fields: MOSCDIS 0, OSCSRC 5:4, XTAL 9:6, BYPASS 11, OEN 12, PWRDN 13, USESYSDIV 22, SYSDIV 26:23 | as written | RCC, p. 195 |
+| XTAL for 8 MHz | 0xE | RCC, p. 195 |
+| the least divider with the PLL: SYSDIV 3, 200 MHz / 4 = 50 MHz | as written | tables 5-5 and 5-6, p. 181 |
+| RCC2's USERCC2 (bit 31) cleared, so that RCC is used | as written | RCC2, p. 200 |
+| the PLL's lock: RIS bit 6, cleared through MISC | as written | RIS, p. 191 |
+| the order: bypass, oscillator on, crystal and PLL on, divider, wait for the lock, no bypass | `SysCtlClockSet` | "Initialization and Configuration", p. 184 |
+| the main oscillator's start: 524,288 turns of three cycles, counted on the oscillator inside the chip | `SysCtlDelay(524288)` | crystal characteristics, table 22-12, p. 705 |
+| revision A2 (DID0): the LDO at 2.75 V (LDOPCTL 0x1B) before the PLL | the examples for this board | LDOPCTL, p. 190, and the revision's errata |
+| reading the flash at 50 MHz needs nothing; USECRL is for writing it | as written | USECRL, p. 275 |
 
 What that buys, in bytes of flash and of RAM, for the build that
 checks:
