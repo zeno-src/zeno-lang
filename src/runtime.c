@@ -5944,15 +5944,26 @@ static int64_t zeno_bench_rises(int64_t pin, int line, int col) {
 
 #ifdef ZENO_TICKING
 /* How many tickers a program can make. A board header may say another
- * number. Each costs two doubles. */
+ * number. Each costs two doubles, or a double and two whole numbers on
+ * a board whose clock is whole. */
 #ifndef ZENO_TICKERS
 #define ZENO_TICKERS 16
 #endif
 
+#ifdef ZENO_BOARD_MICROS
+/* A board whose clock is whole (decision 95.2): each ticker is kept in
+ * whole microseconds of that clock, its period to the nearest one, so a
+ * wait, `ticks()` and `restart()` do no arithmetic on doubles. The
+ * period as the program wrote it is kept for `beat.period`. */
+static double zeno_ticker_periods[ZENO_TICKERS];
+static uint64_t zeno_ticker_every[ZENO_TICKERS];
+static uint64_t zeno_ticker_due[ZENO_TICKERS];
+#else
 /* For each ticker, its period and when its next tick is due, both in
  * milliseconds of the board's clock. */
 static double zeno_ticker_periods[ZENO_TICKERS];
 static double zeno_ticker_due[ZENO_TICKERS];
+#endif /* ZENO_BOARD_MICROS */
 static int zeno_tickers_made = 0;
 
 /* A new ticker, whose first tick is one period from now. The compiler
@@ -5971,13 +5982,39 @@ static int64_t zeno_ticker(double period, int line, int col) {
 #endif /* ZENO_MINIMAL */
     int64_t ticker = zeno_tickers_made++;
     zeno_ticker_periods[ticker] = period;
+#ifdef ZENO_BOARD_MICROS
+    /* The nearest whole microsecond, a half going up, and at least one;
+     * a period of 2^62 microseconds or more is held there and never
+     * ticks. Cut first, then the part left is looked at: adding a half
+     * before the cut would round a large odd number up. */
+    double us = period * 1000.0;
+    uint64_t every = 4611686018427387904u;
+    if (us < 4611686018427387904.0) {
+        every = (uint64_t)us;
+        if (us - (double)every >= 0.5) every++;
+        if (every == 0) every = 1;
+    }
+    zeno_ticker_every[ticker] = every;
+    zeno_ticker_due[ticker] = zeno_board_micros() + every;
+#else
     zeno_ticker_due[ticker] = zeno_board_now() + period;
+#endif /* ZENO_BOARD_MICROS */
     return ticker;
 }
 
 /* `beat.ticks()`: the ticks that have come and were not yet taken. They
  * are taken: the next tick due is the first one after now. */
 static int64_t zeno_ticker_ticks(int64_t ticker) {
+#ifdef ZENO_BOARD_MICROS
+    uint64_t now = zeno_board_micros();
+    uint64_t due = zeno_ticker_due[ticker];
+    if (now < due) return 0;
+    uint64_t every = zeno_ticker_every[ticker];
+    uint64_t late = now - due;
+    uint64_t ticks = late < every ? 1u : late / every + 1u;
+    zeno_ticker_due[ticker] = due + ticks * every;
+    return (int64_t)ticks;
+#else
     double now = zeno_board_now();
     double due = zeno_ticker_due[ticker];
     if (now < due) return 0;
@@ -5985,22 +6022,36 @@ static int64_t zeno_ticker_ticks(int64_t ticker) {
     double ticks = floor((now - due) / period) + 1.0;
     zeno_ticker_due[ticker] = due + ticks * period;
     return (int64_t)ticks;
+#endif /* ZENO_BOARD_MICROS */
 }
 
 /* `beat.wait()`: sleep until the next tick, then take what has come. A
  * sleep may end a little early, so the clock is asked again. */
 static int64_t zeno_ticker_wait(int64_t ticker) {
+#ifdef ZENO_BOARD_MICROS
+    for (;;) {
+        uint64_t now = zeno_board_micros();
+        uint64_t due = zeno_ticker_due[ticker];
+        if (now >= due) break;
+        zeno_board_sleep_micros(due - now);
+    }
+#else
     for (;;) {
         double left = zeno_ticker_due[ticker] - zeno_board_now();
         if (!(left > 0.0)) break;
         zeno_sleep(left / 1000.0);
     }
+#endif /* ZENO_BOARD_MICROS */
     return zeno_ticker_ticks(ticker);
 }
 
 /* `beat.restart()`: the next tick is one period from now. */
 static void zeno_ticker_restart(int64_t ticker) {
+#ifdef ZENO_BOARD_MICROS
+    zeno_ticker_due[ticker] = zeno_board_micros() + zeno_ticker_every[ticker];
+#else
     zeno_ticker_due[ticker] = zeno_board_now() + zeno_ticker_periods[ticker];
+#endif /* ZENO_BOARD_MICROS */
 }
 
 /* `beat.period`, in milliseconds. */

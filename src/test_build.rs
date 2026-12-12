@@ -616,6 +616,55 @@ mod tests {
         same_every_way("bench-fixed", BENCH_FIXED, EVERY_BUILD);
     }
 
+    /// Tickers of short periods on the bench, whose clock moves only
+    /// when told: every tick is counted, 7 us and 1.1 ms ones too, in
+    /// `zeno test` and in every build of the tests (decision 95.2: the
+    /// bench keeps its ticker as before, and a board's whole clock does
+    /// not reach it).
+    #[test]
+    fn a_ticker_of_short_periods_counts_on_the_bench() {
+        let printed = interpreted(BENCH_TICKS);
+        assert!(printed.contains("1000 333 90 14285\n7 2 1 100\n11 4 1 157\nrounds of one period that did not give 1: 0\n"), "{printed}");
+        same_every_way("bench-ticks", BENCH_TICKS, EVERY_BUILD);
+    }
+
+    const BENCH_TICKS: &str = r#"import bench
+from board import ticker
+
+test "ticks of short periods are counted right" {
+    let a = ticker(100 us)
+    let b = ticker(300 us)
+    let c = ticker(1.1 ms)
+    let d = ticker(7 us)
+    var got_a = 0
+    var got_b = 0
+    var got_c = 0
+    var got_d = 0
+    for round in range(1000) {
+        bench.advance(100 us)
+        got_a += a.ticks()
+        got_b += b.ticks()
+        got_c += c.ticks()
+        got_d += d.ticks()
+    }
+    print(got_a, got_b, got_c, got_d)
+    bench.advance(700 us)
+    print(a.ticks(), b.ticks(), c.ticks(), d.ticks())
+    bench.advance(1100 us)
+    print(a.ticks(), b.ticks(), c.ticks(), d.ticks())
+    let e = ticker(100 us)
+    var worst = 0
+    for round in range(50) {
+        bench.advance(100 us)
+        let came = e.ticks()
+        if came != 1 {
+            worst += 1
+        }
+    }
+    print("rounds of one period that did not give 1:", worst)
+}
+"#;
+
     const BENCH_FIXED: &str = r#"from board import storage, serial, i2c, spi, pin
 import bench
 

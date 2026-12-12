@@ -22990,6 +22990,76 @@ print(d.value)
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The same on a board of its own whose clock is whole (decision
+    /// 95.2): the ticker counts in whole microseconds, its period the
+    /// nearest one, and its wait, `ticks()` and `restart()` hold no
+    /// double. `beat.period` is what the program wrote.
+    #[test]
+    fn a_ticker_on_a_board_with_a_whole_clock() {
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_TICKERS 3\n\
+                      #define ZENO_BOARD_MICROS\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static uint64_t my_clock = 100000;\n\
+                      static bool my_first = true;\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static void zeno_board_sleep_micros(uint64_t us) {\n\
+                      \x20   printf(\"sleep %llu\\n\", (unsigned long long)us);\n\
+                      \x20   my_clock += us - (my_first ? 1000u : 0u);\n\
+                      \x20   my_first = false;\n\
+                      }\n\
+                      static uint64_t zeno_board_micros(void) { return my_clock; }\n\
+                      static double zeno_board_now(void) { return (double)zeno_board_micros() / 1000.0; }\n\
+                      static void zeno_board_sleep(double seconds) { zeno_board_sleep_micros((uint64_t)(seconds * 1e6)); }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-whole-ticker", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from board import ticker\nfrom time import sleep, now\n\
+                      let beat = ticker(10 ms)\nprint(beat.ticks())\nprint(beat.wait())\n\
+                      sleep(35 ms)\nprint(beat.ticks(), beat.ticks())\nprint(beat.wait())\n\
+                      sleep(3 ms)\nbeat.restart()\nprint(beat.wait(), now())\n\
+                      sleep(10 ms)\nprint(beat.wait(), now())\n\
+                      let odd = ticker(2500 ns)\nprint(odd, odd.period)\nsleep(30 us)\nprint(odd.ticks())\n\
+                      let second = ticker(1.1 ms)\nprint(second, second.ticks())\nsleep(2200 us)\nprint(second.ticks())\n\
+                      ticker(1 s)\n";
+        for c in [compile(source).unwrap(), compile_firmware(source).unwrap(), compile_no_collector(source).unwrap()] {
+            let Some((printed, errors, finished)) = build_and_run("whole-ticker-header", &c, &[&flag]) else {
+                return;
+            };
+            // As on the board above, in microseconds. Then 2500 ns is 3 µs:
+            // 30 µs after it was made, 27 past its first tick, ten have
+            // come. 1.1 ms is 1100 µs: 2200 µs on, two have come.
+            assert_eq!(
+                printed,
+                "0\nsleep 10000\nsleep 1000\n1\nsleep 35000\n3 0\nsleep 5000\n1\nsleep 3000\nsleep 10000\n1 163 ms\n\
+                 sleep 10000\n1 173 ms\nTicker(0.0025 ms) 0.0025 ms\nsleep 30\n10\nTicker(1.1 ms) 0\nsleep 2200\n2\n"
+            );
+            assert!(!finished);
+            assert_eq!(
+                errors,
+                "error: uncaught ValueError: this board keeps 3 tickers, and this would be one more. \
+                 Make each ticker once, outside any loop\n --> test.zeno:22:1\n"
+            );
+            // The C as the compiler reads it for this board: no double in
+            // the three that run in a board's loop.
+            let written = dir.join("whole-ticker.c");
+            std::fs::write(&written, &c).expect("the C is written");
+            let Ok(read) = Command::new("cc").args(["-E", "-P", &flag]).arg(&written).output() else {
+                continue;
+            };
+            let read = String::from_utf8_lossy(&read.stdout);
+            for name in ["zeno_ticker_wait", "zeno_ticker_ticks", "zeno_ticker_restart"] {
+                let begins = read.find(&format!("{name}(int64_t ticker) {{")).unwrap_or_else(|| panic!("`{name}` is in the C"));
+                let body = &read[begins..begins + read[begins..].find("\n}").expect("its body ends")];
+                assert!(!body.contains("double") && !body.contains("zeno_board_now"), "{body}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Interrupts (decision 50). Nothing is wired to the simulated board,
     /// so the edges are the ones the program drives itself.
     const INTERRUPTS: &str = "from board import input_pin, pin, pull_up, rising, falling, either, led\nimport board\n\

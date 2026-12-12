@@ -272,7 +272,9 @@ the program with its message.
 - **A task that is late runs once.** `every` is due again one period
   after it was last due. When that moment has already passed, it is due
   at the next such moment still to come. A loop that was held up does
-  not run a task five times in a row to catch up.
+  not run a task five times in a row to catch up. The task is not told
+  that it was late, or how many periods it missed: a loop that must
+  know keeps a [ticker](ticker.md), whose `wait()` says so.
 - When nothing is due, `tasks.run()` sleeps until the next time
   something is, and at most `1 ms` while a task waits for edges.
 - **Tasks count in whole microseconds.** A time is rounded up to the

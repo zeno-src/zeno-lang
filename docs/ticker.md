@@ -138,6 +138,20 @@ tickers the program can make:
 
 Each is two doubles. Only a program with a ticker keeps the table.
 
+**On a board whose clock is whole** (its header says
+`ZENO_BOARD_MICROS`, as `boards/lm3s6965evb` and `boards/arduino-uno-q`
+do) a ticker is kept in whole microseconds of that clock: its period is
+the nearest whole microsecond to what the program wrote, and at least
+one, so `ticker(2500 ns)` ticks every 3 µs and `ticker(1.1 ms)` every
+1100. `beat.period` still gives what was written. `wait()`, `ticks()`
+and `restart()` then do no sums on doubles, which a chip with no float
+unit does in many times the work of whole numbers, and `wait()` sleeps
+with `zeno_board_sleep_micros`. A loop that must keep a short beat on
+such a chip is [`loop.md`](loop.md).
+
+A task of [`tasks`](tasks.md) that runs late is not told; a loop that
+must know keeps a ticker.
+
 ## In a built program
 
 A ticker is a number, an `int64_t`: which of the board's tickers it
