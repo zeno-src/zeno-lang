@@ -1030,8 +1030,9 @@ print(\"still\")
                 // A board's loop, which never ends (`blink.zeno`), and the
                 // panel's, the knob's, and the network's, Modbus's, DHCP's and the HTTP caller's
                 // on it, which wait for the next key, turn or frame. The
-                // control loop prints how many beats this computer was late
-                // for, which is the computer's and not the program's.
+                // control loop and the drive print how many beats this
+                // computer was late for, which is the computer's and not
+                // the program's.
                 || (source.contains("\nwhile true {") && !source.contains("break"))
                 || path.ends_with("panel/main.zeno")
                 || path.ends_with("knob/main.zeno")
@@ -1039,7 +1040,8 @@ print(\"still\")
                 || path.ends_with("modbus_tcp/main.zeno")
                 || path.ends_with("dhcp/main.zeno")
                 || path.ends_with("http_get/main.zeno")
-                || path.ends_with("loop/main.zeno");
+                || path.ends_with("loop/main.zeno")
+                || path.ends_with("drive/main.zeno");
             let Some(entries) = entries_of(&source) else { continue };
             if reads {
                 continue;

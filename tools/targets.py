@@ -118,10 +118,11 @@ class Program:
         return (self.folder / self.file).read_text()
 
 
-# examples/loop prints how many beats of its ticker came late, and that
-# is how the machine it ran on kept the beat, not what the program does:
-# the count is not held to another build's. Its voltages are.
-KEEPS_A_BEAT = {"examples/loop"}
+# examples/loop and examples/drive print how many beats of their ticker
+# came late, and that is how the machine they ran on kept the beat, not
+# what the program does: the count is not held to another build's. The
+# rest of the line is.
+KEEPS_A_BEAT = {"examples/loop", "examples/drive"}
 LATE = re.compile(r"(?m), \d+ late$")
 
 

@@ -74,7 +74,7 @@ I am 10.0.2.15 for 86400 s, by 10.0.2.2
 ```
 
 and then send back 50 UDP echoes at that address. The check runs as
-fast as QEMU goes and at the chip's speed (`-icount shift=7,align=on`).
+fast as QEMU goes and at the chip's speed (`-icount shift=5,align=on`).
 A QEMU with no user network leaves this check out and says so.
 
 ## Things to try
