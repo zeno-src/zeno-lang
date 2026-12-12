@@ -24,8 +24,17 @@ function frame(text: str) -> list[u8] raises ValueError {
     return bytes
 }
 
+# What the board sends back, each frame after the other, or "none".
 function came(text: str) -> str raises ValueError {
-    return hex(net.serve.arrive(frame(text), my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false))
+    let frames = net.serve.arrive(frame(text), my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
+    if len(frames) == 0 {
+        return "none"
+    }
+    var said = ""
+    for each in frames {
+        said += hex(each)
+    }
+    return said
 }
 
 # What a tick has to send again, each frame after the other.
@@ -81,10 +90,10 @@ test "one caller, from its opening to its close" {
 function reset_by(opening: str, request: str) -> bool raises ValueError {
     let opened = net.serve.arrive(frame(opening), my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
     let answer = net.serve.arrive(frame(request), my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
-    if opened is none or answer is none {
+    if len(opened) == 0 or len(answer) != 1 {
         return false
     }
-    let head = net.Tcp.from_bytes(answer, at=34)
+    let head = net.Tcp.from_bytes(answer[0], at=34)
     return head is not none and head.reset
 }
 

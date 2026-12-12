@@ -1386,6 +1386,11 @@ mod z {
         Ok(items(v, line)?.into_iter().enumerate().map(|(i, x)| (V::Int(i as i64), x)).collect())
     }
 
+    /// A long list of whole numbers, written as text: "1,-2,3" pieces.
+    pub fn written_numbers(pieces: &[&str]) -> Vec<V> {
+        pieces.iter().flat_map(|piece| piece.split(',')).map(|n| V::Int(n.parse().expect("a whole number"))).collect()
+    }
+
     pub fn list(values: Vec<V>) -> R {
         Ok(new_list(values))
     }

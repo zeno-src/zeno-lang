@@ -1241,6 +1241,19 @@ std::vector<std::array<V, 2>> pairs(const V& v, int line) {
     return out;
 }
 
+// A long list of whole numbers, written as text: "1,-2,3" pieces.
+Args numbers(std::initializer_list<const char*> pieces) {
+    Args out;
+    for (const char* piece : pieces) {
+        while (*piece) {
+            char* end;
+            out.push_back(I((int64_t)std::strtoll(piece, &end, 10)));
+            piece = *end == ',' ? end + 1 : end;
+        }
+    }
+    return out;
+}
+
 V list(const Args& values) { return newList(values); }
 
 V dict(const Args& flat, int line) {

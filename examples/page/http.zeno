@@ -1,7 +1,7 @@
 # What a board that serves a page needs of HTTP: the request read from
-# its bytes, and an answer made, its JSON written and read by `json`.
-# Every answer closes the call (`Connection: close`), and goes in one
-# segment: a longer one is a 500.
+# its bytes, and an answer made: the page, from a table made from
+# `page.html` when the program is built, or JSON written and read by
+# `json`. Every answer closes the call (`Connection: close`).
 #
 # A request is read from its bytes, and only a short line of it is ever
 # made text: a caller cannot fill the board's room for text.
@@ -29,6 +29,9 @@ class Problem {
 
 # The most a request may be, head and body.
 let largest = 768
+
+# The page, as the bytes of its file.
+const page: table[u8] from "page.html"
 
 let status = Status(name="bench \"A\"", voltage=11998, setpoint=12000, on=true, warmth=36.5, late=0, last=[11999, 11996, 11998])
 var asked = 0
@@ -115,7 +118,8 @@ function wrong(bytes: list[u8]) -> bool {
     return len(bytes) > largest
 }
 
-# The most an answer may be: one segment of TCP on Ethernet.
+# The most an answer of JSON may be: its text is made in the board's
+# room for text.
 let longest = 1460
 
 function written(status: str, body: str) -> list[u8] {
@@ -126,7 +130,7 @@ function written(status: str, body: str) -> list[u8] {
 function reply(status: str, body: str) -> list[u8] {
     let bytes = written(status, body)
     if len(bytes) > longest {
-        return written("500 Internal Server Error", json.write(Problem("the answer is longer than a segment")))
+        return written("500 Internal Server Error", json.write(Problem("the answer is longer than this board makes")))
     }
     return bytes
 }
@@ -153,6 +157,11 @@ function answer(request: list[u8]) -> list[u8] {
     }
     let method = first[0]
     let path = first[1]
+    if method == "GET" and path == "/" {
+        var bytes = f"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(page)}\r\nConnection: close\r\n\r\n".bytes()
+        bytes.extend(page)
+        return bytes
+    }
     if method == "GET" and path == "/status" {
         return reply("200 OK", json.write(status))
     }

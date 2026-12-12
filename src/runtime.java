@@ -1058,6 +1058,13 @@ final class Z {
         return out;
     }
 
+    // The items of a long list of whole numbers, given as text (98.3).
+    static Object[] numbers(String[] pieces) {
+        java.util.ArrayList<Object> out = new java.util.ArrayList<>();
+        for (String piece : pieces) for (String n : piece.split(",")) out.add(Long.parseLong(n));
+        return out.toArray();
+    }
+
     static Object list(Object[] values) { return new ZList(new java.util.ArrayList<>(java.util.Arrays.asList(values))); }
 
     static Object dict(Object[] flat, int line) {

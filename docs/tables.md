@@ -78,6 +78,49 @@ Each of these is refused, with the way to write it:
 - `const t: table[u8] = xs`: a table is written out, item by item;
 - an item only known when the program runs.
 
+## From a file
+
+A page, a picture or a font is often a file already. A `table[u8]`
+can be made from the bytes of one:
+
+```zeno
+const page: table[u8] from "page.html"
+```
+
+The file is read when the program is checked, and the table is then
+what it would be with every byte written out: the same in `zeno run`,
+the VM, every C and LLVM build and the 13 targets, and on a board it
+lies in flash. Nothing reads the file when the program runs, so a
+program built for a board, or for another language, needs no file
+beside it. `zeno join` writes the table out, byte by byte.
+
+- The path is written from the folder of the file that names it, with
+  `/` between its parts, and stays inside the folder of the program
+  (or, in a package, the folder of its `zeno.package`): so a package
+  brings the files its tables read, as it brings its `.zeno` files. A
+  package in the registry commits the file beside its code.
+- It is a plain text: an f-string is refused, since it is read before
+  the program runs.
+- Only a `table[u8]`: a file is bytes, and a table of wider numbers
+  would need an order for them.
+- A file of one byte to 1,048,576 bytes. A bigger one is refused:
+  "`big.bin` is 1,048,577 bytes, and a table from a file holds at most
+  1,048,576".
+
+Each mistake is told once, where the path is written:
+
+```
+error: there is no file `page.html` in `examples/page`: a table `from` a file is read when the program is checked
+error: `../secret.bin` is outside the folder of this program (`.`): a table is made only from a file of its own folder, so that a package brings what it reads
+error: `fonts` is a folder, and a table is made from the bytes of a file
+error: a table made from a file is a `table[u8]`: a file is bytes. This is a `table[u16]`, whose items would need an order of bytes
+error: a table from a file is a `const`: it is read once, when the program is checked
+```
+
+In the playground, which has no files beside the program, the line
+says so. [`examples/page/`](../examples/page/) serves its
+`page.html` from such a table.
+
 ## Reading one
 
 Everything that reads a list reads a table: `t[i]` (an `IndexError`
@@ -148,6 +191,13 @@ items, every one a number the compiler knows, is now built in C and
 LLVM builds from constant data with one copy. It was built from one
 argument an item, which cost about 13 bytes of flash an item and went
 through the stack. The list is still a list: owned, and it can change.
+
+A list or a table of more than 1000 whole numbers written out (`-5`
+among them) goes to Java, Kotlin, Rust and C++ as text that is read
+when the program starts: written as code, a few thousand numbers are
+more than Java and Kotlin take in one method, and more than rustc and
+g++ build in the memory and time of a machine. What the program prints
+is the same.
 
 ## Only when it is written
 

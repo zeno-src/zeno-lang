@@ -33,7 +33,7 @@ can be served by it ([`page.md`](page.md)): `arrive` is given three
 functions, and whether the board closes after an answer.
 
 ```zeno
-back = net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
+net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
 ```
 
 `tick` is told the same `false`: a master that stays open and asks now
@@ -70,15 +70,25 @@ forgotten.
 
 It is the least a board needs to be called, and no more:
 
-- no options are read or sent, and no window is kept: it says 1024 and
-  sends each answer whole;
+- of the options only the caller's largest segment is read, from its
+  opening (536 bytes where it says none, at most 1460); none is sent,
+  and this side's window is always 1024;
 - two callers at once; a third is reset;
-- one answer kept a caller, until it is acknowledged; it is sent again
-  when the caller repeats itself or stays silent, and the caller is
-  given up after eight tries;
-- the answer sent with a close is not kept, so if it is lost nobody
-  sends it again;
+- an answer is kept until it is acknowledged, and goes in segments:
+  two at once, two more for each acknowledgement that takes some,
+  never more on their way than the caller's window. What is not taken
+  goes again from its first byte not taken when the caller repeats
+  itself or stays silent for a second, and the caller is given up
+  after eight tries. A Modbus answer is one segment;
 - it waits to be called, and never calls.
+
+`arrive` gives the frames to send (at most two), as `tick` does:
+
+```zeno
+for segment in net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false) {
+    net.mac.send(segment)
+}
+```
 
 The chip's own PHY, its link and its address filter are not tried: QEMU
 has none of them.

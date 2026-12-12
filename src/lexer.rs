@@ -461,7 +461,13 @@ impl Lexer {
                         Some('n') => value.push('\n'),
                         Some('t') => value.push('\t'),
                         Some('r') => value.push('\r'),
-                        Some('0') => value.push('\0'),
+                        // A `str` of a build ends at its first zero, so no
+                        // text holds one (decision 98.1).
+                        Some('0') => self.error(
+                            "a text cannot hold a zero byte: a `str` of a build ends at one. Bytes with a zero in them \
+                             are a `list[u8]` or a `table[u8]`",
+                            here,
+                        ),
                         Some(c @ ('\\' | '"' | '\'')) => value.push(c),
                         Some(c) => self.error(format!("unknown escape `\\{c}`"), here),
                         None => {} // reported as a missing quote on the next turn
@@ -822,6 +828,10 @@ mod tests {
         assert!(lex("18446744073709551615").is_ok());
         assert_eq!(errors("a $ b"), vec![("unexpected character `$`".to_string(), 1, 3)]);
         assert_eq!(errors(r#""bad \q""#)[0].0, "unknown escape `\\q`");
+        // No text holds a zero, plain or formatted.
+        for text in [r#""a\0b""#, r#"f"a\0{1}""#] {
+            assert!(errors(text)[0].0.starts_with("a text cannot hold a zero byte"), "{text}");
+        }
     }
 
     #[test]

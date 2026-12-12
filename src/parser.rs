@@ -430,12 +430,57 @@ impl Parser {
         Ok(Stmt { kind, span })
     }
 
+    /// `const page: table[u8] from "page.html"`, at `from`: the value is
+    /// the hidden call `table..from("page.html")`, which the loader
+    /// writes out as the file's bytes (decision 98.2). A name no program
+    /// can write, as `json..fit` is.
+    fn table_from(&mut self, keyword: TokenKind, name: String, ty: Option<Type>) -> Result<StmtKind, Error> {
+        if keyword != TokenKind::Const {
+            return self.error("a table from a file is a `const`: it is read once, when the program is checked");
+        }
+        let Some(ty) = ty else {
+            return self.error("a table made from a file says its type: `const page: table[u8] from \"page.html\"`");
+        };
+        match &ty {
+            Type::Named { name, args, .. } if name == "table" => {
+                let bytes = matches!(&args[..], [Type::Named { name, args, .. }] if name == "u8" && args.is_empty());
+                if !bytes {
+                    return self.error(format!(
+                        "a table made from a file is a `table[u8]`: a file is bytes. This is a `{}`, whose items would \
+                         need an order of bytes",
+                        crate::printer::type_(&ty)
+                    ));
+                }
+            }
+            other => {
+                return self.error(format!("`from` a file makes a `table[u8]`, and this is `{}`", crate::printer::type_(other)))
+            }
+        }
+        self.advance();
+        let span = self.span();
+        let TokenKind::Str { value: path, formatted: false } = self.peek().clone() else {
+            return self.error(
+                "the file of a table is written there as a plain text, as in `from \"page.html\"`: it is read before \
+                 the program runs",
+            );
+        };
+        self.advance();
+        let callee = Expr { kind: ExprKind::Name("table..from".to_string()), span };
+        let arg = Arg { name: None, value: Expr { kind: ExprKind::Str(path), span }, at: At::default() };
+        Ok(StmtKind::Const { name, ty: Some(ty), value: Expr { kind: ExprKind::Call { callee: Box::new(callee), args: vec![arg] }, span } })
+    }
+
     /// `let name = value`, `var name: type = value`, `const NAME = value`
     fn declaration(&mut self) -> Result<StmtKind, Error> {
         let keyword = self.advance();
         let name = self.name("a name for the variable")?;
         let ty = if self.eat(TokenKind::Colon) { Some(self.type_()?) } else { None };
         self.one_kind(&ty)?;
+        // `const page: table[u8] from "page.html"`: the bytes of a file,
+        // read when the program is checked (decision 98.2).
+        if self.check(TokenKind::From) {
+            return self.table_from(keyword, name, ty);
+        }
         // `let q, r = divide(7, 2)`: several names (decision 57).
         if self.check(TokenKind::Comma) {
             if keyword == TokenKind::Const {

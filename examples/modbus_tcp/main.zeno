@@ -20,12 +20,13 @@ var looked = time.now()
 while true {
     let frame = net.mac.receive()
     if frame is not none {
-        var back = net.answer(frame, my_mac, my_ip)
-        if back is none {
-            back = net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
-        }
+        let back = net.answer(frame, my_mac, my_ip)
         if back is not none {
             net.mac.send(back)
+        } else {
+            for segment in net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false) {
+                net.mac.send(segment)
+            }
         }
     }
     if time.now() - looked >= 200 ms {

@@ -236,6 +236,8 @@ it is on. The usual ones:
 - **A type the converter cannot tell**: a value that only Python knows
   (one that came from the block) used in arithmetic, a dict whose keys
   are not texts or whole numbers.
+- **A text with a zero byte in it** (`"\0"`, `chr(0)` written out): a
+  text of Zeno cannot hold one.
 - **What the rest needs**: a piece that gives a value a kept piece
   reads, and the rules below.
 

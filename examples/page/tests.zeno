@@ -82,11 +82,23 @@ test "a whole request" {
     assert http.whole(longer) is none and http.wrong(longer)
 }
 
+# What the caller says of itself: the room it has (its window), and in
+# its opening, the options (TCP's option 2 says its largest segment).
+var caller_window = 64000
+let caller_options: list[u8] = []
+
 # A segment from the caller, port `port` of 10.0.2.2, to port 80.
 function from_caller(port: u16, sequence: int, acknowledged: int, syn: bool, fin: bool, data: list[u8]) -> list[u8] {
-    var inside = net.Tcp(source=port, target=80, sequence=u32(sequence), acknowledged=u32(acknowledged), header_words=5, spare=0,
+    var words = 5
+    if syn {
+        words += len(caller_options) // 4
+    }
+    var inside = net.Tcp(source=port, target=80, sequence=u32(sequence), acknowledged=u32(acknowledged), header_words=u4(words), spare=0,
         less=false, echo=false, urgent_set=false, ack=not syn, push=len(data) > 0, reset=false, syn=syn, fin=fin,
-        window=64000, checksum=0, urgent=0).bytes()
+        window=u16(caller_window), checksum=0, urgent=0).bytes()
+    if syn {
+        inside.extend(caller_options)
+    }
     inside.extend(data)
     let sum = net.tcp_check(caller_ip, board_ip, inside, 0, len(inside))
     inside[16] = u8(int(sum) >> 8)
@@ -126,8 +138,19 @@ function said(frame: list[u8] or none) -> str {
     return f"{flags}acknowledging {int(tcp.acknowledged)}"
 }
 
+# What the board sent back, each frame after the other, or "nothing".
 function came(frame: list[u8]) -> str {
-    return said(net.serve.arrive(frame, board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true))
+    var text = ""
+    for each in net.serve.arrive(frame, board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true) {
+        if text != "" {
+            text += " + "
+        }
+        text += said(each)
+    }
+    if text == "" {
+        return "nothing"
+    }
+    return text
 }
 
 # What ticks send, until one sends something or `count` have.
@@ -206,4 +229,151 @@ test "a caller whose whole request has not come five seconds after its opening i
     assert net.serve.known(caller_ip, u16(40104)) is none
     # its place is free for the next
     assert open_and_ask(u16(40105)) == opened
+}
+
+# The bytes of answer the board sent, one frame after the other, and
+# the number of the first byte of each.
+let pieces: list[u8] = []
+let numbers: list[int] = []
+
+# The bytes of answer to `port` in `frames` are kept: how many frames
+# went to it.
+function kept(frames: list[list[u8]], port: u16) -> int {
+    var count = 0
+    for frame in frames {
+        let tcp = net.Tcp.from_bytes(frame, at=net.Ethernet.size + net.Ip.size)
+        if tcp is not none and tcp.target == port {
+            count += 1
+            let start = net.Ethernet.size + net.Ip.size + 4 * int(tcp.header_words)
+            if len(frame) > start {
+                numbers.append(int(tcp.sequence))
+                pieces.extend(frame.slice(start, len(frame)))
+            }
+        }
+    }
+    return count
+}
+
+# A caller on `port` that says its largest segment is `most` opens and
+# asks for the page: what the board said to its opening, to its
+# acknowledgement, and how many frames came with the answer.
+# `first_byte` is then the number of the board's first byte of answer.
+var first_byte = 0
+
+function ask_for_the_page(port: u16, most: int) -> str {
+    caller_options.clear()
+    caller_options.extend([2, 4, u8(most >> 8), u8(most & 0xFF)])
+    let opening = came(from_caller(port, 1000, 0, true, false, []))
+    caller_options.clear()
+    first_byte = seen + 1
+    let acknowledged = came(from_caller(port, 1001, first_byte, false, false, []))
+    pieces.clear()
+    numbers.clear()
+    let frames = kept(net.serve.arrive(from_caller(port, 1001, first_byte, false, false, "GET / HTTP/1.1\r\n\r\n".bytes()), board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true), port)
+    return f"{opening}; {acknowledged}; {frames}"
+}
+
+let page_answer = http.answer("GET / HTTP/1.1\r\n\r\n".bytes())
+
+test "the page is its file, after its head" {
+    let text = text_of(page_answer)
+    assert text.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1582\r\n")
+    assert body(page_answer).starts_with("<!doctype html>")
+    assert page_answer.slice(len(page_answer) - len(http.page)) == http.page.slice(0)
+    assert text.find("\r\n\r\n") == len(page_answer) - len(http.page) - 4
+    assert len(http.page) == 1582 and http.page[0] == 60
+}
+
+test "a page of three segments, the middle one lost" {
+    assert ask_for_the_page(u16(40200), 600) == "syn acknowledging 1001; nothing; 2"
+    let first = first_byte
+    # two segments at once, each the caller's largest
+    assert numbers == [first, first + 600]
+    # the caller takes the first; the second was lost: the third comes,
+    # and carries the board's close
+    pieces.clear()
+    numbers.clear()
+    let request_end = 1001 + 18
+    assert came(from_caller(u16(40200), request_end, first + 600, false, false, [])) == "fin acknowledging 1019, with the answer"
+    assert seen == first + 1200 and seen_bytes == len(page_answer) - 1200
+    # the caller says again what it lacks: nothing new goes until a
+    # second has passed, then the answer from its first byte not taken
+    assert came(from_caller(u16(40200), request_end, first + 600, false, false, [])) == "nothing"
+    pieces.clear()
+    numbers.clear()
+    for n in range(0, 4) {
+        assert kept(net.serve.tick(board_mac, board_ip, 80, true), u16(40200)) == 0
+    }
+    assert kept(net.serve.tick(board_mac, board_ip, 80, true), u16(40200)) == 2
+    assert numbers == [first + 600, first + 1200]
+    assert pieces == page_answer.slice(600)
+    # all of it is taken, with the close, and the caller closes too
+    let end = first + len(page_answer) + 1
+    assert came(from_caller(u16(40200), request_end, end, false, false, [])) == "nothing"
+    assert came(from_caller(u16(40200), request_end, end, false, true, [])) == f"acknowledging {request_end + 1}"
+    assert net.serve.known(caller_ip, u16(40200)) is none
+}
+
+test "an acknowledgement of half a segment, a small window, and a caller that says no largest segment" {
+    assert ask_for_the_page(u16(40201), 700) == "syn acknowledging 1001; nothing; 2"
+    let first = first_byte
+    assert numbers == [first, first + 700]
+    var all = pieces.copy()
+    # half of the first is taken, and the window is 1000: 1050 bytes are
+    # on their way, so nothing more goes
+    caller_window = 1000
+    assert came(from_caller(u16(40201), 1019, first + 350, false, false, [])) == "nothing"
+    # the first is taken, and the window is 800: what goes is what it
+    # leaves room for past the 700 on their way
+    caller_window = 800
+    pieces.clear()
+    numbers.clear()
+    assert kept(net.serve.arrive(from_caller(u16(40201), 1019, first + 700, false, false, []), board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true), u16(40201)) == 1
+    assert numbers == [first + 1400] and len(pieces) == 100
+    all.extend(pieces)
+    # the rest goes, the close with its last byte
+    caller_window = 2000
+    assert came(from_caller(u16(40201), 1019, first + 1500, false, false, [])) == "fin acknowledging 1019, with the answer"
+    assert seen == first + 1500 and seen_bytes == len(page_answer) - 1500
+    all.extend(page_answer.slice(1500))
+    assert all == page_answer
+    caller_window = 64000
+    assert came(from_caller(u16(40201), 1019, first + len(page_answer) + 1, false, true, [])) == "acknowledging 1020"
+    # with no option, segments of 536
+    caller_options.clear()
+    assert came(from_caller(u16(40202), 1000, 0, true, false, [])) == "syn acknowledging 1001"
+    let next = seen + 1
+    pieces.clear()
+    numbers.clear()
+    assert kept(net.serve.arrive(from_caller(u16(40202), 1001, next, false, false, "GET / HTTP/1.1\r\n\r\n".bytes()), board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true), u16(40202)) == 2
+    assert numbers == [next, next + 536] and len(pieces) == 1072
+    # the caller closes having had none of it: it goes again from its
+    # first byte, two segments at a time
+    assert came(from_caller(u16(40202), 1019, next, false, true, [])) == "acknowledging 1020, with the answer + acknowledging 1020, with the answer"
+    assert seen == next + 536
+    # all of it is taken, the board's close too: the caller is forgotten
+    assert came(from_caller(u16(40202), 1020, next + len(page_answer) + 1, false, false, [])) == "nothing"
+    assert net.serve.known(caller_ip, u16(40202)) is none
+}
+
+test "a caller that sends its request with its own close has the answer kept until it is taken" {
+    assert came(from_caller(u16(40203), 1000, 0, true, false, [])) == "syn acknowledging 1001"
+    let first = seen + 1
+    assert came(from_caller(u16(40203), 1001, first, false, false, [])) == "nothing"
+    # the request and the close in one segment: the answer and the
+    # board's close, acknowledging both
+    assert came(from_caller(u16(40203), 1001, first, false, true, request)) == "fin acknowledging 1026, with the answer"
+    let end = first + seen_bytes + 1
+    # it was lost: a second later it goes again
+    pieces.clear()
+    numbers.clear()
+    for n in range(0, 4) {
+        assert kept(net.serve.tick(board_mac, board_ip, 80, true), u16(40203)) == 0
+    }
+    assert kept(net.serve.tick(board_mac, board_ip, 80, true), u16(40203)) == 1
+    assert numbers == [first] and len(pieces) == end - first - 1
+    assert net.serve.known(caller_ip, u16(40203)) is not none
+    # taken: the caller is forgotten
+    assert came(from_caller(u16(40203), 1026, end, false, false, [])) == "nothing"
+    assert net.serve.known(caller_ip, u16(40203)) is none
 }

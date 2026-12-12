@@ -1160,6 +1160,13 @@ object Z {
         return out
     }
 
+    // The items of a long list of whole numbers, given as text (98.3).
+    fun numbers(pieces: Array<String>): Array<Any?> {
+        val out = ArrayList<Any?>()
+        for (piece in pieces) for (n in piece.split(",")) out.add(n.toLong())
+        return out.toTypedArray()
+    }
+
     fun list(values: Array<Any?>): Any? {
         val out = ArrayList<Any?>(values.size)
         for (value in values) out.add(value)

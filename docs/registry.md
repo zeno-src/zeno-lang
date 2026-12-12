@@ -174,6 +174,12 @@ about "Filters for noisy readings"
 `about` is one line of at most 120 characters. It is what `zeno
 search` and the page show.
 
+What is fetched is the commit, whole: every file in it comes, not only
+the `.zeno` files. A file a table is made from
+(`const glyphs: table[u8] from "font/glyphs.bin"`,
+[`tables.md`](tables.md)) is committed beside the code, as the code
+is, and a path of such a table stays inside the package's folder.
+
 Then a commit is given a version, which is a tag, and both are
 pushed:
 

@@ -342,6 +342,9 @@ Things the converter keeps, most often:
 
 - `try`, `catch`, `throw`, a lambda, a reference to a method (`::`),
   a stream, `instanceof`, a generic method, `null`.
+- A `char` that starts as zero (a field or a variable with no value,
+  or `'\0'`): a text of Zeno cannot hold a zero byte
+  (`tools/convert/Letters.java`).
 - `interface`, `enum`, `record`, a class that extends another, a class
   declared inside a method.
 - A `HashMap` or `TreeMap` gone through, an object or an array printed

@@ -84,7 +84,8 @@ with no user network, or a port that is taken, leaves them out and
 says so.
 
 There too the page (examples/page/) is called by Python's own HTTP
-client through QEMU's user network: its status as JSON, a change
+client through QEMU's user network: the page, whose bytes are
+page.html's, its status as JSON, a change
 wanted and kept, a member it has not passed over, a 400 that says what
 in the JSON does not fit, a 422, a 404, a head in two segments, a
 request longer than it takes refused, two callers that open and say
@@ -1749,6 +1750,17 @@ def page_run(binary, devices):
         status, _, _, said = ask("GET", "/nothing")
         if status != 404:
             return f"no such page: {status} {said}", printed()
+        # The page itself, in segments: its bytes are page.html's.
+        call = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            call.request("GET", "/")
+            answer = call.getresponse()
+            kind, body = answer.getheader("Content-Type"), answer.read()
+        finally:
+            call.close()
+        page = (PAGE / "page.html").read_bytes()
+        if (answer.status, kind, body) != (200, "text/html; charset=utf-8", page):
+            return f"the page: {answer.status} {kind}, {len(body)} bytes, not page.html's {len(page)}", printed()
         raw = socket.create_connection(("127.0.0.1", port), timeout=10)
         try:
             raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -2334,7 +2346,7 @@ def main():
         why = page_check(scratch)
         if why is None:
             print(f"lm3s6965evb, the page: examples/page answers this computer's HTTP through QEMU's user network: "
-                  f"its status as JSON, a change wanted and kept, a 400 that says why, a 422, a 404, a head in two segments, "
+                  f"the page, its bytes page.html's, its status as JSON, a change wanted and kept, a 400 that says why, a 422, a 404, a head in two segments, "
                   f"a request longer than it takes refused, two callers that say nothing reset "
                   f"and {PAGE_CALLS} calls one after another, each closed by the board")
         else:

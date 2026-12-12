@@ -357,6 +357,9 @@ Things the converter keeps, most often:
   `sprintf`, `strcat`).
 - A macro with arguments, and everything that uses one.
 - `%e`, `%g` and the other formats Zeno shows otherwise.
+- Nothing for a text with `\0` in it: a text of Zeno cannot hold a
+  zero byte, and C's own text ends at the first one, so the text is
+  written cut there, which is what C prints (`tools/convert/zero.c`).
 - A `switch` whose `case` falls into the next.
 - `goto`, the operator `,`, `? :` inside an expression, an assignment
   used as a value.

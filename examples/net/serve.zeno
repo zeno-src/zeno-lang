@@ -2,8 +2,12 @@
 # few callers on one port. It answers a caller's opening, takes what
 # comes in order, sends the answers with its acknowledgement, and
 # closes when the caller does, or with its answer when `arrive` is told
-# so. An answer is kept until the caller says it has it, and sent again
-# when the caller repeats itself or says nothing for a second.
+# so. An answer goes in segments no longer than the caller's largest
+# (from its opening), two at a time and two more for each
+# acknowledgement that takes some, never more on the way than the
+# caller's window. It is kept until the caller says it has it, and sent
+# again from its first byte not taken when the caller repeats itself or
+# says nothing for a second.
 #
 # What a request is and what answers it is given to `arrive`: `whole`
 # says how many bytes the first request is once it has all come,
@@ -23,18 +27,21 @@ class Caller {
     mac: list[u8, 6]
     ip: list[u8, 4]
     port: u16
-    sent: int           # the number of the next byte this side sends
+    sent: int           # the number of the byte after the answer (and after this side's close)
     wanted: int         # the number of the next byte it wants
     waiting: list[u8]   # what came and is not a whole request yet
-    last: list[u8]      # the answer sent and not yet acknowledged
-    quiet: int          # ticks since it was sent
+    last: list[u8]      # the answer, from its first byte not acknowledged
+    flown: int          # how many bytes of `last` have gone
+    most: int           # the caller's largest segment
+    window: int         # how many bytes the caller last said it has room for
+    quiet: int          # ticks since some of it was taken
     tries: int
     ended: bool         # the caller's close came while this side's was not taken yet
     since: int          # ticks since the opening
 }
 
-let callers = [Caller(state=State.free, mac=[0] * 6, ip=[0] * 4, port=0, sent=0, wanted=0, waiting=[], last=[], quiet=0, tries=0, ended=false, since=0),
-    Caller(state=State.free, mac=[0] * 6, ip=[0] * 4, port=0, sent=0, wanted=0, waiting=[], last=[], quiet=0, tries=0, ended=false, since=0)]
+let callers = [Caller(state=State.free, mac=[0] * 6, ip=[0] * 4, port=0, sent=0, wanted=0, waiting=[], last=[], flown=0, most=536, window=0, quiet=0, tries=0, ended=false, since=0),
+    Caller(state=State.free, mac=[0] * 6, ip=[0] * 4, port=0, sent=0, wanted=0, waiting=[], last=[], flown=0, most=536, window=0, quiet=0, tries=0, ended=false, since=0)]
 var opened = 0
 
 function wrapped(number: int) -> int {
@@ -73,35 +80,153 @@ function spare_place() -> int or none {
     return none
 }
 
-# The frame to send back for a frame that came, or none: for a TCP
-# segment to `my_port`. With `closes`, an answer goes with this side's
-# close, and the caller is forgotten once both closes are taken.
+# The caller's largest segment, from the options of its opening
+# (`start` to `end` in the frame; TCP's option 2): 536 where it says
+# none, or says it oddly; never more than 1460, what a frame holds.
+function largest(frame: list[u8], start: int, end: int) -> int {
+    var at = start
+    while at < end {
+        let kind = int(frame[at])
+        if kind == 0 {
+            return 536
+        }
+        if kind == 1 {
+            at += 1
+        } else {
+            if at + 1 >= end {
+                return 536
+            }
+            let length = int(frame[at + 1])
+            if length < 2 or at + length > end {
+                return 536
+            }
+            if kind == 2 {
+                if length != 4 {
+                    return 536
+                }
+                let most = int(frame[at + 2]) << 8 | int(frame[at + 3])
+                if most < 64 {
+                    return 536
+                }
+                return min(most, 1460)
+            }
+            at += length
+        }
+    }
+    return 536
+}
+
+# The number of the first byte of `last`: this side's close comes after
+# the answer, and counts as a byte.
+function front(who: int) -> int {
+    if callers[who].state == State.closing {
+        return wrapped(callers[who].sent - len(callers[who].last) - 1)
+    }
+    return wrapped(callers[who].sent - len(callers[who].last))
+}
+
+# The number of the next byte this side sends.
+function next_byte(who: int) -> int {
+    if callers[who].state == State.closing and callers[who].flown == len(callers[who].last) {
+        return callers[who].sent
+    }
+    return wrapped(front(who) + callers[who].flown)
+}
+
+# What an acknowledgement takes of the answer: true when it takes some.
+# All of it, with this side's close, empties `last`; some of it is cut
+# from its front. While this side's close is not taken, `last` keeps a
+# byte at least, and the close goes again with it.
+function taken(who: int, acknowledged: int, window: int) -> bool {
+    callers[who].window = window
+    if len(callers[who].last) == 0 {
+        return false
+    }
+    if acknowledged == callers[who].sent {
+        callers[who].last.clear()
+        callers[who].flown = 0
+        return true
+    }
+    let count = wrapped(acknowledged - front(who))
+    if count == 0 or count >= len(callers[who].last) {
+        return false
+    }
+    callers[who].last.cut(0, count)
+    callers[who].flown = max(0, callers[who].flown - count)
+    callers[who].quiet = 0
+    callers[who].tries = 0
+    return true
+}
+
+# The segments of the answer that go next, from its first byte not yet
+# sent: at most `count`, each at most the caller's largest, and never
+# more on the way than the caller's window. With `probe` one goes even
+# when the window is shut, to ask again. The segment that ends the
+# answer carries this side's close when it is closing.
+function more(who: int, count: int, probe: bool, my_mac: list[u8, 6], my_ip: list[u8, 4], my_port: u16) -> list[list[u8]] {
+    var frames: list[list[u8]] = []
+    let first = front(who)
+    while len(frames) < count and callers[who].flown < len(callers[who].last) {
+        let start = callers[who].flown
+        var size = min(callers[who].most, len(callers[who].last) - start)
+        let room = callers[who].window - start
+        if room < size {
+            if room > 0 {
+                size = room
+            } else if not probe or len(frames) > 0 {
+                break
+            }
+        }
+        let end = start + size
+        let fin = callers[who].state == State.closing and end == len(callers[who].last)
+        frames.append(segment(my_mac, my_ip, my_port, callers[who].mac, callers[who].ip, callers[who].port, wrapped(first + start), callers[who].wanted,
+            false, fin, false, callers[who].last.slice(start, end)))
+        callers[who].flown = end
+    }
+    return frames
+}
+
+# The answer again, from its first byte not taken: a second has gone
+# with nothing taken, or the caller repeats itself. With nothing left of
+# it, the acknowledgement alone.
+function again(who: int, my_mac: list[u8, 6], my_ip: list[u8, 4], my_port: u16) -> list[list[u8]] {
+    callers[who].flown = 0
+    if len(callers[who].last) == 0 {
+        return [segment(my_mac, my_ip, my_port, callers[who].mac, callers[who].ip, callers[who].port, callers[who].sent, callers[who].wanted, false, false, false, [])]
+    }
+    return more(who, 2, true, my_mac, my_ip, my_port)
+}
+
+# The frames to send back for a frame that came: for a TCP segment to
+# `my_port`, at most two. With `closes`, an answer goes with this
+# side's close, and the caller is forgotten once both closes are taken.
 function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], my_port: u16,
-    whole: function(list[u8]) -> int or none, answer: function(list[u8]) -> list[u8], wrong: function(list[u8]) -> bool, closes: bool) -> list[u8] or none {
+    whole: function(list[u8]) -> int or none, answer: function(list[u8]) -> list[u8], wrong: function(list[u8]) -> bool, closes: bool) -> list[list[u8]] {
+        var frames: list[list[u8]] = []
         let ethernet = net.Ethernet.from_bytes(frame, at=0)
         let ip = net.Ip.from_bytes(frame, at=net.Ethernet.size)
         if ethernet is none or ip is none {
-            return none
+            return frames
         }
         let start = net.Ethernet.size + net.Ip.size
         let end = net.Ethernet.size + int(ip.length)
         if ethernet.kind != net.ip_kind or ip.version != 4 or ip.header_words != 5 or int(ip.protocol) != net.tcp_protocol or ip.target != my_ip or end > len(frame) {
-            return none
+            return frames
         }
         let tcp = net.Tcp.from_bytes(frame, at=start)
         if tcp is none {
-            return none
+            return frames
         }
         let data_at = start + 4 * int(tcp.header_words)
         if tcp.target != my_port or data_at > end or net.tcp_check(ip.source, ip.target, frame, start, end - start) != 0 {
-            return none
+            return frames
         }
         let count = end - data_at
         let theirs = int(tcp.sequence)
         let who = known(ip.source, tcp.source)
         if who is none {
             if tcp.reset {
-                return none
+                return frames
             }
             let place = spare_place()
             if not tcp.syn or tcp.ack or place is none {
@@ -114,7 +239,8 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], my_por
                 if tcp.syn or tcp.fin {
                     taken += 1
                 }
-                return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, said, wrapped(theirs + taken), false, false, true, [])
+                frames.append(segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, said, wrapped(theirs + taken), false, false, true, []))
+                return frames
             }
             opened += 1
             callers[place].state = State.opening
@@ -127,64 +253,78 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], my_por
             callers[place].wanted = wrapped(theirs + 1)
             callers[place].waiting.clear()
             callers[place].last.clear()
+            callers[place].flown = 0
+            callers[place].most = largest(frame, start + net.Tcp.size, data_at)
+            callers[place].window = int(tcp.window)
             callers[place].ended = false
             callers[place].since = 0
-            return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, wrapped(callers[place].sent - 1), callers[place].wanted, true, false, false, [])
+            frames.append(segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, wrapped(callers[place].sent - 1), callers[place].wanted, true, false, false, []))
+            return frames
         }
         if tcp.reset {
             callers[who].state = State.free
-            return none
+            return frames
         }
         if tcp.syn {
-            # The opening again: the answer to it was lost.
-            return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, wrapped(callers[who].sent - 1), callers[who].wanted, true, false, false, [])
+            # The opening again: the answer to it was lost. What it says
+            # of its largest segment was read the first time.
+            frames.append(segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, wrapped(callers[who].sent - 1), callers[who].wanted, true, false, false, []))
+            return frames
         }
         if tcp.ack and callers[who].state == State.opening {
             callers[who].state = State.open
         }
-        if tcp.ack and int(tcp.acknowledged) == callers[who].sent {
-            callers[who].last.clear()
+        var took = false
+        if tcp.ack {
+            took = taken(who, int(tcp.acknowledged), int(tcp.window))
         }
         if theirs != callers[who].wanted {
-            # Not the next byte. The caller repeats itself, so the answer to
-            # it was lost: sent again. Else said again which byte is wanted.
+            # Not the next byte. The caller repeats itself, so what was
+            # sent it was lost: sent again. Else said again which byte is
+            # wanted.
             if count == 0 and not tcp.fin {
-                return none
+                if took {
+                    return more(who, 2, false, my_mac, my_ip, my_port)
+                }
+                return frames
             }
-            if callers[who].state == State.closing {
-                return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, wrapped(callers[who].sent - 1 - len(callers[who].last)), callers[who].wanted, false, true, false, callers[who].last)
-            }
-            return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, wrapped(callers[who].sent - len(callers[who].last)), callers[who].wanted, false, false, false, callers[who].last)
+            return again(who, my_mac, my_ip, my_port)
         }
         if callers[who].state == State.closing {
             # This side has closed: what the caller sends is not read. Its
             # close is acknowledged, and it is forgotten once this side's
-            # close is taken too (the answer is empty then). Until then the
-            # answer and this side's close go again with the acknowledgement:
-            # a caller that closed without them has not had the answer.
+            # close is taken too (`last` is empty then). Until then the
+            # answer and this side's close go again with the
+            # acknowledgement: a caller that closed without them has not
+            # had them.
             if tcp.fin {
                 callers[who].wanted = wrapped(theirs + count + 1)
                 callers[who].ended = true
             }
             if callers[who].ended and len(callers[who].last) == 0 {
                 callers[who].state = State.free
-                if not tcp.fin {
-                    return none
+                if tcp.fin {
+                    frames.append(segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, callers[who].sent, callers[who].wanted, false, false, false, []))
                 }
-                return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, callers[who].sent, callers[who].wanted, false, false, false, [])
+                return frames
             }
             if tcp.fin {
-                return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, wrapped(callers[who].sent - 1 - len(callers[who].last)), callers[who].wanted, false, true, false, callers[who].last)
+                return again(who, my_mac, my_ip, my_port)
             }
-            return none
+            if took {
+                return more(who, 2, false, my_mac, my_ip, my_port)
+            }
+            return frames
         }
-        var back: list[u8] = []
+        # The answers go straight onto `last`: with no collector a copy of a
+        # page is room the pool may not have.
+        let before = len(callers[who].last)
         if count > 0 {
             callers[who].wanted = wrapped(callers[who].wanted + count)
             callers[who].waiting.extend(frame.slice(data_at, end))
             var size = whole(callers[who].waiting)
             while size is not none {
-                back.extend(answer(callers[who].waiting.cut(0, size)))
+                callers[who].last.extend(answer(callers[who].waiting.cut(0, size)))
                 size = whole(callers[who].waiting)
             }
             if wrong(callers[who].waiting) {
@@ -192,78 +332,79 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], my_por
                 # caller is told so and forgotten.
                 callers[who].waiting.clear()
                 callers[who].last.clear()
+                callers[who].flown = 0
                 callers[who].state = State.free
-                return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, callers[who].sent, callers[who].wanted, false, false, true, [])
+                frames.append(segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, callers[who].sent, callers[who].wanted, false, false, true, []))
+                return frames
             }
         }
         if tcp.fin {
             callers[who].wanted = wrapped(callers[who].wanted + 1)
+            callers[who].ended = true
+        }
+        let added = len(callers[who].last) - before
+        if added > 0 {
+            if before == 0 {
+                callers[who].quiet = 0
+                callers[who].tries = 0
+            }
+            callers[who].sent = wrapped(callers[who].sent + added)
+            if closes or tcp.fin {
+                # The answer goes with this side's close, which counts as a byte.
+                callers[who].sent = wrapped(callers[who].sent + 1)
+                callers[who].state = State.closing
+            }
+        } else if tcp.fin {
+            # The caller closes with nothing to answer: closed back, and forgotten.
             callers[who].state = State.free
-            return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, callers[who].sent, callers[who].wanted, false, true, false, back)
+            frames.append(segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, callers[who].sent, callers[who].wanted, false, true, false, []))
+            return frames
         }
-        if count == 0 {
-            return none
+        if took or added > 0 {
+            frames = more(who, 2, false, my_mac, my_ip, my_port)
         }
-        let first = callers[who].sent
-        callers[who].sent = wrapped(first + len(back))
-        callers[who].last.clear()
-        callers[who].last.extend(back)
-        callers[who].quiet = 0
-        callers[who].tries = 0
-        if closes and len(back) > 0 {
-            # The answer goes with this side's close, which counts as a byte.
-            callers[who].sent = wrapped(callers[who].sent + 1)
-            callers[who].state = State.closing
-            return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, first, callers[who].wanted, false, true, false, back)
+        if len(frames) == 0 and count > 0 {
+            frames.append(segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, next_byte(who), callers[who].wanted, false, false, false, []))
         }
-        return segment(my_mac, my_ip, my_port, ethernet.source, ip.source, tcp.source, first, callers[who].wanted, false, false, false, back)
+        return frames
     }
 
-# Called five times a second: the answers nobody has acknowledged for a
+# Called five times a second: what nobody has acknowledged for a
 # second, to send again. After eight tries the caller is given up. With
 # `closes`, as `arrive` was told, a caller whose whole request has not
 # come five seconds after its opening is reset and forgotten too: one
 # that opens and says nothing would keep its place for ever.
 function tick(my_mac: list[u8, 6], my_ip: list[u8, 4], my_port: u16, closes: bool) -> list[list[u8]] {
-    var again: list[list[u8]] = []
+    var frames: list[list[u8]] = []
     for at in range(0, len(callers)) {
         if closes and (callers[at].state == State.opening or callers[at].state == State.open) {
             callers[at].since += 1
             if callers[at].since >= 25 {
                 callers[at].state = State.free
                 callers[at].waiting.clear()
-                again.append(segment(my_mac, my_ip, my_port, callers[at].mac, callers[at].ip, callers[at].port, callers[at].sent, callers[at].wanted, false, false, true, []))
+                frames.append(segment(my_mac, my_ip, my_port, callers[at].mac, callers[at].ip, callers[at].port, callers[at].sent, callers[at].wanted, false, false, true, []))
             }
         }
-        if callers[at].state == State.closing {
-            # Once this side's close is taken (the answer is empty), nothing
-            # goes again: the caller's close is awaited as long as the tries
-            # would take.
+        # Once this side's close is taken (`last` is empty), nothing goes
+        # again: the caller's close is awaited as long as the tries would
+        # take.
+        let closing = callers[at].state == State.closing
+        if closing or (callers[at].state == State.open and len(callers[at].last) > 0) {
             callers[at].quiet += 1
             if callers[at].quiet >= 5 {
                 callers[at].quiet = 0
                 callers[at].tries += 1
                 if callers[at].tries > 8 {
                     callers[at].state = State.free
-                    again.append(segment(my_mac, my_ip, my_port, callers[at].mac, callers[at].ip, callers[at].port, callers[at].sent, callers[at].wanted, false, false, true, []))
+                    frames.append(segment(my_mac, my_ip, my_port, callers[at].mac, callers[at].ip, callers[at].port, callers[at].sent, callers[at].wanted, false, false, true, []))
                 } else if len(callers[at].last) > 0 {
-                    again.append(segment(my_mac, my_ip, my_port, callers[at].mac, callers[at].ip, callers[at].port, wrapped(callers[at].sent - 1 - len(callers[at].last)), callers[at].wanted, false, true, false, callers[at].last))
-                }
-            }
-        }
-        if callers[at].state == State.open and len(callers[at].last) > 0 {
-            callers[at].quiet += 1
-            if callers[at].quiet >= 5 {
-                callers[at].quiet = 0
-                callers[at].tries += 1
-                if callers[at].tries > 8 {
-                    callers[at].state = State.free
-                    again.append(segment(my_mac, my_ip, my_port, callers[at].mac, callers[at].ip, callers[at].port, callers[at].sent, callers[at].wanted, false, false, true, []))
-                } else {
-                    again.append(segment(my_mac, my_ip, my_port, callers[at].mac, callers[at].ip, callers[at].port, wrapped(callers[at].sent - len(callers[at].last)), callers[at].wanted, false, false, false, callers[at].last))
+                    var sent_again = again(at, my_mac, my_ip, my_port)
+                    while len(sent_again) > 0 {
+                        frames.append(sent_again.pop(0))
+                    }
                 }
             }
         }
     }
-    return again
+    return frames
 }

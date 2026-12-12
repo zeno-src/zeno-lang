@@ -255,6 +255,9 @@ impl<'a> Printer<'a> {
     }
 
     fn values(&mut self, exprs: &[Expr]) -> String {
+        if let Some(pieces) = lower::numbers_as_text(exprs) {
+            return format!("Z.numbers({})", strings(&pieces));
+        }
         if exprs.is_empty() {
             "Z.NO_VALUES".to_string()
         } else {

@@ -37,7 +37,9 @@ print("a backslash: \\, and a quote: \"")
 
 Any other letter after a backslash is a mistake, so a slip such as
 \verb|"C:\temp\new"| is caught rather than quietly turned into a tab
-and a line end.
+and a line end. There is no \verb|\0| either: a text never holds a
+zero byte, since a text of a built program ends at one. Bytes with a
+zero among them are a list of \verb|u8|.
 
 \section{Characters, not bytes}
 

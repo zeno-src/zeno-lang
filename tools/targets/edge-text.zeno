@@ -23,7 +23,7 @@ print("abcabc".find("c"), "abcabc".find("ca"), "abc".find("abcd"), "".find(""), 
 for n in [0, -1, 55296, 57343, 1114112, 9223372036854775807, -9223372036854775807] {
     try { print(char(n)) } except ValueError as e { print("no:", e.message) }
 }
-print(char(1114111).code(), char(55295).code(), char(57344).code(), char(65536).code(), char(128512), char(1), len(char(1)), char(127).code(), "😀".code(), "𝄞".code(), char(10) == "\n", char(9) == "\t", "\0".code(), len("\0"), len("a\0b"), "a\0b"[2], "a\0b".find("b"))
+print(char(1114111).code(), char(55295).code(), char(57344).code(), char(65536).code(), char(128512), char(1), len(char(1)), char(127).code(), "😀".code(), "𝄞".code(), char(10) == "\n", char(9) == "\t", char(1).code(), len(char(1)), len("a" + char(1) + "b"), ("a" + char(1) + "b")[2], ("a" + char(1) + "b").find("b"))
 for text in ["", "ab", "😀😀", "e" + char(769)] {
     try { print(text.code()) } except ValueError as e { print("no:", e.message) }
 }
@@ -34,7 +34,7 @@ for pair in [[-1, 2], [2, 1], [0, 6], [6, 6], [5, 5], [9223372036854775807, 9223
     try { print(astral.slice(pair[0], pair[1])) } except IndexError as e { print("no:", e.message) }
 }
 try { print(astral.slice(6)) } except IndexError as e { print("no:", e.message) }
-print(["a\"b", "a'b", "a\\b", "a\nb", "a\rb", "a\tb", "a\0b", char(1), char(27), char(127), char(128), char(159), char(160), "é", "😀", "{}", "%d", "$x", "`", "\\n", "\\", "\"", "'", ""], ["k\"": "v\n", "": ""], str("a\"b"), f"{'q'}")
+print(["a\"b", "a'b", "a\\b", "a\nb", "a\rb", "a\tb", char(1), char(27), char(127), char(128), char(159), char(160), "é", "😀", "{}", "%d", "$x", "`", "\\n", "\\", "\"", "'", ""], ["k\"": "v\n", "": ""], str("a\"b"), f"{'q'}")
 print(f"{'a'}{1}{'b'}", f"{{}}{{{1}}}", f"}}{{", f"{'x':>4}{'y':<4}|", f"100%", f"{1}%{2}", f"\t{1}\n{2}\\", f"{'é😀':>5}|{'e' + char(769):>5}|", f"", f"{''}" == "")
 print("a" + "b" + "", "" + "", "é" + "😀", "ab" == "a" + "b", "a" != "A", "😀" == "😀", "é" == "e" + char(769), len("é"), len("e" + char(769)), len("👨‍👩‍👧"), len("தமிழ்"), "தமிழ்"[1], "தமிழ்".slice(2), "தமிழ்".find("ழ"))
 print(["a", "b"].join(""), ["😀", "é"].join("𝄞"), [""].join("x"), ["", ""].join("x"), ["a"].join("long"), ["x", "y", "z"].join("\n").lines(), ["a", "b"].join(", ").split(", "))
@@ -44,6 +44,6 @@ print(len(long), long.find("ba"), len(long.replace("a", "")), len(long.split("b"
 let s = "hello"
 var count = 0
 for c in s { if c == "l" { count += 1 } }
-print(count, [c for c in "héy"], [c.upper() for c in "aé😀"], [c.code() for c in "A\n\0"], s[0] + s[4], s == "hello")
+print(count, [c for c in "héy"], [c.upper() for c in "aé😀"], [c.code() for c in "A\n" + char(1)], s[0] + s[4], s == "hello")
 # Text in quotes: every character as it is, but for the control characters (decision 24.20).
 print(["தமிழ்", "é", "e" + char(769), char(769), "a" + char(8205) + "b", char(173), char(57344), char(65535), char(127), char(133), char(8232), char(65279), char(8203), char(917505), char(1114111), char(888), "👨‍👩‍👧", "हिन्दी", "ไทย", char(12288), char(160), char(5760), char(8239)])

@@ -362,7 +362,8 @@ pub fn zero(world: &World, ty: &JTy, line: usize) -> Kept<String> {
         JTy::Int | JTy::Long => "0".into(),
         JTy::Double => "0.0".into(),
         JTy::Bool => "false".into(),
-        JTy::Char => "\"\\0\"".into(),
+        // A `char` starts as zero, which no text of Zeno holds (98.1).
+        JTy::Char => return keep(line, "a `char` that starts as zero, which a text of Zeno cannot hold"),
         JTy::Str | JTy::Class(_) | JTy::Array(_) | JTy::List(_) | JTy::Map(..) | JTy::Builder => {
             return keep(line, format!("a `{}` that starts as `null`", ty.java_name()))
         }

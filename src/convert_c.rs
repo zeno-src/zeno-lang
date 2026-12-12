@@ -1466,6 +1466,12 @@ impl<'a> Parser<'a> {
                     text.push_str(&more);
                     self.at += 1;
                 }
+                // C reads a text up to its first zero, and a text of Zeno
+                // holds none (98.1): what is after it is never read as
+                // text. A `char` array made of one is kept as C.
+                if let Some(zero) = text.find('\0') {
+                    text.truncate(zero);
+                }
                 expr(E::Str(text))
             }
             T::Name(name) => {

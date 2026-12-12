@@ -26493,3 +26493,155 @@ name of `tools/release-check.sh`, `vm.rs` and `repl.rs`.
   `--llvm` (held as the double) and 4 in C, so the two memory reports
   differ for such a class; C with no collector refuses `All(maybe=none)`
   ("only ever holds `none`") where `--llvm --no-collector` builds it.
+
+## 98. A table from a file, and an answer of more than one segment
+
+Part AA, [`plan-file.md`](plan-file.md) ("Ruled", 2026-12-12), from the
+builder's answers in `answers-part-aa.md`. Version 0.37.0. Found by a
+board that serves its own HTML page, written on 0.36.0: the page had to
+be turned into numbers by a script of its own (`const page:
+table[u8] = [60, 33, ...]`), and the TCP of `examples/net` sent every
+answer as one segment, so a page of more than 1,460 bytes could not go.
+
+### 98.1 `\0` in a text is refused
+
+A text written with `\0` was three characters in `zeno run` and cut at
+the zero in every build (`"a\0b"`): a `str` of C ends at a zero, and
+the escape slipped past what `char(0)` and `str.from_bytes` refuse.
+Ruled: the lexer refuses it, at the one arm that takes the escape, so
+a plain text and an f-string give the same words: "a text cannot hold
+a zero byte: a `str` of a build ends at one. Bytes with a zero in them
+are a `list[u8]` or a `table[u8]`". `tools/targets/edge-text.zeno` and
+`edge-floats.zeno` used it, and now write `char(1)` where they need a
+character no other text has.
+
+The converters write Zeno, so they never write `\0`: `zeno convert`
+for Python leaves a text with a zero in its piece of Python; for C a
+text read only as text is cut at its first zero, which is what C sees
+(`tools/convert/zero.c`); for Java a `char` that starts as zero keeps
+its piece as Java, with the note "a `char` that starts as zero, which
+a text of Zeno cannot hold" (`tools/convert/Letters.java`).
+
+### 98.2 `const page: table[u8] from "page.html"`
+
+The parser takes `from` and a plain text after the type of a `const`,
+and makes the value a hidden call, `table..from("page.html")`. The
+loader (`modules.rs`), which reads every file of the program, reads
+the file there and writes the call out as the list of its bytes,
+before the checker sees it. So the interpreter, the VM, C, LLVM, the
+thirteen targets, `zeno test`, the language server and the REPL each
+get a table written out, and nothing reads the file twice or when the
+program runs. `zeno join` prints the numbers; `zeno format` keeps the
+line as it is written. A C build of a table from a file is the same C,
+byte for byte, as one of the same bytes written out
+(`tests/tables.rs`).
+
+- **The path** is written from the folder of the file that names it,
+  with `/` (a `\` is refused on every system, as a path of an import
+  is), and must stay inside the folder of the program, or of the
+  package whose `zeno.package` it is under: a package brings the files
+  its tables read, as it brings its `.zeno` files. Nothing new carries
+  them: a package in the registry commits the file (`packages.md`).
+- **Only `table[u8]`**: a file is bytes, and a `table[u16]` would need
+  an order of bytes (a row). Only a `const` at the top of a file, with
+  its type written; inside a function, the message of every table.
+- **An f-string is refused**: the file is read before the program runs.
+- **The size** is one byte to 1,048,576: a font, a picture or a page
+  for a chip with megabytes of flash (the UNO Q's has two) is past
+  64 KB. A file of that size was built and run in all fifteen targets
+  (`tools/targets/edge-table-file/`), and C builds it in a few seconds.
+- **The playground** has no files: "there is no file `page.html` in the
+  playground, which has no files beside the program".
+
+One mistake, one message, at the path: a `\`, a path from the root or
+a drive, one outside the folder ("`../x.bin` is outside the folder of
+this program (`.`): a table is made only from a file of its own folder,
+so that a package brings what it reads"), an empty file, one too big,
+no such file, a folder, a file that cannot be read, a `let`, a type not
+written, a type that is not `table[u8]`.
+
+### 98.3 A long list of numbers to Java, Kotlin, Rust and C++
+
+**Fixed, old (part M).** A table, or a list, of a few thousand whole
+numbers written out was "code too large" in Java and Kotlin (a method
+holds 64 KB of code): 3,000 items built, 6,000 did not. Trying a file
+of the limit's size in every target found the same in Rust and C++:
+6,000 negative numbers written out made rustc take more than 16 GB
+(it was stopped) and g++ more than 400 seconds, since each `-5` was a
+call that could fail. A table from a file makes such lists easy to
+write. Ruled: a list of more than 1,000 items, every one a whole
+number written out (`-5` is the number itself, folded in `lower.rs`),
+goes to those four as text in pieces of at most about 16,000
+characters (the longest text Microsoft's C++ compiler takes in one
+piece), read into numbers when the list is made (`Z.numbers`,
+`z::written_numbers`, `Z::numbers`). What the program prints is the
+same. The other targets build such a list as it is.
+
+### 98.4 `serve.zeno` sends an answer in segments
+
+- **The caller's largest segment** is read from its first opening
+  (TCP's option 2): 536 where it says none, or says it oddly (a list
+  cut short, a length that is not 4, a value below 64), and never more
+  than 1,460. An opening sent again keeps what the first said.
+- **Two segments go at once**, and two more for each acknowledgement
+  that takes some: one at a time would wait each time for the other
+  side's delayed acknowledgement, and two is what Linux and Windows
+  acknowledge without waiting.
+- **The caller's window is honoured**: never more on the way than it
+  last said. When it is shut, a segment goes again only when a second
+  has passed, to ask again.
+- **An acknowledgement of half a segment** takes that much from the
+  front of `last` (`cut`). What is sent again goes from the first byte
+  not taken, so a segment may end where none did before, which TCP
+  allows.
+- **The board's close** goes on the segment that ends the answer, and
+  counts a byte after it. `last` keeps a byte at least until the close
+  too is taken, so "the close is taken" is still "`last` is empty".
+- **`arrive` gives a list of frames**, at most two, as `tick` does.
+- **A caller that closes first** (its request and its close in one
+  segment) now has its answer kept until it is taken, as any other: it
+  was sent once, and lost if that segment was.
+- The answers go straight onto `last`, with no list between: with no
+  collector a copy of a page is room the pool may not have.
+
+`examples/modbus_tcp` is as it was to its callers: its tests give the
+same frames, byte for byte, and a Modbus answer is one segment.
+
+### 98.5 `examples/page/` serves its page
+
+`GET /` answers `page.html` from `const page: table[u8] from
+"page.html"`, `text/html; charset=utf-8`, the head and the table's
+bytes; no text is made of it. The tests make the segments by hand: the
+page in three segments with the middle one lost and sent again, an
+acknowledgement of half a segment, a window that leaves room for 100
+bytes, a caller that says no largest segment, one that closes first.
+`tools/board.py` "the page" compares the bytes of `/` with the file.
+
+**A browser**, tried here: headless Chromium against the board on QEMU
+loads the page, shows the voltage from `/status` each second for ten
+seconds with no miss, and "Off" and "Set" post and show what the board
+kept (a setpoint too high shows the 422's words), as fast as QEMU goes,
+at `-icount shift=7` and at `shift=5`. Two places for callers were
+enough: nothing more was needed.
+
+### 98.6 The page and the memory pool
+
+Ruled (b): `docs/page.md` says how big a page may be, measured on the
+board with two callers asking for it at once, five times over. The
+answer (head and page) is one block of the pool, whose sizes go by
+twos, and is kept while it is sent. In the default pool of 32,768
+bytes a page of 3,980 bytes is served and one of 4,000 fills the pool
+(the answer no longer fits a block of 4 KB); with `--pool 57344`, the
+most the LM3S6965's 64 KB leave room for, 7,980 bytes. The trial's
+page is 1,582.
+
+### 98.7 Rows kept
+
+- A page sent again from its table, with only the head kept: pages
+  past a block of the pool.
+- `table[i16]` and wider from a file, with an order of bytes.
+- Text over several lines; a `str` from a file; a page with holes
+  filled when it is sent; a page packed (gzip) in flash.
+- `\u{...}`, `\x..`, `\b`, `\f` in a text.
+- More than two places for callers, if a browser that opens spare
+  connections needs them (Chromium did not).

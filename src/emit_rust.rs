@@ -304,6 +304,9 @@ impl<'a> Printer<'a> {
     }
 
     fn values(&mut self, exprs: &[Expr]) -> String {
+        if let Some(pieces) = lower::numbers_as_text(exprs) {
+            return format!("z::written_numbers(&[{}])", pieces.iter().map(|piece| format!("\"{piece}\"")).collect::<Vec<_>>().join(", "));
+        }
         format!("vec![{}]", self.exprs(exprs))
     }
 

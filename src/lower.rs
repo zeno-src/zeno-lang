@@ -1449,8 +1449,20 @@ impl Lowerer {
                 Expr::Rt { name: "unit", args: vec![value, Expr::Text(unit.clone())], line: at }
             }
             ExprKind::List(items) => {
-                let items: Vec<&ast::Expr> = items.iter().collect();
-                self.ordered(&items, out, |items| Expr::Rt { name: "list", args: vec![Expr::Array(items)], line: at })?
+                // A long list of numbers written out, `-5` among them as
+                // the number itself, is text to Java, Kotlin, Rust and C++
+                // (`numbers_as_text`): no item has anything to work out.
+                let written: Option<Vec<Expr>> = match items.len() > MANY_WRITTEN {
+                    true => items.iter().map(|item| written_number(item).map(Expr::Int)).collect(),
+                    false => None,
+                };
+                match written {
+                    Some(numbers) => Expr::Rt { name: "list", args: vec![Expr::Array(numbers)], line: at },
+                    None => {
+                        let items: Vec<&ast::Expr> = items.iter().collect();
+                        self.ordered(&items, out, |items| Expr::Rt { name: "list", args: vec![Expr::Array(items)], line: at })?
+                    }
+                }
             }
             // `return a, b` (decision 57): the runtime packs them.
             ExprKind::Several(items) => {
@@ -1911,6 +1923,50 @@ pub fn quoted(text: &str, escape: fn(u32) -> String) -> String {
     out.push('"');
     out
 }
+
+/// A whole number written out, `-5` too, as the number it is.
+fn written_number(expr: &ast::Expr) -> Option<i64> {
+    match &expr.kind {
+        ExprKind::Int(n) => i64::try_from(*n).ok(),
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => match &operand.kind {
+            ExprKind::Int(n) => i64::try_from(*n).ok().map(|n| -n),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The items of a list written out with more than `MANY_WRITTEN` whole
+/// numbers, as text: each number in its digits, a comma between, in
+/// pieces of at most about 16,000 letters (the longest text Microsoft's
+/// C++ compiler takes in one piece). A table of a few thousand numbers
+/// written as code is more than Java and Kotlin take in one method, and
+/// more than rustc and g++ build in the memory and time of a machine
+/// (decision 98.3); a text is a constant, read when the program starts.
+/// `None` for any other list.
+pub fn numbers_as_text(items: &[Expr]) -> Option<Vec<String>> {
+    if items.len() <= MANY_WRITTEN {
+        return None;
+    }
+    let mut pieces = vec![String::new()];
+    for item in items {
+        let Expr::Int(n) = item else { return None };
+        let last = pieces.last_mut().expect("a piece");
+        if last.len() > 16_000 {
+            pieces.push(String::new());
+        }
+        let last = pieces.last_mut().expect("a piece");
+        if !last.is_empty() {
+            last.push(',');
+        }
+        last.push_str(&n.to_string());
+    }
+    Some(pieces)
+}
+
+/// How many whole numbers a list written out may have before Java,
+/// Kotlin, Rust and C++ are given them as text (`numbers_as_text`).
+pub const MANY_WRITTEN: usize = 1000;
 
 #[cfg(test)]
 mod tests {

@@ -277,10 +277,12 @@ impl Loader<'_> {
         crate::inline::file_is(number, &path);
         self.files.push(File { path, source });
         self.units.push(None);
-        let program = match parsed {
+        let mut program = match parsed {
             Ok(program) => program,
             Err(errors) => return self.errors.extend(errors),
         };
+        let path = self.files[number].path.clone();
+        self.tables_from_files(&mut program, package, &path);
         if number == 0 {
             // Which packages there are decides what an import means, so
             // they are found before the first import is followed.
@@ -405,6 +407,91 @@ impl Loader<'_> {
         // file comes after all of it.
         self.order.push(number);
         self.units[number] = Some(Unit { module, program, imports });
+    }
+
+    /// `const page: table[u8] from "page.html"` at the top of the file
+    /// at `path` (decision 98.2): the parser made the value the hidden
+    /// call `table..from("page.html")`, and here it becomes the file's
+    /// bytes written out, as if the program had written the numbers. So
+    /// every engine and target meets a table of today, and nothing reads
+    /// the file again. The file is found from the folder of `path`, and
+    /// must be inside the folder of the program or of `package`. One
+    /// inside a function is left as it is, for the checker to refuse.
+    fn tables_from_files(&mut self, program: &mut Program, package: usize, path: &str) {
+        for statement in &mut program.statements {
+            let StmtKind::Const { value, .. } = &mut statement.kind else { continue };
+            let ExprKind::Call { callee, args } = &value.kind else { continue };
+            let (ExprKind::Name(name), [Arg { value: Expr { kind: ExprKind::Str(file), .. }, .. }]) = (&callee.kind, &args[..]) else {
+                continue;
+            };
+            if name != "table..from" {
+                continue;
+            }
+            let span = value.span;
+            match self.table_bytes(file, package, path, span) {
+                Ok(bytes) => {
+                    value.kind = ExprKind::List(bytes.into_iter().map(|byte| Expr { kind: ExprKind::Int(u64::from(byte)), span }).collect());
+                }
+                Err(error) => self.errors.push(error),
+            }
+        }
+    }
+
+    /// The bytes of `file`, written in the file at `path`, or what is
+    /// wrong with it, in one message.
+    fn table_bytes(&self, file: &str, package: usize, path: &str, span: Span) -> Result<Vec<u8>, Error> {
+        let wrong = |message: String| Err(Error::new(message, span));
+        if file.contains('\\') {
+            return wrong("write `/` between the parts of a path, on every system".to_string());
+        }
+        let root = &self.packages[package].folder;
+        let whose = match package {
+            0 => "this program".to_string(),
+            _ => format!("the package `{}`", self.packages[package].name),
+        };
+        let written = Path::new(file);
+        let drive = file.len() > 1 && file.as_bytes()[1] == b':';
+        if written.has_root() || drive {
+            return wrong(format!(
+                "`{file}` is not a path in the folder of {whose}: write it from that folder, as in `\"page.html\"`"
+            ));
+        }
+        // A file named with no folder is in the program's: the REPL's
+        // lines, named `repl`, are in the folder it was started in.
+        let folder = match tidy(Path::new(path).parent().unwrap_or(Path::new(""))) {
+            here if here.as_os_str().is_empty() => root.clone(),
+            here => here,
+        };
+        let found = tidy(&folder.join(written));
+        let inside = found
+            .strip_prefix(root)
+            .is_ok_and(|rest| rest.components().all(|part| matches!(part, std::path::Component::Normal(_))));
+        if !inside {
+            return wrong(format!(
+                "`{file}` is outside the folder of {whose} (`{}`): a table is made only from a file of its own folder, \
+                 so that a package brings what it reads",
+                place_of(root)
+            ));
+        }
+        match file_bytes(&shown(&found)) {
+            FileBytes::Bytes(bytes) if bytes.is_empty() => wrong(format!("`{file}` is empty, and a table holds at least one item")),
+            FileBytes::Bytes(bytes) if bytes.len() > MOST_TABLE_BYTES => wrong(format!(
+                "`{file}` is {} bytes, and a table from a file holds at most {}",
+                thousands(bytes.len()),
+                thousands(MOST_TABLE_BYTES)
+            )),
+            FileBytes::Bytes(bytes) => Ok(bytes),
+            FileBytes::Missing if cfg!(target_arch = "wasm32") => wrong(format!(
+                "there is no file `{file}` in the playground, which has no files beside the program: a table `from` a \
+                 file is read when the program is checked"
+            )),
+            FileBytes::Missing => wrong(format!(
+                "there is no file `{file}` in `{}`: a table `from` a file is read when the program is checked",
+                place_of(&folder)
+            )),
+            FileBytes::Folder => wrong(format!("`{file}` is a folder, and a table is made from the bytes of a file")),
+            FileBytes::Unreadable(why) => wrong(format!("`{file}` in `{}` cannot be read: {why}", place_of(&folder))),
+        }
     }
 
     /// Read the parts of Zeno's library that are written in Zeno and
@@ -958,6 +1045,56 @@ impl Loader<'_> {
 pub fn shown(path: &Path) -> String {
     let path = path.display().to_string();
     if cfg!(windows) { path.replace('\\', "/") } else { path }
+}
+
+/// The most bytes a table from a file holds (98.2): a megabyte, room
+/// for a font, a picture or a page on a chip with megabytes of flash.
+pub const MOST_TABLE_BYTES: usize = 1_048_576;
+
+/// What reading the file of a table gave.
+enum FileBytes {
+    Bytes(Vec<u8>),
+    Missing,
+    Folder,
+    Unreadable(String),
+}
+
+/// The bytes of the file at `path` on this machine. The playground has
+/// no files.
+fn file_bytes(path: &str) -> FileBytes {
+    if cfg!(target_arch = "wasm32") {
+        return FileBytes::Missing;
+    }
+    match std::fs::metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => FileBytes::Missing,
+        Err(error) => FileBytes::Unreadable(error.to_string()),
+        Ok(found) if found.is_dir() => FileBytes::Folder,
+        Ok(_) => match std::fs::read(path) {
+            Ok(bytes) => FileBytes::Bytes(bytes),
+            Err(error) => FileBytes::Unreadable(error.to_string()),
+        },
+    }
+}
+
+/// A folder as a message names it: `.` for the one the program is run in.
+fn place_of(folder: &Path) -> String {
+    match shown(folder) {
+        shown if shown.is_empty() => ".".to_string(),
+        shown => shown,
+    }
+}
+
+/// 1048576 as 1,048,576.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// A path with its `.` and `..` steps worked out, as far as the path

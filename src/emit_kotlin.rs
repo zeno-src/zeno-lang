@@ -243,6 +243,10 @@ impl<'a> Printer<'a> {
 
     /// Values for the runtime, as an array.
     fn values(&mut self, exprs: &[Expr]) -> String {
+        if let Some(pieces) = lower::numbers_as_text(exprs) {
+            let pieces: Vec<String> = pieces.iter().map(|piece| string(piece)).collect();
+            return format!("Z.numbers(arrayOf({}))", pieces.join(", "));
+        }
         if exprs.is_empty() {
             "Z.NO_VALUES".to_string()
         } else {

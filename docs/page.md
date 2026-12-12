@@ -4,7 +4,8 @@
 how it is: the board of [`examples/net`](net.md) answers HTTP on port 80,
 and the answers are JSON, written by `json.write` and read by
 `json.parse(text, Class)` ([`json.md`](json.md)) in the firmware itself.
-It is new in 0.36 (decision 97).
+It is new in 0.36 (decision 97); since 0.37 it serves its own page too,
+from a table made from `page.html` (decision 98).
 
 ```text
 zeno test examples/page                                              # requests and segments by hand
@@ -14,6 +15,7 @@ python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, 
 
 | asked | answered |
 |---|---|
+| `GET /` | 200, `text/html; charset=utf-8`: `page.html`, which shows the readings, asks `/status` each second, and has buttons that post to `/wanted` |
 | `GET /status` | 200 and the readings: `{"name":"bench \"A\"","voltage":11998,"setpoint":12000,"on":true,"warmth":36.5,"late":0,"last":[11999,11996,11998]}` |
 | `POST /wanted` with `{"setpoint": 11500}` or `{"on": false}` | 200 and the readings, the change kept; a member it leaves out stays as it is, and one it does not know is passed over |
 | `POST /wanted` with `{"setpoint": "x"}` | 400: ``{"error":"`setpoint` of http.Wanted should be an int, and the JSON has text"}`` |
@@ -25,7 +27,8 @@ python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, 
 | file | what it is |
 |---|---|
 | `zeno.package` | `needs net in "../net"`: the frames, the Ethernet and the TCP of `examples/net` |
-| `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer`, `wrong`, and the classes `Status`, `Wanted`, `Problem` |
+| `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer`, `wrong`, the classes `Status`, `Wanted`, `Problem`, and `page`, the table made from `page.html` |
+| `page.html` | the page, 1,582 bytes: kept in flash as `const page: table[u8] from "page.html"` ([`tables.md`](tables.md)) |
 | `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `net.serve`, the TCP, given HTTP's three functions |
 | `tests.zeno` | requests on a computer, and segments of TCP made by hand |
 
@@ -59,27 +62,57 @@ why, in the words every build of Zeno uses. The readings are a
   longer can never be whole, and the caller is reset and forgotten.
 - Every answer says `Connection: close` and goes with the board's
   close, so a caller that stays cannot hold one of the two places.
-- An answer is one segment, at most 1460 bytes: `reply` makes a longer
-  one a 500. The readings are a few hundred bytes; an answer near a
-  segment needs a room for text of twice that (`--text-room 4096`, as
-  the tests are run with no collector).
+- The page is its head and the table's bytes: no text is made of it.
+  An answer of JSON is at most 1460 bytes: `reply` makes a longer one
+  a 500. The readings are a few hundred bytes; an answer near that
+  needs a room for text of twice that (`--text-room 4096`, as the
+  tests are run with no collector).
+
+## The page, and the memory pool
+
+The answer to `GET /` is made as a list (the head and the page), and
+kept by the TCP until the caller has all of it. With no collector
+(every board build) that is a block of the memory pool, whose blocks
+come in sizes of 16 bytes, 32, 64 and so on ([`pool.md`](pool.md)),
+and two callers may ask at once. Measured on the board, two callers
+asking for the page together, five times over:
+
+| pool | the page may be |
+|---|---|
+| 32,768 bytes, the default | up to 3,980 bytes: the head and the page fit a block of 4 KB |
+| `--pool 57344` (the most the LM3S6965's 64 KB leave room for) | up to 7,980 bytes |
+
+A bigger page stops the board with "the memory pool is full: it is
+32768 bytes, and --pool gives it more". A page sent again from its
+table, with only the head kept, is a row for later.
 
 ## The TCP's close
 
 The TCP is `examples/net/serve.zeno`, the one Modbus over TCP uses
-([`modbus-tcp.md`](modbus-tcp.md)), told to close with its answer:
+([`modbus-tcp.md`](modbus-tcp.md)), told to close with its answer. It
+gives the frames to send, at most two:
 
 ```zeno
-back = net.serve.arrive(frame, my_mac, my_ip, 80, http.whole, http.answer, http.wrong, true)
+for segment in net.serve.arrive(frame, my_mac, my_ip, 80, http.whole, http.answer, http.wrong, true) {
+    net.mac.send(segment)
+}
 ```
 
-The answer and the board's close go in one segment, and the caller's
-place is kept until both closes are taken: the board's (the caller
-acknowledges it) and the caller's (the board acknowledges it).
+An answer goes in segments no longer than the caller's largest, which
+its opening says (536 bytes where it says none, at most 1460): two at
+once, two more for each acknowledgement that takes some, and never
+more on their way than the caller's window. An acknowledgement of half
+a segment takes half. The board's close goes on the segment that ends
+the answer, and the caller's place is kept until both closes are
+taken: the board's (the caller acknowledges it) and the caller's (the
+board acknowledges it).
 
-- If the caller closes without having had the answer (it was lost,
-  or the two closes crossed), its close is acknowledged and the answer
-  goes again with the board's, and again at each try after.
+- What is not acknowledged after a second goes again from its first
+  byte not taken, two segments, and the rest as they are taken.
+
+- If the caller closes without having had all of the answer (it was
+  lost, or the two closes crossed), its close is acknowledged and the
+  answer goes again with the board's, and again at each try after.
 - Once the board's close is taken nothing goes again; the caller's
   close is awaited as long as eight tries would take, and then the
   caller is reset and forgotten.
@@ -92,13 +125,11 @@ acknowledges it) and the caller's (the board acknowledges it).
 for again in net.serve.tick(my_mac, my_ip, 80, true) {
 ```
 
-Two things this TCP does not do, and says here:
+One thing this TCP does not do, and says here:
 
 - A caller that sends its request with its own close (it closes
-  first) gets the answer with the board's close, and its place is
-  freed at once. If that segment is lost, the caller's close sent
-  again meets nobody and is reset: the answer is gone. curl and
-  Python's client do not close first.
+  first) gets the answer with the board's close, kept as any answer is
+  until it is taken.
 - There is no waiting after the last acknowledgement (TIME_WAIT): the
   place is free at once, so a caller whose last segment was lost gets
   a reset to its close sent again. It was closing anyway.
@@ -120,22 +151,28 @@ if reading - reading == 0.0 {
 
 `tools/board.py` starts QEMU's `lm3s6965evb` behind QEMU's own network
 (`-nic user,hostfwd=tcp:127.0.0.1:N-10.0.2.15:80`), so the computer's
-own HTTP, Python's `http.client`, calls the board: the status as JSON,
+own HTTP, Python's `http.client`, calls the board: the page, whose
+bytes are `page.html`'s, the status as JSON,
 a change wanted and kept, a member the class has not passed over, the
 400 above word for word, a 422, a 404, a head sent in two segments, a
 request longer than the board takes refused and the next one answered,
 and 200 calls one after another, as fast as QEMU goes and at the chip's
 speed (`-icount shift=5,align=on`). A QEMU with no user network leaves
-this check out and says so. curl answers alike:
+this check out and says so. curl answers alike, and a browser shows
+the page: headless Chromium loads it, reads the voltage from
+`/status`, and "Off" and "Set" post and show what the board kept, as
+fast as QEMU goes and at the chip's speed, with the two places for
+callers there are.
 
 ```text
+curl http://127.0.0.1:N/
 curl http://127.0.0.1:N/status
 curl -d '{"setpoint": 11000}' http://127.0.0.1:N/wanted
 ```
 
 ## Things to try
 
-- A page that is not JSON: HTML kept in flash as a `table[u8]`. What
-  of TCP is missing for an answer of more than one segment?
+- A page of a few kilobytes more: send it again from its table, and
+  keep only the head.
 - `POST /wanted` with `{"on": "yes"}`, and read the 400.
 - A third caller: one more `Caller` in the table of `serve.zeno`.

@@ -300,7 +300,8 @@ impl Report {
 }
 
 /// A text as Zeno writes one, between the quotes asked for. `None` if
-/// it holds a character Zeno has no way to write.
+/// it holds a character Zeno has no way to write: a zero among them,
+/// which no text of Zeno holds (98.1).
 pub fn zeno_text(value: &str, quote: char) -> Option<String> {
     let mut out = String::new();
     out.push(quote);
@@ -310,7 +311,6 @@ pub fn zeno_text(value: &str, quote: char) -> Option<String> {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
             c if c == quote => {
                 out.push('\\');
                 out.push(c);

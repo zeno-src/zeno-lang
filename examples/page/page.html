@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bench "A"</title>
+<style>
+body { font-family: sans-serif; margin: 2em; }
+td { padding: 0.2em 1em; }
+.off { color: #a00; }
+</style>
+</head>
+<body>
+<h1 id="name">…</h1>
+<table>
+<tr><td>Voltage</td><td id="voltage"></td></tr>
+<tr><td>Setpoint</td><td id="setpoint"></td></tr>
+<tr><td>Warmth</td><td id="warmth"></td></tr>
+<tr><td>Output</td><td id="on"></td></tr>
+</table>
+<p><input id="wanted" type="number" min="0" max="20000" step="10"> mV
+<button onclick="want({setpoint: Number(wanted.value)})">Set</button>
+<button onclick="want({on: true})">On</button>
+<button onclick="want({on: false})">Off</button></p>
+<p id="said"></p>
+<script>
+function show(s) {
+  document.getElementById("name").textContent = s.name;
+  document.getElementById("voltage").textContent = (s.voltage / 1000).toFixed(3) + " V";
+  document.getElementById("setpoint").textContent = (s.setpoint / 1000).toFixed(3) + " V";
+  document.getElementById("warmth").textContent = s.warmth + " °C";
+  const on = document.getElementById("on");
+  on.textContent = s.on ? "on" : "off";
+  on.className = s.on ? "" : "off";
+}
+async function look() {
+  try { show(await (await fetch("/status")).json()); } catch (e) { said.textContent = "the board does not answer"; }
+}
+async function want(what) {
+  const r = await fetch("/wanted", {method: "POST", body: JSON.stringify(what)});
+  const s = await r.json();
+  if (r.ok) { show(s); said.textContent = ""; } else { said.textContent = s.error; }
+}
+look();
+setInterval(look, 1000);
+</script>
+</body>
+</html>

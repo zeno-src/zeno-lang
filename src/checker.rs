@@ -6554,7 +6554,10 @@ impl Checker {
     /// not.
     fn table_made_here(&mut self, name: &str, item: &Ty, value: &Expr, env: &Env, statement: &Stmt) -> bool {
         let is_const = matches!(statement.kind, StmtKind::Const { .. });
-        let written_out = matches!(value.kind, ExprKind::List(_));
+        // `from "page.html"` is written out by the loader at the top of a
+        // file (98.2); left anywhere else, it is a table made there.
+        let from_file = matches!(&value.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(name) if name == "table..from"));
+        let written_out = matches!(value.kind, ExprKind::List(_)) || from_file;
         let message = match (is_const, written_out) {
             (true, true) if env.top => return true,
             (true, true) => "a table is written at the top of a file, where it is made once, when the program is built",
