@@ -46,8 +46,14 @@ function refusal(head: Mbap, function_code: int, why: int) -> list[u8] {
     return out
 }
 
+# The answer to one whole request, written onto the end of `out`, where
+# the TCP keeps it until the caller has it.
+function answer(request: list[u8], out: list[u8]) {
+    out.extend(answered(request))
+}
+
 # The answer to one whole request.
-function answer(request: list[u8]) -> list[u8] {
+function answered(request: list[u8]) -> list[u8] {
     let head = Mbap.from_bytes(request, at=0)
     if head is none {
         return []

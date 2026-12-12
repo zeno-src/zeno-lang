@@ -441,6 +441,9 @@ impl Loader<'_> {
     /// wrong with it, in one message.
     fn table_bytes(&self, file: &str, package: usize, path: &str, span: Span) -> Result<Vec<u8>, Error> {
         let wrong = |message: String| Err(Error::new(message, span));
+        if file.is_empty() {
+            return wrong("a table from a file names the file, as in `from \"page.html\"`".to_string());
+        }
         if file.contains('\\') {
             return wrong("write `/` between the parts of a path, on every system".to_string());
         }
@@ -466,7 +469,9 @@ impl Loader<'_> {
         let inside = found
             .strip_prefix(root)
             .is_ok_and(|rest| rest.components().all(|part| matches!(part, std::path::Component::Normal(_))));
-        if !inside {
+        // A link in the folder may lead out of it: where the file really
+        // is must be inside where the folder really is.
+        if !inside || leads_out(root, &found) {
             return wrong(format!(
                 "`{file}` is outside the folder of {whose} (`{}`): a table is made only from a file of its own folder, \
                  so that a package brings what it reads",
@@ -1073,6 +1078,20 @@ fn file_bytes(path: &str) -> FileBytes {
             Ok(bytes) => FileBytes::Bytes(bytes),
             Err(error) => FileBytes::Unreadable(error.to_string()),
         },
+    }
+}
+
+/// Whether `found`, a path inside `root` as written, is somewhere else
+/// once the links on the way are followed. A file that is not there is
+/// not: that is said by the reading.
+fn leads_out(root: &Path, found: &Path) -> bool {
+    if cfg!(target_arch = "wasm32") {
+        return false;
+    }
+    let here = |path: &Path| if path.as_os_str().is_empty() { Path::new(".").to_path_buf() } else { path.to_path_buf() };
+    match (std::fs::canonicalize(here(root)), std::fs::canonicalize(here(found))) {
+        (Ok(root), Ok(found)) => !found.starts_with(root),
+        _ => false,
     }
 }
 

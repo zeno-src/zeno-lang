@@ -139,9 +139,32 @@ function problem(status: str, what: str) -> list[u8] {
     return reply(status, json.write(Problem(what)))
 }
 
-# The answer to one whole request.
-function answer(request: list[u8]) -> list[u8] {
+# Whether the request is `GET /`.
+function asks_for_the_page(request: list[u8]) -> bool {
+    let ends = line_end(request, 0)
+    if ends is none {
+        return false
+    }
+    let first = text_of(request, 0, ends, 256).split(" ")
+    return len(first) == 3 and first[0] == "GET" and first[1] == "/"
+}
+
+# The answer to one whole request, written onto the end of `out`, where
+# the TCP keeps it until the caller has it. The page goes there from
+# its table, with no list between: with no collector a copy of it is
+# room the pool may not have.
+function answer(request: list[u8], out: list[u8]) {
     asked += 1
+    if asks_for_the_page(request) {
+        out.extend(f"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(page)}\r\nConnection: close\r\n\r\n".bytes())
+        out.extend(page)
+        return
+    }
+    out.extend(answered(request))
+}
+
+# The answer to a whole request that is not for the page.
+function answered(request: list[u8]) -> list[u8] {
     var end = len(request)
     let found = head_end(request)
     if found is not none {
@@ -157,11 +180,6 @@ function answer(request: list[u8]) -> list[u8] {
     }
     let method = first[0]
     let path = first[1]
-    if method == "GET" and path == "/" {
-        var bytes = f"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(page)}\r\nConnection: close\r\n\r\n".bytes()
-        bytes.extend(page)
-        return bytes
-    }
     if method == "GET" and path == "/status" {
         return reply("200 OK", json.write(status))
     }

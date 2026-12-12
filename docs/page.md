@@ -27,7 +27,7 @@ python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, 
 | file | what it is |
 |---|---|
 | `zeno.package` | `needs net in "../net"`: the frames, the Ethernet and the TCP of `examples/net` |
-| `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer`, `wrong`, the classes `Status`, `Wanted`, `Problem`, and `page`, the table made from `page.html` |
+| `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer` (which writes the answer onto the end of the list it is given), `wrong`, the classes `Status`, `Wanted`, `Problem`, and `page`, the table made from `page.html` |
 | `page.html` | the page, 1,582 bytes: kept in flash as `const page: table[u8] from "page.html"` ([`tables.md`](tables.md)) |
 | `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `net.serve`, the TCP, given HTTP's three functions |
 | `tests.zeno` | requests on a computer, and segments of TCP made by hand |
@@ -70,21 +70,50 @@ why, in the words every build of Zeno uses. The readings are a
 
 ## The page, and the memory pool
 
-The answer to `GET /` is made as a list (the head and the page), and
-kept by the TCP until the caller has all of it. With no collector
-(every board build) that is a block of the memory pool, whose blocks
-come in sizes of 16 bytes, 32, 64 and so on ([`pool.md`](pool.md)),
-and two callers may ask at once. Measured on the board, two callers
-asking for the page together, five times over:
+With no collector (every board build) each list is a block of the
+memory pool, and blocks come in sizes of 16 bytes, 32, 64 and so on: a
+block given back is taken again only by a list of its own size, and
+blocks are never joined ([`pool.md`](pool.md)). So what a board needs
+is, for each size, the most blocks of that size alive at once. The
+example is written so that this is known from the program, whatever
+the callers do:
 
-| pool | the page may be |
-|---|---|
-| 32,768 bytes, the default | up to 3,980 bytes: the head and the page fit a block of 4 KB |
-| `--pool 57344` (the most the LM3S6965's 64 KB leave room for) | up to 7,980 bytes |
+- the answer is written by `http.answer` straight into what the TCP
+  keeps for the caller (`last`), with no list between, and that list
+  keeps its room once grown: one block for each of the two places;
+- an acknowledgement makes no list (what it takes is counted);
+- a segment is one list, made at its size and filled where it is;
+- what waits of a request is a list for each place, and a request is
+  at most 768 bytes.
 
-A bigger page stops the board with "the memory pool is full: it is
-32768 bytes, and --pool gives it more". A page sent again from its
-table, with only the head kept, is a row for later.
+For the example's page of 1,582 bytes (its answer is 1,683), the
+blocks alive at once are, by size:
+
+| size | blocks | what they are |
+|---|---|---|
+| 2,048 | 5 | the answer kept for each place; the frame that came (up to 1,514 bytes); the two frames `arrive` gives |
+| 1,024 | 3 | what waits of each place; the request taken from it |
+| 512 and less | a few dozen | the JSON of `/status` and `/wanted`, the headers of a segment, what is read from a frame |
+
+about 16 KB of the 32,768. Measured on the board, with callers that
+make TCP hard (`tools/page_callers.py`: odd largest segments, small
+and shut windows, lost segments, half acknowledgements, requests in two
+parts or with the caller's own close), two at a time, 1,200 calls over
+six seeds: every page right, and at most 15,696 bytes of the pool cut.
+`tools/board.py` runs 100 of them with a fixed seed and says how much
+was cut.
+
+A bigger page needs bigger blocks for the two answers kept:
+
+| page | the answer kept in | pool cut, most measured | |
+|---|---|---|---|
+| up to about 1,940 bytes | 2,048 | 15,696 | the example |
+| up to about 3,990 bytes | 4,096 | 21,048 (3,900 bytes) | room to spare in the default pool |
+| 6,000 bytes | 8,192 | | stops the board in the default pool: "the memory pool is full: it is 32768 bytes, and --pool gives it more" |
+| 8,000 bytes, `--pool 57344` | 8,192 | 32,896 | the most the LM3S6965's 64 KB leave room for |
+
+A page sent again from its table, with only the head kept, is a row
+for later.
 
 ## The TCP's close
 
@@ -108,7 +137,10 @@ taken: the board's (the caller acknowledges it) and the caller's (the
 board acknowledges it).
 
 - What is not acknowledged after a second goes again from its first
-  byte not taken, two segments, and the rest as they are taken.
+  byte not taken, two segments, and the rest as they are taken. A
+  window that had no room and opens lets what waits go at once.
+- An acknowledgement of all of the answer but not the board's close
+  takes all but its last byte, which goes again with the close.
 
 - If the caller closes without having had all of the answer (it was
   lost, or the two closes crossed), its close is acknowledged and the

@@ -140,6 +140,28 @@ fn what_is_wrong_with_a_table_from_a_file_is_said_once() {
         says("let n = \"one\"\nconst t: table[u8] from f\"sub/{n}.bin\""),
         "the file of a table is written there as a plain text, as in `from \"page.html\"`: it is read before the program runs"
     );
+    assert_eq!(says("const t: table[u8] from \"\""), "a table from a file names the file, as in `from \"page.html\"`");
+    // A link inside the folder that leads out of it is outside.
+    #[cfg(unix)]
+    {
+        let outside = folder("wrong-outside", &[("secret.bin", &[9])]);
+        std::os::unix::fs::symlink(&outside, dir.join("away")).expect("a link");
+        assert_eq!(
+            says("const t: table[u8] from \"away/secret.bin\""),
+            "`away/secret.bin` is outside the folder of this program (`.`): a table is made only from a file of its own \
+             folder, so that a package brings what it reads"
+        );
+        // A program whose own folder is reached through a link reads as before.
+        let link = std::env::temp_dir().join(format!("zeno-tables-{}-linked", std::process::id()));
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&outside, &link).expect("a link");
+        fs::write(outside.join("main.zeno"), "const t: table[u8] from \"secret.bin\"\nprint(t)\n").expect("written");
+        assert_eq!(zeno(&link, &["run", "main.zeno"]), (true, "[9]\n".to_string()));
+        let (fine, said) = zeno(&dir, &["run", &format!("{}/main.zeno", link.display())]);
+        assert_eq!((fine, said.as_str()), (true, "[9]\n"));
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir_all(&outside);
+    }
     // A file a step below is read from there.
     fs::write(dir.join("main.zeno"), "const t: table[u8] from \"sub/one.bin\"\nprint(t)\n").expect("written");
     assert_eq!(zeno(&dir, &["run", "main.zeno"]), (true, "[1]\n".to_string()));

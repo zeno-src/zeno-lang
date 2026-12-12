@@ -91,8 +91,13 @@ in the JSON does not fit, a 422, a 404, a head in two segments, a
 request longer than it takes refused, two callers that open and say
 nothing turned away once five seconds have passed, and 200 calls one
 after another, each closed by the board, as fast as
-QEMU goes and at the chip's speed. A QEMU with no user network leaves
-it out and says so.
+QEMU goes and at the chip's speed. Then 100 callers that make TCP
+hard (tools/page_callers.py: odd largest segments, small and shut
+windows, lost segments, half acknowledgements, requests in two parts
+or with the caller's close), two at a time, behind QEMU's socket
+network, each of which must get the page's bytes; it says how much of
+the memory pool the board then has cut. A QEMU with no user network
+leaves it out and says so.
 
 On both boards short waits are held to the board's own clock: 100
 sleeps of 100 us take 10 to 20 ms, and a task of `every(300 us)` is
@@ -142,6 +147,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # no `__pycache__` beside the tools
 import targets  # noqa: E402  (the programs, and how one is run)
 import minimal  # noqa: E402  (which programs a check stops)
+import page_callers  # noqa: E402  (callers of examples/page that make TCP hard)
 from minimal import THE_SYSTEM_STOPS, UNDEFINED  # noqa: E402  (programs with a mistake no build checks)
 
 ZENO = targets.ZENO
@@ -1688,6 +1694,8 @@ def http_run(binary, devices):
 
 PAGE = targets.REPO / "examples" / "page"
 PAGE_CALLS = 200
+PAGE_MIXED = 100     # callers of tools/page_callers.py
+PAGE_POOL = []       # how much of the pool they made the board cut
 
 
 def page_run(binary, devices):
@@ -1832,6 +1840,11 @@ def page_check(scratch):
         why, printed = page_run(binary, devices)
         if why:
             return f"{speed}: {why}; it printed:\n{printed}"
+    # Callers that make TCP hard (tools/page_callers.py), with a fixed seed.
+    problems, cut, printed = page_callers.run(binary, (PAGE / "page.html").read_bytes(), PAGE_MIXED, 5)
+    if problems:
+        return f"{PAGE_MIXED} callers that make TCP hard: " + "; ".join(problems[:5]) + f"; it printed:\n{printed}"
+    PAGE_POOL.append(cut)
     return None
 
 
@@ -2347,8 +2360,10 @@ def main():
         if why is None:
             print(f"lm3s6965evb, the page: examples/page answers this computer's HTTP through QEMU's user network: "
                   f"the page, its bytes page.html's, its status as JSON, a change wanted and kept, a 400 that says why, a 422, a 404, a head in two segments, "
-                  f"a request longer than it takes refused, two callers that say nothing reset "
-                  f"and {PAGE_CALLS} calls one after another, each closed by the board")
+                  f"a request longer than it takes refused, two callers that say nothing reset, "
+                  f"{PAGE_CALLS} calls one after another, each closed by the board, "
+                  f"and {PAGE_MIXED} callers that make TCP hard, two at a time"
+                  + (f", after which {PAGE_POOL[0]} bytes of its pool of 32768 were cut" if PAGE_POOL and PAGE_POOL[0] else ""))
         else:
             failed_any = True
             print("\n  FAILED the page of examples/page\n    " + why.replace("\n", "\n    "))

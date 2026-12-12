@@ -34,8 +34,15 @@ function many(count: int) -> str {
     return text
 }
 
+# The answer to `request`, as the TCP is given it.
+function answer_to(request: list[u8]) -> list[u8] {
+    var out: list[u8] = []
+    http.answer(request, out)
+    return out
+}
+
 function asked(request: str) -> str {
-    return text_of(http.answer(request.bytes()))
+    return text_of(answer_to(request.bytes()))
 }
 
 function posted(json_text: str) -> str {
@@ -76,7 +83,7 @@ test "a whole request" {
     # a long line in the head is read, and passed over
     let long = f"GET /status HTTP/1.1\r\nX-Long: {many(600)}\r\n\r\n".bytes()
     assert http.whole(long) == len(long)
-    assert text_of(http.answer(long)).starts_with("HTTP/1.1 200 OK")
+    assert text_of(answer_to(long)).starts_with("HTTP/1.1 200 OK")
     # a request longer than the board takes is never whole, and wrong
     let longer = f"GET /status HTTP/1.1\r\nX-Long: {many(800)}\r\n\r\n".bytes()
     assert http.whole(longer) is none and http.wrong(longer)
@@ -273,7 +280,7 @@ function ask_for_the_page(port: u16, most: int) -> str {
     return f"{opening}; {acknowledged}; {frames}"
 }
 
-let page_answer = http.answer("GET / HTTP/1.1\r\n\r\n".bytes())
+let page_answer = answer_to("GET / HTTP/1.1\r\n\r\n".bytes())
 
 test "the page is its file, after its head" {
     let text = text_of(page_answer)
@@ -376,4 +383,33 @@ test "a caller that sends its request with its own close has the answer kept unt
     # taken: the caller is forgotten
     assert came(from_caller(u16(40203), 1026, end, false, false, [])) == "nothing"
     assert net.serve.known(caller_ip, u16(40203)) is none
+}
+
+test "a window that opens lets the answer go on, and a close not taken goes again with the last byte" {
+    caller_window = 600
+    assert ask_for_the_page(u16(40204), 600) == "syn acknowledging 1001; nothing; 1"
+    let first = first_byte
+    # the first is taken, and the window is shut: nothing goes
+    caller_window = 0
+    assert came(from_caller(u16(40204), 1019, first + 600, false, false, [])) == "nothing"
+    # the window opens, and nothing more is taken: what may follow goes
+    caller_window = 64000
+    pieces.clear()
+    numbers.clear()
+    assert kept(net.serve.arrive(from_caller(u16(40204), 1019, first + 600, false, false, []), board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true), u16(40204)) == 2
+    assert numbers == [first + 600, first + 1200]
+    # all of the answer is taken, and not the board's close: its last
+    # byte goes again with the close a second later
+    let end = first + len(page_answer)
+    assert came(from_caller(u16(40204), 1019, end, false, false, [])) == "nothing"
+    pieces.clear()
+    numbers.clear()
+    for n in range(0, 4) {
+        assert kept(net.serve.tick(board_mac, board_ip, 80, true), u16(40204)) == 0
+    }
+    assert kept(net.serve.tick(board_mac, board_ip, 80, true), u16(40204)) == 1
+    assert numbers == [end - 1] and len(pieces) == 1
+    # the close is taken, and the caller closes
+    assert came(from_caller(u16(40204), 1019, end + 1, false, true, [])) == "acknowledging 1020"
+    assert net.serve.known(caller_ip, u16(40204)) is none
 }

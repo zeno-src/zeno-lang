@@ -3182,7 +3182,7 @@ struct Checker {
     /// The call `xs.extend(ys)` that is the statement being checked, by
     /// its place: whether its list is one `extend` can add to, and
     /// whether `len` and `range` are Zeno's own there (decision 79.4).
-    extend_here: Option<(Span, Option<ast::NotAPlace>, bool)>,
+    extend_here: Vec<(Span, Option<ast::NotAPlace>, bool)>,
     /// Where `xs.put` is called on a list of a fixed length: that length
     /// (85.1).
     put_into: HashMap<(usize, usize, usize), u64>,
@@ -3387,7 +3387,7 @@ impl Checker {
             bench_serial: false,
             set_bytes_called: false,
             packed_at: crate::packed::At::default(),
-            extend_here: None,
+            extend_here: Vec::new(),
             put_into: HashMap::new(),
             put_count: None,
             library_parts: Rc::default(),
@@ -5982,8 +5982,10 @@ impl Checker {
                 false
             }
             StmtKind::Expr(expr) => {
-                // `xs.extend(ys)` is a statement of its own (79.4).
-                self.extend_here = match &expr.kind {
+                // `xs.extend(ys)` is a statement of its own (79.4). The
+                // statements of a function its argument calls may be
+                // checked on the way, each with its own.
+                let here = match &expr.kind {
                     ExprKind::Call { callee, args } => match &callee.kind {
                         ExprKind::Field { object, name, .. } if name == "extend" => {
                             // A list written out is added an item at a
@@ -5997,9 +5999,15 @@ impl Checker {
                     },
                     _ => None,
                 };
+                let pushed = here.is_some();
+                self.extend_here.extend(here);
                 // An owned value made here and kept by nobody is freed on
                 // the spot. The compiler needs to know to do that.
-                if self.expr(expr, env).is_owned() {
+                let owned = self.expr(expr, env).is_owned();
+                if pushed {
+                    self.extend_here.pop();
+                }
+                if owned {
                     self.types.discarded.insert(expr as *const Expr as usize);
                 }
                 false
@@ -13133,7 +13141,7 @@ impl Checker {
             // engine sees it, so it is refused here wherever that loop
             // could not stand, and nowhere else (79.4).
             (Ty::List(item), "extend") => {
-                let here = self.extend_here.filter(|(at, ..)| *at == span);
+                let here = self.extend_here.last().copied().filter(|(at, ..)| *at == span);
                 let Some((_, place, zenos)) = here else {
                     return self.error("`extend` gives nothing back: write it on a line of its own, as in `xs.extend(ys)`", span);
                 };
@@ -18871,6 +18879,10 @@ function total(xs: owned list[int]) -> int { return len(xs) }
     #[test]
     fn extend_is_refused_where_its_loop_could_not_stand() {
         assert_eq!(error("var xs = [1]\nlet n = xs.extend([2])\n"), "`extend` gives nothing back: write it on a line of its own, as in `xs.extend(ys)`");
+        // A function the argument calls, written further down, is checked
+        // on the way, with an `extend` of its own: each keeps its place.
+        ok("function answer(out: list[u8]) {\n    out.extend(answered())\n}\n\
+            function answered() -> list[u8] {\n    var back: list[u8] = [7]\n    back.extend([3, 4])\n    return back\n}\n");
         let call = "`extend` adds to a list it can find again, and this is a list a call gives. \
                     Give it a name first, as in `var rows = make()`, and extend `rows`";
         let position = "`extend` adds to an item of a list at a position that is a name or a number, as in `rows[i]`, \

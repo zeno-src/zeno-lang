@@ -30,7 +30,9 @@ net.mac` its `mac.zeno`, written `net.mac.receive()` where it is used
 Until 0.36 the TCP was this example's own `tcp.zeno`, which called
 `modbus` by name. It moved to `examples/net` so that another protocol
 can be served by it ([`page.md`](page.md)): `arrive` is given three
-functions, and whether the board closes after an answer.
+functions, and whether the board closes after an answer. Since 0.37
+`answer` writes its answer onto the end of the list it is given, what
+the TCP keeps until the caller has it, so that no copy is made of it.
 
 ```zeno
 net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)

@@ -26513,7 +26513,9 @@ a plain text and an f-string give the same words: "a text cannot hold
 a zero byte: a `str` of a build ends at one. Bytes with a zero in them
 are a `list[u8]` or a `table[u8]`". `tools/targets/edge-text.zeno` and
 `edge-floats.zeno` used it, and now write `char(1)` where they need a
-character no other text has.
+character no other text has. A zero byte typed into the file itself,
+inside a text, was the same fault by another road, and gives the same
+message.
 
 The converters write Zeno, so they never write `\0`: `zeno convert`
 for Python leaves a text with a zero in its piece of Python; for C a
@@ -26590,19 +26592,26 @@ same. The other targets build such a list as it is.
 - **The caller's window is honoured**: never more on the way than it
   last said. When it is shut, a segment goes again only when a second
   has passed, to ask again.
-- **An acknowledgement of half a segment** takes that much from the
-  front of `last` (`cut`). What is sent again goes from the first byte
-  not taken, so a segment may end where none did before, which TCP
-  allows.
+- **An acknowledgement of half a segment** takes that much: what of
+  `last` is taken is counted (`taken`), and nothing is cut or made for
+  it. What is sent again goes from the first byte not taken, so a
+  segment may end where none did before, which TCP allows.
+- **A window that opens** lets what waits go at once: an
+  acknowledgement that takes nothing but says a window with room where
+  the last had none sends on, as one that takes some does.
 - **The board's close** goes on the segment that ends the answer, and
-  counts a byte after it. `last` keeps a byte at least until the close
-  too is taken, so "the close is taken" is still "`last` is empty".
+  counts a byte after it. An acknowledgement of all of the answer but
+  not the close takes all but the last byte, which goes again with the
+  close; so "the close is taken" is still "`last` is empty".
 - **`arrive` gives a list of frames**, at most two, as `tick` does.
 - **A caller that closes first** (its request and its close in one
   segment) now has its answer kept until it is taken, as any other: it
   was sent once, and lost if that segment was.
-- The answers go straight onto `last`, with no list between: with no
-  collector a copy of a page is room the pool may not have.
+- **The answer is written where it is kept**: `arrive` is given
+  `answer(request, out)`, which writes onto `last`, with no list
+  between; a segment is one list, made at its size and filled where it
+  is. With no collector a copy of a page is room the pool may not have
+  (98.6).
 
 `examples/modbus_tcp` is as it was to its callers: its tests give the
 same frames, byte for byte, and a Modbus answer is one segment.
@@ -26626,14 +26635,34 @@ enough: nothing more was needed.
 
 ### 98.6 The page and the memory pool
 
-Ruled (b): `docs/page.md` says how big a page may be, measured on the
-board with two callers asking for it at once, five times over. The
-answer (head and page) is one block of the pool, whose sizes go by
-twos, and is kept while it is sent. In the default pool of 32,768
-bytes a page of 3,980 bytes is served and one of 4,000 fills the pool
-(the answer no longer fits a block of 4 KB); with `--pool 57344`, the
-most the LM3S6965's 64 KB leave room for, 7,980 bytes. The trial's
-page is 1,582.
+Ruled at the review: what a board needs is argued from the program, for
+any callers, and shown on the board. With no collector a list is a
+block of the pool, blocks go by twos and are never joined, so a board
+needs, for each size, the most blocks of that size alive at once. The
+example keeps that known: the answer kept for each of the two places
+is one block that keeps its room once grown, an acknowledgement makes
+no list, a segment is one list, and what waits of a request is at most
+768 bytes. For the trial's page of 1,582 bytes that is five blocks of
+2,048 (two answers kept, the frame that came, the two `arrive` gives),
+three of 1,024 and a few dozen smaller: about 16 KB of 32,768.
+
+Measured with callers that make TCP hard (odd largest segments, small
+and shut windows, lost segments, half acknowledgements, requests in
+two parts or with their own close), two at a time, 1,200 calls over
+six seeds: every page right, at most 15,696 bytes cut. A page of 3,900
+bytes (answers in blocks of 4,096) cut at most 21,048; one of 6,000
+fills the default pool; one of 8,000 with `--pool 57344`, the most the
+LM3S6965's 64 KB leave room for, cut 32,896. `tools/page_callers.py`
+is that caller; `tools/board.py` runs 100 calls of it with a fixed
+seed on the example and says how much was cut. The first measure of
+the part (3,980 bytes in the default pool, two tame callers) was
+wrong for other callers: blocks cut for copies of the answer and for
+what acknowledgements took were never joined.
+
+**Fixed, old (part I).** `out.extend(f())` was refused as "not a
+place" when `f` was written later in the file and had an `extend` of
+its own: the checker kept one `extend` it was looking at, and checking
+`f` on the way overwrote it. It keeps a stack of them now.
 
 ### 98.7 Rows kept
 

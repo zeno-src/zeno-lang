@@ -101,6 +101,8 @@ beside it. `zeno join` writes the table out, byte by byte.
   package in the registry commits the file beside its code.
 - It is a plain text: an f-string is refused, since it is read before
   the program runs.
+- A link inside the folder that leads out of it is outside: where the
+  file really is must be inside where the folder really is.
 - Only a `table[u8]`: a file is bytes, and a table of wider numbers
   would need an order for them.
 - A file of one byte to 1,048,576 bytes. A bigger one is refused:
