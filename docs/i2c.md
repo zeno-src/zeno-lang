@@ -168,7 +168,9 @@ error and none of the C compiler's after it:
 ### The LM3S6965 under QEMU
 
 `boards/lm3s6965evb/board.h` drives I2C0, its master, from the chip's
-registers. QEMU puts devices on it:
+registers. Its speed is the nearest the chip makes that is not faster
+than asked, and 19.5 kHz at least: a speed asked below that runs at
+19.5 kHz. QEMU puts devices on it:
 
 ```sh
 zeno build --board boards/lm3s6965evb examples/thermometer/main.zeno
