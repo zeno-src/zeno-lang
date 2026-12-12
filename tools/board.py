@@ -942,8 +942,8 @@ function main() {
         }
     }
     print("late", late)
-    let made = time.now()
     let slow = ticker(100 us)
+    let made = time.now()
     var told = 0
     var last = made
     for i in range(10) {
@@ -995,16 +995,25 @@ def beat_check(scratch, board):
         # A pass of whole-number work is shorter than a tick: each wait is one.
         if number("late") != 0:
             return f"{number('late')} of 1000 waits of ticker(100 us) came late:\n" + printed
-        # Its ticks were made after `made` and told before `last`.
+        # The ticker began less than a period before `made` was read, and
+        # its last look came less than a period before `last`: the ticks
+        # told are the whole periods from `made` to `last`, or one less or
+        # one more, however long a reading of the clock takes.
         periods = int(number("told", 1) * 10)
-        if number("told") not in (periods - 1, periods):
+        if number("told") not in (periods - 1, periods, periods + 1):
             return f"ticks() told {number('told')} ticks of 100 us in {number('told', 1)} ms:\n" + printed
         if number("restarted") != 0:
             return "ticks() told a tick right after restart():\n" + printed
         if "Ticker(0.0025 ms) 0.0025 ms" not in printed:
             return "ticker(2500 ns) did not print its period as written:\n" + printed
-        # 2500 ns is kept as 3 us: as many ticks as 3 us went by.
-        if abs(number("ticked") - number("ticked", 1) * 1000 / 3) > 2:
+        # 2500 ns is kept as 3 us: as many ticks as 3 us went by. The 100
+        # waits are timed from a reading of the clock after the first to
+        # one after the last, so each end is off by the time from a wait's
+        # end to that reading, a small part of 100 waits whatever the
+        # speed. A tenth either way tells 3 us from 2 (half as many again)
+        # and from 4 (a quarter fewer).
+        expected = number("ticked", 1) * 1000 / 3
+        if abs(number("ticked") - expected) > expected / 10:
             return f"ticker(2500 ns) ticked {number('ticked')} times in {number('ticked', 1)} ms, and not one each 3 us:\n" + printed
     except (KeyError, IndexError, ValueError):
         return "it printed something else:\n" + printed
