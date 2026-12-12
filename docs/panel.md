@@ -75,7 +75,7 @@ PF1, and they are pressed with the keys up, down, left, right and ctrl
   when the program says `ready`. The press changes nothing on a line
   that is already low, and the edge that rises is not counted.
 - QEMU runs the processor as fast as the computer can, so a row is
-  drawn in no time there. With `-icount shift=7,align=on` it runs at
+  drawn in no time there. With `-icount shift=5,align=on` it runs at
   about the chip's own speed, and the lost keys of the levels show.
 
 The tool presses seven keys, each once the line of the last has come,
