@@ -26066,3 +26066,25 @@ took out of a board's waits. A test runs the sleep on a header whose
 clock moves only by sleeps, each ending where it was asked, for 1000
 starts and five times; `tools/board.py`'s "beat" runs the same loop on
 both boards.
+
+### 95.6 The same where the clock is the C library's
+
+Found by the next run of `board.yml` on QEMU 10.2.1: a test on
+`boards/qemu-cortex-m3`, which has no header, so its clock is the
+runtime's own one for a computer (`clock_gettime` and `nanosleep`),
+printed `false` for `sleep(3 ms)` and then `now() - started >= 3 ms`.
+The runtime made the nanoseconds by cutting: 3 ms asked for 2999999
+ns. Since 95.1 that board's `nanosleep` ends at the very nanosecond
+asked, so the cut showed.
+
+The POSIX form of `zeno_board_sleep` in `runtime.c` asks for the time
+rounded up to a whole nanosecond and one more, worked out as one whole
+number of nanoseconds and then split into seconds and the rest. Not
+the board's `system.c`: its `nanosleep` does what it is asked. The
+Windows form stays: `Sleep` takes whole milliseconds, rounded. On a
+computer nothing of this is seen, since the system's sleep runs over;
+it matters only where a sleep ends exactly where it was asked to. A
+test gives the program a `nanosleep` and a `clock_gettime` of its own
+whose sleeps end exactly so, for 1000 starts and six times: before, 800
+of 6000 were short; `tools/board.py`'s "beat" runs its loop on
+qemu-cortex-m3 too.

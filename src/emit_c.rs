@@ -23094,6 +23094,45 @@ print(d.value)
         assert_eq!((printed.as_str(), finished), ("5000 0\n", true), "{errors}");
     }
 
+    /// The same where a board's clock is the C library's
+    /// (`boards/qemu-cortex-m3`), the runtime's own clock on a computer
+    /// (decision 95.6): `nanosleep` and `clock_gettime` are the test's,
+    /// and each sleep ends at the very nanosecond asked, as on that board.
+    /// Before, `sleep(3 ms)` asked for 2999999 ns.
+    #[cfg(unix)]
+    #[test]
+    fn a_sleep_on_the_c_librarys_clock_is_never_found_short() {
+        let header = "#include <time.h>\n#include <stdint.h>\n\
+                      static uint64_t my_nanoseconds = 123456789123ull;\n\
+                      int nanosleep(const struct timespec *asked, struct timespec *left) {\n\
+                      \x20   (void)left;\n\
+                      \x20   my_nanoseconds += (uint64_t)asked->tv_sec * 1000000000ull + (uint64_t)asked->tv_nsec;\n\
+                      \x20   return 0;\n\
+                      }\n\
+                      int clock_gettime(clockid_t which, struct timespec *now) {\n\
+                      \x20   (void)which;\n\
+                      \x20   now->tv_sec = (time_t)(my_nanoseconds / 1000000000ull);\n\
+                      \x20   now->tv_nsec = (long)(my_nanoseconds % 1000000000ull);\n\
+                      \x20   return 0;\n\
+                      }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-exact-nanosleep", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_clock.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let include = file.display().to_string();
+        let source = "from time import sleep, now\nvar short = 0\nvar count = 0\n\
+                      let times: list[ms] = [0.1 ms, 1 ms, 1.1 ms, 3 ms, 20 ms, 1000 ms]\nfor t in times {\n    for i in range(1000) {\n        \
+                      let start = now()\n        sleep(t)\n        if now() - start < t {\n            short += 1\n        }\n        \
+                      count += 1\n    }\n}\nprint(count, short)\n";
+        let c = compile_for_board(source).unwrap();
+        let ran = build_and_run("exact-nanosleep", &c, &["-Dnanosleep=my_nanosleep", "-Dclock_gettime=my_clock_gettime", "-include", &include]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let Some((printed, errors, finished)) = ran else {
+            return;
+        };
+        assert_eq!((printed.as_str(), finished), ("6000 0\n", true), "{errors}");
+    }
+
     /// Interrupts (decision 50). Nothing is wired to the simulated board,
     /// so the edges are the ones the program drives itself.
     const INTERRUPTS: &str = "from board import input_pin, pin, pull_up, rising, falling, either, led\nimport board\n\
