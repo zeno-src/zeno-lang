@@ -904,8 +904,9 @@ def clock_check(scratch, board):
 COUNTED = ["-icount", "shift=7,sleep=off"]
 
 # Short waits on a board, by the board's own clock: 100 sleeps of 100 us,
-# a task of `every(300 us)` stopped after 30 ms, and three tickers (only
-# the board with a header keeps one in whole microseconds).
+# a task of `every(300 us)` stopped after 30 ms, three tickers (only the
+# board with a header keeps one in whole microseconds), and 1000 sleeps
+# of each of five times, none short by the program's own clock.
 BEAT = """import tasks
 import time
 from board import ticker
@@ -963,6 +964,20 @@ function main() {
         ticked += odd.wait()
     }
     print("ticked", ticked, time.now() - start)
+    let times: list[ms] = [0.1 ms, 1 ms, 1.1 ms, 20 ms, 1000 ms]
+    var short = 0
+    var count = 0
+    for t in times {
+        for i in range(1000) {
+            let began_one = time.now()
+            time.sleep(t)
+            if time.now() - began_one < t {
+                short += 1
+            }
+            count += 1
+        }
+    }
+    print("short", short, count)
 }
 
 main()
@@ -990,6 +1005,12 @@ def beat_check(scratch, board):
             return f"100 sleeps of 100 us took {number('sleeps')} ms, and not 10 to 20:\n" + printed
         if number("calls") not in (99, 100):
             return f"a task of every(300 us) was called {number('calls')} times in 30 ms, and not 99 or 100:\n" + printed
+        # A sleep asks for its time rounded up to a whole microsecond and
+        # one more, which covers what the clock drops below its tick and
+        # the rounding of the two readings the program subtracts: the
+        # program's own clock never finds one short.
+        if said["short"] != ["0", "5000"]:
+            return f"{said['short'][0]} of {said['short'][1]} sleeps were short by the program's own clock:\n" + printed
         if not (BOARDS / board / "board.h").exists():
             return None
         # A pass of whole-number work is shorter than a tick: each wait is one.
@@ -1108,11 +1129,14 @@ def panel_check(scratch):
 
 
 KNOB = targets.REPO / "examples" / "knob"
-# A click of the knob, as QEMU's keys up (the knob's A) and down (its B):
-# to the right A goes low before B and comes back first; to the left B
-# leads. Four changes, a step each.
-KNOB_CLICKS = {"right": [("up", True), ("down", True), ("up", False), ("down", False)],
-               "left": [("down", True), ("up", True), ("down", False), ("up", False)]}
+# A click of the knob, as QEMU's keys up (the knob's A) and down (its B).
+# QEMU's button lines read low until a button is first let go, so here
+# the knob rests with both lines low, where the board found them when
+# it made the knob: to the right A goes high before B and comes back
+# first; to the left B leads. Four changes, a step each, so the first
+# change of all is a step as every other is.
+KNOB_CLICKS = {"right": [("up", False), ("down", False), ("up", True), ("down", True)],
+               "left": [("down", False), ("up", False), ("down", True), ("up", True)]}
 # Three clicks to the right, then two to the left: the first setting goes
 # up three tenths and back two. The program says each step it takes, and
 # each change waits for that line: two changes that reached QEMU with
@@ -1137,14 +1161,12 @@ def knob_run(binary, scratch, devices, picture):
             return
         line = lines[count - 1]
         if line == "ready":
-            # QEMU's button lines read low until a button is first let
-            # go, and a real knob's read high. The two are pressed and
-            # let go together, each pair in one message: the board sees
-            # both lines change at once, which is no step, and its knob
-            # is then where a real one starts. The other three buttons
-            # are let go as for the panel.
-            keys(ask, ("up", True), ("down", True))
-            keys(ask, ("up", False), ("down", False))
+            # QEMU lets a button go only once it was pressed, so the
+            # knob's two are pressed first: their lines stay low, and
+            # the board sees no change. The other three buttons are let
+            # go as for the panel.
+            keys(ask, ("up", True))
+            keys(ask, ("down", True))
             for name in ("left", "right", "ctrl"):
                 keys(ask, (name, True))
                 keys(ask, (name, False))
@@ -2046,7 +2068,8 @@ def main():
         if only is None or only in "the beat":
             why = beat_check(scratch, board)
             if why is None:
-                print(f"{board}, the beat: 100 sleeps of 100 us take 10 to 20 ms, and every(300 us) is called 99 or 100 times in 30 ms"
+                print(f"{board}, the beat: 100 sleeps of 100 us take 10 to 20 ms, and every(300 us) is called 99 or 100 times in 30 ms, "
+                      "no sleep is short by the program's clock"
                       + (", and a ticker counts in whole microseconds, none late" if (BOARDS / board / "board.h").exists() else ""))
             else:
                 failed_any = True

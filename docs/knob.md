@@ -102,14 +102,17 @@ interrupt.
 QEMU's `lm3s6965evb` has no knob, but it has the board's buttons, and
 the buttons up and down are on pins 32 and 33 (PE0 and PE1). So
 `tools/board.py` turns the knob with the keys up (A) and down (B),
-sent over QMP (`input-send-event`): to the right, up is pressed, then
-down, then up is let go, then down; to the left, the other way.
+sent over QMP (`input-send-event`).
 
-QEMU's button lines read low until a button is first let go, and a
-real knob at rest reads high. So when the program says `ready` the
-tool presses up and down together, and lets them go together, each pair
-in one message: the board sees both lines change at once, which is no
-step, and its knob is then where a real one starts.
+QEMU's button lines read low until a button is first let go, and the
+board finds them so when it makes the knob. So on QEMU the knob rests
+with both lines low (a real one at rest commonly reads high; the board
+counts the same from either). QEMU lets a button go only once it was
+pressed, so when the program says `ready` the tool presses up and
+down, which leaves both lines low. Then, to the right, up is let go,
+then down, then up is pressed, then down; to the left, the other way.
+The tool never changes both lines in one message, which could reach
+the board as two steps or as none.
 
 The tool turns three clicks right and two left, a change at a time,
 each once the program has said the step it took (`turned 1`): two

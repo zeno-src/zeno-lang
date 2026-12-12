@@ -26039,3 +26039,30 @@ example.
   the tool (49.2), turned down unless a program needs both.
 - The board's files never start the PLL (`CLOCK_HZ` 12.5 MHz; a real
   LM3S6965 runs to 50 MHz). QEMU cannot show the difference.
+
+### 95.5 A sleep is never found short by the program's own clock
+
+Found on QEMU 10.2.1 by `book/17-units`, built with `--minimal` for
+`boards/lm3s6965evb` at 50 MHz (part Y): `sleep(20 ms)` and then
+`now() - start >= 20 ms` printed `false`. With 95.1 a sleep ends at the
+very microsecond it was asked to, where before it ran on to a tick.
+`now()` is the whole clock divided by 1000 into a double of
+milliseconds, and the difference of two such doubles can fall below
+the time asked though the microseconds are exactly that far apart:
+`(s + 20000) / 1000 - s / 1000 < 20` for 7 starts in 100. A fraction of
+a microsecond asked (`1.1 ms` is `1100.0000000000002` µs or a hair
+under) was also cut away.
+
+Where `runtime.c` makes `sleep(t)` from a board's whole clock (the
+`ZENO_BOARD_MICROS` form of `zeno_board_sleep`), it asks the header for
+`t` rounded up to a whole microsecond, and one more. The clock drops
+what is below its tick, and one microsecond covers that and the
+rounding of the two divisions while a double of milliseconds is finer
+than a microsecond (some 139 years). Nothing else moves: not the
+header, not a ticker, not `tasks`, which add their own. Not a sleep
+that reads the clock as doubles until the difference is reached: that
+is right too, but it puts two doubles into every sleep, which 95.2
+took out of a board's waits. A test runs the sleep on a header whose
+clock moves only by sleeps, each ending where it was asked, for 1000
+starts and five times; `tools/board.py`'s "beat" runs the same loop on
+both boards.

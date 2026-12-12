@@ -2981,8 +2981,15 @@ static double zeno_board_now(void) {
     return (double)zeno_board_micros() / 1000.0;
 }
 
+/* The time asked, rounded up to a whole microsecond, and one more
+ * (decision 95.5): the clock drops what is below its tick, and the two
+ * readings a program subtracts are each divided by 1000, so a sleep
+ * that ended at the very microsecond could look a little short. */
 static void zeno_board_sleep(double seconds) {
-    zeno_board_sleep_micros((uint64_t)(seconds * 1e6));
+    double asked = seconds * 1e6;
+    uint64_t us = (uint64_t)asked;
+    if ((double)us < asked) us++;
+    zeno_board_sleep_micros(us + 1u);
 }
 #endif
 #endif /* ZENO_BOARD_CLOCK */

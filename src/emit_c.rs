@@ -23060,6 +23060,40 @@ print(d.value)
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A sleep on a board whose clock is whole is never found short by
+    /// the program's own `now()` (decision 95.5). The header's clock moves
+    /// only by sleeps, and each ends at the very microsecond it was asked
+    /// to, as a board's may: before, `sleep(100 us)` asked for 99 µs, and
+    /// the difference of two readings as doubles of milliseconds could
+    /// fall below the time asked.
+    #[test]
+    fn a_sleep_on_a_whole_clock_is_never_found_short() {
+        let header = "#define ZENO_PINS 2\n\
+                      #define ZENO_BOARD_MICROS\n\
+                      static bool my_levels[ZENO_PINS];\n\
+                      static uint64_t my_clock = 123456789;\n\
+                      static bool zeno_board_read(int pin) { return my_levels[pin]; }\n\
+                      static void zeno_board_write(int pin, bool level) { my_levels[pin] = level; }\n\
+                      static uint64_t zeno_board_micros(void) { return my_clock; }\n\
+                      static void zeno_board_sleep_micros(uint64_t us) { my_clock += us; }\n";
+        let dir = std::env::temp_dir().join(format!("zeno-test-{}-my-exact-sleep", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("my_board.h");
+        std::fs::write(&file, header).expect("the header is written");
+        let flag = format!("-DZENO_BOARD=\"{}\"", file.display());
+        let source = "from time import sleep, now\nvar short = 0\nvar count = 0\n\
+                      let times: list[ms] = [0.1 ms, 1 ms, 1.1 ms, 20 ms, 1000 ms]\nfor t in times {\n    for i in range(1000) {\n        \
+                      let start = now()\n        sleep(t)\n        if now() - start < t {\n            short += 1\n        }\n        \
+                      count += 1\n    }\n}\nprint(count, short)\n";
+        let c = compile_for_board(source).unwrap();
+        let ran = build_and_run("exact-sleep", &c, &[&flag]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let Some((printed, errors, finished)) = ran else {
+            return;
+        };
+        assert_eq!((printed.as_str(), finished), ("5000 0\n", true), "{errors}");
+    }
+
     /// Interrupts (decision 50). Nothing is wired to the simulated board,
     /// so the edges are the ones the program drives itself.
     const INTERRUPTS: &str = "from board import input_pin, pin, pull_up, rising, falling, either, led\nimport board\n\
