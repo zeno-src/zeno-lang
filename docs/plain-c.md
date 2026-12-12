@@ -64,11 +64,11 @@ For `boards/lm3s6965evb`, an ARM Cortex-M3, in bytes of flash:
 
 | program | with the built-ins | in plain C |
 |---|---|---|
-| `hello.zeno` | 948 | 944 |
-| `scheduler.zeno` | 7,520 | 7,228 |
-| `primes.zeno` | 7,928 | 7,824 |
-| `modbus.zeno` | 9,764 | 9,640 |
-| `tour.zeno` | 14,248 | 14,408 |
+| `hello.zeno` | 1,084 | 1,080 |
+| `scheduler.zeno` | 7,656 | 7,364 |
+| `primes.zeno` | 8,064 | 7,960 |
+| `modbus.zeno` | 9,900 | 9,776 |
+| `tour.zeno` | 14,384 | 14,544 |
 
 ## What it has been tried with, and what not
 

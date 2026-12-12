@@ -334,14 +334,14 @@ checks:
 
 | program | flash on `qemu-cortex-m3` | flash on `lm3s6965evb` | RAM on `lm3s6965evb` |
 |---|---|---|---|
-| `hello.zeno` | 9,484 | 948 | 24 |
-| `blink.zeno` | 30,216 | 1,920 | 40 |
-| `signal.zeno` | 31,248 | 4,992 | 96 |
-| `buffer.zeno` | 15,932 | 7,508 | 33,972 |
-| `primes.zeno` | 16,216 | 7,928 | 33,956 |
-| `modbus.zeno` | 14,496 | 9,764 | 35,660 |
-| `words.zeno` | 18,744 | 10,448 | 33,984 |
-| `tour.zeno` | 22,216 | 14,248 | 34,612 |
+| `hello.zeno` | 9,484 | 1,084 | 24 |
+| `blink.zeno` | 30,216 | 2,056 | 40 |
+| `signal.zeno` | 31,248 | 5,128 | 96 |
+| `buffer.zeno` | 15,932 | 7,644 | 33,972 |
+| `primes.zeno` | 16,216 | 8,064 | 33,956 |
+| `modbus.zeno` | 14,496 | 9,900 | 35,660 |
+| `words.zeno` | 18,744 | 10,584 | 33,984 |
+| `tour.zeno` | 22,216 | 14,384 | 34,612 |
 
 A program carries of the C library `memcpy`, `memset`, `strlen` and
 their like, and the functions of `math` it calls. A number with a
