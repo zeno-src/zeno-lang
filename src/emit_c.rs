@@ -24529,7 +24529,9 @@ print("done")
             return;
         };
         assert!(finished, "{errors}");
-        assert_eq!(printed, wanted);
+        // This C is not a Zeno program's, so on Windows its printf ends
+        // each line with \r\n.
+        assert_eq!(printed.replace("\r\n", "\n"), wanted);
     }
 
     #[test]
