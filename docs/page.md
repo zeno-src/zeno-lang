@@ -93,10 +93,10 @@ blocks alive at once are, by size:
 |---|---|---|
 | 2,048 | 3 | the answer kept for each place; the frame that came (up to 1,514 bytes) |
 | 1,024 | 3 | what waits of each place; the request taken from it |
-| 64 to 2,048 | 2 in each size | the two frames `arrive` or `tick` gives: each is made at its segment's size, so the callers' largest segments choose the sizes, and over time two blocks may be cut in every size from 64 up (4,032 bytes for each frame, 8,064 for both) |
+| 64 to 2,048 | 4 in each size | the frames to send: `arrive` gives at most two, `tick` at most two for each place, four, and they are sent before the next are made. Each is made at its segment's size, so the callers' largest segments choose the sizes, and over time four blocks may be cut in every size from 64 up (4,032 bytes for each, 16,128 for four) |
 | 512 and less | a few dozen | the JSON of `/status` and `/wanted`, the headers of a segment, what is read from a frame |
 
-at most about 19 KB of the 32,768, whatever the callers do. Measured
+at most about 27 KB of the 32,768, whatever the callers do. Measured
 on the board, with callers that make TCP hard
 (`tools/page_callers.py`: odd largest segments, small and shut
 windows, lost segments, half acknowledgements, requests in two parts

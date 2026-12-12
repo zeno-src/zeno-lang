@@ -26643,11 +26643,11 @@ example keeps that known: the answer kept for each of the two places
 is one block that keeps its room once grown, an acknowledgement makes
 no list, a segment is one list, and what waits of a request is at most
 768 bytes. For the trial's page of 1,582 bytes that is three blocks of
-2,048 (two answers kept, the frame that came), three of 1,024, two in
-every size from 64 to 2,048 for the two frames `arrive` or `tick`
-gives (each is made at its segment's size, which the callers choose:
-8,064 bytes at most) and a few dozen smaller: at most about 19 KB of
-32,768.
+2,048 (two answers kept, the frame that came), three of 1,024, four
+in every size from 64 to 2,048 for the frames to send (`arrive` gives
+two at most, `tick` two for each place; each is made at its segment's
+size, which the callers choose: 16,128 bytes at most) and a few dozen
+smaller: at most about 27 KB of 32,768.
 
 Measured with callers that make TCP hard (odd largest segments, small
 and shut windows, lost segments, half acknowledgements, requests in
