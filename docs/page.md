@@ -1,0 +1,133 @@
+# A page on the board: `examples/page/`
+
+[`examples/page/`](../examples/page/) is a supply on a network that says
+how it is: the board of [`examples/net`](net.md) answers HTTP on port 80,
+and the answers are JSON, written by `json.write` and read by
+`json.parse(text, Class)` ([`json.md`](json.md)) in the firmware itself.
+It is new in 0.36 (decision 97).
+
+```text
+zeno test examples/page                                              # requests and segments by hand
+zeno build --board boards/lm3s6965evb examples/page/main.zeno
+python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, called by HTTP
+```
+
+| asked | answered |
+|---|---|
+| `GET /status` | 200 and the readings: `{"name":"bench \"A\"","voltage":11998,"setpoint":12000,"on":true,"warmth":36.5,"late":0,"last":[11999,11996,11998]}` |
+| `POST /wanted` with `{"setpoint": 11500}` or `{"on": false}` | 200 and the readings, the change kept; a member it leaves out stays as it is, and one it does not know is passed over |
+| `POST /wanted` with `{"setpoint": "x"}` | 400: ``{"error":"`setpoint` of http.Wanted should be an int, and the JSON has text"}`` |
+| `POST /wanted` with `{"setpoint": 99500}` | 422: `{"error":"the setpoint is 0 to 20000 mV"}` |
+| anything else | 404 |
+
+## The files
+
+| file | what it is |
+|---|---|
+| `zeno.package` | `needs net in "../net"`: the frames, the Ethernet and the TCP of `examples/net` |
+| `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer`, `wrong`, and the classes `Status`, `Wanted`, `Problem` |
+| `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `net.serve`, the TCP, given HTTP's three functions |
+| `tests.zeno` | requests on a computer, and segments of TCP made by hand |
+
+## The JSON
+
+What a caller may ask for is a class, and the text is read into it:
+
+```zeno
+class Wanted {
+    setpoint: int or none
+    on: bool or none
+}
+
+let wanted = json.parse(text_of(request, end, len(request), largest), Wanted)
+```
+
+A member that is not there is `none`, so the board changes only what
+was asked. A text that does not fit raises a `ValueError`, whose
+message is the body of the 400: the caller is told which member and
+why, in the words every build of Zeno uses. The readings are a
+`Status`, written whole by `json.write(status)`.
+
+## HTTP, as little as a board needs
+
+- A request is whole when its head has ended (an empty line) and as
+  many bytes as `Content-Length` says have come after it. Only a short
+  line of it is ever made text (the first line, a `Content-Length`
+  line): a caller cannot fill the board's room for text with a long
+  head.
+- A request is at most 768 bytes (`largest`), head and body: one
+  longer can never be whole, and the caller is reset and forgotten.
+- Every answer says `Connection: close` and goes with the board's
+  close, so a caller that stays cannot hold one of the two places.
+- An answer is one segment, at most 1460 bytes: `reply` makes a longer
+  one a 500. The readings are a few hundred bytes; an answer near a
+  segment needs a room for text of twice that (`--text-room 4096`, as
+  the tests are run with no collector).
+
+## The TCP's close
+
+The TCP is `examples/net/serve.zeno`, the one Modbus over TCP uses
+([`modbus-tcp.md`](modbus-tcp.md)), told to close with its answer:
+
+```zeno
+back = net.serve.arrive(frame, my_mac, my_ip, 80, http.whole, http.answer, http.wrong, true)
+```
+
+The answer and the board's close go in one segment, and the caller's
+place is kept until both closes are taken: the board's (the caller
+acknowledges it) and the caller's (the board acknowledges it).
+
+- If the caller closes without having had the answer (it was lost,
+  or the two closes crossed), its close is acknowledged and the answer
+  goes again with the board's, and again at each try after.
+- Once the board's close is taken nothing goes again; the caller's
+  close is awaited as long as eight tries would take, and then the
+  caller is reset and forgotten.
+
+Two things this TCP does not do, and says here:
+
+- A caller that sends its request with its own close (it closes
+  first) gets the answer with the board's close, and its place is
+  freed at once. If that segment is lost, the caller's close sent
+  again meets nobody and is reset: the answer is gone. curl and
+  Python's client do not close first.
+- There is no waiting after the last acknowledgement (TIME_WAIT): the
+  place is free at once, so a caller whose last segment was lost gets
+  a reset to its close sent again. It was closing anyway.
+
+## What a firmware build does with an infinity
+
+`json.write` of a float that is an infinity or a NaN raises a
+`ValueError` in `zeno run`; a firmware build stops there, as at
+`int(x)` of one. A board whose readings may be NaN, a sensor that
+answers nothing, asks before it writes:
+
+```zeno
+if reading - reading == 0.0 {
+    status.warmth = reading
+}
+```
+
+## On QEMU
+
+`tools/board.py` starts QEMU's `lm3s6965evb` behind QEMU's own network
+(`-nic user,hostfwd=tcp:127.0.0.1:N-10.0.2.15:80`), so the computer's
+own HTTP, Python's `http.client`, calls the board: the status as JSON,
+a change wanted and kept, a member the class has not passed over, the
+400 above word for word, a 422, a 404, a head sent in two segments, a
+request longer than the board takes refused and the next one answered,
+and 200 calls one after another, as fast as QEMU goes and at the chip's
+speed (`-icount shift=5,align=on`). A QEMU with no user network leaves
+this check out and says so. curl answers alike:
+
+```text
+curl http://127.0.0.1:N/status
+curl -d '{"setpoint": 11000}' http://127.0.0.1:N/wanted
+```
+
+## Things to try
+
+- A page that is not JSON: HTML kept in flash as a `table[u8]`. What
+  of TCP is missing for an answer of more than one segment?
+- `POST /wanted` with `{"on": "yes"}`, and read the 400.
+- A third caller: one more `Caller` in the table of `serve.zeno`.

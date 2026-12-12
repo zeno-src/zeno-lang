@@ -6,7 +6,7 @@
 #     zeno test examples/modbus_tcp                         (segments by hand)
 import net.mac
 import net
-import tcp
+import net.serve
 import modbus
 import time
 
@@ -22,7 +22,7 @@ while true {
     if frame is not none {
         var back = net.answer(frame, my_mac, my_ip)
         if back is none {
-            back = tcp.arrive(frame, my_mac, my_ip, 502)
+            back = net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
         }
         if back is not none {
             net.mac.send(back)
@@ -30,7 +30,7 @@ while true {
     }
     if time.now() - looked >= 200 ms {
         looked = looked + 200 ms
-        for again in tcp.tick(my_mac, my_ip, 502) {
+        for again in net.serve.tick(my_mac, my_ip, 502) {
             net.mac.send(again)
         }
     }

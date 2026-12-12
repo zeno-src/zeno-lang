@@ -83,6 +83,15 @@ sent, and the thirteenth never answered, which it must give up. Both run as fast
 with no user network, or a port that is taken, leaves them out and
 says so.
 
+There too the page (examples/page/) is called by Python's own HTTP
+client through QEMU's user network: its status as JSON, a change
+wanted and kept, a member it has not passed over, a 400 that says what
+in the JSON does not fit, a 422, a 404, a head in two segments, a
+request longer than it takes refused, and 200 calls one after
+another, each closed by the board, as fast as
+QEMU goes and at the chip's speed. A QEMU with no user network leaves
+it out and says so.
+
 On both boards short waits are held to the board's own clock: 100
 sleeps of 100 us take 10 to 20 ms, and a task of `every(300 us)` is
 called 99 or 100 times in 30 ms; on `lm3s6965evb`, whose header keeps a
@@ -1675,6 +1684,119 @@ def http_run(binary, devices):
         qemu.wait()
 
 
+PAGE = targets.REPO / "examples" / "page"
+PAGE_CALLS = 200
+
+
+def page_run(binary, devices):
+    """examples/page on QEMU behind QEMU's user network, called by this
+    computer's HTTP: (None, printed) when every answer is as wanted, or
+    (what is wrong, printed)."""
+    import http.client
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-monitor", "none", "-semihosting",
+                             "-kernel", str(binary), "-serial", "stdio",
+                             "-nic", f"user,hostfwd=tcp:127.0.0.1:{port}-10.0.2.15:80", *devices],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines = []
+
+    def read():
+        for line in qemu.stdout:
+            lines.append(line.decode(errors="replace").rstrip())
+
+    threading.Thread(target=read, daemon=True).start()
+    printed = lambda: "\n".join(line for line in lines if not line.startswith(("Timer", "Warning")))
+
+    def ask(method, path, body=None, headers={}):
+        call = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            call.request(method, path, body=body, headers=headers)
+            answer = call.getresponse()
+            return answer.status, answer.getheader("Content-Type"), answer.getheader("Connection"), json.loads(answer.read())
+        finally:
+            call.close()
+
+    try:
+        end = time.time() + 20
+        while "ready" not in lines and time.time() < end:
+            time.sleep(0.01)
+        if "ready" not in lines:
+            return "it did not print `ready`", printed()
+        time.sleep(0.3)
+        status, kind, closes, first = ask("GET", "/status")
+        if (status, kind, closes) != (200, "application/json", "close") or first.get("name") != 'bench "A"' or first.get("warmth") != 36.5:
+            return f"the status: {status} {kind} {closes} {first}", printed()
+        status, _, _, said = ask("POST", "/wanted", json.dumps({"setpoint": 11500, "colour": "red"}))
+        if status != 200 or said.get("setpoint") != 11500:
+            return f"a setpoint wanted: {status} {said}", printed()
+        status, _, _, said = ask("GET", "/status")
+        if said.get("setpoint") != 11500:
+            return f"the setpoint wanted is not kept: {said}", printed()
+        status, _, _, said = ask("POST", "/wanted", json.dumps({"setpoint": "x"}))
+        wanted = {"error": "`setpoint` of http.Wanted should be an int, and the JSON has text"}
+        if (status, said) != (400, wanted):
+            return f"a setpoint that is text: {status} {said}, not 400 {wanted}", printed()
+        status, _, _, said = ask("POST", "/wanted", "hello")
+        if status != 400:
+            return f"not JSON: {status} {said}", printed()
+        status, _, _, said = ask("POST", "/wanted", json.dumps({"setpoint": 99500}))
+        if status != 422:
+            return f"a setpoint too high: {status} {said}", printed()
+        status, _, _, said = ask("GET", "/nothing")
+        if status != 404:
+            return f"no such page: {status} {said}", printed()
+        raw = socket.create_connection(("127.0.0.1", port), timeout=10)
+        try:
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            raw.sendall(b"GET /status HTTP/1.1\r\nHost: board\r\nX-Long: " + b"x" * 300)
+            time.sleep(0.3)
+            raw.sendall(b"x" * 300 + b"\r\n\r\n")
+            got = b""
+            while True:
+                more = raw.recv(4096)
+                if not more:
+                    break
+                got += more
+        finally:
+            raw.close()
+        if not got.startswith(b"HTTP/1.1 200 OK\r\n"):
+            return f"a head in two segments: {got[:80]!r}", printed()
+        try:
+            ask("GET", "/status", headers={"X-Long": "x" * 1600})
+            return "a request longer than the board takes: answered", printed()
+        except (OSError, http.client.HTTPException):
+            pass
+        status, _, _, said = ask("GET", "/status")
+        if status != 200:
+            return f"after a request longer than the board takes: {status} {said}", printed()
+        for n in range(PAGE_CALLS):
+            status, _, _, said = ask("GET", "/status")
+            if status != 200 or said.get("setpoint") != 11500:
+                return f"calls one after another: call {n + 1} of {PAGE_CALLS}: {status} {said}", printed()
+        return None, printed()
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        return f"stopped: {error!r}", printed()
+    finally:
+        qemu.kill()
+        qemu.wait()
+
+
+def page_check(scratch):
+    """examples/page on lm3s6965evb, called by HTTP: None, or what is wrong."""
+    program = targets.Program("examples/page", PAGE, "main.zeno")
+    binary, said = built(program, scratch / "page", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
+        why, printed = page_run(binary, devices)
+        if why:
+            return f"{speed}: {why}; it printed:\n{printed}"
+    return None
+
+
 def http_check(scratch):
     """examples/http_get on lm3s6965evb, calling this computer: None, or
     what is wrong; False when the port is taken and the check is left out."""
@@ -2180,6 +2302,18 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the call out over HTTP of examples/http_get\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/page") and not user_network():
+        print("lm3s6965evb, the page: left out, because this QEMU has no user network (`-nic user`)")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/page"):
+        why = page_check(scratch)
+        if why is None:
+            print(f"lm3s6965evb, the page: examples/page answers this computer's HTTP through QEMU's user network: "
+                  f"its status as JSON, a change wanted and kept, a 400 that says why, a 422, a 404, a head in two segments, "
+                  f"a request longer than it takes refused "
+                  f"and {PAGE_CALLS} calls one after another, each closed by the board")
+        else:
+            failed_any = True
+            print("\n  FAILED the page of examples/page\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
     if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")

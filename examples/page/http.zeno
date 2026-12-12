@@ -1,0 +1,180 @@
+# What a board that serves a page needs of HTTP: the request read from
+# its bytes, and an answer made, its JSON written and read by `json`.
+# Every answer closes the call (`Connection: close`), and goes in one
+# segment: a longer one is a 500.
+#
+# A request is read from its bytes, and only a short line of it is ever
+# made text: a caller cannot fill the board's room for text.
+import json
+
+class Status {
+    name: str
+    voltage: int        # mV
+    setpoint: int       # mV
+    on: bool
+    warmth: float       # degrees C
+    late: int
+    last: list[int]     # the last readings, mV
+}
+
+# What a caller may ask for. A member it leaves out stays as it is.
+class Wanted {
+    setpoint: int or none
+    on: bool or none
+}
+
+class Problem {
+    error: str
+}
+
+# The most a request may be, head and body.
+let largest = 768
+
+let status = Status(name="bench \"A\"", voltage=11998, setpoint=12000, on=true, warmth=36.5, late=0, last=[11999, 11996, 11998])
+var asked = 0
+
+# Where the line that begins at `start` ends (its "\r\n"), or none.
+function line_end(bytes: list[u8], start: int) -> int or none {
+    var at = start
+    while at + 1 < len(bytes) {
+        if bytes[at] == 13 and bytes[at + 1] == 10 {
+            return at
+        }
+        at += 1
+    }
+    return none
+}
+
+# Where the head of the request ends (after its empty line), or none.
+function head_end(bytes: list[u8]) -> int or none {
+    var start = 0
+    var end = line_end(bytes, start)
+    while end is not none {
+        if end == start {
+            return end + 2
+        }
+        start = end + 2
+        end = line_end(bytes, start)
+    }
+    return none
+}
+
+# The bytes `start` to `end` as text, when they are no more than `most`
+# and are text; else "".
+function text_of(bytes: list[u8], start: int, end: int, most: int) -> str {
+    if end - start > most {
+        return ""
+    }
+    let text = str.from_bytes(bytes.slice(start, end))
+    if text is none {
+        return ""
+    }
+    return text
+}
+
+# The number after `Content-Length:` in the head that ends at `end`, or 0.
+function body_length(bytes: list[u8], end: int) -> int {
+    var start = 0
+    while start < end {
+        var ends = line_end(bytes, start)
+        if ends is none {
+            return 0
+        }
+        let parts = text_of(bytes, start, ends, 40).split(":")
+        if len(parts) == 2 and parts[0].lower() == "content-length" {
+            let digits = parts[1].strip()
+            if len(digits) > 0 and len(digits) < 7 {
+                try {
+                    return int(digits)
+                } except ValueError as error {
+                    return 0
+                }
+            }
+        }
+        start = ends + 2
+    }
+    return 0
+}
+
+# How many bytes the whole request is, once it has all come; none while
+# it has not.
+function whole(bytes: list[u8]) -> int or none {
+    let end = head_end(bytes)
+    if end is none or len(bytes) > largest {
+        return none
+    }
+    let all = end + body_length(bytes, end)
+    if len(bytes) < all {
+        return none
+    }
+    return all
+}
+
+# More than a request this board takes: the caller is told and forgotten.
+function wrong(bytes: list[u8]) -> bool {
+    return len(bytes) > largest
+}
+
+# The most an answer may be: one segment of TCP on Ethernet.
+let longest = 1460
+
+function written(status: str, body: str) -> list[u8] {
+    let text = f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {len(body.bytes())}\r\nConnection: close\r\n\r\n{body}"
+    return text.bytes()
+}
+
+function reply(status: str, body: str) -> list[u8] {
+    let bytes = written(status, body)
+    if len(bytes) > longest {
+        return written("500 Internal Server Error", json.write(Problem("the answer is longer than a segment")))
+    }
+    return bytes
+}
+
+function problem(status: str, what: str) -> list[u8] {
+    return reply(status, json.write(Problem(what)))
+}
+
+# The answer to one whole request.
+function answer(request: list[u8]) -> list[u8] {
+    asked += 1
+    var end = len(request)
+    let found = head_end(request)
+    if found is not none {
+        end = found
+    }
+    let ends = line_end(request, 0)
+    if ends is none {
+        return problem("400 Bad Request", "not a request")
+    }
+    let first = text_of(request, 0, ends, 256).split(" ")
+    if len(first) != 3 {
+        return problem("400 Bad Request", "not a request")
+    }
+    let method = first[0]
+    let path = first[1]
+    if method == "GET" and path == "/status" {
+        return reply("200 OK", json.write(status))
+    }
+    if method == "POST" and path == "/wanted" {
+        try {
+            let wanted = json.parse(text_of(request, end, len(request), largest), Wanted)
+            let setpoint = wanted.setpoint
+            if setpoint is not none {
+                if setpoint < 0 or setpoint > 20000 {
+                    return problem("422 Unprocessable Content", "the setpoint is 0 to 20000 mV")
+                }
+                status.setpoint = setpoint
+            }
+            let on = wanted.on
+            if on is not none {
+                status.on = on
+            }
+            return reply("200 OK", json.write(status))
+        } except ValueError as error {
+            # e.g. {"error":"`setpoint` of http.Wanted should be an int, and the JSON has text"}
+            return problem("400 Bad Request", error.message)
+        }
+    }
+    return problem("404 Not Found", "no such page")
+}

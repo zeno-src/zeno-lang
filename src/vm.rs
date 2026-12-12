@@ -1546,8 +1546,9 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
             // blink.zeno blinks for ever, as firmware does, and the
             // display's program waits for ever once it has drawn. The
             // panel's waits for its next key, the knob's for its next turn,
-            // the network's and the Modbus meter's on it for their next
-            // frame, and on a computer nothing presses, turns or sends one.
+            // the network's, the Modbus meter's, the DHCP client's, the HTTP
+            // caller's and the page's on it for their next frame, and on a
+            // computer nothing presses, turns or sends one.
             // The control loop and the drive print how many beats they
             // were late for, and on a computer that is the computer's, not
             // the program's.
@@ -1558,6 +1559,7 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
                 || path.ends_with("modbus_tcp/main.zeno")
                 || path.ends_with("dhcp/main.zeno")
                 || path.ends_with("http_get/main.zeno")
+                || path.ends_with("page/main.zeno")
                 || path.ends_with("loop/main.zeno")
                 || path.ends_with("drive/main.zeno")
             {

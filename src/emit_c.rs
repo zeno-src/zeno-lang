@@ -20735,6 +20735,51 @@ print(m)
     }
 
     #[test]
+    fn json_is_read_into_a_class_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-json-fit.zeno");
+        let printed = interpreted(source);
+        for line in [
+            "`level` of Reading should be a u8, and the JSON has 256\n",
+            "`gain` of Reading should be an f32, and the JSON has 1e39\n",
+            "`name` of Reading should be text, and the JSON has text with a zero in it\n",
+            "`mac` of Reading should be a list of 4, and the JSON has a list of 3\n",
+            "the JSON has no `count`, which Reading needs\n",
+            "the JSON is nested deeper than 32\n",
+        ] {
+            assert!(printed.contains(line), "{line}{printed}");
+        }
+        same_as_interpreter("json-fit", source);
+        // Through LLVM an f32 is held as the double it is, so an object
+        // with one is 8 bytes more there, and the two builds with no
+        // collector would not report alike: the `f32` is a `float` here.
+        no_collector_as_interpreter("json-fit", &source.replace("gain: f32 = 1.5", "gain: float = 1.5"));
+        // A program that reads no JSON has no piece for it.
+        let c = compile("print(1)\n").expect("compiles");
+        assert!(!c.contains("ZENO_JSON_READ") && !c.contains("ZENO_JSON_WRITE"), "a piece of its own");
+    }
+
+    #[test]
+    fn json_is_written_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-json-write.zeno");
+        let printed = interpreted(source);
+        assert!(printed.contains("refused: JSON has no way to write inf\n"), "{printed}");
+        assert!(printed.contains("\"gain\":1.5,"), "an f32 is written: {printed}");
+        same_as_interpreter("json-write", source);
+        // With no collector an error of the program's own making cannot
+        // be caught, so the infinities are left out there.
+        let start = source.find("    s.voltage = 1e308").expect("the infinities");
+        let end = source.rfind("}\nmain()").expect("the end of main");
+        let plain = format!("{}{}", &source[..start], &source[end..])
+            .replace("function main() raises OverflowError {", "function main() {")
+            .replace("gain: f32 = 1.5", "gain: float = 1.5");
+        no_collector_as_interpreter("json-write", &plain);
+        // What JSON has no way to be is refused by the build, as `zeno
+        // run` says it when the line runs.
+        let quantity = compile("import json\nclass Motor {\n    speed: rpm\n}\nprint(json.write(Motor(5 rpm)))\n").unwrap_err();
+        assert!(quantity.contains("JSON has no units, and `speed` of Motor is a quantity in rpm"), "{quantity}");
+    }
+
+    #[test]
     fn a_list_repeated_with_a_star_is_the_same_in_every_build() {
         same_as_interpreter("repeat", include_str!("../tools/targets/edge-repeat.zeno"));
         no_collector_as_interpreter(

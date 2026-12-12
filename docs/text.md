@@ -6,6 +6,9 @@ A build with no collector used to refuse this line:
 let line = f"channel {channel}"
 ```
 
+(An f-string writes a brace of its own as two: `f"{{\"setpoint\": {n}}}"`
+is `{"setpoint": 5}` when `n` is 5, in every build.)
+
 Text built while the program runs lived for one statement and was gone.
 It could be printed, and that was all. Now it can be kept: in a variable,
 in a field, in a list. A function can return it and a function can be

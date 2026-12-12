@@ -548,8 +548,11 @@ what \verb|json.parse| gives has no type it knows. Everything can be
 asked of it, and a mistake is found when the line runs. Say the type
 where a value leaves the JSON, as \verb|let limit: int| does above,
 and the rest of the program is checked as usual. For the same reason
-\verb|json.parse| is refused in strict mode and in a build: JSON is for
-\verb|zeno run| and for a web page.
+\verb|json.parse(text)| is refused in strict mode and in a build.
+There, give it a class: \verb|json.parse(text, Settings)| reads the
+text into a new \verb|Settings|, each field held to its type, a member
+the text leaves out given the field's default, and raises a
+\verb|ValueError| that says which member does not fit and why.
 
 \verb|json.write| takes the same values, and objects, which it writes
 field by field in the order the class declares them. That is how a

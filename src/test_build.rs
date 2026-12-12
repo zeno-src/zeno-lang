@@ -887,6 +887,12 @@ test "a list of lists written out" {
                                     assert xs.cut(2) == []\n    assert xs.cut(0) == [1, 4] and xs == []\n}\n".to_string(),
                 "ZENO_BYTES_CUT" => "test \"cut\" {\n    var xs: list[u8] = [1, 2, 3, 4]\n    assert xs.cut(0, 2) == [1, 2]\n    \
                                      assert xs == [3, 4]\n}\n".to_string(),
+                "ZENO_JSON_READ" => "import json\nclass W {\n    on: bool or none\n    n: int = 2\n}\ntest \"read\" {\n    \
+                                     let w = json.parse(\"{\\\"on\\\": true}\", W)\n    assert w.n == 2 and w.on is not none\n    \
+                                     assert raises ValueError {\n        let v = json.parse(\"{\\\"n\\\": \\\"x\\\"}\", W)\n    }\n}\n".to_string(),
+                "ZENO_JSON_WRITE" => "import json\nclass P {\n    x: int\n    name: str = \"a\"\n}\ntest \"write\" {\n    \
+                                      assert json.write(P(1)) == \"{\\\"x\\\":1,\\\"name\\\":\\\"a\\\"}\"\n    \
+                                      assert json.write([1.5, 2.0]) == \"[1.5,2.0]\"\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

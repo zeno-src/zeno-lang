@@ -16,16 +16,25 @@ python3 tools/board.py --only examples/modbus_tcp --board lm3s6965evb    # on QE
 
 | file | what it is |
 |---|---|
-| `zeno.package` | `needs net in "../net"`: the frames and the Ethernet of `examples/net` |
-| `tcp.zeno` | a TCP that waits to be called: two callers in a table; the header, `net.Tcp`, and its check, `net.tcp_check`, come from `examples/net` |
+| `zeno.package` | `needs net in "../net"`: the frames, the Ethernet and the TCP of `examples/net` |
 | `modbus.zeno` | the seven bytes of header (MBAP), the registers, the answers and the refusals |
-| `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `tcp` |
+| `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `net.serve`, the TCP, given Modbus's `whole`, `answer` and `wrong` |
 | `tests.zeno` | segments on a computer, written out in hexadecimal |
 
 `examples/net` is a package (its `zeno.package` says `package net`), so
-nothing of it is copied: `import net` is its `net.zeno`, and `import
+nothing of it is copied: `import net` is its `net.zeno`, `import
 net.mac` its `mac.zeno`, written `net.mac.receive()` where it is used
-([`using-packages.md`](using-packages.md)).
+([`using-packages.md`](using-packages.md)), and `import net.serve` its
+`serve.zeno`, a TCP that waits to be called: two callers in a table.
+
+Until 0.36 the TCP was this example's own `tcp.zeno`, which called
+`modbus` by name. It moved to `examples/net` so that another protocol
+can be served by it ([`page.md`](page.md)): `arrive` is given three
+functions, and whether the board closes after an answer.
+
+```zeno
+back = net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
+```
 
 ## Bytes that come as a stream
 
@@ -35,14 +44,14 @@ whole request is there, and then the request is taken off the front:
 
 ```zeno
 callers[who].waiting.extend(frame.slice(data_at, end))
-var size = modbus.whole(callers[who].waiting)
+var size = whole(callers[who].waiting)
 while size is not none {
-    back.extend(modbus.answer(callers[who].waiting.cut(0, size)))
-    size = modbus.whole(callers[who].waiting)
+    back.extend(answer(callers[who].waiting.cut(0, size)))
+    size = whole(callers[who].waiting)
 }
 ```
 
-`callers` is a `let` at the top of `tcp.zeno`, so with no collector a
+`callers` is a `let` at the top of `serve.zeno`, so with no collector a
 function changes the lists in it where they are and gives none of them
 a new one. `extend` adds to the field of an item of it, and `cut` takes
 the request off the front ([`library.md`](library.md)).

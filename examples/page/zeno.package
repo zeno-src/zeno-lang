@@ -1,0 +1,5 @@
+# A board that serves its readings as JSON over HTTP, on the board of
+# examples/net, whose frames, Ethernet and TCP it takes as a package.
+package page
+
+needs net in "../net"

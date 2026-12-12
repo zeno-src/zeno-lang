@@ -1,4 +1,4 @@
-import tcp
+import net.serve
 import net
 import modbus
 
@@ -25,13 +25,13 @@ function frame(text: str) -> list[u8] raises ValueError {
 }
 
 function came(text: str) -> str raises ValueError {
-    return hex(tcp.arrive(frame(text), my_mac, my_ip, 502))
+    return hex(net.serve.arrive(frame(text), my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false))
 }
 
 # What a tick has to send again, each frame after the other.
 function again() -> str {
     var text = ""
-    for frame in tcp.tick(my_mac, my_ip, 502) {
+    for frame in net.serve.tick(my_mac, my_ip, 502) {
         text += hex(frame)
     }
     return text
@@ -79,8 +79,8 @@ test "one caller, from its opening to its close" {
 # Whether the answer to `request`, from a caller that has just opened
 # with `opening`, is a reset.
 function reset_by(opening: str, request: str) -> bool raises ValueError {
-    let opened = tcp.arrive(frame(opening), my_mac, my_ip, 502)
-    let answer = tcp.arrive(frame(request), my_mac, my_ip, 502)
+    let opened = net.serve.arrive(frame(opening), my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
+    let answer = net.serve.arrive(frame(request), my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
     if opened is none or answer is none {
         return false
     }
@@ -95,14 +95,14 @@ test "a length no request has resets the caller" {
     assert reset_by("02000000000152540012aa01080045000028123440004006108c0a0002020a00020f9c4c01f6000003e8000000005002faf0fab60000", "02000000000152540012aa0108004500002f12344000400610850a0002020a00020f9c4c01f6000003e9000000005008faf0f8a000000009000000ff01")
     assert reset_by("02000000000152540012aa01080045000028123440004006108c0a0002020a00020f9c4d01f6000003e8000000005002faf0fab50000", "02000000000152540012aa0108004500002f12344000400610850a0002020a00020f9c4d01f6000003e9000000005008faf0f99e000000090000ffff01")
     # each is forgotten
-    assert tcp.known([10, 0, 2, 2], u16(40010)) is none
-    assert tcp.known([10, 0, 2, 2], u16(40013)) is none
+    assert net.serve.known([10, 0, 2, 2], u16(40010)) is none
+    assert net.serve.known([10, 0, 2, 2], u16(40013)) is none
     # 2 and 254 are lengths a request may have: the rest waits
     assert not reset_by("02000000000152540012aa01080045000028123440004006108c0a0002020a00020f9c5401f6000003e8000000005002faf0faae0000", "02000000000152540012aa0108004500002f12344000400610850a0002020a00020f9c5401f6000003e9000000005008faf0f995000000090000000201")
     assert not reset_by("02000000000152540012aa01080045000028123440004006108c0a0002020a00020f9c5501f6000003e8000000005002faf0faad0000", "02000000000152540012aa0108004500002f12344000400610850a0002020a00020f9c5501f6000003e9000000005008faf0f89800000009000000fe01")
-    assert tcp.known([10, 0, 2, 2], u16(40021)) is not none
+    assert net.serve.known([10, 0, 2, 2], u16(40021)) is not none
     # the two callers close
     assert came("02000000000152540012aa01080045000028123440004006108c0a0002020a00020f9c5401f6000003f0000000005004faf0faa40000") == "none"
     assert came("02000000000152540012aa01080045000028123440004006108c0a0002020a00020f9c5501f6000003f0000000005004faf0faa30000") == "none"
-    assert tcp.known([10, 0, 2, 2], u16(40020)) is none
+    assert net.serve.known([10, 0, 2, 2], u16(40020)) is none
 }

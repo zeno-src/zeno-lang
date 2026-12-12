@@ -1,0 +1,192 @@
+import http
+import json
+import net
+import net.serve
+
+let board_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+let board_ip: list[u8, 4] = [10, 0, 2, 15]
+let caller_mac: list[u8, 6] = [0x52, 0x54, 0x00, 0x12, 0xaa, 0x01]
+let caller_ip: list[u8, 4] = [10, 0, 2, 2]
+
+function text_of(bytes: list[u8]) -> str {
+    let text = str.from_bytes(bytes)
+    if text is none {
+        return ""
+    }
+    return text
+}
+
+# The body of an answer.
+function body(answer: list[u8]) -> str {
+    let text = text_of(answer)
+    let at = text.find("\r\n\r\n")
+    if at is none {
+        return ""
+    }
+    return text.slice(at + 4)
+}
+
+function many(count: int) -> str {
+    var text = ""
+    for n in range(0, count) {
+        text += "x"
+    }
+    return text
+}
+
+function asked(request: str) -> str {
+    return text_of(http.answer(request.bytes()))
+}
+
+function posted(json_text: str) -> str {
+    return asked(f"POST /wanted HTTP/1.1\r\nContent-Length: {len(json_text.bytes())}\r\n\r\n{json_text}")
+}
+
+test "the answers" {
+    let status = asked("GET /status HTTP/1.1\r\nHost: board\r\n\r\n")
+    assert status.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+    assert status.find("\r\nConnection: close\r\n") is not none
+    assert body(status.bytes()) == "{\"name\":\"bench \\\"A\\\"\",\"voltage\":11998,\"setpoint\":12000,\"on\":true,\"warmth\":36.5,\"late\":0,\"last\":[11999,11996,11998]}"
+    # a change wanted is kept, a member the class has not is passed over
+    assert posted("{\"setpoint\": 11500, \"colour\": \"red\"}").starts_with("HTTP/1.1 200 OK")
+    assert http.status.setpoint == 11500
+    assert posted("{\"on\": false}").starts_with("HTTP/1.1 200 OK")
+    assert http.status.setpoint == 11500 and not http.status.on
+    # what cannot be read is a 400 that says why
+    let wrong = posted("{\"setpoint\": \"x\"}")
+    assert wrong.starts_with("HTTP/1.1 400 Bad Request")
+    assert body(wrong.bytes()) == "{\"error\":\"`setpoint` of http.Wanted should be an int, and the JSON has text\"}"
+    assert body(posted("hello").bytes()) == "{\"error\":\"this text is not JSON: `hello`\"}"
+    assert posted("{\"setpoint\": 99500}").starts_with("HTTP/1.1 422 ")
+    assert http.status.setpoint == 11500
+    assert asked("GET /nothing HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found")
+    assert asked("hello\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request")
+    # an answer longer than a segment is a 500
+    assert text_of(http.reply("200 OK", many(1400))).starts_with("HTTP/1.1 500 ")
+    assert len(http.reply("200 OK", many(1300))) <= http.longest
+}
+
+test "a whole request" {
+    assert http.whole("GET /status HTTP/1.1\r\n".bytes()) is none
+    assert http.whole("GET /status HTTP/1.1\r\n\r\n".bytes()) == 24
+    assert http.whole("POST /wanted HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}".bytes()) is none
+    assert http.whole("POST /wanted HTTP/1.1\r\nContent-Length: 4\r\n\r\n{ }\nGET".bytes()) == 48
+    assert not http.wrong([0] * 768)
+    assert http.wrong([0] * 769)
+    # a long line in the head is read, and passed over
+    let long = f"GET /status HTTP/1.1\r\nX-Long: {many(600)}\r\n\r\n".bytes()
+    assert http.whole(long) == len(long)
+    assert text_of(http.answer(long)).starts_with("HTTP/1.1 200 OK")
+    # a request longer than the board takes is never whole, and wrong
+    let longer = f"GET /status HTTP/1.1\r\nX-Long: {many(800)}\r\n\r\n".bytes()
+    assert http.whole(longer) is none and http.wrong(longer)
+}
+
+# A segment from the caller, port `port` of 10.0.2.2, to port 80.
+function from_caller(port: u16, sequence: int, acknowledged: int, syn: bool, fin: bool, data: list[u8]) -> list[u8] {
+    var inside = net.Tcp(source=port, target=80, sequence=u32(sequence), acknowledged=u32(acknowledged), header_words=5, spare=0,
+        less=false, echo=false, urgent_set=false, ack=not syn, push=len(data) > 0, reset=false, syn=syn, fin=fin,
+        window=64000, checksum=0, urgent=0).bytes()
+    inside.extend(data)
+    let sum = net.tcp_check(caller_ip, board_ip, inside, 0, len(inside))
+    inside[16] = u8(int(sum) >> 8)
+    inside[17] = u8(int(sum) & 0xFF)
+    return net.packet(board_mac, caller_mac, caller_ip, board_ip, net.tcp_protocol, inside)
+}
+
+# What the board sent: its flags, what it acknowledges, and whether an
+# answer came with it, with the number of its first byte kept in `seen`
+# and how many bytes of answer in `seen_bytes`.
+var seen = 0
+var seen_bytes = 0
+
+function said(frame: list[u8] or none) -> str {
+    if frame is none {
+        return "nothing"
+    }
+    let tcp = net.Tcp.from_bytes(frame, at=net.Ethernet.size + net.Ip.size)
+    if tcp is none {
+        return "not TCP"
+    }
+    seen = int(tcp.sequence)
+    var flags = ""
+    if tcp.syn {
+        flags += "syn "
+    }
+    if tcp.fin {
+        flags += "fin "
+    }
+    if tcp.reset {
+        flags += "reset "
+    }
+    seen_bytes = len(frame) - net.Ethernet.size - net.Ip.size - 4 * int(tcp.header_words)
+    if seen_bytes > 0 {
+        return f"{flags}acknowledging {int(tcp.acknowledged)}, with the answer"
+    }
+    return f"{flags}acknowledging {int(tcp.acknowledged)}"
+}
+
+function came(frame: list[u8]) -> str {
+    return said(net.serve.arrive(frame, board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true))
+}
+
+# What ticks send, until one sends something or `count` have.
+function ticks(count: int) -> str {
+    for n in range(0, count) {
+        let again = net.serve.tick(board_mac, board_ip, 80)
+        if len(again) > 0 {
+            return f"after {n + 1}: {said(again[0])}"
+        }
+    }
+    return "nothing"
+}
+
+let request = "GET /status HTTP/1.1\r\n\r\n".bytes()
+
+# A caller on `port` opens and asks: what the board said to each of its
+# three segments. `after` is then the number of the board's next byte.
+var after = 0
+
+function open_and_ask(port: u16) -> str {
+    let opening = came(from_caller(port, 1000, 0, true, false, []))
+    let first = seen + 1
+    let acknowledged = came(from_caller(port, 1001, first, false, false, []))
+    let answered = came(from_caller(port, 1001, first, false, false, request))
+    after = seen + seen_bytes + 1
+    return f"{opening}; {acknowledged}; {answered}; {seen - first}"
+}
+
+let opened = "syn acknowledging 1001; nothing; fin acknowledging 1025, with the answer; 0"
+
+test "the board closes with its answer, and forgets the caller once both closes are taken" {
+    assert open_and_ask(u16(40100)) == opened
+    # the caller takes the answer and the close, then closes too
+    assert came(from_caller(u16(40100), 1025, after, false, false, [])) == "nothing"
+    assert net.serve.known(caller_ip, u16(40100)) is not none
+    assert came(from_caller(u16(40100), 1025, after, false, true, [])) == "acknowledging 1026"
+    assert net.serve.known(caller_ip, u16(40100)) is none
+}
+
+test "a close of the caller's that crosses a lost answer gets the answer again" {
+    assert open_and_ask(u16(40101)) == opened
+    # the answer and the board's close were lost: the caller closes
+    # having had neither, and is answered with both again
+    assert came(from_caller(u16(40101), 1025, after - seen_bytes - 1, false, true, [])) == "fin acknowledging 1026, with the answer"
+    assert seen == after - seen_bytes - 1
+    assert net.serve.known(caller_ip, u16(40101)) is not none
+    # and again a second later, until the caller takes them
+    assert ticks(5) == "after 5: fin acknowledging 1026, with the answer"
+    assert came(from_caller(u16(40101), 1026, after, false, false, [])) == "nothing"
+    assert net.serve.known(caller_ip, u16(40101)) is none
+}
+
+test "a close of the board's that was taken is not sent again" {
+    assert open_and_ask(u16(40102)) == opened
+    assert came(from_caller(u16(40102), 1025, after, false, false, [])) == "nothing"
+    # nothing goes again while the caller's close is awaited, and then
+    # the caller is reset and forgotten
+    assert ticks(44) == "nothing"
+    assert net.serve.known(caller_ip, u16(40102)) is not none
+    assert ticks(1) == "after 1: reset acknowledging 1025"
+    assert net.serve.known(caller_ip, u16(40102)) is none
+}

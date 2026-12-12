@@ -1,0 +1,45 @@
+# A supply on a network that says how it is: its readings as JSON over
+# HTTP on port 80 at 10.0.2.15, with ARP and ping, on the board of
+# examples/net. `GET /status` reads them; `POST /wanted` with
+# `{"setpoint": 11500}` or `{"on": false}` changes them.
+#
+#     zeno build --board boards/lm3s6965evb examples/page/main.zeno
+#     python3 tools/board.py --only examples/page     (on QEMU, called by HTTP)
+#     zeno test examples/page                         (requests and segments by hand)
+import net.mac
+import net
+import net.serve
+import http
+import time
+
+let my_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+let my_ip: list[u8, 4] = [10, 0, 2, 15]
+
+net.mac.open(my_mac)
+print("ready")
+var ticked = time.now()
+var looked = time.now()
+while true {
+    let frame = net.mac.receive()
+    if frame is not none {
+        var back = net.answer(frame, my_mac, my_ip)
+        if back is none {
+            back = net.serve.arrive(frame, my_mac, my_ip, 80, http.whole, http.answer, http.wrong, true)
+        }
+        if back is not none {
+            net.mac.send(back)
+        }
+    }
+    if time.now() - looked >= 200 ms {
+        looked = looked + 200 ms
+        for again in net.serve.tick(my_mac, my_ip, 80) {
+            net.mac.send(again)
+        }
+    }
+    if time.now() - ticked >= 1000 ms {
+        ticked = ticked + 1000 ms
+        http.status.voltage = http.status.setpoint - 2 + http.asked % 3
+        http.status.last.pop(0)
+        http.status.last.append(http.status.voltage)
+    }
+}

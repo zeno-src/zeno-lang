@@ -26259,3 +26259,201 @@ build by its duties only (`targets.KEEPS_A_BEAT`).
   modelled, so `analog_pin` for this board cannot be tried the plain
   way. PWM and QEI are not modelled at all.
 - `time.now()` as a whole number for programs (73.7).
+
+## 97. JSON in every build, read into a class
+
+Part Z, [`plan-json.md`](plan-json.md) ("Ruled", 2026-12-12), from the
+builder's answers in `answers-part-z.md`. Version 0.36.0. Found by a
+board that serves its readings as JSON over HTTP, written on 0.35.0:
+TCP, the requests and the answers were there, but a build had no
+`json`, so the trial wrote its JSON by f-string and read `{"setpoint":
+11500}` by hand. The example is `examples/page/`.
+
+### 97.1 `json.parse(text, Class)`, rewritten before any engine
+
+The second argument is a class's name, written there; the checker
+looks at it before checking it as a value, so no new kind of
+expression is needed (a class's name is its constructor as a value
+today). `let make = Wanted` then `json.parse(text, make)` is refused:
+"the second argument of `json.parse` is the name of a class, written
+there, as in `json.parse(text, Settings)`". The checker works out the
+shape of what is read (`src/json_fit.rs`: each class met, each field
+and its type) and writes the call as `json..fit(text, reader, SHAPE,
+Wanted, ...)`, a hidden built-in, as `int..base` is (92.6). Every
+message of the new form comes from the first check of the tree as
+written (79.4).
+
+- **The interpreter, the VM, C and LLVM** call `reader`: functions
+  written in Zeno and added to the program, one for each class, over
+  built-ins that each read a piece of the text (`json..scan`,
+  `json..member`, `json..int` and the rest). So what they do is one
+  program. In C those built-ins are the piece `ZENO_JSON_READ`.
+- **The thirteen targets** hold a class as a value at run time and
+  know no field's type: `lower.rs` leaves the reader out for them, and
+  each runtime has one function that parses the text with its own
+  reader and fits what it got to SHAPE, a line of words. No emitter
+  changed. All thirteen give the lines `zeno run` gives for the 73
+  texts of `tools/targets/edge-json-fit.zeno`, dart and kotlin too.
+
+**Two passes, everywhere.** The runtimes that parse first say "this
+text is not JSON" for `{"setpoint": "x", oops`; a reader that fitted
+as it went would say "should be an int". So the reader goes over the
+text once to see that it is JSON (depth counted, nothing kept), and
+then fits it. In the fitting each field is held to the LAST member of
+its name that is not `null`, and the fields are fitted in the order the
+class declares them, in every runtime, so the first mistake told is
+the same everywhere. A member's name is compared as the text it stands
+for (`"setpoint"` is `setpoint`).
+
+### 97.2 What fits
+
+- A member that is there is held to the field's type; `null` counts
+  as not there (18.4).
+- Not there: the field's default, worked out afresh for each object as
+  the constructor does (two objects read get two lists); else `none`
+  for `T or none`; else "the JSON has no `name`, which Reading needs".
+- A member the class has no field for is passed over.
+- `int` takes a whole number (the reader's rule: finite, whole, below
+  9e15 in size); a sized number one in its range; `float` any number;
+  `f32` any up to its largest, rounded as `f32(x)` rounds, and past it
+  the same pattern as the `u8`'s, with no tail (`` `gain` of Loop
+  should be an f32, and the JSON has 1e300 ``).
+- `list[T]`, `list[T, N]` (exactly N; items numbers, bools or text),
+  `dict[str, T]`, another class: item by item.
+
+The words, ruled: "X should be W, and the JSON has K", where K is
+`text`, `a list`, `an object`, `null`, `true`, `false`, or the number as
+Zeno prints it; nothing from outside is quoted back but in "this text
+is not JSON", which cuts it at 30 as before. "a Wanted is read from an
+object, and the JSON is a list". A class of another module is named as
+the checker names it (`http.Wanted`).
+
+### 97.3 No more than 32 open at once
+
+Counted in the reader, at each bracket, in every runtime: the object
+at the top is level 1, and the 33rd `[` or `{` open at once is refused
+there, as a mistake met at that place ("the JSON is nested deeper than
+32"). In the reader, not in a walk of the value after it, so that a
+deep text is never read whole and a runtime whose reader recurses is
+never taken deep by a text from outside. Members passed over are
+counted too. `json.parse(text)` alone is given no limit, as before (a
+row).
+
+### 97.4 A zero in text
+
+A `str` of C cannot hold a zero byte (the reason `char(0)` is refused),
+and run, js, py and go kept one. Ruled: `json.parse(text, Class)`
+refuses a zero (`\u0000`) in any text it TAKES, in every runtime alike:
+a `str` field, a `str` item of a list, the name and the value of a
+member of a `dict[str, T]`: "`name` of Reading should be text, and the
+JSON has text with a zero in it", "a name in `limits` of Reading
+should be text, ...". Text passed over may hold one, and so may the
+name of a member the class has no field for. Cutting the text at the
+zero would be what `char(0)` is refused for.
+
+### 97.5 Which classes are read
+
+A plain class, an `owned class` (the object is new and belongs where
+it is put, as a constructor's), a `packed class` (its fields as any of
+their types). Refused, naming the field and its class: a field whose
+type is not known before the program runs; a quantity; a `table`, a
+function, an enum, a thing of the board, an interface; a `dict` whose
+keys are not `str` (written by `json.write` with its keys as text, and
+not read back: a row); a list of a fixed length of anything but
+numbers, bools or text. A class that `is Resource` ("its `release`
+would run for something nobody took"), another file's class with a
+private field, a generic class.
+
+### 97.6 `raises`, firmware, `--minimal`, no collector
+
+`json.parse(text, Class)` raises `ValueError` as a value, as
+`int(text)` does: the checker asks `raises ValueError` or a `try` of
+the function around it, and a firmware or no-collector build can catch
+it, since the text comes from outside (6.9). `--minimal` keeps every
+check of the reader: the text comes from outside and must not be
+undefined. With no collector a text refused half way leaves 0 blocks:
+`fit.zeno` reads its 73 texts under `--no-collector --memory` with 0
+blocks left.
+
+### 97.7 `json.write` in every build
+
+C and LLVM write JSON by a function the compiler makes for each type
+written (`zeno_jw_K`), over the piece `ZENO_JSON_WRITE`. Each goes over
+the value twice: first it counts the bytes, then it takes a text of
+that length once and writes into it. No text grows, so the text room
+holds the text once. A type JSON has no way to be is refused by the
+build, with `zeno run`'s words and the field named: "JSON has no
+units, and `speed` of Motor is a quantity in rpm. ...". An `f32` is
+written as `print` shows it, in every runtime (before, `zeno run`
+refused it). An infinity or a NaN is a mistake of the program, as
+`int(x)` of one is: no `raises` is asked, `zeno run` and an ordinary
+build raise `ValueError`, a firmware build stops; `page.md` says that
+a board that may hold a NaN asks before it writes.
+
+**Flash on `lm3s6965evb`**, measured with `arm-none-eabi-size`:
+`json.write` of the trial's `Status` (seven fields: a str, four
+numbers, a bool, a list of ints), printed, adds 1,856 bytes to the same
+program printing four of its fields. `json.parse(text, Wanted)` (two
+fields `or none`) in a function that raises, against the same function
+calling `int(text)`, adds 9,912 bytes: the reader's two passes and
+messages, the reading of a number of any form, and the arithmetic of
+`double` the chip does in software. `examples/page/main.zeno` is about
+50 KB of flash in all.
+
+### 97.8 The TCP that waits moves to `examples/net`
+
+`examples/modbus_tcp/tcp.zeno` began `import modbus` and called
+`modbus.whole`, `modbus.answer`, `modbus.wrong`. It is
+`examples/net/serve.zeno` (`import net.serve`), and `arrive` is given
+the three functions and `closes: bool`. With `closes` the answer goes
+with the board's close, and the caller is `closing` until both closes
+are taken. Two mends, ruled from the builder's reading:
+
+1. A close of the caller's in `closing` is acknowledged and kept
+   (`ended`); the place is freed only when the board's close is taken
+   too. Before, it was freed at once, so an answer lost when the two
+   closes crossed was gone for good. Until then the answer and the
+   board's close go again, with the acknowledgement and on each tick.
+2. Once the board's close is taken, `tick` sends nothing again; it
+   waits for the caller's close as long as eight tries take, then
+   resets. Before, a bare close went again every second, eight times.
+
+Each has a test of segments made by hand in
+`examples/page/tests.zeno`. Two things are said in `page.md` and kept:
+a caller that closes first gets the answer with the board's close and
+is forgotten at once (lost, it is gone); there is no TIME_WAIT.
+`examples/modbus_tcp` says `false`, and its tests and its board check
+are as they were.
+
+### 97.9 `examples/page/`
+
+`http.zeno` (the request from its bytes; `Status`, `Wanted`,
+`Problem`), `main.zeno`, `tests.zeno`, `zeno.package` (`needs net in
+"../net"`). Found while checking it on QEMU: the trial's `whole` made
+the whole head text, so a head longer than the board's room for text
+(1,024 bytes) stopped the board. Only a short line is made text now
+(the first line, at most 256 bytes; a `Content-Length` line, at most
+40), and a request is at most 768 bytes, head and body: longer, and
+the caller is reset. An answer is one segment: `reply` makes one of
+more than 1,460 bytes a 500. `tools/board.py` "the page" calls it with
+Python's `http.client` (the status; a change kept; a member passed
+over; the 400 whose body is "`setpoint` of http.Wanted should be an
+int, and the JSON has text"; 422; 404; a head in two segments; a
+request too long refused and the next answered; 200 calls), as fast as
+QEMU goes and at the chip's speed. `main.zeno` never ends: left out by
+name of `tools/release-check.sh`, `vm.rs` and `repl.rs`.
+
+### 97.10 Rows kept
+
+- An enum in JSON, both ways, by its case's name.
+- A list or a number at the top (`json.parse(text, list[int])`).
+- A generic class as the second argument.
+- An int past the reader's whole numbers (a `u64` serial number).
+- Where in the text the mistake is; a path in the message.
+- `json.write` with line breaks.
+- `json.parse(text)` alone with a limit of depth.
+- A dict whose keys are not `str`, read back.
+- An HTML page from the board: an answer of more than one segment, a
+  page kept in flash as a `table[u8]`.
+- `\u` in a text of Zeno ("unknown escape").
+- A caller that closes first, and TIME_WAIT (97.8).

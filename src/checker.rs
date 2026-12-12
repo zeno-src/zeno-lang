@@ -16030,6 +16030,23 @@ try {
         assert_eq!(error("print(int(\"1\", base = \"16\"))\n"), "the base of `int` should be int, but this is str");
     }
 
+    #[test]
+    fn json_is_read_into_a_class_named_there() {
+        ok("import json\nclass W {\n    on: bool or none\n    n: int = 2\n}\nfunction f(t: str) -> W raises ValueError {\n    return json.parse(t, W)\n}\nprint(f(\"{}\").n)\n");
+        let start = "import json\nclass Motor {\n    speed: rpm\n}\nclass Table {\n    keys: dict[int, str]\n}\nclass W {\n    on: bool\n}\n";
+        for (line, said) in [
+            ("let make = W\nlet w = json.parse(\"{}\", make)", "the second argument of `json.parse` is the name of a class, written there, as in `json.parse(text, Settings)`"),
+            ("let m = json.parse(\"{}\", Motor)", "`speed` of Motor is a quantity in rpm, which JSON cannot fill"),
+            ("let t = json.parse(\"{}\", Table)", "`keys` of Table is a `dict[int, str]`, and JSON fills a dict only when its keys are `str`"),
+        ] {
+            assert_eq!(errors(&format!("{start}{line}\n")).first().map(String::as_str), Some(said), "{line}");
+        }
+        assert_eq!(
+            resource_errors("import json\nfunction f() raises ValueError {\n    let h = json.parse(\"{}\", Held)\n}\n").first().map(String::as_str),
+            Some("`Held` is a `Resource`, which is not read from JSON: its `release` would run for something nobody took")
+        );
+    }
+
     /// The messages the checker gives for a program.
     fn errors(source: &str) -> Vec<String> {
         check(source, false)

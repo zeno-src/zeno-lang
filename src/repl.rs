@@ -363,6 +363,16 @@ impl Repl {
         self.ran.extend(files);
         self.imported.extend(given);
         self.made.extend(own);
+        // The readers of JSON (97.1) name their classes, which this entry
+        // may declare: they are declared with its statements, as in a file.
+        let (readers, made): (Vec<Stmt>, Vec<Stmt>) =
+            made.into_iter().partition(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name.starts_with("json..")));
+        for statement in &readers {
+            if let StmtKind::Function(function) = &statement.kind {
+                self.made.insert((function.name.clone(), statement.span.line, statement.span.col));
+            }
+        }
+        let statements: Vec<Stmt> = readers.into_iter().chain(statements).collect();
         if !made.is_empty() {
             for statement in &made {
                 if let StmtKind::Function(function) = &statement.kind {
@@ -1028,8 +1038,8 @@ print(\"still\")
                 || path.with_extension("stdin").exists()
                 || path.with_extension("args").exists()
                 // A board's loop, which never ends (`blink.zeno`), and the
-                // panel's, the knob's, and the network's, Modbus's, DHCP's and the HTTP caller's
-                // on it, which wait for the next key, turn or frame. The
+                // panel's, the knob's, and the network's, Modbus's, DHCP's, the HTTP caller's
+                // and the page's on it, which wait for the next key, turn or frame. The
                 // control loop and the drive print how many beats this
                 // computer was late for, which is the computer's and not
                 // the program's.
@@ -1040,6 +1050,7 @@ print(\"still\")
                 || path.ends_with("modbus_tcp/main.zeno")
                 || path.ends_with("dhcp/main.zeno")
                 || path.ends_with("http_get/main.zeno")
+                || path.ends_with("page/main.zeno")
                 || path.ends_with("loop/main.zeno")
                 || path.ends_with("drive/main.zeno");
             let Some(entries) = entries_of(&source) else { continue };
