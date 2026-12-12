@@ -5986,13 +5986,16 @@ static int64_t zeno_ticker(double period, int line, int col) {
     /* The nearest whole microsecond, a half going up, and at least one;
      * a period of 2^62 microseconds or more is held there and never
      * ticks. Cut first, then the part left is looked at: adding a half
-     * before the cut would round a large odd number up. */
+     * before the cut would round a large odd number up. Below one
+     * microsecond nothing is cut: a minimal build lets a period below
+     * zero come here, and C does not say what a cut of one gives. */
     double us = period * 1000.0;
     uint64_t every = 4611686018427387904u;
-    if (us < 4611686018427387904.0) {
+    if (us < 1.0) {
+        every = 1;
+    } else if (us < 4611686018427387904.0) {
         every = (uint64_t)us;
         if (us - (double)every >= 0.5) every++;
-        if (every == 0) every = 1;
     }
     zeno_ticker_every[ticker] = every;
     zeno_ticker_due[ticker] = zeno_board_micros() + every;

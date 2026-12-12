@@ -9,8 +9,8 @@
 # converter stands in for it: 24 V in, a first-order output that moves
 # 1/128 of the way to where the duty sends it at each pass. Every 10,000
 # ticks, a second, it prints the voltage and how many ticks came while
-# the work of a pass was still going on: on a board, none. A real converter runs for ever;
-# this one stops after three lines.
+# the work of a pass was still going on: on a board, none. A real
+# converter runs for ever; this one stops after three lines.
 from board import ticker
 import regulator
 

@@ -81,6 +81,9 @@ def load_targets():
     return module
 
 
+TARGETS = load_targets()
+
+
 def build_and_run(program, words, place):
     """Build the program in a fresh copy of its folder and run what was
     built: (what `zeno build` said if it refused, what the program did,
@@ -132,6 +135,9 @@ def compare(job):
                             + (debug[0] or plain[0] or b"").decode(errors="replace")[:300])
     else:
         for what, a, b in zip(("ended with", "printed", "said on the error stream"), plain[1], debug[1]):
+            if what == "printed":
+                # examples/loop's count of late beats is the computer's.
+                a, b = (TARGETS.printed(program, x.decode(errors="replace")) for x in (a, b))
             if a != b:
                 problems.append(f"{what} something else")
         if not re.search(r'#line \d+ "[^"]*\.zeno"', debug[2]):
@@ -147,7 +153,7 @@ def builds(only, jobs):
     """The first half. True if every program agreed."""
     with tempfile.TemporaryDirectory(prefix="zeno-debug-") as folder:
         scratch = Path(folder)
-        found = [p for p in load_targets().programs(scratch)
+        found = [p for p in TARGETS.programs(scratch)
                  if (p.name.startswith("examples/") or p.name.startswith("tools/targets/")) and only in p.name]
         work = [(program, way, scratch) for program in found for way in WAYS
                 if way not in LEFT_OUT.get(program.name, ())]
