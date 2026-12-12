@@ -1,0 +1,36 @@
+# A three-phase inverter's modulator on a ticker of 100 us, in whole
+# numbers, as on a chip with no float unit (docs/drive.md).
+#
+#     zeno run examples/drive/main.zeno
+#     zeno test examples/drive
+#
+# Each pass reads two currents, and `drive.pass()` gives the duty of the
+# three legs. Nothing is wired to the board, so the currents are made
+# from an angle that turns as fast as the rotor's, three eighths of the
+# full scale. Every 10,000 ticks, a second, it prints the three duties
+# and how many ticks came while the work of a pass was still going on:
+# on a board, none. A real drive runs for ever; this one stops after
+# three lines.
+from board import ticker
+import drive
+
+let speed = 327        # of 65536 a pass
+let want = 9830        # 0.3 of the full scale, across the field
+
+var where = 0
+var late = 0
+let beat = ticker(100 us)
+for second in range(3) {
+    for i in range(10000) {
+        if beat.wait() != 1 {
+            late += 1
+        }
+        where = where + speed & 65535
+        let ia = drive.sin(where) * 3 >> 3
+        let ib = drive.sin(where + 43691 & 65535) * 3 >> 3
+        drive.pass(ia, ib, speed, want)
+    }
+    print(f"{drive.duty_a()} {drive.duty_b()} {drive.duty_c()}, {late} late")
+    # Printing takes longer than a tick: the beat starts again after it.
+    beat.restart()
+}
