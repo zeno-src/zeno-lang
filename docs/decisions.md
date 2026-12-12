@@ -26642,9 +26642,12 @@ needs, for each size, the most blocks of that size alive at once. The
 example keeps that known: the answer kept for each of the two places
 is one block that keeps its room once grown, an acknowledgement makes
 no list, a segment is one list, and what waits of a request is at most
-768 bytes. For the trial's page of 1,582 bytes that is five blocks of
-2,048 (two answers kept, the frame that came, the two `arrive` gives),
-three of 1,024 and a few dozen smaller: about 16 KB of 32,768.
+768 bytes. For the trial's page of 1,582 bytes that is three blocks of
+2,048 (two answers kept, the frame that came), three of 1,024, two in
+every size from 64 to 2,048 for the two frames `arrive` or `tick`
+gives (each is made at its segment's size, which the callers choose:
+8,064 bytes at most) and a few dozen smaller: at most about 19 KB of
+32,768.
 
 Measured with callers that make TCP hard (odd largest segments, small
 and shut windows, lost segments, half acknowledgements, requests in

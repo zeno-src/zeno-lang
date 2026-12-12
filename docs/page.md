@@ -91,15 +91,17 @@ blocks alive at once are, by size:
 
 | size | blocks | what they are |
 |---|---|---|
-| 2,048 | 5 | the answer kept for each place; the frame that came (up to 1,514 bytes); the two frames `arrive` gives |
+| 2,048 | 3 | the answer kept for each place; the frame that came (up to 1,514 bytes) |
 | 1,024 | 3 | what waits of each place; the request taken from it |
+| 64 to 2,048 | 2 in each size | the two frames `arrive` or `tick` gives: each is made at its segment's size, so the callers' largest segments choose the sizes, and over time two blocks may be cut in every size from 64 up (4,032 bytes for each frame, 8,064 for both) |
 | 512 and less | a few dozen | the JSON of `/status` and `/wanted`, the headers of a segment, what is read from a frame |
 
-about 16 KB of the 32,768. Measured on the board, with callers that
-make TCP hard (`tools/page_callers.py`: odd largest segments, small
-and shut windows, lost segments, half acknowledgements, requests in two
-parts or with the caller's own close), two at a time, 1,200 calls over
-six seeds: every page right, and at most 15,696 bytes of the pool cut.
+at most about 19 KB of the 32,768, whatever the callers do. Measured
+on the board, with callers that make TCP hard
+(`tools/page_callers.py`: odd largest segments, small and shut
+windows, lost segments, half acknowledgements, requests in two parts
+or with the caller's own close), two at a time, 1,200 calls over six
+seeds: every page right, and at most 15,696 bytes of the pool cut.
 `tools/board.py` runs 100 of them with a fixed seed and says how much
 was cut.
 
