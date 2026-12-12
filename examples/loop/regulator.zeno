@@ -1,0 +1,59 @@
+# The module `regulator`: the regulator of a buck converter, in whole
+# numbers.
+#
+# On a chip with no float unit every sum on a double is a routine of the
+# C library, many times the work of the same sum on whole numbers. So
+# here a voltage is in millivolts, and the numbers of the filter and of
+# the controller are fractions of 32768, which is 1.0 (Q15). `pass()` is
+# one pass of the loop: it filters what was measured and gives the duty
+# of the switch, in Q15 too (decision 95).
+
+# The duty is held below 0.95 of 32768.
+let most = 31130
+
+# What the filter keeps: the last two measured and the last two it gave.
+var x1 = 0
+var x2 = 0
+var y1 = 0
+var y2 = 0
+# The sum of the errors, 1024 times finer than a duty, so that a small
+# error still adds to it.
+var integral = 0
+
+function clamp(x: int, low: int, high: int) -> int {
+    if x < low {
+        return low
+    }
+    if x > high {
+        return high
+    }
+    return x
+}
+
+# Back to a cold start.
+function reset() {
+    x1 = 0
+    x2 = 0
+    y1 = 0
+    y2 = 0
+    integral = 0
+}
+
+# The voltage as the filter has it, in mV.
+function filtered() -> int {
+    return y1
+}
+
+# One pass: a second-order low-pass filter of the measured voltage (its
+# corner at a tenth of the rate of the loop), then a PI controller with
+# kp = 0.02 and ki = 4 per volt and second at 10 kHz.
+function pass(measured: int, setpoint: int) -> int {
+    let y = (2212 * measured + 4420 * x1 + 2212 * x2 + 37454 * y1 - 13527 * y2) >> 15
+    x2 = x1
+    x1 = measured
+    y2 = y1
+    y1 = y
+    let error = setpoint - y
+    integral = clamp(integral + error * 13, 0, most << 10)
+    return clamp((error * 671 >> 10) + (integral >> 10), 0, most)
+}

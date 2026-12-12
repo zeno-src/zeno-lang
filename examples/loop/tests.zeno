@@ -1,0 +1,51 @@
+# The regulator of `regulator.zeno`, against the same sums done outside
+# Zeno. Each value wanted here was worked out in Python, with the same
+# whole numbers and the same shifts (Python's `>>` also rounds down):
+#
+#     def clamp(x, low, high): return low if x < low else high if x > high else x
+#     x1 = x2 = y1 = y2 = integral = 0
+#     def one_pass(measured, setpoint):
+#         global x1, x2, y1, y2, integral
+#         y = (2212*measured + 4420*x1 + 2212*x2 + 37454*y1 - 13527*y2) >> 15
+#         x2, x1, y2, y1 = x1, measured, y1, y
+#         error = setpoint - y
+#         integral = clamp(integral + error*13, 0, 31130 << 10)
+#         return clamp((error*671 >> 10) + (integral >> 10), 0, 31130)
+#
+#     zeno test examples/loop
+import regulator
+
+test "a pass gives what the same sums give outside Zeno" {
+    regulator.reset()
+    var duties: list[int] = []
+    for i in range(5) {
+        duties.append(regulator.pass(11500 + (i & 7) * 100, 12000))
+    }
+    assert duties == [7496, 6005, 3932, 2161, 976]
+}
+
+test "a steady voltage comes through the filter" {
+    regulator.reset()
+    var duty = 0
+    for i in range(300) {
+        duty = regulator.pass(12000, 12000)
+    }
+    assert regulator.filtered() == 12004
+    assert duty == 313
+}
+
+test "the duty is held between nothing and its most" {
+    regulator.reset()
+    for i in range(3) {
+        assert regulator.pass(0, 12000) <= regulator.most
+    }
+    regulator.reset()
+    var duties: list[int] = []
+    for i in range(3) {
+        duties.append(regulator.pass(20000, 12000))
+    }
+    assert duties == [7113, 4416, 730]
+    for i in range(50) {
+        assert regulator.pass(20000, 12000) == 0
+    }
+}

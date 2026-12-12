@@ -160,6 +160,10 @@ zeno test --build --llvm --no-collector examples/supply
 
 Each takes well under a second, whatever it simulates.
 
+This loop counts in doubles, as a computer or a chip with a float unit
+does it best. On a chip with none, the same loop in whole numbers on a
+ticker is [`loop.md`](loop.md).
+
 The tasks are made in the order the world runs: the model moves, then
 the loop reads it. In one pass of `tasks.run()` the tasks that are due
 run in the order they were made.

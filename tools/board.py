@@ -83,6 +83,18 @@ sent, and the thirteenth never answered, which it must give up. Both run as fast
 with no user network, or a port that is taken, leaves them out and
 says so.
 
+On both boards short waits are held to the board's own clock: 100
+sleeps of 100 us take 10 to 20 ms, and a task of `every(300 us)` is
+called 99 or 100 times in 30 ms; on `lm3s6965evb`, whose header keeps a
+ticker in whole microseconds, a `ticker(100 us)` is never late in 1000
+passes, `ticks()` tells the ticks that went by, and `ticker(2500 ns)`
+ticks each 3 us. There too the control loop (examples/loop/) must print
+its three voltages with no beat late. These run under QEMU's
+`-icount shift=7,sleep=off`, where the clock is the count of
+instructions run: what they measure is the same on every computer.
+Everywhere else examples/loop's count of late beats is the machine's,
+and only its voltages are held to another build's.
+
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
 the computer, and the two need not round the last digit the same way.
@@ -882,6 +894,140 @@ def clock_check(scratch, board):
         return "the clock went back when SysTick began a millisecond with interrupts held off"
     if ran.returncode != 0:
         return f"it ended with {ran.returncode}:\n" + ran.stdout + ran.stderr
+    return None
+
+
+# Under `-icount` QEMU's clock is the count of the instructions run (one
+# each 2^7 ns here), and with `sleep=off` a doze skips to the next tick
+# at once: what these programs measure is the same on every computer, as
+# fast or slow as it is, and the checks below do not depend on its speed.
+COUNTED = ["-icount", "shift=7,sleep=off"]
+
+# Short waits on a board, by the board's own clock: 100 sleeps of 100 us,
+# a task of `every(300 us)` stopped after 30 ms, and three tickers (only
+# the board with a header keeps one in whole microseconds).
+BEAT = """import tasks
+import time
+from board import ticker
+
+var calls = 0
+
+function count() {
+    calls += 1
+}
+
+function enough() {
+    tasks.stop()
+}
+
+function main() {
+    let began = time.now()
+    for i in range(100) {
+        time.sleep(100 us)
+    }
+    print("sleeps", time.now() - began)
+    let counting = tasks.every(300 us, count)
+    let ending = tasks.after(30 ms, enough)
+    tasks.run()
+    print("calls", calls)
+    let beat = ticker(100 us)
+    var late = 0
+    var work = 0
+    for i in range(1000) {
+        if beat.wait() != 1 {
+            late += 1
+        }
+        for j in range(20) {
+            work += j
+        }
+    }
+    print("late", late)
+    let made = time.now()
+    let slow = ticker(100 us)
+    var told = 0
+    var last = made
+    for i in range(10) {
+        time.sleep(250 us)
+        told += slow.ticks()
+        last = time.now()
+    }
+    print("told", told, last - made)
+    slow.restart()
+    print("restarted", slow.ticks())
+    let odd = ticker(2500 ns)
+    print(odd, odd.period)
+    odd.wait()
+    let start = time.now()
+    var ticked = 0
+    for i in range(100) {
+        ticked += odd.wait()
+    }
+    print("ticked", ticked, time.now() - start)
+}
+
+main()
+"""
+
+
+def beat_check(scratch, board):
+    """BEAT on `board` under COUNTED: None, or what is wrong."""
+    folder = scratch / f"beat-{board}"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "main.zeno").write_text(BEAT)
+    binary, said = built(targets.Program("the beat", folder, "main.zeno"), folder / "built", ["--board", str(BOARDS / board)])
+    if binary is None:
+        return "it does not build:\n" + said
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + COUNTED,
+                         capture_output=True, text=True, timeout=300)
+    printed = ran.stdout
+    if ran.returncode != 0:
+        return f"it ended with {ran.returncode}:\n" + printed + ran.stderr
+    said = {line.split()[0]: line.split()[1:] for line in printed.splitlines() if line.strip()}
+    number = lambda word, at=0: float(said[word][at])
+    try:
+        # A sleep that ends inside a millisecond ends there, and not at the next tick.
+        if not 10 <= number("sleeps") < 20:
+            return f"100 sleeps of 100 us took {number('sleeps')} ms, and not 10 to 20:\n" + printed
+        if number("calls") not in (99, 100):
+            return f"a task of every(300 us) was called {number('calls')} times in 30 ms, and not 99 or 100:\n" + printed
+        if not (BOARDS / board / "board.h").exists():
+            return None
+        # A pass of whole-number work is shorter than a tick: each wait is one.
+        if number("late") != 0:
+            return f"{number('late')} of 1000 waits of ticker(100 us) came late:\n" + printed
+        # Its ticks were made after `made` and told before `last`.
+        periods = int(number("told", 1) * 10)
+        if number("told") not in (periods - 1, periods):
+            return f"ticks() told {number('told')} ticks of 100 us in {number('told', 1)} ms:\n" + printed
+        if number("restarted") != 0:
+            return "ticks() told a tick right after restart():\n" + printed
+        if "Ticker(0.0025 ms) 0.0025 ms" not in printed:
+            return "ticker(2500 ns) did not print its period as written:\n" + printed
+        # 2500 ns is kept as 3 us: as many ticks as 3 us went by.
+        if abs(number("ticked") - number("ticked", 1) * 1000 / 3) > 2:
+            return f"ticker(2500 ns) ticked {number('ticked')} times in {number('ticked', 1)} ms, and not one each 3 us:\n" + printed
+    except (KeyError, IndexError, ValueError):
+        return "it printed something else:\n" + printed
+    return None
+
+
+LOOP = targets.REPO / "examples" / "loop"
+# examples/loop on the board: the converter's voltage as its sums in
+# whole numbers give it, which is the same on every machine, and no
+# beat of its ticker late.
+LOOP_WANTED = "11999 mV, 0 late\n11996 mV, 0 late\n11998 mV, 0 late\n"
+
+
+def loop_check(scratch):
+    """examples/loop on lm3s6965evb under COUNTED: None, or what is wrong."""
+    program = targets.Program("examples/loop", LOOP, "main.zeno")
+    binary, said = built(program, scratch / "loop", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "it does not build:\n" + said
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + COUNTED,
+                         capture_output=True, text=True, timeout=300)
+    if ran.returncode != 0 or ran.stdout != LOOP_WANTED:
+        return f"it ended with {ran.returncode} and printed\n{ran.stdout}--- and not\n{LOOP_WANTED}"
     return None
 
 
@@ -1794,6 +1940,7 @@ def on_one_board(kind, program, folder, board, status, out, errors):
         # It read to the end of what was typed, and a serial port has none.
         return "needs a system"
     same_end = (status == 0) == (status_there == 0) and (status == -1) == (status_there == -1)
+    out, out_there = targets.printed(program, out), targets.printed(program, out_there)
     if same_end and same_text(out, out_there) and (status in (0, -1) or message(errors) == message(errors_there)):
         return "pass"
     ended = lambda status: "never ended" if status == -1 else "succeeded" if status == 0 else "failed"
@@ -1887,6 +2034,21 @@ def main():
             else:
                 failed_any = True
                 print(f"\n  FAILED the clock of {board}\n    " + why.replace("\n", "\n    "))
+        if only is None or only in "the beat":
+            why = beat_check(scratch, board)
+            if why is None:
+                print(f"{board}, the beat: 100 sleeps of 100 us take 10 to 20 ms, and every(300 us) is called 99 or 100 times in 30 ms"
+                      + (", and a ticker counts in whole microseconds, none late" if (BOARDS / board / "board.h").exists() else ""))
+            else:
+                failed_any = True
+                print(f"\n  FAILED the beat of {board}\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/loop"):
+        why = loop_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the loop: examples/loop keeps its beat of 100 us, none late, and its voltages are the same every run")
+        else:
+            failed_any = True
+            print("\n  FAILED the loop of examples/loop\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
         why = screen_check(scratch)
         if why is None:

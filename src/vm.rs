@@ -1548,6 +1548,8 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
             // panel's waits for its next key, the knob's for its next turn,
             // the network's and the Modbus meter's on it for their next
             // frame, and on a computer nothing presses, turns or sends one.
+            // The control loop prints how many beats it was late for, and
+            // on a computer that is the computer's, not the program's.
             if (source.contains("\nwhile true {") && !source.contains("break"))
                 || path.ends_with("panel/main.zeno")
                 || path.ends_with("knob/main.zeno")
@@ -1555,6 +1557,7 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
                 || path.ends_with("modbus_tcp/main.zeno")
                 || path.ends_with("dhcp/main.zeno")
                 || path.ends_with("http_get/main.zeno")
+                || path.ends_with("loop/main.zeno")
             {
                 continue;
             }

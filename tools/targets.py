@@ -118,6 +118,18 @@ class Program:
         return (self.folder / self.file).read_text()
 
 
+# examples/loop prints how many beats of its ticker came late, and that
+# is how the machine it ran on kept the beat, not what the program does:
+# the count is not held to another build's. Its voltages are.
+KEEPS_A_BEAT = {"examples/loop"}
+LATE = re.compile(r"(?m), \d+ late$")
+
+
+def printed(program, out):
+    """What a program printed, as it is held to what another build printed."""
+    return LATE.sub(", some late", out) if program.name in KEEPS_A_BEAT else out
+
+
 def programs(scratch):
     found = []
     for path in sorted((REPO / "examples").iterdir()):

@@ -25901,3 +25901,141 @@ gives the room back as `s = s + t` does. Test
 rounds in a function that returns the text and in one that returns its
 length, in every build with no collector, 0 blocks left, the room at
 most 301 bytes.
+
+## 95. A beat a board can hold
+
+Part X, [`plan-beat.md`](plan-beat.md) ("Ruled", 2026-12-12), from the
+builder's answers in `answers-part-x.md`. Version 0.34.0. Found by a
+converter's control loop written on 0.33.0 that runs 10,000 times a
+second on `boards/lm3s6965evb`, measured by the board's own clock under
+`qemu-system-arm -icount shift=7,align=on`: 1000 sleeps of 100 µs took
+1001 ms, a task of `every(300 us)` alone ran 1235 times in a second, and
+a `ticker(100 us)` with nothing between its waits gave 2798 waits for
+10,000 ticks. None of it shows on a computer. The example is
+`examples/loop/`.
+
+### 95.1 A board's sleep ends when its time is up
+
+`zeno_board_sleep_micros(us)` of `boards/lm3s6965evb` and
+`boards/arduino-uno-q`, and the `nanosleep` of `boards/qemu-cortex-m3`,
+were `while (now < until) board_doze();`. `board_doze` is `wfi`, which
+sleeps to the next interrupt, and that is SysTick's, once a
+millisecond. So every sleep shorter than the rest of a millisecond ran
+on to its end: `sleep(100 us)`, a ticker's wait, the pause of
+`tasks.run()`, and the waits built on the sleep. Now each dozes only
+while a whole tick or more is left, and reads the clock for the rest. A
+doze ends at the next interrupt, at most a tick away, so it cannot run
+over while a tick is left; below a tick only the clock can tell, which
+is what every `delay_us` does.
+
+The tick is a name beside the line that sets SysTick's reload:
+`BOARD_TICK_MICROS` in each `board.h`, `BOARD_TICK_NANOS` in the
+`system.c` of qemu-cortex-m3. Not a second timer set to wake the chip at
+the moment: that is a part of the board to own and to share with PWM
+(73.7 keeps the row), and nothing has asked for the power it would
+save. Nothing leaned on a short sleep being long: every `sleep` in the
+examples is 5 ms or more, every time-out reads `time.now()`, and the
+serial waits doze until a byte comes, not on the sleep.
+`docs/board.md` says it in the header's contract.
+
+`tools/uno-q.py`, the stand-in for the UNO Q's chip, took each `wfi`
+as a millisecond and gave SysTick's count as "halfway", so a loop that
+reads the clock would never have ended there. Its count now moves by
+10 µs at each read; once it has ended, a read of the interrupt state
+says a tick is due and takes the millisecond, and `wfi` takes it as
+before. The time still depends only on what the program does. Its
+check `together` wanted its LED at 0, 126, 252, … 1008 ms: those were
+this fault on the UNO Q (each `wait 125 ms` ran one tick over). It
+wants 0, 125, 250, … 1000 now.
+
+### 95.2 A ticker in whole microseconds on a board whose clock is whole
+
+In a `--board` build whose header says `ZENO_BOARD_MICROS`, the runtime
+keeps a ticker as two whole numbers (its period and its next tick, in
+µs of `zeno_board_micros()`) beside the double of its period, and
+`wait()`, `ticks()` and `restart()` do whole-number sums only, sleeping
+with `zeno_board_sleep_micros`. Before, a ticker was two doubles, and a
+wait read the clock as a double three times, divided, floored and
+multiplied: about 350 µs on a chip with no float unit. Decision 73
+took the doubles out of the loop of `tasks` for that reason; the
+ticker was left.
+
+- The period is the nearest whole microsecond to what was written, and
+  at least one; a period not below 2^62 µs is held there and never
+  ticks, as 73.3 holds a task's. The cut is
+  `whole = (uint64_t)us; if (us - (double)whole >= 0.5) whole++;`,
+  exact for every double below 2^63, where `(uint64_t)(us + 0.5)` is
+  not (a tie at and above 2^52 rounds to even). `ticker(2500 ns)` ticks
+  every 3 µs.
+- Nearest, not up as a task's time is (73.3): a ticker is a clock
+  (`seconds += second.ticks()`), and `1.1 ms` kept as 1101 µs would run
+  it slow by one part in 1100.
+- `beat.period` gives what the program wrote, as before.
+- Only there. Everywhere else (a computer, `zeno run`, `--vm`, a header
+  with the old pair, the bench) a ticker is what it was, to the byte:
+  its counts on the bench are tested values, and a finer clock would
+  find a whole-µs ticker early. Only a `--board` build includes a
+  header, so nothing else can reach it.
+- The two bodies are inside the piece of the ticker (`ZENO_TICKING`)
+  under `#ifdef ZENO_BOARD_MICROS`. The compiler's calls and LLVM's
+  declarations do not change: the period comes in as a double of ms
+  and is cut once.
+
+Tests: the C for a board with a whole clock holds no `double` and no
+`zeno_board_now` in the bodies of `zeno_ticker_wait`, `_ticks` and
+`_restart`, and a header of the test's own counts a ticker of 2500 ns
+and one of 1.1 ms by the sums above; tickers of 100 µs, 300 µs, 1.1 ms
+and 7 µs on the bench count what they did, in `zeno test` and every
+build of the tests.
+
+### 95.3 `examples/loop/` and the pages
+
+`examples/loop/` is the converter's loop in whole numbers on a
+`ticker(100 us)`: `regulator.zeno` (a second-order low-pass filter and
+a PI controller at Q15, the duty held below 0.95) with tests whose
+values come from the same sums in Python, and `main.zeno`, a model of
+the converter and a line of the voltage and the late ticks each 10,000
+ticks, three lines in all. On `lm3s6965evb` under QEMU it prints
+"11999 mV, 0 late", "11996 mV, 0 late", "11998 mV, 0 late".
+
+Its late count is the machine's on a computer, so `main.zeno` is left
+out by name of `tools/release-check.sh` and of the runs of every
+example in `vm.rs` and `repl.rs`, with the reason beside each.
+`tools/board.py`, `minimal.py` and `plain.py` compare it with another
+build's voltages only (`targets.printed`: the late counts are held
+out). `examples/supply` stays as it is, in doubles with `every` and the
+bench; its page points to the loop for a chip with no float unit.
+
+`tools/board.py` checks under `-icount shift=7,sleep=off`, where
+QEMU's clock is the count of instructions run, so what is measured is
+the same on every computer: on both QEMU boards 100 sleeps of 100 µs
+take 10 to 20 ms and a task of `every(300 us)` is called 99 or 100
+times in 30 ms; on `lm3s6965evb` a `ticker(100 us)` is never late in
+1000 passes of whole-number work, `ticks()` tells the ticks that went
+by, `restart()` forgets them, and `ticker(2500 ns)` ticks each 3 µs;
+and `examples/loop` prints the three lines above. `align=on` stays
+where the computer answers the board at the chip's pace.
+
+`docs/ticker.md` says how a ticker is kept on a board whose clock is
+whole, and that a task of `every` is not told it was late;
+`docs/tasks.md` points to the ticker for a loop that must know;
+`docs/board.md` says how a sleep ends; `docs/loop.md` walks through the
+example.
+
+### 95.4 Rows kept
+
+- `time.now()` divides the whole clock into a double, and every
+  `time.now() - last > 2 ms` of a program is a sum on doubles;
+  `sleep(t)` multiplies; the old pair's `zeno_sleep_micros`
+  (qemu-cortex-m3) is on doubles. With "`time.now()` as a whole number
+  for programs" of 73.7.
+- A sized number is held in 64 bits on a 32-bit chip, and its shifts,
+  wraps and remainders are calls: whole-number work is 2 to 4 times
+  C's `int32_t` (every engine's numbers).
+- A cheaper reading of the clock (32-bit sums where the reload fits),
+  when a program needs a period under 50 µs.
+- A timer that wakes the chip at the moment (73.7).
+- A task of `every` asked how many periods it skipped: the ticker is
+  the tool (49.2), turned down unless a program needs both.
+- The board's files never start the PLL (`CLOCK_HZ` 12.5 MHz; a real
+  LM3S6965 runs to 50 MHz). QEMU cannot show the difference.

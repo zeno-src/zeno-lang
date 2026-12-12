@@ -218,10 +218,10 @@ def try_program(kind, program, scratch):
         return "the minimal C has something in it that is not used, or not declared:\n" + "\n".join(unused[:10]), sizes
     status_small, out_small, errors_small = targets.run([str(small)] + program.args, program.folder, program.stdin, timeout=LONGEST)
     same_end = (status == 0) == (status_small == 0)
-    if same_end and out == out_small and (status == 0 or message(errors) == message(errors_small)):
+    if same_end and targets.printed(program, out) == targets.printed(program, out_small) and (status == 0 or message(errors) == message(errors_small)):
         return "pass", sizes
     why = f"the checked build {'succeeded' if status == 0 else 'failed'}, the minimal build {'succeeded' if status_small == 0 else 'failed'}"
-    if same_end and out == out_small:
+    if same_end and targets.printed(program, out) == targets.printed(program, out_small):
         why = f"the checked build stopped with {message(errors)!r}, the minimal build with {message(errors_small)!r}"
     return f"{why}\n--- the checked build printed\n{out}--- the minimal build printed\n{out_small}--- and said\n{errors_small}", sizes
 

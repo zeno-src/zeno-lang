@@ -104,10 +104,10 @@ def try_program(kind, program, scratch):
         status_other, out_other, errors_other = targets.run([str(other)] + program.args, program.folder, program.stdin,
                                                             timeout=LONGEST)
         same_end = (status == 0) == (status_other == 0)
-        if same_end and out == out_other and minimal.message(errors) == minimal.message(errors_other):
+        if same_end and targets.printed(program, out) == targets.printed(program, out_other) and minimal.message(errors) == minimal.message(errors_other):
             continue
         why = f"as built it {'succeeded' if status == 0 else 'failed'}, with {name} it {'succeeded' if status_other == 0 else 'failed'}"
-        if same_end and out == out_other:
+        if same_end and targets.printed(program, out) == targets.printed(program, out_other):
             why = f"as built it stopped with {minimal.message(errors)!r}, with {name} with {minimal.message(errors_other)!r}"
         return f"{why}\n--- as built it printed\n{out[-2000:]}--- with {name} it printed\n{out_other[-2000:]}--- and said\n{errors_other[-2000:]}", len(ways)
     return "pass", len(ways)
