@@ -588,6 +588,65 @@ impl Program {
         self
     }
 
+    /// `json.parse(text, Wanted)` becomes `json..fit(text,
+    /// json..read..Wanted, "shape", Wanted, ...)` (decision 97): the calls
+    /// the checker noted, by their file, line and column, with what each
+    /// reads. The functions written in Zeno that read each class are put
+    /// at the end of the program, in the file of their class, after any
+    /// line that file has; see `json_fit`.
+    pub fn with_json_fits(mut self, reads: HashMap<(usize, usize, usize), crate::json_fit::Read>) -> Program {
+        if reads.is_empty() {
+            return self;
+        }
+        let mut places: Vec<_> = reads.keys().copied().collect();
+        places.sort();
+        let in_order: Vec<&crate::json_fit::Read> = places.iter().map(|place| &reads[place]).collect();
+        let readers = crate::json_fit::readers(&in_order);
+        // Each class's defaults, and the file it is written in.
+        let mut defaults = HashMap::new();
+        let mut files = HashMap::new();
+        for statement in &self.statements {
+            if let StmtKind::Class(class) = &statement.kind {
+                defaults.insert(class.name.clone(), class.fields.iter().map(|field| field.default.clone()).collect::<Vec<_>>());
+                files.insert(class.name.clone(), statement.span.file());
+            }
+        }
+        let mut calls = reads;
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let ExprKind::Call { callee, args } = &mut expr.kind else { return };
+            let Some(read) = calls.remove(&(expr.span.file(), expr.span.line, expr.span.col)) else { return };
+            // Each made argument has a place of its own, past any written.
+            let made = |k: usize| Span { line: expr.span.line, col: MADE_COLUMN + expr.span.col * 64 + 8 + k };
+            let named = |name: String, k: usize| Arg { name: None, value: Expr { kind: ExprKind::Name(name), span: made(k) }, at: At::default() };
+            callee.kind = ExprKind::Name("json..fit".to_string());
+            args.truncate(1);
+            args.push(named(crate::json_fit::reader_name(&read.classes[0].name), 0));
+            args.push(Arg { name: None, value: Expr { kind: ExprKind::Str(read.shape_text()), span: made(1) }, at: At::default() });
+            for (k, class) in read.classes.iter().enumerate() {
+                args.push(named(class.name.clone(), 2 + k));
+            }
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        // The readers of the classes of one file, as one text in it.
+        let mut by_file: Vec<(usize, String)> = Vec::new();
+        for (class, source) in &readers.pieces {
+            let file = files.get(class).copied().unwrap_or(0);
+            match by_file.iter_mut().find(|(at, _)| *at == file) {
+                Some((_, text)) => text.push_str(source),
+                None => by_file.push((file, source.clone())),
+            }
+        }
+        for (file, source) in by_file {
+            let first = file * crate::token::LINES_A_FILE + READERS_LINE;
+            let tokens = crate::lexer::lex_after(&source, first).expect("the readers are Zeno");
+            let mut made = crate::parser::parse(tokens).expect("the readers are Zeno").statements;
+            crate::json_fit::settle(&mut made, &readers.names, &readers.classes, &defaults);
+            self.statements.extend(made);
+        }
+        self
+    }
+
     /// `int(text, base = 16)` becomes `int..base(text, 16)` (decision
     /// 92.6): the calls the checker noted, by their file, line and column.
     /// `int..base` is a name only `checked` writes.
@@ -1454,6 +1513,15 @@ pub fn visit(block: &mut Block, visit: &mut dyn FnMut(Node)) {
 pub fn visit_statements(block: &mut Block, visit: &mut dyn FnMut(Node)) {
     fresh_block(block, visit);
 }
+
+/// `fresh_block`, for another stage.
+pub fn fresh_statements(block: &mut Block, visit: &mut dyn FnMut(Node)) {
+    fresh_block(block, visit)
+}
+
+/// The line of its file where the readers that `json.parse(text, Class)`
+/// needs begin: past any line a file of a program has.
+pub const READERS_LINE: usize = 900_000;
 
 fn fresh_block(block: &mut Block, visit: &mut dyn FnMut(Node)) {
     visit(Node::Block(block));

@@ -324,6 +324,20 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_pad", "declare ptr @zeno_pad(ptr, i32 signext, i8 signext, i1 zeroext)"),
     ("zeno_parse_int", "declare i64 @zeno_parse_int(ptr, i32 signext, i32 signext)"),
     ("zeno_parse_int_base", "declare i64 @zeno_parse_int_base(ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_json_scan", "declare i64 @zeno_json_scan(ptr, i32 signext, i32 signext)"),
+    ("zeno_json_object", "declare i64 @zeno_json_object(ptr, i64, ptr, ptr, i32 signext, i32 signext)"),
+    ("zeno_json_need", "declare i64 @zeno_json_need(i64, ptr, ptr, i32 signext, i32 signext)"),
+    ("zeno_json_int", "declare i64 @zeno_json_int(ptr, i64, ptr, ptr, i64, i64, i32 signext, i32 signext)"),
+    ("zeno_json_list", "declare i64 @zeno_json_list(ptr, i64, ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_json_float", "declare double @zeno_json_float(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_json_f32", "declare float @zeno_json_f32(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_json_bool", "declare zeroext i1 @zeno_json_bool(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_json_str", "declare ptr @zeno_json_str(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_json_member", "declare i64 @zeno_json_member(ptr, i64, ptr)"),
+    ("zeno_json_first", "declare i64 @zeno_json_first(ptr, i64)"),
+    ("zeno_json_next", "declare i64 @zeno_json_next(ptr, i64)"),
+    ("zeno_json_value_at", "declare i64 @zeno_json_value_at(ptr, i64)"),
+    ("zeno_json_null", "declare zeroext i1 @zeno_json_null(ptr, i64)"),
     ("zeno_parse_float", "declare double @zeno_parse_float(ptr, i32 signext, i32 signext)"),
     ("zeno_upper", "declare ptr @zeno_upper(ptr)"),
     ("zeno_lower", "declare ptr @zeno_lower(ptr)"),
@@ -1405,6 +1419,15 @@ struct Emitter<'a> {
 const DECLARED_FOR_FIRMWARE: &[(&str, &str)] = &[
     ("zeno_parse_int", "declare zeroext i1 @zeno_parse_int(ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_parse_int_base", "declare zeroext i1 @zeno_parse_int_base(ptr, i64, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_scan", "declare zeroext i1 @zeno_json_scan(ptr, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_object", "declare zeroext i1 @zeno_json_object(ptr, i64, ptr, ptr, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_need", "declare zeroext i1 @zeno_json_need(i64, ptr, ptr, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_int", "declare zeroext i1 @zeno_json_int(ptr, i64, ptr, ptr, i64, i64, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_list", "declare zeroext i1 @zeno_json_list(ptr, i64, ptr, i64, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_float", "declare zeroext i1 @zeno_json_float(ptr, i64, ptr, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_f32", "declare zeroext i1 @zeno_json_f32(ptr, i64, ptr, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_bool", "declare zeroext i1 @zeno_json_bool(ptr, i64, ptr, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_str", "declare zeroext i1 @zeno_json_str(ptr, i64, ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_parse_float", "declare zeroext i1 @zeno_parse_float(ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_files_read", "declare zeroext i1 @zeno_files_read(ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_files_write", "declare zeroext i1 @zeno_files_write(ptr, ptr, i32 signext, i32 signext)"),
@@ -3580,7 +3603,7 @@ impl Emitter<'_> {
                 if module == "web" {
                     return Err(crate::emit_c::for_a_page(span));
                 }
-                if !matches!(module.as_str(), "math" | "time" | "board" | "files" | "program") {
+                if !matches!(module.as_str(), "math" | "time" | "board" | "files" | "program" | "json") {
                     return Err(cannot(format!("the module `{module}`"), span));
                 }
                 for name in names {
@@ -7397,6 +7420,17 @@ impl Emitter<'_> {
                 if let Some(module) = self.imported.get(name).cloned() {
                     return self.device(&module, name, args, span);
                 }
+                // `json.parse(text, Wanted)`, as `checked` writes it: the
+                // reader written in Zeno for the class (decision 97).
+                if name == "json..fit" {
+                    return match args.get(1).map(|arg| &arg.value.kind) {
+                        Some(ExprKind::Name(reader)) if self.functions.contains_key(reader) => {
+                            let entry = self.functions[reader].clone();
+                            self.call_named(&entry, &args[..1], span)
+                        }
+                        _ => Err(cannot("`json.parse` called this way", span)),
+                    };
+                }
                 self.builtin(name, args, span)
             }
             ExprKind::Field { object, name, .. } => {
@@ -8085,6 +8119,71 @@ impl Emitter<'_> {
     }
 
     /// A call to one of the functions Zeno comes with.
+    /// One of the runtime's own parts of a reader of `json.parse(text,
+    /// Class)`, which the readers written in Zeno call (decision 97).
+    fn json_part(&mut self, name: &str, vals: &[Val], span: Span) -> Result<Val, Error> {
+        let (function, returns, raises): (&'static str, Kind, bool) = match &name["json..".len()..] {
+            "scan" => ("zeno_json_scan", Kind::Int, true),
+            "object" => ("zeno_json_object", Kind::Int, true),
+            "need" => ("zeno_json_need", Kind::Int, true),
+            "int" => ("zeno_json_int", Kind::Int, true),
+            "list" => ("zeno_json_list", Kind::Int, true),
+            "float" => ("zeno_json_float", Kind::Float, true),
+            "f32" => ("zeno_json_f32", Kind::F32, true),
+            "bool" => ("zeno_json_bool", Kind::Bool, true),
+            "str" => ("zeno_json_str", Kind::Str, true),
+            "member" => ("zeno_json_member", Kind::Int, false),
+            "first" => ("zeno_json_first", Kind::Int, false),
+            "next" => ("zeno_json_next", Kind::Int, false),
+            "value" => ("zeno_json_value_at", Kind::Int, false),
+            "null" => ("zeno_json_null", Kind::Bool, false),
+            _ => return Err(cannot(format!("`{name}`"), span)),
+        };
+        let mut list: Vec<String> = Vec::new();
+        for val in vals {
+            match val.kind {
+                Kind::Str => list.push(format!("ptr {}", val.code)),
+                Kind::Int => list.push(format!("i64 {}", val.code)),
+                _ => return Err(cannot(format!("`{name}` called this way"), span)),
+            }
+        }
+        let gives = match returns {
+            Kind::Int => "i64",
+            Kind::Float => "double",
+            Kind::F32 => "float",
+            Kind::Bool => "i1",
+            _ => "ptr",
+        };
+        if !raises {
+            return Ok(Val::new(self.call(gives, function, list.join(", ")), returns));
+        }
+        list.push(at(span));
+        // The messages are made in the text room, and so is text read.
+        self.code.built = !self.collector;
+        // An f32 is held as the double it is, and the runtime gives a float.
+        if returns == Kind::F32 {
+            let near = match self.firmware {
+                true => {
+                    self.uses(function);
+                    let n = self.number();
+                    let answer = self.slot(format!("%answer.{n}"), "float");
+                    let worked = self.set(format!("call zeroext i1 @{function}({}, ptr {answer})", list.join(", ")));
+                    self.tested(&worked, &["ValueError".to_string()], span)?;
+                    self.set(format!("load float, ptr {answer}"))
+                }
+                false => self.call("float", function, list.join(", ")),
+            };
+            return Ok(Val::new(self.set(format!("fpext float {near} to double")), Kind::F32));
+        }
+        if self.firmware {
+            self.uses(function);
+            let call = format!("call zeroext i1 @{function}({}", list.join(", "));
+            return self.checked_call(call, &returns, &["ValueError".to_string()], span);
+        }
+        let val = Val::new(self.call(gives, function, list.join(", ")), returns);
+        Ok(self.came_back(val))
+    }
+
     fn builtin(&mut self, name: &str, args: &[Arg], span: Span) -> Result<Val, Error> {
         if args.iter().any(|arg| arg.name.is_some()) {
             return Err(cannot(format!("`{name}` with a named argument"), span));
@@ -8104,6 +8203,9 @@ impl Emitter<'_> {
         let mut vals = Vec::new();
         for arg in args {
             vals.push(self.expr(&arg.value)?);
+        }
+        if name.starts_with("json..") {
+            return self.json_part(name, &vals, span);
         }
         let wrong = || cannot(format!("`{name}` used this way"), span);
         Ok(match (name, vals.as_slice()) {

@@ -55,6 +55,7 @@ mod html;
 mod inline;
 mod interpreter;
 mod json;
+mod json_fit;
 mod known;
 mod ints;
 mod lengths;

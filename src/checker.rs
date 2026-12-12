@@ -342,6 +342,10 @@ pub struct Types {
     /// Each `int(text, base = b)`, by the file, line and column of the
     /// call: it becomes `int..base(text, b)` (92.6).
     pub int_bases: HashSet<(usize, usize, usize)>,
+    /// Each `json.parse(text, Class)`, by the file, line and column of the
+    /// call, with what it reads: it becomes `json..fit(...)`, and the
+    /// readers are added (decision 97).
+    pub json_fits: HashMap<(usize, usize, usize), crate::json_fit::Read>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -890,7 +894,8 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.modes.is_empty()
             || !types.packed_at.is_empty()
             || !types.copies.is_empty()
-            || !types.int_bases.is_empty())
+            || !types.int_bases.is_empty()
+            || !types.json_fits.is_empty())
     {
         true => {
             let program =
@@ -898,6 +903,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
                     .with_packed_at(types.packed_at)
                     .with_copies(types.copies)
                     .with_int_bases(types.int_bases)
+                    .with_json_fits(types.json_fits)
                     .with_extends(types.extends)
                     // The modes before the buses: a bus call made the
                     // bench's has as many arguments as `spi(...)` may.
@@ -2725,6 +2731,10 @@ fn globals() -> Env {
     // And for `str.from_bytes` (84.3).
     env.declare("str..from_bytes", Ty::Builtin("str..from_bytes"), false);
     env.declare("int..base", Ty::Builtin("int..base"), false);
+    // And for `json.parse(text, Class)` and its readers (decision 97).
+    for name in crate::json_fit::BUILT_INS {
+        env.declare(name, Ty::Builtin(name), false);
+    }
     for kind in crate::builtins::ERROR_TYPES {
         env.declare(kind, Ty::ErrorType(Rc::from(*kind)), false);
     }
@@ -11232,6 +11242,122 @@ impl Checker {
         }
     }
 
+    /// `json.parse(text, Wanted)`: the text read into a new object of the
+    /// class named there (decision 97). The class, and every class met in
+    /// its fields, must be one JSON can fill; `record` notes what is read,
+    /// which `checked` makes `json..fit(...)` and the readers.
+    fn json_read(&mut self, arguments: &[Argument], span: Span) -> Ty {
+        let (text, class) = (&arguments[0], &arguments[1]);
+        self.expect(&text.ty, &Ty::Str, "the text given to `json.parse`", text.span);
+        let class = match &class.ty {
+            Ty::Class(info) if class.text.as_deref() == Some(info.name.as_str()) => info.clone(),
+            _ => {
+                return self.error(
+                    "the second argument of `json.parse` is the name of a class, written there, as in `json.parse(text, Settings)`",
+                    class.span,
+                )
+            }
+        };
+        let mut classes: Vec<Rc<ClassInfo>> = vec![class.clone()];
+        let mut shapes: Vec<crate::json_fit::ClassShape> = Vec::new();
+        let mut at = 0;
+        while at < classes.len() {
+            let info = classes[at].clone();
+            at += 1;
+            if let Some(wrong) = self.json_class(&info, span) {
+                return self.error(wrong, arguments[1].span);
+            }
+            let mut fields = Vec::new();
+            for slot in info.fields.borrow().iter() {
+                match self.json_shape(&slot.ty, &mut classes) {
+                    Ok(shape) => fields.push((slot.name.clone(), shape, slot.has_default)),
+                    Err(Some(wrong)) => {
+                        return self.error(format!("`{}` of {} is {wrong}", slot.name, info.name), arguments[1].span)
+                    }
+                    Err(None) => {
+                        return self.error(
+                            format!("`{}` of {} needs a type to be read from JSON", slot.name, info.name),
+                            arguments[1].span,
+                        )
+                    }
+                }
+            }
+            shapes.push(crate::json_fit::ClassShape { name: info.name.clone(), fields });
+        }
+        self.can_raise("ValueError", span);
+        self.types.json_fits.insert((span.file(), span.line, span.col), crate::json_fit::Read { classes: shapes });
+        Ty::Instance(class)
+    }
+
+    /// Why an object of this class cannot be read from JSON here, if it
+    /// cannot.
+    fn json_class(&self, class: &Rc<ClassInfo>, span: Span) -> Option<String> {
+        if class.interface {
+            return Some(format!("`{}` is an interface, and no object is built of it", class.name));
+        }
+        if class.origin.is_some() {
+            return Some(format!("`{}` is a copy of a generic class, and `json.parse` reads into a class that is not generic", class.name));
+        }
+        if self.is_resource(&Ty::Instance(class.clone())) {
+            return Some(format!(
+                "`{}` is a `Resource`, which is not read from JSON: its `release` would run for something nobody took",
+                class.name
+            ));
+        }
+        if span.file() != class.file {
+            if let Some(field) = class.fields.borrow().iter().find(|field| class.private.contains(&field.name)) {
+                return Some(format!(
+                    "`{}` has the private field `{}`, which only the file that declares the class can fill",
+                    class.name, field.name
+                ));
+            }
+        }
+        None
+    }
+
+    /// What a field of this type takes from JSON, with each class met in
+    /// it added to `classes`. `Err(None)` for a type not known before
+    /// the program runs, else what the type is that JSON cannot fill.
+    fn json_shape(&self, ty: &Ty, classes: &mut Vec<Rc<ClassInfo>>) -> Result<crate::json_fit::Shape, Option<String>> {
+        use crate::json_fit::Shape;
+        Ok(match ty {
+            Ty::Dynamic | Ty::Invalid => return Err(None),
+            Ty::Int => Shape::Int,
+            Ty::Sized(width) => Shape::Sized(width.name, width.min(), width.max()),
+            Ty::Float => Shape::Float,
+            Ty::F32 => Shape::F32,
+            Ty::Bool => Shape::Bool,
+            Ty::Str => Shape::Str,
+            Ty::Owned(inner) => return self.json_shape(inner, classes),
+            Ty::Optional(inner) => Shape::Optional(Box::new(self.json_shape(inner, classes)?)),
+            Ty::List(inner) => Shape::List(Box::new(self.json_shape(inner, classes)?)),
+            Ty::Fixed(inner, n) => match self.json_shape(inner, classes)? {
+                item @ (Shape::Int | Shape::Sized(..) | Shape::Float | Shape::F32 | Shape::Bool | Shape::Str) => {
+                    Shape::Fixed(Box::new(item), *n)
+                }
+                _ => {
+                    return Err(Some(format!(
+                        "a `{ty}`, and JSON fills a list of a fixed length only with numbers, bools or text"
+                    )))
+                }
+            },
+            Ty::Dict(key, value) if matches!(**key, Ty::Str) => Shape::Dict(Box::new(self.json_shape(value, classes)?)),
+            Ty::Dict(..) => return Err(Some(format!("a `{ty}`, and JSON fills a dict only when its keys are `str`"))),
+            Ty::Instance(class) => {
+                let at = match classes.iter().position(|known| Rc::ptr_eq(known, class)) {
+                    Some(at) => at,
+                    None => {
+                        classes.push(class.clone());
+                        classes.len() - 1
+                    }
+                };
+                Shape::Class(at)
+            }
+            Ty::Quantity(unit) => return Err(Some(format!("a quantity in {unit}, which JSON cannot fill"))),
+            other => return Err(Some(format!("a `{other}`, which JSON cannot fill"))),
+        })
+    }
+
     /// `int(text, base = 16)`: text read in base 2, 10 or 16 (92.6). The
     /// base is given by name; one written out is held to those three.
     /// `record` notes the call, which `checked` makes `int..base(text,
@@ -11784,6 +11910,41 @@ impl Checker {
                     self.expect(&first, &Ty::Str, "the question `input` asks", arguments[0].span);
                 }
                 Ty::Optional(Box::new(Ty::Str))
+            }
+            // `json.parse(text, Wanted)`: an object of the class (97).
+            "json.parse" if arguments.len() == 2 => self.json_read(arguments, span),
+            // What `checked` makes of it: the reader, the shape and the
+            // classes; the object is of the first class.
+            "json..fit" => {
+                self.can_raise("ValueError", span);
+                match arguments.get(3).map(|class| &class.ty) {
+                    Some(Ty::Class(class)) => Ty::Instance(class.clone()),
+                    _ => Ty::Dynamic,
+                }
+            }
+            "json..scan" | "json..object" | "json..member" | "json..need" | "json..int" | "json..list" | "json..first"
+            | "json..next" | "json..value" => {
+                if matches!(name, "json..scan" | "json..object" | "json..need" | "json..int" | "json..list") {
+                    self.can_raise("ValueError", span);
+                }
+                Ty::Int
+            }
+            "json..float" => {
+                self.can_raise("ValueError", span);
+                Ty::Float
+            }
+            "json..f32" => {
+                self.can_raise("ValueError", span);
+                Ty::F32
+            }
+            "json..bool" => {
+                self.can_raise("ValueError", span);
+                Ty::Bool
+            }
+            "json..null" => Ty::Bool,
+            "json..str" => {
+                self.can_raise("ValueError", span);
+                Ty::Str
             }
             // `json.parse(text)`: what it gives is known when the program
             // runs, which is what a type left out means (18.1).

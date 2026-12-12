@@ -134,6 +134,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_STR_BYTES", "zeno_str_bytes"),
     ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
     ("ZENO_INT_BASE", "zeno_parse_int_base"),
+    ("ZENO_JSON_READ", "zeno_json_scan"),
     ("ZENO_LIST_PUT", "zeno_list_put"),
     ("ZENO_BYTES_PUT", "zeno_bytes_put"),
     ("ZENO_LIST_CUT", "zeno_list_cut"),
@@ -4498,7 +4499,7 @@ impl Emitter<'_> {
                 if module == "web" {
                     return Err(for_a_page(span));
                 }
-                if !matches!(module.as_str(), "math" | "time" | "board" | "files" | "program" | "c") {
+                if !matches!(module.as_str(), "math" | "time" | "board" | "files" | "program" | "c" | "json") {
                     return Err(cannot(format!("the module `{module}`"), span));
                 }
                 for name in names {
@@ -7719,6 +7720,17 @@ impl Emitter<'_> {
                 if name == "allocate" {
                     return self.allocate(args, span);
                 }
+                // `json.parse(text, Wanted)`, as `checked` writes it: the
+                // reader written in Zeno for the class (decision 97).
+                if name == "json..fit" {
+                    return match args.get(1).map(|arg| &arg.value.kind) {
+                        Some(ExprKind::Name(reader)) if self.functions.contains_key(reader) => {
+                            let reader = reader.clone();
+                            self.call_function(&reader, &args[..1], span)
+                        }
+                        _ => Err(cannot("`json.parse` called this way", span)),
+                    };
+                }
                 if args.iter().any(|arg| arg.name.is_some()) {
                     return Err(cannot("named arguments to a built-in", span));
                 }
@@ -8603,6 +8615,36 @@ impl Emitter<'_> {
             self.line(line);
         }
         Ok(val)
+    }
+
+    /// One of the runtime's own parts of a reader of `json.parse(text,
+    /// Class)`, which the readers written in Zeno call (decision 97).
+    fn json_part(&mut self, name: &str, vals: Vec<Val>, span: Span) -> Result<Val, Error> {
+        self.uses_piece("ZENO_JSON_READ");
+        let part = &name["json..".len()..];
+        let (returns, raises) = match part {
+            "scan" | "object" | "need" | "int" | "list" => (Kind::Int, true),
+            "member" | "first" | "next" | "value" => (Kind::Int, false),
+            "float" => (Kind::Float, true),
+            "f32" => (Kind::F32, true),
+            "bool" => (Kind::Bool, true),
+            "null" => (Kind::Bool, false),
+            "str" => (Kind::Str, true),
+            _ => return Err(cannot(format!("`{name}`"), span)),
+        };
+        let function = if part == "value" { "zeno_json_value_at".to_string() } else { format!("zeno_json_{part}") };
+        let codes: Vec<&str> = vals.iter().map(|val| val.code.as_str()).collect();
+        if !raises {
+            return Ok(self.called(format!("{function}({})", codes.join(", ")), &vals, returns));
+        }
+        let call = format!("{function}({}, {})", codes.join(", "), self.at(span));
+        // The messages are made in the text room, and so is text read.
+        self.built = !self.collector;
+        if self.firmware {
+            return self.checked_call(call, returns, &["ValueError".to_string()], span);
+        }
+        let parts: Vec<&Val> = vals.iter().collect();
+        Ok(Val::from(call, returns, &parts).failing())
     }
 
     /// A call to one of the program's own functions.
@@ -9875,6 +9917,8 @@ impl Emitter<'_> {
                 self.built = !self.collector;
                 return Ok(self.called(call, &vals, Kind::Optional(Box::new(Kind::Str))));
             }
+            // What a reader of `json.parse(text, Class)` calls (decision 97).
+            name if name.starts_with("json..") => return self.json_part(name, vals, span),
             // `int(text, base = 16)`, as `checked` writes it (92.6). Text
             // may not be a number in that base, so it can raise, as
             // `int(text)` can.

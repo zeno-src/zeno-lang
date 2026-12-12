@@ -6396,6 +6396,473 @@ static bool zeno_parse_int_base(const char *text, int64_t base, int line, int co
 #endif /* ZENO_FIRMWARE */
 #endif /* ZENO_INT_BASE */
 
+#ifdef ZENO_JSON_READ
+
+/* `json.parse(text, Class)` (decision 97). The compiler writes the reader
+ * of each class in Zeno, and it calls these with places in the text,
+ * counted in bytes. `zeno_json_scan` reads the whole text first, as
+ * `json.parse(text)` reads it, with the depth counted at each bracket;
+ * the rest go to a place it has read, so the text is JSON there. */
+
+#define ZENO_JSON_DEEPEST 32
+
+static size_t zeno_json_spaces(const char *t, size_t at) {
+    while (t[at] == ' ' || t[at] == '\t' || t[at] == '\n' || t[at] == '\r') at++;
+    return at;
+}
+
+static bool zeno_json_hex(const char *t, size_t at, uint32_t *code) {
+    uint32_t n = 0;
+    for (int k = 0; k < 4; k++) {
+        char c = t[at + k];
+        int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (digit < 0) return false;
+        n = n * 16 + (uint32_t)digit;
+    }
+    *code = n;
+    return true;
+}
+
+/* The text in quotes at `at`: where it ends, after its closing quote, or
+ * 0 when the reader does not take it. With `out`, the text it stands for
+ * is written there, never longer than it is written, and its length is
+ * put in `length`. */
+static size_t zeno_json_text(const char *t, size_t at, char *out, size_t *length) {
+    size_t n = 0;
+    at++;
+    for (;;) {
+        char c = t[at];
+        if (c == '\0') return 0;
+        at++;
+        if (c == '"') {
+            if (length != NULL) *length = n;
+            return at;
+        }
+        if (c != '\\') {
+            if (out != NULL) out[n] = c;
+            n++;
+            continue;
+        }
+        char e = t[at];
+        if (e == '\0') return 0;
+        at++;
+        uint32_t code;
+        switch (e) {
+        case 'n': code = '\n'; break;
+        case 't': code = '\t'; break;
+        case 'r': code = '\r'; break;
+        case 'b': code = 8; break;
+        case 'f': code = 12; break;
+        case 'u':
+            if (!zeno_json_hex(t, at, &code)) return 0;
+            at += 4;
+            /* A character past the first 65,536 is written as two. */
+            if (code >= 0xD800 && code < 0xDC00 && t[at] == '\\' && t[at + 1] == 'u') {
+                uint32_t low;
+                if (!zeno_json_hex(t, at + 2, &low) || low < 0xDC00 || low >= 0xE000) return 0;
+                at += 6;
+                code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+            }
+            if (code >= 0xD800 && code < 0xE000) return 0;
+            break;
+        default:
+            /* `\"`, `\\`, `\/`, and any other: the byte itself. */
+            if (out != NULL) out[n] = e;
+            n++;
+            continue;
+        }
+        char bytes[4];
+        int count = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+        if (count == 1) {
+            bytes[0] = (char)code;
+        } else {
+            for (int k = count - 1; k > 0; k--) {
+                bytes[k] = (char)(0x80 | (code & 0x3F));
+                code >>= 6;
+            }
+            bytes[0] = (char)((count == 2 ? 0xC0 : count == 3 ? 0xE0 : 0xF0) | code);
+        }
+        if (out != NULL) memcpy(out + n, bytes, (size_t)count);
+        n += (size_t)count;
+    }
+}
+
+static size_t zeno_json_number_end(const char *t, size_t at) {
+    for (;; at++) {
+        char c = t[at];
+        if (!((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E')) return at;
+    }
+}
+
+/* The number written from `at` to `end`, as the reader reads it. */
+static bool zeno_json_number(const char *t, size_t at, size_t end, double *x) {
+    char short_one[64];
+    size_t length = end - at;
+    char *copy = length < sizeof short_one ? short_one : zeno_alloc_text(length + 1);
+    memcpy(copy, t + at, length);
+    copy[length] = '\0';
+    return zeno_read_float(copy, x);
+}
+
+static bool zeno_json_word(const char *t, size_t *at, const char *word) {
+    size_t n = strlen(word);
+    if (strncmp(t + *at, word, n) != 0) return false;
+    *at += n;
+    return true;
+}
+
+static bool zeno_json_value(const char *t, size_t *at, int *depth, bool *deep) {
+    *at = zeno_json_spaces(t, *at);
+    char c = t[*at];
+    switch (c) {
+    case '\0': return false;
+    case 'n': return zeno_json_word(t, at, "null");
+    case 't': return zeno_json_word(t, at, "true");
+    case 'f': return zeno_json_word(t, at, "false");
+    case '"': {
+        size_t end = zeno_json_text(t, *at, NULL, NULL);
+        *at = end;
+        return end != 0;
+    }
+    case '[':
+    case '{': {
+        if (++*depth > ZENO_JSON_DEEPEST) {
+            *deep = true;
+            return false;
+        }
+        (*at)++;
+        char close = c == '[' ? ']' : '}';
+        for (bool first = true;; first = false) {
+            *at = zeno_json_spaces(t, *at);
+            if (t[*at] == close) {
+                (*at)++;
+                --*depth;
+                return true;
+            }
+            if (!first) {
+                if (t[*at] != ',') return false;
+                (*at)++;
+            }
+            if (c == '{') {
+                *at = zeno_json_spaces(t, *at);
+                if (t[*at] != '"') return false;
+                size_t end = zeno_json_text(t, *at, NULL, NULL);
+                if (end == 0) return false;
+                *at = zeno_json_spaces(t, end);
+                if (t[*at] != ':') return false;
+                (*at)++;
+            }
+            if (!zeno_json_value(t, at, depth, deep)) return false;
+        }
+    }
+    default: {
+        size_t end = zeno_json_number_end(t, *at);
+        double x;
+        bool good = zeno_json_number(t, *at, end, &x);
+        *at = end;
+        return good;
+    }
+    }
+}
+
+/* Where the value at `at` ends. */
+static size_t zeno_json_skip(const char *t, size_t at) {
+    switch (t[at]) {
+    case 'n':
+    case 't': return at + 4;
+    case 'f': return at + 5;
+    case '"': return zeno_json_text(t, at, NULL, NULL);
+    case '[':
+    case '{': {
+        char close = t[at] == '[' ? ']' : '}';
+        at = zeno_json_spaces(t, at + 1);
+        if (t[at] == close) return at + 1;
+        for (;;) {
+            at = zeno_json_spaces(t, zeno_json_skip(t, at));
+            if (t[at] == ':') at = zeno_json_spaces(t, zeno_json_skip(t, zeno_json_spaces(t, at + 1)));
+            if (t[at] == close) return at + 1;
+            at = zeno_json_spaces(t, at + 1);
+        }
+    }
+    default: return zeno_json_number_end(t, at);
+    }
+}
+
+static int64_t zeno_json_first(const char *t, int64_t at) {
+    size_t inside = zeno_json_spaces(t, (size_t)at + 1);
+    return t[inside] == ']' || t[inside] == '}' ? -1 : (int64_t)inside;
+}
+
+static int64_t zeno_json_next(const char *t, int64_t at) {
+    size_t after = zeno_json_spaces(t, zeno_json_skip(t, (size_t)at));
+    if (t[after] == ':') after = zeno_json_spaces(t, zeno_json_skip(t, zeno_json_spaces(t, after + 1)));
+    return t[after] == ',' ? (int64_t)zeno_json_spaces(t, after + 1) : -1;
+}
+
+static int64_t zeno_json_value_at(const char *t, int64_t at) {
+    size_t value = zeno_json_spaces(t, zeno_json_spaces(t, zeno_json_text(t, (size_t)at, NULL, NULL)) + 1);
+    return t[value] == 'n' ? -1 : (int64_t)value;
+}
+
+static bool zeno_json_null(const char *t, int64_t at) {
+    return t[at] == 'n';
+}
+
+/* The value of the last member of the object at `at` called `name` that
+ * is not `null`, or -1. A name is what its text stands for. */
+static int64_t zeno_json_member(const char *t, int64_t at, const char *name) {
+    int64_t found = -1;
+    size_t wanted = strlen(name);
+    for (int64_t member = zeno_json_first(t, at); member >= 0; member = zeno_json_next(t, member)) {
+        int64_t value = zeno_json_value_at(t, member);
+        if (value < 0) continue;
+        size_t written = zeno_json_text(t, (size_t)member, NULL, NULL) - (size_t)member;
+        if (written < wanted + 2) continue;
+        char short_one[64];
+        char *said = written < sizeof short_one ? short_one : zeno_alloc_text(written);
+        size_t length;
+        zeno_json_text(t, (size_t)member, said, &length);
+        if (length == wanted && memcmp(said, name, wanted) == 0) found = value;
+    }
+    return found;
+}
+
+/* What the JSON has at `at`, as a message says it. */
+static const char *zeno_json_kind(const char *t, int64_t at) {
+    switch (t[at]) {
+    case '"': return "text";
+    case '[': return "a list";
+    case '{': return "an object";
+    case 't': return "true";
+    case 'f': return "false";
+    case 'n': return "null";
+    default: {
+        double x = 0.0;
+        zeno_json_number(t, (size_t)at, zeno_json_number_end(t, (size_t)at), &x);
+        /* An int when it is whole and small enough to be exact. */
+        if (x < 9.0e15 && x > -9.0e15 && (double)(int64_t)x == x) return zeno_str_int((int64_t)x);
+        return zeno_str_float(x);
+    }
+    }
+}
+
+static zeno_error *zeno_json_wrong(const char *t, int64_t at, const char *what, const char *word) {
+    return zeno_error_new("ValueError", zeno_join(5, what, " should be ", word, ", and the JSON has ", zeno_json_kind(t, at)), NULL);
+}
+
+static bool zeno_json_is_number(const char *t, int64_t at) {
+    char c = t[at];
+    return !(c == '"' || c == '[' || c == '{' || c == 't' || c == 'f' || c == 'n');
+}
+
+static zeno_error *zeno_json_scan_wrong(const char *t, int64_t *result) {
+    size_t at = 0;
+    int depth = 0;
+    bool deep = false;
+    bool good = zeno_json_value(t, &at, &depth, &deep) && t[zeno_json_spaces(t, at)] == '\0';
+    if (deep) return zeno_error_new("ValueError", "the JSON is nested deeper than 32", NULL);
+    if (!good) {
+        /* Enough of the text to know it by, and no more. */
+        const char *seen = t + zeno_json_spaces(t, 0);
+        size_t bytes = 0;
+        int count = 0;
+        while (seen[bytes] != '\0' && count <= 30) {
+            if (((unsigned char)seen[bytes] & 0xC0) != 0x80) count++;
+            if (count > 30) break;
+            bytes++;
+        }
+        const char *more = seen[bytes] != '\0' ? "...`" : "`";
+        return zeno_error_new("ValueError", zeno_join(3, "this text is not JSON: `", zeno_copy(seen, bytes), more), NULL);
+    }
+    *result = (int64_t)zeno_json_spaces(t, 0);
+    return NULL;
+}
+
+static zeno_error *zeno_json_object_wrong(const char *t, int64_t at, const char *what, const char *owner, int64_t *result) {
+    *result = at;
+    if (t[at] == '{') return NULL;
+    if (what[0] != '\0') return zeno_json_wrong(t, at, what, "an object");
+    const char *article = strchr("AEIOUaeiou", owner[0]) != NULL && owner[0] != '\0' ? "an " : "a ";
+    return zeno_error_new("ValueError", zeno_join(5, article, owner, " is read from an object, and the JSON is ", zeno_json_kind(t, at), ""), NULL);
+}
+
+static zeno_error *zeno_json_need_wrong(int64_t at, const char *name, const char *owner, int64_t *result) {
+    *result = at;
+    if (at >= 0) return NULL;
+    return zeno_error_new("ValueError", zeno_join(5, "the JSON has no `", name, "`, which ", owner, " needs"), NULL);
+}
+
+static zeno_error *zeno_json_int_wrong(const char *t, int64_t at, const char *what, const char *word, int64_t least, int64_t most, int64_t *result) {
+    *result = 0;
+    if (!zeno_json_is_number(t, at)) return zeno_json_wrong(t, at, what, word);
+    double x = 0.0;
+    zeno_json_number(t, (size_t)at, zeno_json_number_end(t, (size_t)at), &x);
+    if (!(x < 9.0e15 && x > -9.0e15 && (double)(int64_t)x == x)) return zeno_json_wrong(t, at, what, word);
+    int64_t n = (int64_t)x;
+    if (least <= most && (n < least || n > most)) return zeno_json_wrong(t, at, what, word);
+    *result = n;
+    return NULL;
+}
+
+static zeno_error *zeno_json_real_wrong(const char *t, int64_t at, const char *what, const char *word, double *result) {
+    *result = 0.0;
+    if (!zeno_json_is_number(t, at)) return zeno_json_wrong(t, at, what, word);
+    zeno_json_number(t, (size_t)at, zeno_json_number_end(t, (size_t)at), result);
+    /* Past the largest f32, and not an infinity, is not one. */
+    double x = *result;
+    if (word[1] == 'n' && x == x && x - x == 0.0 && (x > 3.4028234663852886e38 || x < -3.4028234663852886e38)) {
+        return zeno_json_wrong(t, at, what, word);
+    }
+    return NULL;
+}
+
+static zeno_error *zeno_json_bool_wrong(const char *t, int64_t at, const char *what, bool *result) {
+    *result = t[at] == 't';
+    if (t[at] == 't' || t[at] == 'f') return NULL;
+    return zeno_json_wrong(t, at, what, "a bool");
+}
+
+static zeno_error *zeno_json_str_wrong(const char *t, int64_t at, const char *what, const char **result) {
+    *result = "";
+    if (t[at] != '"') return zeno_json_wrong(t, at, what, "text");
+    size_t written = zeno_json_text(t, (size_t)at, NULL, NULL) - (size_t)at;
+    char *said = zeno_alloc_text(written);
+    size_t length;
+    zeno_json_text(t, (size_t)at, said, &length);
+    said[length] = '\0';
+    /* A str of C ends at a zero, so no runtime takes one in. */
+    if (strlen(said) != length) {
+        return zeno_error_new("ValueError", zeno_join(2, what, " should be text, and the JSON has text with a zero in it"), NULL);
+    }
+    *result = said;
+    return NULL;
+}
+
+static zeno_error *zeno_json_list_wrong(const char *t, int64_t at, const char *what, int64_t n, int64_t *result) {
+    *result = at;
+    const char *word = n < 0 ? "a list" : zeno_join(2, "a list of ", zeno_str_int(n));
+    if (t[at] != '[') return zeno_json_wrong(t, at, what, word);
+    int64_t count = 0;
+    for (int64_t item = zeno_json_first(t, at); item >= 0; item = zeno_json_next(t, item)) count++;
+    if (n < 0 || count == n) return NULL;
+    return zeno_error_new("ValueError", zeno_join(5, what, " should be ", word, ", and the JSON has a list of ", zeno_str_int(count)), NULL);
+}
+
+#ifndef ZENO_FIRMWARE
+static int64_t zeno_json_scan(const char *t, int line, int col) {
+    int64_t result;
+    zeno_error *error = zeno_json_scan_wrong(t, &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return result;
+}
+static int64_t zeno_json_object(const char *t, int64_t at, const char *what, const char *owner, int line, int col) {
+    int64_t result;
+    zeno_error *error = zeno_json_object_wrong(t, at, what, owner, &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return result;
+}
+static int64_t zeno_json_need(int64_t at, const char *name, const char *owner, int line, int col) {
+    int64_t result;
+    zeno_error *error = zeno_json_need_wrong(at, name, owner, &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return result;
+}
+static int64_t zeno_json_int(const char *t, int64_t at, const char *what, const char *word, int64_t least, int64_t most, int line, int col) {
+    int64_t result;
+    zeno_error *error = zeno_json_int_wrong(t, at, what, word, least, most, &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return result;
+}
+static double zeno_json_float(const char *t, int64_t at, const char *what, int line, int col) {
+    double result;
+    zeno_error *error = zeno_json_real_wrong(t, at, what, "a float", &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return result;
+}
+static bool zeno_json_bool(const char *t, int64_t at, const char *what, int line, int col) {
+    bool result;
+    zeno_error *error = zeno_json_bool_wrong(t, at, what, &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return result;
+}
+static const char *zeno_json_str(const char *t, int64_t at, const char *what, int line, int col) {
+    const char *result;
+    zeno_error *error = zeno_json_str_wrong(t, at, what, &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return result;
+}
+static int64_t zeno_json_list(const char *t, int64_t at, const char *what, int64_t n, int line, int col) {
+    int64_t result;
+    zeno_error *error = zeno_json_list_wrong(t, at, what, n, &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return result;
+}
+static float zeno_json_f32(const char *t, int64_t at, const char *what, int line, int col) {
+    double result;
+    zeno_error *error = zeno_json_real_wrong(t, at, what, "an f32", &result);
+    if (error != NULL) zeno_raise(error, line, col);
+    return (float)result;
+}
+#else /* ZENO_FIRMWARE */
+static bool zeno_json_scan(const char *t, int line, int col, int64_t *result) {
+    zeno_error *error = zeno_json_scan_wrong(t, result);
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+static bool zeno_json_object(const char *t, int64_t at, const char *what, const char *owner, int line, int col, int64_t *result) {
+    zeno_error *error = zeno_json_object_wrong(t, at, what, owner, result);
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+static bool zeno_json_need(int64_t at, const char *name, const char *owner, int line, int col, int64_t *result) {
+    zeno_error *error = zeno_json_need_wrong(at, name, owner, result);
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+static bool zeno_json_int(const char *t, int64_t at, const char *what, const char *word, int64_t least, int64_t most, int line, int col, int64_t *result) {
+    zeno_error *error = zeno_json_int_wrong(t, at, what, word, least, most, result);
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+static bool zeno_json_float(const char *t, int64_t at, const char *what, int line, int col, double *result) {
+    zeno_error *error = zeno_json_real_wrong(t, at, what, "a float", result);
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+static bool zeno_json_bool(const char *t, int64_t at, const char *what, int line, int col, bool *result) {
+    zeno_error *error = zeno_json_bool_wrong(t, at, what, result);
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+static bool zeno_json_str(const char *t, int64_t at, const char *what, int line, int col, const char **result) {
+    zeno_error *error = zeno_json_str_wrong(t, at, what, result);
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+static bool zeno_json_list(const char *t, int64_t at, const char *what, int64_t n, int line, int col, int64_t *result) {
+    zeno_error *error = zeno_json_list_wrong(t, at, what, n, result);
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+static bool zeno_json_f32(const char *t, int64_t at, const char *what, int line, int col, float *result) {
+    double x;
+    zeno_error *error = zeno_json_real_wrong(t, at, what, "an f32", &x);
+    *result = (float)x;
+    if (error == NULL) return true;
+    zeno_note(error, line, col);
+    return false;
+}
+#endif /* ZENO_FIRMWARE */
+#endif /* ZENO_JSON_READ */
+
 /* ------------------------------------------------------- Methods of a str
  *
  * `upper` and `lower` change the letters a to z only. See decisions.md.

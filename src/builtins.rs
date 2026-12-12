@@ -55,6 +55,21 @@ pub fn all() -> Vec<(&'static str, Value)> {
         Builtin { name: "u64..of", call: u64_bits },
         Builtin { name: "str..from_bytes", call: str_from_bytes },
         Builtin { name: "int..base", call: int_base },
+        Builtin { name: "json..fit", call: json_fit },
+        Builtin { name: "json..scan", call: json_scan },
+        Builtin { name: "json..object", call: json_object },
+        Builtin { name: "json..member", call: json_member },
+        Builtin { name: "json..need", call: json_need },
+        Builtin { name: "json..int", call: json_int },
+        Builtin { name: "json..float", call: json_float },
+        Builtin { name: "json..f32", call: json_f32 },
+        Builtin { name: "json..bool", call: json_bool },
+        Builtin { name: "json..str", call: json_str },
+        Builtin { name: "json..list", call: json_list },
+        Builtin { name: "json..first", call: json_first },
+        Builtin { name: "json..next", call: json_next },
+        Builtin { name: "json..value", call: json_value },
+        Builtin { name: "json..null", call: json_null },
         Builtin { name: "u64..add", call: u64_wrapping::<0> },
         Builtin { name: "u64..sub", call: u64_wrapping::<1> },
         Builtin { name: "u64..mul", call: u64_wrapping::<2> },
@@ -3115,6 +3130,180 @@ fn json_parse(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
             raise("ValueError", format!("this text is not JSON: `{start}{more}`"), span)
         }
     }
+}
+
+// `json.parse(text, Class)` (decision 97). `checked` makes the call
+// `json..fit(text, reader, shape, classes...)`, and the reader is Zeno
+// over the built-ins below, which it calls with places in the text,
+// counted in bytes. Only the readers call them, with what they need.
+
+fn json_fit(machine: &mut dyn Machine, mut args: Vec<Value>, span: Span) -> Result {
+    let text = args.remove(0);
+    let reader = args.remove(0);
+    machine.call(reader, vec![text], Vec::new(), span)
+}
+
+/// The text and a place in it, of a reader's call.
+fn json_at(args: &[Value]) -> (Rc<str>, usize) {
+    let Value::Str(text) = &args[0] else { unreachable!("a reader gives text") };
+    let at = match args.get(1) {
+        Some(Value::Int(at)) => *at as usize,
+        _ => 0,
+    };
+    (text.clone(), at)
+}
+
+fn json_said(args: &[Value], at: usize) -> String {
+    match args.get(at) {
+        Some(Value::Str(said)) => said.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn json_number(args: &[Value], at: usize) -> i64 {
+    match args.get(at) {
+        Some(Value::Int(n)) => *n,
+        _ => 0,
+    }
+}
+
+/// What the JSON has at `at`, as a message says it.
+fn json_kind(text: &str, at: usize) -> String {
+    crate::json_fit::reading::kind(text.as_bytes(), at, &|n| n.to_string(), &|x| Value::Float(x).to_string())
+}
+
+fn json_wrong(what: &str, word: &str, text: &str, at: usize, span: Span) -> Result {
+    raise("ValueError", format!("{what} should be {word}, and the JSON has {}", json_kind(text, at)), span)
+}
+
+fn json_scan(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    let (text, _) = json_at(&args);
+    match crate::json_fit::reading::scan(&text) {
+        Ok(at) => Ok(Value::Int(at as i64)),
+        Err(wrong) => raise("ValueError", wrong, span),
+    }
+}
+
+fn json_object(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    let (text, at) = json_at(&args);
+    if text.as_bytes()[at] == b'{' {
+        return Ok(Value::Int(at as i64));
+    }
+    let what = json_said(&args, 2);
+    if what.is_empty() {
+        let class = json_said(&args, 3);
+        let article = if class.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+        return raise("ValueError", format!("{article} {class} is read from an object, and the JSON is {}", json_kind(&text, at)), span);
+    }
+    json_wrong(&what, "an object", &text, at, span)
+}
+
+fn json_member(_: &mut dyn Machine, args: Vec<Value>, _: Span) -> Result {
+    let (text, at) = json_at(&args);
+    Ok(Value::Int(crate::json_fit::reading::member(text.as_bytes(), at, &json_said(&args, 2))))
+}
+
+fn json_need(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    let at = json_number(&args, 0);
+    if at >= 0 {
+        return Ok(Value::Int(at));
+    }
+    raise("ValueError", format!("the JSON has no `{}`, which {} needs", json_said(&args, 1), json_said(&args, 2)), span)
+}
+
+fn json_int(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    let (text, at) = json_at(&args);
+    let (what, word) = (json_said(&args, 2), json_said(&args, 3));
+    let (least, most) = (json_number(&args, 4), json_number(&args, 5));
+    let bytes = text.as_bytes();
+    if matches!(bytes[at], b'"' | b'[' | b'{' | b't' | b'f' | b'n') {
+        return json_wrong(&what, &word, &text, at, span);
+    }
+    match crate::json_fit::reading::whole(bytes, at) {
+        Ok(n) if least > most || (least..=most).contains(&n) => Ok(Value::Int(n)),
+        _ => json_wrong(&what, &word, &text, at, span),
+    }
+}
+
+/// A number for a float field, or past the largest f32 for an f32 one.
+fn json_real(args: &[Value], word: &str, span: Span) -> Result<f64> {
+    let (text, at) = json_at(args);
+    let what = json_said(args, 2);
+    let bytes = text.as_bytes();
+    if matches!(bytes[at], b'"' | b'[' | b'{' | b't' | b'f' | b'n') {
+        json_wrong(&what, word, &text, at, span)?;
+    }
+    let written = &bytes[at..crate::json_fit::reading::number_end(bytes, at)];
+    let x = crate::json_fit::reading::number(written).unwrap_or(0.0);
+    if word == "an f32" && x.is_finite() && x.abs() > f32::MAX as f64 {
+        json_wrong(&what, word, &text, at, span)?;
+    }
+    Ok(x)
+}
+
+fn json_float(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    Ok(Value::Float(json_real(&args, "a float", span)?))
+}
+
+fn json_f32(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    Ok(Value::F32(json_real(&args, "an f32", span)? as f32))
+}
+
+fn json_bool(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    let (text, at) = json_at(&args);
+    match text.as_bytes()[at] {
+        b't' => Ok(Value::Bool(true)),
+        b'f' => Ok(Value::Bool(false)),
+        _ => json_wrong(&json_said(&args, 2), "a bool", &text, at, span),
+    }
+}
+
+fn json_str(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    let (text, at) = json_at(&args);
+    let what = json_said(&args, 2);
+    if text.as_bytes()[at] != b'"' {
+        return json_wrong(&what, "text", &text, at, span);
+    }
+    let (said, _) = crate::json_fit::reading::decode(text.as_bytes(), at).unwrap_or_default();
+    // A str of C ends at a zero, so no runtime takes one in.
+    if said.contains('\0') {
+        return raise("ValueError", format!("{what} should be text, and the JSON has text with a zero in it"), span);
+    }
+    Ok(Value::str(&said))
+}
+
+fn json_list(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    let (text, at) = json_at(&args);
+    let (what, n) = (json_said(&args, 2), json_number(&args, 3));
+    let word = if n < 0 { "a list".to_string() } else { format!("a list of {n}") };
+    if text.as_bytes()[at] != b'[' {
+        return json_wrong(&what, &word, &text, at, span);
+    }
+    let count = crate::json_fit::reading::count(text.as_bytes(), at);
+    if n >= 0 && count != n as u64 {
+        return raise("ValueError", format!("{what} should be {word}, and the JSON has a list of {count}"), span);
+    }
+    Ok(Value::Int(at as i64))
+}
+
+fn json_first(_: &mut dyn Machine, args: Vec<Value>, _: Span) -> Result {
+    let (text, at) = json_at(&args);
+    Ok(Value::Int(crate::json_fit::reading::first(text.as_bytes(), at)))
+}
+
+fn json_next(_: &mut dyn Machine, args: Vec<Value>, _: Span) -> Result {
+    let (text, at) = json_at(&args);
+    Ok(Value::Int(crate::json_fit::reading::next(text.as_bytes(), at)))
+}
+
+fn json_value(_: &mut dyn Machine, args: Vec<Value>, _: Span) -> Result {
+    let (text, at) = json_at(&args);
+    Ok(Value::Int(crate::json_fit::reading::value(text.as_bytes(), at)))
+}
+
+fn json_null(_: &mut dyn Machine, args: Vec<Value>, _: Span) -> Result {
+    let (text, at) = json_at(&args);
+    Ok(Value::Bool(text.as_bytes()[at] == b'n'))
 }
 
 fn from_json(json: &crate::json::Json) -> Value {
