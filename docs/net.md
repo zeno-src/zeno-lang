@@ -89,7 +89,7 @@ if net.tcp_check(ip.source, ip.target, frame, start, end - start) != 0 {
 network (`-nic socket,connect=`), each frame after four bytes of its
 length, and plays the other end: ARP, pings of 0, 1, 33, 56, 600 and
 1472 bytes, 200 UDP echoes, and the broadcast that counts them, as fast
-as QEMU goes and at the chip's speed (`-icount shift=7,align=on`). The
+as QEMU goes and at the chip's speed (`-icount shift=5,align=on`). The
 socket network needs no device of QEMU's, so it runs on both machines
 of `board.yml`.
 
