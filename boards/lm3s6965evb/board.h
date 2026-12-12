@@ -44,7 +44,7 @@ void board_says(char one);
 __attribute__((noreturn)) void board_stops(int status);
 
 /* The speed of the processor, as in startup.c. */
-#define BOARD_CLOCK_HZ 12500000u
+#define BOARD_CLOCK_HZ 50000000u
 
 /* SysTick's period: startup.c sets its reload to a millisecond. A doze
  * ends at the next interrupt, so it lasts at most this long. */
@@ -585,7 +585,8 @@ static void zeno_board_storage_write(size_t at, const uint8_t *bytes, size_t cou
 
 /* The clock is the processor's over 20 x (1 + the period): six low and
  * four high, twice. The period is the smallest that is not faster than
- * asked. */
+ * asked, and at most 127: the slowest is 19.5 kHz, and a speed asked
+ * below that runs at 19.5 kHz. */
 static void zeno_board_i2c_open(int bus, double hertz) {
     (void)bus;
     uint32_t bit, where = board_pin(10, &bit);
@@ -654,7 +655,8 @@ static bool zeno_board_i2c_transfer(int bus, int address, const uint8_t *send, s
  * The clock is the processor's over a prescale, even from 2 to 254,
  * times 1 + a rate from 0 to 255. The pair is the one nearest to what
  * was asked that is not faster; the fastest this chip makes is half the
- * processor's clock, 6.25 MHz, and the slowest 192 Hz.
+ * processor's clock, 25 MHz, and the slowest 769 Hz. A speed asked
+ * below that runs at 769 Hz.
  *
  * Each byte has a deadline of 1 ms, or of 32 bit-times when that is
  * longer. A byte not done by then gives 255, as a line nobody drives
@@ -758,10 +760,10 @@ static void zeno_board_stop(int status) {
  * resets the chip at its second, so it is loaded with half the time,
  * rounded up: one that bites late is better than one that bites a
  * program that was fed. Its count is 32 bits, so the longest is twice
- * 2^32 - 1 ticks of 12.5 MHz. Once on, only a reset turns it off (the
+ * 2^32 - 1 ticks of 50 MHz. Once on, only a reset turns it off (the
  * data sheet, at WDTCTL). Its interrupt is never turned on in the NVIC:
  * nothing runs at the first time-out. */
-#define ZENO_BOARD_WATCHDOG_LONGEST 687194767u /* microseconds */
+#define ZENO_BOARD_WATCHDOG_LONGEST 171798691u /* microseconds */
 #define BOARD_CLOCK_WATCHDOG BOARD_REGISTER(0x400FE100u) /* RCGC0, bit 3 */
 #define BOARD_WATCHDOG_LOAD BOARD_REGISTER(0x40000000u)
 #define BOARD_WATCHDOG_CONTROL BOARD_REGISTER(0x40000008u)
