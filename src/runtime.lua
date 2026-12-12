@@ -2774,8 +2774,9 @@ function Z.b_json__fit(args, line)
     if w == "float" or w == "f32" then
       if not kind then wrong(what, shape, v) end
       local x = v + 0.0
+      if not is_finite(x) or (w == "f32" and math.abs(x) > 3.4028234663852886e38) then wrong(what, shape, v) end
+      if x == 0.0 then x = 0.0 end
       if w == "float" then return x end
-      if is_finite(x) and math.abs(x) > 3.4028234663852886e38 then wrong(what, shape, v) end
       return f32(fround(x))
     end
     if w == "bool" then

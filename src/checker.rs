@@ -11251,6 +11251,9 @@ impl Checker {
         self.expect(&text.ty, &Ty::Str, "the text given to `json.parse`", text.span);
         let class = match &class.ty {
             Ty::Class(info) if class.text.as_deref() == Some(info.name.as_str()) => info.clone(),
+            // A mistake already said there, as a generic class kept as a
+            // value: one mistake, one message.
+            Ty::Invalid => return Ty::Invalid,
             _ => {
                 return self.error(
                     "the second argument of `json.parse` is the name of a class, written there, as in `json.parse(text, Settings)`",
@@ -11271,6 +11274,9 @@ impl Checker {
             for slot in info.fields.borrow().iter() {
                 match self.json_shape(&slot.ty, &mut classes) {
                     Ok(shape) => fields.push((slot.name.clone(), shape, slot.has_default)),
+                    // The field's type is a mistake the class's own lines
+                    // were told of.
+                    Err(Some(wrong)) if wrong.is_empty() => return Ty::Invalid,
                     Err(Some(wrong)) => {
                         return self.error(format!("`{}` of {} is {wrong}", slot.name, info.name), arguments[1].span)
                     }
@@ -11317,21 +11323,32 @@ impl Checker {
 
     /// What a field of this type takes from JSON, with each class met in
     /// it added to `classes`. `Err(None)` for a type not known before
-    /// the program runs, else what the type is that JSON cannot fill.
+    /// the program runs, `Err(Some(""))` for a type that is a mistake
+    /// already said, else what the type is that JSON cannot fill.
     fn json_shape(&self, ty: &Ty, classes: &mut Vec<Rc<ClassInfo>>) -> Result<crate::json_fit::Shape, Option<String>> {
+        self.json_shape_at(ty, classes, true)
+    }
+
+    /// `json_shape`, with `front` saying the type is a field's own, where
+    /// `owned` may be written, and not inside a list or a dict.
+    fn json_shape_at(&self, ty: &Ty, classes: &mut Vec<Rc<ClassInfo>>, front: bool) -> Result<crate::json_fit::Shape, Option<String>> {
         use crate::json_fit::Shape;
         Ok(match ty {
-            Ty::Dynamic | Ty::Invalid => return Err(None),
+            Ty::Dynamic => return Err(None),
+            // Said where the type is written: nothing more to say.
+            Ty::Invalid => return Err(Some(String::new())),
             Ty::Int => Shape::Int,
             Ty::Sized(width) => Shape::Sized(width.name, width.min(), width.max()),
             Ty::Float => Shape::Float,
             Ty::F32 => Shape::F32,
             Ty::Bool => Shape::Bool,
             Ty::Str => Shape::Str,
-            Ty::Owned(inner) => return self.json_shape(inner, classes),
-            Ty::Optional(inner) => Shape::Optional(Box::new(self.json_shape(inner, classes)?)),
-            Ty::List(inner) => Shape::List(Box::new(self.json_shape(inner, classes)?)),
-            Ty::Fixed(inner, n) => match self.json_shape(inner, classes)? {
+            // The list or dict has one owner: the reader says so too.
+            Ty::Owned(inner) if front && inner.is_collection() => Shape::Owned(Box::new(self.json_shape_at(inner, classes, false)?)),
+            Ty::Owned(inner) => return self.json_shape_at(inner, classes, front),
+            Ty::Optional(inner) => Shape::Optional(Box::new(self.json_shape_at(inner, classes, front)?)),
+            Ty::List(inner) => Shape::List(Box::new(self.json_shape_at(inner, classes, false)?)),
+            Ty::Fixed(inner, n) => match self.json_shape_at(inner, classes, false)? {
                 item @ (Shape::Int | Shape::Sized(..) | Shape::Float | Shape::F32 | Shape::Bool | Shape::Str) => {
                     Shape::Fixed(Box::new(item), *n)
                 }
@@ -11341,7 +11358,7 @@ impl Checker {
                     )))
                 }
             },
-            Ty::Dict(key, value) if matches!(**key, Ty::Str) => Shape::Dict(Box::new(self.json_shape(value, classes)?)),
+            Ty::Dict(key, value) if matches!(**key, Ty::Str) => Shape::Dict(Box::new(self.json_shape_at(value, classes, false)?)),
             Ty::Dict(..) => return Err(Some(format!("a `{ty}`, and JSON fills a dict only when its keys are `str`"))),
             Ty::Instance(class) => {
                 let at = match classes.iter().position(|known| Rc::ptr_eq(known, class)) {
@@ -11948,8 +11965,10 @@ impl Checker {
             }
             // `json.parse(text)`: what it gives is known when the program
             // runs, which is what a type left out means (18.1).
+            // Two are the text and a class (`json_read`), so a count that
+            // is wrong is said as 1 to 2.
             "json.parse" => {
-                if self.arity("parse", arguments, 1, 1, span) {
+                if self.arity("parse", arguments, 1, 2, span) {
                     self.expect(&first, &Ty::Str, "the text given to `json.parse`", arguments[0].span);
                 }
                 Ty::Dynamic
@@ -16045,6 +16064,13 @@ try {
             resource_errors("import json\nfunction f() raises ValueError {\n    let h = json.parse(\"{}\", Held)\n}\n").first().map(String::as_str),
             Some("`Held` is a `Resource`, which is not read from JSON: its `release` would run for something nobody took")
         );
+        // A count that is wrong is said as one: the text, and a class.
+        assert_eq!(errors(&format!("{start}let w = json.parse(\"{{}}\", W, 3)\n")), ["`parse` takes 1 to 2 arguments, but 3 were given"]);
+        // A mistake of the class's own, or a generic class, is one message.
+        for class in ["class Bad {\n    x: Nope\n}\n", "class Bad {\n    x: list[Nope]\n}\n"] {
+            assert_eq!(errors(&format!("import json\n{class}let b = json.parse(\"{{}}\", Bad)\n")), ["there is no type called `Nope`"]);
+        }
+        assert_eq!(errors("import json\nclass Box[T] {\n    x: T\n}\nlet b = json.parse(\"{}\", Box)\n").len(), 1);
     }
 
     /// The messages the checker gives for a program.

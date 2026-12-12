@@ -36,6 +36,11 @@ functions, and whether the board closes after an answer.
 back = net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false)
 ```
 
+`tick` is told the same `false`: a master that stays open and asks now
+and then keeps its place, as Modbus masters do. A board told `true`
+resets a caller whose whole request has not come five seconds after
+its opening.
+
 ## Bytes that come as a stream
 
 TCP gives bytes in order, not requests: two requests may come in one

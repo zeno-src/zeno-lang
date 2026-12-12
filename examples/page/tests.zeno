@@ -133,7 +133,7 @@ function came(frame: list[u8]) -> str {
 # What ticks send, until one sends something or `count` have.
 function ticks(count: int) -> str {
     for n in range(0, count) {
-        let again = net.serve.tick(board_mac, board_ip, 80)
+        let again = net.serve.tick(board_mac, board_ip, 80, true)
         if len(again) > 0 {
             return f"after {n + 1}: {said(again[0])}"
         }
@@ -189,4 +189,21 @@ test "a close of the board's that was taken is not sent again" {
     assert net.serve.known(caller_ip, u16(40102)) is not none
     assert ticks(1) == "after 1: reset acknowledging 1025"
     assert net.serve.known(caller_ip, u16(40102)) is none
+}
+
+test "a caller whose whole request has not come five seconds after its opening is reset" {
+    let opening = came(from_caller(u16(40103), 1000, 0, true, false, []))
+    assert opening == "syn acknowledging 1001"
+    let first = seen + 1
+    assert came(from_caller(u16(40103), 1001, first, false, false, "GET /sta".bytes())) == "acknowledging 1009"
+    assert ticks(24) == "nothing"
+    assert net.serve.known(caller_ip, u16(40103)) is not none
+    assert ticks(1) == "after 1: reset acknowledging 1009"
+    assert net.serve.known(caller_ip, u16(40103)) is none
+    # and one that never takes the opening is forgotten the same way
+    assert came(from_caller(u16(40104), 5000, 0, true, false, [])) == "syn acknowledging 5001"
+    assert ticks(25) == "after 25: reset acknowledging 5001"
+    assert net.serve.known(caller_ip, u16(40104)) is none
+    # its place is free for the next
+    assert open_and_ask(u16(40105)) == opened
 }

@@ -30,7 +30,7 @@ while true {
     }
     if time.now() - looked >= 200 ms {
         looked = looked + 200 ms
-        for again in net.serve.tick(my_mac, my_ip, 502) {
+        for again in net.serve.tick(my_mac, my_ip, 502, false) {
             net.mac.send(again)
         }
     }

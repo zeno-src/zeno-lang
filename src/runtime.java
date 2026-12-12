@@ -2812,8 +2812,9 @@ final class Z {
                     if (v instanceof Long n) x = (double) n;
                     else if (v instanceof Double d) x = d;
                     else throw wrong(what, s, v);
+                    if (Double.isInfinite(x) || (s.w.equals("f32") && Math.abs(x) > 3.4028234663852886e38)) throw wrong(what, s, v);
+                    if (x == 0.0) x = 0.0;
                     if (s.w.equals("float")) return x;
-                    if (!Double.isInfinite(x) && !Double.isNaN(x) && Math.abs(x) > 3.4028234663852886e38) throw wrong(what, s, v);
                     return (float) x;
                 }
                 case "bool" -> {

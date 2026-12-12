@@ -141,8 +141,13 @@ field by field, in the order the class declares them:
 - **A member the class has no field for** is passed over. A name
   written twice: the last one counts.
 - **Numbers.** An `int` takes a whole number, a sized number one in
-  its range (`u8` 0 to 255). A `float` takes any number, an `f32` any
-  up to its largest, rounded as `f32(x)` rounds.
+  its range (`u8` 0 to 255). A `float` takes any number but one so
+  large that it reads as an infinity (`1e999`): that would be a
+  float no JSON can be written from again. An `f32` takes any up to
+  its largest, rounded as `f32(x)` rounds. `-0.0` is read as `0.0`, as
+  `json.parse(text)` reads it. A `u64` is not read: the reader reads
+  every number as a double, which does not hold one whole, and
+  `json.write` refuses one too.
 - **Text** is a `str`. A `str` of a build cannot hold a zero, so a
   text with `\u0000` in it is refused wherever it is taken: in a
   field, an item of a list, a name or a value of a `dict[str, T]`. Text
@@ -165,6 +170,7 @@ a Wanted is read from an object, and the JSON is a list
 `setpoint` of Wanted should be an int, and the JSON has 12.5
 `address` of Settings should be a u8, and the JSON has 300
 `gain` of Loop should be an f32, and the JSON has 1e300
+`volts` of Reading should be a float, and the JSON has inf
 `mac` of Settings should be a list of 6, and the JSON has a list of 5
 an item of `last` of Status should be an int, and the JSON has true
 the JSON has no `name`, which Reading needs
@@ -182,7 +188,16 @@ The call raises `ValueError` as a value, as `int(text)` does: the
 text comes from outside, so a function that reads it says `raises
 ValueError` or catches it, and in a firmware build it can be caught.
 With no collector the object belongs where it is put, as a
-constructor's, and a text refused half way leaves nothing behind.
+constructor's, and a text refused half way leaves nothing behind. An
+error nobody catches is told at the line of the `json.parse`, in
+every build.
+
+A field that owns what it holds is read as it says: `frames: owned
+list[Frame]` of an `owned class Frame` takes a list of objects, each
+read into a new `Frame` that the list owns. A build with a collector
+keeps no dict of an `owned class`, so it refuses `owned dict[str,
+Frame]` at the `json.parse` that would make one, as it refuses one the
+program makes itself.
 
 The second argument is a class's name, written there:
 `json.parse(text, make)` with `let make = Wanted` is refused, since
@@ -328,7 +343,7 @@ of that length, taken once. No text grows, so none is copied.
   needs every type first. Read into a class.
 - **Very large whole numbers.** A whole number past 9 thousand
   million million is read as a float, because the reader reads
-  every number as one.
+  every number as one. So a `u64` field is refused both ways.
 
 ## Things to try
 

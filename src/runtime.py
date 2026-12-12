@@ -2734,10 +2734,12 @@ def _b_json_fit(args, line):
             if t is not int and t is not float:
                 wrong(what, shape, v)
             x = float(v)
+            if abs(x) == _math.inf or (w == "f32" and abs(x) > 3.4028234663852886e38):
+                wrong(what, shape, v)
+            if x == 0.0:
+                x = 0.0
             if w == "float":
                 return x
-            if x == x and abs(x) != _math.inf and abs(x) > 3.4028234663852886e38:
-                wrong(what, shape, v)
             return F32(_fround(x))
         if w == "bool":
             if t is not bool:

@@ -55,6 +55,9 @@ pub enum Shape {
     Bool,
     Str,
     Optional(Box<Shape>),
+    /// `owned list[...]`, `owned dict[...]`: a list or a dict with one
+    /// owner, read as the one inside and written so in a reader.
+    Owned(Box<Shape>),
     List(Box<Shape>),
     /// `list[u8, 6]`: a list of exactly this many.
     Fixed(Box<Shape>, u64),
@@ -90,7 +93,7 @@ impl Shape {
             Shape::F32 => "an f32".to_string(),
             Shape::Bool => "a bool".to_string(),
             Shape::Str => "text".to_string(),
-            Shape::Optional(inner) => inner.word(),
+            Shape::Optional(inner) | Shape::Owned(inner) => inner.word(),
             Shape::List(_) => "a list".to_string(),
             Shape::Fixed(_, n) => format!("a list of {n}"),
             Shape::Dict(_) | Shape::Class(_) => "an object".to_string(),
@@ -113,6 +116,7 @@ impl Shape {
                 out.push_str(" none");
                 inner.write_into(out);
             }
+            Shape::Owned(inner) => inner.write_into(out),
             Shape::List(inner) => {
                 out.push_str(" list");
                 inner.write_into(out);
@@ -141,6 +145,7 @@ impl Shape {
             Shape::Bool => "bool".to_string(),
             Shape::Str => "str".to_string(),
             Shape::Optional(inner) => format!("{} or none", inner.written(classes)),
+            Shape::Owned(inner) => format!("owned {}", inner.written(classes)),
             Shape::List(inner) => format!("list[{}]", inner.written(classes)),
             Shape::Fixed(inner, n) => format!("list[{}, {n}]", inner.written(classes)),
             Shape::Dict(inner) => format!("dict[str, {}]", inner.written(classes)),
@@ -284,6 +289,24 @@ fn fitting(
     class: &str,
     field: &str,
 ) -> String {
+    fitted(shape, at, what, classes, other, helpers, out, class, field, false)
+}
+
+/// `fitting`, with `owned` saying the list or dict read here is written
+/// `owned` in its helper.
+#[allow(clippy::too_many_arguments)]
+fn fitted(
+    shape: &Shape,
+    at: &str,
+    what: &str,
+    classes: &[ClassShape],
+    other: &dyn Fn(usize) -> String,
+    helpers: &mut usize,
+    out: &mut Readers,
+    class: &str,
+    field: &str,
+    owned: bool,
+) -> String {
     let said = quoted(what);
     let item_what = format!("an item of `{field}` of {class}");
     let helper = |out: &mut Readers, helpers: &mut usize, shape: &Shape, body: String| -> String {
@@ -292,7 +315,8 @@ fn fitting(
         out.names.insert(name.clone(), format!("json..part..{class}..{field}..{}", *helpers));
         let _ = write!(
             out.pieces.last_mut().expect("a piece").1,
-            "function {name}(text: str, at: int) -> {} raises ValueError {{\n{body}}}\n",
+            "function {name}(text: str, at: int) -> {}{} raises ValueError {{\n{body}}}\n",
+            if owned { "owned " } else { "" },
             shape.written(classes)
         );
         name
@@ -307,6 +331,7 @@ fn fitting(
         Shape::Bool => format!("zeno__p_bool(text, {at}, {said})"),
         Shape::Str => format!("zeno__p_str(text, {at}, {said})"),
         Shape::Class(k) => format!("{}(text, zeno__p_object(text, {at}, {said}, \"\"))", other(*k)),
+        Shape::Owned(inner) => fitted(inner, at, what, classes, other, helpers, out, class, field, true),
         Shape::Optional(inner) => {
             let fit = fitting(inner, "at", what, classes, other, helpers, out, class, field);
             let body = format!("    if zeno__p_null(text, at) {{\n        return none\n    }}\n    return {fit}\n");
@@ -316,7 +341,8 @@ fn fitting(
         Shape::List(inner) => {
             let fit = fitting(inner, "item", &item_what, classes, other, helpers, out, class, field);
             let body = format!(
-                "    var items: {} = []\n    var item = zeno__p_first(text, at)\n    while item >= 0 {{\n        items.append({fit})\n        item = zeno__p_next(text, item)\n    }}\n    return items\n",
+                "    var items: {}{} = []\n    var item = zeno__p_first(text, at)\n    while item >= 0 {{\n        items.append({fit})\n        item = zeno__p_next(text, item)\n    }}\n    return items\n",
+                if owned { "owned " } else { "" },
                 shape.written(classes)
             );
             let name = helper(out, helpers, shape, body);
@@ -332,7 +358,8 @@ fn fitting(
             };
             let zeros = vec![zero; *n as usize].join(", ");
             let body = format!(
-                "    var items: {} = [{zeros}]\n    var item = zeno__p_first(text, at)\n    var i = 0\n    while item >= 0 {{\n        items[i] = {fit}\n        i += 1\n        item = zeno__p_next(text, item)\n    }}\n    return items\n",
+                "    var items: {}{} = [{zeros}]\n    var item = zeno__p_first(text, at)\n    var i = 0\n    while item >= 0 {{\n        items[i] = {fit}\n        i += 1\n        item = zeno__p_next(text, item)\n    }}\n    return items\n",
+                if owned { "owned " } else { "" },
                 shape.written(classes)
             );
             let name = helper(out, helpers, shape, body);
@@ -343,7 +370,8 @@ fn fitting(
             let name_what = format!("a name in `{field}` of {class}");
             let fit = fitting(inner, "value", &member_what, classes, other, helpers, out, class, field);
             let body = format!(
-                "    var members: {} = [:]\n    var member = zeno__p_first(text, at)\n    while member >= 0 {{\n        let value = zeno__p_value(text, member)\n        if value >= 0 {{\n            let name = zeno__p_str(text, member, {})\n            members[name] = {fit}\n        }}\n        member = zeno__p_next(text, member)\n    }}\n    return members\n",
+                "    var members: {}{} = [:]\n    var member = zeno__p_first(text, at)\n    while member >= 0 {{\n        let value = zeno__p_value(text, member)\n        if value >= 0 {{\n            let name = zeno__p_str(text, member, {})\n            members[name] = {fit}\n        }}\n        member = zeno__p_next(text, member)\n    }}\n    return members\n",
+                if owned { "owned " } else { "" },
                 shape.written(classes),
                 quoted(&name_what)
             );
@@ -410,6 +438,52 @@ pub fn settle(statements: &mut Block, names: &HashMap<String, String>, classes: 
         Node::Block(_) => {}
     };
     crate::ast::fresh_statements(statements, &mut visit);
+}
+
+/// A build's message about a line of a reader, which no program shows,
+/// told at the first `json.parse(text, Class)` that reads the class the
+/// reader is for. Any other message is as it was.
+pub fn at_the_call(program: &Program, mut error: crate::error::Error) -> crate::error::Error {
+    let span = error.span;
+    if span.line_in_file() < READERS_LINE {
+        return error;
+    }
+    let mut statements = program.statements.clone();
+    // The reader the line is in: the last one to begin at or before it.
+    let mut reader: Option<(usize, String)> = None;
+    let mut calls: Vec<(crate::token::Span, String)> = Vec::new();
+    let mut visit = |node: Node| match node {
+        Node::Stmt(statement) => {
+            if let StmtKind::Function(function) = &statement.kind {
+                let line = statement.span.line;
+                if function.name.starts_with("json..")
+                    && statement.span.file() == span.file()
+                    && line <= span.line
+                    && reader.as_ref().is_none_or(|(at, _)| *at < line)
+                {
+                    reader = Some((line, function.name.clone()));
+                }
+            }
+        }
+        Node::Expr(expr) => {
+            if let ExprKind::Call { callee, args } = &expr.kind {
+                if let (ExprKind::Name(name), Some(ExprKind::Str(shape))) = (&callee.kind, args.get(2).map(|arg| &arg.value.kind)) {
+                    if name == "json..fit" {
+                        calls.push((expr.span, shape.clone()));
+                    }
+                }
+            }
+        }
+        Node::Block(_) => {}
+    };
+    crate::ast::fresh_statements(&mut statements, &mut visit);
+    // `json..object..config.Settings`, `json..part..Settings..mode..3`.
+    let Some(class) = reader.and_then(|(_, name)| name.split("..").nth(2).map(str::to_string)) else { return error };
+    calls.sort_by_key(|(at, _)| (at.line, at.col));
+    if let Some((at, _)) = calls.iter().find(|(_, shape)| shape.split(' ').any(|word| word == class)) {
+        error.span = *at;
+    }
+    error
 }
 
 // ------------------------------------------------- The runtime's part, in Rust

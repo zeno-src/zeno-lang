@@ -31,7 +31,7 @@ function came(text: str) -> str raises ValueError {
 # What a tick has to send again, each frame after the other.
 function again() -> str {
     var text = ""
-    for frame in net.serve.tick(my_mac, my_ip, 502) {
+    for frame in net.serve.tick(my_mac, my_ip, 502, false) {
         text += hex(frame)
     }
     return text

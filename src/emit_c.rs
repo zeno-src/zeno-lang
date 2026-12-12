@@ -434,7 +434,7 @@ pub struct Options {
 
 /// `emit`, with the options of `Options`.
 pub fn emit_with(program: &Program, types: &Types, file: &str, build: Build, options: Options) -> Result<String, Error> {
-    emit_all(program, types, file, build, options, None)
+    emit_all(program, types, file, build, options, None).map_err(|error| crate::json_fit::at_the_call(program, error))
 }
 
 /// `emit_with`, for `zeno test --build`: the program, with each of its
@@ -442,7 +442,7 @@ pub fn emit_with(program: &Program, types: &Types, file: &str, build: Build, opt
 /// 60.2). The tests are functions of the program by now (see
 /// `test_build::with_tests`).
 pub fn emit_tests(program: &Program, types: &Types, file: &str, build: Build, options: Options, tests: &TestBuild) -> Result<String, Error> {
-    emit_all(program, types, file, build, options, Some(tests))
+    emit_all(program, types, file, build, options, Some(tests)).map_err(|error| crate::json_fit::at_the_call(program, error))
 }
 
 fn emit_all(program: &Program, types: &Types, file: &str, build: Build, options: Options, tests: Option<&TestBuild>) -> Result<String, Error> {
@@ -546,6 +546,7 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         inner_frames: Vec::new(),
         inner_seen: Vec::new(),
         callee: None,
+        before_call: None,
         outs: None,
         top_functions: HashMap::new(),
         tests: tests.cloned(),
@@ -1786,6 +1787,10 @@ struct Emitter<'a> {
     /// The function being called while its arguments are compiled: where
     /// its defaults are read (see `FunctionEntry::within`).
     callee: Option<(usize, Vec<(String, FunctionEntry)>)>,
+    /// C to run just before the next function called, after its
+    /// arguments: where `json.parse(text, Class)` was called, so that an
+    /// error its reader does not catch is told there.
+    before_call: Option<String>,
     /// Where the second value and the ones after it go, for the call of a
     /// function that gives several that is being compiled (decision 57):
     /// `&t2` in a `let a, b = f()`, or this function's own pointers in a
@@ -7824,6 +7829,9 @@ impl Emitter<'_> {
                     return match args.get(1).map(|arg| &arg.value.kind) {
                         Some(ExprKind::Name(reader)) if self.functions.contains_key(reader) => {
                             let reader = reader.clone();
+                            if !self.minimal {
+                                self.before_call = Some(format!("zeno_json_from({})", self.at(span)));
+                            }
                             self.call_function(&reader, &args[..1], span)
                         }
                         _ => Err(cannot("`json.parse` called this way", span)),
@@ -8843,11 +8851,19 @@ impl Emitter<'_> {
             .collect();
         let (raises, owned, lends) = (entry.decl.raises.clone(), entry.owned.clone(), entry.lends.clone());
         self.callee = Some((entry.within, entry.sight.clone()));
+        let before = self.before_call.take();
         let (call, vals) = self.call_c(&c_name, &slots, &owned, &lends, None, args, span)?;
         let call = with_args(&call, &self.outs_for(&returns, span)?);
         if self.firmware && !raises.is_empty() {
+            if let Some(before) = before {
+                self.line(format!("{before};"));
+            }
             return self.checked_call(call, returns, &raises, span);
         }
+        let call = match before {
+            Some(before) => format!("({before}, {call})"),
+            None => call,
+        };
         Ok(self.called(call, &vals, returns))
     }
 
@@ -20756,6 +20772,47 @@ print(m)
         // A program that reads no JSON has no piece for it.
         let c = compile("print(1)\n").expect("compiles");
         assert!(!c.contains("ZENO_JSON_READ") && !c.contains("ZENO_JSON_WRITE"), "a piece of its own");
+    }
+
+    #[test]
+    fn json_read_into_a_class_is_mended_as_the_review_asked() {
+        // A number that reads as an infinity is no float of JSON's, and
+        // -0.0 is read as 0.0, as `json.parse(text)` reads it.
+        let printed = interpreted(include_str!("../tools/targets/edge-json-fit.zeno"));
+        for line in [
+            "`ratio` of Reading should be a float, and the JSON has inf\n",
+            "`gain` of Reading should be an f32, and the JSON has inf\n",
+            "`ratio` of Reading should be a float, and the JSON has -inf\n",
+            "ratio=0.0, gain=0.0,",
+            "grid=[[0.0, 0.0, 0.0]]",
+        ] {
+            assert!(printed.contains(line), "{line}{printed}");
+        }
+        // A field that owns its list is read as it says.
+        let owned = "import json\n\nowned class Frame {\n    bytes: list[u8]\n}\n\nowned class Packet {\n    frames: owned list[Frame]\n    \
+                     plain: owned list[int]\n    maybe: owned list[Frame] or none\n    one: Frame or none\n}\n\n\
+                     let p = json.parse(\"{\\\"frames\\\":[{\\\"bytes\\\":[1]},{\\\"bytes\\\":[2,3]}],\\\"plain\\\":[4],\\\"one\\\":{\\\"bytes\\\":[]}}\", Packet)\n\
+                     print(json.write(p), len(p.frames))\n";
+        assert_eq!(interpreted(owned), "{\"frames\":[{\"bytes\":[1]},{\"bytes\":[2,3]}],\"plain\":[4],\"maybe\":null,\"one\":{\"bytes\":[]}} 2\n");
+        same_as_interpreter("json-owned", owned);
+        no_collector_as_interpreter("json-owned", owned);
+        // A build that keeps no dict of an owned class says so at the call,
+        // never at a line of the reader.
+        let dict = "import json\n\nowned class Frame {\n    n: int\n}\n\nowned class Named {\n    frames: owned dict[str, Frame]\n}\n\n\
+                    let named = json.parse(\"{}\", Named)\nprint(len(named.frames))\n";
+        let program = crate::modules::testing::built(dict);
+        let (errors, types) = crate::checker::check_with_types(&program, true);
+        assert!(errors.is_empty(), "{errors:?}");
+        let refused = emit(&program, &types, "dict.zeno", Build::Ordinary).unwrap_err();
+        assert!(refused.message.contains("keeps a dict where anything may share it"), "{}", refused.message);
+        assert_eq!(refused.span.line_in_file(), 11, "{refused:?}");
+        // An error the reader raises and nothing catches is told at the
+        // line of the call, in every build.
+        let uncaught = "import json\n\nclass W {\n    n: int\n}\n\nprint(\"a\")\nlet w = json.parse(\"{}\", W)\nprint(w.n)\n";
+        let program = crate::modules::testing::program(uncaught);
+        let (_, result) = crate::vm::run_both(&program, uncaught);
+        assert_eq!(result.expect_err("raises").span.line_in_file(), 8);
+        same_as_interpreter("json-uncaught", uncaught);
     }
 
     #[test]

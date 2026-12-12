@@ -2801,9 +2801,10 @@ object Z {
             return v
         }
         if (w == "float" || w == "f32") {
-            val x: Double = if (v is Long) v.toDouble() else if (v is Double) v else jsonWrong(what, shape, v, line)
+            var x: Double = if (v is Long) v.toDouble() else if (v is Double) v else jsonWrong(what, shape, v, line)
+            if (x.isInfinite() || (w == "f32" && Math.abs(x) > 3.4028234663852886e38)) jsonWrong(what, shape, v, line)
+            if (x == 0.0) x = 0.0
             if (w == "float") return x
-            if (!x.isInfinite() && !x.isNaN() && Math.abs(x) > 3.4028234663852886e38) jsonWrong(what, shape, v, line)
             return x.toFloat()
         }
         if (w == "bool") {

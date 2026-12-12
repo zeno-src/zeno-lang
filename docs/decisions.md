@@ -26314,10 +26314,18 @@ for (`"setpoint"` is `setpoint`).
   for `T or none`; else "the JSON has no `name`, which Reading needs".
 - A member the class has no field for is passed over.
 - `int` takes a whole number (the reader's rule: finite, whole, below
-  9e15 in size); a sized number one in its range; `float` any number;
-  `f32` any up to its largest, rounded as `f32(x)` rounds, and past it
-  the same pattern as the `u8`'s, with no tail (`` `gain` of Loop
-  should be an f32, and the JSON has 1e300 ``).
+  9e15 in size); a sized number one in its range; `float` any number
+  that does not read as an infinity; `f32` any up to its largest,
+  rounded as `f32(x)` rounds, and past it the same pattern as the
+  `u8`'s, with no tail (`` `gain` of Loop should be an f32, and the
+  JSON has 1e300 ``).
+- Ruled at the review: a number that reads as an infinity (`1e999`,
+  `-1e400`) is refused by a `float` or an `f32` field or item, in the
+  same words: "`real` of R should be a float, and the JSON has inf".
+  Taken, it would make the next `json.write` of the object stop a
+  firmware build: one POST from outside could stop a board. And `-0.0`
+  is read as 0.0 into both, everywhere: `json.parse(text)` gives the
+  int 0 for it, and the targets fit that.
 - `list[T]`, `list[T, N]` (exactly N; items numbers, bools or text),
   `dict[str, T]`, another class: item by item.
 
@@ -26360,9 +26368,24 @@ type is not known before the program runs; a quantity; a `table`, a
 function, an enum, a thing of the board, an interface; a `dict` whose
 keys are not `str` (written by `json.write` with its keys as text, and
 not read back: a row); a list of a fixed length of anything but
-numbers, bools or text. A class that `is Resource` ("its `release`
-would run for something nobody took"), another file's class with a
-private field, a generic class.
+numbers, bools or text; a `u64` (JSON's numbers are read as doubles,
+which do not hold a `u64` whole; `json.write` refuses one too, so a
+`u64` goes neither way: a row). A class that `is Resource` ("its
+`release` would run for something nobody took"), another file's class
+with a private field, a generic class. A class whose own lines have a
+mistake gets no second message at the call: one mistake, one message.
+
+A field `owned list[Frame]` or `owned dict[str, Frame]` (an `owned
+class`'s objects, or any list the program says is owned) is read as
+the field says: the reader's own list is `owned` too. Where a build
+keeps no such dict (a dict of an `owned class` with a collector), the
+build says so at the `json.parse` that reads it, in the words it uses
+for a dict the program makes itself: a reader's lines are never shown.
+**The place of an error.** An error the reader raises and nothing
+catches is told at the `json.parse` call, in every engine: the
+interpreter and the VM move it there when it leaves the reader; C and
+LLVM note the call's place before the reader runs (`zeno_json_from`)
+and the piece raises there. The reader's own lines are never shown.
 
 ### 97.6 `raises`, firmware, `--minimal`, no collector
 
@@ -26418,8 +26441,16 @@ are taken. Two mends, ruled from the builder's reading:
    waits for the caller's close as long as eight tries take, then
    resets. Before, a bare close went again every second, eight times.
 
+3. Ruled at the review: with `closes`, a caller whose whole request has
+   not come five seconds after its opening (25 ticks) is reset and
+   forgotten: two callers that opened and said nothing held both places
+   of the page for as long as they stayed. `tick` is given `closes` as
+   `arrive` is. Modbus says `false`: its masters stay open on purpose.
+
 Each has a test of segments made by hand in
-`examples/page/tests.zeno`. Two things are said in `page.md` and kept:
+`examples/page/tests.zeno`; `tools/board.py` holds two silent callers
+open and calls a third, which is turned away, then answered once the
+two are reset. Two things are said in `page.md` and kept:
 a caller that closes first gets the answer with the board's close and
 is forgotten at once (lost, it is gone); there is no TIME_WAIT.
 `examples/modbus_tcp` says `false`, and its tests and its board check
@@ -26448,7 +26479,8 @@ name of `tools/release-check.sh`, `vm.rs` and `repl.rs`.
 - An enum in JSON, both ways, by its case's name.
 - A list or a number at the top (`json.parse(text, list[int])`).
 - A generic class as the second argument.
-- An int past the reader's whole numbers (a `u64` serial number).
+- An int past the reader's whole numbers (a `u64` serial number), both
+  ways.
 - Where in the text the mistake is; a path in the message.
 - `json.write` with line breaks.
 - `json.parse(text)` alone with a limit of depth.
@@ -26457,3 +26489,7 @@ name of `tools/release-check.sh`, `vm.rs` and `repl.rs`.
   page kept in flash as a `table[u8]`.
 - `\u` in a text of Zeno ("unknown escape").
 - A caller that closes first, and TIME_WAIT (97.8).
+- Old, met at the review: an `f32` field takes 8 bytes in an object of
+  `--llvm` (held as the double) and 4 in C, so the two memory reports
+  differ for such a class; C with no collector refuses `All(maybe=none)`
+  ("only ever holds `none`") where `--llvm --no-collector` builds it.

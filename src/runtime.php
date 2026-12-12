@@ -2290,8 +2290,9 @@ final class Z {
         if ($w === "float" || $w === "f32") {
             if (!is_int($v) && !is_float($v)) self::jsonWrong($what, $shape, $v, $line);
             $x = (float)$v;
+            if (!is_finite($x) || ($w === "f32" && abs($x) > 3.4028234663852886e38)) self::jsonWrong($what, $shape, $v, $line);
+            if ($x == 0.0) $x = 0.0;
             if ($w === "float") return $x;
-            if (is_finite($x) && abs($x) > 3.4028234663852886e38) self::jsonWrong($what, $shape, $v, $line);
             return new ZF32(self::fround($x));
         }
         if ($w === "bool") {

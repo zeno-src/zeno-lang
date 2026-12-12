@@ -2757,8 +2757,9 @@ module Z
       when "float", "f32"
         json_wrong(what, shape, v, line) unless v.is_a?(Integer) || v.is_a?(Float)
         x = v.to_f
+        json_wrong(what, shape, v, line) if !x.finite? || (w == "f32" && x.abs > 3.4028234663852886e38)
+        x = 0.0 if x == 0.0
         return x if w == "float"
-        json_wrong(what, shape, v, line) if x.finite? && x.abs > 3.4028234663852886e38
         ZF32.new(fround(x))
       when "bool"
         json_wrong(what, shape, v, line) unless v == true || v == false

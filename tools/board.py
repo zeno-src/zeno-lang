@@ -87,8 +87,9 @@ There too the page (examples/page/) is called by Python's own HTTP
 client through QEMU's user network: its status as JSON, a change
 wanted and kept, a member it has not passed over, a 400 that says what
 in the JSON does not fit, a 422, a 404, a head in two segments, a
-request longer than it takes refused, and 200 calls one after
-another, each closed by the board, as fast as
+request longer than it takes refused, two callers that open and say
+nothing turned away once five seconds have passed, and 200 calls one
+after another, each closed by the board, as fast as
 QEMU goes and at the chip's speed. A QEMU with no user network leaves
 it out and says so.
 
@@ -1772,6 +1773,31 @@ def page_run(binary, devices):
         status, _, _, said = ask("GET", "/status")
         if status != 200:
             return f"after a request longer than the board takes: {status} {said}", printed()
+        # Two callers that open and never finish a request hold both
+        # places: a third is turned away, until the board resets the two
+        # five seconds after their opening.
+        held = [socket.create_connection(("127.0.0.1", port), timeout=10) for _ in range(2)]
+        try:
+            held[0].sendall(b"GET /sta")
+            time.sleep(1)
+            try:
+                status, _, _, said = ask("GET", "/status")
+                return f"two callers that say nothing, then a third: answered {status}", printed()
+            except (OSError, http.client.HTTPException):
+                pass
+            time.sleep(6)
+            for one in held:
+                try:
+                    if one.recv(4096):
+                        return "a caller that said nothing was answered", printed()
+                except OSError:
+                    pass
+            status, _, _, said = ask("GET", "/status")
+            if status != 200:
+                return f"after two callers that said nothing: {status} {said}", printed()
+        finally:
+            for one in held:
+                one.close()
         for n in range(PAGE_CALLS):
             status, _, _, said = ask("GET", "/status")
             if status != 200 or said.get("setpoint") != 11500:
@@ -2309,7 +2335,7 @@ def main():
         if why is None:
             print(f"lm3s6965evb, the page: examples/page answers this computer's HTTP through QEMU's user network: "
                   f"its status as JSON, a change wanted and kept, a 400 that says why, a 422, a 404, a head in two segments, "
-                  f"a request longer than it takes refused "
+                  f"a request longer than it takes refused, two callers that say nothing reset "
                   f"and {PAGE_CALLS} calls one after another, each closed by the board")
         else:
             failed_any = True

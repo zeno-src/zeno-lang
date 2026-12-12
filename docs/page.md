@@ -83,6 +83,14 @@ acknowledges it) and the caller's (the board acknowledges it).
 - Once the board's close is taken nothing goes again; the caller's
   close is awaited as long as eight tries would take, and then the
   caller is reset and forgotten.
+- A caller whose whole request has not come five seconds after its
+  opening is reset and forgotten. Two callers that opened and said
+  nothing would otherwise hold both places for as long as they stayed,
+  and the page would answer nobody. `tick` is told so, as `arrive` is:
+
+```zeno
+for again in net.serve.tick(my_mac, my_ip, 80, true) {
+```
 
 Two things this TCP does not do, and says here:
 

@@ -6707,11 +6707,13 @@ static zeno_error *zeno_json_real_wrong(const char *t, int64_t at, const char *w
     *result = 0.0;
     if (!zeno_json_is_number(t, at)) return zeno_json_wrong(t, at, what, word);
     zeno_json_number(t, (size_t)at, zeno_json_number_end(t, (size_t)at), result);
-    /* Past the largest f32, and not an infinity, is not one. */
+    /* An infinity is no number of JSON's, and past the largest f32 is not
+       an f32. -0.0 is 0.0, as json.parse(text) reads it. */
     double x = *result;
-    if (word[1] == 'n' && x == x && x - x == 0.0 && (x > 3.4028234663852886e38 || x < -3.4028234663852886e38)) {
+    if (x - x != 0.0 || (word[1] == 'n' && (x > 3.4028234663852886e38 || x < -3.4028234663852886e38))) {
         return zeno_json_wrong(t, at, what, word);
     }
+    if (x == 0.0) *result = 0.0;
     return NULL;
 }
 
@@ -6747,108 +6749,135 @@ static zeno_error *zeno_json_list_wrong(const char *t, int64_t at, const char *w
     return zeno_error_new("ValueError", zeno_join(5, what, " should be ", word, ", and the JSON has a list of ", zeno_str_int(count)), NULL);
 }
 
+/* An error the reader does not catch is told where the program called
+   json.parse(text, Class), never in the reader's own hidden lines. */
+#ifndef ZENO_MINIMAL
+static int zeno_json_line = 0;
+static int zeno_json_col = 0;
+static void zeno_json_from(int line, int col) {
+    zeno_json_line = line;
+    zeno_json_col = col;
+}
+#endif /* ZENO_MINIMAL */
+#ifndef ZENO_FIRMWARE
+static void zeno_json_raise(zeno_error *error, int line, int col) {
+#ifndef ZENO_MINIMAL
+    line = zeno_json_line;
+    col = zeno_json_col;
+#endif /* ZENO_MINIMAL */
+    zeno_raise(error, line, col);
+}
+#else /* ZENO_FIRMWARE */
+static void zeno_json_note(zeno_error *error, int line, int col) {
+#ifndef ZENO_MINIMAL
+    line = zeno_json_line;
+    col = zeno_json_col;
+#endif /* ZENO_MINIMAL */
+    zeno_note(error, line, col);
+}
+#endif /* ZENO_FIRMWARE */
 #ifndef ZENO_FIRMWARE
 static int64_t zeno_json_scan(const char *t, int line, int col) {
     int64_t result;
     zeno_error *error = zeno_json_scan_wrong(t, &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return result;
 }
 static int64_t zeno_json_object(const char *t, int64_t at, const char *what, const char *owner, int line, int col) {
     int64_t result;
     zeno_error *error = zeno_json_object_wrong(t, at, what, owner, &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return result;
 }
 static int64_t zeno_json_need(int64_t at, const char *name, const char *owner, int line, int col) {
     int64_t result;
     zeno_error *error = zeno_json_need_wrong(at, name, owner, &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return result;
 }
 static int64_t zeno_json_int(const char *t, int64_t at, const char *what, const char *word, int64_t least, int64_t most, int line, int col) {
     int64_t result;
     zeno_error *error = zeno_json_int_wrong(t, at, what, word, least, most, &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return result;
 }
 static double zeno_json_float(const char *t, int64_t at, const char *what, int line, int col) {
     double result;
     zeno_error *error = zeno_json_real_wrong(t, at, what, "a float", &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return result;
 }
 static bool zeno_json_bool(const char *t, int64_t at, const char *what, int line, int col) {
     bool result;
     zeno_error *error = zeno_json_bool_wrong(t, at, what, &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return result;
 }
 static const char *zeno_json_str(const char *t, int64_t at, const char *what, int line, int col) {
     const char *result;
     zeno_error *error = zeno_json_str_wrong(t, at, what, &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return result;
 }
 static int64_t zeno_json_list(const char *t, int64_t at, const char *what, int64_t n, int line, int col) {
     int64_t result;
     zeno_error *error = zeno_json_list_wrong(t, at, what, n, &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return result;
 }
 static float zeno_json_f32(const char *t, int64_t at, const char *what, int line, int col) {
     double result;
     zeno_error *error = zeno_json_real_wrong(t, at, what, "an f32", &result);
-    if (error != NULL) zeno_raise(error, line, col);
+    if (error != NULL) zeno_json_raise(error, line, col);
     return (float)result;
 }
 #else /* ZENO_FIRMWARE */
 static bool zeno_json_scan(const char *t, int line, int col, int64_t *result) {
     zeno_error *error = zeno_json_scan_wrong(t, result);
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 static bool zeno_json_object(const char *t, int64_t at, const char *what, const char *owner, int line, int col, int64_t *result) {
     zeno_error *error = zeno_json_object_wrong(t, at, what, owner, result);
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 static bool zeno_json_need(int64_t at, const char *name, const char *owner, int line, int col, int64_t *result) {
     zeno_error *error = zeno_json_need_wrong(at, name, owner, result);
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 static bool zeno_json_int(const char *t, int64_t at, const char *what, const char *word, int64_t least, int64_t most, int line, int col, int64_t *result) {
     zeno_error *error = zeno_json_int_wrong(t, at, what, word, least, most, result);
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 static bool zeno_json_float(const char *t, int64_t at, const char *what, int line, int col, double *result) {
     zeno_error *error = zeno_json_real_wrong(t, at, what, "a float", result);
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 static bool zeno_json_bool(const char *t, int64_t at, const char *what, int line, int col, bool *result) {
     zeno_error *error = zeno_json_bool_wrong(t, at, what, result);
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 static bool zeno_json_str(const char *t, int64_t at, const char *what, int line, int col, const char **result) {
     zeno_error *error = zeno_json_str_wrong(t, at, what, result);
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 static bool zeno_json_list(const char *t, int64_t at, const char *what, int64_t n, int line, int col, int64_t *result) {
     zeno_error *error = zeno_json_list_wrong(t, at, what, n, result);
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 static bool zeno_json_f32(const char *t, int64_t at, const char *what, int line, int col, float *result) {
@@ -6856,7 +6885,7 @@ static bool zeno_json_f32(const char *t, int64_t at, const char *what, int line,
     zeno_error *error = zeno_json_real_wrong(t, at, what, "an f32", &x);
     *result = (float)x;
     if (error == NULL) return true;
-    zeno_note(error, line, col);
+    zeno_json_note(error, line, col);
     return false;
 }
 #endif /* ZENO_FIRMWARE */

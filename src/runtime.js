@@ -1549,9 +1549,10 @@ const Z = (function () {
       if (w === "float" || w === "f32") {
         if (typeof v !== "number" && !(v instanceof Float)) wrong(what, shape, v);
         const x = typeof v === "number" ? v : v.v;
-        if (w === "float") return float(x);
-        if (Number.isFinite(x) && Math.abs(x) > 3.4028234663852886e38) wrong(what, shape, v);
-        return f32(Math.fround(x));
+        if (!Number.isFinite(x) || (w === "f32" && Math.abs(x) > 3.4028234663852886e38)) wrong(what, shape, v);
+        const y = x === 0 ? 0 : x;
+        if (w === "float") return float(y);
+        return f32(Math.fround(y));
       }
       if (w === "bool") {
         if (typeof v !== "boolean") wrong(what, shape, v);

@@ -3140,7 +3140,14 @@ fn json_parse(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 fn json_fit(machine: &mut dyn Machine, mut args: Vec<Value>, span: Span) -> Result {
     let text = args.remove(0);
     let reader = args.remove(0);
-    machine.call(reader, vec![text], Vec::new(), span)
+    // An error the reader does not catch is told at the call's place:
+    // the reader's own lines are hidden.
+    match machine.call(reader, vec![text], Vec::new(), span) {
+        Err(Control::Raise(error, at)) if at.line_in_file() >= crate::ast::READERS_LINE => {
+            Err(Control::Raise(error, span))
+        }
+        other => other,
+    }
 }
 
 /// The text and a place in it, of a reader's call.
@@ -3235,10 +3242,12 @@ fn json_real(args: &[Value], word: &str, span: Span) -> Result<f64> {
     }
     let written = &bytes[at..crate::json_fit::reading::number_end(bytes, at)];
     let x = crate::json_fit::reading::number(written).unwrap_or(0.0);
-    if word == "an f32" && x.is_finite() && x.abs() > f32::MAX as f64 {
+    // An infinity is no number of JSON's, and past the largest f32 is
+    // not an f32. -0.0 is 0.0, as `json.parse(text)` reads it.
+    if x.is_infinite() || (word == "an f32" && x.abs() > f32::MAX as f64) {
         json_wrong(&what, word, &text, at, span)?;
     }
-    Ok(x)
+    Ok(if x == 0.0 { 0.0 } else { x })
 }
 
 fn json_float(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {

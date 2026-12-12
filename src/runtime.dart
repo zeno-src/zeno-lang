@@ -3011,8 +3011,9 @@ class Z {
       } else {
         jsonWrong(what, shape, v, line);
       }
+      if (!x.isFinite || (w == "f32" && x.abs() > 3.4028234663852886e38)) jsonWrong(what, shape, v, line);
+      if (x == 0.0) x = 0.0;
       if (w == "float") return x;
-      if (x.isFinite && x.abs() > 3.4028234663852886e38) jsonWrong(what, shape, v, line);
       return ZF32(fround(x));
     }
     if (w == "bool") {

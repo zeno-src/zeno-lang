@@ -3919,11 +3919,14 @@ func (f *zJSONFit) fit(shape *zShape, v ZV, what, field, name string) ZV {
 		default:
 			f.wrong(what, shape, v)
 		}
+		if math.IsInf(x, 0) || (shape.w == "f32" && math.Abs(x) > 3.4028234663852886e38) {
+			f.wrong(what, shape, v)
+		}
+		if x == 0 {
+			x = 0
+		}
 		if shape.w == "float" {
 			return x
-		}
-		if !math.IsInf(x, 0) && !math.IsNaN(x) && math.Abs(x) > 3.4028234663852886e38 {
-			f.wrong(what, shape, v)
 		}
 		return float32(x)
 	case "bool":

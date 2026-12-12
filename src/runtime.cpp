@@ -3231,8 +3231,9 @@ struct JsonFit {
             if (v.t == V::INT) x = (double)v.i;
             else if (v.t == V::FLOAT) x = v.f;
             else wrong(what, s, v);
+            if (std::isinf(x) || (s.w == "f32" && std::fabs(x) > 3.4028234663852886e38)) wrong(what, s, v);
+            if (x == 0.0) x = 0.0;
             if (s.w == "float") return F(x);
-            if (!std::isinf(x) && !std::isnan(x) && std::fabs(x) > 3.4028234663852886e38) wrong(what, s, v);
             return F32V(x);
         }
         if (s.w == "bool") {

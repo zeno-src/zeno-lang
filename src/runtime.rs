@@ -3419,11 +3419,13 @@ mod z {
                         V::Float(x) => *x,
                         _ => return self.wrong(what, shape, v),
                     };
+                    if x.is_infinite() || (matches!(shape, Shape::F32) && x.abs() > f32::MAX as f64) {
+                        return self.wrong(what, shape, v);
+                    }
+                    // -0.0 is read as 0.0, as `json.parse(text)` reads it.
+                    let x = if x == 0.0 { 0.0 } else { x };
                     if matches!(shape, Shape::Float) {
                         return Ok(V::Float(x));
-                    }
-                    if x.is_finite() && x.abs() > f32::MAX as f64 {
-                        return self.wrong(what, shape, v);
                     }
                     Ok(V::F32(x as f32))
                 }

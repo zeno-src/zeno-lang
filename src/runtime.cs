@@ -3095,8 +3095,9 @@ static class Z
                         if (v is long whole) x = whole;
                         else if (v is double d) x = d;
                         else throw wrong(what, s, v);
+                        if (double.IsInfinity(x) || (s.w == "f32" && System.Math.Abs(x) > 3.4028234663852886e38)) throw wrong(what, s, v);
+                        if (x == 0.0) x = 0.0;
                         if (s.w == "float") return x;
-                        if (!double.IsInfinity(x) && !double.IsNaN(x) && System.Math.Abs(x) > 3.4028234663852886e38) throw wrong(what, s, v);
                         return (float)x;
                     }
                 case "bool":

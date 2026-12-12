@@ -324,6 +324,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_pad", "declare ptr @zeno_pad(ptr, i32 signext, i8 signext, i1 zeroext)"),
     ("zeno_parse_int", "declare i64 @zeno_parse_int(ptr, i32 signext, i32 signext)"),
     ("zeno_parse_int_base", "declare i64 @zeno_parse_int_base(ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_json_from", "declare void @zeno_json_from(i32 signext, i32 signext)"),
     ("zeno_json_scan", "declare i64 @zeno_json_scan(ptr, i32 signext, i32 signext)"),
     ("zeno_json_object", "declare i64 @zeno_json_object(ptr, i64, ptr, ptr, i32 signext, i32 signext)"),
     ("zeno_json_need", "declare i64 @zeno_json_need(i64, ptr, ptr, i32 signext, i32 signext)"),
@@ -1431,6 +1432,7 @@ struct Emitter<'a> {
 const DECLARED_FOR_FIRMWARE: &[(&str, &str)] = &[
     ("zeno_parse_int", "declare zeroext i1 @zeno_parse_int(ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_parse_int_base", "declare zeroext i1 @zeno_parse_int_base(ptr, i64, i32 signext, i32 signext, ptr)"),
+    ("zeno_json_from", "declare void @zeno_json_from(i32 signext, i32 signext)"),
     ("zeno_json_scan", "declare zeroext i1 @zeno_json_scan(ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_json_object", "declare zeroext i1 @zeno_json_object(ptr, i64, ptr, ptr, i32 signext, i32 signext, ptr)"),
     ("zeno_json_need", "declare zeroext i1 @zeno_json_need(i64, ptr, ptr, i32 signext, i32 signext, ptr)"),
@@ -1929,7 +1931,7 @@ pub fn emit_tests(
     options: emit_c::Options,
     tests: &TestBuild,
 ) -> Result<String, Error> {
-    emit_all(program, types, file, build, memory, options, Some(tests))
+    emit_all(program, types, file, build, memory, options, Some(tests)).map_err(|error| crate::json_fit::at_the_call(program, error))
 }
 
 /// The part of the runtime that a test build adds, as the file beside
@@ -1948,7 +1950,7 @@ pub fn emit_with(
     memory: bool,
     options: emit_c::Options,
 ) -> Result<String, Error> {
-    emit_all(program, types, file, build, memory, options, None)
+    emit_all(program, types, file, build, memory, options, None).map_err(|error| crate::json_fit::at_the_call(program, error))
 }
 
 fn emit_all(
@@ -7438,7 +7440,19 @@ impl Emitter<'_> {
                     return match args.get(1).map(|arg| &arg.value.kind) {
                         Some(ExprKind::Name(reader)) if self.functions.contains_key(reader) => {
                             let entry = self.functions[reader].clone();
-                            self.call_named(&entry, &args[..1], span)
+                            let slots = entry
+                                .decl
+                                .params
+                                .iter()
+                                .zip(&entry.kind.params)
+                                .map(|(param, kind)| (param.name.clone(), kind.clone(), param.default.clone()))
+                                .collect();
+                            self.callee = Some((entry.within, entry.sight.clone(), None));
+                            let list = self.bind(&slots, &entry.owned, &entry.lends, &args[..1], span)?;
+                            // Where the program called it: an error the
+                            // reader does not catch is told there.
+                            self.run("zeno_json_from", at(span));
+                            self.call_entry(&entry, list, span)
                         }
                         _ => Err(cannot("`json.parse` called this way", span)),
                     };
