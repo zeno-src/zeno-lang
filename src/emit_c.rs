@@ -21955,13 +21955,14 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // collector, `--firmware`, `--no-collector`, and `--owned`. A line
         // slipped in outside a piece fails here at once. With no collector
         // the two messages of a full pool and a full text room are those of
-        // 0.33.0, which name the flag (94.3): 42 bytes more.
+        // 0.33.0, which name the flag (94.3): 42 bytes more. And the sleep
+        // on a computer asks for its time rounded up (95.6): 336 more.
         let fnv = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
         for (build, grows, length, hash) in [
-            (Build::Ordinary, false, 174_624, 0xf115_5511_d95b_2718_u64),
-            (Build::Firmware, false, 172_099, 0x6b81_dc12_3104_db69),
-            (Build::NoCollector, false, 159_782, 0x63d3_f507_5a18_bc12),
-            (Build::NoCollector, true, 165_448, 0xb711_e5da_d632_3ad6),
+            (Build::Ordinary, false, 174_960, 0xe37c_4a29_d12a_2d71_u64),
+            (Build::Firmware, false, 172_435, 0x490a_7437_07ed_643c),
+            (Build::NoCollector, false, 160_118, 0xa0a0_8d0c_eef2_2dfd),
+            (Build::NoCollector, true, 165_784, 0x10a1_0b1c_0d64_2a37),
         ] {
             let runtime = with_board_parts(&with_pieces(&crate::emit_llvm::runtime_for(build, grows), &[]), &[]);
             assert_eq!((runtime.len(), fnv(&runtime)), (length, hash), "{build:?}, growing: {grows}");

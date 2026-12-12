@@ -26087,4 +26087,7 @@ it matters only where a sleep ends exactly where it was asked to. A
 test gives the program a `nanosleep` and a `clock_gettime` of its own
 whose sleeps end exactly so, for 1000 starts and six times: before, 800
 of 6000 were short; `tools/board.py`'s "beat" runs its loop on
-qemu-cortex-m3 too.
+qemu-cortex-m3 too. The lines are in the runtime every program gets,
+not in a piece: they mend what is there (56.19's rule is for what is
+added), so the runtime of 0.7.0 that a program with no piece gets is
+336 bytes longer, as its test now says.
