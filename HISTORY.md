@@ -29,7 +29,8 @@ to be built is in [`docs/missing.md`](docs/missing.md).
 - [**Zeno 0.8.0**](#zeno-080), 20 November 2026, 103 commits: several values, generic enums, and a block that puts back what it opened
 - [**Zeno 0.9.0**](#zeno-090), 8 December 2026, 27 commits: another language's code in a .zeno file, and zeno convert
 - [**Zeno 0.15.0**](#zeno-0150), 9 December 2026, 52 commits: the tools around a program, tasks, packed classes, and a strict command line
-- [**Unreleased**](#unreleased), on `main` now, 78 commits: firmware parts, the board's buses, the UNO Q, and the module order
+- [**Zeno 0.29.0**](#zeno-0290), 11 December 2026, 78 commits: firmware parts, the board's buses, the UNO Q, and the module order
+- [**Unreleased**](#unreleased), on `main` now, 3 commits: after 0.29.0
 
 ## Zeno 0.1.0
 
@@ -937,9 +938,9 @@ know.
 - [`885cf09`](https://github.com/zeno-src/zeno-lang/commit/885cf0980f220e9731f2e237341fe77a04ea7bd6) zeno repl: asking for the line before a statement the checker wrote overflowed in a debug build.
 - [`b35a032`](https://github.com/zeno-src/zeno-lang/commit/b35a0327adde2cbde8be821d619b26ac8f40a867) Zeno 0.15.0: the notes, the book, the README, the packages and the install pages. **This commit is Zeno 0.15.0.**
 
-## Unreleased
+## Zeno 0.29.0
 
-*Not in a release yet · 78 commits · 9 to 11 December 2026*
+*Released 11 December 2026 · 78 commits · [the release on GitHub](https://github.com/zeno-src/zeno-lang/releases/tag/v0.29.0)*
 
 Zeno 0.29.0 brings what was made for 0.16.0 to 0.28.0 as well, which
 were not released on their own. A program keeps bytes that outlast a
@@ -1057,8 +1058,16 @@ port in a test. The Arduino UNO Q is a board of its own, and the module
 - [`3834a19`](https://github.com/zeno-src/zeno-lang/commit/3834a19912cc5d91b92d417a022696b0676787c4) Main merged into the module order once more.
 - [`52ba717`](https://github.com/zeno-src/zeno-lang/commit/52ba717cf5aa77acd20e5a0345f27376bbc7aaf3) The module order comes onto main.
 - [`3d9bb37`](https://github.com/zeno-src/zeno-lang/commit/3d9bb37563b06cb7c536c5d02bea0aebb790a0e6) One error when a package imports Zeno's order or tasks beside the program's own file of that name.
-- [`ebe2bc1`](https://github.com/zeno-src/zeno-lang/commit/ebe2bc159a71dfbec2a633b02c8b29a18261fe37) That error comes onto main.
+- [`ebe2bc1`](https://github.com/zeno-src/zeno-lang/commit/ebe2bc159a71dfbec2a633b02c8b29a18261fe37) That error comes onto main. **This commit is Zeno 0.29.0.**
+
+## Unreleased
+
+*Not in a release yet · 3 commits · 11 to 12 December 2026*
+
+- [`e710668`](https://github.com/zeno-src/zeno-lang/commit/e7106680a5aa413e01484e24bac63d8f3770d70c) The Homebrew, pacman and winget recipes for 0.29.0, with its checksums.
+- [`b7c7571`](https://github.com/zeno-src/zeno-lang/commit/b7c7571ee76dcbe4084f1f3a6a7c4356a3cb34c0) The notes of 0.29.0 name the module order, and the history lists what came between 0.15.0 and 0.29.0.
+- [`b5585b8`](https://github.com/zeno-src/zeno-lang/commit/b5585b88947291720b7c929249fed7dede537de0) The notes of 0.29.0 say what was checked: 965 tests on Linux, 963 on macOS, 961 on Windows, and the programs of each target.
 
 ---
 
-This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 595 commits, up to `ebe2bc1` of 11 December 2026. A commit that only brings this file or its notes up to date is not listed.
+This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 598 commits, up to `b5585b8` of 11 December 2026. A commit that only brings this file or its notes up to date is not listed.

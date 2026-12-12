@@ -781,7 +781,7 @@ e308ec2 -o refuses a name ending .zeno in any case.
 885cf09 zeno repl: asking for the line before a statement the checker wrote overflowed in a debug build.
 b35a032 Zeno 0.15.0: the notes, the book, the README, the packages and the install pages.
 
-= Unreleased: firmware parts, the board's buses, the UNO Q, and the module order
+= 0.29.0: firmware parts, the board's buses, the UNO Q, and the module order
 
 Zeno 0.29.0 brings what was made for 0.16.0 to 0.28.0 as well, which
 were not released on their own. A program keeps bytes that outlast a
@@ -887,3 +887,9 @@ a299532 docs/order.md says that nan has no place in a heap or a sorted list.
 52ba717 The module order comes onto main.
 3d9bb37 One error when a package imports Zeno's order or tasks beside the program's own file of that name.
 ebe2bc1 That error comes onto main.
+
+= Unreleased: after 0.29.0
+
+e710668 The Homebrew, pacman and winget recipes for 0.29.0, with its checksums.
+b7c7571 The notes of 0.29.0 name the module order, and the history lists what came between 0.15.0 and 0.29.0.
+b5585b8 The notes of 0.29.0 say what was checked: 965 tests on Linux, 963 on macOS, 961 on Windows, and the programs of each target.
