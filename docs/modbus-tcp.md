@@ -76,7 +76,7 @@ has none of them.
 own TCP calls the board with an ordinary socket: a register written and
 read back, refusals, two requests in one send, a request in two parts,
 two callers at once 500 times, and 30 callers one after another, as
-fast as QEMU goes and at the chip's speed (`-icount shift=7,align=on`).
+fast as QEMU goes and at the chip's speed (`-icount shift=5,align=on`).
 A QEMU with no user network leaves this check out and says so.
 
 ## Things to try

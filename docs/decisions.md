@@ -26088,3 +26088,139 @@ test gives the program a `nanosleep` and a `clock_gettime` of its own
 whose sleeps end exactly so, for 1000 starts and six times: before, 800
 of 6000 were short; `tools/board.py`'s "beat" runs its loop on
 qemu-cortex-m3 too.
+
+## 96. The board runs from its crystal
+
+Part Y, [`plan-crystal.md`](plan-crystal.md) ("Ruled", 2026-12-12),
+from the builder's answers in `answers-part-y.md`. Version 0.35.0.
+Found by the modulator of a three-phase inverter written on 0.34.0 in
+whole numbers: nothing of the language was in the way, and its values
+were Python's the first time. One pass took 75 µs on `lm3s6965evb` at
+12.5 MHz, too long for a beat of 100 µs with a ticker's wait. But
+12.5 MHz was the board's doing: `startup.c` never started the crystal,
+and said itself that a real LM3S6965 would then run on an oscillator
+30% uncertain. QEMU's clock for this chip is 200 MHz over the divider
+written in RCC, and SysTick follows it, so QEMU can show the
+difference. **Everything measured in the chapters before this one was
+at 12.5 MHz, under `-icount shift=7`.** The example is
+`examples/drive/`.
+
+### 96.1 `boards/lm3s6965evb` starts its crystal and its PLL: 50 MHz
+
+`startup.c`, after the variables and before SysTick, starts the
+evaluation board's 8 MHz crystal and the PLL, and divides its 200 MHz
+by 4. That is 50 MHz, the most the chip runs at. `CLOCK_HZ` and
+`BOARD_CLOCK_HZ` are 50,000,000.
+
+**The data sheet (spms144i) could not be read** when this was written:
+every copy this project's sessions could reach stops at its table of
+contents. So the order of the steps and their numbers are TI's own
+library's for this class of chip (StellarisWare's `SysCtlClockSet`, and
+its examples for this board), as they are known. `startup.c` says so,
+and names beside each step the page it is to be read against;
+`docs/board-build.md` has the same list as a table. The steps:
+
+- RCC2's USERCC2 cleared, so that RCC is used; the rest of RCC2 as it
+  was read.
+- On revision A2 (DID0's major and minor numbers), the LDO at 2.75 V
+  (LDOPCTL 0x1B) before the PLL, as TI's examples for this board do.
+  QEMU's chip says A2.
+- 1. BYPASS set and USESYSDIV cleared: the processor on the raw
+  oscillator.
+- 2. The main oscillator on, then 524,288 turns of a loop of three
+  cycles in assembly, counted on the oscillator inside the chip.
+- 3. XTAL 0xE (8 MHz), OSCSRC the main oscillator, PWRDN and OEN
+  cleared together, as TI's library does (the reset value has OEN
+  set); the PLL's lock flag cleared through MISC first.
+- 4. SYSDIV 3 and USESYSDIV.
+- 5. RIS's PLLLRIS waited for, at most 32768 looks as TI's library
+  does, then BYPASS cleared.
+
+`startup.c` runs only after a reset, which puts these registers back
+(the PLL off), so the steps start from the same place each time.
+Reading the flash needs nothing at 50 MHz; USECRL is for writing it,
+which this board never does. It has run only on QEMU, whose model
+takes the divider and lets everything else pass.
+
+**Why 50 MHz and not the crystal alone.** The chip is made for 50; a
+board that stopped at 8 MHz would be right and slow, and the program
+that asked needs the speed. One speed, no flag: a program does not
+choose its clock (a row if one asks).
+
+**`boards/qemu-cortex-m3` stays as it is**: QEMU's machine with pins
+of text, never a real board.
+
+### 96.2 What is counted from the clock
+
+Every number counted from the processor's clock was read again:
+
+- SysTick's reload: 49,999. `board_time`'s millionths and X's tick of
+  a millisecond do not change.
+- A UART's divisor: 47.7 to 3,125,000 baud (was 11.9 to 781,250). The
+  console's 115,200 is 27 and 8/64.
+- I2C: 100 kHz is exactly 100 kHz (was 89.3); 400 kHz is 357 kHz (was
+  312.5); the slowest is 19.5 kHz (was 4.9).
+- SSI: 25 MHz at most, 769 Hz at least (was 6.25 MHz and 192 Hz).
+- The watchdog's longest time: twice 2^32 - 1 ticks of 50 MHz,
+  171.798691 s (was 687.194767 s). `watchdog(5 min)` is refused on
+  this board from now: "a watchdog's time must be above 0 s and at most
+  171.798691 s on this board, not 300000 ms".
+- The edges and the knobs count nothing from the clock.
+
+A speed asked below the slowest a bus makes still runs at the slowest,
+faster than asked, as before: a row, no refusal now. `spi.md`,
+`i2c.md`, `serial.md` and `board.md` say the new numbers.
+
+### 96.3 "The chip's speed" under QEMU is `-icount shift=5`
+
+`shift=7` (an instruction each 128 ns) stood for 12.5 MHz. For 50 MHz
+it is `shift=5` (32 ns). `tools/board.py` names it once,
+`CHIP_SPEED = ["-icount", "shift=5,align=on"]`, for the checks whose
+computer answers `lm3s6965evb` as it goes (the knob, the network,
+Modbus over TCP, DHCP, the call out), and `COUNTED` by board:
+`shift=5,sleep=off` for `lm3s6965evb`, `shift=7,sleep=off` for
+`qemu-cortex-m3`. Each bound holds from the program, not from what a
+QEMU counted:
+
+- the beat: 10 to 20 ms and 99 or 100 calls hold while a sleep or a
+  turn of the loop costs less than a period, four times more so now;
+  told and ticked were argued with no speed (95.3);
+- the loops: none late needs a pass under 100 µs;
+- the knob's 10 ms and the network's 20 ms between what the computer
+  sends are room for `align`'s run-ahead, which is in real time, not
+  instructions;
+- DHCP's and the call out's waits are seconds of the board's clock,
+  the same seconds under `align` at any shift.
+
+The pages that named `-icount shift=7,align=on` for this board (dhcp,
+modbus-tcp, net, panel) name `shift=5`.
+
+### 96.4 `examples/drive/`
+
+The trial's modulator as a module (`drive.zeno`: the table of 256
+sines written out with the line of Python that made it in a comment,
+`sin()` between two items, `pass()`: Clarke, Park, two PI regulators,
+the way back, the middle of the highest and lowest taken off; the
+duties read by three functions; `reset()`), tests whose values come
+from the same sums in Python, and `main.zeno` on a `ticker(100 us)`
+with currents made from a turning angle, a line of the three duties
+and the late count each 10,000 ticks, three lines. On `lm3s6965evb`
+under `COUNTED` it prints "28829 25346 3939, 0 late", "29412 10401
+3356, 0 late", "29741 3027 13247, 0 late", which `tools/board.py`
+wants. Its late count is the machine's on a computer, so it is left
+out by name where `examples/loop/main.zeno` is, and held to another
+build by its duties only (`targets.KEEPS_A_BEAT`).
+
+### 96.5 Rows kept
+
+- The data sheet's pages named in `startup.c`, read when a copy can be
+  reached.
+- A speed of a bus asked below its slowest is refused, not run faster.
+- `table[i16]` at 8 bytes an item (2 KB for 256 sines; C takes 512).
+- A `const` worked out with `math.sin`.
+- A program that chooses its board's speed.
+- QEMU's converter (ADC) on this chip samples only on a timer's
+  trigger and answers 0x200; a sample the program asks for is not
+  modelled, so `analog_pin` for this board cannot be tried the plain
+  way. PWM and QEI are not modelled at all.
+- `time.now()` as a whole number for programs (73.7).

@@ -89,11 +89,17 @@ called 99 or 100 times in 30 ms; on `lm3s6965evb`, whose header keeps a
 ticker in whole microseconds, a `ticker(100 us)` is never late in 1000
 passes, `ticks()` tells the ticks that went by, and `ticker(2500 ns)`
 ticks each 3 us. There too the control loop (examples/loop/) must print
-its three voltages with no beat late. These run under QEMU's
-`-icount shift=7,sleep=off`, where the clock is the count of
+its three voltages, and the inverter (examples/drive/) its three lines of
+duties, with no beat late. These run under QEMU's
+`-icount shift=N,sleep=off`, where the clock is the count of
 instructions run: what they measure is the same on every computer.
-Everywhere else examples/loop's count of late beats is the machine's,
-and only its voltages are held to another build's.
+
+"The chip's speed" is `-icount shift=5,align=on` for `lm3s6965evb`,
+whose startup.c runs its processor at 50 MHz from the crystal (an
+instruction each 32 ns), and shift=7 (12.5 MHz) for `qemu-cortex-m3`,
+which keeps QEMU's clock as it is after a reset.
+Everywhere else their count of late beats is the machine's, and only
+the rest of their lines is held to another build's.
 
 A number with a fraction may differ after its fifteenth digit: `cosh`
 and its like are the C library's, the board has another C library than
@@ -863,6 +869,12 @@ int main(int count, char **words) {
 """
 
 
+# QEMU at the speed of lm3s6965evb's processor, 50 MHz, an instruction
+# each 32 ns, held to this computer's clock: for the checks whose
+# computer answers the board as it goes.
+CHIP_SPEED = ["-icount", "shift=5,align=on"]
+
+
 def board_words(folder):
     """What `zeno.board` in `folder` says, as {word: [words in quotes]}."""
     said = {}
@@ -897,11 +909,13 @@ def clock_check(scratch, board):
     return None
 
 
-# Under `-icount` QEMU's clock is the count of the instructions run (one
-# each 2^7 ns here), and with `sleep=off` a doze skips to the next tick
-# at once: what these programs measure is the same on every computer, as
+# Under `-icount` QEMU's clock is the count of the instructions run, one
+# each 2^shift ns, and with `sleep=off` a doze skips to the next tick at
+# once: what these programs measure is the same on every computer, as
 # fast or slow as it is, and the checks below do not depend on its speed.
-COUNTED = ["-icount", "shift=7,sleep=off"]
+# An instruction each 2^5 = 32 ns is an LM3S6965 at the 50 MHz its
+# startup.c sets; qemu-cortex-m3 keeps QEMU's 12.5 MHz, 2^7 = 128 ns.
+COUNTED = {"qemu-cortex-m3": ["-icount", "shift=7,sleep=off"], "lm3s6965evb": ["-icount", "shift=5,sleep=off"]}
 
 # Short waits on a board, by the board's own clock: 100 sleeps of 100 us,
 # a task of `every(300 us)` stopped after 30 ms, three tickers (only the
@@ -985,14 +999,14 @@ main()
 
 
 def beat_check(scratch, board):
-    """BEAT on `board` under COUNTED: None, or what is wrong."""
+    """BEAT on `board` under its COUNTED: None, or what is wrong."""
     folder = scratch / f"beat-{board}"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "main.zeno").write_text(BEAT)
     binary, said = built(targets.Program("the beat", folder, "main.zeno"), folder / "built", ["--board", str(BOARDS / board)])
     if binary is None:
         return "it does not build:\n" + said
-    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + COUNTED,
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + COUNTED[board],
                          capture_output=True, text=True, timeout=300)
     printed = ran.stdout
     if ran.returncode != 0:
@@ -1041,23 +1055,27 @@ def beat_check(scratch, board):
     return None
 
 
-LOOP = targets.REPO / "examples" / "loop"
-# examples/loop on the board: the converter's voltage as its sums in
-# whole numbers give it, which is the same on every machine, and no
-# beat of its ticker late.
-LOOP_WANTED = "11999 mV, 0 late\n11996 mV, 0 late\n11998 mV, 0 late\n"
+# Two examples that keep a beat of 100 us on a ticker, and what each
+# must print on the board: what their sums in whole numbers give (the
+# converter's voltage, the inverter's three duties, done in Python too),
+# which is the same on every machine, and no beat late.
+ON_A_BEAT = {
+    "examples/loop": "11999 mV, 0 late\n11996 mV, 0 late\n11998 mV, 0 late\n",
+    "examples/drive": "28829 25346 3939, 0 late\n29412 10401 3356, 0 late\n29741 3027 13247, 0 late\n",
+}
 
 
-def loop_check(scratch):
-    """examples/loop on lm3s6965evb under COUNTED: None, or what is wrong."""
-    program = targets.Program("examples/loop", LOOP, "main.zeno")
-    binary, said = built(program, scratch / "loop", ["--board", str(BOARDS / "lm3s6965evb")])
+def beat_example_check(scratch, name):
+    """An example of ON_A_BEAT on lm3s6965evb under its COUNTED: None, or what is wrong."""
+    folder = targets.REPO / name
+    program = targets.Program(name, folder, "main.zeno")
+    binary, said = built(program, scratch / folder.name, ["--board", str(BOARDS / "lm3s6965evb")])
     if binary is None:
         return "it does not build:\n" + said
-    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + COUNTED,
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + COUNTED["lm3s6965evb"],
                          capture_output=True, text=True, timeout=300)
-    if ran.returncode != 0 or ran.stdout != LOOP_WANTED:
-        return f"it ended with {ran.returncode} and printed\n{ran.stdout}--- and not\n{LOOP_WANTED}"
+    if ran.returncode != 0 or ran.stdout != ON_A_BEAT[name]:
+        return f"it ended with {ran.returncode} and printed\n{ran.stdout}--- and not\n{ON_A_BEAT[name]}"
     return None
 
 
@@ -1187,7 +1205,7 @@ def knob_check(scratch):
         return "`zeno build --board` refused it:\n" + said
     picture = scratch / "knob.ppm"
     # As fast as QEMU goes, and at about the chip's speed.
-    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
         answer, printed, why = knob_run(binary, scratch, devices, picture)
         if why:
             return f"{speed}: {why}; it printed:\n{printed}"
@@ -1347,7 +1365,7 @@ def net_check(scratch):
     binary, said = built(program, scratch / "net", ["--board", str(BOARDS / "lm3s6965evb")])
     if binary is None:
         return "`zeno build --board` refused it:\n" + said
-    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
         why, printed = net_run(binary, devices)
         if why:
             return f"{speed}: {why}; it printed:\n{printed}"
@@ -1487,7 +1505,7 @@ def tcp_check(scratch):
     binary, said = built(program, scratch / "modbus_tcp", ["--board", str(BOARDS / "lm3s6965evb")])
     if binary is None:
         return "`zeno build --board` refused it:\n" + said
-    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
         why, printed = tcp_run(binary, devices)
         if why:
             return f"{speed}: {why}; it printed:\n{printed}"
@@ -1552,7 +1570,7 @@ def dhcp_check(scratch):
     binary, said = built(program, scratch / "dhcp", ["--board", str(BOARDS / "lm3s6965evb")])
     if binary is None:
         return "`zeno build --board` refused it:\n" + said
-    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
         why, printed = dhcp_run(binary, devices)
         if why:
             return f"{speed}: {why}; it printed:\n{printed}"
@@ -1661,7 +1679,7 @@ def http_check(scratch):
     server.listen(8)
     threading.Thread(target=http_serve, args=(server,), daemon=True).start()
     try:
-        for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", ["-icount", "shift=7,align=on"])):
+        for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
             why, printed = http_run(binary, devices)
             if why:
                 return f"{speed}: {why}; it printed:\n{printed}"
@@ -2075,12 +2093,19 @@ def main():
                 failed_any = True
                 print(f"\n  FAILED the beat of {board}\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/loop"):
-        why = loop_check(scratch)
+        why = beat_example_check(scratch, "examples/loop")
         if why is None:
             print("lm3s6965evb, the loop: examples/loop keeps its beat of 100 us, none late, and its voltages are the same every run")
         else:
             failed_any = True
             print("\n  FAILED the loop of examples/loop\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/drive"):
+        why = beat_example_check(scratch, "examples/drive")
+        if why is None:
+            print("lm3s6965evb, the drive: examples/drive keeps its beat of 100 us, none late, and its duties are the ones Python's sums give")
+        else:
+            failed_any = True
+            print("\n  FAILED the drive of examples/drive\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
         why = screen_check(scratch)
         if why is None:

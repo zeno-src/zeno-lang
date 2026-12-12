@@ -1,0 +1,58 @@
+# The modulator's sums, held to the same sums done in Python, with the
+# same table and the same shifts (Python's `>>` also rounds down):
+#
+#     sine = [round(32767 * math.sin(2 * math.pi * i / 256)) for i in range(256)]
+#
+# and `pass` written again line for line, as docs/drive.md shows. What
+# Python printed is what each test wants.
+import drive
+
+test "the sine is the table's at its items, and between two" {
+    assert drive.sin(0) == 0
+    assert drive.sin(64 << 8) == 32767
+    assert drive.sin(128) == 402
+    assert drive.sin(16384 + 200) == 32759
+    assert drive.sin(49152) == -32767
+    assert drive.sin(65535) == -4
+}
+
+test "the first passes give what the same sums give outside Zeno" {
+    drive.reset()
+    let wanted = [[16037, 22776, 9992], [15677, 22888, 9880], [15304, 22993, 9774], [14920, 23092, 9676], [14522, 23181, 9586]]
+    var where = 0
+    for i in range(5) {
+        where = where + 327 & 65535
+        drive.pass(drive.sin(where) * 3 >> 3, drive.sin(where + 43691 & 65535) * 3 >> 3, 327, 9830)
+        assert [drive.duty_a(), drive.duty_b(), drive.duty_c()] == wanted[i]
+    }
+}
+
+test "the middle of the three duties stays at half" {
+    drive.reset()
+    var where = 0
+    for i in range(1000) {
+        where = where + 1000 & 65535
+        drive.pass(drive.sin(where) >> 2, drive.sin(where + 43691 & 65535) >> 2, 1000, 3000)
+        let high = max(drive.duty_a(), max(drive.duty_b(), drive.duty_c()))
+        let low = min(drive.duty_a(), min(drive.duty_b(), drive.duty_c()))
+        assert abs(high + low - 32768) <= 1
+    }
+    assert [drive.duty_a(), drive.duty_b(), drive.duty_c()] == [4358, 26925, 28410]
+}
+
+test "a current that is what is wanted is held" {
+    # Currents made to be 6000 across the field and none along it, as
+    # the rotor turns: the regulators have next to nothing to do, and
+    # the duties stay near half.
+    drive.reset()
+    var angle = 0
+    for i in range(2000) {
+        angle = angle + 500 & 65535
+        let s = drive.sin(angle)
+        let c = drive.sin(angle + 16384 & 65535)
+        let alpha = -6000 * s >> 15
+        let beta = 6000 * c >> 15
+        drive.pass(alpha, ((beta * 56756 >> 15) - alpha) >> 1, 500, 6000)
+    }
+    assert [drive.duty_a(), drive.duty_b(), drive.duty_c()] == [16368, 16399, 16390]
+}
