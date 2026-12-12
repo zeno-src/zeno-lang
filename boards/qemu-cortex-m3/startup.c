@@ -72,7 +72,7 @@ static void reset(void) {
     for (uint32_t *to = &_data_start; to < &_data_end; to++) *to = *from++;
     for (uint32_t *to = &_bss_start; to < &_bss_end; to++) *to = 0;
 
-    SYSTICK_RELOAD = CLOCK_HZ / 1000u - 1u;
+    SYSTICK_RELOAD = CLOCK_HZ / 1000u - 1u; /* a tick a millisecond: BOARD_TICK_NANOS in system.c */
     SYSTICK_CURRENT = 0;
     SYSTICK_CONTROL = 7; /* on, with its interrupt, at the processor's speed */
 

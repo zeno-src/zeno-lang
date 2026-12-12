@@ -21,9 +21,16 @@ each answering as the reference manual (RM0456) says it does:
     printed. Port 0 hands in the bytes the test types, one by one;
   - DBGMCU_IDCODE says an STM32U585, revision 0x2001.
 
-SysTick is not modelled. The board sleeps (`wfi`) until its next
-millisecond, so each `wfi` is taken as one millisecond gone by, and the
-count startup.c keeps is moved on by one there.
+SysTick is modelled by what the program does, never by the time the
+computer takes. The board sleeps (`wfi`) until its next millisecond, so
+each `wfi` is taken as one millisecond gone by: the count startup.c
+keeps is moved on by one there, and SysTick's count starts the
+millisecond again. Between two, SysTick's count moves on 10
+microseconds each time the program reads it, and stops at the end of
+the millisecond. Once it has ended, the interrupt is waiting (ICSR
+says so), and the millisecond is taken as at a `wfi`, so the clock
+never steps back. A loop that reads the clock until a time inside a
+millisecond ends.
 
 What it shows is that the programs start, print, blink and read on the
 chip's registers as the board's files mean them to. It does not show
@@ -52,6 +59,9 @@ RAM, RAM_SIZE = 0x20000000, 768 * 1024
 PORTS, PORT_SIZE = 0x42020000, 0x400
 UARTS = {0x46002400: 0, 0x40013800: 1, 0x40004800: 2}
 IDCODE = 0xE0044000
+# How far SysTick's count moves each time the program reads it: 40 of
+# the 4000 of a millisecond, 10 microseconds.
+STEP = 40
 LEDS = ["LED3 red", "LED3 green", "LED3 blue", "LED4 red", "LED4 green", "LED4 blue"]
 
 # Each program, how long it runs on the stand-in, what is typed to it,
@@ -65,10 +75,10 @@ PROGRAMS = {
               "Hello from Zeno on the UNO Q, 2\n[1000 ms: LED3 green dark]\n"
               "Hello from Zeno on the UNO Q, 3\n[2000 ms: LED3 green lit]\n"),
     "together": ("examples/uno-q/together.zeno", 1100, b"",
-                 "[0 ms: LED3 green lit]\n[126 ms: LED3 green dark]\n[252 ms: LED3 green lit]\n"
-                 "[378 ms: LED3 green dark]\n[504 ms: LED3 green lit]\n[630 ms: LED3 green dark]\n"
-                 "[756 ms: LED3 green lit]\n[882 ms: LED3 green dark]\nrunning for 1 s\n"
-                 "[1008 ms: LED3 green lit]\n"),
+                 "[0 ms: LED3 green lit]\n[125 ms: LED3 green dark]\n[250 ms: LED3 green lit]\n"
+                 "[375 ms: LED3 green dark]\n[500 ms: LED3 green lit]\n[625 ms: LED3 green dark]\n"
+                 "[750 ms: LED3 green lit]\n[875 ms: LED3 green dark]\nrunning for 1 s\n"
+                 "[1000 ms: LED3 green lit]\n"),
     "chip": ("examples/uno-q/chip.zeno", 100, b"",
              "device 1154 (0x482 is 1154), revision 8193\nan STM32U575 or U585: the right chip\n"),
     "console": ("examples/uno-q/console.zeno", 100, b"on\r\nstatus\noff\nstatus\nblink\n",
@@ -99,6 +109,8 @@ class Chip:
         self.printed = bytearray()
         self.typed = bytearray(typed)
         self.ms = 0
+        self.count = 2000
+        self.ended = False
         self.lit = [False] * len(LEDS)
         self.image = image
 
@@ -115,8 +127,17 @@ class Chip:
             return self.kept.get(address, 0xFFFFFFFF)
         if address == IDCODE:
             return 0x20016482
-        if address == 0xE000E018:  # SysTick's count: halfway through a millisecond
-            return 2000
+        if address == 0xE000E018:  # SysTick's count: each look moves it on, to the end of the millisecond
+            if self.count == 0:
+                self.ended = True
+                return 0
+            self.count = max(self.count - STEP, 0)
+            return self.count
+        if address == 0xE000ED04:  # ICSR: once the count has ended, SysTick is waiting, and its millisecond is taken
+            if self.ended:
+                self.tick()
+                return 1 << 26
+            return 0
         return self.kept.get(address, 0)
 
     def write(self, address, value):
@@ -178,12 +199,18 @@ def run(elf, limit_ms, typed):
 
     milliseconds = names["milliseconds"]
 
-    def a_millisecond(uc, address, size, data):
+    def tick():
         chip.ms += 1
+        chip.count = 3999
+        chip.ended = False
         count = struct.unpack("<Q", uc.mem_read(milliseconds, 8))[0]
         uc.mem_write(milliseconds, struct.pack("<Q", count + 1))
         if chip.ms >= limit_ms:
             uc.emu_stop()
+    chip.tick = tick
+
+    def a_millisecond(uc, address, size, data):
+        tick()
         uc.reg_write(UC_ARM_REG_PC, (address + 2) | 1)
 
     for address in sleeps:

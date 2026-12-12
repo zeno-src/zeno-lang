@@ -137,7 +137,7 @@ static void reset(void) {
     (void)RCC_AHB3ENR;       /* wait for it to start */
     PWR_SVMCR |= 1u << 29;   /* IO2SV: VDDIO2 is there */
 
-    SYSTICK_RELOAD = TICKS_PER_MILLISECOND - 1u;
+    SYSTICK_RELOAD = TICKS_PER_MILLISECOND - 1u; /* a tick a millisecond: BOARD_TICK_MICROS in board.h */
     SYSTICK_CURRENT = 0;
     SYSTICK_CONTROL = 7; /* on, with its interrupt, at the processor's speed */
 

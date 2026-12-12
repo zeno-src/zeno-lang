@@ -46,6 +46,10 @@ __attribute__((noreturn)) void board_stops(int status);
 /* The speed of the processor, as in startup.c. */
 #define BOARD_CLOCK_HZ 12500000u
 
+/* SysTick's period: startup.c sets its reload to a millisecond. A doze
+ * ends at the next interrupt, so it lasts at most this long. */
+#define BOARD_TICK_MICROS 1000u
+
 #define BOARD_REGISTER(address) (*(volatile uint32_t *)(address))
 
 /* A port or a UART does nothing until it is given a clock. */
@@ -116,10 +120,16 @@ static uint64_t zeno_board_micros(void) {
     return whole * 1000u + millionths / 1000u;
 }
 
-/* The processor sleeps between the ticks of the clock. */
+/* The processor sleeps between the ticks of the clock while a whole
+ * tick or more is left, and reads the clock for the rest: a doze lasts
+ * until the next tick, so a short sleep would last to its end. */
 static void zeno_board_sleep_micros(uint64_t us) {
     uint64_t until = zeno_board_micros() + us;
-    while (zeno_board_micros() < until) board_doze();
+    for (;;) {
+        uint64_t now = zeno_board_micros();
+        if (now >= until) break;
+        if (until - now >= BOARD_TICK_MICROS) board_doze();
+    }
 }
 
 /* ------------------------------------------------------ The serial ports */

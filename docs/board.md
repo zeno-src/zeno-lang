@@ -251,6 +251,28 @@ part of one it has counted. `boards/qemu-cortex-m3` has no header, so
 its clock comes from the C library under it, whole too; its image
 keeps the doubles of its `printf`, which are not the clock's.
 
+**A sleep ends where it was asked to, not at the next tick.**
+`zeno_board_sleep_micros(us)` may doze the chip until an interrupt
+(`wfi`), and the next interrupt may be the clock's own tick, a
+millisecond on. So it dozes only while a whole tick is left, and reads
+the clock for the rest:
+
+```c
+static void zeno_board_sleep_micros(uint64_t us) {
+    uint64_t until = zeno_board_micros() + us;
+    for (;;) {
+        uint64_t now = zeno_board_micros();
+        if (now >= until) break;
+        if (until - now >= BOARD_TICK_MICROS) board_doze();
+    }
+}
+```
+
+`BOARD_TICK_MICROS` is the period of the board's tick, written beside
+the line that sets it, so `sleep(100 us)`, a ticker's wait and a task
+of `every(300 us)` last what they say and not a millisecond. The boards
+of Zeno all do this; a header of your own should too.
+
 ## Printing, reading and stopping
 
 Pins are one way a program reaches outside itself. There are four
