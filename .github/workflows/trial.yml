@@ -43,6 +43,18 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo build --release --target wasm32-unknown-unknown
 
+      - name: How this C library writes a power of ten
+        run: |
+          mkdir probe && cd probe
+          printf '#include <stdio.h>\nint main(void) { printf("[%%.3e] [%%e] [%%E] [%%.1e]\\n", 12.5, 1e-300, 1e300, 0.0); return 0; }\n' > p.c
+          cat p.c
+          cc -Os -o p p.c && ./p
+          printf 'let x = 12.5\nlet y = 1e-300\nprint(f"[{x:.3e}] [{y:e}] [{1e300:E}] [{0.0:.1e}]")\n' > e.zeno
+          ../target/release/zeno run e.zeno
+          ../target/release/zeno build --minimal e.zeno && ./e
+          ../target/release/zeno build e.zeno && ./e
+          echo "::notice title=powers::$(./p) minimal: $(../target/release/zeno build --minimal e.zeno >/dev/null && ./e)"
+
       - name: Check the build
         run: tools/release-check.sh target/release/zeno
 
