@@ -27125,10 +27125,14 @@ frames moves. A page of 3,900 bytes, 600 callers over three seeds:
 21,888 (0.38.0: 21,632, with callers timed out on one seed; `page.md`
 said 21,048 from fewer calls). The argument of `page.md` (27,648, by
 block size) is unchanged: no block it counts went away, only blocks
-made and given back in one statement. The row of 8,000 bytes with
-`--pool 57344` could not be measured: that board never says `ready`,
-on 0.38.0 as on 0.39.0, and QEMU shows writes running up from the end
-of the flash; it is a row for later.
+made and given back in one statement. A page of 8,000 bytes with
+`--pool 57344` did not start at first, on 0.38.0 as here: its stack's
+floor was 0 (99.5, mended). Mended, 600 callers over three seeds cut at
+most 32,416 (0.38.0 with the mend: 32,632; `page.md` said 32,896). On
+each seed, with either compiler, one caller whose window was shut most
+of the time had not had all 8,000 bytes in the minute it is given, and
+one was reset: a page that long sent through a window that opens a few
+hundred bytes now and then; the 1,831 bytes of the example never.
 
 ### 100.6 A value moved inside a test for `none` is the value inside
 
