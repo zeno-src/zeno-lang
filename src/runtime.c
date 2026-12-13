@@ -5028,7 +5028,18 @@ static void zeno_list_put(zeno_list *list, int64_t at, const zeno_list *given, i
     (void)line;
     (void)col;
 #endif /* ZENO_MINIMAL */
-    if (given->len > 0) memmove(list->items + at, given->items, (size_t)given->len * sizeof(zeno_slot));
+    if (given->len == 0) return;
+    /* `memcpy`, which the C library does a word at a time wherever the
+     * two ends lie, unless the items overlap, as they do when `ys` is
+     * `xs` or a part of it lent (decision 100.3): then `memmove`. */
+    zeno_slot *to = list->items + at;
+    size_t count = (size_t)given->len * sizeof(zeno_slot);
+    uintptr_t start = (uintptr_t)to, from = (uintptr_t)given->items;
+    if (from < start + count && start < from + count) {
+        memmove(to, given->items, count);
+    } else {
+        memcpy(to, given->items, count);
+    }
 }
 #endif /* ZENO_LIST_PUT */
 #ifdef ZENO_BYTES_PUT
@@ -5047,7 +5058,16 @@ static void zeno_bytes_put(zeno_list *list, int64_t at, const zeno_list *given, 
     (void)line;
     (void)col;
 #endif /* ZENO_MINIMAL */
-    if (given->len > 0) memmove(ZENO_BYTES(list) + at, (const uint8_t *)given->items, (size_t)given->len);
+    if (given->len == 0) return;
+    /* As for a list of slots, above. */
+    uint8_t *to = ZENO_BYTES(list) + at;
+    size_t count = (size_t)given->len;
+    uintptr_t start = (uintptr_t)to, from = (uintptr_t)given->items;
+    if (from < start + count && start < from + count) {
+        memmove(to, given->items, count);
+    } else {
+        memcpy(to, given->items, count);
+    }
 }
 #endif /* ZENO_BYTES_PUT */
 #ifdef ZENO_BYTES_EXTEND

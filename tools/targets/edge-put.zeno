@@ -36,6 +36,21 @@ xs.put(0, xs)
 print(xs)
 xs.put(5, [])
 print(xs)
+# A part of the list itself, down and then up (decision 100.3).
+var own: list[u8] = [1, 2, 3, 4, 5, 6, 7, 8]
+own.put(0, own.slice(2, 6))
+print(own)
+own.put(3, own.slice(0, 5))
+print(own)
+var slots = [1, 2, 3, 4, 5, 6, 7, 8]
+slots.put(0, slots.slice(2, 6))
+print(slots)
+slots.put(3, slots.slice(0, 5))
+print(slots)
+var long: list[u8] = [0] * 1514
+let part = block.slice(0, 10) * 146
+long.put(54, part)
+print(long[53], long[54], long[1513], sum(long))
 let e = Entry(name=[0] * 4, size=3)
 e.name.put(1, [65, 66])
 print(e.name)

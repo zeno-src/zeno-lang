@@ -27025,3 +27025,18 @@ loop did, the call does, case by case:
 - **What cannot get there.** Owned items are refused by the checker, and
   so is a list of another kind of item; text, objects, lists and `or
   none` stay a loop.
+
+### 100.3 `put` copies with `memcpy`
+
+`put` moved its items with `memmove` (85.1), because `ys` may be `xs`.
+The C library's `memmove` on the boards copies a word at a time only
+when both ends lie on a word, and a byte at a time otherwise: a frame's
+data at 54 never does. Its `memcpy` copies a word at a time wherever the
+ends lie. Measured on the LM3S6965 at 12.5 MHz, 1,460 bytes: `memcpy`
+0.11 ms aligned or not, `memmove` 0.15 ms aligned and 0.75 ms not. So
+`put` asks `memcpy`, unless the bytes overlap, which is decided by where
+they lie and not by whether the two lists are one list: a part of `xs`
+lent to `put` (100.4) lies in `xs` though it is not `xs`. Then
+`memmove`. `xs.put(0, xs.slice(2, 6))` of `[1, 2, ..., 8]` gives `[3,
+4, 5, 6, 5, 6, 7, 8]`, and `put(3, xs.slice(0, 5))` after it `[3, 4, 5,
+3, 4, 5, 6, 5]`, in every build, as before.
