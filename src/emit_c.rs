@@ -6443,8 +6443,9 @@ impl Emitter<'_> {
                     // variable (the checker refuses a line that uses an
                     // owner and gives it away), and no other function can
                     // reach it. So no order has to be kept: the temporary
-                    // is as plain as a literal.
-                    Ok(Val::plain(taken, kind))
+                    // is as plain as a literal. Inside `if x is not
+                    // none { }` what is given is the value inside.
+                    self.present(Val::plain(taken, kind), expr, false)
                 }
                 Some(Variable { inner: Some((decl, _)), .. }) if !self.collector => Err(inner_as_value(&decl.name, span)),
                 Some(variable) => {
@@ -19098,6 +19099,21 @@ print(maybe)
         assert!(c.contains("zeno_bytes_extend(") && c.contains("zeno_list_extend("), "{c}");
         let words = compile("var words = [\"a\"]\nlet more = [\"b\"]\nwords.extend(more)\nprint(words)\n").expect("it builds");
         assert!(!words.contains("zeno_list_extend(") && words.contains("extend_at"), "{words}");
+    }
+
+    /// With no collector `var m = made`, inside `if made is not none { }`,
+    /// moves the value inside: a method of `m` is the class's (100.6).
+    #[test]
+    fn a_value_moved_inside_a_test_for_none_is_the_value_inside() {
+        let source = "packed class Two high first {\n    a: u16\n    b: list[u8, 2]\n}\n\
+                      class One {\n    a: int = 0\n    function bump(self) -> int {\n        self.a += 1\n        return self.a\n    }\n}\n\
+                      function maybe(n: int) -> One or none {\n    if n > 0 {\n        return One(a = n)\n    }\n    return none\n}\n\
+                      let data: list[u8] = [9, 8, 7, 6]\nlet made = Two.from_bytes(data, at = 0)\n\
+                      if made is not none {\n    var m = made\n    print(m.set_bytes(data), m.a)\n}\n\
+                      let one = maybe(3)\nif one is not none {\n    var m = one\n    print(m.bump())\n}\n";
+        assert_eq!(interpreted(source), "true 2312\n4\n");
+        same_as_interpreter("moved-inside", source);
+        no_collector_as_interpreter("moved-inside", source);
     }
 
     /// A slice of a place given straight to a built-in that only reads it

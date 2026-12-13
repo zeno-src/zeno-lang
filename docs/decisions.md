@@ -27071,3 +27071,15 @@ wrote (100.2), and that `let` holds the lent part; it owns nothing.
 has grown, so `xs.extend(xs.slice(1))` reads what it should. `put` of a
 part of its own list overlaps, and copies with `memmove` (100.3). The
 interpreter, the VM and the other targets make the slice as before.
+
+### 100.6 A value moved inside a test for `none` is the value inside
+
+With no collector, `var m = made` inside `if made is not none { }`,
+where `made` owns a `Two or none`, moves the value to `m`. The checker
+gave `m` the type inside, `Two`, but C and LLVM gave it the `Two or
+none` the owner was declared with: a method of `m`, `set_bytes` or any
+other, was "cannot compile the method ... yet" (C) and "... of a value
+that may be `none` yet" (LLVM), and `--owned` said the same. A value
+taken out of its owner is now read as any variable is: inside the test,
+the value inside. Who owns it is as before: `made` is left empty and `m`
+frees it at the end of its block.

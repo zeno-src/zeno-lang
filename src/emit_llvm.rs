@@ -6273,7 +6273,9 @@ impl Emitter<'_> {
                 let ty = ir_type(&variable.kind, span)?;
                 let taken = self.load(ty, slot);
                 self.store(ty, "null", slot);
-                return Ok(Val::new(taken, variable.kind.clone()));
+                // Inside `if x is not none { }` what is given is the value
+                // inside.
+                return self.present(Val::new(taken, variable.kind.clone()), expr, false);
             }
             Place::Slot(slot) => {
                 let ty = ir_type(&variable.kind, span)?;
