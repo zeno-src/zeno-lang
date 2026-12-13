@@ -102,7 +102,7 @@ on the board, with callers that make TCP hard
 (`tools/page_callers.py`: odd largest segments, small and shut
 windows, lost segments, half acknowledgements, requests in two parts
 or with the caller's own close), two at a time, 1,200 calls over six
-seeds: every page right, and at most 14,712 bytes of the pool cut.
+seeds: every page right, and at most 13,992 bytes of the pool cut.
 `tools/board.py` runs 100 of them with a fixed seed, says how much was
 cut and holds it to 27,648 bytes, and then asks `/status`: the board's
 own reading of its pool (`memory.pool_taken()`) must be what QEMU's
@@ -112,8 +112,8 @@ A bigger page needs bigger blocks for the two answers kept:
 
 | page | the answer kept in | pool cut, most measured | |
 |---|---|---|---|
-| up to about 1,940 bytes | 2,048 | 14,712 | the example |
-| up to about 3,990 bytes | 4,096 | 21,048 (3,900 bytes) | room to spare in the default pool |
+| up to about 1,940 bytes | 2,048 | 13,992 | the example |
+| up to about 3,990 bytes | 4,096 | 21,888 (3,900 bytes) | room to spare in the default pool |
 | 6,000 bytes | 8,192 | | stops the board in the default pool: "the memory pool is full: it is 32768 bytes, and --pool gives it more" |
 | 8,000 bytes, `--pool 57344` | 8,192 | 32,896 | the most the LM3S6965's 64 KB leave room for |
 

@@ -27072,6 +27072,37 @@ has grown, so `xs.extend(xs.slice(1))` reads what it should. `put` of a
 part of its own list overlaps, and copies with `memmove` (100.3). The
 interpreter, the VM and the other targets make the slice as before.
 
+### 100.5 The examples use them, and what it bought
+
+`examples/net/serve.zeno` wrote a segment's data into its frame with a
+loop of a byte at a time; it is one `frame.put(data_at, data.slice(start,
+end))`, the slice lent (100.4). `examples/dhcp/` copied its address into
+the 16 bytes of `client_mac` a byte at a time; it is `mac16.put(0,
+my_mac)`. What the board sends is the same: `tools/board.py`'s page,
+Modbus over TCP and DHCP, and the page in Chromium.
+
+Measured on the LM3S6965 at 12.5 MHz (QEMU, `-icount shift=7`), with
+`zeno-plan/bytes/today/`'s programs, 0.38.0 and 0.39.0 the same
+programs: `[0] * 1514` 5.67 ms then 0.21; `frame.put(54, part)` of 1,460
+bytes 0.75 then 0.11; `out.extend(part)` 4.96 then 0.42 (the list grows
+as before); a segment's 1,460 bytes put as a slice 7.22 then 0.32, and
+by a loop 9.06 then 3.01 (its frame is made faster). A slice that is
+kept still costs 0.22, and a loop of a byte at a time 3.56. `GET /` of
+the page (`gets.py`): 53.5 ms then 30.2 at 12.5 MHz, 12.2 then 7.7 at
+50 MHz (the middle of fifteen).
+
+The page's pool: 1,200 hard callers over six seeds cut at most 13,992
+bytes (0.38.0, the same day: 14,448; `docs/page.md` said 14,712); a
+seed alone moves both ways, by up to about 500 bytes, as the order of
+frames moves. A page of 3,900 bytes, 600 callers over three seeds:
+21,888 (0.38.0: 21,632, with callers timed out on one seed; `page.md`
+said 21,048 from fewer calls). The argument of `page.md` (27,648, by
+block size) is unchanged: no block it counts went away, only blocks
+made and given back in one statement. The row of 8,000 bytes with
+`--pool 57344` could not be measured: that board never says `ready`,
+on 0.38.0 as on 0.39.0, and QEMU shows writes running up from the end
+of the flash; it is a row for later.
+
 ### 100.6 A value moved inside a test for `none` is the value inside
 
 With no collector, `var m = made` inside `if made is not none { }`,

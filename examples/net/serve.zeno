@@ -66,9 +66,7 @@ function segment(my_mac: list[u8, 6], my_ip: list[u8, 4], my_port: u16, to_mac: 
         frame.put(tcp_at, net.Tcp(source=my_port, target=to_port, sequence=u32(sequence), acknowledged=u32(acknowledged), header_words=5, spare=0,
             less=false, echo=false, urgent_set=false, ack=true, push=end > start, reset=reset, syn=syn, fin=fin,
             window=1024, checksum=0, urgent=0).bytes())
-        for at in range(start, end) {
-            frame[data_at + at - start] = data[at]
-        }
+        frame.put(data_at, data.slice(start, end))
         let sum = net.tcp_check(my_ip, to_ip, frame, tcp_at, len(frame) - tcp_at)
         frame[tcp_at + 16] = u8(int(sum) >> 8)
         frame[tcp_at + 17] = u8(int(sum) & 0xFF)

@@ -54,9 +54,7 @@ let lease = Lease(state=State.asking, id=0x5A454E4F, ip=[0, 0, 0, 0], server=[0,
 # A message of `kind` (1 DISCOVER, 3 REQUEST) in a broadcast frame.
 function message(my_mac: list[u8, 6], kind: int) -> list[u8] {
     var mac16: list[u8, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    for i in range(6) {
-        mac16[i] = my_mac[i]
-    }
+    mac16.put(0, my_mac)
     let renewing = lease.state == State.renewing
     var client: list[u8, 4] = [0, 0, 0, 0]
     if renewing {
