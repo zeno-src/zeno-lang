@@ -994,10 +994,58 @@ def stack_check(scratch):
         if did not in ("runs", "stops"):
             return f"a recursion that reads a float {depth} deep, in a room of 3072 bytes: {did}"
     STACK_FITS.append(low)
+    return largest_pool(folder)
+
+
+# The six readings, in a build with no `--stack`, of a program that
+# has a pool: a list.
+READINGS = """import memory
+let kept: list[u8] = [1, 2, 3]
+print(len(kept))
+print(f"pool {memory.pool_taken()} of {memory.pool_size()}")
+print(f"stack {memory.stack_most()} of {memory.stack_size()}")
+"""
+
+
+def largest_pool(folder):
+    """READINGS with the largest `--pool` that builds without `--stack`
+    (found by halves, in steps of 8): the board starts, its stack is
+    the least room the link allows or a few bytes more, and its deepest
+    is under that. Where the variables end past `_heap_end`, `_sbrk`
+    says no, and the floor is the end of the variables (99.5)."""
+    here = folder / "largest"
+    here.mkdir(exist_ok=True)
+    (here / "readings.zeno").write_text(READINGS)
+    program = targets.Program("the stack at the largest pool", here, "readings.zeno")
+
+    def build(pool):
+        return built(program, here / str(pool), ["--board", str(BOARDS / "lm3s6965evb"), "--pool", str(pool)])
+
+    low, high = 8192, 65536
+    if build(low)[0] is None or build(high)[0] is not None:
+        return f"--pool {low} should build and --pool {high} not"
+    while high - low > 8:
+        middle = (low + high) // 16 * 8
+        low, high = (middle, high) if build(middle)[0] is not None else (low, middle)
+    binary, _ = build(low)
+    status, printed, errors = on_board(binary, program, ["-d", "guest_errors"])
+    lost = [line for line in errors.splitlines() if NO_MEMORY in line]
+    if lost:
+        return f"--pool {low}: {len(lost)} reads or writes where there is no memory, the first: {lost[0]}"
+    lines = printed.replace("\r", "").strip().splitlines()
+    stack = re.fullmatch(r"stack (\d+) of (\d+)", lines[-1]) if lines else None
+    how = f"--pool {low}, the largest that builds, ended with {status} and printed {printed.strip()!r}"
+    if status != 0 or len(lines) != 3 or lines[0] != "3" or not lines[1].startswith("pool ") or not lines[1].endswith(f" of {low}") or stack is None:
+        return how
+    most, size = int(stack.group(1)), int(stack.group(2))
+    if not (4096 <= size < 4096 + 64 and 0 < most < size):
+        return f"the stack should be 4096 bytes or a few more, its deepest under it: {how}"
+    LARGEST_POOL.append((low, most, size))
     return None
 
 
 STACK_FITS = []   # the deepest STACK_OVER that fits in the room
+LARGEST_POOL = []   # (pool, stack_most, stack_size) at the largest pool
 
 
 # The board's clock never goes back (decision 73.8): with interrupts
@@ -2561,7 +2609,9 @@ def main():
             print(f"lm3s6965evb, the stack: built with --stack {STACK_ROOM}, a deep first life, restart(), and the second life reads its own depth; "
                   "a recursion that reads nothing goes past the stack's room and stops with one line; "
                   f"a recursion of large frames {STACK_FITS[0]} deep fits, and each of the twelve past it stops with the line; "
-                  "a recursion that reads a float 24 to 44 deep in 3072 bytes ends or stops with the line; never an access where there is no memory")
+                  "a recursion that reads a float 24 to 44 deep in 3072 bytes ends or stops with the line; never an access where there is no memory; "
+                  f"without --stack, at the largest --pool that builds ({LARGEST_POOL[0][0]}), the board starts and reads its stack "
+                  f"{LARGEST_POOL[0][1]} deep of {LARGEST_POOL[0][2]}")
         else:
             failed_any = True
             print("\n  FAILED the stack\n    " + why.replace("\n", "\n    "))

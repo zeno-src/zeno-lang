@@ -111,7 +111,8 @@ while, not in a loop that is timed.
 **Without `--stack` nothing stops a stack that goes too deep.** The
 stack grows down from the top of the RAM, and below it are the
 variables and the pool, and above them what C's `malloc` took (a
-program with `import c`): that is the floor, `_sbrk(0)`. A stack that
+program with `import c`): that is the floor, `_sbrk(0)` (or the end of
+the variables, where a large `--pool` leaves `malloc` nothing). A stack that
 goes past it writes over them in silence, and the program goes on
 wrong. A reading of `stack_most()` equal to `stack_size()` means the
 stack has reached its floor.

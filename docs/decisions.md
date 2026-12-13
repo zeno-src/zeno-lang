@@ -26823,6 +26823,25 @@ stays what it was (startup.c's `STACK_ROOM`, now `_heap_end` in
 link.ld, 99.8): changing it moves the flash of every program that uses
 `malloc`. With `--stack` the floor is the start of the RAM.
 
+**Mended after the part was accepted: a pool past `_heap_end`.**
+`_sbrk` gives `malloc` memory only up to `_heap_end`, the stack less
+8,192 bytes (16,384 on the UNO Q), but link.ld lets the variables and
+the pool go to within 4,096 (8,192) of the top. A `--pool` in between
+built; `_sbrk(0)` then said no, -1, the floor was `(-1 + 3) & ~3`, 0,
+and the fill wrote from address 0 up: the board never started (the
+page of 8,000 bytes with `--pool 57344`; a program of the six readings
+and a list, on the lm3s, from about `--pool 56200`). Both headers now
+take `_heap_start`, the end of the
+variables, when `_sbrk` says no: then `malloc` never had memory.
+`_sbrk` is unchanged, so the flash of a program that uses `malloc` is
+the same, and so is every program that does not read its stack (85 of
+the 87 builds of the examples for the two boards; the two are the
+page). `tools/board.py` "the stack" and `tools/uno-q.py` "largest" run
+the readings at the largest `--pool` that builds (60,264 on the lm3s,
+187,240 on the UNO Q's stand-in): the board starts and its stack is the
+least room, 4,096 (8,192), its deepest under it. Found when part AC
+measured that row of `page.md` again.
+
 **The reading** looks up from the floor for the first word that is no
 longer the pattern, every time, as FreeRTOS's
 `uxTaskGetStackHighWaterMark` does: about nine cycles a word, so its

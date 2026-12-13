@@ -781,15 +781,22 @@ extern uint32_t _stack_top;
 #define ZENO_BOARD_STACK
 
 void *_sbrk(ptrdiff_t more);
+extern char _heap_start;
 
 #define BOARD_STACK_FILL 0x5A5A5A5Au
 
-/* The lowest word the stack may use. */
+/* The lowest word the stack may use. Without `--stack`, `_sbrk(0)`: the
+ * end of the variables and of what `malloc` took. `_sbrk` says no, -1,
+ * when the variables already end past `_heap_end`, which a large `--pool`
+ * may do while it leaves the stack its least room (link.ld): then
+ * `malloc` never had memory, and the floor is the end of the variables. */
 static uintptr_t board_stack_floor(void) {
 #ifdef ZENO_STACK_ROOM
     return (uintptr_t)&_stack_top - (uintptr_t)ZENO_STACK_ROOM;
 #else
-    return ((uintptr_t)_sbrk(0) + 3u) & ~(uintptr_t)3u;
+    void *end = _sbrk(0);
+    uintptr_t floor = end == (void *)-1 ? (uintptr_t)&_heap_start : (uintptr_t)end;
+    return (floor + 3u) & ~(uintptr_t)3u;
 #endif
 }
 
