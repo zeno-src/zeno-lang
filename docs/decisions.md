@@ -26967,3 +26967,31 @@ compiler's and startup.c is the board's, and runs first.
 - A guard on `qemu-cortex-m3`, which has no header.
 - `--memory`'s report on a board that prints by itself.
 - Why the board last started.
+
+## 100. Bytes at the machine's speed
+
+Part AC, [`plan-bytes.md`](plan-bytes.md) ("Ruled", 2026-12-13), from
+the builder's answers in `answers-part-ac.md`. Version 0.39.0. No word
+of the language changes: what each built-in does is what it did, and
+only how C and LLVM IR do it. Found by AA's page: on the LM3S6965 at
+12.5 MHz (QEMU, `-icount shift=7`), with `zeno-plan/bytes/today/`'s
+programs, a full segment of the page cost about 14 ms before it was
+sent, most of it moving bytes one at a time: `[0] * 1514` 5.67 ms,
+`out.extend(part)` of 1,460 bytes 4.96 ms, `frame.put(54, part)` 0.75
+ms, a loop copying 1,460 bytes 3.56 ms. C does each in about a tenth of
+a millisecond.
+
+### 100.1 `[v] * n` in one go
+
+`zeno_bytes_repeat` copied the items with one `memcpy` a time over:
+for `[0] * 1514`, 1,514 calls copying a byte each. `zeno_list_repeat`
+appended an item at a time. Two new pieces of the runtime,
+`zeno_bytes_repeated` and `zeno_list_repeated`, make the list at its
+size at once, as before (the same block of the pool), then fill it: a
+list of one byte with `memset`, any other by copying the items once and
+then copying what is copied, doubling, so that a long list takes a few
+calls of `memcpy`. The error for a count below 0 is the same check, at
+the same place. C and LLVM call them; the old two are left in the text
+every program's C has until the last commit of the part, which takes
+them out, so that `tools/same.py` can tell the programs that repeat
+from the rest before it, and the deletion from anything else after it.

@@ -17,6 +17,15 @@ buffer[15] = 255
 print(buffer, sum(buffer))
 let again = zeros * 2
 print(len(again), again == [0] * 16)
+# Long ones, filled in one go or by doubling (decision 100.1).
+let long: list[u8] = [5, 6, 7] * 700
+print(len(long), long[0], long[1], long[2], long[2097], long[2099], sum(long))
+let filled: list[u8] = [200] * 1514
+print(len(filled), filled[0], filled[1513], sum(filled))
+let halves = [0.5, 1.5] * 9
+print(len(halves), halves[16], halves[17], sum(halves))
+let flags = [true, false, false] * 11
+print(len(flags), flags[30], flags[32])
 try {
     print([1] * (n - 5))
 } except ValueError as error {

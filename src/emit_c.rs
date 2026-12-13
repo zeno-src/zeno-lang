@@ -143,6 +143,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_LIST_CUT", "zeno_list_cut"),
     ("ZENO_BYTES_CUT", "zeno_bytes_cut"),
     ("ZENO_BENCH_SERIAL", "zeno_bench_serial_wrong"),
+    ("ZENO_BYTES_REPEATED", "zeno_bytes_repeated"),
+    ("ZENO_LIST_REPEATED", "zeno_list_repeated"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -7602,7 +7604,11 @@ impl Emitter<'_> {
             }
             // `[0] * 64`: a new list with the items so many times over.
             (Mul, Kind::List(a), Int) => {
-                let repeat = if **a == Kind::Byte { "zeno_bytes_repeat" } else { "zeno_list_repeat" };
+                let (repeat, piece) = match **a == Kind::Byte {
+                    true => ("zeno_bytes_repeated", "ZENO_BYTES_REPEATED"),
+                    false => ("zeno_list_repeated", "ZENO_LIST_REPEATED"),
+                };
+                self.uses_piece(piece);
                 let repeated = format!("{repeat}({l}, {r}, {})", self.at(span));
                 let code = match self.keeps_copies(a) {
                     true => self.keep_items(a, &repeated, span)?,
@@ -20860,6 +20866,13 @@ print(m)
              let words: owned list[str] = [\"ab\", \"c\"] * 2\nprint(words)\nlet again: owned list[int] = zeros * 2\nprint(len(again))\n",
         );
         same_as_interpreter("repeat-negative", "let n = -2\nprint([0] * n)\n");
+        // C and LLVM fill the list in one go (decision 100.1), in a piece
+        // only a program that repeats has.
+        let c = compile(include_str!("../tools/targets/edge-repeat.zeno")).expect("it builds");
+        assert!(c.contains("zeno_bytes_repeated(") && c.contains("zeno_list_repeated("), "{c}");
+        let plain = compile("print([1] + [2])\n").expect("it builds");
+        assert!(!plain.contains("zeno_bytes_repeated(") && !plain.contains("zeno_list_repeated("));
+        no_collector_as_interpreter("repeat-long", "let long: list[u8] = [5, 6, 7] * 700\nprint(sum(long))\nlet one: list[u8] = [9] * 1514\nprint(sum(one))\n");
     }
 
     #[test]

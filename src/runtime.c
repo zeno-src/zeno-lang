@@ -4301,6 +4301,28 @@ static zeno_list *zeno_list_repeat(zeno_list *list, int64_t times, int line, int
     }
     return repeated;
 }
+#ifdef ZENO_LIST_REPEATED
+
+/* `[0.0] * 64`: the items so many times over (decision 100.1). The
+ * items are copied once, then what is copied is copied again, doubling,
+ * so that a long list takes a few calls of `memcpy`, not an append an
+ * item. The list is made at its size at once, as before. */
+static zeno_list *zeno_list_repeated(zeno_list *list, int64_t times, int line, int col) {
+    zeno_repeat_check(times, line, col);
+    int64_t len = times > 0 ? list->len * times : 0;
+    zeno_list *repeated = zeno_list_new(len);
+    if (len > 0) {
+        memcpy(repeated->items, list->items, (size_t)list->len * sizeof(zeno_slot));
+        for (int64_t done = list->len; done < len;) {
+            int64_t more = done < len - done ? done : len - done;
+            memcpy(repeated->items + done, repeated->items, (size_t)more * sizeof(zeno_slot));
+            done += more;
+        }
+    }
+    repeated->len = len;
+    return repeated;
+}
+#endif /* ZENO_LIST_REPEATED */
 
 /* Every use of `list[i]` goes through here, so a position that is not in
  * the list is an IndexError and never a read of someone else's memory. */
@@ -4825,6 +4847,30 @@ static zeno_list *zeno_bytes_repeat(zeno_list *list, int64_t times, int line, in
     repeated->len = len;
     return repeated;
 }
+#ifdef ZENO_BYTES_REPEATED
+
+/* `[0] * 1514`: the bytes so many times over (decision 100.1). One byte
+ * fills the list with `memset`; more are copied once, then what is
+ * copied is copied again, doubling. The list is made at its size at
+ * once, as before. */
+static zeno_list *zeno_bytes_repeated(zeno_list *list, int64_t times, int line, int col) {
+    zeno_repeat_check(times, line, col);
+    int64_t len = times > 0 ? list->len * times : 0;
+    zeno_list *repeated = zeno_bytes_new(len);
+    if (len > 0 && list->len == 1) {
+        memset(repeated->items, ZENO_BYTES(list)[0], (size_t)len);
+    } else if (len > 0) {
+        memcpy(repeated->items, list->items, (size_t)list->len);
+        for (int64_t done = list->len; done < len;) {
+            int64_t more = done < len - done ? done : len - done;
+            memcpy(ZENO_BYTES(repeated) + done, repeated->items, (size_t)more);
+            done += more;
+        }
+    }
+    repeated->len = len;
+    return repeated;
+}
+#endif /* ZENO_BYTES_REPEATED */
 
 static uint8_t *zeno_bytes_at(zeno_list *list, int64_t i, int line, int col) {
 #ifndef ZENO_UNCHECKED

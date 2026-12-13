@@ -397,6 +397,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_bytes_copy", "declare ptr @zeno_bytes_copy(ptr)"),
     ("zeno_bytes_concat", "declare ptr @zeno_bytes_concat(ptr, ptr)"),
     ("zeno_bytes_repeat", "declare ptr @zeno_bytes_repeat(ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_bytes_repeated", "declare ptr @zeno_bytes_repeated(ptr, i64, i32 signext, i32 signext)"),
     ("zeno_bytes_pop", "declare i64 @zeno_bytes_pop(ptr, i32 signext, i32 signext)"),
     ("zeno_bytes_pop_at", "declare i64 @zeno_bytes_pop_at(ptr, i64, i32 signext, i32 signext)"),
     ("zeno_bytes_insert", "declare void @zeno_bytes_insert(ptr, i64, i64, i32 signext, i32 signext)"),
@@ -432,6 +433,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_error_of", "declare ptr @zeno_error_of(ptr, ptr, ptr, ptr)"),
     ("zeno_list_concat", "declare ptr @zeno_list_concat(ptr, ptr)"),
     ("zeno_list_repeat", "declare ptr @zeno_list_repeat(ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_list_repeated", "declare ptr @zeno_list_repeated(ptr, i64, i32 signext, i32 signext)"),
     ("zeno_list_concat_mixed", "declare ptr @zeno_list_concat_mixed(ptr, i1 zeroext, ptr, i1 zeroext)"),
     ("zeno_list_at", "declare ptr @zeno_list_at(ptr, i64, i32 signext, i32 signext)"),
     ("zeno_list_pop", "declare i64 @zeno_list_pop(ptr, i32 signext, i32 signext)"),
@@ -6424,7 +6426,7 @@ impl Emitter<'_> {
             }
             // `[0] * 64`: a new list with the items so many times over.
             (Mul, Kind::List(a), Int) => {
-                let repeat = if **a == Kind::Byte { "zeno_bytes_repeat" } else { "zeno_list_repeat" };
+                let repeat = if **a == Kind::Byte { "zeno_bytes_repeated" } else { "zeno_list_repeated" };
                 let mut repeated = self.call("ptr", repeat, format!("ptr {l}, i64 {r}, {}", at(span)));
                 if self.keeps_copies(a) {
                     repeated = self.keep_items(a, &repeated, span)?;
