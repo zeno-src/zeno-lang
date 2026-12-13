@@ -57,8 +57,8 @@ test "one caller, from its opening to its close" {
     assert came("02000000000152540012aa0108004500003412344000400610800a0002020a00020f9c4001f6000003e90000fa015018faf0ed540000000800000006010600011234") == "52540012aa0102000000000108004500003400004000400622b40a00020f0a00020201f69c400000fa01000003f550180400e4390000000800000006010600011234"
     # the same segment again: the answer was lost, and is sent again
     assert came("02000000000152540012aa0108004500003412344000400610800a0002020a00020f9c4001f6000003e90000fa015018faf0ed540000000800000006010600011234") == "52540012aa0102000000000108004500003400004000400622b40a00020f0a00020201f69c400000fa01000003f550180400e4390000000800000006010600011234"
-    # half a request waits
-    assert came("02000000000152540012aa0108004500002d12344000400610870a0002020a00020f9c4001f6000003f50000fa0d5018faf0008600000007000000") == "52540012aa0102000000000108004500002800004000400622c00a00020f0a00020201f69c400000fa0d000003fa50100400f7850000"
+    # half a request waits, and the window says the room left: 1019 bytes
+    assert came("02000000000152540012aa0108004500002d12344000400610870a0002020a00020f9c4001f6000003f50000fa0d5018faf0008600000007000000") == "52540012aa0102000000000108004500002800004000400622c00a00020f0a00020201f69c400000fa0d000003fa501003fbf78a0000"
     # the other half is answered
     assert came("02000000000152540012aa0108004500002f12344000400610850a0002020a00020f9c4001f6000003fa0000fa0d5018faf0f584000006010300000002") == "52540012aa0102000000000108004500003500004000400622b30a00020f0a00020201f69c400000fa0d0000040150180400be46000000070000000701030400001234"
     # nobody acknowledges it for a second: again
@@ -114,4 +114,126 @@ test "a length no request has resets the caller" {
     assert came("02000000000152540012aa01080045000028123440004006108c0a0002020a00020f9c5401f6000003f0000000005004faf0faa40000") == "none"
     assert came("02000000000152540012aa01080045000028123440004006108c0a0002020a00020f9c5501f6000003f0000000005004faf0faa30000") == "none"
     assert net.serve.known([10, 0, 2, 2], u16(40020)) is none
+}
+
+let master_mac: list[u8, 6] = [0x52, 0x54, 0x00, 0x12, 0xaa, 0x01]
+let master_ip: list[u8, 4] = [10, 0, 2, 2]
+
+# A segment from the master, port `port` of 10.0.2.2, to port 502.
+function from_master(port: u16, sequence: int, acknowledged: int, syn: bool, fin: bool, window: int, data: list[u8]) -> list[u8] {
+    var inside = net.Tcp(source=port, target=502, sequence=u32(sequence), acknowledged=u32(acknowledged), header_words=5, spare=0,
+        less=false, echo=false, urgent_set=false, ack=not syn, push=len(data) > 0, reset=false, syn=syn, fin=fin,
+        window=u16(window), checksum=0, urgent=0).bytes()
+    inside.extend(data)
+    let sum = net.tcp_check(master_ip, my_ip, inside, 0, len(inside))
+    inside[16] = u8(int(sum) >> 8)
+    inside[17] = u8(int(sum) & 0xFF)
+    return net.packet(my_mac, master_mac, master_ip, my_ip, net.tcp_protocol, inside)
+}
+
+# `count` reads of two registers, each its own transaction.
+function reads(count: int) -> list[u8] {
+    var bytes: list[u8] = []
+    for n in range(0, count) {
+        bytes.extend([0, u8(n), 0, 0, 0, 6, 1, 3, 0, 0, 0, 2])
+    }
+    return bytes
+}
+
+# What the board sent the master: the segments' data, one after the
+# other, and the window and acknowledgement of the last.
+let got: list[u8] = []
+var window_said = 0
+var acknowledged_said = 0
+var board_next = 0
+
+function heard(frames: list[list[u8]]) -> int {
+    for frame in frames {
+        let tcp = net.Tcp.from_bytes(frame, at=net.Ethernet.size + net.Ip.size)
+        if tcp is not none {
+            window_said = int(tcp.window)
+            acknowledged_said = int(tcp.acknowledged)
+            let start = net.Ethernet.size + net.Ip.size + 4 * int(tcp.header_words)
+            got.extend(frame.slice(start, len(frame)))
+            board_next = int(tcp.sequence) + len(frame) - start
+            if tcp.syn or tcp.fin {
+                board_next += 1
+            }
+        }
+    }
+    return len(frames)
+}
+
+function arrived(frame: list[u8]) -> int {
+    return heard(net.serve.arrive(frame, my_mac, my_ip, 502, modbus.whole, modbus.answer, modbus.wrong, false))
+}
+
+test "requests that come together are answered one at a time, and what waits is held to the window" {
+    let port = u16(40400)
+    assert arrived(from_master(port, 1000, 0, true, false, 64000, [])) == 1
+    let first = board_next
+    # a hundred reads in one segment: one answer is kept, and of the
+    # rest only what fits the room is taken
+    let asks = reads(100)
+    got.clear()
+    assert arrived(from_master(port, 1001, first, false, false, 64000, asks)) == 1
+    assert len(got) == 13 and got.slice(0, 2) == [0, 0]
+    let who = net.serve.known(master_ip, port)
+    assert who is not none
+    assert len(net.serve.callers[who].last) == 13 and len(net.serve.callers[who].waiting) == 1012
+    assert acknowledged_said == 1001 + 1024 and window_said == 12
+    # each acknowledgement lets the next answer go, and says the room;
+    # the master sends again what was not taken, as far as it may
+    var taken = 1024
+    var board_byte = first + 13
+    for n in range(1, 100) {
+        got.clear()
+        let more = min(len(asks) - taken, window_said)
+        assert arrived(from_master(port, 1001 + taken, board_byte, false, false, 64000, asks.slice(taken, taken + more))) == 1
+        taken += more
+        assert len(got) == 13 and int(got[1]) == n
+        board_byte += 13
+    }
+    assert taken == len(asks) and acknowledged_said == 1001 + len(asks)
+    assert len(net.serve.callers[who].waiting) == 0
+    # the last answer taken, the master closes: closed back
+    got.clear()
+    assert arrived(from_master(port, 1001 + taken, board_byte, false, true, 64000, [])) == 1
+    assert net.serve.known(master_ip, port) is none
+}
+
+test "a close that comes with two requests is taken once both are answered" {
+    let port = u16(40401)
+    assert arrived(from_master(port, 5000, 0, true, false, 64000, [])) == 1
+    let first = board_next
+    got.clear()
+    assert arrived(from_master(port, 5001, first, false, true, 64000, reads(2))) == 1
+    # the first answer goes; the close waits behind the second request
+    assert len(got) == 13 and acknowledged_said == 5001 + 24
+    # the first answer taken: the second goes, and the close is still not taken
+    got.clear()
+    assert arrived(from_master(port, 5001 + 25, first + 13, false, false, 64000, [])) == 1
+    assert len(got) == 13 and int(got[1]) == 1 and acknowledged_said == 5001 + 24
+    # the master sends its close again: it is taken, and the board's
+    # close goes after the answer kept
+    got.clear()
+    assert arrived(from_master(port, 5001 + 24, first + 13, false, true, 64000, [])) == 1
+    assert acknowledged_said == 5001 + 25 and len(got) == 0 and board_next == first + 27
+    # both taken: forgotten
+    assert arrived(from_master(port, 5001 + 25, first + 27, false, false, 64000, [])) == 0
+    assert net.serve.known(master_ip, port) is none
+}
+
+test "room that comes back while the master's window is shut is said" {
+    let port = u16(40402)
+    assert arrived(from_master(port, 7000, 0, true, false, 64000, [])) == 1
+    let first = board_next
+    got.clear()
+    assert arrived(from_master(port, 7001, first, false, false, 64000, reads(3))) == 1
+    assert window_said == 1024 - 24
+    # the master takes the answer and shuts its window: the next answer
+    # cannot go, and an acknowledgement says the room that came back
+    got.clear()
+    assert arrived(from_master(port, 7001 + 36, first + 13, false, false, 0, [])) == 1
+    assert len(got) == 0 and window_said == 1024 - 12
 }

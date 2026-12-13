@@ -9,6 +9,7 @@
 # made text: a caller cannot fill the board's room for text.
 import json
 import memory
+import net.serve
 
 class Status {
     name: str
@@ -156,18 +157,19 @@ function asks_for_the_page(request: list[u8]) -> bool {
     return len(first) == 3 and first[0] == "GET" and first[1] == "/"
 }
 
-# The answer to one whole request, written onto the end of `out`, where
-# the TCP keeps it until the caller has it. The page goes there from
-# its table, with no list between: with no collector a copy of it is
+# The answer to one whole request: its head, or all of it, written onto
+# the end of `out`, where the TCP keeps it until the caller has it, and
+# the table whose bytes follow. The page is sent from its table where it
+# lies, and is never copied: with no collector a copy of it would be
 # room the pool may not have.
-function answer(request: list[u8], out: list[u8]) {
+function answer(request: list[u8], out: list[u8]) -> table[u8] {
     asked += 1
     if asks_for_the_page(request) {
         out.extend(f"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(page)}\r\nConnection: close\r\n\r\n".bytes())
-        out.extend(page)
-        return
+        return page
     }
     out.extend(answered(request))
+    return net.serve.nothing
 }
 
 # The answer to a whole request that is not for the page.

@@ -2,6 +2,7 @@
 # (function 3) and one written (function 6). A request is seven bytes
 # of header (MBAP) and then what Modbus sends on a serial line, without
 # the address and the check.
+import net.serve
 
 packed class Mbap high first {
     transaction: u16
@@ -47,9 +48,10 @@ function refusal(head: Mbap, function_code: int, why: int) -> list[u8] {
 }
 
 # The answer to one whole request, written onto the end of `out`, where
-# the TCP keeps it until the caller has it.
-function answer(request: list[u8], out: list[u8]) {
+# the TCP keeps it until the caller has it. Nothing follows it.
+function answer(request: list[u8], out: list[u8]) -> table[u8] {
     out.extend(answered(request))
+    return net.serve.nothing
 }
 
 # The answer to one whole request.

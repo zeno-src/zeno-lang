@@ -38,7 +38,8 @@ function many(count: int) -> str {
 # The answer to `request`, as the TCP is given it.
 function answer_to(request: list[u8]) -> list[u8] {
     var out: list[u8] = []
-    http.answer(request, out)
+    let body = http.answer(request, out)
+    out.extend(body)
     return out
 }
 
@@ -418,4 +419,43 @@ test "a window that opens lets the answer go on, and a close not taken goes agai
     # the close is taken, and the caller closes
     assert came(from_caller(u16(40204), 1019, end + 1, false, true, [])) == "acknowledging 1020"
     assert net.serve.known(caller_ip, u16(40204)) is none
+}
+
+# What the board sends a caller that is not closed after an answer.
+function open_arrive(frame: list[u8]) -> list[list[u8]] {
+    return net.serve.arrive(frame, board_mac, board_ip, 80, http.whole, http.answer, http.wrong, false)
+}
+
+test "the head is all that is kept while a page is on its way, and a second request waits for it" {
+    let port = u16(40300)
+    caller_options.clear()
+    caller_options.extend([2, 4, 5, 180])
+    let opening = came(from_caller(port, 1000, 0, true, false, []))
+    caller_options.clear()
+    let first = seen + 1
+    assert opening == "syn acknowledging 1001"
+    let asks = "GET / HTTP/1.1\r\n\r\nGET /status HTTP/1.1\r\n\r\n".bytes()
+    pieces.clear()
+    numbers.clear()
+    assert kept(open_arrive(from_caller(port, 1001, first, false, false, asks)), port) == 2
+    let who = net.serve.known(caller_ip, port)
+    assert who is not none
+    # the head is kept, the page is read from its table, and the second
+    # request waits
+    let head = len(page_answer) - len(http.page)
+    assert len(net.serve.callers[who].last) == head and len(net.serve.callers[who].body) == len(http.page)
+    assert len(net.serve.callers[who].waiting) == 24
+    assert pieces == page_answer
+    # all of the page is taken: the status goes
+    pieces.clear()
+    numbers.clear()
+    let asked_end = 1001 + len(asks)
+    assert kept(open_arrive(from_caller(port, asked_end, first + len(page_answer), false, false, [])), port) == 1
+    assert numbers == [first + len(page_answer)]
+    assert text_of(pieces).starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+    assert len(net.serve.callers[who].waiting) == 0 and len(net.serve.callers[who].body) == 0
+    # taken, and the caller closes: closed back, and forgotten
+    let end = first + len(page_answer) + len(pieces)
+    assert came(from_caller(port, asked_end, end, false, true, [])) == f"fin acknowledging {asked_end + 1}"
+    assert net.serve.known(caller_ip, port) is none
 }
