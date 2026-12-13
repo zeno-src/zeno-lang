@@ -23,5 +23,7 @@ print(f"{h:8}|{h:<8}|{h:08}|{h:+}|{g:+09}|{h:^9}|{f:+}|{h:+08}")
 let most = 1e308
 let inf = most * 10.0
 let nan = inf - inf
-print(f"{inf:.3e}|{-inf:.3e}|{nan:.3e}|{inf:+.3e}|{-inf:+.3E}|{nan:+.3e}|{inf:+.2f}|{nan:+.2f}|{inf:12.3e}|{nan:12.3e}|{nan:+08.1f}|{inf:+08.1e}")
+# A NaN only with `+`: a minimal build hands `{nan:.3e}` to printf,
+# which writes it its own way (decision 103.2).
+print(f"{inf:.3e}|{-inf:.3e}|{inf:+.3e}|{-inf:+.3E}|{nan:+.3e}|{inf:+.2f}|{nan:+.2f}|{inf:12.3e}|{nan:+08.1f}|{inf:+08.1e}")
 print(f"{1.5 s:.2e}|{250 ms:+.1f}|{3.3 V:+.3E}|{-2 mA:+e}|{0.5 V:+012.3e}")
