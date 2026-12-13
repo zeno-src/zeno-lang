@@ -53,3 +53,12 @@ try {
 } except ZeroDivisionError as e {
     print(e)
 }
+# The largest f32 written out, and a float just under halfway past it.
+let most: f32 = 3.4028235e38
+print(most, -most, float(f32(3.40282356e38)), float(f32(-3.40282356e38)))
+var past = 3.4028236e38
+try {
+    print(f32(past))
+} except OverflowError as e {
+    print(e.message)
+}

@@ -27,6 +27,11 @@ print(math.isqrt(9223372036854775807), math.isqrt(9223372030926249001), math.isq
 let byte: u8 = 250
 let word: u16 = 65535
 print(math.isqrt(byte), math.isqrt(word), math.isqrt(int(byte) * 1000))
+var near = ""
+for k in [67108865, 91955017, 94906265, 2147483649, 3037000499] {
+    near += f"{math.isqrt(k * k - 1)} {math.isqrt(k * k)} {math.isqrt(k * k + 1)} "
+}
+print(near)
 var seed = 12345
 var sum = 0
 for at in range(0, 2000) {

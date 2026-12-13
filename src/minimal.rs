@@ -307,7 +307,7 @@ const HEADERS: &[(&str, &[&str])] = &[
         "math.h",
         &[
             "pow", "floor", "ceil", "round", "trunc", "sqrt", "fabs", "fmod", "exp", "log", "log2", "log10", "sin", "cos", "tan",
-            "asin", "acos", "atan", "atan2", "hypot", "INFINITY", "NAN", "isnan", "isinf",
+            "asin", "acos", "atan", "atan2", "hypot", "INFINITY", "NAN", "isnan", "isinf", "sqrtf", "isfinite",
         ],
     ),
     ("setjmp.h", &["jmp_buf", "setjmp", "longjmp", "_setjmp", "_longjmp"]),

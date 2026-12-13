@@ -26,7 +26,38 @@ pub const LINES_A_FILE: usize = 1_000_000;
 /// number in a C `int`, and this is how many files fit in one.
 pub const MOST_FILES: usize = 2_000;
 
+/// The columns of the tokens inside an f-string's `{ }` begin here: past
+/// any column written and any column of made packed code, and below
+/// `ast::MADE_COLUMN` (decision 104.7). Each token has a column of its
+/// own, so that what the checker notes about one is never taken for
+/// another, and every message shows the column of the f-string.
+pub const PART_COLUMN: usize = 5_000_000;
+
+/// How many places a part's column keeps for each column of the line:
+/// an f-string's text this long or longer, or one that begins this far
+/// along its line, gives its tokens the f-string's own place.
+const PART_ROOM: usize = 4_096;
+
 impl Span {
+    /// The place of a token inside an f-string that begins at `self`,
+    /// `offset` characters into its text (counted from 1).
+    pub fn part(self, offset: usize) -> Span {
+        let fits = self.col < PART_ROOM && (1..PART_ROOM).contains(&offset);
+        match fits {
+            true => Span { line: self.line, col: PART_COLUMN + self.col * PART_ROOM + offset },
+            false => self,
+        }
+    }
+
+    /// The place as it is shown: a token inside an f-string is shown
+    /// where the f-string begins.
+    pub fn shown(self) -> Span {
+        match (PART_COLUMN..PART_COLUMN + PART_ROOM * PART_ROOM).contains(&self.col) {
+            true => Span { line: self.line, col: (self.col - PART_COLUMN) / PART_ROOM },
+            false => self,
+        }
+    }
+
     /// Which file of the program this is in: 0 for the first one.
     pub fn file(self) -> usize {
         self.line / LINES_A_FILE

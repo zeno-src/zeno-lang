@@ -3157,6 +3157,9 @@ struct Argument {
     /// `math.sqrt(x)` has it (`with_f32s`): the second check still knows
     /// it for an f32 (104.3).
     widening: bool,
+    /// The argument is a call: a sum that begins with one has its place,
+    /// and is not it (104.3).
+    called: bool,
 }
 
 struct Checker {
@@ -6607,7 +6610,9 @@ impl Checker {
                         if matches!(wanted, Ty::Owned(_)) {
                             self.types.fresh.insert(value as *const Expr as usize);
                         }
-                        if asks_more(wanted_item) {
+                        // A long list for f32s is a row of f32s, not of
+                        // the floats its items are written as (83.1).
+                        if asks_more(wanted_item) || (items.len() > 32 && matches!(wanted_item, Ty::F32)) {
                             self.types.items.insert(value as *const Expr as usize, kind(wanted_item));
                         }
                         if is_bytes(&wanted) {
@@ -8658,7 +8663,7 @@ impl Checker {
     /// Is `span` in code that may mark a parameter `read_only[u8]`: what
     /// packed.rs makes, or a part of the library (83.6)? A program cannot.
     fn may_mark(&self, span: Span) -> bool {
-        span.col >= crate::packed::PAST_ANY_LINE || self.library_files.contains(&span.file())
+        (span.col >= crate::packed::PAST_ANY_LINE && span.shown() == span) || self.library_files.contains(&span.file())
     }
 
     /// A call of a serial port's method with the bench in use is made the
@@ -10304,6 +10309,7 @@ impl Checker {
                                     below_int_max: false,
                                     text: None,
                                     widening: false,
+                                    called: false,
                                 });
                                 continue;
                             }
@@ -10403,6 +10409,7 @@ impl Checker {
                         below_int_max: below_int_max(&arg.value),
                         text: place_text(&arg.value),
                         widening: widening(&arg.value),
+                        called: matches!(arg.value.kind, ExprKind::Call { .. }),
                     });
                 }
                 // Which parameter a plain argument is for is counted from
@@ -11033,7 +11040,7 @@ impl Checker {
         let found = self.errors.len();
         let callee = function.ty.clone().looked_at();
         let arguments = |types: Vec<Ty>| -> Vec<Argument> {
-            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false }).collect()
+            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false, called: false }).collect()
         };
         // `on` hands the event to a function that asks for it, and
         // nothing to one that does not.
@@ -12349,7 +12356,9 @@ impl Checker {
                     }
                     let at = arguments[0].span;
                     self.types.f32_sums.insert((at.line, at.col), x);
-                } else if self.types.roots_of_f32.contains(&(arguments[0].span.file(), arguments[0].span.line, arguments[0].span.col)) {
+                } else if arguments[0].called
+                    && self.types.roots_of_f32.contains(&(arguments[0].span.file(), arguments[0].span.line, arguments[0].span.col))
+                {
                     // The root of an f32 is never too big for one (104.3).
                     let at = arguments[0].span;
                     self.types.f32_roots.insert((at.file(), at.line, at.col));
@@ -12934,7 +12943,7 @@ impl Checker {
         let apply = |checker: &mut Checker, function: &Argument, types: Vec<Ty>| {
             let arguments = types
                 .into_iter()
-                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false })
+                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false, called: false })
                 .collect();
             // Several values are not a value (decision 57): `map` would
             // have nothing to put in its list.
@@ -14049,7 +14058,7 @@ impl Checker {
                 || self.callable(&argument.ty).is_some_and(|(slots, _)| slots.len() == takes.len());
             if fits {
                 let takes =
-                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false }).collect();
+                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false, called: false }).collect();
                 let returns = self.call(&argument.ty, takes, argument.span);
                 self.bind(&pattern.returns, &returns, &mut found);
             }
@@ -17000,6 +17009,17 @@ try {
         );
         // A name that is something else keeps the message for that.
         assert_eq!(error(&format!("let Dash = 1\n{shape}enum Mark {{\n    Dash\n}}\n")), "`Dash` is already declared in this block");
+    }
+
+    #[test]
+    fn a_mistake_inside_an_f_string_is_shown_at_the_string() {
+        // Each token inside has a place of its own (104.7), shown as the
+        // f-string's.
+        let program = parser::parse(lexer::lex("let a = 1\nprint(f\"x {nope} and {a + true}\")\n").expect("lexing failed"))
+            .expect("parsing failed");
+        let found = super::check(&program, false);
+        let places: Vec<(usize, usize)> = found.iter().map(|error| (error.span.line, error.span.col)).collect();
+        assert_eq!(places, [(2, 7), (2, 7)], "{found:?}");
     }
 
     #[test]

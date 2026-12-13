@@ -11010,6 +11010,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_note_is_its_own_expressions() {
+        // Decision 104.7.
+        same_as_interpreter("own-places", crate::emit_c::tests::OWN_PLACES);
+    }
+
+    #[test]
     fn a_named_number_matches() {
         same_as_interpreter("named", "const samples = 64\nlet offset = -3\nconst big = 1 << 40\nlet gain: f32 = 0.25\nlet on = true\nconst tiny: u8 = 7\n\
              let u: u64 = 4000000000\nlet neg = -9223372036854775807 - 1\nlet third = 1.0 / 3.0\n\

@@ -11616,6 +11616,12 @@ pub(crate) mod tests {
              let values: list[f32] = [0.0, 2.0, 0.5, 3.4e38, 1.0e-45, 123456.789, 0.1]\nfor v in values {\n    print(root(v), f32(math.sqrt(v)) == f32(float(math.sqrt(v))))\n}\n\
              try {\n    print(root(-1.0))\n} except ValueError as e {\n    print(e.message)\n}\n").expect("it compiles");
         assert!(c.contains("zeno_sqrtf((float)("), "{c}");
+        // A minimal build keeps the header that declares `sqrtf`, which
+        // gcc 14 asks for.
+        for (_, build, grows) in MINIMAL_KINDS {
+            let c = compile_minimal("import math\nlet x: f32 = 2.0\nprint(f32(math.sqrt(x)))\n", build, grows);
+            assert!(c.contains("sqrtf(") && c.contains("#include <math.h>"), "{c}");
+        }
         same_as_interpreter("f32-root", "import math\nfunction root(x: f32) -> f32 {\n    return f32(math.sqrt(x))\n}\n\
              let values: list[f32] = [0.0, 2.0, 0.5, 3.4e38, 1.0e-45, 123456.789, 0.1]\nfor v in values {\n    print(root(v), f32(math.sqrt(v)) == f32(float(math.sqrt(v))))\n}\n\
              try {\n    print(root(-1.0))\n} except ValueError as e {\n    print(e.message)\n}\n");
@@ -11628,6 +11634,20 @@ pub(crate) mod tests {
              let edge: f32 = -(1.0 / 3.0)\nlet by_name: f32 = half / full + 1.0\n\
              function gain(x: f32) -> f32 {\n    return x * 2.0\n}\nfunction scaled(x: f32) -> f32 {\n    return x * f32(1.0 / full)\n}\n\
              print(scale, step, edge, by_name, gain(1.0 / 3.0), scaled(16384.0), f32(0.1 + 0.2))\n");
+    }
+
+    /// What the checker notes about an expression inside an f-string, or
+    /// about a call a sum begins with, is that expression's own: two in one
+    /// f-string, or a root inside a sum, are each what they are (104.7).
+    pub(crate) const OWN_PLACES: &str = "import math\nconst k = 7\nconst full = 32767.0\nlet x: f32 = 2.0\nlet y = 3.0\nprint(f\"{k} {k * 2} {k + 1}\", k + 1)\nprint(f\"{f32(1.0 / 3.0)} {f32(2.0 / 3.0)} {f32(1.0 / full)}\")\nprint(f\"{y * 2.0} {x + 0.5}\", f\"{x + 0.5} {y * 2.0}\")\nprint(f\"{math.sqrt(x):.17e} {math.sqrt(x):.3f} {math.exp(x):.2f}\")\nprint(f\"{f32(math.sqrt(x))} {f32(math.sqrt(x) + 1.0)}\", math.sqrt(x) + 1.0)\nprint(f\"{f32(1.0 / 3.0) + x}\", f32(1.0 / 3.0 + 0.25))\nlet wave: list[f32] = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5, 13.5, 14.5, 15.5, 16.5, 17.5, 18.5, 19.5, 20.5, 21.5, 22.5, 23.5, 24.5, 25.5, 26.5, 27.5, 28.5, 29.5, 30.5, 31.5, 32.5]\nvar sum: f32 = 0.0\nfor w in wave {\n    sum += w * w\n}\nprint(sum, f\"{wave[1] + 1.0}\")\n";
+
+    #[test]
+    fn a_note_is_its_own_expressions() {
+        let program = crate::modules::testing::program(OWN_PLACES);
+        let (printed, result) = crate::vm::run_both(&program, OWN_PLACES);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(printed, "7 14 8 8\n0.33333334 0.6666667 3.051851e-5\n6.0 2.5 2.5 6.0\n1.41421356237309515e+00 1.414 7.39\n1.4142135 2.4142137 2.414213562373095\n2.3333333 0.5833333\n11976.25 2.5\n");
+        same_as_interpreter("own-places", OWN_PLACES);
     }
 
     #[test]

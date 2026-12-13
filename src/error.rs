@@ -25,6 +25,6 @@ pub fn were(count: usize) -> String {
 
 impl Error {
     pub fn new(message: impl Into<String>, span: Span) -> Self {
-        Error { message: message.into(), span, note: None }
+        Error { message: message.into(), span: span.shown(), note: None }
     }
 }

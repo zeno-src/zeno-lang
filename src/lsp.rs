@@ -398,9 +398,9 @@ impl Server {
         // stands where its line of dots begins.
         let found = [here, first].into_iter().find_map(|place| {
             let at = written.tokens[place].span;
-            uses.iter().find(|used| used.at == at && crate::ast::shown_name(&used.name) == word)
+            uses.iter().find(|used| used.at.shown() == at && crate::ast::shown_name(&used.name) == word)
         })?;
-        let declared = found.declared.and_then(|span| {
+        let declared = found.declared.map(crate::token::Span::shown).and_then(|span| {
             let file = loaded.files.get(span.file())?;
             let line = span.line_in_file().checked_sub(1)?;
             let text: Vec<char> = file.source.lines().nth(line)?.chars().collect();

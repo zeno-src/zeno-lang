@@ -27782,3 +27782,39 @@ not wanted. The meter's two tables are 1,024 bytes of flash, not 256.
 - `math.isqrt` of a u64.
 - A name alone where an f32 is wanted, of a `let` that is a known
   float (`let a: f32 = x`): today a float, as any float value is.
+- A sum of written numbers beside an f32 (`u * (1.0 / 9.0)`, `u +=
+  1.0 / 9.0`): today refused, as any float beside an f32 is (41.2);
+  `f32(1.0 / 9.0)` says it.
+
+### 104.7 What the checker notes is the expression's own
+
+The checker notes things about an expression by its place, and the
+rewrites and the builds find them there: a float written where an f32
+is wanted (41), an f32 made a float (41.9), a sum of known numbers
+(104.4), the root of an f32 (104.3). Two expressions had one place.
+Every token inside an f-string's `{ }` had the f-string's, so that a
+message points at the string: `f"{f32(1.0 / 3.0)} {f32(2.0 / 3.0)}"`
+printed the second number twice, and `f"{math.sqrt(v):.17e}"` of an f32
+lost its format, as the whole f-string was taken for the f32 made a
+float. And a sum has the place of its left side, so that in
+`f32(math.sqrt(x) + 1.0)` the sum was taken for the root, and a build
+refused it.
+
+Now each token inside an f-string has a place of its own, past any
+column written and below the columns rewrites make
+(`token::PART_COLUMN`), from the f-string's column and how far into its
+text the token is; every message is shown where the f-string begins,
+as before (`Span::shown`, in `Error::new`, and in what the editor is
+told). An f-string that begins past column 4,095, or is longer than
+that, keeps the one place, as before. A root is noted for `f32( )` only
+when what is inside is the call itself. Messages are the same, at the
+same place.
+
+Met on the way, and mended: the Ruby target's `math.isqrt` took Ruby's
+`Integer.sqrt`, one too big for `k * k - 1` with `k` past 2²⁶ (its
+answer is now stepped to the right one); the Ruby target took a float
+above the largest f32 and below the halfway point past it
+(`3.4028235e38`) for infinite, as Ruby's `pack` does, where C rounds it
+to the largest f32; and a `list[f32]` written out of more than 32
+numbers was built in C and LLVM as a list of floats, so that `sum += w
+* w` over it did not build (83.1): it is a row of f32s now.

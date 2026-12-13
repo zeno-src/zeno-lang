@@ -315,8 +315,16 @@ module Z
       ZU64.new(r)
     end
 
-    # The nearest f32 to a float, as a float.
+    # The nearest f32 to a float, as a float. Ruby's pack makes every
+    # float above the largest f32 infinite; a float below the halfway point
+    # to 2**128 rounds to the largest f32, as in C.
+    F32_MOST = 3.4028234663852886e38
+    F32_HALFWAY = 3.4028235677973366e38
+
     def fround(x)
+      if x.finite? && x.abs > F32_MOST
+        return x.abs < F32_HALFWAY ? (x < 0 ? -F32_MOST : F32_MOST) : (x < 0 ? -Float::INFINITY : Float::INFINITY)
+      end
       [x].pack("e").unpack1("e")
     end
 
@@ -2412,7 +2420,11 @@ module Z
       n = args[0]
       wrong_type("isqrt", "an int", n, line) unless n.is_a?(Integer)
       raise_("ValueError", "cannot take the whole square root of " + n.to_s, line) if n < 0
-      Integer.sqrt(n)
+      # Integer.sqrt can be one too big near the square of a large number.
+      r = Integer.sqrt(n)
+      r -= 1 while r * r > n
+      r += 1 while (r + 1) * (r + 1) <= n
+      r
     end
 
     def b_math_exp(args, line)

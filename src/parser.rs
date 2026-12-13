@@ -1919,7 +1919,7 @@ fn format_parts(text: &str, span: Span) -> Result<Vec<FormatPart>, Error> {
             if !plain.is_empty() {
                 parts.push(FormatPart::Text(std::mem::take(&mut plain)));
             }
-            parts.push(FormatPart::Value { value: embedded_expression(&source, span)?, format });
+            parts.push(FormatPart::Value { value: embedded_expression(&source, span, start)?, format });
             i = end + 1;
         } else {
             plain.push(c);
@@ -1933,14 +1933,21 @@ fn format_parts(text: &str, span: Span) -> Result<Vec<FormatPart>, Error> {
     Ok(parts)
 }
 
-/// Lex and parse the expression inside one `{...}` of an f-string.
-fn embedded_expression(source: &str, span: Span) -> Result<Expr, Error> {
+/// Lex and parse the expression inside one `{...}` of an f-string, which
+/// begins `start` characters into the f-string's text.
+fn embedded_expression(source: &str, span: Span, start: usize) -> Result<Expr, Error> {
     let in_string = |e: Error| Error::new(format!("in f-string: {}", e.message), span);
 
     let mut tokens = lexer::lex(source).map_err(|mut errors| in_string(errors.remove(0)))?;
-    // Errors should point at the string, not at a position inside `source`.
+    // Errors point at the string, not at a position inside `source`; but
+    // each token has a place of its own, which is shown as the string's
+    // (104.7).
+    let lines: Vec<usize> = std::iter::once(0)
+        .chain(source.chars().enumerate().filter(|(_, c)| *c == '\n').map(|(at, _)| at + 1))
+        .collect();
     for token in &mut tokens {
-        token.span = span;
+        let line_start = lines.get(token.span.line.saturating_sub(1)).copied().unwrap_or(0);
+        token.span = span.part(start + line_start + token.span.col);
     }
 
     let mut parser = Parser { tokens, pos: 0, depth: 0, private: Vec::new(), in_test: false, tests: Vec::new() };

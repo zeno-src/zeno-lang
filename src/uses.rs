@@ -173,6 +173,7 @@ impl Record {
     /// The place in a file of a place in the joined program.
     fn place(loaded: &modules::Loaded, span: Span) -> Option<Place> {
         let file = loaded.files.get(span.file())?;
+        let span = span.shown();
         Some(Place { path: file.path.clone(), line: span.line_in_file(), col: span.col })
     }
 
