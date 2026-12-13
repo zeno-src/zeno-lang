@@ -18,7 +18,8 @@ it must print. Then for each target it is built with
 own tools, and what it did is held to what `zeno run` did: the same text
 printed, the same number it ended with, the same lines written on the
 error stream before any error (`program.warn`), and if it stopped with
-an error, the same message, in the same file, at the same line. Every
+an error, the same message, in the same file, at the same line. A program of
+tools/targets/ that `zeno check` refuses fails by name. Every
 program is started with ZENO_TARGETS set to "yes", for a program that
 reads the environment. A program that a
 target refuses to build because it uses what no target can do
@@ -236,6 +237,23 @@ def main():
 
     expected = dict(zip((p.name for p in found), pool.map(run_zeno, found)))
 
+    # A program of tools/targets/ is written to be built in every target:
+    # one that does not check is a mistake in it, and fails here by name,
+    # where it would pass as a program every target refuses alike. The
+    # examples and the book's samples keep that rule.
+    def does_not_check(program):
+        if not program.name.startswith("tools/targets/"):
+            return None
+        status, out, errors = run([str(ZENO), "check", program.file], program.folder)
+        if status == 0:
+            return None
+        first = next((line.strip() for line in (errors + out).splitlines() if line.strip()), "")
+        return f"{program.name.removeprefix('tools/targets/')}: it does not check: {first}"
+
+    unchecked = [why for why in pool.map(does_not_check, found) if why]
+    for why in unchecked:
+        print(f"  FAILED {why}")
+
     def try_program(target, spec, program):
         """"pass", "left out", or the reason it failed."""
         if spec.get("page") and (program.stdin or program.args or PAGE_CANNOT.search(program.source())):
@@ -292,7 +310,7 @@ def main():
             failed_any = True
             print(f"\n  FAILED {program.name} ({program.folder / program.file})\n    " + why.replace("\n", "\n    "))
     shutil.rmtree(scratch, ignore_errors=True)
-    return 1 if failed_any else 0
+    return 1 if failed_any or unchecked else 0
 
 
 if __name__ == "__main__":
