@@ -11553,6 +11553,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_f32_with_no_type_in_a_format_is_its_own_digits() {
+        // Decision 103.2: `{f:8}` and `{f:+}` write an f32's shortest
+        // digits, as `{f}` does, lined up and signed.
+        same_as_interpreter(
+            "f32 lined up",
+            "let h: f32 = f32(0.1)\nlet g: f32 = -2.5\nprint(f\"{h:8}|{h:<8}|{h:08}|{h:+}|{g:+09}|{h:^9}|{g:8}|{h}|{h:+08}|\")",
+        );
+    }
+
+    #[test]
     fn a_power_of_ten_and_a_sign_are_pieces_of_the_runtime() {
         // A program that writes neither has the runtime it had before
         // (decision 56.19); one that does has only the piece it uses.

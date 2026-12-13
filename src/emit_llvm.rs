@@ -10620,12 +10620,14 @@ impl Emitter<'_> {
         let bad = || Error::new(format!("`{spec}` is not a format Zeno understands"), span);
         let emit_c::Format { align, plus, zero, width, precision, kind } = emit_c::read_format(spec).ok_or_else(bad)?;
 
-        // `{gain:.3f}`: the decimals of the float an f32 is exactly.
-        if val.kind == Kind::F32 {
+        // `{gain:.3f}`: the decimals of the float an f32 is exactly. With
+        // no type and no decimals (`{gain:8}`, `{gain:+}`) it is written
+        // as it is shown alone, the shortest digits of the f32, and padded.
+        if val.kind == Kind::F32 && (kind.is_some() || precision.is_some()) {
             return self.formatted(&Val::new(val.code.clone(), Kind::Float), spec, span);
         }
         // A quantity is a number with its unit, and lines up as numbers do.
-        let is_number = matches!(val.kind, Kind::Int | Kind::Float | Kind::U64 | Kind::Quantity(_));
+        let is_number = matches!(val.kind, Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Quantity(_));
         if plus && !is_number {
             return Err(bad());
         }
@@ -10902,6 +10904,16 @@ pub(crate) mod tests {
              let f: f32 = 2.5\nlet big: u64 = 18446744073709551615\n\
              print(f\"{255:+}|{-255:+x}|{5:+08b}|{42:+06d}|{3:.1e}|{1.5 V:+.2e}|{250 ms:+.1f}|{f:08.2f}|{f:+.1e}|{big:+x}|{big:.3e}|\")\n\
              let inf = 1e308 * 10.0\nlet nan = inf - inf\nprint(f\"{inf:+.2e}|{-inf:.1E}|{nan:+.2e}|{nan:+8.1f}|{inf:+08.1e}|\")\n",
+        );
+    }
+
+    #[test]
+    fn an_f32_with_no_type_in_a_format_is_its_own_digits() {
+        // Decision 103.2: `{f:8}` and `{f:+}` write an f32's shortest
+        // digits, as `{f}` does, lined up and signed.
+        same_as_interpreter(
+            "f32 lined up",
+            "let h: f32 = f32(0.1)\nlet g: f32 = -2.5\nprint(f\"{h:8}|{h:<8}|{h:08}|{h:+}|{g:+09}|{h:^9}|{g:8}|{h}|{h:+08}|\")",
         );
     }
 

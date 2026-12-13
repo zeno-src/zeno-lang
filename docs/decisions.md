@@ -27560,7 +27560,12 @@ every engine, every kind of build and every target.
 Fixed while there: PHP, Lua and Ruby took an f32 for something other
 than a number when they padded it, so `{f:08.2f}` of an f32 filled
 with spaces on the left where the other runtimes put zeros after the
-sign. A test of every target now formats an f32 so.
+sign. A test of every target now formats an f32 so. And an LLVM
+build wrote an f32 given a format with no type (`{f:8}`, `{f:<8}`,
+`{f:08}`, and now `{f:+}`) with the digits of the double it is held
+in, `0.10000000149011612`, where every other build writes `0.1`, the
+f32's own shortest digits, as `{f}` does: it now writes those, lined
+up and signed. Found in the review.
 
 ### 103.3 `math.finite(x)`
 
@@ -27612,6 +27617,10 @@ rest.
 ### 103.6 Rows kept
 
 - `case -1` on a u8 is taken and never matches, as `case 300` is.
+- A build says "is not a format Zeno understands" for a format of the
+  wrong kind where `zeno run` says what it needs (`{x:d}` of a float:
+  "`d` needs an int, but this is a float").
+- `math`'s functions refuse a u64 with "needs a number".
 - Several patterns in one case (`case 1, 2`).
 - `g`: the shortest of `e` and `f`, with a limit of digits; a space as
   the sign.

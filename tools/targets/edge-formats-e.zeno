@@ -17,6 +17,9 @@ print(f"{big:+}|{big:+x}|{big:.3e}|{big:+020d}")
 let f: f32 = 2.5
 let g: f32 = -0.1
 print(f"{f:08.2f}|{f:8.2f}|{f:<8.1f}|{f:+.1f}|{f:.2e}|{g:.9e}|{g:+09.3f}")
+# An f32 with no type: its own shortest digits, lined up and signed.
+let h: f32 = f32(0.1)
+print(f"{h:8}|{h:<8}|{h:08}|{h:+}|{g:+09}|{h:^9}|{f:+}|{h:+08}")
 let most = 1e308
 let inf = most * 10.0
 let nan = inf - inf

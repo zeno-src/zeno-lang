@@ -16,8 +16,9 @@ python3 tools/board.py --only examples/scpi --board lm3s6965evb    # on QEMU, to
 
 It uses three things that came with it: a negative number as a
 pattern (`case -101` in `scpi.meaning`), a number written with a power
-of ten and its sign (`{volts:+.5E}` is `+1.25000E+01`,
-[`format.md`](format.md)), and `math.finite`, which turns `nan` and
+of ten and its sign (`{volts:+.5E}` is `+1.25000E+01`; the formats
+are in the book's chapter on text, and these two in
+[decision 103.2](decisions.md#1032-a-power-of-ten-and-the-sign-always)), and `math.finite`, which turns `nan` and
 `inf` away as levels ([`math.md`](math.md)).
 
 ## The files

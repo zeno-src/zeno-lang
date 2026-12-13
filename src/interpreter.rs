@@ -3723,6 +3723,14 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
     }
 
     #[test]
+    fn an_f32_with_no_type_in_a_format_is_its_own_digits() {
+        assert_eq!(
+            output("let h: f32 = f32(0.1)\nlet g: f32 = -2.5\nprint(f\"{h:8}|{h:<8}|{h:08}|{h:+}|{g:+09}|{h:^9}|{g:8}|{h}|{h:+08}|\")"),
+            "     0.1|0.1     |000000.1|+0.1|-000002.5|   0.1   |    -2.5|0.1|+00000.1|\n"
+        );
+    }
+
+    #[test]
     fn a_power_of_ten_and_a_sign_in_a_format() {
         // Decision 103.2: `e` and `E` from the float's exact value, a half
         // to the even digit, the power with its sign and two digits at
