@@ -44,6 +44,7 @@ This needs `arm-none-eabi-gcc` with its C library, and Unicorn:
 """
 
 import argparse
+import re
 import struct
 import subprocess
 import sys
@@ -109,6 +110,26 @@ if most is not none and most > 0 and most < 8192 {
     print("its depth read")
 }
 """
+
+
+# The six readings, built with no `--stack` and the largest `--pool`
+# that builds: the board starts, its stack is the least room the link
+# allows (8,192 bytes) or a few bytes more, and its deepest is under it.
+# Past `_heap_end` `_sbrk` says no, and the floor is the end of the
+# variables (decision 99.5).
+READINGS = """import memory
+let kept: list[u8] = [1, 2, 3]
+print(len(kept))
+print(f"pool {memory.pool_taken()} of {memory.pool_size()}")
+print(f"stack {memory.stack_most()} of {memory.stack_size()}")
+"""
+
+
+def builds(source, scratch, words):
+    """Whether `zeno build --board` makes an image of it."""
+    result = subprocess.run([str(ZENO), "build", "--board", str(BOARD), *words, str(REPO / source)],
+                            cwd=scratch, capture_output=True, text=True)
+    return result.returncode == 0
 
 
 def build(source, scratch, words=()):
@@ -288,8 +309,27 @@ def main():
             else:
                 wrong += 1
                 print(f"stack: WRONG (the first stack pointer {first:#x})\n--- wanted\n{wanted}--- got\n{printed}")
+        if not asked.show or asked.show == "largest":
+            source = Path(scratch) / "readings.zeno"
+            source.write_text(READINGS)
+            low, high = 8192, 262144
+            while high - low > 8:
+                middle = (low + high) // 16 * 8
+                low, high = (middle, high) if builds(source, scratch, ["--pool", str(middle)]) else (low, middle)
+            elf = build(source, scratch, ["--pool", str(low)])
+            printed = run(elf, 100, b"").printed.decode("latin1")
+            lines = printed.splitlines()
+            stack = re.fullmatch(r"stack (\d+) of (\d+)", lines[-1]) if len(lines) == 3 else None
+            if asked.show:
+                print(printed, end="")
+                print(f"-- --pool {low}")
+            elif lines[:1] == ["3"] and lines[1].endswith(f" of {low}") and stack and 0 < int(stack[1]) < int(stack[2]) and 8192 <= int(stack[2]) < 8192 + 64:
+                print(f"largest: right (--pool {low}, the largest that builds: the stack {stack[1]} deep of {stack[2]})")
+            else:
+                wrong += 1
+                print(f"largest: WRONG (--pool {low}, the largest that builds)\n--- got\n{printed}")
     if wrong:
-        sys.exit(f"{wrong} of {len(PROGRAMS) + 1} did not do what they should")
+        sys.exit(f"{wrong} of {len(PROGRAMS) + 2} did not do what they should")
 
 
 if __name__ == "__main__":
