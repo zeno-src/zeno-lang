@@ -11,7 +11,10 @@ segments or some, acknowledges each segment, every second one or half
 of one, may send its request in two parts or with its own close, and
 may lose its opening. Each must get the head and the page's bytes (or
 the status), in segments no longer than it said, never past its
-window, ended with the board's close.
+window, ended with the board's close. A caller not done in its time
+(a minute unless told) is said, and holds its place until the board
+gives it up too (its reset): no new caller is started in that place
+before then.
 
 At the end the board's memory is read through QEMU's monitor: how much
 of the memory pool the board has cut, which with no collector is the
@@ -60,9 +63,10 @@ def segment(port, sequence, acknowledged, flags, window, options=b"", data=b""):
     return BOARD + ME + b"\x08\x00" + ip + tcp
 
 
-def run(elf, page, calls, seed, devices=()):
+def run(elf, page, calls, seed, devices=(), patience=60):
     """Run `calls` callers against the board built in `elf`: (the problems
-    seen, how many bytes of the pool were cut, what the board printed)."""
+    seen, how many bytes of the pool were cut, what the board printed).
+    A caller not done in `patience` seconds is given up."""
     chance = random.Random(seed)
     folder = tempfile.mkdtemp()
     monitor = os.path.join(folder, "qmp")
@@ -158,7 +162,7 @@ def run(elf, page, calls, seed, devices=()):
             self.next = (self.first + 1) & 0xFFFFFFFF
             self.wanted = None
             self.got = bytearray()
-            self.fin_seen = self.fin_sent = self.done = self.reset = self.shut = False
+            self.fin_seen = self.fin_sent = self.done = self.reset = self.shut = self.let_go = False
             self.edge = None
             self.unacknowledged = 0
             self.began = time.time()
@@ -181,6 +185,8 @@ def run(elf, page, calls, seed, devices=()):
 
         def heard(self, frame):
             if self.done:
+                if frame[34 + 13] & RST:
+                    self.let_go = True
                 return
             tcp = frame[34:]
             sequence, acknowledged = struct.unpack("!II", tcp[4:12])
@@ -272,6 +278,9 @@ def run(elf, page, calls, seed, devices=()):
         def finish(self):
             self.done = True
 
+        def holds(self):
+            return hasattr(self, "late") and not self.let_go and time.time() - self.began < patience + 30
+
         def verdict(self):
             if self.reset:
                 return "reset"
@@ -321,20 +330,23 @@ def run(elf, page, calls, seed, devices=()):
         time.sleep(0.2)
         started = finished = 0
         while finished < calls and not stopped:
-            while len([c for c in callers.values() if not c.done]) < 2 and started < calls:
+            # A caller given up at its minute still holds its place on the
+            # board until the board gives it up too (its reset, after its
+            # tries): no new caller is started in that place before then.
+            while len([c for c in callers.values() if not c.done or c.holds()]) < 2 and started < calls:
                 caller = Caller(started)
                 callers[caller.port] = caller
                 started += 1
             pump()
             for caller in list(callers.values()):
-                if not caller.done and time.time() - caller.began > 60:
+                if not caller.done and time.time() - caller.began > patience:
                     caller.done = caller.late = True
                 if caller.done and not hasattr(caller, "counted"):
                     caller.counted = True
                     finished += 1
                     why = caller.verdict()
                     if hasattr(caller, "late"):
-                        why = f"no end in a minute ({why or 'all there'})"
+                        why = f"no end in {patience} seconds ({why or 'all there'})"
                     if why:
                         problem(f"{caller.what}: {why}")
             time.sleep(0.001)

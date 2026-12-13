@@ -70,7 +70,8 @@ and at the chip's speed.
 There too Modbus over TCP (examples/modbus_tcp/) is called by this
 computer's own TCP, an ordinary socket, through QEMU's user network:
 a register written and read, refusals, two requests in one send, one
-in two parts, two callers at once 500 times and 30 callers in a row,
+in two parts, two callers at once 500 times, 300 requests in one send
+from each, and 30 callers in a row,
 as fast as QEMU goes and at the chip's speed. A QEMU with no user
 network leaves it out and says so.
 
@@ -98,8 +99,10 @@ or with the caller's close), two at a time, behind QEMU's socket
 network, each of which must get the page's bytes; it says how much of
 the memory pool the board then has cut, which must be no more than
 docs/page.md argues, and asks `/status` twice: the board's own reading
-of its pool must be that number, and its stack within its room. A QEMU
-with no user network leaves it out and says so.
+of its pool must be that number, and its stack within its room. The
+same callers then call a build whose page is 8,000 bytes, made in the
+temporary folder, in the same pool. A QEMU with no user network leaves
+it out and says so.
 
 There too the stack, built with `--stack 16384`: a first life that goes
 deep, `restart()`, and a second life that reads only its own depth
@@ -1615,6 +1618,7 @@ MODBUS_TCP = targets.REPO / "examples" / "modbus_tcp"
 # of 127.0.0.1 here to port 502 of the board at 10.0.2.15.
 TCP_ROUNDS = 500
 TCP_CALLERS = 30
+TCP_MANY = 300     # requests in one send, 3,600 bytes: past the board's window
 
 
 def user_network():
@@ -1710,6 +1714,15 @@ def tcp_run(binary, devices):
             b.sendall(read_registers(1000 + n, 5, 1))
             if take(a, 12) != write_register(100 + n, 5, n) or take(b, 11)[:8] != struct.pack("!HHHBB", 1000 + n, 0, 5, 1, 3):
                 return f"two callers at once: round {n} of {TCP_ROUNDS} answered wrong", printed()
+        # Many requests in one send from each of two callers: the board
+        # keeps one answer at a time and takes what fits its window, and
+        # every answer comes, in order (decision 101.2).
+        many = TCP_MANY
+        a.sendall(b"".join(read_registers(n, 5, 1) for n in range(many)))
+        b.sendall(b"".join(read_registers(n, 5, 1) for n in range(many)))
+        for caller in (a, b):
+            if take(caller, 11 * many) != b"".join(answer(n, TCP_ROUNDS - 1) for n in range(many)):
+                return f"{many} requests in one send from each of two callers: other answers", printed()
         a.close()
         b.close()
         time.sleep(0.3)
@@ -1903,7 +1916,9 @@ PAGE = targets.REPO / "examples" / "page"
 PAGE_CALLS = 200
 PAGE_MIXED = 100     # callers of tools/page_callers.py
 PAGE_POOL = []       # how much of the pool they made the board cut
-PAGE_POOL_MOST = 27 * 1024   # what docs/page.md argues the page ever needs of its pool
+PAGE_POOL_MOST = 24 * 1024   # what docs/page.md argues the page ever needs of its pool, any page
+PAGE_BIG = 8000             # a page of this many bytes is served in the default pool too
+PAGE_BIG_PATIENCE = 180    # seconds a caller has for it: through a window of 64 bytes that shuts, it is slow
 PAGE_STACK = 8192            # the page's stack (docs/page.md): its deepest was 2,632
 
 
@@ -2055,6 +2070,27 @@ def page_check(scratch):
         return f"{PAGE_MIXED} callers that make TCP hard: " + "; ".join(problems[:5]) + f"; it printed:\n{printed}"
     if cut is None or cut > PAGE_POOL_MOST:
         return f"{PAGE_MIXED} callers that make TCP hard made the board cut {cut} bytes of its pool, more than the {PAGE_POOL_MOST} docs/page.md argues"
+    PAGE_POOL.append(cut)
+    # The page is sent from its table (decision 101.1), so a bigger one
+    # costs the pool nothing: the same with a page of PAGE_BIG bytes,
+    # made here and not kept, in the default pool.
+    copy = scratch / "page-big"
+    shutil.rmtree(copy, ignore_errors=True)
+    shutil.copytree(PAGE, copy / "page")
+    shutil.copytree(NET, copy / "net")
+    page = (PAGE / "page.html").read_bytes()
+    filler = PAGE_BIG - len(page) - len(b"<!--  -->\n")
+    big = page + b"<!-- " + b"x" * filler + b" -->\n"
+    (copy / "page" / "page.html").write_bytes(big)
+    program = targets.Program("examples/page", copy / "page", "main.zeno")
+    binary, said = built(program, scratch / "page-big-built", ["--board", str(BOARDS / "lm3s6965evb"), "--stack", str(PAGE_STACK)])
+    if binary is None:
+        return f"a page of {PAGE_BIG} bytes: `zeno build --board` refused it:\n" + said
+    problems, cut, printed = page_callers.run(binary, big, PAGE_MIXED, 5, patience=PAGE_BIG_PATIENCE)
+    if problems:
+        return f"a page of {PAGE_BIG} bytes, {PAGE_MIXED} callers that make TCP hard: " + "; ".join(problems[:5]) + f"; it printed:\n{printed}"
+    if cut is None or cut > PAGE_POOL_MOST:
+        return f"a page of {PAGE_BIG} bytes: {PAGE_MIXED} callers made the board cut {cut} bytes of its pool, more than the {PAGE_POOL_MOST} docs/page.md argues"
     PAGE_POOL.append(cut)
     return None
 
@@ -2537,7 +2573,7 @@ def main():
         why = tcp_check(scratch)
         if why is None:
             print(f"lm3s6965evb, Modbus over TCP: examples/modbus_tcp answers this computer's TCP through QEMU's user network: "
-                  f"writes, reads, refusals, two requests in one send, one in two parts, two callers {TCP_ROUNDS} times and "
+                  f"writes, reads, refusals, two requests in one send, one in two parts, two callers {TCP_ROUNDS} times, {TCP_MANY} requests in one send from each and "
                   f"{TCP_CALLERS} callers in a row")
         else:
             failed_any = True
@@ -2575,7 +2611,8 @@ def main():
                   f"{PAGE_CALLS} calls one after another, each closed by the board, "
                   f"and {PAGE_MIXED} callers that make TCP hard, two at a time"
                   + (f", after which {PAGE_POOL[0]} bytes of its pool of 32768 were cut (at most {PAGE_POOL_MOST}), "
-                     f"and /status said the same of its pool" if PAGE_POOL and PAGE_POOL[0] else ""))
+                     f"and /status said the same of its pool" if PAGE_POOL and PAGE_POOL[0] else "")
+                  + (f"; with a page of {PAGE_BIG} bytes in the same pool, {PAGE_POOL[1]} were cut" if len(PAGE_POOL) > 1 else ""))
         else:
             failed_any = True
             print("\n  FAILED the page of examples/page\n    " + why.replace("\n", "\n    "))

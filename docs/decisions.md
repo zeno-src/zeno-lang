@@ -27165,3 +27165,152 @@ file's own lines, 18 fewer); the flash of 87 builds of the examples for
 the two boards, and eight programs built for this computer, are the
 same to the byte. The runtime of a program that uses no piece is 783
 bytes shorter.
+
+## 101. A page sent from its table, and one answer kept at a time
+
+Part AD, [`plan-sent.md`](plan-sent.md) ("Ruled", 2026-12-13), from
+the builder's answers in `answers-part-ad.md`. Version 0.40.0. No word
+of the language changes, and nothing in the compiler: the examples'
+TCP (`examples/net/serve.zeno`), `examples/page` and
+`examples/modbus_tcp`.
+
+### 101.1 The page is read where it lies
+
+AA put the page in flash (`const page: table[u8] from "page.html"`,
+98.1), and still the answer to `GET /` was copied whole into the
+caller's `last` and kept there until the caller had it: with no
+collector a block of the pool the next size up from the page. So a page
+of 3,990 bytes was the most the default pool took, 6,000 stopped the
+board, and 8,000 needed `--pool 57344`, the most the chip leaves.
+
+A `Caller` now keeps two things: `last`, what was made when the
+program ran (a head, an answer of JSON, a Modbus answer), and `body`,
+a `table[u8]` whose bytes follow it, read where they lie. `answer`
+writes onto `out` as before and gives the table: `http.answer` gives
+`page` for `GET /`, anything else gives `net.serve.nothing`, an empty
+table (`const nothing: table[u8] = []`). `length(who)` is
+`len(last) + len(body)`, and stands wherever `len(last)` stood:
+the first byte's number, the next byte, what an acknowledgement takes,
+what goes next, the close counted after it. A segment puts its two
+parts, `frame.put(data_at, data.slice(...))` and
+`frame.put(..., body.slice(...))`; each is lent (100.4), so the page
+goes from flash into the frame with nothing between. `body = nothing`
+wherever `last` is emptied.
+
+A table is already the whole type of a field, a parameter and what a
+function gives, and an empty table is allowed: `table[T] or none` is
+not needed for this, and stays a row. In C the field is given a
+pointer to the table's constant `{length, room, bytes}`
+(`(zeno_list *)&zeno_table_2`), in LLVM the constant itself: nothing is
+copied.
+
+### 101.2 One answer kept at a time
+
+`arrive` answered every whole request that waited, at once, and kept
+every answer in `last` until it was taken. Nothing bounded how many.
+On the board (QEMU), a Modbus master that sent one segment of 121 reads
+made the board cut 22,544 bytes of its pool, and two such masters
+stopped it: "the memory pool is full". Through a real socket, one
+master that sent 300 reads at once stopped it too. Two callers of the
+page that each sent 30 `GET /status` in one segment made it cut 30,808
+bytes, more than page.md's argument "whatever the callers do". Old:
+Modbus since 0.32, the page since 0.37.
+
+A caller now has one answer kept at a time. A whole request is
+answered only while nothing of an answer is kept (`length(who) == 0`).
+The rest wait in `waiting`, and are answered when the answer before
+them is all taken: `answer_next` runs again when an acknowledgement
+empties the answer, whichever way the acknowledgement comes (with the
+next byte wanted, or past it, 101.3). A master that sends many requests
+at once is answered one acknowledgement at a time. Several answers in
+one segment is a row.
+
+### 101.3 The window says the room left for what waits
+
+With one answer kept, what waits is what grows. Every segment said
+`window=1024` whatever waited, and all that came was taken. A reset
+past 1,024 bytes would reset a master that did what the board told it:
+it sends 1,024 bytes, the board answers one request and says 1,024
+again. So the window is true: what waits is held to 1,024 bytes
+(`waiting_most`), and a caller's segments say the room left,
+`1024 - len(waiting)`, never below 0. Of a segment's data only what fits
+that room is taken and acknowledged; the rest is the caller's to send
+again, as TCP sends again what the other side has not taken, and its
+close is not taken with a part. A segment whose first byte is past the
+next one wanted is such a rest, sent before the room came back: it is
+acknowledged with the byte wanted, not taken as a caller repeating
+itself, which a segment before the next byte wanted still is. When room
+comes back and no answer goes that would say so (the caller's own
+window is shut), a bare acknowledgement says it. No request of Modbus
+(at most 260 bytes) or of the page (768, `largest`, after which `wrong`
+resets as before) is longer than the room, so a whole request always
+gets in, and nothing waits for ever. `modbus.wrong` stays as it was.
+
+### 101.4 The caller's close
+
+A caller's close comes after its last request. It is taken with all
+that came before it, once no whole request waits to be answered: while
+one does, the close is not acknowledged, and the caller sends it again,
+by which time the requests before it have been answered. Taken while
+an answer is still kept, the board's close goes after that answer, as
+when the close comes with the request; until now such a caller was
+forgotten at once and the answer kept was dropped. With `closes`
+(the page) the board closes with its first answer, as before, and what
+waits after it is not read.
+
+### 101.5 The pool, argued again
+
+With the page out of the pool (101.1), one answer kept (101.2) and
+what waits held (101.3), the blocks alive at once on the page's board
+are, by size: one of 2,048 (the frame that came), three of 1,024 (what
+waits of each place, and the request cut from it), four in each size
+from 64 to 2,048 for the frames to send (16,128), two of 512 for the
+answer kept (a head of about 100 bytes, or one answer of JSON: the
+readings at their widest are under 512), and a few dozen of 512 and
+less (2,304 in the old sum): 24,576 bytes at most, against 27,648
+before, and whatever the page. `tools/board.py` holds the page's 100
+hard callers to it (`PAGE_POOL_MOST`), and runs them again on a page of
+8,000 bytes, made in its temporary folder, in the same default pool.
+
+Measured with `tools/page_callers.py`, 200 callers a seed, seeds 1 to
+6, `--stack 8192`, the default pool, the example's page of 1,831 bytes:
+9,824, 11,032, 10,000, 9,760, 11,312 and 10,784 bytes cut, no problem
+(0.39.0 on the same calls: 14,184, 12,672, 13,192, 13,728, 13,728 and
+12,672). With Modbus, through real sockets (`-nic user`): one master
+that sends 121 reads at once, 6,408; two, 7,512; two that send 300 at
+once each, past the room, 7,512, every answer in order. `tools/board.py`
+sends 300 in one send from each of its two callers.
+
+### 101.6 How long a page may be, and the tool's resets
+
+What limits a page now is the flash: the LM3S6965's 256 KB hold the
+program and a page of about 205,000 bytes, and a longer one is refused
+by the build. Pages of 60,000 and 200,000 bytes went whole to a plain
+caller three times each, and the board cut 7,624 bytes of its pool,
+as for the example's page. A page of 8,000 bytes in the default pool,
+the same six seeds of 200 hard callers: 12,912, 14,640, 14,640, 13,632,
+13,368 and 14,120 bytes cut (0.39.0 needed `--pool 57344` for it, and
+cut 32,936 on seed 3). Five of the 1,200 callers did not end in the
+tool's minute: each took the page through a window that shut now and
+then, of 81 to 1,274 bytes, most of them losing segments, and had most
+of it. `tools/board.py` gives its run of this page 180 seconds a caller
+(`page_callers.run(..., patience=)`).
+
+The planner saw `tools/page_callers.py`, seed 3, a page of 8,000
+bytes, give 166 problems on 0.39.0 (`--pool 57344`), 165 of them
+"reset" after one caller with "no close after 7280 bytes". Traced on
+the board, by a build that printed both places when a caller found
+none: no place was left taken. Both were held by slow callers: one
+through a window of 68 bytes, losing 30% of its segments, that the
+tool gave up at its minute, and one through a window of 834 bytes.
+Each was closing, with its tries at 1. The board keeps a caller the
+tool has given up on until its tries are over. Meanwhile the tool
+opened its next caller at once, which was reset for want of a place,
+and so ended at once, and so on: the rest of its calls were spent in a
+few seconds. The tool now counts a caller it gave up on as holding its
+place until the board resets it, as the board does after its tries.
+With that, the same run on 0.39.0 had no problem. A caller that does
+not finish in the tool's minute (an 8,000-byte page in small pieces
+through a window that shuts, losing a tenth) is still said, and is the
+tool's limit, not the board's.
+

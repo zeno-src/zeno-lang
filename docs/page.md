@@ -5,8 +5,10 @@ how it is: the board of [`examples/net`](net.md) answers HTTP on port 80,
 and the answers are JSON, written by `json.write` and read by
 `json.parse(text, Class)` ([`json.md`](json.md)) in the firmware itself.
 It is new in 0.36 (decision 97); since 0.37 it serves its own page too,
-from a table made from `page.html` (decision 98), and since 0.38 it
-says how full its memory is (`import memory`, decision 99).
+from a table made from `page.html` (decision 98), since 0.38 it
+says how full its memory is (`import memory`, decision 99), and since
+0.40 it sends the page from that table where it lies, so its size costs
+the memory pool nothing (decision 101).
 
 ```text
 zeno test examples/page                                              # requests and segments by hand
@@ -28,7 +30,7 @@ python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, 
 | file | what it is |
 |---|---|
 | `zeno.package` | `needs net in "../net"`: the frames, the Ethernet and the TCP of `examples/net` |
-| `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer` (which writes the answer onto the end of the list it is given), `wrong`, the classes `Status`, `Wanted`, `Problem`, and `page`, the table made from `page.html` |
+| `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer` (which writes the answer, or the page's head, onto the end of the list it is given, and gives the table whose bytes follow: `page`, or `net.serve.nothing`), `wrong`, the classes `Status`, `Wanted`, `Problem`, and `page`, the table made from `page.html` |
 | `page.html` | the page, 1,831 bytes, which shows the memory under the readings ("Memory: 14,200 of 32,768 bytes; stack 1,600 of 8,192" in Chromium) and nothing for a `null`: kept in flash as `const page: table[u8] from "page.html"` ([`tables.md`](tables.md)) |
 | `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `net.serve`, the TCP, given HTTP's three functions |
 | `tests.zeno` | requests on a computer, and segments of TCP made by hand |
@@ -63,7 +65,9 @@ why, in the words every build of Zeno uses. The readings are a
   longer can never be whole, and the caller is reset and forgotten.
 - Every answer says `Connection: close` and goes with the board's
   close, so a caller that stays cannot hold one of the two places.
-- The page is its head and the table's bytes: no text is made of it.
+- The page is its head and the table's bytes: no text is made of it,
+  and no list. The TCP keeps the head, and each segment's part of the
+  page is put into the frame from the table, in flash.
   An answer of JSON is at most 1460 bytes: `reply` makes a longer one
   a 500. The readings are a few hundred bytes; an answer near that
   needs a room for text of twice that (`--text-room 4096`, as the
@@ -77,48 +81,52 @@ block given back is taken again only by a list of its own size, and
 blocks are never joined ([`pool.md`](pool.md)). So what a board needs
 is, for each size, the most blocks of that size alive at once. The
 example is written so that this is known from the program, whatever
-the callers do:
+the callers do and whatever the page:
 
-- the answer is written by `http.answer` straight into what the TCP
-  keeps for the caller (`last`), with no list between, and that list
-  keeps its room once grown: one block for each of the two places;
+- the page is never in the pool: `http.answer` writes its head into
+  what the TCP keeps for the caller (`last`) and gives the table, and
+  each segment takes its part of the page from the table where it
+  lies;
+- a caller has one answer kept at a time; what it sends meanwhile
+  waits, at most 768 bytes of it (`largest`), and the board's window
+  says the room left;
+- the answer, a head or one answer of JSON, is written straight into
+  `last`, and that list keeps its room once grown: one block for each
+  of the two places;
 - an acknowledgement makes no list (what it takes is counted);
-- a segment is one list, made at its size and filled where it is;
-- what waits of a request is a list for each place, and a request is
-  at most 768 bytes.
+- a segment is one list, made at its size and filled where it is.
 
-For the example's page of 1,831 bytes (its answer is 1,931), the
-blocks alive at once are, by size:
+The blocks alive at once are, by size:
 
 | size | blocks | what they are |
 |---|---|---|
-| 2,048 | 3 | the answer kept for each place; the frame that came (up to 1,514 bytes) |
+| 2,048 | 1 | the frame that came (up to 1,514 bytes) |
 | 1,024 | 3 | what waits of each place; the request taken from it |
 | 64 to 2,048 | 4 in each size | the frames to send: `arrive` gives at most two, `tick` at most two for each place, four, and they are sent before the next are made. Each is made at its segment's size, so the callers' largest segments choose the sizes, and over time four blocks may be cut in every size from 64 up (4,032 bytes for each, 16,128 for four) |
-| 512 and less | a few dozen | the JSON of `/status` and `/wanted`, the headers of a segment, what is read from a frame |
+| 512 | 2 | the answer kept for each place: the page's head (about 100 bytes), or one answer of JSON (the readings, at their widest, are under 512 bytes) |
+| 512 and less | a few dozen | the JSON's text and its bytes, the headers of a segment, what is read from a frame |
 
-at most 27 KB (27,648 bytes) of the 32,768, whatever the callers do. Measured
-on the board, with callers that make TCP hard
-(`tools/page_callers.py`: odd largest segments, small and shut
+at most 24 KB (24,576 bytes) of the 32,768, whatever the callers do and
+however long the page. Measured on the board, with callers that make
+TCP hard (`tools/page_callers.py`: odd largest segments, small and shut
 windows, lost segments, half acknowledgements, requests in two parts
 or with the caller's own close), two at a time, 1,200 calls over six
-seeds: every page right, and at most 13,992 bytes of the pool cut.
-`tools/board.py` runs 100 of them with a fixed seed, says how much was
-cut and holds it to 27,648 bytes, and then asks `/status`: the board's
-own reading of its pool (`memory.pool_taken()`) must be what QEMU's
-monitor reads in its RAM, and its stack within its room.
+seeds: every page right, and at most 11,312 bytes of the pool cut
+(0.39.0, which kept the page in `last`, cut up to 14,184 on the same
+calls). `tools/board.py` runs 100 of them with a fixed seed, says how
+much was cut and holds it to 24,576 bytes, and then asks `/status`: the
+board's own reading of its pool (`memory.pool_taken()`) must be what
+QEMU's monitor reads in its RAM, and its stack within its room. Then it
+does the same with a page of 8,000 bytes.
 
-A bigger page needs bigger blocks for the two answers kept:
+What limits a page now is the flash, and the two places for callers:
 
-| page | the answer kept in | pool cut, most measured | |
-|---|---|---|---|
-| up to about 1,940 bytes | 2,048 | 13,992 | the example |
-| up to about 3,990 bytes | 4,096 | 21,888 (3,900 bytes) | room to spare in the default pool |
-| 6,000 bytes | 8,192 | | stops the board in the default pool: "the memory pool is full: it is 32768 bytes, and --pool gives it more" |
-| 8,000 bytes, `--pool 57344` | 8,192 | 32,416 | the most the LM3S6965's 64 KB leave room for; a caller whose window stays shut is reset by the board, as with any page |
-
-A page sent again from its table, with only the head kept, is a row
-for later.
+| page | pool cut, most measured | |
+|---|---|---|
+| 1,831 bytes, the example | 11,312 | 1,200 hard calls over six seeds |
+| 8,000 bytes | 14,640 | the same calls, in the same default pool: every caller right but those that take the page in small pieces through a window that shuts, which are slow (until 0.40 this page needed `--pool 57344`) |
+| 60,000 and 200,000 bytes | 7,624 | a plain caller, three times each. Callers that make TCP hard, through small windows and lost segments, hold the two places for long with a page this long, and the next callers are reset |
+| about 205,000 bytes | | the most the LM3S6965's 256 KB of flash hold beside the program: a longer page is refused by the build, "the program is N bytes more than the flash of this board holds" |
 
 ## The TCP's close
 
@@ -209,7 +217,6 @@ curl -d '{"setpoint": 11000}' http://127.0.0.1:N/wanted
 
 ## Things to try
 
-- A page of a few kilobytes more: send it again from its table, and
-  keep only the head.
+- A second file served, `/style.css`, from a table of its own.
 - `POST /wanted` with `{"on": "yes"}`, and read the 400.
 - A third caller: one more `Caller` in the table of `serve.zeno`.
