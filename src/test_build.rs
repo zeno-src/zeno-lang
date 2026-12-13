@@ -898,6 +898,18 @@ test "a list of lists written out" {
                                            assert taken is none or taken >= 0\n}\n".to_string(),
                 "ZENO_STACK_PIECE" => "import memory\ntest \"no stack on a computer\" {\n    assert memory.stack_most() is none\n    \
                                        assert memory.stack_size() is none\n}\n".to_string(),
+                "ZENO_BYTES_REPEATED" => "test \"repeat bytes\" {\n    let xs: list[u8] = [7] * 3\n    let ys: list[u8] = [1, 2] * 3\n    \
+                                          assert xs == [7, 7, 7] and ys == [1, 2, 1, 2, 1, 2]\n}\n".to_string(),
+                "ZENO_LIST_REPEATED" => "test \"repeat\" {\n    let xs = [1.5, 2.5] * 2\n    assert xs == [1.5, 2.5, 1.5, 2.5]\n    \
+                                         assert [3] * 0 == []\n}\n".to_string(),
+                "ZENO_BYTES_EXTEND" => "test \"extend bytes\" {\n    var xs: list[u8] = [1]\n    let ys: list[u8] = [2, 3]\n    \
+                                        xs.extend(ys)\n    xs.extend(xs)\n    assert xs == [1, 2, 3, 1, 2, 3]\n}\n".to_string(),
+                "ZENO_LIST_EXTEND" => "test \"extend\" {\n    var xs = [1]\n    let ys = [2, 3]\n    xs.extend(ys)\n    \
+                                       assert xs == [1, 2, 3]\n}\n".to_string(),
+                "ZENO_BYTES_LEND" => "test \"a part lent\" {\n    var xs: list[u8] = [1, 2, 3, 4]\n    xs.put(0, xs.slice(2))\n    \
+                                      xs.extend(xs.slice(1, 3))\n    assert xs == [3, 4, 3, 4, 4, 3]\n}\n".to_string(),
+                "ZENO_LIST_LEND" => "test \"a part lent\" {\n    var xs = [1, 2, 3, 4]\n    xs.put(1, xs.slice(0, 2))\n    \
+                                     assert xs == [1, 1, 2, 4]\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);
