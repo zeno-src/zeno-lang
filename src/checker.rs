@@ -314,6 +314,11 @@ pub struct Types {
     /// With it, whether the items are plain numbers or `bool`, which C
     /// and LLVM copy in one go (decision 100.2).
     pub extends: HashMap<(usize, usize, usize), (Option<Type>, bool)>,
+    /// Each `xs.slice(a, b)` of a place given straight to a built-in that
+    /// only reads, with no later argument that calls anything, by its
+    /// file, line and column: C and LLVM lend it as a part of `xs`
+    /// (decision 100.4).
+    pub parts_lent: HashSet<(usize, usize, usize)>,
     /// Each call of an I2C bus's method in a program that uses the bench,
     /// by its file, line and column, and the method's name:
     /// `Program::with_buses` makes it the bench's function (81.3).
@@ -625,6 +630,12 @@ impl Types {
     /// Does the list written at `expr` start out owned?
     pub fn fresh(&self, expr: &ast::Expr) -> bool {
         self.fresh.contains(&(expr as *const ast::Expr as usize))
+    }
+
+    /// Is the slice written at `span` lent as a part of its list
+    /// (decision 100.4)?
+    pub fn part_lent(&self, span: crate::token::Span) -> bool {
+        self.parts_lent.contains(&(span.file(), span.line, span.col))
     }
 
     /// Is `expr` an owned value that the statement around it owns?
@@ -5878,6 +5889,12 @@ impl Checker {
 
         match &statement.kind {
             StmtKind::Let { name, ty, value, mutable } => {
+                // `xs.extend(ys.slice(a, b))` of plain items, as
+                // `with_extends` wrote it: the slice is only read, by one
+                // copy, and is lent (decision 100.4).
+                if span.col >= ast::MADE_COLUMN && name.starts_with("extend_whole_items") && ast::lendable_slice(value).is_some() {
+                    self.types.parts_lent.insert((value.span.file(), value.span.line, value.span.col));
+                }
                 self.declaration(name, ty, value, *mutable, env, statement);
                 false
             }
@@ -6548,7 +6565,8 @@ impl Checker {
             ),
             None => given,
         };
-        if ty.is_owned() {
+        // A part lent for `extend` (decision 100.4) is nobody's to free.
+        if ty.is_owned() && !self.types.part_lent(value.span) {
             self.types.owners.insert(statement as *const Stmt as usize);
         }
         if annotation.is_none() && matches!(&value.kind, ExprKind::List(items) if !items.is_empty()) {
@@ -10192,6 +10210,19 @@ impl Checker {
                     if self.reads_only_argument(&callee, position) || slot.is_some_and(|slot| slot.reads) {
                         self.reads_only.insert(&arg.value as *const Expr as usize);
                     }
+                    // A slice of a place given to a built-in that only
+                    // reads, or to a parameter marked `read_only[u8]`
+                    // (which only made and library code may write), with
+                    // nothing after it that could change the list, is lent
+                    // and not made (decision 100.4). Not to a function of
+                    // the program's.
+                    if (slot.is_none() && self.reads_only_argument(&callee, position) || slot.is_some_and(|slot| slot.reads))
+                        && ast::lendable_slice(&arg.value).is_some()
+                        && !args[position + 1..].iter().any(|later| ast::calls_anything(&later.value))
+                    {
+                        let at = arg.value.span;
+                        self.types.parts_lent.insert((at.file(), at.line, at.col));
+                    }
                     let ty = match slot {
                         // A parameter that takes an owned value keeps it:
                         // the caller's variable gives it up.
@@ -13221,6 +13252,13 @@ impl Checker {
                         Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Bool | Ty::Quantity(_) | Ty::Sized(_)
                     );
                     self.types.extends.insert((span.file(), span.line, span.col), (written, plain));
+                    if !plain {
+                        // Only plain items are copied in one go: the
+                        // others are appended a time each, and lent no
+                        // part (decision 100.4).
+                        let at = added.span;
+                        self.types.parts_lent.remove(&(at.file(), at.line, at.col));
+                    }
                 }
                 Ty::None
             }

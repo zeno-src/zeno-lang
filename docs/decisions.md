@@ -27040,3 +27040,34 @@ lent to `put` (100.4) lies in `xs` though it is not `xs`. Then
 `memmove`. `xs.put(0, xs.slice(2, 6))` of `[1, 2, ..., 8]` gives `[3,
 4, 5, 6, 5, 6, 7, 8]`, and `put(3, xs.slice(0, 5))` after it `[3, 4, 5,
 3, 4, 5, 6, 5]`, in every build, as before.
+
+### 100.4 A slice given to a built-in that only reads it is lent
+
+`frame.put(at, data.slice(start, end))`, `port.write_bytes(frame.slice(0,
+n))`, `xs.extend(ys.slice(a))` made a new list for the slice, copied the
+items into it, and with no collector gave the block back after the call:
+a block from the pool and a copy for a part that is only read. In C and
+LLVM such a part is now lent where it is: the three words of a list on
+the caller's stack (`zeno_bytes_lend`, `zeno_list_lend`, pieces), whose
+items are those of the list sliced. The ends are checked where the slice
+is worked out, with the same error, so errors keep their order.
+
+A part is lent only when all of these hold. The slice is of a place: a
+name, a field, an item at a name or a number (as `extend`'s place,
+93.1), so finding the list runs no code. Its items are plain numbers or
+`bool`, which have nothing to keep or free. It is given straight to a
+built-in that only reads its argument there (`put`, `extend`, `find`,
+the bus and serial writes, `storage.write`, `set_bytes`, `from_bytes`,
+`str.from_bytes`), or to a parameter marked `read_only[u8]`, which only
+made and library code may write (the packed class's own functions). And
+no later argument of the same call calls anything: a call could change
+the list while its part is lent, so `H.from_bytes(data.slice(1), at =
+grow())` makes its slice as before. A slice given to a function of the
+program is made as before, as is a slice kept in a variable.
+
+`xs.extend(ys.slice(a))` of plain items is the `let` that `with_extends`
+wrote (100.2), and that `let` holds the lent part; it owns nothing.
+`zeno_bytes_extend` finds a part of the list itself again after the list
+has grown, so `xs.extend(xs.slice(1))` reads what it should. `put` of a
+part of its own list overlaps, and copies with `memmove` (100.3). The
+interpreter, the VM and the other targets make the slice as before.

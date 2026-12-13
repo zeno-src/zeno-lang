@@ -452,6 +452,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_list_put", "declare void @zeno_list_put(ptr, i64, ptr, i32 signext, i32 signext)"),
     ("zeno_list_extend", "declare void @zeno_list_extend(ptr, ptr, i64, i64)"),
     ("zeno_bytes_extend", "declare void @zeno_bytes_extend(ptr, ptr, i64, i64)"),
+    ("zeno_list_lend", "declare ptr @zeno_list_lend(ptr, ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
+    ("zeno_bytes_lend", "declare ptr @zeno_bytes_lend(ptr, ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     ("zeno_list_cut", "declare ptr @zeno_list_cut(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     ("zeno_bytes_put", "declare void @zeno_bytes_put(ptr, i64, ptr, i32 signext, i32 signext)"),
     ("zeno_bytes_cut", "declare ptr @zeno_bytes_cut(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
@@ -1269,6 +1271,8 @@ struct Code {
     passing: Vec<Passing>,
     /// How many such values there have been, to name their slots.
     owns: usize,
+    /// Parts of lists lent so far (decision 100.4), for their slots.
+    parts: usize,
     /// The slots this function has on its own stack.
     on_stack: HashSet<String>,
     /// There is a `try` somewhere in this function. See `load`.
@@ -1306,6 +1310,7 @@ impl Code {
             marks: 0,
             passing: Vec::new(),
             owns: 0,
+            parts: 0,
             on_stack: HashSet::new(),
             careful: false,
             shared: HashSet::new(),
@@ -1665,6 +1670,12 @@ fn key(kind: &Kind) -> String {
 
 /// The runtime function that does `what` to a list of `item`s:
 /// `zeno_list_append`, or `zeno_bytes_append` for a list of bytes (36.2).
+/// Items a list holds as they are, with nothing to keep or free: a part
+/// of such a list can be lent (decision 100.4).
+fn plain_item(item: &Kind) -> bool {
+    matches!(item, Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Quantity(_) | Kind::Byte)
+}
+
 fn list_fn(item: &Kind, what: &'static str) -> &'static str {
     let bytes = *item == Kind::Byte;
     match (what, bytes) {
@@ -4133,6 +4144,10 @@ impl Emitter<'_> {
     /// such a list to the collector.
     fn belongs(&mut self, mut val: Val, expr: &Expr) -> Val {
         let lent = self.types.lent(expr);
+        if !val.made && self.types.part_lent(expr.span) {
+            // A part of a list, lent where it is: nothing to free.
+            return val;
+        }
         if self.walked == Some(expr as *const Expr as usize) {
             // The `for` loop that walks it is the one that frees it.
             val.made |= lent;
@@ -9118,6 +9133,16 @@ impl Emitter<'_> {
                 }
                 ("slice", [_]) | ("slice", [_, _]) => {
                     let ends = self.slice_ends(args, span)?;
+                    // Given straight to a built-in that only reads it, the
+                    // part is lent where it is (decision 100.4): a list's
+                    // three words on the stack, and no new list.
+                    if self.types.part_lent(span) && plain_item(&item) {
+                        self.code.parts += 1;
+                        let part = self.slot(format!("%part.{}", self.code.parts), "{i64, i64, ptr}");
+                        let lend = if *item == Kind::Byte { "zeno_bytes_lend" } else { "zeno_list_lend" };
+                        let lent = self.call("ptr", lend, format!("ptr {part}, ptr {}, {ends}, {}", receiver.code, at(span)));
+                        return Ok(Val::new(lent, Kind::List(item.clone())));
+                    }
                     let mut slice = self.call("ptr", list_fn(&item, "slice"), format!("ptr {}, {ends}, {}", receiver.code, at(span)));
                     if self.keeps_copies(&item) {
                         // With no collector a list of text has its own
@@ -11446,6 +11471,16 @@ entry:
             .map(|word| word.parse().expect("a number"))
             .collect();
         Some((printed, numbers))
+    }
+
+    /// A slice of a place given straight to a built-in that only reads it
+    /// is lent where it is (decision 100.4), the same as the interpreter.
+    #[test]
+    fn a_slice_given_to_a_reader_is_lent() {
+        let source = include_str!("../tools/targets/edge-lend.zeno");
+        same_as_interpreter("lend", source);
+        let ir = compile(source).expect("it compiles");
+        assert!(ir.contains("call ptr @zeno_bytes_lend(") && ir.contains("call ptr @zeno_list_lend("), "{ir}");
     }
 
     #[test]

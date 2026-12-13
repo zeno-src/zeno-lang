@@ -147,6 +147,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_LIST_REPEATED", "zeno_list_repeated"),
     ("ZENO_BYTES_EXTEND", "zeno_bytes_extend"),
     ("ZENO_LIST_EXTEND", "zeno_list_extend"),
+    ("ZENO_BYTES_LEND", "zeno_bytes_lend"),
+    ("ZENO_LIST_LEND", "zeno_list_lend"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -2378,6 +2380,12 @@ fn list_fn(item: &Kind, what: &str) -> String {
     }
 }
 
+/// Items a list holds as they are, with nothing to keep or free: a part
+/// of such a list can be lent (decision 100.4).
+fn plain_item(item: &Kind) -> bool {
+    matches!(item, Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Quantity(_) | Kind::Byte)
+}
+
 /// The kind of an item once it is read out of a list: a byte is an int.
 fn read_kind(item: &Kind) -> Kind {
     match item {
@@ -3155,6 +3163,10 @@ impl Emitter<'_> {
     /// such a list to the collector.
     fn belongs(&mut self, mut val: Val, expr: &Expr) -> Result<Val, Error> {
         let lent = self.types.lent(expr);
+        if !val.made && self.types.part_lent(expr.span) {
+            // A part of a list, lent where it is: nothing to free.
+            return Ok(val);
+        }
         if self.walked == Some(expr as *const Expr as usize) {
             // The `for` loop that walks it is the one that frees it.
             val.made |= lent;
@@ -9458,6 +9470,27 @@ impl Emitter<'_> {
                             Some(_) => return Err(cannot("`slice` with a position that is not an int", span)),
                             None => "0, true".to_string(),
                         };
+                        // Given straight to a built-in that only reads it,
+                        // the part is lent where it is: no new list
+                        // (decision 100.4). The ends are checked here, as
+                        // for a slice.
+                        if self.types.part_lent(span) && plain_item(&item) {
+                            let piece = match *item == Kind::Byte {
+                                true => "ZENO_BYTES_LEND",
+                                false => "ZENO_LIST_LEND",
+                            };
+                            self.uses_piece(piece);
+                            let lend = format!(
+                                "{}(&(zeno_list){{0}}, {}, {}, {ends}, {})",
+                                list_fn(&item, "lend"),
+                                list.code,
+                                from.code,
+                                self.at(span)
+                            );
+                            let mut val = Val::from(lend, Kind::List(item.clone()), &parts).failing_if(!self.minimal);
+                            val.reads = true;
+                            return Ok(val);
+                        }
                         let slice =
                             format!("{}({}, {}, {ends}, {})", list_fn(&item, "slice"), list.code, from.code, self.at(span));
                         // With no collector a list of text has its own
@@ -19065,6 +19098,30 @@ print(maybe)
         assert!(c.contains("zeno_bytes_extend(") && c.contains("zeno_list_extend("), "{c}");
         let words = compile("var words = [\"a\"]\nlet more = [\"b\"]\nwords.extend(more)\nprint(words)\n").expect("it builds");
         assert!(!words.contains("zeno_list_extend(") && words.contains("extend_at"), "{words}");
+    }
+
+    /// A slice of a place given straight to a built-in that only reads it
+    /// is lent where it is (decision 100.4), in every build the same as
+    /// the interpreter; a slice with a later argument that calls a
+    /// function, and a slice kept, are made as before.
+    #[test]
+    fn a_slice_given_to_a_reader_is_lent() {
+        let source = include_str!("../tools/targets/edge-lend.zeno");
+        same_as_interpreter("lend", source);
+        no_collector_as_interpreter("lend", source);
+        let c = compile(source).expect("it builds");
+        assert!(c.contains("zeno_bytes_lend(&(zeno_list){0}, z_frame, 2, 8") && c.contains("zeno_list_lend("), "{c}");
+        assert!(c.contains("z_extend_whole_items = zeno_bytes_lend("), "{c}");
+        let later = "packed class H high first {\n    kind: u8\n    size: u16\n}\n\
+                     let data: list[u8] = [9, 1, 0, 5]\nfunction grow() -> int {\n    data.append(3)\n    return 0\n}\n\
+                     let now = H.from_bytes(data.slice(1), at = 0)\nlet late = H.from_bytes(data.slice(1), at = grow())\n\
+                     let kept = data.slice(2)\nprint(now is none, late is none, kept, len(data))\n";
+        assert_eq!(interpreted(later), "false false [0, 5, 3] 5\n");
+        same_as_interpreter("lend-later", later);
+        no_collector_as_interpreter("lend-later", later);
+        let c = compile(later).expect("it builds");
+        assert_eq!(c.matches("zeno_bytes_lend(&").count(), 1, "{c}");
+        assert_eq!(c.matches("zeno_bytes_slice(z_data").count(), 2, "{c}");
     }
 
     /// `xs.extend(ys)` (79.4) is a loop of `append`, the same in every

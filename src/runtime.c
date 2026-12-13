@@ -5080,8 +5080,13 @@ static void zeno_bytes_put(zeno_list *list, int64_t at, const zeno_list *given, 
  * the growing moved: they are looked for after it. What is copied lies
  * below the list's old length and goes above it, so nothing overlaps. */
 static void zeno_bytes_extend(zeno_list *list, const zeno_list *given, int64_t from, int64_t count) {
+    /* A part of the list itself, lent (decision 100.4), is found again
+     * where the list's items are once they have grown. */
+    uintptr_t items = (uintptr_t)((const uint8_t *)given->items + from);
+    uintptr_t at = items - (uintptr_t)list->items;
+    bool own = items >= (uintptr_t)list->items && at < (uintptr_t)list->room;
     while (list->room < list->len + count) zeno_bytes_grow(list);
-    memcpy(ZENO_BYTES(list) + list->len, (const uint8_t *)given->items + from, (size_t)count);
+    memcpy(ZENO_BYTES(list) + list->len, own ? ZENO_BYTES(list) + at : (const uint8_t *)items, (size_t)count);
     list->len += count;
 }
 #endif /* ZENO_BYTES_EXTEND */
@@ -5089,11 +5094,42 @@ static void zeno_bytes_extend(zeno_list *list, const zeno_list *given, int64_t f
 
 /* The same for a list of plain numbers or `bool`, a slot an item. */
 static void zeno_list_extend(zeno_list *list, const zeno_list *given, int64_t from, int64_t count) {
+    uintptr_t items = (uintptr_t)(given->items + from);
+    uintptr_t at = items - (uintptr_t)list->items;
+    bool own = items >= (uintptr_t)list->items && at < (uintptr_t)list->room * sizeof(zeno_slot);
     while (list->room < list->len + count) zeno_list_grow(list);
-    memcpy(list->items + list->len, given->items + from, (size_t)count * sizeof(zeno_slot));
+    memcpy(list->items + list->len, own ? (const zeno_slot *)((uintptr_t)list->items + at) : (const zeno_slot *)items,
+           (size_t)count * sizeof(zeno_slot));
     list->len += count;
 }
 #endif /* ZENO_LIST_EXTEND */
+#ifdef ZENO_BYTES_LEND
+
+/* `xs.slice(from, to)` given straight to a built-in that only reads it
+ * (decision 100.4): no new list, but `part`, which the caller keeps for
+ * the statement, shows the items where they are in `list`. The ends are
+ * checked as `slice` checks them. */
+static zeno_list *zeno_bytes_lend(zeno_list *part, zeno_list *list, int64_t from, int64_t to, bool to_end, int line,
+                                  int col) {
+    zeno_slice_ends(from, &to, to_end, list->len, "list", line, col);
+    part->len = to - from;
+    part->room = to - from;
+    part->items = to > from ? (zeno_slot *)(ZENO_BYTES(list) + from) : list->items;
+    return part;
+}
+#endif /* ZENO_BYTES_LEND */
+#ifdef ZENO_LIST_LEND
+
+/* The same for a list of plain numbers or `bool`, a slot an item. */
+static zeno_list *zeno_list_lend(zeno_list *part, zeno_list *list, int64_t from, int64_t to, bool to_end, int line,
+                                 int col) {
+    zeno_slice_ends(from, &to, to_end, list->len, "list", line, col);
+    part->len = to - from;
+    part->room = to - from;
+    part->items = to > from ? list->items + from : list->items;
+    return part;
+}
+#endif /* ZENO_LIST_LEND */
 #ifdef ZENO_LIST_CUT
 
 /* `xs.cut(from, to)`: the items `slice` would give, taken out of the

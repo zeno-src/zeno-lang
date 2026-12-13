@@ -899,7 +899,9 @@ impl Program {
                     moved_columns(&mut second);
                     (given, second)
                 } else {
-                    let items_name = fresh("extend_items");
+                    // Plain items: C and LLVM lend a slice of a place
+                    // here, by this name (decision 100.4).
+                    let items_name = fresh(if plain { "extend_whole_items" } else { "extend_items" });
                     let let_span = new_span();
                     made.push(Stmt {
                         kind: StmtKind::Let { mutable: false, name: items_name.clone(), ty: written, value: given },
@@ -1492,6 +1494,23 @@ pub fn extended_place(object: &Expr) -> bool {
         ExprKind::Index { object, index } => extended_place(object) && (names(index) || matches!(index.kind, ExprKind::Int(_))),
         _ => false,
     }
+}
+
+/// `xs.slice(a)` or `xs.slice(a, b)` of a place, which C and LLVM may lend
+/// as a part of `xs` where a built-in only reads it (decision 100.4): the
+/// list sliced and the ends as written.
+pub fn lendable_slice(expr: &Expr) -> Option<(&Expr, &[Arg])> {
+    let ExprKind::Call { callee, args } = &expr.kind else { return None };
+    let ExprKind::Field { object, name, .. } = &callee.kind else { return None };
+    let positional = args.iter().all(|arg| arg.name.is_none());
+    (name == "slice" && (1..=2).contains(&args.len()) && positional && extended_place(object)).then_some((&**object, &args[..]))
+}
+
+/// Can `expr` run code of the program: does it call anything? Read from
+/// the printed form of the tree, as `mentions` reads it, so that no kind
+/// of call is missed.
+pub fn calls_anything(expr: &Expr) -> bool {
+    format!("{expr:?}").contains("Call {")
 }
 
 /// Why a list is not a place `extend` can add to: the step that is not
