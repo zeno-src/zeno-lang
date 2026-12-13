@@ -19138,6 +19138,17 @@ print(maybe)
         let c = compile(later).expect("it builds");
         assert_eq!(c.matches("zeno_bytes_lend(&").count(), 1, "{c}");
         assert_eq!(c.matches("zeno_bytes_slice(z_data").count(), 2, "{c}");
+        // A class's own method called `slice` is the class's: what it
+        // gives is made, and freed, never lent.
+        let own = "packed class H high first {\n    kind: u8\n    size: u16\n}\n\
+                   class Ring {\n    data: list[u8] = []\n\n    function slice(self, a: int, b: int) -> list[u8] {\n        \
+                   var out: list[u8] = []\n        for i in range(a, b) {\n            out.append(self.data[i])\n        }\n        \
+                   return out\n    }\n}\n\
+                   let ring = Ring(data = [9, 1, 0, 5, 7])\nlet head = H.from_bytes(ring.slice(1, 4), at = 0)\n\
+                   var h = H(kind = 0, size = 0)\nprint(h.set_bytes(ring.slice(2, 5)), h.size, head is none)\n";
+        assert_eq!(interpreted(own), "true 1287 false\n");
+        no_collector_as_interpreter("lend-own", own);
+        assert!(!compile(own).expect("it builds").contains("zeno_bytes_lend(&"));
     }
 
     /// `xs.extend(ys)` (79.4) is a loop of `append`, the same in every

@@ -1,12 +1,50 @@
 # A slice of a place given straight to a built-in that only reads it,
 # which C and LLVM lend where it is (decision 100.4): to `put` and
 # `extend`, of the list itself too, to `str.from_bytes`, from a table and
-# a fixed list, empty and of one item and in a loop.
+# a fixed list, empty and of one item and in a loop. A class's own method
+# called `slice` is the class's, never lent.
 const font: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8]
 
 class Box {
     data: list[u8] = []
     nums: list[int] = []
+}
+
+class Ring {
+    data: list[u8] = []
+    nums: list[int] = []
+
+    function slice(self, a: int, b: int) -> list[u8] {
+        var out: list[u8] = []
+        for i in range(a, b) {
+            out.append(self.data[i])
+        }
+        return out
+    }
+}
+
+class Span {
+    nums: list[int] = []
+
+    function slice(self, a: int, b: int) -> list[int] {
+        var out: list[int] = []
+        for i in range(a, b) {
+            out.append(self.nums[i] + 1)
+        }
+        return out
+    }
+}
+
+class Word {
+    text: str = ""
+
+    function slice(self, a: int, b: int) -> str {
+        return self.text.slice(a, b)
+    }
+}
+
+class Holder {
+    ring: Ring = Ring()
 }
 
 function made(n: int) -> list[u8] {
@@ -87,3 +125,18 @@ var flags: list[bool] = [true, false, true]
 flags.put(0, flags.slice(1))
 flags.extend(flags.slice(2))
 print(flags)
+let ring = Ring(data=made(6))
+frame.put(1, ring.slice(2, 5))
+frame.extend(ring.slice(0, 2))
+print(frame, str.from_bytes(Ring(data=[104, 105]).slice(0, 2)))
+let holder = Holder(ring=Ring(data=made(4)))
+let rings = [Ring(data=made(3))]
+grown.put(0, holder.ring.slice(1, 3))
+grown.extend(rings[0].slice(0, 2))
+print(grown)
+let span = Span(nums=[5, 6, 7])
+ys.put(0, span.slice(0, 2))
+ys.extend(span.slice(1, 3))
+print(ys)
+let words = ["el", "lo"]
+print(words.find(Word(text="hello").slice(1, 3)))

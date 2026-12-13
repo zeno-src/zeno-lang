@@ -3220,6 +3220,10 @@ struct Checker {
     /// Where `xs.put` is called on a list of a fixed length: that length
     /// (85.1).
     put_into: HashMap<(usize, usize, usize), u64>,
+    /// Calls of the built-in `slice` of a list, a fixed list or a table,
+    /// by where they are written: only such a slice may be a part lent
+    /// (decision 100.4), never a class's own method of that name.
+    builtin_slices: HashSet<(usize, usize, usize)>,
     /// The length of the `const` table given to the `put` being checked.
     put_count: Option<u64>,
     /// The numbers of the files that are parts of Zeno's library written
@@ -3424,6 +3428,7 @@ impl Checker {
             packed_at: crate::packed::At::default(),
             extend_here: Vec::new(),
             put_into: HashMap::new(),
+            builtin_slices: HashSet::new(),
             put_count: None,
             library_parts: Rc::default(),
             task_vars: Vec::new(),
@@ -5889,12 +5894,6 @@ impl Checker {
 
         match &statement.kind {
             StmtKind::Let { name, ty, value, mutable } => {
-                // `xs.extend(ys.slice(a, b))` of plain items, as
-                // `with_extends` wrote it: the slice is only read, by one
-                // copy, and is lent (decision 100.4).
-                if span.col >= ast::MADE_COLUMN && name.starts_with("extend_whole_items") && ast::lendable_slice(value).is_some() {
-                    self.types.parts_lent.insert((value.span.file(), value.span.line, value.span.col));
-                }
                 self.declaration(name, ty, value, *mutable, env, statement);
                 false
             }
@@ -6565,7 +6564,12 @@ impl Checker {
             ),
             None => given,
         };
-        // A part lent for `extend` (decision 100.4) is nobody's to free.
+        // `xs.extend(ys.slice(a, b))` of plain items, as `with_extends`
+        // wrote it: the built-in slice is only read, by one copy, and is
+        // lent (decision 100.4). A part lent is nobody's to free.
+        if span.col >= ast::MADE_COLUMN && name.starts_with("extend_whole_items") && self.builtin_slice(value) {
+            self.types.parts_lent.insert((value.span.file(), value.span.line, value.span.col));
+        }
         if ty.is_owned() && !self.types.part_lent(value.span) {
             self.types.owners.insert(statement as *const Stmt as usize);
         }
@@ -10085,6 +10089,11 @@ impl Checker {
                             }
                             (method, ..) => method,
                         };
+                        if matches!(&method, Ty::BuiltinMethod(_, slice) if &**slice == "slice")
+                            && matches!(without_owner(&object).clone().looked_at(), Ty::List(_) | Ty::Fixed(..) | Ty::Table(_))
+                        {
+                            self.builtin_slices.insert((expr.span.file(), expr.span.line, expr.span.col));
+                        }
                         self.field_used(&object, name, &method, *at);
                         // A method that takes out what its object owns:
                         // calling it is taking out, for whoever calls.
@@ -10210,19 +10219,6 @@ impl Checker {
                     if self.reads_only_argument(&callee, position) || slot.is_some_and(|slot| slot.reads) {
                         self.reads_only.insert(&arg.value as *const Expr as usize);
                     }
-                    // A slice of a place given to a built-in that only
-                    // reads, or to a parameter marked `read_only[u8]`
-                    // (which only made and library code may write), with
-                    // nothing after it that could change the list, is lent
-                    // and not made (decision 100.4). Not to a function of
-                    // the program's.
-                    if (slot.is_none() && self.reads_only_argument(&callee, position) || slot.is_some_and(|slot| slot.reads))
-                        && ast::lendable_slice(&arg.value).is_some()
-                        && !args[position + 1..].iter().any(|later| ast::calls_anything(&later.value))
-                    {
-                        let at = arg.value.span;
-                        self.types.parts_lent.insert((at.file(), at.line, at.col));
-                    }
                     let ty = match slot {
                         // A parameter that takes an owned value keeps it:
                         // the caller's variable gives it up.
@@ -10275,6 +10271,20 @@ impl Checker {
                             self.expr(&arg.value, env)
                         }
                     };
+                    // A slice of a place, by the built-in `slice` of a list,
+                    // given to a built-in that only reads, or to a parameter
+                    // marked `read_only[u8]` (which only made and library
+                    // code may write), with nothing after it that could
+                    // change the list, is lent and not made (decision
+                    // 100.4). Not to a function of the program's, and never
+                    // a class's own method called `slice`.
+                    if (slot.is_none() && self.reads_only_argument(&callee, position) || slot.is_some_and(|slot| slot.reads))
+                        && self.builtin_slice(&arg.value)
+                        && !args[position + 1..].iter().any(|later| ast::calls_anything(&later.value))
+                    {
+                        let at = arg.value.span;
+                        self.types.parts_lent.insert((at.file(), at.line, at.col));
+                    }
                     arguments.push(Argument {
                         name: arg.name.clone(),
                         ty,
@@ -12763,6 +12773,12 @@ impl Checker {
     }
 
     /// The result of calling a built-in method on a str, a list or a dict.
+    /// A slice of a place by the built-in `slice` of a list, a fixed list
+    /// or a table, already checked (decision 100.4).
+    fn builtin_slice(&self, value: &Expr) -> bool {
+        ast::lendable_slice(value).is_some() && self.builtin_slices.contains(&(value.span.file(), value.span.line, value.span.col))
+    }
+
     fn method(&mut self, receiver: &Ty, name: &str, arguments: &[Argument], span: Span) -> Ty {
         let strs = |checker: &mut Checker| {
             for argument in arguments {
