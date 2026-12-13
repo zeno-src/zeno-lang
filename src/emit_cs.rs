@@ -35,13 +35,32 @@ pub fn emit(program: &Program, source: &str) -> String {
     let files: Vec<String> = program.files.iter().map(|file| string(file)).collect();
     out.push_str("// The program.\n");
     let _ = writeln!(out, "Z.start(new string[] {{{}}}, args, () => {{", files.join(", "));
-    let mut printer = Printer { program, out: String::new(), depth: 1, temps: 0 };
+    let mut printer = Printer { program, out: String::new(), depth: 1, temps: 0, numbers: false };
     printer.block_body(&program.main.body);
     printer.line("return null;");
     out.push_str(&printer.out);
     out.push_str("});\n\n");
-    out.push_str(RUNTIME);
+    out.push_str(&runtime(printer.numbers));
     out
+}
+
+/// The piece of runtime.cs that reads a long list of whole numbers from
+/// text (98.3): only in a program that has such a list, so that every
+/// other program is written as it was.
+const NUMBERS_PIECE: (&str, &str) = ("    // A piece: Z.numbers.\n", "    // The end of the piece Z.numbers.\n");
+
+/// runtime.cs, with the piece `Z.numbers` or without it.
+fn runtime(numbers: bool) -> String {
+    let (start, end) = NUMBERS_PIECE;
+    let from = RUNTIME.find(start).expect("runtime.cs has the piece");
+    let to = RUNTIME.find(end).expect("runtime.cs ends the piece") + end.len();
+    if numbers {
+        format!("{}{}{}", &RUNTIME[..from], &RUNTIME[from + start.len()..to - end.len()], &RUNTIME[to..])
+    } else {
+        // The piece and the empty line after it.
+        let to = to + usize::from(RUNTIME[to..].starts_with('\n'));
+        format!("{}{}", &RUNTIME[..from], &RUNTIME[to..])
+    }
 }
 
 struct Printer<'a> {
@@ -51,6 +70,8 @@ struct Printer<'a> {
     /// How many names of its own the printer has made: C# refuses a
     /// name in an inner block, or a lambda, that one outside it has.
     temps: usize,
+    /// Whether a long list of whole numbers went as text (`Z.numbers`).
+    numbers: bool,
 }
 
 /// A C# string literal.
@@ -239,6 +260,13 @@ impl<'a> Printer<'a> {
     }
 
     fn values(&mut self, exprs: &[Expr]) -> String {
+        // A long list of whole numbers goes as text, read when the
+        // program starts: as code, Roslyn takes minutes over a table of
+        // a million (decision 98.3).
+        if let Some(pieces) = lower::numbers_as_text(exprs) {
+            self.numbers = true;
+            return format!("Z.numbers({})", strings(&pieces));
+        }
         if exprs.is_empty() {
             "Z.NO_VALUES".to_string()
         } else {
@@ -343,7 +371,7 @@ impl<'a> Printer<'a> {
         let names: Vec<String> = function.params.iter().map(|param| param.name.clone()).collect();
         let defaults: Vec<&str> = function.params.iter().map(|param| if param.default.is_some() { "true" } else { "false" }).collect();
         let args = self.temp("z_args");
-        let mut inner = Printer { program: self.program, out: String::new(), depth: self.depth + 1, temps: self.temps };
+        let mut inner = Printer { program: self.program, out: String::new(), depth: self.depth + 1, temps: self.temps, numbers: false };
         for (at, param) in function.params.iter().enumerate() {
             inner.bind(param.var, &format!("{args}[{at}]"));
         }
@@ -358,6 +386,7 @@ impl<'a> Printer<'a> {
         inner.block_body(&function.body);
         inner.line("return null;");
         self.temps = inner.temps;
+        self.numbers |= inner.numbers;
         let mut text = format!(
             "Z.fn({}, {}, new bool[] {{{}}}, (object[] {args}) => {{\n",
             string(&function.name),

@@ -1450,8 +1450,8 @@ impl Lowerer {
             }
             ExprKind::List(items) => {
                 // A long list of numbers written out, `-5` among them as
-                // the number itself, is text to Java, Kotlin, Rust and C++
-                // (`numbers_as_text`): no item has anything to work out.
+                // the number itself, is text to Java, Kotlin, Rust, C++ and
+                // C# (`numbers_as_text`): no item has anything to work out.
                 let written: Option<Vec<Expr>> = match items.len() > MANY_WRITTEN {
                     true => items.iter().map(|item| written_number(item).map(Expr::Int)).collect(),
                     false => None,
@@ -1973,7 +1973,7 @@ pub fn numbers_as_text(items: &[Expr]) -> Option<Vec<String>> {
 }
 
 /// How many whole numbers a list written out may have before Java,
-/// Kotlin, Rust and C++ are given them as text (`numbers_as_text`).
+/// Kotlin, Rust, C++ and C# are given them as text (`numbers_as_text`).
 pub const MANY_WRITTEN: usize = 1000;
 
 #[cfg(test)]
