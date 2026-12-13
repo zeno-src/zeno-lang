@@ -626,6 +626,33 @@ func zFixed(x float64, places int) string {
 	return strconv.FormatFloat(x, 'f', places, 64)
 }
 
+// `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+// power with its sign and at least two digits. Go's own 'e' is exact, a
+// half going to the even digit; the power is written here.
+func zExponent(x float64, places int, letter string) string {
+	if math.IsNaN(x) {
+		return "NaN"
+	}
+	if math.IsInf(x, 0) {
+		if x > 0 {
+			return "inf"
+		}
+		return "-inf"
+	}
+	text := strconv.FormatFloat(x, 'e', places, 64)
+	at := strings.LastIndexByte(text, 'e')
+	power, _ := strconv.Atoi(text[at+1:])
+	sign := "+"
+	if power < 0 {
+		sign, power = "-", -power
+	}
+	size := strconv.Itoa(power)
+	if power < 10 {
+		size = "0" + size
+	}
+	return text[:at] + letter + sign + size
+}
+
 // How Rust's `{:?}` shows a str: in quotes, with what cannot be seen escaped.
 func zQuoted(s string) string {
 	var b strings.Builder
@@ -2569,6 +2596,10 @@ func Zformat(v ZV, spec string, line int) ZV {
 	if rest != "" && (rest[0] == '<' || rest[0] == '>' || rest[0] == '^') {
 		align, rest = rest[0], rest[1:]
 	}
+	plus := false
+	if rest != "" && rest[0] == '+' {
+		plus, rest = true, rest[1:]
+	}
 	zero := false
 	if rest != "" && rest[0] == '0' {
 		zero, rest = true, rest[1:]
@@ -2615,6 +2646,14 @@ func Zformat(v ZV, spec string, line int) ZV {
 	switch {
 	case (kind == "f" || (kind == "" && precision >= 0)) && isQ:
 		body = zFixed(q.v, places) + " " + q.unit
+	case (kind == "e" || kind == "E") && isQ:
+		body = zExponent(q.v, places, kind) + " " + q.unit
+	case kind == "e" || kind == "E":
+		x, ok := zNumber(v)
+		if !ok {
+			zWrongType(spec, "a number", v, line)
+		}
+		body = zExponent(x, places, kind)
 	case kind == "f" || (kind == "" && precision >= 0 && isFloat):
 		x, ok := zNumber(v)
 		if !ok {
@@ -2652,15 +2691,23 @@ func Zformat(v ZV, spec string, line int) ZV {
 	default:
 		bad()
 	}
+	_, isNumber := zNumber(v)
+	isNumber = isNumber || isQ
+	if plus {
+		if !isNumber {
+			zWrongType(spec, "a number", v, line)
+		}
+		if !strings.HasPrefix(body, "-") && !strings.HasPrefix(body, "NaN") {
+			body = "+" + body
+		}
+	}
 	padding := width - utf8.RuneCountInString(body)
 	if padding < 0 {
 		padding = 0
 	}
-	_, isNumber := zNumber(v)
-	isNumber = isNumber || isQ
 	if zero && isNumber {
-		if strings.HasPrefix(body, "-") {
-			return "-" + strings.Repeat("0", padding) + body[1:]
+		if strings.HasPrefix(body, "-") || strings.HasPrefix(body, "+") {
+			return body[:1] + strings.Repeat("0", padding) + body[1:]
 		}
 		return strings.Repeat("0", padding) + body
 	}
@@ -3407,6 +3454,10 @@ func Zb_math_atan2(args []ZV, line int) ZV {
 	}
 	return &ZQuantity{math.Atan2(y, x), "rad"}
 }
+func Zb_math_finite(args []ZV, line int) ZV {
+	x := zOneNumber("finite", args, line)
+	return !math.IsInf(x, 0) && !math.IsNaN(x)
+}
 func Zb_math_exp(args []ZV, line int) ZV   { return math.Exp(zOneNumber("exp", args, line)) }
 func Zb_math_log(args []ZV, line int) ZV   { return math.Log(zAboveZero("log", args, line)) }
 func Zb_math_log2(args []ZV, line int) ZV  { return math.Log2(zAboveZero("log2", args, line)) }
@@ -4114,7 +4165,7 @@ func init() {
 		"math.sqrt": Zb_math_sqrt, "math.floor": Zb_math_floor, "math.ceil": Zb_math_ceil,
 		"math.round": Zb_math_round, "math.sin": Zb_math_sin, "math.cos": Zb_math_cos,
 		"math.tan": Zb_math_tan, "math.asin": Zb_math_asin, "math.acos": Zb_math_acos,
-		"math.atan": Zb_math_atan, "math.atan2": Zb_math_atan2, "math.exp": Zb_math_exp,
+		"math.atan": Zb_math_atan, "math.atan2": Zb_math_atan2, "math.exp": Zb_math_exp, "math.finite": Zb_math_finite,
 		"math.log": Zb_math_log, "math.log2": Zb_math_log2, "math.log10": Zb_math_log10,
 		"time.sleep": Zb_time_sleep, "time.now": Zb_time_now,
 		"files.read": Zb_files_read, "files.write": Zb_files_write, "files.read_bytes": Zb_files_read_bytes, "files.write_bytes": Zb_files_write_bytes, "files.append": Zb_files_append,

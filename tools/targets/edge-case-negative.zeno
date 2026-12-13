@@ -1,0 +1,56 @@
+# `case -101` and `case -1.5`: a number with a `-` in front of it as a
+# pattern, by itself and inside a case of an enum.
+
+enum Reading {
+    Value(int)
+    Missing
+}
+
+function meaning(n: int) -> str {
+    match n {
+        case 0 {
+            return "none"
+        }
+        case -101 {
+            return "invalid"
+        }
+        case -9223372036854775807 {
+            return "least but one"
+        }
+        case _ {
+            return "other"
+        }
+    }
+}
+
+function sign(x: float) -> str {
+    match x {
+        case -1.5 {
+            return "minus one and a half"
+        }
+        case 0.0 {
+            return "zero"
+        }
+        case _ {
+            return "other"
+        }
+    }
+}
+
+function read(r: Reading) -> str {
+    match r {
+        case Value(-1) {
+            return "minus one"
+        }
+        case Value(n) {
+            return f"{n}"
+        }
+        case Missing {
+            return "missing"
+        }
+    }
+}
+
+print(meaning(-101), meaning(101), meaning(0), meaning(-9223372036854775807))
+print(sign(-1.5), sign(1.5), sign(-0.0))
+print(read(Reading.Value(-1)), read(Reading.Value(1)), read(Reading.Missing))

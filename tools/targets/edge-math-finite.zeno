@@ -1,0 +1,25 @@
+# `math.finite(x)`: false for inf, -inf and NaN, true for every other
+# number (decision 103.3).
+import math
+
+let most = 1.7976931348623157e308
+let inf = most * 10.0
+let nan = inf - inf
+let small: f32 = 1.5
+let big: f32 = 3e38
+let byte: u8 = 255
+print(math.finite(0.0), math.finite(-0.0), math.finite(most), math.finite(-most), math.finite(5e-324))
+print(math.finite(inf), math.finite(-inf), math.finite(nan), math.finite(float("nan")), math.finite(float("-inf")))
+print(math.finite(0), math.finite(9223372036854775807), math.finite(-9223372036854775807), math.finite(byte))
+print(math.finite(small), math.finite(big * f32(10.0)), math.finite(small / f32(0.5)))
+var told = 0
+for text in ["12.5", "nan", "inf", "-Infinity", "1e999", "-1e-999", "NaN"] {
+    let x = float(text)
+    if math.finite(x) {
+        told += 1
+        print(f"{text}: {x:+.3e}")
+    } else {
+        print(f"{text}: not a number to set")
+    }
+}
+print(told)

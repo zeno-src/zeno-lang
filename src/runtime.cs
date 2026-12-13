@@ -588,6 +588,48 @@ static class Z
         return (negative ? "-" : "") + digits;
     }
 
+    // `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+    // power with its sign and at least two digits. From the exact value of
+    // the float, a half rounding to the even digit, as `fixedPlaces` does.
+    static string exponent(double x, int places, string letter)
+    {
+        if (double.IsNaN(x)) return "NaN";
+        if (double.IsInfinity(x)) return x > 0 ? "inf" : "-inf";
+        bool negative = x < 0 || double.IsNegative(x);
+        x = System.Math.Abs(x);
+        string digits = new string('0', places + 1);
+        int power = 0;
+        if (x != 0)
+        {
+            long bits = System.BitConverter.DoubleToInt64Bits(x);
+            int exponent = (int)((bits >> 52) & 0x7ff);
+            var num = new System.Numerics.BigInteger(bits & 0xfffffffffffffL);
+            if (exponent == 0) exponent = 1; else num += System.Numerics.BigInteger.One << 52;
+            exponent -= 1075;
+            var den = System.Numerics.BigInteger.One;
+            if (exponent >= 0) num <<= exponent; else den <<= -exponent;
+            // The power of ten: 10**power <= x < 10**(power + 1).
+            power = num.ToString(C).Length - den.ToString(C).Length;
+            if (power >= 0 ? num < den * System.Numerics.BigInteger.Pow(10, power) : num * System.Numerics.BigInteger.Pow(10, -power) < den) power -= 1;
+            // x times 10**(places - power) has places + 1 digits before its point.
+            var top = num;
+            var bottom = den;
+            if (places - power >= 0) top *= System.Numerics.BigInteger.Pow(10, places - power); else bottom *= System.Numerics.BigInteger.Pow(10, power - places);
+            var whole = System.Numerics.BigInteger.DivRem(top, bottom, out var rest);
+            var twice = rest * 2;
+            if (twice > bottom || (twice == bottom && !whole.IsEven)) whole += 1;
+            digits = whole.ToString(C);
+            if (digits.Length > places + 1)
+            {
+                digits = digits.Substring(0, places + 1);
+                power += 1;
+            }
+        }
+        string shown = places > 0 ? digits.Substring(0, 1) + "." + digits.Substring(1) : digits;
+        int size = System.Math.Abs(power);
+        return (negative ? "-" : "") + shown + letter + (power < 0 ? "-" : "+") + (size < 10 ? "0" : "") + size.ToString(C);
+    }
+
     // How Rust's `{:?}` shows a str: in quotes, with what cannot be seen escaped.
     static string quoted(string s)
     {
@@ -1976,27 +2018,37 @@ static class Z
         throw fatal(typeName(receiver) + " has no method `" + name + "`", line);
     }
 
-    static readonly System.Text.RegularExpressions.Regex FORMAT = new("^([<>^])?(0)?(\\d*)(?:\\.(\\d*))?(.)?$", System.Text.RegularExpressions.RegexOptions.Singleline);
+    static readonly System.Text.RegularExpressions.Regex FORMAT = new("^([<>^])?(\\+)?(0)?(\\d*)(?:\\.(\\d*))?(.)?$", System.Text.RegularExpressions.RegexOptions.Singleline);
 
-    // `{x:>8.2f}`: [<>^]? 0? width? (.precision)? kind?
+    // `{x:>8.2f}`: [<>^]? +? 0? width? (.precision)? kind?
     public static object format(object v, string spec, int line)
     {
         if (spec.Length == 0) return show(v);
         var m = FORMAT.Match(spec);
-        if (!m.Success || (m.Groups[5].Success && char.IsDigit(m.Groups[5].Value[0])))
+        if (!m.Success || (m.Groups[6].Success && char.IsDigit(m.Groups[6].Value[0])))
         {
             throw fatal("`" + spec + "` is not a format Zeno understands", line);
         }
         string align = m.Groups[1].Success ? m.Groups[1].Value : null;
-        bool zero = m.Groups[2].Success;
-        int width = m.Groups[3].Value.Length == 0 ? 0 : int.Parse(m.Groups[3].Value, C);
-        int? precision = m.Groups[4].Success ? (m.Groups[4].Value.Length == 0 ? 0 : int.Parse(m.Groups[4].Value, C)) : null;
-        string kind = m.Groups[5].Success ? m.Groups[5].Value : null;
+        bool plus = m.Groups[2].Success;
+        bool zero = m.Groups[3].Success;
+        int width = m.Groups[4].Value.Length == 0 ? 0 : int.Parse(m.Groups[4].Value, C);
+        int? precision = m.Groups[5].Success ? (m.Groups[5].Value.Length == 0 ? 0 : int.Parse(m.Groups[5].Value, C)) : null;
+        string kind = m.Groups[6].Success ? m.Groups[6].Value : null;
         int places = precision ?? 6;
         string body;
         if ((kind == "f" || (kind == null && precision != null)) && v is Quantity q)
         {
             body = fixedPlaces(q.v, places) + " " + q.unit;
+        }
+        else if ((kind == "e" || kind == "E") && v is Quantity eq)
+        {
+            body = exponent(eq.v, places, kind) + " " + eq.unit;
+        }
+        else if (kind == "e" || kind == "E")
+        {
+            if (!isNumber(v)) throw wrongType(spec, "a number", v, line);
+            body = exponent(number(v), places, kind);
         }
         else if (kind == "f" || (kind == null && precision != null && v is double))
         {
@@ -2027,11 +2079,16 @@ static class Z
         {
             throw fatal("`" + spec + "` is not a format Zeno understands", line);
         }
-        int padding = System.Math.Max(0, width - textLength(body));
         bool isNum = isNumber(v) || v is Quantity;
+        if (plus)
+        {
+            if (!isNum) throw wrongType(spec, "a number", v, line);
+            if (!body.StartsWith('-') && !body.StartsWith("NaN", System.StringComparison.Ordinal)) body = "+" + body;
+        }
+        int padding = System.Math.Max(0, width - textLength(body));
         if (zero && isNum)
         {
-            if (body.StartsWith('-')) return "-" + new string('0', padding) + body.Substring(1);
+            if (body.StartsWith('-') || body.StartsWith('+')) return body.Substring(0, 1) + new string('0', padding) + body.Substring(1);
             return new string('0', padding) + body;
         }
         string a = align ?? (isNum ? ">" : "<");
@@ -2600,6 +2657,7 @@ static class Z
         return new Quantity(System.Math.Atan2(number(args[0]), number(args[1])), "rad");
     }
 
+    public static object b_math_finite(object[] args, int line) => double.IsFinite(oneNumber("finite", args, line));
     public static object b_math_exp(object[] args, int line) => System.Math.Exp(oneNumber("exp", args, line));
 
     public static object b_math_log(object[] args, int line) => System.Math.Log(aboveZero("log", args, line));
@@ -3221,7 +3279,7 @@ static class Z
             ["math.sqrt"] = b_math_sqrt, ["math.floor"] = b_math_floor, ["math.ceil"] = b_math_ceil,
             ["math.round"] = b_math_round, ["math.sin"] = b_math_sin, ["math.cos"] = b_math_cos, ["math.tan"] = b_math_tan,
             ["math.asin"] = b_math_asin, ["math.acos"] = b_math_acos, ["math.atan"] = b_math_atan, ["math.atan2"] = b_math_atan2,
-            ["math.exp"] = b_math_exp, ["math.log"] = b_math_log, ["math.log2"] = b_math_log2, ["math.log10"] = b_math_log10,
+            ["math.exp"] = b_math_exp, ["math.finite"] = b_math_finite, ["math.log"] = b_math_log, ["math.log2"] = b_math_log2, ["math.log10"] = b_math_log10,
             ["time.sleep"] = b_time_sleep, ["time.now"] = b_time_now,
             ["files.read"] = b_files_read, ["files.write"] = b_files_write, ["files.read_bytes"] = b_files_read_bytes, ["files.write_bytes"] = b_files_write_bytes, ["files.append"] = b_files_append,
             ["files.exists"] = b_files_exists, ["files.remove"] = b_files_remove, ["files.list"] = b_files_list, ["files.make_folder"] = b_files_make_folder,

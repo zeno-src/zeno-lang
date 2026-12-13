@@ -443,6 +443,19 @@ def fixed(x, places):
     return format(x, "." + str(places) + "f")
 
 
+def exponent(x, places, letter):
+    """`{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and
+    the power with its sign and at least two digits. Python's own `e` is
+    exact, a half going to the even digit; the power is written here."""
+    if x != x:
+        return "NaN"
+    if x in (_math.inf, -_math.inf):
+        return "inf" if x > 0 else "-inf"
+    digits, power = format(x, "." + str(places) + "e").split("e")
+    power = int(power)
+    return digits + letter + ("-" if power < 0 else "+") + "%02d" % abs(power)
+
+
 def quoted(s):
     out = ['"']
     for c in s:
@@ -1731,26 +1744,33 @@ def _call_method_of(receiver, name, args, line):
     fatal(type_name(receiver) + " has no method `" + name + "`", line)
 
 
-_FORMAT_RE = _re.compile(r"^([<>^])?(0)?(\d*)(?:\.(\d*))?(.)?$", _re.S)
+_FORMAT_RE = _re.compile(r"^([<>^])?(\+)?(0)?(\d*)(?:\.(\d*))?(.)?$", _re.S)
 
 
 def format_(v, spec, line):
     if spec == "":
         return show(v)
     m = _FORMAT_RE.match(spec)
-    if not m or (m.group(5) is not None and m.group(5).isdigit()):
+    if not m or (m.group(6) is not None and m.group(6).isdigit()):
         fatal("`" + spec + "` is not a format Zeno understands", line)
-    align, zero, width = m.group(1), m.group(2) is not None, int(m.group(3) or 0)
-    precision = int(m.group(4) or 0) if m.group(4) is not None else None
-    kind = m.group(5)
+    align, plus, zero, width = m.group(1), m.group(2) is not None, m.group(3) is not None, int(m.group(4) or 0)
+    precision = int(m.group(5) or 0) if m.group(5) is not None else None
+    kind = m.group(6)
     t = type(v)
     if (kind == "f" or (kind is None and precision is not None)) and t is Quantity:
         body = fixed(v.v, 6 if precision is None else precision) + " " + v.unit
+    elif kind in ("e", "E") and t is Quantity:
+        body = exponent(v.v, 6 if precision is None else precision, kind) + " " + v.unit
     elif kind == "f" or (kind is None and precision is not None and t is float):
         x = _number(v)
         if x is None:
             _wrong_type(spec, "a number", v, line)
         body = fixed(x, 6 if precision is None else precision)
+    elif kind in ("e", "E"):
+        x = _number(v)
+        if x is None:
+            _wrong_type(spec, "a number", v, line)
+        body = exponent(x, 6 if precision is None else precision, kind)
     elif (kind is None and precision is None) or (kind == "d" and precision is None and t in (int, U64)):
         body = show(v)
     elif kind in ("x", "X", "b") and precision is None and t is U64:
@@ -1762,11 +1782,16 @@ def format_(v, spec, line):
         _wrong_type(spec, "an int", v, line)
     else:
         fatal("`" + spec + "` is not a format Zeno understands", line)
-    padding = max(0, width - len(body))
     is_number = _number(v) is not None or t is Quantity
+    if plus:
+        if not is_number:
+            _wrong_type(spec, "a number", v, line)
+        if not body.startswith("-") and not body.startswith("NaN"):
+            body = "+" + body
+    padding = max(0, width - len(body))
     if zero and is_number:
-        if body.startswith("-"):
-            return "-" + "0" * padding + body[1:]
+        if body.startswith("-") or body.startswith("+"):
+            return body[0] + "0" * padding + body[1:]
         return "0" * padding + body
     a = align or (">" if is_number else "<")
     if a == "<":
@@ -2826,6 +2851,7 @@ BUILTINS = {
     "math.asin": lambda args, line: Quantity(_math.asin(_ratio("asin", args, line)), "rad"),
     "math.acos": lambda args, line: Quantity(_math.acos(_ratio("acos", args, line)), "rad"),
     "math.atan": lambda args, line: Quantity(_math.atan(_one_number("atan", args, line)), "rad"),
+    "math.finite": lambda args, line: _math.isfinite(_one_number("finite", args, line)),
     "math.exp": lambda args, line: _safe(lambda x: _math.exp(x) if x < 710 else _math.inf, _one_number("exp", args, line)),
     "math.log": lambda args, line: _math.log(_above_zero("log", args, line)),
     "math.log2": lambda args, line: _math.log2(_above_zero("log2", args, line)),

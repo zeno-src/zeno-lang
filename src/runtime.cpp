@@ -521,6 +521,24 @@ string fixedPlaces(double x, int places) {
     return out;
 }
 
+// `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+// power with its sign and at least two digits. The digits are C's own
+// `%e`, from the exact value, a half rounding to the even digit; the
+// power is written here, so no C library's way of writing it shows.
+string exponent(double x, int places, char letter) {
+    if (std::isnan(x)) return "NaN";
+    if (std::isinf(x)) return x > 0 ? "inf" : "-inf";
+    int n = snprintf(nullptr, 0, "%.*e", places, x);
+    string out(n + 1, '\0');
+    snprintf(&out[0], n + 1, "%.*e", places, x);
+    out.resize(n);
+    size_t at = out.rfind('e');
+    long power = strtol(out.c_str() + at + 1, nullptr, 10);
+    string size = std::to_string(power < 0 ? -power : power);
+    if (size.size() < 2) size = "0" + size;
+    return out.substr(0, at) + letter + (power < 0 ? "-" : "+") + size;
+}
+
 // How Rust's `{:?}` shows a str: in quotes, with what cannot be seen escaped.
 string quoted(const string& s) {
     string b = "\"";
@@ -2063,12 +2081,14 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
     fatal(typeName(receiver) + " has no method `" + name + "`", line);
 }
 
-// `{x:>8.2f}`: [<>^]? 0? width? (.precision)? kind?
+// `{x:>8.2f}`: [<>^]? +? 0? width? (.precision)? kind?
 V format(const V& v, const string& spec, int line) {
     if (spec.empty()) return S(show(v));
     size_t i = 0, n = spec.size();
     char align = 0;
     if (i < n && (spec[i] == '<' || spec[i] == '>' || spec[i] == '^')) align = spec[i++];
+    bool plus = false;
+    if (i < n && spec[i] == '+') { plus = true; i++; }
     bool zero = false;
     if (i < n && spec[i] == '0') { zero = true; i++; }
     string widthText;
@@ -2092,6 +2112,11 @@ V format(const V& v, const string& spec, int line) {
     string body;
     if ((kind == "f" || (kind.empty() && hasPrecision)) && v.is(K::QUANTITY)) {
         body = fixedPlaces(as<Quantity>(v).v, places) + " " + as<Quantity>(v).unit;
+    } else if ((kind == "e" || kind == "E") && v.is(K::QUANTITY)) {
+        body = exponent(as<Quantity>(v).v, places, kind[0]) + " " + as<Quantity>(v).unit;
+    } else if (kind == "e" || kind == "E") {
+        if (!isNumber(v)) wrongType(spec, "a number", v, line);
+        body = exponent(number(v), places, kind[0]);
     } else if (kind == "f" || (kind.empty() && hasPrecision && v.t == V::FLOAT)) {
         if (!isNumber(v)) wrongType(spec, "a number", v, line);
         body = fixedPlaces(number(v), places);
@@ -2125,10 +2150,14 @@ V format(const V& v, const string& spec, int line) {
     } else {
         fatal("`" + spec + "` is not a format Zeno understands", line);
     }
-    int64_t padding = std::max<int64_t>(0, width - textLength(body));
     bool isNum = isNumber(v) || v.is(K::QUANTITY);
+    if (plus) {
+        if (!isNum) wrongType(spec, "a number", v, line);
+        if (body.compare(0, 1, "-") != 0 && body.compare(0, 3, "NaN") != 0) body = "+" + body;
+    }
+    int64_t padding = std::max<int64_t>(0, width - textLength(body));
     if (zero && isNum) {
-        if (!body.empty() && body[0] == '-') return S("-" + string(padding, '0') + body.substr(1));
+        if (!body.empty() && (body[0] == '-' || body[0] == '+')) return S(body.substr(0, 1) + string(padding, '0') + body.substr(1));
         return S(string(padding, '0') + body);
     }
     char a = align ? align : (isNum ? '>' : '<');
@@ -2775,6 +2804,7 @@ V b_math_atan2(const Args& args, int line) {
     return Q(std::atan2(number(args[0]), number(args[1])), "rad");
 }
 
+V b_math_finite(const Args& args, int line) { return B(std::isfinite(oneNumber("finite", args, line))); }
 V b_math_exp(const Args& args, int line) { return F(std::exp(oneNumber("exp", args, line))); }
 
 V b_math_log(const Args& args, int line) { return F(std::log(aboveZero("log", args, line))); }
@@ -3351,7 +3381,7 @@ const std::unordered_map<string, BuiltinBody>& builtins() {
             {"math.sqrt", b_math_sqrt}, {"math.floor", b_math_floor}, {"math.ceil", b_math_ceil},
             {"math.round", b_math_round}, {"math.sin", b_math_sin}, {"math.cos", b_math_cos}, {"math.tan", b_math_tan},
             {"math.asin", b_math_asin}, {"math.acos", b_math_acos}, {"math.atan", b_math_atan}, {"math.atan2", b_math_atan2},
-            {"math.exp", b_math_exp}, {"math.log", b_math_log}, {"math.log2", b_math_log2}, {"math.log10", b_math_log10},
+            {"math.exp", b_math_exp}, {"math.finite", b_math_finite}, {"math.log", b_math_log}, {"math.log2", b_math_log2}, {"math.log10", b_math_log10},
             {"time.sleep", b_time_sleep}, {"time.now", b_time_now},
             {"files.read", b_files_read}, {"files.write", b_files_write}, {"files.read_bytes", b_files_read_bytes}, {"files.write_bytes", b_files_write_bytes}, {"files.append", b_files_append},
             {"files.exists", b_files_exists}, {"files.remove", b_files_remove}, {"files.list", b_files_list}, {"files.make_folder", b_files_make_folder},

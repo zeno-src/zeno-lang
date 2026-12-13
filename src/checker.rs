@@ -2902,6 +2902,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("math", "log", Ty::Builtin("log")),
     ("math", "log2", Ty::Builtin("log2")),
     ("math", "log10", Ty::Builtin("log10")),
+    ("math", "finite", Ty::Builtin("finite")),
     ("time", "sleep", Ty::Builtin("sleep")),
     ("time", "now", Ty::Builtin("now")),
     // The whole clock and the whole sleep that library/tasks.zeno
@@ -12305,6 +12306,15 @@ impl Checker {
                 }
                 joined
             }
+            // Whether a number is one: false for inf, -inf and NaN.
+            "finite" => {
+                self.math_widens(arguments);
+                let first = if matches!(first, Ty::F32) { Ty::Float } else { first.clone() };
+                if self.arity(name, arguments, 1, 1, span) && !first.is_number() && !first.is_loose() {
+                    wrong(self, "a number");
+                }
+                Ty::Bool
+            }
             "sqrt" | "floor" | "ceil" | "round" | "exp" | "log" | "log2" | "log10" => {
                 self.math_widens(arguments);
                 let first = if matches!(first, Ty::F32) { Ty::Float } else { first.clone() };
@@ -16253,6 +16263,17 @@ try {
         let mut found = errors(source);
         assert_eq!(found.len(), 1, "expected exactly one error, got {found:?}");
         found.remove(0)
+    }
+
+    #[test]
+    fn the_smallest_int_is_no_pattern_either() {
+        // `case -9223372036854775808` is refused in the words an
+        // expression gets: the number after the `-` is read first
+        // (decision 103.1).
+        assert_eq!(
+            error("let n = 1\nmatch n {\n    case -9223372036854775808 {\n    }\n    case _ {\n    }\n}"),
+            "9223372036854775808 is too big for an int (-9223372036854775808 to 9223372036854775807). Only a u64 holds it: write it where a u64 is wanted, as in `let x: u64 = 9223372036854775808`"
+        );
     }
 
     fn strict_error(source: &str) -> String {

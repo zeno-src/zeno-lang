@@ -2267,6 +2267,23 @@ mod z {
     }
 
     /// `{x:>8.2f}`: [<>^]? 0? width? (.precision)? kind?
+    /// `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and
+    /// the power with its sign and at least two digits. Rust's own `{:e}`
+    /// is exact, a half going to the even digit; the power is written here.
+    fn exponent(x: f64, places: usize, letter: char) -> String {
+        if x.is_nan() {
+            return "NaN".to_string();
+        }
+        if x.is_infinite() {
+            return if x > 0.0 { "inf" } else { "-inf" }.to_string();
+        }
+        let text = format!("{x:.places$e}");
+        let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+        let power: i32 = power.parse().unwrap_or(0);
+        let sign = if power < 0 { '-' } else { '+' };
+        format!("{digits}{letter}{sign}{:02}", power.unsigned_abs())
+    }
+
     pub fn format(v: V, spec: &str, line: usize) -> R {
         if spec.is_empty() {
             return Ok(st(show(&v)));
@@ -2276,6 +2293,10 @@ mod z {
         let mut align = None;
         if let Some(c) = rest.chars().next().filter(|c| matches!(c, '<' | '>' | '^')) {
             align = Some(c);
+            rest = &rest[1..];
+        }
+        let plus = rest.starts_with('+');
+        if plus {
             rest = &rest[1..];
         }
         let zero = rest.starts_with('0');
@@ -2297,8 +2318,15 @@ mod z {
             return not_understood();
         }
         let places = precision.unwrap_or(6);
-        let body = match (kind, precision, &v) {
+        let mut body = match (kind, precision, &v) {
             (Some('f') | None, _, V::Quantity(x, u)) if kind == Some('f') || precision.is_some() => format!("{x:.places$} {u}"),
+            (Some(letter @ ('e' | 'E')), _, V::Quantity(x, u)) => format!("{} {u}", exponent(*x, places, letter)),
+            (Some(letter @ ('e' | 'E')), _, _) => {
+                if !is_number(&v) {
+                    return wrong_type(spec, "a number", &v, line);
+                }
+                exponent(number(&v), places, letter)
+            }
             (Some('f'), _, _) | (None, Some(_), V::Float(_)) => {
                 if !is_number(&v) {
                     return wrong_type(spec, "a number", &v, line);
@@ -2315,11 +2343,21 @@ mod z {
             (Some('d' | 'x' | 'X' | 'b'), None, _) => return wrong_type(spec, "an int", &v, line),
             _ => return not_understood(),
         };
-        let padding = width.saturating_sub(body.chars().count());
         let is_num = is_number(&v) || matches!(v, V::Quantity(..));
+        if plus {
+            if !is_num {
+                return wrong_type(spec, "a number", &v, line);
+            }
+            if !body.starts_with('-') && !body.starts_with("NaN") {
+                body.insert(0, '+');
+            }
+        }
+        let padding = width.saturating_sub(body.chars().count());
         if zero && is_num {
-            if let Some(digits) = body.strip_prefix('-') {
-                return Ok(st(format!("-{}{digits}", "0".repeat(padding))));
+            for sign in ['-', '+'] {
+                if let Some(digits) = body.strip_prefix(sign) {
+                    return Ok(st(format!("{sign}{}{digits}", "0".repeat(padding))));
+                }
             }
             return Ok(st(format!("{}{body}", "0".repeat(padding))));
         }
@@ -2875,6 +2913,10 @@ mod z {
             }
         }
         Ok(q(number(&args[0]).atan2(number(&args[1])), "rad"))
+    }
+
+    pub fn b_math_finite(args: Vec<V>, line: usize) -> R {
+        Ok(V::Bool(one_number("finite", &args, line)?.is_finite()))
     }
 
     pub fn b_math_exp(args: Vec<V>, line: usize) -> R {
@@ -3606,6 +3648,7 @@ mod z {
             "math.atan" => b_math_atan,
             "math.atan2" => b_math_atan2,
             "math.exp" => b_math_exp,
+            "math.finite" => b_math_finite,
             "math.log" => b_math_log,
             "math.log2" => b_math_log2,
             "math.log10" => b_math_log10,

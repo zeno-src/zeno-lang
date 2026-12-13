@@ -559,6 +559,26 @@ object Z {
         return sign + digits.substring(0, exp + 1) + "." + digits.substring(exp + 1)
     }
 
+    // `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+    // power with its sign and at least two digits. From the exact value of
+    // the float, a half rounding to the even digit.
+    fun exponent(x: Double, places: Int, letter: String): String {
+        if (x.isNaN()) return "NaN"
+        if (x.isInfinite()) return if (x > 0) "inf" else "-inf"
+        var digits = "0".repeat(places + 1)
+        var power = 0
+        if (x != 0.0) {
+            val kept = java.math.BigDecimal(Math.abs(x)).round(java.math.MathContext(places + 1, java.math.RoundingMode.HALF_EVEN))
+            digits = kept.unscaledValue().toString()
+            power = digits.length - 1 - kept.scale()
+            digits = (digits + "0".repeat(places + 1)).substring(0, places + 1)
+        }
+        val shown = if (places > 0) digits.substring(0, 1) + "." + digits.substring(1) else digits
+        val negative = x < 0 || (x == 0.0 && 1 / x < 0)
+        val size = Math.abs(power)
+        return (if (negative) "-" else "") + shown + letter + (if (power < 0) "-" else "+") + (if (size < 10) "0" else "") + size
+    }
+
     // A float with a fixed number of decimals, as Rust's `{:.2}` writes it:
     // from its exact value, a half rounding to the even digit.
     fun fixed(x: Double, places: Int): String {
@@ -1894,24 +1914,30 @@ object Z {
         fatal(typeName(receiver) + " has no method `" + name + "`", line)
     }
 
-    val FORMAT: java.util.regex.Pattern = java.util.regex.Pattern.compile("([<>^])?(0)?(\\d*)(?:\\.(\\d*))?(.)?", java.util.regex.Pattern.DOTALL)
+    val FORMAT: java.util.regex.Pattern = java.util.regex.Pattern.compile("([<>^])?(\\+)?(0)?(\\d*)(?:\\.(\\d*))?(.)?", java.util.regex.Pattern.DOTALL)
 
-    // `{x:>8.2f}`: [<>^]? 0? width? (.precision)? kind?
+    // `{x:>8.2f}`: [<>^]? +? 0? width? (.precision)? kind?
     fun format(v: Any?, spec: String, line: Int): Any? {
         if (spec.isEmpty()) return show(v)
         val m = FORMAT.matcher(spec)
-        if (!m.matches() || (m.group(5) != null && Character.isDigit(m.group(5)[0]))) {
+        if (!m.matches() || (m.group(6) != null && Character.isDigit(m.group(6)[0]))) {
             fatal("`" + spec + "` is not a format Zeno understands", line)
         }
         val align: String? = m.group(1)
-        val zero = m.group(2) != null
-        val width = if (m.group(3).isEmpty()) 0 else Integer.parseInt(m.group(3))
-        val precision: Int? = if (m.group(4) == null) null else (if (m.group(4).isEmpty()) 0 else Integer.parseInt(m.group(4)))
-        val kind: String? = m.group(5)
+        val plus = m.group(2) != null
+        val zero = m.group(3) != null
+        val width = if (m.group(4).isEmpty()) 0 else Integer.parseInt(m.group(4))
+        val precision: Int? = if (m.group(5) == null) null else (if (m.group(5).isEmpty()) 0 else Integer.parseInt(m.group(5)))
+        val kind: String? = m.group(6)
         val places = precision ?: 6
-        val body: String
+        var body: String
         if ((kind == "f" || (kind == null && precision != null)) && v is ZQuantity) {
             body = fixed(v.v, places) + " " + v.unit
+        } else if ((kind == "e" || kind == "E") && v is ZQuantity) {
+            body = exponent(v.v, places, kind) + " " + v.unit
+        } else if (kind == "e" || kind == "E") {
+            if (!isNumber(v)) wrongType(spec, "a number", v, line)
+            body = exponent(number(v), places, kind)
         } else if (kind == "f" || (kind == null && precision != null && v is Double)) {
             if (!isNumber(v)) wrongType(spec, "a number", v, line)
             body = fixed(number(v), places)
@@ -1930,10 +1956,14 @@ object Z {
         } else {
             fatal("`" + spec + "` is not a format Zeno understands", line)
         }
-        val padding = Math.max(0, width - textLength(body))
         val numeric = isNumber(v) || v is ZQuantity
+        if (plus) {
+            if (!numeric) wrongType(spec, "a number", v, line)
+            if (!body.startsWith("-") && !body.startsWith("NaN")) body = "+" + body
+        }
+        val padding = Math.max(0, width - textLength(body))
         if (zero && numeric) {
-            if (body.startsWith("-")) return "-" + "0".repeat(padding) + body.substring(1)
+            if (body.startsWith("-") || body.startsWith("+")) return body.substring(0, 1) + "0".repeat(padding) + body.substring(1)
             return "0".repeat(padding) + body
         }
         val a = align ?: (if (numeric) ">" else "<")
@@ -2374,6 +2404,7 @@ object Z {
         return ZQuantity(Math.atan2(number(args[0]), number(args[1])), "rad")
     }
 
+    fun b_math_finite(args: Array<Any?>, line: Int): Any? = oneNumber("finite", args, line).isFinite()
     fun b_math_exp(args: Array<Any?>, line: Int): Any? = Math.exp(oneNumber("exp", args, line))
 
     fun b_math_log(args: Array<Any?>, line: Int): Any? = Math.log(aboveZero("log", args, line))
@@ -2987,6 +3018,7 @@ object Z {
         BUILTINS["math.atan"] = ::b_math_atan
         BUILTINS["math.atan2"] = ::b_math_atan2
         BUILTINS["math.exp"] = ::b_math_exp
+        BUILTINS["math.finite"] = ::b_math_finite
         BUILTINS["math.log"] = ::b_math_log
         BUILTINS["math.log2"] = ::b_math_log2
         BUILTINS["math.log10"] = ::b_math_log10

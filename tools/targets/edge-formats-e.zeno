@@ -1,0 +1,24 @@
+# `e`, `E` and `+` in a format (decision 103.2): the digits from the
+# float's exact value, a half going to the even digit, the power with
+# its sign and two digits at least; `+` before every number format.
+let floats: list[float] = [0.0, -0.0, 1.0, -1.0, 12.5, 12.498, 2.5, 0.125, 9.9996, 99999.5, 1.5e-9, 1e300, -1e-300, 1.7976931348623157e308, 5e-324, 2.2250738585072014e-308, 1e21, 1e22, 1e23, 0.1, 0.3333333333333333, 9007199254740993.0, 2.675, 1e-7, 1234565.0, 0.995, -9.5e-100, 2.5e100, -7834305395.862298, 4.7802057807701216e+260]
+for x in floats {
+    print(f"{x:.5e}|{x:.0e}|{x:e}|{x:.3E}|{x:+.5E}|{x:14.3e}|{x:<14.3e}|{x:+014.4e}|{x:.17e}|{x:+e}")
+    if x < 1e22 and x > -1e22 {
+        print(f"{x:+.3f}|{x:+08.2f}|{x:+.0f}|{x:+}")
+    }
+}
+let wholes: list[int] = [0, 1, -1, 255, -255, 12345, 9223372036854775807, -9223372036854775807]
+for n in wholes {
+    print(f"{n:+d}|{n:+}|{n:+6d}|{n:+06d}|{n:+x}|{n:+X}|{n:+b}|{n:+08b}|{n:.2e}|{n:+.3E}|{n:<+6d}|{n:+.2f}")
+}
+let big: u64 = 18446744073709551615
+print(f"{big:+}|{big:+x}|{big:.3e}|{big:+020d}")
+let f: f32 = 2.5
+let g: f32 = -0.1
+print(f"{f:08.2f}|{f:8.2f}|{f:<8.1f}|{f:+.1f}|{f:.2e}|{g:.9e}|{g:+09.3f}")
+let most = 1e308
+let inf = most * 10.0
+let nan = inf - inf
+print(f"{inf:.3e}|{-inf:.3e}|{nan:.3e}|{inf:+.3e}|{-inf:+.3E}|{nan:+.3e}|{inf:+.2f}|{nan:+.2f}|{inf:12.3e}|{nan:12.3e}|{nan:+08.1f}|{inf:+08.1e}")
+print(f"{1.5 s:.2e}|{250 ms:+.1f}|{3.3 V:+.3E}|{-2 mA:+e}|{0.5 V:+012.3e}")

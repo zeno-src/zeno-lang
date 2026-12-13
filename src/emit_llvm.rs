@@ -323,6 +323,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_str_quantity", "declare ptr @zeno_str_quantity(double, ptr)"),
     ("zeno_repr_str", "declare ptr @zeno_repr_str(ptr)"),
     ("zeno_fixed", "declare ptr @zeno_fixed(double, i32 signext)"),
+    ("zeno_exponent", "declare ptr @zeno_exponent(double, i32 signext, i8 signext)"),
+    ("zeno_plus", "declare ptr @zeno_plus(ptr, i32 signext, i8 signext, i1 zeroext)"),
     ("zeno_fixed_quantity", "declare ptr @zeno_fixed_quantity(double, i32 signext, ptr)"),
     ("zeno_radix", "declare ptr @zeno_radix(i64, i8 signext)"),
     ("zeno_pad", "declare ptr @zeno_pad(ptr, i32 signext, i8 signext, i1 zeroext)"),
@@ -8288,10 +8290,17 @@ impl Emitter<'_> {
                 Some(scale) => self.scaled(&val.code, scale),
                 None => return Err(cannot(format!("`{name}` of a quantity in {unit}"), span)),
             },
+            // Every int is a number: it has been worked out already.
+            Kind::Int if name == "finite" => return Ok(Val::new("true".to_string(), Kind::Bool)),
             Kind::Int | Kind::Float => self.double(&val),
             _ => return Err(wrong()),
         };
         Ok(match name {
+            // x - x is 0 for every float but inf, -inf and NaN.
+            "finite" => {
+                let nothing = self.set(format!("fsub double {x}, {x}"));
+                Val::new(self.set(format!("fcmp oeq double {nothing}, 0.0")), Kind::Bool)
+            }
             "sqrt" => Val::new(self.call("double", "zeno.sqrt", format!("double {x}, {}", at(span))), Kind::Float),
             // The C library rounds, and the runtime turns the float that
             // comes back into an int.
@@ -10609,7 +10618,7 @@ impl Emitter<'_> {
     /// The format is read now, by the same function the C backend uses.
     fn formatted(&mut self, val: &Val, spec: &str, span: Span) -> Result<String, Error> {
         let bad = || Error::new(format!("`{spec}` is not a format Zeno understands"), span);
-        let emit_c::Format { align, zero, width, precision, kind } = emit_c::read_format(spec).ok_or_else(bad)?;
+        let emit_c::Format { align, plus, zero, width, precision, kind } = emit_c::read_format(spec).ok_or_else(bad)?;
 
         // `{gain:.3f}`: the decimals of the float an f32 is exactly.
         if val.kind == Kind::F32 {
@@ -10617,6 +10626,9 @@ impl Emitter<'_> {
         }
         // A quantity is a number with its unit, and lines up as numbers do.
         let is_number = matches!(val.kind, Kind::Int | Kind::Float | Kind::U64 | Kind::Quantity(_));
+        if plus && !is_number {
+            return Err(bad());
+        }
         let body = match (kind, precision, &val.kind) {
             // `{angle:.1f}` is `30.5 deg`: the decimals are the number's,
             // and the unit follows it as it always does.
@@ -10629,6 +10641,18 @@ impl Emitter<'_> {
                 let x = self.double(val);
                 self.call("ptr", "zeno_fixed", format!("double {x}, i32 {}", precision.unwrap_or(6)))
             }
+            // `{x:.5e}`, and `{v:.3E}` with its unit after it as `f` has.
+            (Some(letter @ ('e' | 'E')), _, Kind::Quantity(unit)) => {
+                let unit = self.string(unit);
+                let args = format!("double {}, i32 {}, i8 {}", val.code, precision.unwrap_or(6), letter as u32);
+                let number = self.call("ptr", "zeno_exponent", args);
+                let space = self.string(" ");
+                self.join(&[number, space, unit])
+            }
+            (Some(letter @ ('e' | 'E')), _, _) if is_number => {
+                let x = self.double(val);
+                self.call("ptr", "zeno_exponent", format!("double {x}, i32 {}, i8 {}", precision.unwrap_or(6), letter as u32))
+            }
             (None, None, _) | (Some('d'), None, Kind::Int | Kind::U64) => self.text(val, span)?,
             (Some(kind @ ('x' | 'X' | 'b')), None, Kind::U64) => {
                 self.call("ptr", "zeno_radix_u64", format!("i64 {}, i8 {}", val.code, kind as u32))
@@ -10639,12 +10663,16 @@ impl Emitter<'_> {
             }
             _ => return Err(bad()),
         };
+        // Numbers line up on the right by default, everything else on the left.
+        let lined = align.unwrap_or(if is_number { '>' } else { '<' });
+        if plus {
+            let args = format!("ptr {body}, i32 {width}, i8 {}, i1 {zero}", lined as u32);
+            return Ok(self.call("ptr", "zeno_plus", args));
+        }
         if width == 0 {
             return Ok(body);
         }
-        // Numbers line up on the right by default, everything else on the left.
-        let align = align.unwrap_or(if is_number { '>' } else { '<' });
-        let args = format!("ptr {body}, i32 {width}, i8 {}, i1 {}", align as u32, zero && is_number);
+        let args = format!("ptr {body}, i32 {width}, i8 {}, i1 {}", lined as u32, zero && is_number);
         Ok(self.call("ptr", "zeno_pad", args))
     }
 }
@@ -10855,6 +10883,25 @@ pub(crate) mod tests {
              print(9223372036854775807, -9223372036854775807 - 1)\n\
              print(abs(-5), abs(-2.5), min(3, 1, 2), max(3, 1, 2), min(2.5, 1.5), max(2.5, 1.5))\n\
              print(int(3.9), int(-3.9), int(\"42\"), float(3), float(\"2.5\"), int(7), int(1e30))\n",
+        );
+    }
+
+    #[test]
+    fn whether_a_float_is_a_number_matches() {
+        same_as_interpreter("finite", "import math\nlet inf = 1e308 * 10.0\nlet nan = inf - inf\nlet f: f32 = 1.5\n\
+             print(math.finite(0.0), math.finite(-1e308), math.finite(5e-324), math.finite(inf), math.finite(-inf), math.finite(nan))\n\
+             print(math.finite(0), math.finite(-9223372036854775807), math.finite(f), math.finite(float(\"nan\")), math.finite(float(\"1e999\")))\n");
+    }
+
+    #[test]
+    fn a_power_of_ten_and_a_sign_match() {
+        same_as_interpreter(
+            "exponents",
+            "let xs = [12.5, -0.0, 2.5, 9.9996, 5e-324, 1.7976931348623157e308, 0.1, -7834305395.862298]\n\
+             for x in xs {\n print(f\"{x:.5e}|{x:.0E}|{x:+e}|{x:+014.4e}|{x:<14.3e}|{x:+.2f}|{x:+}\")\n}\n\
+             let f: f32 = 2.5\nlet big: u64 = 18446744073709551615\n\
+             print(f\"{255:+}|{-255:+x}|{5:+08b}|{42:+06d}|{3:.1e}|{1.5 V:+.2e}|{250 ms:+.1f}|{f:08.2f}|{f:+.1e}|{big:+x}|{big:.3e}|\")\n\
+             let inf = 1e308 * 10.0\nlet nan = inf - inf\nprint(f\"{inf:+.2e}|{-inf:.1E}|{nan:+.2e}|{nan:+8.1f}|{inf:+08.1e}|\")\n",
         );
     }
 

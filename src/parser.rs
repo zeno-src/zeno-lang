@@ -744,6 +744,26 @@ impl Parser {
             TokenKind::True => literal(ExprKind::Bool(true)),
             TokenKind::False => literal(ExprKind::Bool(false)),
             TokenKind::None => literal(ExprKind::None),
+            // `case -101`: a number written out with a `-` in front of it,
+            // worked out as the same `-` in an expression is.
+            TokenKind::Minus => {
+                let number = self.span();
+                let kind = match self.advance() {
+                    TokenKind::Int(n) => ExprKind::Int(n),
+                    TokenKind::Float(x) => ExprKind::Float(x),
+                    other => {
+                        return Err(Error::new(
+                            format!(
+                                "expected a number after `-` in a `case`, as in `case -101`, found {}",
+                                other.describe()
+                            ),
+                            number,
+                        ))
+                    }
+                };
+                let operand = Box::new(Expr { kind, span: number });
+                literal(ExprKind::Unary { op: UnaryOp::Neg, operand })
+            }
             other => Err(Error::new(
                 format!("expected a pattern after `case`, found {}", other.describe()),
                 span,
@@ -2531,6 +2551,17 @@ mod tests {
         assert_eq!(error("f(1"), "expected `)`, found the end of the file");
         assert_eq!(error("let x = 1 let y = 2"), "expected the end of the line, found `let`");
         assert_eq!(error("if x\n{ }"), "expected `{`, found the end of the line");
+    }
+
+    #[test]
+    fn after_a_minus_in_a_case_comes_a_number() {
+        let case = |pattern: &str| error(&format!("match n {{\n    case {pattern} {{\n    }}\n}}"));
+        assert_eq!(case("-x"), "expected a number after `-` in a `case`, as in `case -101`, found the name `x`");
+        assert_eq!(case("--1"), "expected a number after `-` in a `case`, as in `case -101`, found `-`");
+        assert_eq!(case("-(1)"), "expected a number after `-` in a `case`, as in `case -101`, found `(`");
+        assert_eq!(case("-\"a\""), "expected a number after `-` in a `case`, as in `case -101`, found a string");
+        assert_eq!(case("-true"), "expected a number after `-` in a `case`, as in `case -101`, found `true`");
+        assert!(parse_source("match n {\n    case -101 {\n    }\n    case -1.5 {\n    }\n}").is_ok());
     }
 
     #[test]

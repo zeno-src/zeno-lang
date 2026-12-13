@@ -740,6 +740,58 @@ class Z {
     return (x.isNegative ? "-" : "") + digits;
   }
 
+  // `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+  // power with its sign and at least two digits. From the exact value of
+  // the float, a half rounding to the even digit, as `fixed` does.
+  static String exponent(double x, int places, String letter) {
+    if (x.isNaN) return "NaN";
+    if (x.isInfinite) return x > 0 ? "inf" : "-inf";
+    var digits = "0" * (places + 1);
+    var power = 0;
+    if (x != 0) {
+      // The float is exactly above / below.
+      final bits = bitsOf(x.abs());
+      var e = (bits >> 52) & 0x7ff;
+      var m = bits & 0xFFFFFFFFFFFFF;
+      if (e == 0) {
+        e = 1;
+      } else {
+        m |= 1 << 52;
+      }
+      e -= 1075;
+      var above = BigInt.from(m);
+      var below = BigInt.one;
+      if (e >= 0) {
+        above = above << e;
+      } else {
+        below = below << (-e);
+      }
+      final ten = BigInt.from(10);
+      // The power of ten: 10**power <= x < 10**(power + 1).
+      power = above.toString().length - below.toString().length;
+      if (power >= 0 ? above < below * ten.pow(power) : above * ten.pow(-power) < below) power -= 1;
+      // x times 10**(places - power) has places + 1 digits before its point.
+      var top = above;
+      var bottom = below;
+      if (places - power >= 0) {
+        top = top * ten.pow(places - power);
+      } else {
+        bottom = bottom * ten.pow(power - places);
+      }
+      var whole = top ~/ bottom;
+      final twice = (top - whole * bottom) << 1;
+      if (twice > bottom || (twice == bottom && whole.isOdd)) whole += BigInt.one;
+      digits = whole.toString();
+      if (digits.length > places + 1) {
+        digits = digits.substring(0, places + 1);
+        power += 1;
+      }
+    }
+    final shown = places > 0 ? digits.substring(0, 1) + "." + digits.substring(1) : digits;
+    final size = power.abs();
+    return (x.isNegative ? "-" : "") + shown + letter + (power < 0 ? "-" : "+") + (size < 10 ? "0" : "") + size.toString();
+  }
+
   // How Rust's `{:?}` shows a str: in quotes, with what cannot be seen escaped.
   static String quoted(String s) {
     final b = StringBuffer("\"");
@@ -2042,25 +2094,31 @@ class Z {
     fatal(typeName(receiver) + " has no method `" + name + "`", line);
   }
 
-  static final RegExp FORMAT = RegExp(r"^([<>^])?(0)?([0-9]*)(?:\.([0-9]*))?(.)?$", dotAll: true, unicode: true);
+  static final RegExp FORMAT = RegExp(r"^([<>^])?(\+)?(0)?([0-9]*)(?:\.([0-9]*))?(.)?$", dotAll: true, unicode: true);
 
-  // `{x:>8.2f}`: [<>^]? 0? width? (.precision)? kind?
+  // `{x:>8.2f}`: [<>^]? +? 0? width? (.precision)? kind?
   static Object? format(Object? v, String spec, int line) {
     if (spec.isEmpty) return show(v);
     final m = FORMAT.firstMatch(spec);
-    final last = m?.group(5);
+    final last = m?.group(6);
     if (m == null || (last != null && last.codeUnitAt(0) >= 0x30 && last.codeUnitAt(0) <= 0x39)) {
       fatal("`" + spec + "` is not a format Zeno understands", line);
     }
     final align = m.group(1);
-    final zero = m.group(2) != null;
-    final width = m.group(3)!.isEmpty ? 0 : int.parse(m.group(3)!);
-    final int? precision = m.group(4) == null ? null : (m.group(4)!.isEmpty ? 0 : int.parse(m.group(4)!));
-    final kind = m.group(5);
+    final plus = m.group(2) != null;
+    final zero = m.group(3) != null;
+    final width = m.group(4)!.isEmpty ? 0 : int.parse(m.group(4)!);
+    final int? precision = m.group(5) == null ? null : (m.group(5)!.isEmpty ? 0 : int.parse(m.group(5)!));
+    final kind = m.group(6);
     final places = precision ?? 6;
     String body;
     if ((kind == "f" || (kind == null && precision != null)) && v is ZQuantity) {
       body = fixed(v.v, places) + " " + v.unit;
+    } else if ((kind == "e" || kind == "E") && v is ZQuantity) {
+      body = exponent(v.v, places, kind!) + " " + v.unit;
+    } else if (kind == "e" || kind == "E") {
+      if (!isNumber(v)) wrongType(spec, "a number", v, line);
+      body = exponent(number(v), places, kind!);
     } else if (kind == "f" || (kind == null && precision != null && v is double)) {
       if (!isNumber(v)) wrongType(spec, "a number", v, line);
       body = fixed(number(v), places);
@@ -2083,10 +2141,14 @@ class Z {
     } else {
       fatal("`" + spec + "` is not a format Zeno understands", line);
     }
-    final padding = math.max(0, width - textLength(body));
     final numeric = isNumber(v) || v is ZQuantity;
+    if (plus) {
+      if (!numeric) wrongType(spec, "a number", v, line);
+      if (!body.startsWith("-") && !body.startsWith("NaN")) body = "+" + body;
+    }
+    final padding = math.max(0, width - textLength(body));
     if (zero && numeric) {
-      if (body.startsWith("-")) return "-" + "0" * padding + body.substring(1);
+      if (body.startsWith("-") || body.startsWith("+")) return body.substring(0, 1) + "0" * padding + body.substring(1);
       return "0" * padding + body;
     }
     final a = align ?? (numeric ? ">" : "<");
@@ -2546,6 +2608,7 @@ class Z {
     return ZQuantity(math.atan2(number(args[0]), number(args[1])), "rad");
   }
 
+  static Object? b_math_finite(List<Object?> args, int line) => oneNumber("finite", args, line).isFinite;
   static Object? b_math_exp(List<Object?> args, int line) => math.exp(oneNumber("exp", args, line));
 
   static Object? b_math_log(List<Object?> args, int line) => math.log(aboveZero("log", args, line));
@@ -3189,6 +3252,7 @@ class Z {
     "math.atan": b_math_atan,
     "math.atan2": b_math_atan2,
     "math.exp": b_math_exp,
+    "math.finite": b_math_finite,
     "math.log": b_math_log,
     "math.log2": b_math_log2,
     "math.log10": b_math_log10,

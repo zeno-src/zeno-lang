@@ -418,27 +418,7 @@ final class Z {
         if (is_nan($x)) return "NaN";
         if (is_infinite($x)) return $x > 0 ? "inf" : "-inf";
         $negative = self::isNegative($x);
-        $x = abs($x);
-        // x = mantissa * 2**exponent, exactly.
-        $bits = unpack("J", pack("E", $x))[1];
-        $exponent = ($bits >> 52) & 0x7ff;
-        $mantissa = $bits & 0xfffffffffffff;
-        if ($exponent === 0) $exponent = 1; else $mantissa |= 1 << 52;
-        $exponent -= 1075;
-        // Every float has an exact decimal text: the mantissa times 2
-        // to the exponent, or, below one, times 5 to it with the point
-        // moved that many places.
-        $pieces = [$mantissa % 1000000000, intdiv($mantissa, 1000000000)];
-        $after = 0;
-        if ($exponent >= 0) {
-            for ($n = $exponent; $n > 0; $n -= 20) $pieces = self::times($pieces, 1 << min($n, 20));
-        } else {
-            $after = -$exponent;
-            for ($n = $after; $n > 0; $n -= 8) $pieces = self::times($pieces, 5 ** min($n, 8));
-        }
-        $digits = "";
-        for ($i = count($pieces) - 1; $i >= 0; $i--) $digits .= str_pad((string)$pieces[$i], 9, "0", STR_PAD_LEFT);
-        $digits = ltrim($digits, "0");
+        [$digits, $after] = self::exact(abs($x));
         if (strlen($digits) <= $after) $digits = str_repeat("0", $after - strlen($digits) + 1) . $digits;
         $whole = substr($digits, 0, strlen($digits) - $after);
         $part = substr($digits, strlen($digits) - $after);
@@ -461,6 +441,64 @@ final class Z {
             }
         }
         return ($negative ? "-" : "") . $whole . ($places > 0 ? "." . $part : "");
+    }
+
+
+    // `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and
+    // the power with its sign and at least two digits, rounded from the
+    // exact decimal text of the float as `fixed` rounds it.
+    static function exponent(float $x, int $places, string $letter): string {
+        if (is_nan($x)) return "NaN";
+        if (is_infinite($x)) return $x > 0 ? "inf" : "-inf";
+        $negative = self::isNegative($x);
+        $kept = str_repeat("0", $places + 1);
+        $power = 0;
+        if ($x != 0.0) {
+            [$digits, $after] = self::exact(abs($x));
+            $power = strlen($digits) - $after - 1;
+            $kept = str_pad(substr($digits, 0, $places + 1), $places + 1, "0");
+            $rest = (string)substr($digits, $places + 1);
+            if ($rest !== "") {
+                $order = strcmp($rest, "5" . str_repeat("0", strlen($rest) - 1));
+                if ($order > 0 || ($order === 0 && ((int)$kept[$places]) % 2 === 1)) {
+                    $i = $places;
+                    while ($i >= 0 && $kept[$i] === "9") { $kept[$i] = "0"; $i--; }
+                    if ($i >= 0) {
+                        $kept[$i] = (string)((int)$kept[$i] + 1);
+                    } else {
+                        $kept = "1" . substr($kept, 0, $places);
+                        $power++;
+                    }
+                }
+            }
+        }
+        $shown = $places > 0 ? $kept[0] . "." . substr($kept, 1) : $kept;
+        return ($negative ? "-" : "") . $shown . $letter . ($power < 0 ? "-" : "+") . str_pad((string)abs($power), 2, "0", STR_PAD_LEFT);
+    }
+
+    // The exact decimal digits of a float above zero, with no 0 in front,
+    // and how many of them are after the point.
+    static function exact(float $x): array {
+        // x = mantissa * 2**exponent, exactly.
+        $bits = unpack("J", pack("E", $x))[1];
+        $exponent = ($bits >> 52) & 0x7ff;
+        $mantissa = $bits & 0xfffffffffffff;
+        if ($exponent === 0) $exponent = 1; else $mantissa |= 1 << 52;
+        $exponent -= 1075;
+        // Every float has an exact decimal text: the mantissa times 2
+        // to the exponent, or, below one, times 5 to it with the point
+        // moved that many places.
+        $pieces = [$mantissa % 1000000000, intdiv($mantissa, 1000000000)];
+        $after = 0;
+        if ($exponent >= 0) {
+            for ($n = $exponent; $n > 0; $n -= 20) $pieces = self::times($pieces, 1 << min($n, 20));
+        } else {
+            $after = -$exponent;
+            for ($n = $after; $n > 0; $n -= 8) $pieces = self::times($pieces, 5 ** min($n, 8));
+        }
+        $digits = "";
+        for ($i = count($pieces) - 1; $i >= 0; $i--) $digits .= str_pad((string)$pieces[$i], 9, "0", STR_PAD_LEFT);
+        return [ltrim($digits, "0"), $after];
     }
 
     // A str in quotes, with what cannot be seen escaped.
@@ -1549,14 +1587,20 @@ final class Z {
     static function format($v, string $spec, int $line): string {
         if ($spec === "") return self::show($v);
         $bad = static function () use ($spec, $line) { self::fatal("`" . $spec . "` is not a format Zeno understands", $line); };
-        if (preg_match('/^([<>^])?(0)?(\d*)(?:\.(\d*))?(.)?$/Du', $spec, $m, PREG_UNMATCHED_AS_NULL) !== 1) $bad();
-        $m = array_pad($m, 6, null);
-        $align = $m[1]; $zero = $m[2] !== null; $width = $m[3] !== null && $m[3] !== "" ? (int)$m[3] : 0;
-        $precision = $m[4] !== null ? (int)$m[4] : null;
-        $kind = $m[5];
+        if (preg_match('/^([<>^])?(\+)?(0)?(\d*)(?:\.(\d*))?(.)?$/Du', $spec, $m, PREG_UNMATCHED_AS_NULL) !== 1) $bad();
+        $m = array_pad($m, 7, null);
+        $align = $m[1]; $plus = $m[2] !== null; $zero = $m[3] !== null; $width = $m[4] !== null && $m[4] !== "" ? (int)$m[4] : 0;
+        $precision = $m[5] !== null ? (int)$m[5] : null;
+        $kind = $m[6];
         if ($kind !== null && strlen($kind) === 1 && $kind >= "0" && $kind <= "9") $bad();
         if (($kind === "f" || ($kind === null && $precision !== null)) && $v instanceof ZQuantity) {
             $body = self::fixed($v->v, $precision === null ? 6 : $precision) . " " . $v->unit;
+        } else if (($kind === "e" || $kind === "E") && $v instanceof ZQuantity) {
+            $body = self::exponent($v->v, $precision === null ? 6 : $precision, $kind) . " " . $v->unit;
+        } else if ($kind === "e" || $kind === "E") {
+            $x = self::number($v);
+            if ($x === null) self::wrongType($spec, "a number", $v, $line);
+            $body = self::exponent($x, $precision === null ? 6 : $precision, $kind);
         } else if ($kind === "f" || ($kind === null && $precision !== null && is_float($v))) {
             $x = self::number($v);
             if ($x === null) self::wrongType($spec, "a number", $v, $line);
@@ -1580,11 +1624,15 @@ final class Z {
         } else {
             $bad();
         }
+        $isNumber = self::number($v) !== null || $v instanceof ZQuantity;
+        if ($plus) {
+            if (!$isNumber) self::wrongType($spec, "a number", $v, $line);
+            if ($body[0] !== "-" && $body[0] !== "N") $body = "+" . $body;
+        }
         $padding = max(0, $width - self::strLen($body));
-        $isNumber = is_int($v) || is_float($v) || $v instanceof ZQuantity || $v instanceof ZU64;
         if ($zero && $isNumber) {
-            $negative = $body !== "" && $body[0] === "-";
-            return ($negative ? "-" : "") . str_repeat("0", $padding) . ($negative ? substr($body, 1) : $body);
+            $signed = $body !== "" && ($body[0] === "-" || $body[0] === "+");
+            return ($signed ? $body[0] : "") . str_repeat("0", $padding) . ($signed ? substr($body, 1) : $body);
         }
         switch ($align !== null ? $align : ($isNumber ? ">" : "<")) {
             case "<": return $body . str_repeat(" ", $padding);
@@ -1971,6 +2019,7 @@ final class Z {
         if ($x === null) self::wrongType("atan2", "two numbers", $args[1], $line);
         return new ZQuantity(atan2($y, $x), "rad");
     }
+    static function b_math_finite(array $args, int $line) { return is_finite(self::oneNumber("finite", $args, $line)); }
     static function b_math_exp(array $args, int $line) { return exp(self::oneNumber("exp", $args, $line)); }
     static function b_math_log(array $args, int $line) { return log(self::aboveZero("log", $args, $line)); }
     static function b_math_log2(array $args, int $line) { return log(self::aboveZero("log2", $args, $line), 2); }

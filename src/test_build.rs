@@ -910,6 +910,11 @@ test "a list of lists written out" {
                                       xs.extend(xs.slice(1, 3))\n    assert xs == [3, 4, 3, 4, 4, 3]\n}\n".to_string(),
                 "ZENO_LIST_LEND" => "test \"a part lent\" {\n    var xs = [1, 2, 3, 4]\n    xs.put(1, xs.slice(0, 2))\n    \
                                      assert xs == [1, 1, 2, 4]\n}\n".to_string(),
+                "ZENO_EXPONENT" => "test \"a power of ten\" {\n    let x = 12.5\n    assert f\"{x:.5e}\" == \"1.25000e+01\"\n    \
+                                    assert f\"{2.5:.0E}\" == \"2E+00\" and f\"{-1.5 V:.1e}\" == \"-1.5e+00 V\"\n    \
+                                    assert f\"{5e-324:.2e}\" == \"4.94e-324\" and f\"{9.9996:.3e}\" == \"1.000e+01\"\n}\n".to_string(),
+                "ZENO_PLUS" => "test \"a sign\" {\n    let n = 42\n    assert f\"{n:+05}\" == \"+0042\" and f\"{-n:+x}\" == \"-2a\"\n    \
+                                assert f\"{12.5:+.1f}\" == \"+12.5\" and f\"{0.5:+8.2f}\" == \"   +0.50\"\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

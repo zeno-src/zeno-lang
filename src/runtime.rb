@@ -456,6 +456,30 @@ module Z
       (negative?(x) ? "-" : "") + whole + (places > 0 ? "." + digits[digits.length - places, places] : "")
     end
 
+    # `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+    # power with its sign and at least two digits. From the exact value of
+    # the float, a half rounding to the even digit, as `fixed` does.
+    def exponent(x, places, letter)
+      return "NaN" if x.nan?
+      return x > 0 ? "inf" : "-inf" if x.infinite?
+      digits = "0" * (places + 1)
+      power = 0
+      size = x.abs.to_r
+      if size != 0
+        # 10**power <= size < 10**(power + 1)
+        power = size.numerator.to_s.length - size.denominator.to_s.length
+        power -= 1 if size < Rational(10)**power
+        whole = (size * Rational(10)**(places - power)).round(half: :even)
+        if whole >= 10**(places + 1)
+          whole /= 10
+          power += 1
+        end
+        digits = whole.to_s
+      end
+      shown = places > 0 ? digits[0] + "." + digits[1..] : digits
+      (negative?(x) ? "-" : "") + shown + letter + (power < 0 ? "-" : "+") + power.abs.to_s.rjust(2, "0")
+    end
+
     # A str in quotes, with what cannot be seen escaped.
     def quoted(s)
       escaped = s.gsub(/["\\\u0000-\u001f\u007f-\u009f]/) do |c|
@@ -1742,18 +1766,25 @@ module Z
     # The format after the colon of `{value:format}`.
     def formatted(v, spec, line)
       return show(v) if spec.empty?
-      m = /\A([<>^])?(0)?(\d*)(?:\.(\d*))?(.)?\z/.match(spec)
+      m = /\A([<>^])?(\+)?(0)?(\d*)(?:\.(\d*))?(.)?\z/.match(spec)
       bad = "`" + spec + "` is not a format Zeno understands"
       fatal(bad, line) if m.nil?
       align = m[1]
-      zero = !m[2].nil?
-      width = m[3].empty? ? 0 : m[3].to_i
-      precision = m[4]&.to_i
-      kind = m[5]
+      plus = !m[2].nil?
+      zero = !m[3].nil?
+      width = m[4].empty? ? 0 : m[4].to_i
+      precision = m[5]&.to_i
+      kind = m[6]
       fatal(bad, line) if kind && kind >= "0" && kind <= "9"
       body =
         if (kind == "f" || (kind.nil? && precision)) && v.is_a?(ZQuantity)
           fixed(v.v, precision || 6) + " " + v.unit
+        elsif %w[e E].include?(kind) && v.is_a?(ZQuantity)
+          exponent(v.v, precision || 6, kind) + " " + v.unit
+        elsif %w[e E].include?(kind)
+          x = number(v)
+          wrong_type(spec, "a number", v, line) if x.nil?
+          exponent(x, precision || 6, kind)
         elsif kind == "f" || (kind.nil? && precision && v.is_a?(Float))
           x = number(v)
           wrong_type(spec, "a number", v, line) if x.nil?
@@ -1773,11 +1804,15 @@ module Z
         else
           fatal(bad, line)
         end
+      is_number = !number(v).nil? || v.is_a?(ZQuantity)
+      if plus
+        wrong_type(spec, "a number", v, line) unless is_number
+        body = "+" + body unless body.start_with?("-") || body.start_with?("NaN")
+      end
       padding = [0, width - body.length].max
-      is_number = v.is_a?(Integer) || v.is_a?(Float) || v.is_a?(ZQuantity) || v.is_a?(ZU64)
       if zero && is_number
-        negative = body.start_with?("-")
-        return (negative ? "-" : "") + "0" * padding + (negative ? body[1..] : body)
+        signed = body.start_with?("-") || body.start_with?("+")
+        return (signed ? body[0] : "") + "0" * padding + (signed ? body[1..] : body)
       end
       case align || (is_number ? ">" : "<")
       when "<" then body + " " * padding
@@ -2366,6 +2401,10 @@ module Z
       wrong_type("atan2", "two numbers", args[0], line) if y.nil?
       wrong_type("atan2", "two numbers", args[1], line) if x.nil?
       ZQuantity.new(Math.atan2(y, x), "rad")
+    end
+
+    def b_math_finite(args, line)
+      one_number("finite", args, line).finite?
     end
 
     def b_math_exp(args, line)

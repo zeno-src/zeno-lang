@@ -3723,6 +3723,52 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
     }
 
     #[test]
+    fn a_power_of_ten_and_a_sign_in_a_format() {
+        // Decision 103.2: `e` and `E` from the float's exact value, a half
+        // to the even digit, the power with its sign and two digits at
+        // least; `+` before any number format, after the zeros' sign.
+        assert_eq!(
+            output("let x = 12.5\nprint(f\"{x:.5e}|{x:+.5E}|{x:e}|{2.5:.0e}|{9.9996:.3e}|{0.0:.2e}|{-0.0:+.1f}|{1e300:.1e}|{5e-324:.3e}\")"),
+            "1.25000e+01|+1.25000E+01|1.250000e+01|2e+00|1.000e+01|0.00e+00|-0.0|1.0e+300|4.941e-324\n"
+        );
+        assert_eq!(
+            output("print(f\"{255:+}|{255:+x}|{-255:+X}|{5:+08b}|{42:+06d}|{3:.1e}|{1.5 V:+.2e}|{250 ms:+.1f}|{0.5:<+8.2f}|\")"),
+            "+255|+ff|-FF|+0000101|+00042|3.0e+00|+1.50e+00 V|+250.0 ms|+0.50   |\n"
+        );
+        assert_eq!(
+            output("let inf = 1e308 * 10.0\nlet nan = inf - inf\nprint(f\"{inf:+.2e}|{-inf:.1E}|{nan:+.2e}|{nan:+8.1f}|\")"),
+            "+inf|-inf|NaN|     NaN|\n"
+        );
+        assert_eq!(error("print(f\"{'a':+}\")"), "`+` needs a number, but this is a str");
+        assert_eq!(error("print(f\"{'a':.2e}\")"), "`.2e` needs a number, but this is a str");
+        assert_eq!(error("print(f\"{1:+<5}\")"), "`+<5` is not a format Zeno understands");
+    }
+
+    #[test]
+    fn whether_a_float_is_a_number() {
+        // Decision 103.3.
+        assert_eq!(output("import math\nlet inf = 1e308 * 10.0\nlet nan = inf - inf\nlet f: f32 = 1.5\n\
+             print(math.finite(0.0), math.finite(-1e308), math.finite(5e-324), math.finite(inf), math.finite(-inf), math.finite(nan))\n\
+             print(math.finite(0), math.finite(-9223372036854775807), math.finite(f), math.finite(float(\"nan\")), math.finite(float(\"1e999\")))\n"), "true true true false false false\ntrue true true false false\n");
+        assert_eq!(error("import math\nprint(math.finite(\"1\"))"), "`finite` needs a number, but this is a str");
+    }
+
+    #[test]
+    fn a_negative_number_is_a_pattern() {
+        // Decision 103.1: a `-` and a number written out, by itself and
+        // inside a case of an enum.
+        let source = "enum Reading {\n    Value(int)\n    Missing\n}\n\
+                      function meaning(n: int) -> str {\n    match n {\n        case -101 {\n            return \"invalid\"\n        }\n        \
+                      case 101 {\n            return \"positive\"\n        }\n        case _ {\n            return \"other\"\n        }\n    }\n}\n\
+                      function size(x: float) -> str {\n    match x {\n        case -1.5 {\n            return \"minus\"\n        }\n        \
+                      case _ {\n            return \"other\"\n        }\n    }\n}\n\
+                      function read(r: Reading) -> str {\n    match r {\n        case Value(-1) {\n            return \"minus one\"\n        }\n        \
+                      case Value(n) {\n            return f\"{n}\"\n        }\n        case Missing {\n            return \"missing\"\n        }\n    }\n}\n\
+                      print(meaning(-101), meaning(101), meaning(-5), size(-1.5), size(1.5), read(Reading.Value(-1)), read(Reading.Value(1)))";
+        assert_eq!(output(source), "invalid positive other minus other minus one 1\n");
+    }
+
+    #[test]
     fn lists() {
         assert_eq!(output("let xs = [1, 2]\nxs.append(3)\nxs[0] = 9\nprint(xs, len(xs), xs.pop(), xs + [7], 2 in xs, 5 not in xs)"), "[9, 2] 3 3 [9, 2, 7] true true\n");
         assert_eq!(output("let a = [1]\nlet b = a\nb.append(2)\nprint(a)"), "[1, 2]\n");

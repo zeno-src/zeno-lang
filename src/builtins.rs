@@ -1906,6 +1906,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("log", Value::Builtin(Builtin { name: "log", call: log })),
                 ("log2", Value::Builtin(Builtin { name: "log2", call: log2 })),
                 ("log10", Value::Builtin(Builtin { name: "log10", call: log10 })),
+                ("finite", Value::Builtin(Builtin { name: "finite", call: finite })),
             ],
         ),
         "time" => (
@@ -2533,6 +2534,12 @@ fn atan2(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         (None, _) => wrong_type("atan2", "two numbers", &args[0], span),
         (_, None) => wrong_type("atan2", "two numbers", &args[1], span),
     }
+}
+
+/// `math.finite(x)`: false for inf, -inf and NaN, true for every other
+/// number (decision 103.3).
+fn finite(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    Ok(Value::Bool(one_number("finite", &args, span)?.is_finite()))
 }
 
 fn exp(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
@@ -3763,16 +3770,19 @@ fn element_method(machine: &mut dyn Machine, id: u32, name: &str, mut args: Vec<
 /// `{value:spec}`, and follows Python's layout:
 ///
 /// ```text
-/// [align][0][width][.precision][type]
+/// [align][+][0][width][.precision][type]
 ///
 /// align      <  left    >  right    ^  centre
+/// +          a `+` in front of a number that is not negative
 /// 0          pad numbers with zeros instead of spaces
 /// width      the least number of characters to fill
 /// precision  digits after the decimal point
-/// type       f  fixed decimals    d  int    x X  hex    b  binary
+/// type       f  fixed decimals    e E  with a power of ten
+///            d  int    x X  hex    b  binary
 /// ```
 ///
-/// So `{x:.2f}` is two decimals, `{n:5}` is width 5, `{reg:08b}` is a byte in binary.
+/// So `{x:.2f}` is two decimals, `{n:5}` is width 5, `{reg:08b}` is a byte
+/// in binary, and `{x:+.5E}` is `+1.25000E+01`.
 pub fn format(value: &Value, spec: Option<&str>, span: Span) -> Result<String> {
     let Some(spec) = spec else {
         return Ok(value.to_string());
@@ -3781,6 +3791,7 @@ pub fn format(value: &Value, spec: Option<&str>, span: Span) -> Result<String> {
     let mut rest = spec.chars().peekable();
 
     let align = rest.next_if(|c| matches!(c, '<' | '>' | '^'));
+    let plus = rest.next_if_eq(&'+').is_some();
     let zero = rest.next_if_eq(&'0').is_some();
     let mut width = 0;
     while let Some(digit) = rest.peek().and_then(|c| c.to_digit(10)) {
@@ -3802,14 +3813,21 @@ pub fn format(value: &Value, spec: Option<&str>, span: Span) -> Result<String> {
     }
 
     // A float type or a precision asks for fixed decimals.
-    let body = match (kind, precision, value) {
+    let mut body = match (kind, precision, value) {
         // `{angle:.1f}` is `30.5 deg`: the decimals are the number's,
         // and the unit follows it as it always does.
         (Some('f'), _, Value::Quantity(x, unit)) | (None, Some(_), Value::Quantity(x, unit)) => {
             format!("{x:.*} {unit}", precision.unwrap_or(6))
         }
+        (Some(letter @ ('e' | 'E')), _, Value::Quantity(x, unit)) => {
+            format!("{} {unit}", exponent(*x, precision.unwrap_or(6), letter))
+        }
         (Some('f'), _, _) | (None, Some(_), Value::Float(_)) => match value.number() {
             Some(x) => format!("{x:.*}", precision.unwrap_or(6)),
+            None => return wrong_type(spec, "a number", value, span),
+        },
+        (Some(letter @ ('e' | 'E')), _, _) => match value.number() {
+            Some(x) => exponent(x, precision.unwrap_or(6), letter),
             None => return wrong_type(spec, "a number", value, span),
         },
         (None, None, _) | (Some('d'), None, Value::Int(_) | Value::U64(_)) => value.to_string(),
@@ -3833,14 +3851,23 @@ pub fn format(value: &Value, spec: Option<&str>, span: Span) -> Result<String> {
         _ => return bad(),
     };
 
-    let padding = width.saturating_sub(body.chars().count());
     // A quantity is a number with its unit, and lines up as numbers do.
     let is_number = value.number().is_some() || matches!(value, Value::Quantity(..));
+    if plus {
+        if !is_number {
+            return wrong_type(spec, "a number", value, span);
+        }
+        // A number that is not negative, and not NaN, which has no sign.
+        if !body.starts_with('-') && !body.starts_with("NaN") {
+            body.insert(0, '+');
+        }
+    }
+    let padding = width.saturating_sub(body.chars().count());
     Ok(if zero && is_number {
-        // Zeros go between the sign and the digits: -0042.
-        let (sign, digits) = match body.strip_prefix('-') {
-            Some(digits) => ("-", digits),
-            None => ("", body.as_str()),
+        // Zeros go between the sign and the digits: -0042, +0042.
+        let (sign, digits) = match body.chars().next() {
+            Some(sign @ ('-' | '+')) => (sign.to_string(), &body[1..]),
+            _ => (String::new(), body.as_str()),
         };
         format!("{sign}{}{digits}", "0".repeat(padding))
     } else {
@@ -3854,4 +3881,23 @@ pub fn format(value: &Value, spec: Option<&str>, span: Span) -> Result<String> {
             }
         }
     })
+}
+
+/// `{x:.5e}`: one digit, the point, `precision` digits, then `e` (or
+/// `E`), the power's sign and at least two digits of it: `1.25000e+01`.
+/// The digits are rounded from the float's exact value, a half going to
+/// the even digit, as Rust's own `{:e}` does; only the power is written
+/// here. inf, -inf and NaN are as `{x:.2f}` writes them.
+pub fn exponent(x: f64, precision: usize, letter: char) -> String {
+    if x.is_nan() {
+        return "NaN".to_string();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    let text = format!("{x:.precision$e}");
+    let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+    let power: i32 = power.parse().unwrap_or(0);
+    let sign = if power < 0 { '-' } else { '+' };
+    format!("{digits}{letter}{sign}{:02}", power.unsigned_abs())
 }

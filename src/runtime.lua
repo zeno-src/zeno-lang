@@ -247,14 +247,9 @@ end
 
 local POWERS_OF_5 = {5, 25, 125, 625, 3125, 15625, 78125, 390625}
 
--- A float with a fixed number of decimals, as Rust's `{:.2}` writes it:
--- from the exact value of the float, a half rounding to the even digit.
-local function fixed(x, places)
-  if x ~= x then return "NaN" end
-  if x == INF then return "inf" end
-  if x == -INF then return "-inf" end
-  local negative = is_negative(x)
-  if negative then x = -x end
+-- The exact decimal digits of a float above zero, with no 0 in front,
+-- and how many of them are after the point.
+local function exact(x)
   -- x = mantissa * 2^exponent, exactly.
   local bits = string.unpack(">i8", string.pack(">d", x))
   local exponent = (bits >> 52) & 0x7ff
@@ -282,7 +277,18 @@ local function fixed(x, places)
   end
   local parts = {}
   for i = #pieces, 1, -1 do parts[#parts + 1] = fmt("%09d", pieces[i]) end
-  local digits = concat(parts):gsub("^0+", "")
+  return (concat(parts):gsub("^0+", "")), after
+end
+
+-- A float with a fixed number of decimals, as Rust's `{:.2}` writes it:
+-- from the exact value of the float, a half rounding to the even digit.
+local function fixed(x, places)
+  if x ~= x then return "NaN" end
+  if x == INF then return "inf" end
+  if x == -INF then return "-inf" end
+  local negative = is_negative(x)
+  if negative then x = -x end
+  local digits, after = exact(x)
   if #digits <= after then digits = rep("0", after - #digits + 1) .. digits end
   local whole = digits:sub(1, #digits - after)
   local part = digits:sub(#digits - after + 1)
@@ -307,6 +313,37 @@ local function fixed(x, places)
     end
   end
   return (negative and "-" or "") .. whole .. (places > 0 and ("." .. part) or "")
+end
+
+-- `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+-- power with its sign and at least two digits, rounded from the exact
+-- decimal text of the float as `fixed` rounds it.
+local function exponent(x, places, letter)
+  if x ~= x then return "NaN" end
+  if x == INF then return "inf" end
+  if x == -INF then return "-inf" end
+  local negative = is_negative(x)
+  if negative then x = -x end
+  local kept, power = rep("0", places + 1), 0
+  if x ~= 0 then
+    local digits, after = exact(x)
+    power = #digits - after - 1
+    kept = digits:sub(1, places + 1)
+    kept = kept .. rep("0", places + 1 - #kept)
+    local rest = digits:sub(places + 2)
+    local half = "5" .. rep("0", #rest - 1)
+    if rest ~= "" and (rest > half or (rest == half and tonumber(kept:sub(-1)) % 2 == 1)) then
+      local head, nines = kept:match("^(.-)(9*)$")
+      if head == "" then
+        kept = "1" .. rep("0", places)
+        power = power + 1
+      else
+        kept = head:sub(1, -2) .. string.char(head:byte(-1) + 1) .. rep("0", #nines)
+      end
+    end
+  end
+  local shown = places > 0 and (kept:sub(1, 1) .. "." .. kept:sub(2)) or kept
+  return (negative and "-" or "") .. shown .. letter .. (power < 0 and "-" or "+") .. fmt("%02d", power < 0 and -power or power)
 end
 
 local ESCAPES = {['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t", ["\0"] = "\\0"}
@@ -1749,6 +1786,8 @@ function Z.format(v, spec, line)
   local at = 1
   local align = spec:match("^[<>^]")
   if align then at = 2 end
+  local plus = spec:sub(at, at) == "+"
+  if plus then at = at + 1 end
   local zero = spec:sub(at, at) == "0"
   if zero then at = at + 1 end
   local width = spec:match("^%d*", at)
@@ -1770,6 +1809,12 @@ function Z.format(v, spec, line)
   local whole_kind = kind == "d" or kind == "x" or kind == "X" or kind == "b"
   if (kind == "f" or (kind == nil and precision ~= nil)) and is(v, Quantity) then
     body = fixed(v.v, precision or 6) .. " " .. v.unit
+  elseif (kind == "e" or kind == "E") and is(v, Quantity) then
+    body = exponent(v.v, precision or 6, kind) .. " " .. v.unit
+  elseif kind == "e" or kind == "E" then
+    local x = number(v)
+    if x == nil then wrong_type(spec, "a number", v, line) end
+    body = exponent(x, precision or 6, kind)
   elseif kind == "f" or (kind == nil and precision ~= nil and is_float(v)) then
     local x = number(v)
     if x == nil then wrong_type(spec, "a number", v, line) end
@@ -1810,11 +1855,16 @@ function Z.format(v, spec, line)
   else
     bad()
   end
+  local is_number = number(v) ~= nil or is(v, Quantity)
+  if plus then
+    if not is_number then wrong_type(spec, "a number", v, line) end
+    if body:sub(1, 1) ~= "-" and body:sub(1, 3) ~= "NaN" then body = "+" .. body end
+  end
   local padding = math.max(0, width - str_len(body))
-  local is_number = mtype(v) ~= nil or is(v, Quantity) or is(v, U64)
   if zero and is_number then
-    local negative = body:sub(1, 1) == "-"
-    return (negative and "-" or "") .. rep("0", padding) .. (negative and body:sub(2) or body)
+    local sign = body:sub(1, 1)
+    local signed = sign == "-" or sign == "+"
+    return (signed and sign or "") .. rep("0", padding) .. (signed and body:sub(2) or body)
   end
   local side = align or (is_number and ">" or "<")
   if side == "<" then return body .. rep(" ", padding) end
@@ -2348,6 +2398,10 @@ function Z.b_math_atan2(args, line)
   if y == nil then wrong_type("atan2", "two numbers", args[1], line) end
   if x == nil then wrong_type("atan2", "two numbers", args[2], line) end
   return quantity(math.atan(y, x), "rad")
+end
+function Z.b_math_finite(args, line)
+  local x = one_number("finite", args, line)
+  return x == x and x ~= INF and x ~= -INF
 end
 function Z.b_math_exp(args, line) return math.exp(one_number("exp", args, line)) end
 function Z.b_math_log(args, line) return math.log(above_zero("log", args, line)) end

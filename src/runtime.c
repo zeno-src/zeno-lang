@@ -2636,6 +2636,118 @@ static const char *zeno_pad(const char *body, int width, char align, bool zeros)
     *o = '\0';
     return out;
 }
+#ifdef ZENO_EXPONENT
+
+/* `{x:.5e}`: one digit, the point, `precision` digits, then `e` (or `E`),
+ * the power's sign and at least two digits of it: 1.25000e+01. The
+ * digits are rounded from the float's exact value, worked out as
+ * `zeno_fixed` works it out, and a float exactly between two goes to the
+ * even digit: 2.5 is `2e+00`. inf, -inf and NaN are as `zeno_fixed`
+ * writes them. */
+static const char *zeno_exponent(double x, int precision, char letter) {
+    if (x != x) return "NaN";
+    if (x == INFINITY) return "inf";
+    if (x == -INFINITY) return "-inf";
+    uint64_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    uint64_t mantissa = bits & ((UINT64_C(1) << 52) - 1);
+    int field = (int)(bits >> 52) & 0x7FF;
+    int exponent = field == 0 ? -1074 : field - 1075;
+    if (field != 0) mantissa |= UINT64_C(1) << 52;
+
+    /* The float is mantissa * 2^exponent: a whole number, and after it
+     * `part / 2^under`, which is below 1. */
+    uint32_t whole[ZENO_DIGIT_WORDS], part[ZENO_DIGIT_WORDS];
+    int wn, pn = 0, under = 0;
+    if (exponent >= 0) {
+        wn = zeno_big_shift(whole, zeno_big_set(whole, mantissa), exponent);
+    } else {
+        under = -exponent;
+        wn = zeno_big_set(whole, under < 64 ? mantissa >> under : 0);
+        pn = zeno_big_set(part, under < 64 ? mantissa & ((UINT64_C(1) << under) - 1) : mantissa);
+    }
+
+    /* The digits of the whole number, from the right, nine at a time. */
+    char lead[320];
+    char *first = lead + sizeof lead;
+    while (wn > 0) {
+        uint32_t nine = zeno_big_divide(whole, &wn, 1000000000u);
+        for (int i = 0; i < 9 && (wn > 0 || nine != 0); i++) {
+            *--first = (char)('0' + nine % 10);
+            nine /= 10;
+        }
+    }
+    int leading = (int)(lead + sizeof lead - first), at = 0;
+
+    /* Below 1, each 0 after the point makes the power one less, and the
+     * first digit that is not 0 begins the number. 0 is 0e+00. */
+    int power = leading - 1, digit = 0;
+    if (leading == 0 && pn == 0) power = 0;
+    while (leading == 0 && pn != 0 && digit == 0) {
+        pn = zeno_big_times(part, pn, 10);
+        digit = (int)zeno_big_take(part, &pn, under);
+        if (digit == 0) power--;
+    }
+
+    /* precision + 1 digits, and one more that says which way they go. */
+    char *text = zeno_alloc_text((size_t)precision + 10);
+    char *o = text + 2;
+    for (int i = 0; i <= precision + 1; i++) {
+        if (at < leading) {
+            digit = first[at++] - '0';
+        } else if (i > 0 || leading > 0) {
+            /* Ten times what is left: its whole part is the next digit. */
+            pn = zeno_big_times(part, pn, 10);
+            digit = (int)zeno_big_take(part, &pn, under);
+        }
+        *o++ = (char)('0' + digit);
+    }
+    int next = *--o - '0';
+
+    /* Up when what follows is over half, and to the even digit when it is
+     * exactly half: the digit after is 5 and nothing but 0 comes after it. */
+    bool more = pn != 0;
+    for (; !more && at < leading; at++) more = first[at] != '0';
+    if (next > 5 || (next == 5 && (more || ((o[-1] - '0') & 1) != 0))) {
+        char *p = o - 1;
+        for (; p >= text + 2 && *p == '9'; p--) *p = '0';
+        if (p >= text + 2) {
+            (*p)++;
+        } else {
+            /* 9.99 went up to 10.0: it is 1.00, and the power one more. */
+            text[2] = '1';
+            power++;
+        }
+    }
+
+    /* The first digit moves one to the left, and the point takes its
+     * place; with no digits after it there is no point. */
+    char *start = text + 1;
+    start[0] = start[1];
+    start[1] = '.';
+    if (precision == 0) o--;
+    *o++ = letter;
+    *o++ = power < 0 ? '-' : '+';
+    int size = power < 0 ? -power : power;
+    if (size >= 100) *o++ = (char)('0' + size / 100);
+    *o++ = (char)('0' + size / 10 % 10);
+    *o++ = (char)('0' + size % 10);
+    *o = '\0';
+    if ((bits >> 63) != 0) *--start = '-';
+    return start;
+}
+#endif /* ZENO_EXPONENT */
+#ifdef ZENO_PLUS
+
+/* `{x:+.2f}`, `{n:+05d}`: a `+` in front of a number that is not
+ * negative, then padded as `zeno_pad` pads. A NaN has no sign, and
+ * zeros go between the sign and the digits: +0042. */
+static const char *zeno_plus(const char *body, int width, char align, bool zeros) {
+    if (*body == '-' || *body == 'N') return zeno_pad(body, width, align, zeros);
+    if (zeros) return zeno_join(2, "+", zeno_pad(body, width - 1, align, true));
+    return zeno_pad(zeno_join(2, "+", body), width, align, false);
+}
+#endif /* ZENO_PLUS */
 
 /* ----------------------------------------------------------------- Built-ins */
 

@@ -258,6 +258,47 @@ const Z = (function () {
     return (negative ? "-" : "") + digits;
   }
 
+  // `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+  // power with its sign and at least two digits. From the exact value of
+  // the float, a half rounding to the even digit, as `fixed` does.
+  function exponent(x, places, letter) {
+    if (Number.isNaN(x)) return "NaN";
+    if (!Number.isFinite(x)) return x > 0 ? "inf" : "-inf";
+    const negative = x < 0 || Object.is(x, -0);
+    x = Math.abs(x);
+    let digits = "0".repeat(places + 1);
+    let power = 0;
+    if (x !== 0) {
+      // x = num / den, exactly.
+      const view = new DataView(new ArrayBuffer(8));
+      view.setFloat64(0, x);
+      const bits = view.getBigUint64(0);
+      let exponent = Number((bits >> 52n) & 0x7ffn);
+      let num = bits & 0xfffffffffffffn;
+      if (exponent === 0) exponent = 1; else num |= 1n << 52n;
+      exponent -= 1075;
+      let den = 1n;
+      if (exponent >= 0) num <<= BigInt(exponent); else den <<= BigInt(-exponent);
+      // The power of ten: 10**power <= x < 10**(power + 1).
+      power = num.toString().length - den.toString().length;
+      if (power >= 0 ? num < den * 10n ** BigInt(power) : num * 10n ** BigInt(-power) < den) power -= 1;
+      // x times 10**(places - power) has places + 1 digits before its point.
+      let top = num, bottom = den;
+      if (places - power >= 0) top *= 10n ** BigInt(places - power); else bottom *= 10n ** BigInt(power - places);
+      let whole = top / bottom;
+      const rest = top - whole * bottom;
+      if (rest * 2n > bottom || (rest * 2n === bottom && whole % 2n === 1n)) whole += 1n;
+      digits = whole.toString();
+      if (digits.length > places + 1) {
+        digits = digits.slice(0, places + 1);
+        power += 1;
+      }
+    }
+    const shown = places > 0 ? digits[0] + "." + digits.slice(1) : digits;
+    const size = Math.abs(power);
+    return (negative ? "-" : "") + shown + letter + (power < 0 ? "-" : "+") + (size < 10 ? "0" : "") + size;
+  }
+
   // How Rust's `{:?}` shows a str: in quotes, with what cannot be seen escaped.
   function quoted(s) {
     let out = '"';
@@ -1312,15 +1353,21 @@ const Z = (function () {
   function format(v, spec, line) {
     if (spec === "") return show(v);
     const bad = () => fatal("`" + spec + "` is not a format Zeno understands", line);
-    const m = /^([<>^])?(0)?(\d*)(?:\.(\d*))?(.)?$/.exec(spec);
+    const m = /^([<>^])?(\+)?(0)?(\d*)(?:\.(\d*))?(.)?$/.exec(spec);
     if (!m) bad();
-    const align = m[1], zero = m[2] !== undefined, width = m[3] ? Number(m[3]) : 0;
-    const precision = m[4] !== undefined ? Number(m[4] || 0) : null;
-    const kind = m[5];
+    const align = m[1], plus = m[2] !== undefined, zero = m[3] !== undefined, width = m[4] ? Number(m[4]) : 0;
+    const precision = m[5] !== undefined ? Number(m[5] || 0) : null;
+    const kind = m[6];
     if (kind !== undefined && /\d/.test(kind)) bad();
     let body;
     if ((kind === "f" || (kind === undefined && precision !== null)) && v instanceof Quantity) {
       body = fixed(v.v, precision === null ? 6 : precision) + " " + v.unit;
+    } else if ((kind === "e" || kind === "E") && v instanceof Quantity) {
+      body = exponent(v.v, precision === null ? 6 : precision, kind) + " " + v.unit;
+    } else if (kind === "e" || kind === "E") {
+      const x = number(v);
+      if (x === null) wrongType(spec, "a number", v, line);
+      body = exponent(x, precision === null ? 6 : precision, kind);
     } else if (kind === "f" || (kind === undefined && precision !== null && v instanceof Float)) {
       const x = number(v);
       if (x === null) wrongType(spec, "a number", v, line);
@@ -1341,11 +1388,15 @@ const Z = (function () {
     } else {
       bad();
     }
-    const padding = Math.max(0, width - strLen(body));
     const isNumber = number(v) !== null || v instanceof Quantity;
+    if (plus) {
+      if (!isNumber) wrongType(spec, "a number", v, line);
+      if (!body.startsWith("-") && !body.startsWith("NaN")) body = "+" + body;
+    }
+    const padding = Math.max(0, width - strLen(body));
     if (zero && isNumber) {
-      const negative = body.startsWith("-");
-      return (negative ? "-" : "") + "0".repeat(padding) + (negative ? body.slice(1) : body);
+      const signed = body.startsWith("-") || body.startsWith("+");
+      return (signed ? body[0] : "") + "0".repeat(padding) + (signed ? body.slice(1) : body);
     }
     switch (align || (isNumber ? ">" : "<")) {
       case "<": return body + " ".repeat(padding);
@@ -1927,6 +1978,7 @@ const Z = (function () {
       if (x === null) wrongType("atan2", "two numbers", args[1], line);
       return new Quantity(Math.atan2(y, x), "rad");
     },
+    "math.finite"(args, line) { return Number.isFinite(oneNumber("finite", args, line)); },
     "math.exp"(args, line) { return float(Math.exp(oneNumber("exp", args, line))); },
     "math.log"(args, line) { return float(Math.log(aboveZero("log", args, line))); },
     "math.log2"(args, line) { return float(Math.log2(aboveZero("log2", args, line))); },

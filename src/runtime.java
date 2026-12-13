@@ -500,6 +500,25 @@ final class Z {
         return s;
     }
 
+    // `{x:.5e}`: one digit, the point, `places` digits, `e` or `E`, and the
+    // power with its sign and at least two digits. From the exact value of
+    // the float, a half rounding to the even digit.
+    static String exponent(double x, int places, String letter) {
+        if (Double.isNaN(x)) return "NaN";
+        if (Double.isInfinite(x)) return x > 0 ? "inf" : "-inf";
+        String digits = "0".repeat(places + 1);
+        int power = 0;
+        if (x != 0) {
+            var kept = new java.math.BigDecimal(Math.abs(x)).round(new java.math.MathContext(places + 1, java.math.RoundingMode.HALF_EVEN));
+            digits = kept.unscaledValue().toString();
+            power = digits.length() - 1 - kept.scale();
+            digits = (digits + "0".repeat(places + 1)).substring(0, places + 1);
+        }
+        String shown = places > 0 ? digits.charAt(0) + "." + digits.substring(1) : digits;
+        boolean negative = x < 0 || (x == 0 && 1 / x < 0);
+        return (negative ? "-" : "") + shown + letter + (power < 0 ? "-" : "+") + (Math.abs(power) < 10 ? "0" : "") + Math.abs(power);
+    }
+
     // How Rust's `{:?}` shows a str: in quotes, with what cannot be seen escaped.
     static String quoted(String s) {
         StringBuilder b = new StringBuilder("\"");
@@ -1764,24 +1783,30 @@ final class Z {
         throw fatal(typeName(receiver) + " has no method `" + name + "`", line);
     }
 
-    static final java.util.regex.Pattern FORMAT = java.util.regex.Pattern.compile("([<>^])?(0)?(\\d*)(?:\\.(\\d*))?(.)?", java.util.regex.Pattern.DOTALL);
+    static final java.util.regex.Pattern FORMAT = java.util.regex.Pattern.compile("([<>^])?(\\+)?(0)?(\\d*)(?:\\.(\\d*))?(.)?", java.util.regex.Pattern.DOTALL);
 
-    // `{x:>8.2f}`: [<>^]? 0? width? (.precision)? kind?
+    // `{x:>8.2f}`: [<>^]? +? 0? width? (.precision)? kind?
     static Object format(Object v, String spec, int line) {
         if (spec.isEmpty()) return show(v);
         var m = FORMAT.matcher(spec);
-        if (!m.matches() || (m.group(5) != null && Character.isDigit(m.group(5).charAt(0)))) {
+        if (!m.matches() || (m.group(6) != null && Character.isDigit(m.group(6).charAt(0)))) {
             throw fatal("`" + spec + "` is not a format Zeno understands", line);
         }
         String align = m.group(1);
-        boolean zero = m.group(2) != null;
-        int width = m.group(3).isEmpty() ? 0 : Integer.parseInt(m.group(3));
-        Integer precision = m.group(4) == null ? null : (m.group(4).isEmpty() ? 0 : Integer.parseInt(m.group(4)));
-        String kind = m.group(5);
+        boolean plus = m.group(2) != null;
+        boolean zero = m.group(3) != null;
+        int width = m.group(4).isEmpty() ? 0 : Integer.parseInt(m.group(4));
+        Integer precision = m.group(5) == null ? null : (m.group(5).isEmpty() ? 0 : Integer.parseInt(m.group(5)));
+        String kind = m.group(6);
         int places = precision == null ? 6 : precision;
         String body;
         if (("f".equals(kind) || (kind == null && precision != null)) && v instanceof Quantity q) {
             body = fixed(q.v, places) + " " + q.unit;
+        } else if (("e".equals(kind) || "E".equals(kind)) && v instanceof Quantity q) {
+            body = exponent(q.v, places, kind) + " " + q.unit;
+        } else if ("e".equals(kind) || "E".equals(kind)) {
+            if (!isNumber(v)) throw wrongType(spec, "a number", v, line);
+            body = exponent(number(v), places, kind);
         } else if ("f".equals(kind) || (kind == null && precision != null && v instanceof Double)) {
             if (!isNumber(v)) throw wrongType(spec, "a number", v, line);
             body = fixed(number(v), places);
@@ -1800,10 +1825,14 @@ final class Z {
         } else {
             throw fatal("`" + spec + "` is not a format Zeno understands", line);
         }
-        int padding = Math.max(0, width - textLength(body));
         boolean isNumber = isNumber(v) || v instanceof Quantity;
+        if (plus) {
+            if (!isNumber) throw wrongType(spec, "a number", v, line);
+            if (!body.startsWith("-") && !body.startsWith("NaN")) body = "+" + body;
+        }
+        int padding = Math.max(0, width - textLength(body));
         if (zero && isNumber) {
-            if (body.startsWith("-")) return "-" + "0".repeat(padding) + body.substring(1);
+            if (body.startsWith("-") || body.startsWith("+")) return body.charAt(0) + "0".repeat(padding) + body.substring(1);
             return "0".repeat(padding) + body;
         }
         String a = align != null ? align : (isNumber ? ">" : "<");
@@ -2334,6 +2363,7 @@ final class Z {
         return new Quantity(Math.atan2(number(args[0]), number(args[1])), "rad");
     }
 
+    static Object b_math_finite(Object[] args, int line) { return Double.isFinite(oneNumber("finite", args, line)); }
     static Object b_math_exp(Object[] args, int line) { return Math.exp(oneNumber("exp", args, line)); }
 
     static Object b_math_log(Object[] args, int line) { return Math.log(aboveZero("log", args, line)); }
@@ -2956,6 +2986,7 @@ final class Z {
         BUILTINS.put("math.atan", Z::b_math_atan);
         BUILTINS.put("math.atan2", Z::b_math_atan2);
         BUILTINS.put("math.exp", Z::b_math_exp);
+        BUILTINS.put("math.finite", Z::b_math_finite);
         BUILTINS.put("math.log", Z::b_math_log);
         BUILTINS.put("math.log2", Z::b_math_log2);
         BUILTINS.put("math.log10", Z::b_math_log10);

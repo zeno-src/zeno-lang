@@ -149,6 +149,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_LIST_EXTEND", "zeno_list_extend"),
     ("ZENO_BYTES_LEND", "zeno_bytes_lend"),
     ("ZENO_LIST_LEND", "zeno_list_lend"),
+    ("ZENO_EXPONENT", "zeno_exponent"),
+    ("ZENO_PLUS", "zeno_plus"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -8424,10 +8426,13 @@ impl Emitter<'_> {
                 Some(scale) => scaled(&x.code, scale),
                 None => return Err(cannot(format!("`{name}` of a quantity in {unit}"), span)),
             },
+            // Every int is a number: what it is still runs.
+            Kind::Int if name == "finite" => return Ok(Val::from(format!("((void)({}), true)", x.code), Kind::Bool, &[x])),
             Kind::Int | Kind::Float => x.double(),
             _ => return Err(cannot(format!("`{name}` called this way"), span)),
         };
         Ok(match name {
+            "finite" => Val::from(format!("(isfinite({d}) != 0)"), Kind::Bool, &[x]),
             "sqrt" if self.minimal => Val::from(format!("sqrt({d})"), Kind::Float, &[x]),
             "sqrt" => Val::from(format!("zeno_sqrt({d}, {})", self.at(span)), Kind::Float, &[x]).failing_if(!self.minimal),
             "floor" => Val::from(format!("zeno_whole(floor({d}))"), Kind::Int, &[x]),
@@ -8642,6 +8647,18 @@ impl Emitter<'_> {
             }
         }
         Ok(vals)
+    }
+
+    /// `formatted`, and the pieces of the runtime the text it gives calls.
+    fn formatted(&mut self, val: &Val, spec: &str, plain: String, span: Span) -> Result<String, Error> {
+        let code = formatted(val, spec, plain, span)?;
+        if code.contains("zeno_exponent(") {
+            self.uses_piece("ZENO_EXPONENT");
+        }
+        if code.contains("zeno_plus(") {
+            self.uses_piece("ZENO_PLUS");
+        }
+        Ok(code)
     }
 
     fn uses_piece(&mut self, piece: &'static str) {
@@ -10041,7 +10058,7 @@ impl Emitter<'_> {
                             false => {
                                 let plain = self.text(&val, span)?;
                                 let code = match format {
-                                    Some(spec) => formatted(&val, spec, plain, span)?,
+                                    Some(spec) => self.formatted(&val, spec, plain, span)?,
                                     None => plain,
                                 };
                                 let mut piece = Val::from(code, Kind::Str, &[&val]);
@@ -10473,7 +10490,7 @@ impl Emitter<'_> {
                     let val = self.expr(value)?;
                     let plain = self.text(&val, span)?;
                     let code = match format {
-                        Some(spec) => formatted(&val, spec, plain, span)?,
+                        Some(spec) => self.formatted(&val, spec, plain, span)?,
                         None => plain,
                     };
                     let mut piece = Val::from(code, Kind::Str, &[&val]);
@@ -11145,13 +11162,15 @@ fn comparison(op: BinaryOp, left: &Val, right: &Val, span: Span) -> Result<Strin
 pub struct Format {
     /// `<`, `>` or `^`, if one was written.
     pub align: Option<char>,
+    /// A `+` in front of a number that is not negative.
+    pub plus: bool,
     /// Fill with zeros instead of spaces.
     pub zero: bool,
     /// How wide to make it. 0 means as wide as it is.
     pub width: usize,
     /// The digits after the `.`, if any.
     pub precision: Option<usize>,
-    /// The letter at the end: `f`, `d`, `x`, `X` or `b`.
+    /// The letter at the end: `f`, `e`, `E`, `d`, `x`, `X` or `b`.
     pub kind: Option<char>,
 }
 
@@ -11165,6 +11184,7 @@ pub fn read_format(spec: &str) -> Option<Format> {
     let mut rest = spec.chars().peekable();
 
     let align = rest.next_if(|c| matches!(c, '<' | '>' | '^'));
+    let plus = rest.next_if_eq(&'+').is_some();
     let zero = rest.next_if_eq(&'0').is_some();
     let mut width = 0;
     while let Some(digit) = rest.peek().and_then(|c| c.to_digit(10)) {
@@ -11184,7 +11204,7 @@ pub fn read_format(spec: &str) -> Option<Format> {
     if rest.next().is_some() {
         return None;
     }
-    Some(Format { align, zero, width, precision, kind })
+    Some(Format { align, plus, zero, width, precision, kind })
 }
 
 /// A statement of a minimal build as a person would write it:
@@ -11270,7 +11290,12 @@ fn printf_of(val: &Val, spec: Option<&str>) -> Option<(String, Option<String>)> 
             _ => return None,
         });
     };
-    let Format { align, zero, width, precision, kind } = read_format(spec)?;
+    let Format { align, plus, zero, width, precision, kind } = read_format(spec)?;
+    // A `+` on a float, a u64 or in hex or binary is the runtime's to
+    // write: C writes `+nan`, and has no `+` for what has no sign.
+    if plus && !matches!((kind, precision, &val.kind), (None | Some('d'), None, Kind::Int)) {
+        return None;
+    }
     // `{n:5}` is `%5lld`, `{n:<5}` is `%-5lld`, `{n:05}` is `%05lld`.
     let wide = |zeros: bool| match (width, align, zero) {
         (0, _, _) => Some(String::new()),
@@ -11287,7 +11312,14 @@ fn printf_of(val: &Val, spec: Option<&str>) -> Option<(String, Option<String>)> 
         (Some('f'), _, Kind::Int | Kind::Float) | (None, Some(_), Kind::Float) => {
             Some((format!("%{}.{decimals}f", wide(false)?), Some(val.double())))
         }
-        (None | Some('d'), None, Kind::Int) => Some((format!("%{}lld", wide(true)?), whole())),
+        (None | Some('d'), None, Kind::Int) => Some((format!("%{}{}lld", if plus { "+" } else { "" }, wide(true)?), whole())),
+        // `{x:.5e}` is written by `printf`, as `{x:.5f}` is.
+        (Some(letter @ ('e' | 'E')), _, Kind::Quantity(unit)) if width == 0 => {
+            Some((format!("%.{decimals}{letter} {}", unit_of(unit)), Some(val.code.clone())))
+        }
+        (Some(letter @ ('e' | 'E')), _, Kind::Int | Kind::Float | Kind::U64) => {
+            Some((format!("%{}.{decimals}{letter}", wide(false)?), Some(val.double())))
+        }
         (Some('f'), _, Kind::U64) => Some((format!("%{}.{decimals}f", wide(false)?), Some(val.double()))),
         // A u64 has no sign, so C's own `%llx` writes it as Zeno does.
         (None | Some('d' | 'x' | 'X'), None, Kind::U64) => {
@@ -11316,10 +11348,13 @@ fn formatted(val: &Val, spec: &str, plain: String, span: Span) -> Result<String,
         return formatted(&wide, spec, plain, span);
     }
     let bad = || Error::new(format!("`{spec}` is not a format Zeno understands"), span);
-    let Format { align, zero, width, precision, kind } = read_format(spec).ok_or_else(bad)?;
+    let Format { align, plus, zero, width, precision, kind } = read_format(spec).ok_or_else(bad)?;
 
     // A quantity is a number with its unit, and lines up as numbers do.
     let is_number = val.is_number() || matches!(val.kind, Kind::Quantity(_) | Kind::U64);
+    if plus && !is_number {
+        return Err(bad());
+    }
     let body = match (kind, precision, &val.kind) {
         // `{angle:.1f}` is `30.5 deg`: the decimals are the number's,
         // and the unit follows it as it always does.
@@ -11329,17 +11364,27 @@ fn formatted(val: &Val, spec: &str, plain: String, span: Span) -> Result<String,
         (Some('f'), _, _) | (None, Some(_), Kind::Float) if is_number => {
             format!("zeno_fixed({}, {})", val.double(), precision.unwrap_or(6))
         }
+        // `{x:.5e}`, `{v:.3E}` with a unit after it as `f` has.
+        (Some(letter @ ('e' | 'E')), _, Kind::Quantity(unit)) => {
+            format!("zeno_join(3, zeno_exponent({}, {}, '{letter}'), \" \", {})", val.code, precision.unwrap_or(6), c_string(unit))
+        }
+        (Some(letter @ ('e' | 'E')), _, _) if is_number => {
+            format!("zeno_exponent({}, {}, '{letter}')", val.double(), precision.unwrap_or(6))
+        }
         (None, None, _) | (Some('d'), None, Kind::Int | Kind::U64) => plain,
         (Some(kind @ ('x' | 'X' | 'b')), None, Kind::Int) => format!("zeno_radix({}, '{kind}')", val.code),
         (Some(kind @ ('x' | 'X' | 'b')), None, Kind::U64) => format!("zeno_radix_u64({}, '{kind}')", val.code),
         _ => return Err(bad()),
     };
+    // Numbers line up on the right by default, everything else on the left.
+    let lined = align.unwrap_or(if is_number { '>' } else { '<' });
+    if plus {
+        return Ok(format!("zeno_plus({body}, {width}, '{lined}', {zero})"));
+    }
     if width == 0 {
         return Ok(body);
     }
-    // Numbers line up on the right by default, everything else on the left.
-    let align = align.unwrap_or(if is_number { '>' } else { '<' });
-    Ok(format!("zeno_pad({body}, {width}, '{align}', {})", zero && is_number))
+    Ok(format!("zeno_pad({body}, {width}, '{lined}', {})", zero && is_number))
 }
 
 #[cfg(test)]
@@ -11486,6 +11531,37 @@ pub(crate) mod tests {
              print(f\"{2:.3f} {name:2} {-255:x} {1.0} {none_yet()}\")\n\
              function none_yet() -> str { return \"tab\\there \\\"quoted\\\" ??= done\" }",
         );
+    }
+
+    #[test]
+    fn whether_a_float_is_a_number_matches() {
+        same_as_interpreter("finite", "import math\nlet inf = 1e308 * 10.0\nlet nan = inf - inf\nlet f: f32 = 1.5\n\
+             print(math.finite(0.0), math.finite(-1e308), math.finite(5e-324), math.finite(inf), math.finite(-inf), math.finite(nan))\n\
+             print(math.finite(0), math.finite(-9223372036854775807), math.finite(f), math.finite(float(\"nan\")), math.finite(float(\"1e999\")))\n");
+    }
+
+    #[test]
+    fn a_power_of_ten_and_a_sign_match() {
+        same_as_interpreter(
+            "exponents",
+            "let xs = [12.5, -0.0, 2.5, 9.9996, 5e-324, 1.7976931348623157e308, 0.1, -7834305395.862298]\n\
+             for x in xs {\n print(f\"{x:.5e}|{x:.0E}|{x:+e}|{x:+014.4e}|{x:<14.3e}|{x:+.2f}|{x:+}\")\n}\n\
+             let f: f32 = 2.5\nlet big: u64 = 18446744073709551615\n\
+             print(f\"{255:+}|{-255:+x}|{5:+08b}|{42:+06d}|{3:.1e}|{1.5 V:+.2e}|{250 ms:+.1f}|{f:08.2f}|{f:+.1e}|{big:+x}|{big:.3e}|\")\n\
+             let inf = 1e308 * 10.0\nlet nan = inf - inf\nprint(f\"{inf:+.2e}|{-inf:.1E}|{nan:+.2e}|{nan:+8.1f}|{inf:+08.1e}|\")",
+        );
+    }
+
+    #[test]
+    fn a_power_of_ten_and_a_sign_are_pieces_of_the_runtime() {
+        // A program that writes neither has the runtime it had before
+        // (decision 56.19); one that does has only the piece it uses.
+        let neither = compile("let x = 2.5\nprint(f\"{x:.2f} {x:08.3f} {7:x}\")").expect("it compiles");
+        assert!(!neither.contains("zeno_exponent") && !neither.contains("zeno_plus"));
+        let power = compile("let x = 2.5\nprint(f\"{x:.2e}\")").expect("it compiles");
+        assert!(power.contains("static const char *zeno_exponent(") && !power.contains("zeno_plus"));
+        let sign = compile("let x = 2.5\nprint(f\"{x:+.2f}\")").expect("it compiles");
+        assert!(sign.contains("static const char *zeno_plus(") && !sign.contains("zeno_exponent"));
     }
 
     #[test]
@@ -12156,6 +12232,23 @@ print([1, 2], ["a": 1], f"{[n, low]} {name}")
         // that is left to the runtime.
         assert!(c.contains("zeno_pad(z_name, 6, '<', false)"), "{c}");
         let Some((printed, errors, finished)) = build_and_run("minimal-printf", &c, &["-Os", "-Wall", "-Wextra"]) else { return };
+        assert!(finished, "{errors}");
+        assert_eq!(printed, interpreted(source));
+    }
+
+    #[test]
+    fn a_minimal_build_writes_a_power_of_ten_as_it_writes_decimals() {
+        // `{x:.3e}` goes to `printf` as `{x:.3f}` does; a `+` on a float
+        // or a u64, or in hex, goes to the runtime, which writes NaN and
+        // what has no sign as every other build does (decision 103.2).
+        let source = "let x = 1234.5\nlet n = 42\nlet big: u64 = 255\n\
+                      print(f\"[{x:.3e}] [{x:12.2E}] [{n:.1e}] [{n:+}] [{n:+05d}] [{n:<+5}]\")\n\
+                      print(f\"[{x:+.2e}] [{x:+.1f}] [{big:+}] [{n:+x}] [{1.5 V:.1e}]\")\n";
+        let c = compile_minimal(source, Build::Ordinary, false);
+        for written in ["[%.3e] [%12.2E] [%.1e] [%+lld] [%+05lld] [%+-5lld]", "zeno_plus(zeno_exponent(z_x, 2, 'e'), 0, '>', false)", "[%.1e V]"] {
+            assert!(c.contains(written), "`{written}` is not in the C:\n{}", &c[c.find("int main").unwrap_or(0)..]);
+        }
+        let Some((printed, errors, finished)) = build_and_run("minimal-exponent", &c, &["-Os", "-Wall", "-Wextra"]) else { return };
         assert!(finished, "{errors}");
         assert_eq!(printed, interpreted(source));
     }
