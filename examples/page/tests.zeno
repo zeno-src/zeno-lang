@@ -1,5 +1,6 @@
 import http
 import json
+import memory
 import net
 import net.serve
 
@@ -53,7 +54,12 @@ test "the answers" {
     let status = asked("GET /status HTTP/1.1\r\nHost: board\r\n\r\n")
     assert status.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
     assert status.find("\r\nConnection: close\r\n") is not none
-    assert body(status.bytes()) == "{\"name\":\"bench \\\"A\\\"\",\"voltage\":11998,\"setpoint\":12000,\"on\":true,\"warmth\":36.5,\"late\":0,\"last\":[11999,11996,11998],\"pool\":null,\"pool_size\":null,\"stack\":null,\"stack_size\":null}"
+    let said = body(status.bytes())
+    assert said.starts_with("{\"name\":\"bench \\\"A\\\"\",\"voltage\":11998,\"setpoint\":12000,\"on\":true,\"warmth\":36.5,\"late\":0,\"last\":[11999,11996,11998],\"pool\":")
+    # the memory as this build has it: null where nothing is counted
+    let read = json.parse(said, http.Status)
+    assert read.pool_size == memory.pool_size() and read.stack_size == memory.stack_size()
+    assert (read.pool is none) == (memory.pool_taken() is none) and (read.stack is none) == (memory.stack_most() is none)
     # a change wanted is kept, a member the class has not is passed over
     assert posted("{\"setpoint\": 11500, \"colour\": \"red\"}").starts_with("HTTP/1.1 200 OK")
     assert http.status.setpoint == 11500

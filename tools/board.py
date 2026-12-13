@@ -101,10 +101,12 @@ docs/page.md argues, and asks `/status` twice: the board's own reading
 of its pool must be that number, and its stack within its room. A QEMU
 with no user network leaves it out and says so.
 
-There too the stack (`import memory`): a first life that goes deep,
-`restart()`, and a second life that reads only its own depth; then a
-recursion that reads nothing goes past the stack's room, and the board
-stops with one line, "the stack went past its room".
+There too the stack, built with `--stack 16384`: a first life that goes
+deep, `restart()`, and a second life that reads only its own depth
+(`import memory`); then a recursion that reads nothing goes past the
+stack's room, and the board stops with one line, "the stack went past
+its room". Then a recursion of large frames: the depth that just fits
+runs, and each of the twelve past it stops with the line.
 
 On both boards short waits are held to the board's own clock: 100
 sleeps of 100 us take 10 to 20 ms, and a task of `every(300 us)` is
@@ -848,10 +850,13 @@ def restart_check(scratch):
     return None
 
 
-# The stack (decision 99): a first life that goes deep, `restart()`, and a
-# second life that reads only its own depth, since each start fills the
-# stack's room again; then a recursion that reads nothing and goes past
-# the room, which the MPU's guard stops with one line and status 1.
+# The stack (decisions 99.5 and 99.8), built with `--stack 16384`: its
+# room is the first 16,384 bytes of the RAM. A first life that goes
+# deep, `restart()`, and a second life that reads only its own depth,
+# since each start fills the room again (QEMU keeps the RAM over a
+# restart); then a recursion that reads nothing goes past the room and
+# stops with one line and status 1.
+STACK_ROOM = 16384
 STACK = """from board import restart, storage
 import memory
 
@@ -875,14 +880,50 @@ print(f"stack {memory.stack_most()} of {memory.stack_size()}")
 print(f"second life: {deep(1000000)}")
 """
 
+# Frames of every size (the review of 99.5): a recursion `depth` deep that
+# makes a float into text at its deepest, where the runtime's frames are
+# large. With `--stack` the depth that just fits runs, and each of the
+# next twelve stops with the line, whatever frame crosses the floor.
+STACK_OVER = """import memory
+
+function deep(n: int, x: float) -> int {
+    if n == 0 {
+        let s = f"{x}"
+        return len(s)
+    }
+    return deep(n - 1, x) + 1
+}
+
+print(deep(DEPTH, 3.25e-7))
+print(f"after {memory.stack_most()} of {memory.stack_size()}")
+"""
+
+
+def stack_over(folder, depth):
+    """STACK_OVER `depth` deep with `--stack`: "runs", "stops" (the line
+    and status 1), or what else it did."""
+    here = folder / f"over-{depth}"
+    here.mkdir(exist_ok=True)
+    (here / "over.zeno").write_text(STACK_OVER.replace("DEPTH", str(depth)))
+    program = targets.Program(f"the stack, {depth} deep", here, "over.zeno")
+    binary, said = built(program, here, ["--board", str(BOARDS / "lm3s6965evb"), "--stack", str(STACK_ROOM)])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    status, printed, errors = on_board(binary, program)
+    if status == 0 and "after " in printed:
+        return "runs"
+    if status == 1 and errors.strip() == f"error: the stack went past its room: it is {STACK_ROOM} bytes":
+        return "stops"
+    return f"it ended with {status}, printed {printed.strip()!r} and said {errors.strip()!r}"
+
 
 def stack_check(scratch):
-    """STACK on lm3s6965evb: None, or what is wrong."""
+    """STACK and STACK_OVER on lm3s6965evb: None, or what is wrong."""
     folder = scratch / "stack"
     folder.mkdir(exist_ok=True)
     (folder / "lives.zeno").write_text(STACK)
     program = targets.Program("the stack", folder, "lives.zeno")
-    binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb")])
+    binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb"), "--stack", str(STACK_ROOM)])
     if binary is None:
         return "`zeno build --board` refused it:\n" + said
     status, printed, errors = on_board(binary, program)
@@ -893,11 +934,29 @@ def stack_check(scratch):
     if status != 1 or len(readings) != 2 or lines[0] != "first life: 900":
         return f"it ended with {status}" + how
     (first, room), (second, room_again) = readings
-    if not (room == room_again and 0 < second < first <= room):
-        return "the second life should read less of the stack than the first, in the same room" + how
-    if lines[-1] != f"error: the stack went past its room: it is {room} bytes":
+    if not (room == room_again == STACK_ROOM and 0 < second < first < room):
+        return f"the second life should read less of the stack than the first, in a room of {STACK_ROOM}" + how
+    if lines[-1] != f"error: the stack went past its room: it is {STACK_ROOM} bytes":
         return "the recursion past the room should end with one line" + how
+    # The deepest that fits, found by halves, then the twelve past it.
+    low, high = 1, 400
+    if stack_over(folder, low) != "runs" or stack_over(folder, high) != "stops":
+        return f"{low} deep should run and {high} stop: {stack_over(folder, low)}, {stack_over(folder, high)}"
+    while high - low > 1:
+        middle = (low + high) // 2
+        did = stack_over(folder, middle)
+        if did not in ("runs", "stops"):
+            return f"{middle} deep: {did}"
+        low, high = (middle, high) if did == "runs" else (low, middle)
+    for depth in range(high, high + 12):
+        did = stack_over(folder, depth)
+        if did != "stops":
+            return f"{low} deep fits, and {depth} deep should stop with the line: {did}"
+    STACK_FITS.append(low)
     return None
+
+
+STACK_FITS = []   # the deepest STACK_OVER that fits in the room
 
 
 # The board's clock never goes back (decision 73.8): with interrupts
@@ -1756,6 +1815,7 @@ PAGE_CALLS = 200
 PAGE_MIXED = 100     # callers of tools/page_callers.py
 PAGE_POOL = []       # how much of the pool they made the board cut
 PAGE_POOL_MOST = 27 * 1024   # what docs/page.md argues the page ever needs of its pool
+PAGE_STACK = 8192            # the page's stack (docs/page.md): its deepest was 2,632
 
 
 def page_run(binary, devices):
@@ -1893,7 +1953,7 @@ def page_run(binary, devices):
 def page_check(scratch):
     """examples/page on lm3s6965evb, called by HTTP: None, or what is wrong."""
     program = targets.Program("examples/page", PAGE, "main.zeno")
-    binary, said = built(program, scratch / "page", ["--board", str(BOARDS / "lm3s6965evb")])
+    binary, said = built(program, scratch / "page", ["--board", str(BOARDS / "lm3s6965evb"), "--stack", str(PAGE_STACK)])
     if binary is None:
         return "`zeno build --board` refused it:\n" + said
     for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
@@ -2457,8 +2517,9 @@ def main():
     if "lm3s6965evb" in boards and (only is None or only in "the stack"):
         why = stack_check(scratch)
         if why is None:
-            print("lm3s6965evb, the stack: a deep first life, restart(), and the second life reads its own depth; "
-                  "a recursion that reads nothing goes past the stack's room and stops with one line")
+            print(f"lm3s6965evb, the stack: built with --stack {STACK_ROOM}, a deep first life, restart(), and the second life reads its own depth; "
+                  "a recursion that reads nothing goes past the stack's room and stops with one line; "
+                  f"a recursion of large frames {STACK_FITS[0]} deep fits, and each of the twelve past it stops with the line")
         else:
             failed_any = True
             print("\n  FAILED the stack\n    " + why.replace("\n", "\n    "))

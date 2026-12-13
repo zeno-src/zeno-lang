@@ -8,7 +8,7 @@
 # reading is a whole number of bytes, or `none` where the build has no
 # such thing: `zeno run`, the VM, a build with the collector and the
 # other languages Zeno builds for have none of the six, and only a
-# board whose header reads its stack has the last two (docs/memory.md).
+# board whose header reads its stack has the last two (docs/memory-readings.md).
 #
 # What is here is made of built-ins under `program` that only this file
 # can call (decision 99).

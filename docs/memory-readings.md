@@ -35,7 +35,7 @@ On the emulated LM3S6965 (`zeno build --board boards/lm3s6965evb`):
 275
 pool: 2104 of 32768 bytes
 text: at most 37 of 1024 bytes
-stack: at most 712 of 30784 bytes
+stack: at most 704 of 31584 bytes
 ```
 
 With `zeno run` every reading is `none`: nothing there has a fixed
@@ -54,7 +54,7 @@ there is no such thing.
 | `memory.text_most()` | the most bytes of text in use at once in the text room, so far: what `--memory` reports | as `pool_taken` |
 | `memory.text_size()` | the text room's size, `--text-room`'s | as `pool_size` |
 | `memory.stack_most()` | the deepest the stack has been, in bytes, since the board started | a board whose header reads its stack: `lm3s6965evb` and `arduino-uno-q` |
-| `memory.stack_size()` | the stack's room: from the top of the RAM down to the end of the variables, the pool and what C's `malloc` took | as `stack_most` |
+| `memory.stack_size()` | the stack's room: from the top of the RAM down to the end of the variables, the pool and what C's `malloc` took; with `--stack N`, N | as `stack_most` |
 
 `none` in `zeno run`, `zeno run --vm`, a build with the collector (its
 memory grows as the program needs it, and nothing is counted), the 13
@@ -84,12 +84,13 @@ day: argue it from the program, size by size, and use the reading to
 see the argument hold ([`page.md`](page.md) does both).
 
 On a board the pool and the variables come out of the same RAM as the
-stack. `stack_most()` against `stack_size()` says what a larger pool
-would cost: what the stack never used is what the pool may take.
+stack. `stack_most()` against `stack_size()` says how deep the stack
+has gone; read it after the program's deepest work, then build with
+`--stack` of that and a margin (below).
 
 `examples/page/` answers `GET /status` with its four, and its page
-shows them under the readings: after ten callers that make TCP hard,
-"Memory: 12,336 of 32,768 bytes; stack 1,600 of 30,784".
+shows them under the readings. Built with `--stack 8192`, in Chromium:
+"Memory: 14,200 of 32,768 bytes; stack 1,600 of 8,192".
 
 ## The stack on a board
 
@@ -97,9 +98,7 @@ shows them under the readings: after ten callers that make TCP hard,
 before the program's first line, fills the room between the floor and
 the stack pointer with a pattern (a word of `0x5A5A5A5A`), and
 `stack_most()` looks from the floor up for the first word that is not
-the pattern. The floor is where C's `malloc` ends (`_sbrk(0)`), not
-the end of the variables: a program with `import c` may have `malloc`ed
-above them. The fill is a loop over words that the C compiler cannot
+the pattern. The fill is a loop over words that the C compiler cannot
 make into a call to `memset`, which would write below its own stack
 pointer. A start after `restart()` fills the room again, so the second
 life reads its own depth and not the first's (QEMU keeps the RAM over
@@ -109,38 +108,49 @@ The look goes through all the room never used, every time: its cost
 is the room the stack never reached, not the depth. Ask it once in a
 while, not in a loop that is timed.
 
-**What stops a stack that goes too deep.** Below the stack are the
-variables and the pool, and without a guard a stack that goes past its
-room writes over them in silence. In a program that reads its stack:
+**Without `--stack` nothing stops a stack that goes too deep.** The
+stack grows down from the top of the RAM, and below it are the
+variables and the pool, and above them what C's `malloc` took (a
+program with `import c`): that is the floor, `_sbrk(0)`. A stack that
+goes past it writes over them in silence, and the program goes on
+wrong. A reading of `stack_most()` equal to `stack_size()` means the
+stack has reached its floor.
 
-- **`lm3s6965evb`**: the processor's memory protection unit guards the
-  floor. One region of 32 bytes at the floor, which nothing may read or
-  write, and the rest of the memory as it always is; the push that
-  reaches it is a fault, and the board's own handler puts the stack
-  pointer back at the top of the RAM, says one line, and stops as a
-  firmware error does:
+**With `--stack N` the stack has a room of its own**, the first N
+bytes of the RAM, under the variables:
 
-  ```
-  error: the stack went past its room: it is 30784 bytes
-  ```
+```sh
+zeno build --board boards/lm3s6965evb --stack 8192 main.zeno
+```
 
-  A recursion with no end, which reads nothing and calls nothing, is
-  stopped there. When C's `malloc` grows into the guard (a program with
-  `import c` that takes memory after its start), the handler moves the
-  guard to the new floor and the program goes on.
-- **`arduino-uno-q`**: the board looks at a word 32 bytes above the
-  floor each time the program reads the clock (every `sleep`,
-  `time.now()`, task's pause) and at each reading; when it is no longer
-  the pattern, the same line and the same stop. A recursion that never
-  reads the clock is not caught there. Its processor has a protection
-  unit of another kind, which nothing here can try.
+Past the room is past the start of the RAM, where there is no memory,
+so the first word the stack writes there is a fault, whatever the size
+of the frame that crosses it, and the board's own handler of the hard
+fault puts the stack pointer back at the top of the room, says one
+line, and stops as a firmware error does:
 
-**The least room.** Each board's `link.ld` says the least room the
-stack must keep (`_stack_least`): 4,096 bytes on `lm3s6965evb` and
-`qemu-cortex-m3`, and 8,192 on `arduino-uno-q`, whose processor saves
-its float registers too when an interrupt comes. The deepest of the
-programs `tools/board.py` runs goes 2,632 bytes. A build whose
-variables and pool leave less is refused with one line:
+```
+error: the stack went past its room: it is 8192 bytes
+```
+
+It needs no `import memory`, and `stack_size()` is N. `--stack` is a
+multiple of 8 and at least 256. It goes with `lm3s6965evb` and
+`arduino-uno-q`; `qemu-cortex-m3`, which has no header of its own,
+refuses it in one line. On the UNO Q it is untried on the chip, as
+the rest of that board is. Without `--stack` a program is laid out as
+before, byte for byte.
+
+A guard at the floor, a region of the memory protection unit that
+nothing may touch, was tried first and does not do it: a function
+whose frame leaves the guard's bytes unwritten steps over it (decision
+99.5).
+
+**The least room.** Without `--stack`, each board's `link.ld` says the
+least room the stack must keep (`_stack_least`): 4,096 bytes on
+`lm3s6965evb` and `qemu-cortex-m3`, and 8,192 on `arduino-uno-q`, whose
+processor saves its float registers too when an interrupt comes. The
+deepest of the programs `tools/board.py` runs goes 2,632 bytes. A build
+whose variables and pool leave less is refused with one line:
 
 ```sh
 zeno build --board boards/lm3s6965evb --pool 61440 main.zeno
@@ -148,6 +158,12 @@ zeno build --board boards/lm3s6965evb --pool 61440 main.zeno
 
 ```
 zeno: the program's variables and its pool leave the stack less than 4096 bytes on this board: a smaller `--pool`
+```
+
+With `--stack` the line names both:
+
+```
+zeno: the program's variables, its pool and its stack of 8192 bytes are more than the RAM of this board: a smaller `--pool` or `--stack`
 ```
 
 and a program too big for the flash says so in one line too: "the
@@ -171,9 +187,13 @@ same C, the same LLVM IR and the same flash, byte for byte.
   `ZENO_STACK_PIECE`, which says `ZENO_BOARD_READS_STACK` before it
   reads the board's header. A header that reads its stack says
   `ZENO_BOARD_STACK` and gives three functions:
-  `zeno_board_stack_start()` (the fill, and the guard; the runtime
-  calls it first in `main`), `zeno_board_stack_most()` and
-  `zeno_board_stack_size()` ([`board-build.md`](board-build.md)).
+  `zeno_board_stack_start()` (the fill; the runtime calls it first in
+  `main`), `zeno_board_stack_most()` and `zeno_board_stack_size()`
+  ([`board-build.md`](board-build.md)).
+- `--stack N` is not in the C: the compiler is told `-DZENO_STACK_ROOM=N`
+  and the linker `--defsym=_zeno_stack=N`. The board's `link.ld` puts
+  `.stack` first in the RAM, and its header gives `board_hard_fault`,
+  which startup.c's table names weak.
 - The 13 other languages write `none` for each.
 
 ## How it is tested
@@ -186,9 +206,15 @@ same C, the same LLVM IR and the same flash, byte for byte.
   what `--memory` reports; with `--owned` the pool taken and no sizes;
   a board left too little stack refused with the one line; and the C
   of a program that does not ask has none of it.
-- `tools/board.py` "the stack": on the emulated LM3S6965 a first life
-  that goes deep, `restart()`, a second life that reads only its own
-  depth, and then a recursion that reads nothing stopped with the line.
+- `tools/board.py` "the stack": on the emulated LM3S6965, built with
+  `--stack 16384`, a first life that goes deep, `restart()`, a second
+  life that reads only its own depth, and then a recursion that reads
+  nothing stopped with the line; then a recursion of large frames (a
+  float made into text at its deepest): the depth that just fits runs,
+  and each of the twelve past it stops with the line.
+- `tools/uno-q.py` "stack": on the stand-in for the UNO Q, a program
+  built with `--stack 8192` starts with its stack pointer at the end of
+  the room and reads its size and depth.
 - `tools/board.py` "the page": after 100 callers that make TCP hard,
   `/status`'s own reading of its pool is what the board's RAM says
   through QEMU's monitor, its stack is within its room, and the pool
@@ -202,4 +228,4 @@ same C, the same LLVM IR and the same flash, byte for byte.
 - Build `examples/page/` for the LM3S6965 with `--pool 57344`, then
   with `--pool 61440`.
 - Write a function that calls itself with no end, build it for the
-  LM3S6965 with `import memory` and without, and run both in QEMU.
+  LM3S6965 with `--stack 8192` and without, and run both in QEMU.

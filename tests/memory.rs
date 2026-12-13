@@ -196,3 +196,43 @@ fn a_program_that_does_not_ask_gets_none_of_it() {
         }
     }
 }
+
+/// `--stack N` (decision 99.8): the stack's room first in the RAM of a
+/// board that can place it, a number of the right kind, and one line
+/// for everything that cannot be.
+#[test]
+fn the_stack_has_a_room_of_its_own_on_a_board_that_takes_it() {
+    let dir = folder("stack", "var xs: list[int] = []\nxs.append(4)\nprint(len(xs))\n");
+    let board = |name: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("boards").join(name).to_string_lossy().into_owned();
+    // Only with a board, and a multiple of 8 of at least 256.
+    let (ok, said) = zeno(&dir, &["build", "--stack", "8192", "main.zeno"]);
+    assert!(!ok && said.starts_with("zeno: `--stack` is an option of `zeno build --board`"), "{said}");
+    for given in ["100", "1001", "abc"] {
+        let (ok, said) = zeno(&dir, &["build", "--board", &board("lm3s6965evb"), "--stack", given, "main.zeno"]);
+        assert!(!ok && said.contains("a multiple of 8 and at least") && said.contains(&format!("(`{given}` is not one)")), "{said}");
+    }
+    if Command::new("arm-none-eabi-gcc").arg("--version").output().is_err() {
+        eprintln!("no arm-none-eabi-gcc here: the board builds are left out");
+        return;
+    }
+    // A board that does not say how refuses it in one line.
+    let (ok, said) = zeno(&dir, &["build", "--board", &board("qemu-cortex-m3"), "--stack", "8192", "main.zeno"]);
+    assert!(!ok && said.trim_end().ends_with("cannot take `--stack`: its link.ld and its header do not place the stack"), "{said}");
+    // The first word of the image, the stack pointer the processor
+    // starts with, is the end of the room, at the start of the RAM.
+    for (name, ram) in [("lm3s6965evb", 0x2000_0000u32), ("arduino-uno-q", 0x2000_0000)] {
+        let (ok, said) = zeno(&dir, &["build", "--board", &board(name), "--stack", "8192", "-o", "stacked.elf", "main.zeno"]);
+        assert!(ok, "{name}: {said}");
+        let copied = Command::new("arm-none-eabi-objcopy").args(["-O", "binary", "stacked.elf", "stacked.bin"]).current_dir(&dir).status();
+        assert!(copied.is_ok_and(|status| status.success()));
+        let image = fs::read(dir.join("stacked.bin")).expect("the image");
+        assert_eq!(u32::from_le_bytes([image[0], image[1], image[2], image[3]]), ram + 8192, "{name}");
+    }
+    // The variables, the pool and the room together more than the RAM.
+    let (ok, said) = zeno(&dir, &["build", "--board", &board("lm3s6965evb"), "--stack", "8192", "--pool", "57344", "main.zeno"]);
+    assert!(!ok);
+    assert_eq!(
+        said.trim_end().strip_prefix("Wrote main.c\n").unwrap_or(&said),
+        "zeno: the program's variables, its pool and its stack of 8192 bytes are more than the RAM of this board: a smaller `--pool` or `--stack`"
+    );
+}

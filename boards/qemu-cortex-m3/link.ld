@@ -16,7 +16,7 @@ _stack_top = ORIGIN(RAM) + LENGTH(RAM);
 
 /* The least the stack is given: what is between the variables (the
  * pool among them) and the top of the RAM must be at least this, or
- * the program is refused when it is built (docs/memory.md). */
+ * the program is refused when it is built (docs/memory-readings.md). */
 _stack_least = 4096;
 
 SECTIONS {

@@ -19,7 +19,7 @@
 
 /* The linker script (link.ld) says where these are. */
 extern uint32_t _stack_top, _data_in_flash, _data_start, _data_end, _bss_start, _bss_end;
-extern char _heap_start;
+extern char _heap_start, _heap_end;
 
 int main(int count, char **words);
 
@@ -98,12 +98,12 @@ __attribute__((noreturn)) void board_stops(int status) {
 /* Two things the C library asks of a system, for C that a program
  * brings with `import c`. Where nothing calls them the linker leaves
  * both out. The first is memory, for C that calls `malloc`: from the
- * end of the variables up to the stack, less what the stack is given. */
-#define STACK_ROOM 16384
+ * end of the variables up to `_heap_end`, which link.ld says: the stack less what
+ * the stack is given, or with `--stack` the end of the RAM. */
 
 void *_sbrk(ptrdiff_t more) {
     static char *end = &_heap_start;
-    if (end + more > (char *)&_stack_top - STACK_ROOM) return (void *)-1;
+    if (end + more > &_heap_end) return (void *)-1;
     char *was = end;
     end += more;
     return was;
@@ -154,6 +154,10 @@ static void stuck(void) {
     }
 }
 
+/* The hard fault is `stuck`, unless a program built with `--stack`
+ * brings its own from the board's header: a stack past its room. */
+void board_hard_fault(void) __attribute__((weak, alias("stuck")));
+
 /* The table the processor reads: the stack, the reset, the faults, and
  * the interrupts of the processor itself. SysTick is the sixteenth.
  * None of the chip's own interrupts is switched on, so the table stops
@@ -162,7 +166,7 @@ __attribute__((section(".vectors"), used)) static void (*const vectors[16])(void
     (void (*)(void))&_stack_top,
     reset,
     stuck, /* NMI */
-    stuck, /* hard fault */
+    board_hard_fault, /* hard fault: stuck, unless the board's header has its own (decision 99.8) */
     stuck, /* memory fault */
     stuck, /* bus fault */
     stuck, /* usage fault */

@@ -274,6 +274,10 @@ fn usage() {
     println!("                           size of the pool (32768 when not given)");
     println!("  --text-room <bytes>      with build and --no-collector or --board: the");
     println!("                           size of the text room (1024 when not given)");
+    println!("  --stack <bytes>          with build and --board: the stack's room, first in");
+    println!("                           the RAM, under the variables. A stack that goes");
+    println!("                           past it stops the board with one line");
+    println!("                           (docs/memory-readings.md)");
 }
 
 /// Read a source file, or print why it could not be read.
@@ -1167,6 +1171,14 @@ fn build_for_board(
     after: &[String],
     lacked: &dyn Fn() -> bool,
 ) -> Option<()> {
+    // `--stack` asks the board's linker script to put the stack first in
+    // the RAM, and its header to stop a stack past its room: a board that
+    // says neither cannot take it, and says so (decision 99.8).
+    let stack = before.iter().find_map(|word| word.strip_prefix("-DZENO_STACK_ROOM=")).and_then(|bytes| bytes.parse::<u64>().ok());
+    if stack.is_some() && !takes_stack(Path::new(folder), board) {
+        eprintln!("zeno: the board in `{folder}` cannot take `--stack`: its link.ld and its header do not place the stack");
+        return None;
+    }
     let asks = board.asks(Path::new(folder), before, c_file, &program_file, after);
     let compiler = &board.compiler;
     // What the compiler says is shown as it is, and read once it ends:
@@ -1178,7 +1190,7 @@ fn build_for_board(
     // (decision 99.3).
     if let Ok(ran) = &ran {
         if !ran.status.success() {
-            if let Some(line) = too_big_for_board(&String::from_utf8_lossy(&ran.stderr), Path::new(folder), board) {
+            if let Some(line) = too_big_for_board(&String::from_utf8_lossy(&ran.stderr), Path::new(folder), board, stack) {
                 eprintln!("zeno: {line}");
                 return None;
             }
@@ -1226,12 +1238,18 @@ const LEAVES_THE_STACK: &str = "the program's variables and its pool leave the s
 /// the board: the board's own words for a stack left too little room,
 /// the same words when the RAM itself overflows (the least read from
 /// the board's link.ld), or the flash's. `None` for any other failure.
-fn too_big_for_board(said: &str, folder: &Path, board: &board_build::Board) -> Option<String> {
+fn too_big_for_board(said: &str, folder: &Path, board: &board_build::Board, stack: Option<u64>) -> Option<String> {
+    let ram = said.contains("region `RAM' overflowed") || said.contains("will not fit in region `RAM'");
+    if let (Some(stack), true) = (stack, ram) {
+        return Some(format!(
+            "the program's variables, its pool and its stack of {stack} bytes are more than the RAM of this board: a smaller `--pool` or `--stack`"
+        ));
+    }
     if let Some(at) = said.find(LEAVES_THE_STACK) {
         let line = said[at..].lines().next().unwrap_or_default();
         return Some(line.trim_end().to_string());
     }
-    if said.contains("region `RAM' overflowed") || said.contains("will not fit in region `RAM'") {
+    if ram {
         let script = board.script.as_ref().and_then(|script| std::fs::read_to_string(folder.join(script)).ok()).unwrap_or_default();
         let least = script.lines().find_map(|line| {
             let line = line.trim();
@@ -1251,6 +1269,13 @@ fn too_big_for_board(said: &str, folder: &Path, board: &board_build::Board) -> O
         });
     }
     None
+}
+
+/// Whether the board in `folder` can take `--stack`: its linker script
+/// places `_zeno_stack`, and its header stops a stack past its room.
+fn takes_stack(folder: &Path, board: &board_build::Board) -> bool {
+    let read = |name: &Option<String>| name.as_ref().and_then(|name| std::fs::read_to_string(folder.join(name)).ok()).unwrap_or_default();
+    read(&board.script).contains("_zeno_stack") && read(&board.header).contains("ZENO_STACK_ROOM")
 }
 
 /// Why `--debug` cannot go with the rest of the command line, if it
@@ -1893,10 +1918,11 @@ pub(crate) fn shown(files: &[modules::File], error: &error::Error) -> String {
     out + "\n"
 }
 
-/// `--pool` and `--text-room`, as the command line gave them.
+/// `--pool`, `--text-room` and `--stack`, as the command line gave them.
 struct Sizes {
     pool: Option<u32>,
     text_room: Option<u32>,
+    stack: Option<u32>,
 }
 
 impl Sizes {
@@ -1914,7 +1940,36 @@ impl Sizes {
     fn defines(&self) -> Vec<String> {
         let pool = self.pool.map(|bytes| format!("-DZENO_POOL={bytes}"));
         let text_room = self.text_room.map(|bytes| format!("-DZENO_TEXT_ROOM={bytes}"));
-        pool.into_iter().chain(text_room).collect()
+        // The stack's room goes to the board's header and to its linker
+        // script, which puts `.stack` first in the RAM (decision 99.8).
+        let stack = self.stack.into_iter().flat_map(|bytes| [format!("-DZENO_STACK_ROOM={bytes}"), format!("-Wl,--defsym=_zeno_stack={bytes}")]);
+        pool.into_iter().chain(text_room).chain(stack).collect()
+    }
+}
+
+/// `--stack 8192` or `--stack=8192`, taken out of `args`: the bytes of
+/// the stack's room on a board, a multiple of 8 (the stack pointer of an
+/// ARM processor is kept to 8 at a call) and at least 256.
+fn stack_option(args: &mut Vec<String>) -> Result<Option<u32>, String> {
+    let name = "--stack";
+    let Some(at) = args.iter().position(|arg| arg == name || arg.starts_with("--stack=")) else {
+        return Ok(None);
+    };
+    let option = args.remove(at);
+    let given = match option.strip_prefix("--stack=") {
+        Some(given) => given.to_string(),
+        None if at < args.len() => args.remove(at),
+        None => String::new(),
+    };
+    if args.iter().any(|arg| arg == name || arg.starts_with("--stack=")) {
+        return Err("zeno: `--stack` is given twice. Give it once, with the size of the stack's room".to_string());
+    }
+    match given.parse::<u64>() {
+        Ok(bytes) if bytes >= 256 && bytes % 8 == 0 && bytes <= i32::MAX as u64 => Ok(Some(bytes as u32)),
+        _ => Err(format!(
+            "zeno: `--stack` is followed by the size of the stack's room in bytes, a multiple of 8 and at least\n      \
+             256, e.g.\n        zeno build --board boards/lm3s6965evb --stack 8192 examples/blink.zeno\n      (`{given}` is not one)"
+        )),
     }
 }
 
@@ -2052,12 +2107,22 @@ fn main() -> ExitCode {
     // `--pool 4096` and `--text-room 2048`: the size of the pool and of
     // the text room of a build with no collector (decision 56.15).
     let sizes = match (size_option(&mut args, "--pool"), size_option(&mut args, "--text-room")) {
-        (Ok(pool), Ok(text_room)) => Sizes { pool, text_room },
+        (Ok(pool), Ok(text_room)) => Sizes { pool, text_room, stack: None },
         (Err(why), _) | (_, Err(why)) => {
             eprintln!("{why}");
             return ExitCode::FAILURE;
         }
     };
+    // `--stack 8192`: the stack's room on a board, first in the RAM
+    // (decision 99.8).
+    let stack = match stack_option(&mut args) {
+        Ok(stack) => stack,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sizes = Sizes { stack, ..sizes };
     // `zeno test --build` builds, and takes what a build takes.
     let builds = |args: &[String]| match args.first().map(String::as_str) {
         Some("build") => true,
@@ -2075,6 +2140,11 @@ fn main() -> ExitCode {
             eprintln!("      `--target` write the program in another language, which looks after its own memory");
             return ExitCode::FAILURE;
         }
+    }
+    if sizes.stack.is_some() && (board.is_none() || !builds(&args)) {
+        eprintln!("zeno: `--stack` is an option of `zeno build --board` and `zeno test --build --board`: it places");
+        eprintln!("      the stack of a program built for a board, first in the board's RAM");
+        return ExitCode::FAILURE;
     }
     if owned && collector {
         eprintln!("zeno: `--owned` and `--collector` are two ways to free memory. Choose one");
@@ -2515,18 +2585,18 @@ mod tests {
         // Both ways of writing it, taken out of the words, and handed to
         // the C compiler as the sizes the runtime takes when not told.
         let mut args = words("build --no-collector --pool 2104 --text-room=64 blink.zeno");
-        let sizes = Sizes { pool: size_option(&mut args, "--pool").unwrap(), text_room: size_option(&mut args, "--text-room").unwrap() };
+        let sizes = Sizes { pool: size_option(&mut args, "--pool").unwrap(), text_room: size_option(&mut args, "--text-room").unwrap(), stack: None };
         assert_eq!(args, words("build --no-collector blink.zeno"));
         assert_eq!(sizes.defines(), ["-DZENO_POOL=2104", "-DZENO_TEXT_ROOM=64"]);
         assert_eq!(sizes.named(), Some("--pool"));
         let mut args = words("build --no-collector --text-room 64 blink.zeno");
-        let sizes = Sizes { pool: size_option(&mut args, "--pool").unwrap(), text_room: size_option(&mut args, "--text-room").unwrap() };
+        let sizes = Sizes { pool: size_option(&mut args, "--pool").unwrap(), text_room: size_option(&mut args, "--text-room").unwrap(), stack: None };
         assert_eq!((sizes.named(), sizes.defines()), (Some("--text-room"), vec!["-DZENO_TEXT_ROOM=64".to_string()]));
         // Not given: nothing, and nothing taken.
         let mut args = words("build --no-collector blink.zeno");
         assert_eq!(size_option(&mut args, "--pool"), Ok(None));
         assert_eq!(args.len(), 3);
-        assert_eq!(Sizes { pool: None, text_room: None }.defines(), Vec::<String>::new());
+        assert_eq!(Sizes { pool: None, text_room: None, stack: None }.defines(), Vec::<String>::new());
         // A size is a whole number of bytes above zero, given once.
         for (line, said) in [
             ("--pool 0", "a whole number above zero"),

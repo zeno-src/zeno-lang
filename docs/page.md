@@ -10,14 +10,14 @@ says how full its memory is (`import memory`, decision 99).
 
 ```text
 zeno test examples/page                                              # requests and segments by hand
-zeno build --board boards/lm3s6965evb examples/page/main.zeno
+zeno build --board boards/lm3s6965evb --stack 8192 examples/page/main.zeno   # the stack in a room of its own
 python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, called by HTTP
 ```
 
 | asked | answered |
 |---|---|
 | `GET /` | 200, `text/html; charset=utf-8`: `page.html`, which shows the readings, asks `/status` each second, and has buttons that post to `/wanted` |
-| `GET /status` | 200 and the readings: `{"name":"bench \"A\"","voltage":11999,"setpoint":12000,"on":true,"warmth":36.5,"late":0,"last":[11999,12000,11999],"pool":12336,"pool_size":32768,"stack":1600,"stack_size":30784}`. The last four are the board's memory ([`memory-readings.md`](memory-readings.md)): the pool taken and its size, the stack's deepest and its room, each `null` where nothing is counted, as on a computer |
+| `GET /status` | 200 and the readings: `{"name":"bench \"A\"","voltage":11999,"setpoint":12000,"on":true,"warmth":36.5,"late":0,"last":[11999,12000,11999],"pool":14200,"pool_size":32768,"stack":1600,"stack_size":8192}`. The last four are the board's memory ([`memory-readings.md`](memory-readings.md)): the pool taken and its size, the stack's deepest and its room (8,192 bytes with `--stack 8192`; the deepest measured under callers that make TCP hard was 1,892), each `null` where nothing is counted, as on a computer |
 | `POST /wanted` with `{"setpoint": 11500}` or `{"on": false}` | 200 and the readings, the change kept; a member it leaves out stays as it is, and one it does not know is passed over |
 | `POST /wanted` with `{"setpoint": "x"}` | 400: ``{"error":"`setpoint` of http.Wanted should be an int, and the JSON has text"}`` |
 | `POST /wanted` with `{"setpoint": 99500}` | 422: `{"error":"the setpoint is 0 to 20000 mV"}` |
@@ -29,7 +29,7 @@ python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, 
 |---|---|
 | `zeno.package` | `needs net in "../net"`: the frames, the Ethernet and the TCP of `examples/net` |
 | `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer` (which writes the answer onto the end of the list it is given), `wrong`, the classes `Status`, `Wanted`, `Problem`, and `page`, the table made from `page.html` |
-| `page.html` | the page, 1,831 bytes, which shows the memory under the readings ("Memory: 12,336 of 32,768 bytes; stack 1,600 of 30,784") and nothing for a `null`: kept in flash as `const page: table[u8] from "page.html"` ([`tables.md`](tables.md)) |
+| `page.html` | the page, 1,831 bytes, which shows the memory under the readings ("Memory: 14,200 of 32,768 bytes; stack 1,600 of 8,192" in Chromium) and nothing for a `null`: kept in flash as `const page: table[u8] from "page.html"` ([`tables.md`](tables.md)) |
 | `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `net.serve`, the TCP, given HTTP's three functions |
 | `tests.zeno` | requests on a computer, and segments of TCP made by hand |
 

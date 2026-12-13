@@ -15324,7 +15324,7 @@ print(len(made), made.slice(0, 3), length(300))
         // ...and that is exact: it runs in a pool of that size, and not
         // in one that is a byte smaller. The sizes are given as
         // `--pool` gives them to the C compiler (decision 56.15).
-        let pool = |bytes: usize| crate::Sizes { pool: Some(bytes as u32), text_room: None }.defines();
+        let pool = |bytes: usize| crate::Sizes { pool: Some(bytes as u32), text_room: None, stack: None }.defines();
         let exact = pool(needed);
         let Some((printed, _, finished)) = build_and_run("exact-pool", &c, &[&exact[0]]) else { return };
         assert!(finished);

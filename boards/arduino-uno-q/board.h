@@ -169,14 +169,7 @@ static void zeno_board_input(int pin, int pull) {
  * (docs/board.md), so this board gives only these two. */
 #define ZENO_BOARD_MICROS
 
-#ifdef ZENO_BOARD_READS_STACK
-static void board_stack_look(void);
-#endif /* ZENO_BOARD_READS_STACK */
-
 static uint64_t zeno_board_micros(void) {
-#ifdef ZENO_BOARD_READS_STACK
-    board_stack_look(); /* the floor of the stack, below */
-#endif /* ZENO_BOARD_READS_STACK */
     return board_micros();
 }
 
@@ -309,54 +302,77 @@ static void zeno_board_stop(int status) {
 
 /* ------------------------------------------------------------- The stack */
 
-/* The stack's deepest and its floor (decision 99.5), only in a program
- * that reads its stack (`memory.stack_most()`, `memory.stack_size()`):
- * the runtime says ZENO_BOARD_READS_STACK before it reads this file. A
- * program that does not ask has none of this in its flash.
+/* The stack's deepest (decision 99.5), only in a program that reads its
+ * stack (`memory.stack_most()`, `memory.stack_size()`): the runtime
+ * says ZENO_BOARD_READS_STACK before it reads this file. And the stop of
+ * a stack past its room (decision 99.8), only in a program built with
+ * `--stack N`: the compiler says ZENO_STACK_ROOM. A program with
+ * neither has none of this in its flash.
  *
- * The stack grows down from the top of the RAM towards the variables,
- * and above them whatever C's `malloc` took (startup.c's `_sbrk`, for C
- * a program brings). `zeno_board_stack_start()`, the first thing `main`
- * does, fills the room between that and the stack pointer with a
- * pattern; the deepest the stack went is the lowest word that is no
- * longer the pattern, found by a look up from the floor. The floor is
- * watched: when the word 32 bytes above it has been written, the stack
- * has used its room, and the board stops with one line where it would
- * write over the variables in silence. It is looked at with every
- * reading of the clock (every sleep, doze and pause of the tasks) and
- * with every reading of the stack. */
+ * Without `--stack` the stack grows down from the top of the RAM
+ * towards the variables, and above them whatever C's `malloc` took
+ * (startup.c's `_sbrk`, for C a program brings): the floor is
+ * `_sbrk(0)`, and nothing stops a stack that goes past it. With
+ * `--stack N` the stack's room is the first N bytes of the RAM, under
+ * the variables (link.ld): its floor is the start of the RAM, and below
+ * that there is no memory, so a stack past its room faults at the first
+ * word it writes there, whatever the size of the frame. */
+#if defined(ZENO_BOARD_READS_STACK) || defined(ZENO_STACK_ROOM)
+extern uint32_t _stack_top;
+#endif
+
 #ifdef ZENO_BOARD_READS_STACK
 #define ZENO_BOARD_STACK
 
 void *_sbrk(ptrdiff_t more);
-extern uint32_t _stack_top;
 
 #define BOARD_STACK_FILL 0x5A5A5A5Au
 
-/* The end of the variables and of what `malloc` took, as a word. */
-static uint32_t *board_stack_floor(void) {
-    return (uint32_t *)(((uintptr_t)_sbrk(0) + 3u) & ~(uintptr_t)3u);
+/* The lowest word the stack may use. */
+static uintptr_t board_stack_floor(void) {
+#ifdef ZENO_STACK_ROOM
+    return (uintptr_t)&_stack_top - (uintptr_t)ZENO_STACK_ROOM;
+#else
+    return ((uintptr_t)_sbrk(0) + 3u) & ~(uintptr_t)3u;
+#endif
 }
 
-/* A loop of words: a plain one would be made a call of `memset`, and
- * what that call saves below the stack pointer is in the room it fills. */
+/* The first thing `main` does: the room between the floor and the
+ * stack pointer is filled with a pattern, a word at a time. The words
+ * are `volatile`, so that the C compiler does not make the loop a call
+ * to `memset`, whose own frame would be below the stack pointer, in the
+ * room it fills. */
 static void zeno_board_stack_start(void) {
     uint32_t *here;
     __asm__ volatile("mov %0, sp" : "=r"(here));
-    for (volatile uint32_t *at = board_stack_floor(); at < here; at++) *at = BOARD_STACK_FILL;
+    for (volatile uint32_t *at = (uint32_t *)board_stack_floor(); at < here; at++) *at = BOARD_STACK_FILL;
 }
 
 static int64_t zeno_board_stack_size(void) {
-    return (int64_t)((uintptr_t)&_stack_top - (uintptr_t)board_stack_floor());
+    return (int64_t)((uintptr_t)&_stack_top - board_stack_floor());
 }
 
-static void board_stack_look(void) {
-    if (((volatile uint32_t *)board_stack_floor())[8] == BOARD_STACK_FILL) return;
+/* The deepest the stack went: a look up from the floor to the first
+ * word that is no longer the pattern. A reading equal to the size means
+ * the stack reached its floor; only `--stack` stops it there. */
+static int64_t zeno_board_stack_most(void) {
+    const volatile uint32_t *at = (const volatile uint32_t *)board_stack_floor();
+    const volatile uint32_t *top = (const volatile uint32_t *)&_stack_top;
+    while (at < top && *at == BOARD_STACK_FILL) at++;
+    return (int64_t)((uintptr_t)&_stack_top - (uintptr_t)at);
+}
+#endif /* ZENO_BOARD_READS_STACK */
+
+#ifdef ZENO_STACK_ROOM
+/* The stack went past its room: what is left of it cannot be trusted,
+ * so the handler below has put the stack pointer back at its top before
+ * this is called. */
+__attribute__((noreturn, used)) static void board_stack_past(void) {
     char line[64] = "error: the stack went past its room: it is ";
     size_t count = 43;
     char digits[12];
     int many = 0;
-    for (uint32_t room = (uint32_t)zeno_board_stack_size(); many == 0 || room > 0; room /= 10u) {
+    for (uint32_t room = (uint32_t)ZENO_STACK_ROOM; many == 0 || room > 0; room /= 10u) {
         digits[many++] = (char)('0' + room % 10u);
     }
     while (many > 0) line[count++] = digits[--many];
@@ -364,12 +380,48 @@ static void board_stack_look(void) {
     while (*end) line[count++] = *end++;
     zeno_board_warn(line, count);
     zeno_board_stop(1);
+    for (;;) {
+    }
 }
 
-static int64_t zeno_board_stack_most(void) {
-    board_stack_look();
-    const volatile uint32_t *at = board_stack_floor();
-    while (*at == BOARD_STACK_FILL) at++;
-    return (int64_t)((uintptr_t)&_stack_top - (uintptr_t)at);
+/* ZENO_STACK_ROOM, as text in the handler's instructions. */
+#define BOARD_STACK_WORD(bytes) #bytes
+#define BOARD_STACK_TEXT(bytes) BOARD_STACK_WORD(bytes)
+
+/* A fault that is not the stack's: stuck, as startup.c's own is. */
+__attribute__((used)) static void board_fault_stuck(void) {
+    for (;;) {
+    }
 }
-#endif /* ZENO_BOARD_READS_STACK */
+
+/* The hard fault, in place of startup.c's (its table names
+ * `board_hard_fault`, weak). A write below the start of the RAM is a
+ * bus fault, and with bus faults not switched on in SHCSR it is taken
+ * as a hard fault, with its bits in BFSR (0xE000ED29; ARMv7-M B3.2.15,
+ * the same on the UNO Q's ARMv8-M). It is the stack's when STKERR (bit
+ * 4) says the processor's own push of a frame faulted, or when the
+ * stack pointer is within 256 bytes of the start of the RAM, or below
+ * it. Not by the address in BFAR: on the chip a write may go through
+ * the write buffer and fault later, with no address kept. The stack
+ * pointer is put back at the top of the stack's room before anything is
+ * called, for the stack pointer may be below the RAM. Anything else
+ * stops where it did. */
+__attribute__((naked, used)) void board_hard_fault(void) {
+    __asm__ volatile(
+        "ldr r0, =0xE000ED29\n"
+        "ldrb r0, [r0]\n"
+        "cmp r0, #0\n"
+        "beq 2f\n"
+        "tst r0, #0x10\n"
+        "bne 1f\n"
+        "ldr r0, =_stack_top - " BOARD_STACK_TEXT(ZENO_STACK_ROOM) " + 256\n"
+        "cmp sp, r0\n"
+        "bls 1f\n"
+        "2:\n"
+        "b board_fault_stuck\n"
+        "1:\n"
+        "ldr r0, =_stack_top\n"
+        "mov sp, r0\n"
+        "b board_stack_past\n");
+}
+#endif /* ZENO_STACK_ROOM */

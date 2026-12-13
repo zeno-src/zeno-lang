@@ -43,7 +43,7 @@ const TEST_BUILD_ALONE: &[&str] = &[
     "--firmware", "--no-collector", "--llvm", "--release", "--memory", "--owned", "--collector", "--debug", "--fast", "--minimal",
     "--web",
 ];
-const TEST_BUILD_VALUED: &[&str] = &["--board", "--pool", "--text-room", "--target"];
+const TEST_BUILD_VALUED: &[&str] = &["--board", "--pool", "--text-room", "--stack", "--target"];
 
 /// The commands of the table, in the order `zeno --help` lists them.
 const COMMANDS: &[(&str, Takes)] = &[
@@ -65,7 +65,7 @@ const COMMANDS: &[(&str, Takes)] = &[
                 "--strict", "--firmware", "--no-collector", "--owned", "--collector", "--release", "--fast", "--minimal", "--memory",
                 "--debug", "--llvm", "--web",
             ],
-            valued: &["--board", "--target", "--pool", "--text-room", "-o"],
+            valued: &["--board", "--target", "--pool", "--text-room", "--stack", "-o"],
             files: Files::One,
         },
     ),

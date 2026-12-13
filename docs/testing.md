@@ -186,7 +186,7 @@ would compile it, runs the program, and prints what `zeno test`
 prints, line for line: the same names, the same reports with the line
 and the caret, and the same totals (decision 60.2). It takes
 `--firmware`, `--no-collector`, `--llvm`, `--release`, `--pool`,
-`--text-room`, `--memory` and `--board`. So the test of `double` above
+`--text-room`, `--memory`, `--board` and `--stack`. So the test of `double` above
 is refused with `--no-collector`, as the program would be, and a test
 that passes in `zeno test` and fails here says where the interpreter
 and the build part.

@@ -87,9 +87,33 @@ PROGRAMS = {
 }
 
 
-def build(source, scratch):
+# A program built with `--stack 8192` (decision 99.8): the stack's room
+# is the first 8,192 bytes of the RAM, so the first word of the image,
+# the stack pointer the processor starts with, is their end; and the
+# program reads its room and how deep it went. The stand-in has no
+# fault for a stack past its room: only the chip has.
+STACK = """import memory
+
+function deep(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    let x = deep(n - 1)
+    return (x * x + n) % 1000
+}
+
+print(deep(20))
+let most = memory.stack_most()
+print(f"stack {memory.stack_size()}")
+if most is not none and most > 0 and most < 8192 {
+    print("its depth read")
+}
+"""
+
+
+def build(source, scratch, words=()):
     """`zeno build --board` in a folder of its own: the image it made."""
-    result = subprocess.run([str(ZENO), "build", "--board", str(BOARD), str(REPO / source)],
+    result = subprocess.run([str(ZENO), "build", "--board", str(BOARD), *words, str(REPO / source)],
                             cwd=scratch, capture_output=True, text=True)
     if result.returncode != 0:
         sys.exit(f"{source} did not build:\n{result.stdout}{result.stderr}")
@@ -247,8 +271,25 @@ def main():
             else:
                 wrong += 1
                 print(f"{name}: WRONG\n--- wanted\n{wanted}--- got\n{printed}")
+        if not asked.show or asked.show == "stack":
+            source = Path(scratch) / "stack.zeno"
+            source.write_text(STACK)
+            elf = build(source, scratch, ["--stack", "8192"])
+            with tempfile.NamedTemporaryFile(suffix=".bin") as flat:
+                tool("objcopy", "-O", "binary", str(elf), flat.name)
+                first = struct.unpack("<I", Path(flat.name).read_bytes()[:4])[0]
+            printed = run(elf, 100, b"").printed.decode("latin1")
+            wanted = "620\nstack 8192\nits depth read\n"
+            if asked.show:
+                print(printed, end="")
+                print(f"-- the first stack pointer {first:#x}")
+            elif first == RAM + 8192 and printed == wanted:
+                print(f"stack: right (the first stack pointer {first:#x}, the end of the stack's room)")
+            else:
+                wrong += 1
+                print(f"stack: WRONG (the first stack pointer {first:#x})\n--- wanted\n{wanted}--- got\n{printed}")
     if wrong:
-        sys.exit(f"{wrong} of {len(PROGRAMS)} did not do what they should")
+        sys.exit(f"{wrong} of {len(PROGRAMS) + 1} did not do what they should")
 
 
 if __name__ == "__main__":

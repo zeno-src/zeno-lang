@@ -26786,7 +26786,7 @@ failure by name.
 
 ### 99.5 The stack's deepest, and its floor
 
-Only in a program that reads its stack: the compiler's piece
+The readings, only in a program that reads its stack: the compiler's piece
 `ZENO_STACK_PIECE` says `ZENO_BOARD_READS_STACK` before it reads the
 board's header, as `ZENO_BOARD_FOLLOWS_ENCODERS` (90). A header that
 reads its stack says `ZENO_BOARD_STACK` and gives
@@ -26808,9 +26808,10 @@ the UNO Q's 160 KB at the 4 MHz its startup leaves it at, about 55 ms.
 **The floor** is `_sbrk(0)`, not `_heap_start`: all three startups
 give C's `malloc` the memory from `_heap_start` up, and three book
 programs on qemu-cortex-m3 have `printf`'s buffers there; a look from
-`_heap_start` read them as stack. `STACK_ROOM`, the least `malloc`
-leaves, stays as it is: changing it moves the flash of every program
-that uses `malloc`.
+`_heap_start` read them as stack. The least `malloc` leaves the stack
+stays what it was (startup.c's `STACK_ROOM`, now `_heap_end` in
+link.ld, 99.8): changing it moves the flash of every program that uses
+`malloc`. With `--stack` the floor is the start of the RAM.
 
 **The reading** looks up from the floor for the first word that is no
 longer the pattern, every time, as FreeRTOS's
@@ -26821,63 +26822,41 @@ at the first word of pattern, and a frame can leave a word it never
 wrote. QEMU's RAM is zero at its start and kept over a reset, so the
 check that the pattern is what is read is a restart: a deep first
 life, `restart()`, and the second life reads its own depth
-(`tools/board.py` "the stack": 3,400 bytes, then 176).
+(`tools/board.py` "the stack").
 
-**The guard on the LM3S6965.** First ruled: the word 32 bytes above
-the floor looked at in `zeno_board_micros()`, which every sleep,
-`time.now()` and tasks' pause call. Tried: a recursion that reads
-nothing (`deep(1000000)`) ran over the variables and hung in silence,
-the case the part is for; only one that read the clock in each level
-stopped. Ruled again: the chip's memory protection unit, in a program
-that asks. From ARM's ARMv7-M description (B3.2, B3.5):
+**What stops a stack past its room: not a look, not a guard.** First
+ruled: the word 32 bytes above the floor looked at in
+`zeno_board_micros()`, which every sleep, `time.now()` and tasks' pause
+call. Tried: a recursion that reads nothing (`deep(1000000)`) ran over
+the variables and hung in silence; only one that read the clock in each
+level stopped. Ruled again (the second ruling of the plan): the chip's
+memory protection unit, one region of 32 bytes with no access at the
+floor, its MemManage fault taken by the header's own handler through a
+copy of the vectors in RAM (VTOR), the hard fault too, since a fault
+while interrupts are held off is raised to one. It stopped the
+recursion of small frames, the one with `time.now()` in each level,
+and moved the region when `malloc` grew into it.
 
-- RNR = 0, RBAR = the floor rounded up to 32 with VALID, RASR =
-  XN, AP 000 (no access), SIZE 4 (32 bytes), ENABLE; MPU_CTRL =
-  PRIVDEFENA (the default map for the rest) and ENABLE; a `dsb` and an
-  `isb` after each change.
-- SHCSR bit 16 (MEMFAULTENA), so that the fault goes to MemManage and
-  not to HardFault.
-- The handler is the header's own: the 64 vectors are copied from
-  VTOR's table to a table in RAM aligned to 256, MemManage and HardFault
-  replaced, and VTOR set, so that startup.c and every other program's
-  flash stay as they were.
-- The handler is naked. If MMFSR is 0 the fault is not this one, and
-  it goes to the hard fault as it was. If MSTKERR is set (the fault came
-  pushing a frame) or the stack pointer is within 256 bytes of the
-  guard, it is the stack: the stack pointer is put back to
-  `_stack_top` first, so the line can be said with room, then "the stack
-  went past its room: it is N bytes" and the stop of a firmware error.
-  Otherwise `malloc` has grown into the guard (C a program brings): the
-  guard moves to the new floor, MMFSR is cleared, and the instruction
-  goes again.
-- HardFault goes through the same handler: a fault that comes while
-  interrupts are held off (PRIMASK, as the clock's reading holds them)
-  is raised to a hard fault, and without that a recursion that read
-  the clock in each level hung.
-
-Tried on QEMU: the pure recursion stops with the line and status 1;
-the same with `time.now()` in each level; a program that `malloc`s
-4,000 bytes after the start (its `stack_size()` goes from 29,152 to
-24,544) and then goes deep stops with the line for 24,544. QEMU
-forgives what a chip may not, so each register is written as ARM's
-description asks (the base aligned to the region's 32 bytes, the
-barriers after each change), with its reason beside it. Not tried on
-the chip.
-
-**The UNO Q** keeps the first ruling: the word 32 bytes above the
-floor looked at in `zeno_board_micros()` and at each reading, the
-same line and stop. Its Cortex-M33 has an MPU of another kind
-(ARMv8-M, base and limit), which nothing here can try. A recursion
-that never reads the clock is not caught there, and
-`memory-readings.md` says so. `qemu-cortex-m3` has no header, so its
-stack readings are none.
+**It was stepped over.** At the review a recursion that makes a float
+into text at its deepest (136 bytes a call), on the lm3s with a room of
+30,784: depths 218, 221 and 225 stopped with the line; 219, 220, 222 to
+224 and 226 to 300 went on in silence (300 deep is 42 KB of stack, 11 KB
+over the variables and the pool). A region is seen only by an access
+that touches it, and a frame that leaves its 32 bytes unwritten steps
+over it. No width does it: in the page's flash `zeno_read_float` takes
+988 bytes of stack, `zeno_float_digits` 828, the C library's `strstr`
+1,052. The ruling had been made from a recursion of small frames. The
+MPU code went out, and so did the UNO Q's look: without `--stack`
+nothing guards the stack (99.8).
 
 ### 99.6 The page says how full it is
 
 `examples/page`'s `Status` gains `pool`, `pool_size`, `stack`,
 `stack_size` (`int or none`, `null` on a computer), and `page.html`
 shows them under the readings, with nothing for a `null`.
-`tools/page_callers.py` keeps its look through QEMU's monitor and, at
+The page is built with `--stack 8192` (its deepest was 2,632 bytes), in
+`docs/page.md` and in `tools/board.py`, and its page shows a stack of
+8,192. `tools/page_callers.py` keeps its look through QEMU's monitor and, at
 the end, asks `/status` twice by a plain caller: the second answer's
 pool must be the monitor's number (the first may cut what a `/status`
 needs), and its stack within its room. `tools/board.py` holds what was
@@ -26889,11 +26868,66 @@ The page grew to 1,831 bytes (its answer 1,931): still in blocks of
 2,048. Two of the page's tests made their segments at a largest
 segment of 600, which the longer page needed in four; they use 700.
 
-### 99.7 Rows kept
+### 99.7 The page's test holds in every build
 
-- An MPU guard on the UNO Q (ARMv8-M), once something can try it.
+`examples/page`'s test "the answers" held `/status` to `"pool":null`,
+true only where nothing is counted, and failed in `zeno test --build
+--no-collector`. It holds the readings before the memory to their
+text, and the four to what `memory` reads in that build.
+
+### 99.8 `--stack N`: the stack under the variables
+
+`zeno build --board B --stack N` (and `zeno test --build --board`): the
+stack's room is the first N bytes of the RAM, the variables, the pool
+and C's `malloc` above it. Past its room is past the start of the RAM,
+where there is no memory: the first word the stack writes there is a
+bus fault, whatever the frame, and the header's own hard fault says
+"the stack went past its room: it is N bytes" and stops with 1. It
+needs no `import memory`. Tried on QEMU by the planner on a copy of the
+board, then here with the recursion of 99.5 and a room of 16,384:
+112 deep uses the room to its last byte and runs; every depth from 113
+to 300 stops with the line. The recursion that reads nothing stops
+too, and so does one under the lives of a restart.
+
+- **The number**: a multiple of 8 (the stack pointer is kept to 8 at a
+  call) and at least 256; else one line. Only with `--board`.
+- **link.ld** takes `_zeno_stack` from the compiler (`--defsym`), and
+  `_zeno_stack_room` is it or 0: `.stack (NOLOAD)` of that size first
+  in the RAM, `_stack_top` its end; `_heap_end`, which startup.c's
+  `_sbrk` now reads, is the end of the RAM with it and the stack less
+  what `malloc` left before (8,192; 16,384 on the UNO Q) without. The
+  ASSERT of 99.1 is asked only without it. With it, a RAM that cannot
+  hold the variables, the pool and N is one line naming `--pool` and
+  `--stack`.
+- **The handler** is the hard fault: startup.c's table names
+  `board_hard_fault`, a weak name for `stuck`, and the header gives it
+  only when the compiler says `ZENO_STACK_ROOM`. Bus faults are not
+  switched on, so a bus fault is taken as a hard fault with its bits in
+  BFSR (0xE000ED29). It is the stack's when STKERR is set (the
+  processor's own push faulted) or the stack pointer is within 256
+  bytes of the start of the RAM or below it; the stack pointer is put
+  back at `_stack_top` before anything is called. Not by BFAR: on the
+  chip a write through the write buffer is an imprecise fault with no
+  address. Any other fault stops where it did.
+- **qemu-cortex-m3** has no header and refuses `--stack` in one line:
+  a board takes it when its `link.ld` names `_zeno_stack` and its
+  header `ZENO_STACK_ROOM`. **arduino-uno-q** takes it as the lm3s
+  does: the same registers on its Cortex-M33, and nothing in the
+  handler uses a float. `tools/uno-q.py` checks what its stand-in can
+  (the first stack pointer is the end of the room; the readings); the
+  fault is untried there and on the chip.
+- **`stack_size()`** is N, and the fill goes from the start of the RAM.
+- **Byte for byte**: a program built without `--stack` has the flash
+  it had, on the three boards (`objcopy`, `cmp`): the weak name is the
+  same address in the table, an empty `.stack` moves nothing, and
+  `_heap_end` is the address `_sbrk` compared with before.
+
+### 99.9 Rows kept
+
+- A compiler that checks each function's frame against a limit
+  (`-fstack-limit` does nothing for Thumb-2 in gcc 13); the UNO Q's own
+  stack limit register (MSPLIM), once the board has run.
 - A stack per task (tasks keep their place in the pool).
-- `--stack N` on the command line.
 - A guard on `qemu-cortex-m3`, which has no header.
 - `--memory`'s report on a board that prints by itself.
 - Why the board last started.

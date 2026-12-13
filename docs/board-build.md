@@ -147,6 +147,20 @@ programs `tools/board.py` runs goes 2,632
 ([`memory-readings.md`](memory-readings.md)). A board of your own
 says its own number in both places: the words are a fixed text.
 
+**`--stack N`** (new in 0.38) needs two things of a board, and a board
+without them refuses it in one line. Its `link.ld` takes `_zeno_stack`,
+which the compiler gives the linker (`--defsym`): when it is there, a
+`.stack (NOLOAD)` of that many bytes first in the RAM, `_stack_top` at
+its end, `_heap_end` (where `malloc` may grow to) at the end of the
+RAM, and no `_stack_least` asked; when it is not, all as before. And
+its header, when `ZENO_STACK_ROOM` is said, gives `board_hard_fault`,
+which startup.c's table names weak: a bus fault taken as a hard fault,
+whose BFSR says the processor's push faulted or that comes with the
+stack pointer at the start of the RAM, is the stack's, and the line is
+said from the top of the room. `boards/lm3s6965evb` and
+`boards/arduino-uno-q` have both; `boards/qemu-cortex-m3`, which has no
+header, has neither.
+
 ## Try it with no hardware
 
 QEMU emulates a whole board with a Cortex-M3 on it, the Stellaris
@@ -289,15 +303,16 @@ qemu-system-arm -M lm3s6965evb -nographic -semihosting -kernel hello.elf
   and `encoder(a, b)` follows four knobs at most, each on two pins, at
   each change of either ([`knob.md`](knob.md), new in 0.30). The code
   of the knobs is built only in a program that makes one.
-- **The stack's deepest is read by `import memory`, and the floor is
-  guarded** (new in 0.38). In a program that reads its stack the
-  header says `ZENO_BOARD_STACK` and gives `zeno_board_stack_start()`,
-  `zeno_board_stack_most()` and `zeno_board_stack_size()`: the room
-  filled with a pattern before the program's first line, and one
-  region of the memory protection unit at the floor, whose fault the
-  header's own handler takes, through a copy of the vector table in
-  RAM ([`memory-readings.md`](memory-readings.md)). A program that
-  does not ask has none of it.
+- **The stack's deepest is read by `import memory`, and `--stack N`
+  gives the stack a room of its own** (new in 0.38). In a program that
+  reads its stack the header says `ZENO_BOARD_STACK` and gives
+  `zeno_board_stack_start()`, `zeno_board_stack_most()` and
+  `zeno_board_stack_size()`: the room filled with a pattern before the
+  program's first line, and a look up from its floor. With `--stack N`
+  the stack is the first N bytes of the RAM, under the variables, and
+  the header's hard fault stops a stack that goes past it with one line
+  ([`memory-readings.md`](memory-readings.md)). A program that asks for
+  neither has none of it.
 - **`print` goes out of UART0, and the header does it**: the line
   `#define ZENO_BOARD_PRINTS` and four functions (decision 52). A
   warning and the message of an error go to the debugger, and so does

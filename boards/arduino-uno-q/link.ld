@@ -17,12 +17,23 @@ MEMORY {
     RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 192K
 }
 
-/* The stack starts at the end of the RAM and grows down. */
-_stack_top = ORIGIN(RAM) + LENGTH(RAM);
+/* `zeno build --stack N` gives the linker `_zeno_stack` (decision 99.8):
+ * then the stack's room is the first N bytes of the RAM, under the
+ * variables, and a stack that goes past it goes past the start of the
+ * RAM, where there is no memory, and faults at once. Without it the
+ * stack starts at the end of the RAM and grows down towards the
+ * variables, as it always did. */
+_zeno_stack_room = DEFINED(_zeno_stack) ? _zeno_stack : 0;
+_stack_top = _zeno_stack_room ? ORIGIN(RAM) + _zeno_stack_room : ORIGIN(RAM) + LENGTH(RAM);
+
+/* Where C's `malloc` may grow to (startup.c's `_sbrk`): with `--stack`
+ * the end of the RAM; without, the stack less 16384 bytes. */
+_heap_end = _zeno_stack_room ? ORIGIN(RAM) + LENGTH(RAM) : _stack_top - 16384;
 
 /* The least the stack is given: what is between the variables (the
  * pool among them) and the top of the RAM must be at least this, or
- * the program is refused when it is built (docs/memory.md). */
+ * the program is refused when it is built (docs/memory-readings.md).
+ * With `--stack` the stack has its own room, and this is not asked. */
 _stack_least = 8192;
 
 SECTIONS {
@@ -39,6 +50,11 @@ SECTIONS {
     .ARM.exidx : {
         *(.ARM.exidx*)
     } > FLASH
+
+    /* The stack's room, first in the RAM, only with `--stack`. */
+    .stack (NOLOAD) : {
+        . = . + _zeno_stack_room;
+    } > RAM
 
     /* Variables that start with a value: the values are kept in flash,
      * and startup.c copies them into RAM. */
@@ -61,5 +77,5 @@ SECTIONS {
 
     /* What is left of the RAM, between the variables and the stack. */
     _heap_start = .;
-    ASSERT(_heap_start <= _stack_top - _stack_least, "the program's variables and its pool leave the stack less than 8192 bytes on this board: a smaller `--pool`")
+    ASSERT(_zeno_stack_room != 0 || _heap_start <= _stack_top - _stack_least, "the program's variables and its pool leave the stack less than 8192 bytes on this board: a smaller `--pool`")
 }
