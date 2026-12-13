@@ -1,0 +1,35 @@
+# A mains meter's sums on a chip with no float unit (docs/rms.md).
+#
+#     zeno run examples/rms/main.zeno
+#     zeno test examples/rms
+#     zeno build --board boards/lm3s6965evb examples/rms/main.zeno
+#
+# It prints one cycle's RMS and its first, third, fifth and seventh
+# harmonics, in whole counts and in f32, and then how long the sums of a
+# cycle take each way: on a board, the board's time.
+import time
+import meter
+
+function micros(since: ms) -> int {
+    return int((time.now() - since) / 1 us)
+}
+
+print(f"rms: whole {meter.rms_whole()}, f32 {meter.rms_f32():.2f}")
+for order in [1, 3, 5, 7] {
+    print(f"harmonic {order}: whole {meter.harmonic_whole(order)}, f32 {meter.harmonic_f32(order):.2f}")
+}
+let rounds = 20
+var keep = 0
+var began = time.now()
+for n in range(rounds) {
+    keep += meter.rms_whole() + meter.harmonic_whole(1) + meter.harmonic_whole(3) + meter.harmonic_whole(5)
+}
+let whole = micros(began) // rounds
+var kept: f32 = 0.0
+began = time.now()
+for n in range(rounds) {
+    kept += meter.rms_f32() + meter.harmonic_f32(1) + meter.harmonic_f32(3) + meter.harmonic_f32(5)
+}
+let single = micros(began) // rounds
+print(f"whole: {whole} us a cycle ({keep})")
+print(f"f32: {single} us a cycle ({kept:.1f})")

@@ -151,9 +151,11 @@ ticker in whole microseconds, a `ticker(100 us)` is never late in 1000
 passes, `ticks()` tells the ticks that went by, and `ticker(2500 ns)`
 ticks each 3 us. There too the control loop (examples/loop/) must print
 its three voltages, and the inverter (examples/drive/) its three lines of
-duties, with no beat late. These run under QEMU's
-`-icount shift=N,sleep=off`, where the clock is the count of
-instructions run: what they measure is the same on every computer.
+duties, with no beat late, and the meter's sums (examples/rms/) their
+RMS and harmonics, with a cycle of the sums in whole numbers below
+1,000 us and the same in f32 taking more than twice as long. These run
+under QEMU's `-icount shift=N,sleep=off`, where the clock is the count
+of instructions run: what they measure is the same on every computer.
 
 "The chip's speed" is `-icount shift=5,align=on` for `lm3s6965evb`,
 whose startup.c runs its processor at 50 MHz from the crystal (an
@@ -1347,6 +1349,49 @@ def beat_example_check(scratch, name):
                          capture_output=True, text=True, timeout=300)
     if ran.returncode != 0 or ran.stdout != ON_A_BEAT[name]:
         return f"it ended with {ran.returncode} and printed\n{ran.stdout}--- and not\n{ON_A_BEAT[name]}"
+    return None
+
+
+# What the meter's sums (examples/rms) must print on the board, before
+# the two lines that time them: the same as `zeno run` prints.
+RMS_SUMS = """rms: whole 1066, f32 1066.81
+harmonic 1: whole 1499, f32 1500.01
+harmonic 3: whole 150, f32 150.04
+harmonic 5: whole 59, f32 59.98
+harmonic 7: whole 0, f32 0.09
+"""
+
+
+def rms_check(scratch):
+    """examples/rms on lm3s6965evb under its COUNTED: None, or what is wrong.
+
+    Under `-icount shift=5` an instruction takes 32 ns, so a microsecond is
+    about 31 instructions, on every computer. A cycle of the sums in whole
+    numbers is 256 passes (the RMS and three harmonics of 64 samples), each
+    a few loads, 64-bit multiplies and adds, and a mask: below 1,000 us is
+    about 120 instructions a pass, which one call of the 64-bit division
+    (what `% samples` was before a named number was the number, 104.1)
+    takes by itself. The same in f32 does each multiply and add in
+    software, dozens of instructions each, so it takes more than twice as
+    long."""
+    folder = targets.REPO / "examples" / "rms"
+    program = targets.Program("examples/rms", folder, "main.zeno")
+    binary, said = built(program, scratch / "rms", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "it does not build:\n" + said
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + COUNTED["lm3s6965evb"],
+                         capture_output=True, text=True, timeout=300)
+    printed = ran.stdout
+    if ran.returncode != 0 or not printed.startswith(RMS_SUMS):
+        return f"it ended with {ran.returncode} and printed\n{printed}--- and not, to begin with\n{RMS_SUMS}"
+    times = re.fullmatch(r"whole: (\d+) us a cycle \(55480\)\nf32: (\d+) us a cycle \(55536\.8\)\n", printed[len(RMS_SUMS):])
+    if times is None:
+        return "it printed something else after its sums:\n" + printed
+    whole, single = int(times[1]), int(times[2])
+    if whole >= 1000:
+        return f"a cycle of the sums in whole numbers took {whole} us, and not below 1,000:\n" + printed
+    if single <= 2 * whole:
+        return f"a cycle in f32 took {single} us, and not more than twice the {whole} us of whole numbers:\n" + printed
     return None
 
 
@@ -2615,6 +2660,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the drive of examples/drive\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/rms"):
+        why = rms_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the meter's sums: examples/rms prints its RMS and harmonics as `zeno run` does, "
+                  "a cycle in whole numbers below 1,000 us and in f32 more than twice that")
+        else:
+            failed_any = True
+            print("\n  FAILED the meter's sums of examples/rms\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
         why = screen_check(scratch)
         if why is None:

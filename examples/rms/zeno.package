@@ -1,0 +1,3 @@
+# A mains meter's sums: one cycle's RMS and harmonics, in whole numbers
+# and in f32, on a chip with no float unit.
+package rms

@@ -1,0 +1,86 @@
+# One cycle of a mains wave, 64 samples, and what a meter works out from
+# it: the RMS and the size of a harmonic. Each two ways: in whole numbers,
+# and in f32. A chip with no float unit does both in software, and whole
+# numbers are the quicker (docs/rms.md).
+import math
+
+# One cycle as the ADC gives it, in counts about its middle.
+const wave: table[i16] = [
+    95, 291, 464, 612, 734, 836, 922, 999,
+    1072, 1142, 1210, 1272, 1324, 1364, 1387, 1395,
+    1389, 1373, 1353, 1332, 1313, 1296, 1277, 1250,
+    1206, 1138, 1038, 905, 739, 545, 334, 117,
+    -95, -291, -464, -612, -734, -836, -922, -999,
+    -1072, -1142, -1210, -1272, -1324, -1364, -1387, -1395,
+    -1389, -1373, -1353, -1332, -1313, -1296, -1277, -1250,
+    -1206, -1138, -1038, -905, -739, -545, -334, -117
+]
+
+# A sine of 64 steps, as whole numbers of 1/32768 (Q15). The cosine is
+# the same table a quarter of a cycle on.
+const sines: table[i16] = [
+    0, 3212, 6393, 9512, 12539, 15446, 18204, 20787,
+    23170, 25329, 27245, 28898, 30273, 31356, 32137, 32609,
+    32767, 32609, 32137, 31356, 30273, 28898, 27245, 25329,
+    23170, 20787, 18204, 15446, 12539, 9512, 6393, 3212,
+    0, -3212, -6393, -9512, -12539, -15446, -18204, -20787,
+    -23170, -25329, -27245, -28898, -30273, -31356, -32137, -32609,
+    -32767, -32609, -32137, -31356, -30273, -28898, -27245, -25329,
+    -23170, -20787, -18204, -15446, -12539, -9512, -6393, -3212
+]
+
+# A named number is the number itself in a build, so `% samples` is a
+# mask and `// samples` a shift.
+const samples = 64
+const quarter = samples // 4
+# A sum of known numbers, worked out when the program is built.
+const scale: f32 = 1.0 / 32767.0
+
+# The RMS in whole counts: the whole root of the mean of the squares.
+function rms_whole() -> int {
+    var sum = 0
+    for at in range(samples) {
+        sum += int(wave[at]) * int(wave[at])
+    }
+    return math.isqrt(sum // samples)
+}
+
+# The RMS in f32.
+function rms_f32() -> f32 {
+    var sum: f32 = 0.0
+    for at in range(samples) {
+        let x = f32(wave[at])
+        sum += x * x
+    }
+    return f32(math.sqrt(sum / f32(samples)))
+}
+
+# The size of harmonic `order` in whole counts: the cycle summed against
+# a sine and a cosine of that many turns (one bin of a discrete Fourier
+# sum). `// 32768` takes the Q15 out and floors, so a sum below zero
+# comes out up to a count lower; for a size that is less than a count.
+function harmonic_whole(order: int) -> int {
+    var real = 0
+    var imaginary = 0
+    for at in range(samples) {
+        let angle = (at * order) % samples
+        real += int(wave[at]) * int(sines[(angle + quarter) % samples])
+        imaginary += int(wave[at]) * int(sines[angle])
+    }
+    real = real // 32768
+    imaginary = imaginary // 32768
+    return math.isqrt(real * real + imaginary * imaginary) * 2 // samples
+}
+
+# The same in f32.
+function harmonic_f32(order: int) -> f32 {
+    var real: f32 = 0.0
+    var imaginary: f32 = 0.0
+    for at in range(samples) {
+        let angle = (at * order) % samples
+        let x = f32(wave[at])
+        real += x * f32(sines[(angle + quarter) % samples]) * scale
+        imaginary += x * f32(sines[angle]) * scale
+    }
+    return f32(math.sqrt(real * real + imaginary * imaginary)) * 2.0 / f32(samples)
+}

@@ -27643,3 +27643,142 @@ of 512 MB of stack, for deep recursion; Python on Windows takes a size
 below 256 MB only, so it refused and the program never began. It asks
 for 255 MB where 512 is refused (256 is refused too: the first mend
 asked for it, and the trial on Windows said so).
+
+## 104. A meter's sums on a small chip
+
+Part AG, planned in `plan-sums.md` (2026-12-13), version 0.43.0, from
+a trial on 0.42.0: what a mains meter works out from one cycle of 64
+samples, its RMS and the size of its first, third, fifth and seventh
+harmonics, three ways (whole numbers against a Q15 sine table, f32,
+and float with `math.sin`), timed by the board's own clock on
+`lm3s6965evb` at the chip's speed (`-icount shift=5`). It answered
+right everywhere, and four things were in the way of a program written
+as a meter's would be: a `const` was a variable in RAM, so
+`at % samples` was a division of 64 bits in software where `at % 64`
+is a mask; there was no whole root, and `int(math.sqrt(n))` went
+through a double; `f32(math.sqrt(x))` of an f32 asked `raises
+OverflowError`, though the root of an f32 always fits one; and
+`let scale: f32 = 1.0 / 32767.0` was refused. A fifth, a table of
+i16 at 8 bytes an item, stays a row (104.5).
+
+The sums of a cycle (the RMS and three harmonics), in microseconds:
+
+| | checked, 0.42 | checked, 0.43 | minimal, 0.42 | minimal, 0.43 |
+|---|---|---|---|---|
+| whole numbers | 1,560 | 447 | 1,302 | 224 |
+| f32 | 4,065 | 3,083 | 3,943 | 3,029 |
+| float | 23,499 | 23,489 | 23,693 | 23,397 |
+
+0.42 is the trial program as it had to be written (`int(math.sqrt(n))`,
+a `const` read from RAM, `raises` on the f32 functions); 0.43 is
+`examples/rms` and its float way, which the tests keep. A cycle of
+mains is 20,000 µs: in float the sums of one cycle take longer than the
+cycle, which is why the example does them in whole numbers and f32, and
+keeps the float way to hold them to in its tests.
+
+### 104.1 A named number is the number
+
+At the top of a file, a `const`, or a `let` that is not `var`, whose
+type is an int, a sized number, a u64, a float, an f32 or a bool and
+whose value is worked out from written numbers and other such names
+when the program is built (`let n = 2 * 32` counts; a call does not),
+is written into a C or LLVM build as that number wherever the name is
+used: no `static` variable, nothing stored at the start. The checker
+keeps the value (`named_numbers`, by the statement's place) and the
+emitters give the name the number's text (`INT64_C(...)`,
+`UINT64_C(...)`, `((float)...)`, `true`). So `at % samples` with
+`const samples = 64` is `& 63`, as `at % 64` written out was, and the C
+compiler folds what goes through one. Nothing prints anything else.
+
+A quantity (`let step = 5 ms`) stays a variable: a row (104.6). So
+does a `var`, and anything a module's own file could give a new value.
+
+The old examples, each built for both boards by 0.42 and by 0.43 from
+one path: of 91 builds, 48 are the same to the byte and 43 changed.
+41 are smaller, by 8 to 968 bytes (the logger by 968 on
+`lm3s6965evb`, the MQTT example by 824 on the UNO Q, the panel by
+744); 2 are larger by 8 bytes, the Modbus master's on each board,
+whose two names became numbers that the C compiler then laid out
+otherwise. In all, 10,804 bytes fewer.
+
+### 104.2 `math.isqrt(n)`
+
+The largest int whose square is not above `n`, worked out bit by bit:
+no float and no division, exact for every int, the same on a chip
+with no float unit. Python's name. It takes an int or a sized number;
+a u64 is refused as `math.sqrt` refuses one. Below 0 a `ValueError`,
+"cannot take the whole square root of -1", as `math.sqrt` says its
+own; in a firmware build a fault. C has it as the piece `ZENO_ISQRT`,
+LLVM calls it, and each of the 13 targets has its own: Python's
+`math.isqrt`, Ruby's `Integer.sqrt`, and the same loop in the others
+(BigInt in JavaScript and TypeScript). Held to Python's `math.isqrt` on
+0 to 25, the powers of two to 2^62 and their neighbours, the largest
+int, 3037000499² and one less, and 2,000 numbers made at random, in
+every engine and target (`tools/targets/edge-math-isqrt.zeno`). On the
+board it replaces a root through a double of 44 to 50 µs in the trial.
+
+### 104.3 The root of an f32 in 32 bits
+
+`f32(math.sqrt(x))` where `x` is an f32 and the root is all of the
+`f32( )`: the checker notes the call, and asks no `raises
+OverflowError` for it (the root of an f32 always fits one). C takes it
+with `sqrtf` (the piece `ZENO_SQRTF`, with `math.sqrt`'s test below 0
+first and its words; a minimal build `sqrtf` alone), LLVM with
+`@llvm.sqrt.f32` after the same test. Every other engine and target
+keeps the root of the double, rounded to an f32 by `f32( )`: the same
+number, since a square root rounded in 53 bits and then in 24 is the
+root rounded in 24 (53 ≥ 2 × 24 + 2). Tried on all 2,139,095,040 f32s
+from 0 up to the largest: `sqrtf(x)` and `(float)sqrt((double)x)` give
+the same bits for every one. Only this shape: `math.sqrt(x)` alone
+stays a float, and the rest of `math` stays in 64 bits (41.9). The
+second check meets the f32 made a float by the first (`float(x)` at the
+f32's own place) and knows it for one.
+
+### 104.4 A sum of known numbers is one written number
+
+Where an f32 is wanted (a `let` or `const` of f32, an argument, a field,
+an item) and inside `f32( )`, `+ - * /` and a `-` in front, of written
+numbers and of names 104.1 makes numbers, is worked out when the
+program is built with the interpreter's own operators (`known.rs`) and
+is one written number there: `let scale: f32 = 1.0 / 32767.0`,
+`f32(1.0 / full)`. Its value is the sum in floats, 64 bits, rounded to
+an f32 once, as a written number is rounded; C's `1.0f / 32767.0f`
+rounds each number and then the quotient, and may differ in the last
+bit, so the meaning is the double sum, said here. Too big for an f32 is
+an error before the program runs, as for a written number; it asks no
+`raises`. The first check notes the sum's place and value, and the
+rewrite makes it `f32(<the value>)`, a written float in `f32( )`, which
+every engine and target already rounds alike. A sum that is not finite
+is left as it was.
+
+What changes for a program taken before: `f32(1.0 / 32767.0)` in a
+function no longer needs its `raises OverflowError` (one left there is
+still taken), and `f32(1.0e30 * 1.0e10)` is refused before the program
+runs, where it stopped with an `OverflowError` when it ran. A name
+alone (`let a: f32 = x`), and a sum with a `var` or a call in it, are a
+float as before.
+
+### 104.5 A table at its items' size: a row
+
+A `table[u16]` or `table[i16]` at two bytes an item, `table[i32]` and
+`table[f32]` at four, is not built. A `table[u8]` is one byte an item
+only because a `list[u8]` is already bytes everywhere: the runtime has
+a list of bytes beside the list of slots, and a table of u8 is a
+read-only one of those. A table of 2 or 4 bytes an item needs a list of
+that width in the runtime, with everything a table does (an index,
+`for`, `len`, a slice, given to `extend` and `find`, passed as a
+parameter) on it, in C and LLVM. Making a table narrow only where it is
+merely indexed would make its size depend on how it is used, which is
+not wanted. The meter's two tables are 1,024 bytes of flash, not 256.
+
+### 104.6 Rows kept
+
+- A quantity named at the top of a file (`let beat = 100 us`) as its
+  number in a build.
+- A `let` inside a function whose value is known, as its number.
+- A table at its items' size (104.5).
+- `math` in 32 bits but the root (`sin`, `cos`, `exp`, `log` of an
+  f32), when a program shows it is too slow (41.9).
+- `math.isqrt` of a u64.
+- A name alone where an f32 is wanted, of a `let` that is a known
+  float (`let a: f32 = x`): today a float, as any float value is.
