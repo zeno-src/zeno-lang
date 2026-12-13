@@ -4293,14 +4293,6 @@ static void zeno_repeat_check(int64_t times, int line, int col) {
 #endif
 }
 
-static zeno_list *zeno_list_repeat(zeno_list *list, int64_t times, int line, int col) {
-    zeno_repeat_check(times, line, col);
-    zeno_list *repeated = zeno_list_new(times > 0 ? list->len * times : 0);
-    for (int64_t t = 0; t < times; t++) {
-        for (int64_t i = 0; i < list->len; i++) zeno_list_append(repeated, list->items[i]);
-    }
-    return repeated;
-}
 #ifdef ZENO_LIST_REPEATED
 
 /* `[0.0] * 64`: the items so many times over (decision 100.1). The
@@ -4837,16 +4829,6 @@ static zeno_list *zeno_list_concat_mixed(zeno_list *a, bool a_bytes, zeno_list *
     return joined;
 }
 
-static zeno_list *zeno_bytes_repeat(zeno_list *list, int64_t times, int line, int col) {
-    zeno_repeat_check(times, line, col);
-    int64_t len = times > 0 ? list->len * times : 0;
-    zeno_list *repeated = zeno_bytes_new(len);
-    for (int64_t t = 0; t < times && list->len > 0; t++) {
-        memcpy(ZENO_BYTES(repeated) + t * list->len, list->items, (size_t)list->len);
-    }
-    repeated->len = len;
-    return repeated;
-}
 #ifdef ZENO_BYTES_REPEATED
 
 /* `[0] * 1514`: the bytes so many times over (decision 100.1). One byte

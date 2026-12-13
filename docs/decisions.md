@@ -27122,3 +27122,19 @@ that may be `none` yet" (LLVM), and `--owned` said the same. A value
 taken out of its owner is now read as any variable is: inside the test,
 the value inside. Who owns it is as before: `made` is left empty and `m`
 frees it at the end of its block.
+
+### 100.7 The old repeat functions are taken out
+
+`zeno_list_repeat` and `zeno_bytes_repeat` were in the text of the
+runtime every program's C has, not in pieces. 100.1 left them there
+until the part's last commit, so that `tools/same.py` against 0.38.0
+before it showed only the programs that repeat, extend, put or lend
+(382 of 8,175 builds, each one calling a new piece), and the deletion
+alone after it. This last commit takes them out, and the two lines that
+declared them to LLVM. Against the compiler of the commit before it,
+`same.py` finds every build the same once the two functions' text is
+taken out of what the old one wrote (and a `#line` that counts the
+file's own lines, 18 fewer); the flash of 87 builds of the examples for
+the two boards, and eight programs built for this computer, are the
+same to the byte. The runtime of a program that uses no piece is 783
+bytes shorter.

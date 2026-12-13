@@ -208,7 +208,7 @@ block at all, is the next step (36.5).
   keep a value see the length. `src/lengths.rs` reads a function's body
   to say whether it changes the length of a parameter.
 - **`[0] * 64`** is `ops.rs` for `zeno run` and the VM,
-  `zeno_list_repeat` and `zeno_bytes_repeat` in `runtime.c` for C and
+  `zeno_list_repeated` and `zeno_bytes_repeated` in `runtime.c` for C and
   LLVM, and the `mul` of each target language's runtime.
 
 ## How it is tested
