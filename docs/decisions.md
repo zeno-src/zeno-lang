@@ -26589,6 +26589,14 @@ that only a program with such a list has: every other program's C# is
 as it was (536 of the 537 programs of `tools/targets.py`; the one is
 edge-table-file).
 
+**Go too, found by `targets` on part AB's head.** Go timed out on the
+same table once: `go build` took about 107 seconds over the million
+items written out, near the two minutes a program is given, and passed
+or not as GitHub's machine was busy. Go gets the same text pieces,
+read by `Znumbers`, a piece of runtime.go that only a program with
+such a list has (95 programs of `tools/targets/` and `examples/` give
+the same Go as before); the table builds and runs in about 4 seconds.
+
 ### 98.4 `serve.zeno` sends an answer in segments
 
 - **The caller's largest segment** is read from its first opening

@@ -38,16 +38,35 @@ pub fn emit(program: &Program, source: &str) -> String {
     let _ = writeln!(out, "// {source}, written in Go by `zeno build --target go`.");
     let _ = writeln!(out, "// Run it with `go run`. What it prints is what `zeno run` prints.");
     let _ = writeln!(out);
-    out.push_str(RUNTIME);
-    out.push_str("\n// The program.\n");
     let files: Vec<String> = program.files.iter().map(|file| string(file)).collect();
-    let _ = writeln!(out, "func main() {{\n\tZstart([]string{{{}}}, func() ZV {{", files.join(", "));
-    let mut printer = Printer { program, out: String::new(), depth: 2, frames: Vec::new() };
+    let mut printer = Printer { program, out: String::new(), depth: 2, frames: Vec::new(), numbers: false };
     printer.block_body(&program.main.body);
     printer.line("return nil");
+    out.push_str(&runtime(printer.numbers));
+    out.push_str("\n// The program.\n");
+    let _ = writeln!(out, "func main() {{\n\tZstart([]string{{{}}}, func() ZV {{", files.join(", "));
     out.push_str(&printer.out);
     out.push_str("\t})\n}\n");
     out
+}
+
+/// The piece of runtime.go that reads a long list of whole numbers from
+/// text (98.3): only in a program that has such a list, so that every
+/// other program is written as it was.
+const NUMBERS_PIECE: (&str, &str) = ("// A piece: Znumbers.\n", "// The end of the piece Znumbers.\n");
+
+/// runtime.go, with the piece `Znumbers` or without it.
+fn runtime(numbers: bool) -> String {
+    let (start, end) = NUMBERS_PIECE;
+    let from = RUNTIME.find(start).expect("runtime.go has the piece");
+    let to = RUNTIME.find(end).expect("runtime.go ends the piece") + end.len();
+    if numbers {
+        format!("{}{}{}", &RUNTIME[..from], &RUNTIME[from + start.len()..to - end.len()], &RUNTIME[to..])
+    } else {
+        // The piece and the empty line after it.
+        let to = to + usize::from(RUNTIME[to..].starts_with('\n'));
+        format!("{}{}", &RUNTIME[..from], &RUNTIME[to..])
+    }
 }
 
 /// What a `break`, `continue` or `return` would leave.
@@ -63,6 +82,8 @@ struct Printer<'a> {
     depth: usize,
     /// The loops and `try`s around the statement, in the function it is in.
     frames: Vec<Frame>,
+    /// Whether a long list of whole numbers went as text (`Znumbers`).
+    numbers: bool,
 }
 
 /// A Go string literal.
@@ -338,7 +359,17 @@ impl<'a> Printer<'a> {
                 format!("Z{name}({args})")
             }
             Expr::Count(n) => n.to_string(),
-            Expr::Array(items) => format!("[]ZV{{{}}}", self.exprs(items)),
+            Expr::Array(items) => {
+                // A long list of whole numbers goes as text, read when the
+                // program starts: as code, `go build` takes about two
+                // minutes over a table of a million (decision 98.3).
+                if let Some(pieces) = lower::numbers_as_text(items) {
+                    self.numbers = true;
+                    let pieces: Vec<String> = pieces.iter().map(|piece| format!("\"{piece}\"")).collect();
+                    return format!("Znumbers([]string{{{}}})", pieces.join(", "));
+                }
+                format!("[]ZV{{{}}}", self.exprs(items))
+            }
             Expr::Func(function) => self.function(function),
             Expr::Class(class) => {
                 let fields: Vec<String> = class.fields.iter().map(|(name, _)| name.clone()).collect();
@@ -373,7 +404,7 @@ impl<'a> Printer<'a> {
     fn function(&mut self, function: &Func) -> String {
         let names: Vec<String> = function.params.iter().map(|param| param.name.clone()).collect();
         let defaults: Vec<&str> = function.params.iter().map(|param| if param.default.is_some() { "true" } else { "false" }).collect();
-        let mut inner = Printer { program: self.program, out: String::new(), depth: self.depth + 1, frames: Vec::new() };
+        let mut inner = Printer { program: self.program, out: String::new(), depth: self.depth + 1, frames: Vec::new(), numbers: false };
         let params: Vec<&str> = function.params.iter().map(|param| inner.name(param.var)).collect();
         for (at, param) in function.params.iter().enumerate() {
             inner.bind(param.var, &format!("z_args[{at}]"));
@@ -401,6 +432,7 @@ impl<'a> Printer<'a> {
             defaults.join(", ")
         );
         text.push_str(&inner.out);
+        self.numbers |= inner.numbers;
         for _ in 0..self.depth {
             text.push('\t');
         }

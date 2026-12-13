@@ -1630,6 +1630,20 @@ func Zpairs(v ZV, line int) [][2]ZV {
 	return out
 }
 
+// A piece: Znumbers.
+// The items of a long list of whole numbers, given as text (98.3).
+func Znumbers(pieces []string) []ZV {
+	items := []ZV{}
+	for _, piece := range pieces {
+		for _, n := range strings.Split(piece, ",") {
+			v, _ := strconv.ParseInt(n, 10, 64)
+			items = append(items, v)
+		}
+	}
+	return items
+}
+// The end of the piece Znumbers.
+
 func Zlist(values []ZV) ZV { return &ZList{values} }
 
 func Zdict(flat []ZV, line int) ZV {
