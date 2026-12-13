@@ -7,6 +7,8 @@
 *.elf
 *.hex
 *.bin
+# The file of bytes a table of the targets is made from (decision 98.2).
+!tools/targets/edge-table-file/limit.bin
 
 # Editors and OS
 .vscode/
