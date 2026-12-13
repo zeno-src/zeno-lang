@@ -154,12 +154,16 @@ which the compiler gives the linker (`--defsym`): when it is there, a
 its end, `_heap_end` (where `malloc` may grow to) at the end of the
 RAM, and no `_stack_least` asked; when it is not, all as before. And
 its header, when `ZENO_STACK_ROOM` is said, gives `board_hard_fault`,
-which startup.c's table names weak: a bus fault taken as a hard fault,
-whose BFSR says the processor's push faulted or that comes with the
-stack pointer at the start of the RAM, is the stack's, and the line is
-said from the top of the room. `boards/lm3s6965evb` and
-`boards/arduino-uno-q` have both; `boards/qemu-cortex-m3`, which has no
-header, has neither.
+which startup.c's table names weak: a fault taken as a hard fault,
+whose MMFSR or BFSR says the processor's push faulted or that comes
+with the stack pointer at the start of the RAM, is the stack's, and the
+line is said from the top of the room. And an access under the RAM must
+fault: on a chip it is a bus fault, but QEMU's `lm3s6965evb` drops it,
+so `boards/lm3s6965evb`'s startup.c, told `ZENO_STACK_ROOM`, forbids
+the memory under the RAM by a region of the MPU (decision 99.8).
+`boards/lm3s6965evb` and `boards/arduino-uno-q` have both (the UNO Q
+rests on the chip's bus fault, untried); `boards/qemu-cortex-m3`, which
+has no header, has neither.
 
 ## Try it with no hardware
 

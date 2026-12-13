@@ -106,7 +106,11 @@ deep, `restart()`, and a second life that reads only its own depth
 (`import memory`); then a recursion that reads nothing goes past the
 stack's room, and the board stops with one line, "the stack went past
 its room". Then a recursion of large frames: the depth that just fits
-runs, and each of the twelve past it stops with the line.
+runs, and each of the twelve past it stops with the line. Then a
+recursion of small frames that reads a float at its deepest, in a room
+of 3,072 bytes, 24 to 44 deep: each ends as it should or with the line.
+QEMU runs these with `-d guest_errors`, and not one read or write may
+come where its machine has no memory: it would drop it, not fault.
 
 On both boards short waits are held to the board's own clock: 100
 sleeps of 100 us take 10 to 20 ms, and a task of `every(300 us)` is
@@ -223,9 +227,10 @@ def built(program, out_dir, words, quick_cc=None):
     return out_dir / name.group(1), ""
 
 
-def on_board(binary, program):
-    """What a program built for the board does in QEMU: (status, printed, said)."""
-    command = ["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)]
+def on_board(binary, program, more=()):
+    """What a program built for the board does in QEMU: (status, printed, said).
+    `more`: more words for QEMU."""
+    command = ["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", *more, "-kernel", str(binary)]
     status, out, errors = targets.run(command, program.folder, program.stdin, timeout=LONGEST_ON_BOARD)
     return status, out, errors.replace(QEMU_SAYS, "")
 
@@ -899,20 +904,47 @@ print(f"after {memory.stack_most()} of {memory.stack_size()}")
 """
 
 
-def stack_over(folder, depth):
-    """STACK_OVER `depth` deep with `--stack`: "runs", "stops" (the line
-    and status 1), or what else it did."""
-    here = folder / f"over-{depth}"
+# A recursion that reads a float at its deepest, with no `import memory`
+# (the review of 99.8): registers the processor saved under the RAM, had
+# it let them be written there, would come back wrong.
+STACK_READS = """import time
+
+function deep(n: int, text: str) -> float raises ValueError {
+    if n == 0 {
+        return float(text)
+    }
+    return deep(n - 1, text) + 1.0
+}
+
+print(deep(DEPTH, "3.25e-7") > 0.0)
+print("done")
+time.sleep(100 ms)
+"""
+
+# What QEMU says, with `-d guest_errors`, of a read or a write where its
+# machine has no memory: it drops the write, gives the read anything,
+# and does not fault. With `--stack` none may come.
+NO_MEMORY = "Invalid"
+
+
+def stack_over(folder, depth, source=STACK_OVER, room=STACK_ROOM, ran="after "):
+    """`source` `depth` deep with `--stack room`: "runs" (status 0 and
+    `ran` printed), "stops" (the line and status 1), or what else it did.
+    Either way, not one access where there is no memory."""
+    here = folder / f"{room}-{depth}"
     here.mkdir(exist_ok=True)
-    (here / "over.zeno").write_text(STACK_OVER.replace("DEPTH", str(depth)))
+    (here / "over.zeno").write_text(source.replace("DEPTH", str(depth)))
     program = targets.Program(f"the stack, {depth} deep", here, "over.zeno")
-    binary, said = built(program, here, ["--board", str(BOARDS / "lm3s6965evb"), "--stack", str(STACK_ROOM)])
+    binary, said = built(program, here, ["--board", str(BOARDS / "lm3s6965evb"), "--stack", str(room)])
     if binary is None:
         return "`zeno build --board` refused it:\n" + said
-    status, printed, errors = on_board(binary, program)
-    if status == 0 and "after " in printed:
+    status, printed, errors = on_board(binary, program, ["-d", "guest_errors"])
+    lost = [line for line in errors.splitlines() if NO_MEMORY in line]
+    if lost:
+        return f"{len(lost)} reads or writes where there is no memory, the first: {lost[0]}"
+    if status == 0 and ran in printed:
         return "runs"
-    if status == 1 and errors.strip() == f"error: the stack went past its room: it is {STACK_ROOM} bytes":
+    if status == 1 and errors.strip() == f"error: the stack went past its room: it is {room} bytes":
         return "stops"
     return f"it ended with {status}, printed {printed.strip()!r} and said {errors.strip()!r}"
 
@@ -926,7 +958,10 @@ def stack_check(scratch):
     binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb"), "--stack", str(STACK_ROOM)])
     if binary is None:
         return "`zeno build --board` refused it:\n" + said
-    status, printed, errors = on_board(binary, program)
+    status, printed, errors = on_board(binary, program, ["-d", "guest_errors"])
+    lost = [line for line in errors.splitlines() if NO_MEMORY in line]
+    if lost:
+        return f"{len(lost)} reads or writes where there is no memory, the first: {lost[0]}"
     lines = (printed + errors).replace("\r", "").strip().splitlines()
     readings = [re.fullmatch(r"stack (\d+) of (\d+)", line) for line in lines]
     readings = [(int(m.group(1)), int(m.group(2))) for m in readings if m]
@@ -952,6 +987,12 @@ def stack_check(scratch):
         did = stack_over(folder, depth)
         if did != "stops":
             return f"{low} deep fits, and {depth} deep should stop with the line: {did}"
+    # Small frames that read what they saved, in a room of 3,072 bytes:
+    # each depth ends as it should or with the line.
+    for depth in range(24, 45):
+        did = stack_over(folder, depth, STACK_READS, 3072, "done")
+        if did not in ("runs", "stops"):
+            return f"a recursion that reads a float {depth} deep, in a room of 3072 bytes: {did}"
     STACK_FITS.append(low)
     return None
 
@@ -2519,7 +2560,8 @@ def main():
         if why is None:
             print(f"lm3s6965evb, the stack: built with --stack {STACK_ROOM}, a deep first life, restart(), and the second life reads its own depth; "
                   "a recursion that reads nothing goes past the stack's room and stops with one line; "
-                  f"a recursion of large frames {STACK_FITS[0]} deep fits, and each of the twelve past it stops with the line")
+                  f"a recursion of large frames {STACK_FITS[0]} deep fits, and each of the twelve past it stops with the line; "
+                  "a recursion that reads a float 24 to 44 deep in 3072 bytes ends or stops with the line; never an access where there is no memory")
         else:
             failed_any = True
             print("\n  FAILED the stack\n    " + why.replace("\n", "\n    "))

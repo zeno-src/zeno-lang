@@ -770,8 +770,9 @@ static void zeno_board_stop(int status) {
  * `_sbrk(0)`, and nothing stops a stack that goes past it. With
  * `--stack N` the stack's room is the first N bytes of the RAM, under
  * the variables (link.ld): its floor is the start of the RAM, and below
- * that there is no memory, so a stack past its room faults at the first
- * word it writes there, whatever the size of the frame. */
+ * that startup.c forbids the memory by the MPU, so a stack past its room
+ * faults at the first word it reads or writes there, whatever the size
+ * of the frame. */
 #if defined(ZENO_BOARD_READS_STACK) || defined(ZENO_STACK_ROOM)
 extern uint32_t _stack_top;
 #endif
@@ -850,24 +851,26 @@ __attribute__((used)) static void board_fault_stuck(void) {
 }
 
 /* The hard fault, in place of startup.c's (its table names
- * `board_hard_fault`, weak). A write below the start of the RAM is a
- * bus fault, and with bus faults not switched on in SHCSR it is taken
- * as a hard fault, with its bits in BFSR (0xE000ED29; ARMv7-M B3.2.15,
- * the same on the UNO Q's ARMv8-M). It is the stack's when STKERR (bit
- * 4) says the processor's own push of a frame faulted, or when the
- * stack pointer is within 256 bytes of the start of the RAM, or below
- * it. Not by the address in BFAR: on the chip a write may go through
- * the write buffer and fault later, with no address kept. The stack
- * pointer is put back at the top of the stack's room before anything is
- * called, for the stack pointer may be below the RAM. Anything else
- * stops where it did. */
+ * `board_hard_fault`, weak). With `--stack`, startup.c forbids the
+ * memory under the RAM by the MPU, and a stack past its room faults
+ * there: a MemManage fault, or a bus fault on the chip, each taken as
+ * the hard fault, since neither is switched on in SHCSR. Their bits are
+ * the 16 at 0xE000ED28: MMFSR, then BFSR (ARMv7-M B3.2.15). It is the
+ * stack's when MSTKERR (bit 4) or STKERR (bit 12) says the processor's
+ * own push of a frame faulted, or when the stack pointer is within 256
+ * bytes of the start of the RAM, or below it. Not by the address in
+ * MMFAR or BFAR: on the chip a write may go through the write buffer
+ * and fault later, with no address kept. The stack pointer is put back
+ * at the top of the stack's room before anything is called, for it may
+ * be below the RAM. Anything else stops where it did. */
 __attribute__((naked, used)) void board_hard_fault(void) {
     __asm__ volatile(
-        "ldr r0, =0xE000ED29\n"
-        "ldrb r0, [r0]\n"
+        "ldr r0, =0xE000ED28\n"
+        "ldrh r0, [r0]\n"
         "cmp r0, #0\n"
         "beq 2f\n"
-        "tst r0, #0x10\n"
+        "movw r1, #0x1010\n" /* MSTKERR and STKERR: not one Thumb-2 constant */
+        "tst r0, r1\n"
         "bne 1f\n"
         "ldr r0, =_stack_top - " BOARD_STACK_TEXT(ZENO_STACK_ROOM) " + 256\n"
         "cmp sp, r0\n"

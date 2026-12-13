@@ -123,11 +123,11 @@ bytes of the RAM, under the variables:
 zeno build --board boards/lm3s6965evb --stack 8192 main.zeno
 ```
 
-Past the room is past the start of the RAM, where there is no memory,
-so the first word the stack writes there is a fault, whatever the size
-of the frame that crosses it, and the board's own handler of the hard
-fault puts the stack pointer back at the top of the room, says one
-line, and stops as a firmware error does:
+Past the room is past the start of the RAM, so the first word the
+stack reads or writes there is a fault, whatever the size of the frame
+that crosses it, and the board's own handler of the hard fault puts the
+stack pointer back at the top of the room, says one line, and stops as
+a firmware error does:
 
 ```
 error: the stack went past its room: it is 8192 bytes
@@ -136,9 +136,17 @@ error: the stack went past its room: it is 8192 bytes
 It needs no `import memory`, and `stack_size()` is N. `--stack` is a
 multiple of 8 and at least 256. It goes with `lm3s6965evb` and
 `arduino-uno-q`; `qemu-cortex-m3`, which has no header of its own,
-refuses it in one line. On the UNO Q it is untried on the chip, as
-the rest of that board is. Without `--stack` a program is laid out as
+refuses it in one line. Without `--stack` a program is laid out as
 before, byte for byte.
+
+On the LM3S6965 a read or a write under the RAM is a bus fault on the
+chip, but not on QEMU's model of it, which drops the write, gives the
+read anything, and faults only the processor's own push of a frame.
+So with `--stack` the board's startup forbids the 256 MB under the RAM
+by the processor's memory protection unit (MPU) before anything else
+runs, and any access there faults on both (decision 99.8). On the UNO
+Q, whose MPU is another, the stop rests on the chip's own bus fault
+under the RAM: untried, as the rest of that board is.
 
 A guard at the floor, a region of the memory protection unit that
 nothing may touch, was tried first and does not do it: a function
@@ -193,7 +201,9 @@ same C, the same LLVM IR and the same flash, byte for byte.
 - `--stack N` is not in the C: the compiler is told `-DZENO_STACK_ROOM=N`
   and the linker `--defsym=_zeno_stack=N`. The board's `link.ld` puts
   `.stack` first in the RAM, and its header gives `board_hard_fault`,
-  which startup.c's table names weak.
+  which startup.c's table names weak. The lm3s's startup.c, told
+  `ZENO_STACK_ROOM`, makes region 0 of the MPU the memory under the
+  RAM, with no access.
 - The 13 other languages write `none` for each.
 
 ## How it is tested
@@ -211,7 +221,11 @@ same C, the same LLVM IR and the same flash, byte for byte.
   life that reads only its own depth, and then a recursion that reads
   nothing stopped with the line; then a recursion of large frames (a
   float made into text at its deepest): the depth that just fits runs,
-  and each of the twelve past it stops with the line.
+  and each of the twelve past it stops with the line; then a recursion
+  of small frames that reads a float at its deepest, with `--stack
+  3072`, 24 to 44 deep: each ends as it should or with the line. QEMU
+  runs them with `-d guest_errors`, and any read or write where there
+  is no memory fails the check.
 - `tools/uno-q.py` "stack": on the stand-in for the UNO Q, a program
   built with `--stack 8192` starts with its stack pointer at the end of
   the room and reads its size and depth.

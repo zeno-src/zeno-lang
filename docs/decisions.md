@@ -26889,15 +26889,37 @@ text, and the four to what `memory` reads in that build.
 
 `zeno build --board B --stack N` (and `zeno test --build --board`): the
 stack's room is the first N bytes of the RAM, the variables, the pool
-and C's `malloc` above it. Past its room is past the start of the RAM,
-where there is no memory: the first word the stack writes there is a
-bus fault, whatever the frame, and the header's own hard fault says
-"the stack went past its room: it is N bytes" and stops with 1. It
-needs no `import memory`. Tried on QEMU by the planner on a copy of the
-board, then here with the recursion of 99.5 and a room of 16,384:
-112 deep uses the room to its last byte and runs; every depth from 113
-to 300 stops with the line. The recursion that reads nothing stops
-too, and so does one under the lives of a restart.
+and C's `malloc` above it. Past its room is past the start of the RAM:
+the first word the stack reads or writes there faults, whatever the
+frame, and the header's own hard fault says "the stack went past its
+room: it is N bytes" and stops with 1. It needs no `import memory`.
+Tried with the recursion of 99.5 and a room of 16,384: 112 deep uses
+the room to its last byte and runs; every depth from 113 to 300 stops
+with the line. The recursion that reads nothing stops too, and so does
+one under the lives of a restart.
+
+**Under the RAM, the MPU.** On the chip an access where there is no
+memory is a bus fault. QEMU's `lm3s6965evb` does not fault it: it
+drops a write and gives a read anything (`-d guest_errors`: "Invalid
+write at addr 0x1FFFFFF0 ... rejected"); only the processor's own push
+of a frame faults there. At the second review the stops of the first
+`--stack` came late and by luck: a return address pushed under the RAM
+came back as nothing, the jump to it was a usage fault, and the push
+for that was the fault seen. The recursion of 99.5 with a room of
+4,096 made 17 to 2,260 accesses to no memory before the line (1,000
+deep: 2,260); a recursion of small frames that reads a float at its
+deepest, with a room of 3,072 and 34 deep, had four saved registers
+written under the RAM, read them back wrong, and said "uncaught
+ValueError: cannot turn "3.25e-7" into a float". So with `--stack` the
+lm3s's startup.c, before anything else, makes region 0 of the
+processor's MPU the 256 MB under the RAM (base 0x10000000, SIZE 27, no
+access, XN) and switches the MPU on with PRIVDEFENA, everywhere else
+as it was (ARMv7-M B3.5); MemManage is not switched on, so its fault is
+taken as the hard fault, as the bus fault is. Then every depth of both
+ends as it should or with the line, with not one access to no memory;
+`tools/board.py` "the stack" runs QEMU with `-d guest_errors` and fails
+on any. It is in startup.c, not in `main`, because `main` is the
+compiler's and startup.c is the board's, and runs first.
 
 - **The number**: a multiple of 8 (the stack pointer is kept to 8 at a
   call) and at least 256; else one line. Only with `--board`.
@@ -26911,26 +26933,30 @@ too, and so does one under the lives of a restart.
   `--stack`.
 - **The handler** is the hard fault: startup.c's table names
   `board_hard_fault`, a weak name for `stuck`, and the header gives it
-  only when the compiler says `ZENO_STACK_ROOM`. Bus faults are not
-  switched on, so a bus fault is taken as a hard fault with its bits in
-  BFSR (0xE000ED29). It is the stack's when STKERR is set (the
-  processor's own push faulted) or the stack pointer is within 256
-  bytes of the start of the RAM or below it; the stack pointer is put
-  back at `_stack_top` before anything is called. Not by BFAR: on the
-  chip a write through the write buffer is an imprecise fault with no
-  address. Any other fault stops where it did.
+  only when the compiler says `ZENO_STACK_ROOM`. MemManage and bus
+  faults are not switched on, so each is taken as a hard fault with its
+  bits in the 16 at 0xE000ED28 (MMFSR, then BFSR). It is the stack's
+  when MSTKERR or STKERR is set (the processor's own push faulted) or
+  the stack pointer is within 256 bytes of the start of the RAM or below
+  it; the stack pointer is put back at `_stack_top` before anything is
+  called. Not by MMFAR or BFAR: on the chip a write through the write
+  buffer is an imprecise fault with no address. Any other fault stops
+  where it did.
 - **qemu-cortex-m3** has no header and refuses `--stack` in one line:
   a board takes it when its `link.ld` names `_zeno_stack` and its
   header `ZENO_STACK_ROOM`. **arduino-uno-q** takes it as the lm3s
-  does: the same registers on its Cortex-M33, and nothing in the
-  handler uses a float. `tools/uno-q.py` checks what its stand-in can
-  (the first stack pointer is the end of the room; the readings); the
-  fault is untried there and on the chip.
+  did before the region: the same fault registers on its Cortex-M33,
+  and nothing in the handler uses a float, but no region of its MPU,
+  which is another (ARMv8-M) and cannot be tried here. Its stop rests
+  on the chip's own bus fault under the RAM, untried. `tools/uno-q.py`
+  checks what its stand-in can (the first stack pointer is the end of
+  the room; the readings).
 - **`stack_size()`** is N, and the fill goes from the start of the RAM.
 - **Byte for byte**: a program built without `--stack` has the flash
   it had, on the three boards (`objcopy`, `cmp`): the weak name is the
-  same address in the table, an empty `.stack` moves nothing, and
-  `_heap_end` is the address `_sbrk` compared with before.
+  same address in the table, an empty `.stack` moves nothing,
+  `_heap_end` is the address `_sbrk` compared with before, and the
+  region is set only under `ZENO_STACK_ROOM`.
 
 ### 99.9 Rows kept
 

@@ -237,7 +237,40 @@ static void start_the_crystal(void) {
     board_cycles(16u);
 }
 
+#ifdef ZENO_STACK_ROOM
+/* `--stack N` puts the stack first in the RAM, so a stack past its room
+ * reaches under the RAM. On the chip an access there is a bus fault; on
+ * QEMU's machine it is not: a write is dropped and a read gives anything,
+ * and only the processor's own push of a frame faults. So the memory
+ * under the RAM is forbidden by the processor's MPU (ARMv7-M B3.5), and
+ * any access to it faults on both, as the hard fault (board.h). */
+#define MPU_CONTROL (*(volatile uint32_t *)0xE000ED94u)   /* MPU_CTRL */
+#define MPU_REGION (*(volatile uint32_t *)0xE000ED98u)    /* MPU_RNR */
+#define MPU_BASE (*(volatile uint32_t *)0xE000ED9Cu)      /* MPU_RBAR */
+#define MPU_ATTRIBUTES (*(volatile uint32_t *)0xE000EDA0u) /* MPU_RASR */
+
+static void forbid_under_the_ram(void) {
+    /* Region 0, at the 256 MB under the RAM: 0x10000000 to 0x1FFFFFFF.
+     * Its base is a multiple of its size, as a region's must be. */
+    MPU_REGION = 0;
+    MPU_BASE = 0x10000000u;
+    /* XN (bit 28): nothing runs from it. AP 000 (bits 26 to 24): no
+     * access at all. SIZE 27 (bits 5 to 1): 2 to the power 28 bytes.
+     * ENABLE (bit 0). */
+    MPU_ATTRIBUTES = (1u << 28) | (27u << 1) | 1u;
+    /* PRIVDEFENA (bit 2): everywhere else is as it was without the MPU.
+     * ENABLE (bit 0). HFNMIENA (bit 1) stays off, so that the hard
+     * fault's own handler is not held to the region. MemManage is not
+     * switched on in SHCSR: its fault is taken as the hard fault. */
+    MPU_CONTROL = (1u << 2) | 1u;
+    __asm__ volatile("dsb\n isb" ::: "memory");
+}
+#endif
+
 static void reset(void) {
+#ifdef ZENO_STACK_ROOM
+    forbid_under_the_ram();
+#endif
     /* The first values of the variables are in flash; the variables are in RAM. */
     uint32_t *from = &_data_in_flash;
     for (uint32_t *to = &_data_start; to < &_data_end; to++) *to = *from++;
