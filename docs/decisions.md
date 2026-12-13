@@ -27079,10 +27079,14 @@ the caller's stack (`zeno_bytes_lend`, `zeno_list_lend`, pieces), whose
 items are those of the list sliced. The ends are checked where the slice
 is worked out, with the same error, so errors keep their order.
 
-A part is lent only when all of these hold. The slice is of a place: a
-name, a field, an item at a name or a number (as `extend`'s place,
-93.1), so finding the list runs no code. Its items are plain numbers or
-`bool`, which have nothing to keep or free. It is given straight to a
+A part is lent only when all of these hold. The slice is the built-in
+`slice` of a list, a fixed list or a table, as the checker finds it by
+the type of what is sliced, never by the name alone: a class's own
+method called `slice` is the class's, and the list it gives is made and
+freed as any function's. The slice is of a place: a name, a field, an
+item at a name or a number (as `extend`'s place, 93.1), so finding
+the list runs no code. Its items are plain numbers or `bool`, which
+have nothing to keep or free. It is given straight to a
 built-in that only reads its argument there (`put`, `extend`, `find`,
 the bus and serial writes, `storage.write`, `set_bytes`, `from_bytes`,
 `str.from_bytes`), or to a parameter marked `read_only[u8]`, which only

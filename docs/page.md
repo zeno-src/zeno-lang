@@ -115,7 +115,7 @@ A bigger page needs bigger blocks for the two answers kept:
 | up to about 1,940 bytes | 2,048 | 13,992 | the example |
 | up to about 3,990 bytes | 4,096 | 21,888 (3,900 bytes) | room to spare in the default pool |
 | 6,000 bytes | 8,192 | | stops the board in the default pool: "the memory pool is full: it is 32768 bytes, and --pool gives it more" |
-| 8,000 bytes, `--pool 57344` | 8,192 | 32,416 | the most the LM3S6965's 64 KB leave room for; a caller whose window is shut most of the time may not have it all in a minute |
+| 8,000 bytes, `--pool 57344` | 8,192 | 32,416 | the most the LM3S6965's 64 KB leave room for; a caller whose window stays shut is reset by the board, as with any page |
 
 A page sent again from its table, with only the head kept, is a row
 for later.
