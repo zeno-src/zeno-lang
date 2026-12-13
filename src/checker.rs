@@ -311,7 +311,9 @@ pub struct Types {
     /// `Program::with_extends` writes it as a loop of `append` (79.4).
     /// With the type of the list, as written, for a list that is not a
     /// place and is kept in a variable of its own first.
-    pub extends: HashMap<(usize, usize, usize), Option<Type>>,
+    /// With it, whether the items are plain numbers or `bool`, which C
+    /// and LLVM copy in one go (decision 100.2).
+    pub extends: HashMap<(usize, usize, usize), (Option<Type>, bool)>,
     /// Each call of an I2C bus's method in a program that uses the bench,
     /// by its file, line and column, and the method's name:
     /// `Program::with_buses` makes it the bench's function (81.3).
@@ -13214,7 +13216,11 @@ impl Checker {
                 self.expect(&given, &list, "the list given to `extend`", added.span);
                 if self.errors.len() == mistakes {
                     let written = self.written_type(&list);
-                    self.types.extends.insert((span.file(), span.line, span.col), written);
+                    let plain = matches!(
+                        item.clone().looked_at(),
+                        Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Bool | Ty::Quantity(_) | Ty::Sized(_)
+                    );
+                    self.types.extends.insert((span.file(), span.line, span.col), (written, plain));
                 }
                 Ty::None
             }

@@ -450,6 +450,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_list_slice", "declare ptr @zeno_list_slice(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     ("zeno_list_join", "declare ptr @zeno_list_join(ptr, ptr)"),
     ("zeno_list_put", "declare void @zeno_list_put(ptr, i64, ptr, i32 signext, i32 signext)"),
+    ("zeno_list_extend", "declare void @zeno_list_extend(ptr, ptr, i64, i64)"),
+    ("zeno_bytes_extend", "declare void @zeno_bytes_extend(ptr, ptr, i64, i64)"),
     ("zeno_list_cut", "declare ptr @zeno_list_cut(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
     ("zeno_bytes_put", "declare void @zeno_bytes_put(ptr, i64, ptr, i32 signext, i32 signext)"),
     ("zeno_bytes_cut", "declare ptr @zeno_bytes_cut(ptr, i64, i64, i1 zeroext, i32 signext, i32 signext)"),
@@ -3489,6 +3491,28 @@ impl Emitter<'_> {
                 Ok(())
             }
 
+            StmtKind::For { variable, iterable, body, .. } if crate::ast::whole_extend(variable, iterable, body).is_some() => {
+                // `xs.extend(ys)` of plain items, as the C (decision 100.2):
+                // `ys` read once, its length first, `xs` only when that is
+                // not 0, then one call that grows and copies.
+                let (list, given) = crate::ast::whole_extend(variable, iterable, body).expect("matched");
+                let given = self.expr(given)?;
+                let byte = match &given.kind {
+                    Kind::List(item) | Kind::Table(item) => **item == Kind::Byte,
+                    _ => return Err(cannot("`extend` of what is not a list", span)),
+                };
+                let count = self.set(format!("load i64, ptr {}", given.code));
+                let some = self.set(format!("icmp sgt i64 {count}, 0"));
+                let n = self.number();
+                let (then, end) = (format!("extend{n}"), format!("extended{n}"));
+                self.jump_if(&some, &then, &end);
+                self.place(&then);
+                let list = self.expr(list)?;
+                let extend = if byte { "zeno_bytes_extend" } else { "zeno_list_extend" };
+                self.run(extend, format!("ptr {}, ptr {}, i64 0, i64 {count}", list.code, given.code));
+                self.place(&end);
+                Ok(())
+            }
             StmtKind::For { variable, second, iterable, body } => {
                 // Text built to find what to loop over is given back
                 // before the first trip: see `open_loop`.

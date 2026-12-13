@@ -5050,6 +5050,30 @@ static void zeno_bytes_put(zeno_list *list, int64_t at, const zeno_list *given, 
     if (given->len > 0) memmove(ZENO_BYTES(list) + at, (const uint8_t *)given->items, (size_t)given->len);
 }
 #endif /* ZENO_BYTES_PUT */
+#ifdef ZENO_BYTES_EXTEND
+
+/* `xs.extend(ys)` of bytes: `count` of them from `from` in `given`, at the
+ * end of `list` (decision 100.2). The list grows as the appends grew it,
+ * as many times and to the same sizes, so that the pool is asked for the
+ * same blocks in the same order and says the same when it is full; then
+ * the bytes are copied once. `given` may be `list` itself, whose items
+ * the growing moved: they are looked for after it. What is copied lies
+ * below the list's old length and goes above it, so nothing overlaps. */
+static void zeno_bytes_extend(zeno_list *list, const zeno_list *given, int64_t from, int64_t count) {
+    while (list->room < list->len + count) zeno_bytes_grow(list);
+    memcpy(ZENO_BYTES(list) + list->len, (const uint8_t *)given->items + from, (size_t)count);
+    list->len += count;
+}
+#endif /* ZENO_BYTES_EXTEND */
+#ifdef ZENO_LIST_EXTEND
+
+/* The same for a list of plain numbers or `bool`, a slot an item. */
+static void zeno_list_extend(zeno_list *list, const zeno_list *given, int64_t from, int64_t count) {
+    while (list->room < list->len + count) zeno_list_grow(list);
+    memcpy(list->items + list->len, given->items + from, (size_t)count * sizeof(zeno_slot));
+    list->len += count;
+}
+#endif /* ZENO_LIST_EXTEND */
 #ifdef ZENO_LIST_CUT
 
 /* `xs.cut(from, to)`: the items `slice` would give, taken out of the

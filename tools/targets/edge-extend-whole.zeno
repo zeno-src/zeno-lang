@@ -1,0 +1,55 @@
+# `xs.extend(ys)` of plain items, which C and LLVM copy in one go
+# (decision 100.2): a list with itself, a table, a fixed list, an empty
+# list, numbers of each kind, an item of a list at a position that is a
+# name, with itself too, a field, and a list grown many times over.
+const page: table[u8] = [10, 20, 30, 40, 50]
+
+class Box {
+    waiting: list[u8]
+    sums: list[int]
+}
+
+var xs: list[u8] = [1, 2, 3]
+xs.extend(xs)
+print(xs)
+xs.extend(page)
+print(xs)
+let fixed: list[u8, 3] = [7, 8, 9]
+xs.extend(fixed)
+print(xs)
+var empty: list[u8] = []
+xs.extend(empty)
+print(len(xs))
+var ints = [1, 2]
+ints.extend([3, 4, 5])
+ints.extend(ints)
+print(ints)
+var floats = [0.5]
+let halves = [1.5, 2.5]
+floats.extend(halves)
+print(floats)
+var flags = [true]
+let more_flags = [false, true]
+flags.extend(more_flags)
+print(flags)
+var wide: list[u16] = [1000]
+let more: list[u16] = [2000, 3000]
+wide.extend(more)
+print(wide)
+var grid: list[list[u8]] = [[1, 2], [3]]
+let i = 1
+grid[i].extend(grid[0])
+grid[0].extend(grid[0])
+print(grid)
+let bad = 9
+grid[bad].extend(empty)
+print("nothing is read of a list given nothing")
+var box = Box(waiting=[1], sums=[])
+box.waiting.extend(xs.slice(0, 4))
+box.sums.extend(ints)
+print(box.waiting, box.sums)
+var big: list[u8] = []
+for n in range(0, 40) {
+    big.extend(page)
+}
+print(len(big), sum(big))

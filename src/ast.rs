@@ -807,7 +807,12 @@ impl Program {
     /// are none the program uses, and every node made has a place of its
     /// own, past any column written, so that nothing the checker notes
     /// by place is shared with the program's own nodes.
-    pub fn with_extends(mut self, mut extends: HashMap<(usize, usize, usize), Option<Type>>) -> Program {
+    ///
+    /// Where the items are plain numbers or `bool` (the `bool` given with
+    /// each call), the loop's position is called `extend_whole_at`, which
+    /// C and LLVM read as one copy (`whole_extend`, decision 100.2); every
+    /// other engine runs the loop.
+    pub fn with_extends(mut self, mut extends: HashMap<(usize, usize, usize), (Option<Type>, bool)>) -> Program {
         if extends.is_empty() {
             return self;
         }
@@ -847,6 +852,7 @@ impl Program {
         };
         let mut fresh = fresh;
         let at_name = fresh("extend_at");
+        let whole_name = fresh("extend_whole_at");
         let mut visit_block = |node: Node| {
             let Node::Block(block) = node else { return };
             let mut at = 0;
@@ -856,7 +862,7 @@ impl Program {
                     at += 1;
                     continue;
                 };
-                let Some(written) = extends.remove(&(call.span.file(), call.span.line, call.span.col)) else {
+                let Some((written, plain)) = extends.remove(&(call.span.file(), call.span.line, call.span.col)) else {
                     at += 1;
                     continue;
                 };
@@ -913,8 +919,9 @@ impl Program {
                     kind: ExprKind::Call { callee: Box::new(name("range", new_span())), args: vec![arg(length)] },
                     span: new_span(),
                 };
+                let at_name = if plain { &whole_name } else { &at_name };
                 let item = Expr {
-                    kind: ExprKind::Index { object: Box::new(first), index: Box::new(name(&at_name, new_span())) },
+                    kind: ExprKind::Index { object: Box::new(first), index: Box::new(name(at_name, new_span())) },
                     span: new_span(),
                 };
                 let append = appended(list, item);
@@ -1422,6 +1429,38 @@ pub fn flat(statements: &[Stmt]) -> Vec<&Stmt> {
 /// The first column of a node the compiler makes in place of what was
 /// written: past any column of a line that was written.
 pub const MADE_COLUMN: usize = 10_000_000;
+
+/// The loop `with_extends` makes of an `extend` of plain items, as
+/// `(list, given)`: `for extend_whole_at in range(len(given)) {
+/// list.append(given[extend_whole_at]) }`, with `range` a made node. C and
+/// LLVM write it as one copy (decision 100.2): `given` is read once, its
+/// length first, as the loop reads it, and `list` only when that is not 0,
+/// as the loop's first append reads it; with plain items nothing in the
+/// loop could read a different `given` or a different `list`.
+pub fn whole_extend<'a>(variable: &str, iterable: &'a Expr, body: &'a [Stmt]) -> Option<(&'a Expr, &'a Expr)> {
+    if !variable.starts_with("extend_whole_at") {
+        return None;
+    }
+    let ExprKind::Call { callee, args } = &iterable.kind else { return None };
+    if !matches!(&callee.kind, ExprKind::Name(name) if name == "range") || callee.span.col < MADE_COLUMN || args.len() != 1 {
+        return None;
+    }
+    let ExprKind::Call { callee: length, args: counted } = &args[0].value.kind else { return None };
+    if !matches!(&length.kind, ExprKind::Name(name) if name == "len") || counted.len() != 1 {
+        return None;
+    }
+    let [Stmt { kind: StmtKind::Expr(append), .. }] = body else { return None };
+    let ExprKind::Call { callee: method, args: items } = &append.kind else { return None };
+    let ExprKind::Field { object: list, name, .. } = &method.kind else { return None };
+    if name != "append" || items.len() != 1 {
+        return None;
+    }
+    let ExprKind::Index { index, .. } = &items[0].value.kind else { return None };
+    if !matches!(&index.kind, ExprKind::Name(at) if at == variable) {
+        return None;
+    }
+    Some((list, &counted[0].value))
+}
 
 /// Is this the `0` that `with_copies` gave a `slice` that was a `copy()`?
 /// Its place is past any column written and 3 past a multiple of 64,

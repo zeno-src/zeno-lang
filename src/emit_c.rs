@@ -145,6 +145,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_BENCH_SERIAL", "zeno_bench_serial_wrong"),
     ("ZENO_BYTES_REPEATED", "zeno_bytes_repeated"),
     ("ZENO_LIST_REPEATED", "zeno_list_repeated"),
+    ("ZENO_BYTES_EXTEND", "zeno_bytes_extend"),
+    ("ZENO_LIST_EXTEND", "zeno_list_extend"),
 ];
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
@@ -2620,6 +2622,30 @@ impl Emitter<'_> {
         }
     }
 
+    /// `xs.extend(ys)` of plain items, which `with_extends` wrote as a loop
+    /// (decision 100.2): `ys` is read once, as the loop reads its length,
+    /// and `xs` only when that is not 0, as the loop's first append reads
+    /// it. Then one call grows `xs` as the appends would have, as many
+    /// times, and copies the items once.
+    fn whole_extend(&mut self, list: &Expr, given: &Expr, span: Span) -> Result<(), Error> {
+        let given = self.expr(given)?;
+        let item = match &given.kind {
+            Kind::List(item) | Kind::Table(item) => (**item).clone(),
+            _ => return Err(cannot("`extend` of what is not a list", span)),
+        };
+        let given = self.temp(given, span)?;
+        self.line(format!("if ({}->len > 0) {{", given.code));
+        let list = self.expr(list)?;
+        let (extend, piece) = match item == Kind::Byte {
+            true => ("zeno_bytes_extend", "ZENO_BYTES_EXTEND"),
+            false => ("zeno_list_extend", "ZENO_LIST_EXTEND"),
+        };
+        self.uses_piece(piece);
+        self.line(format!("{extend}({}, {}, 0, {}->len);", list.code, given.code, given.code));
+        self.line("}");
+        Ok(())
+    }
+
     fn new_temp(&mut self) -> String {
         self.temps += 1;
         format!("t{}", self.temps)
@@ -4464,6 +4490,10 @@ impl Emitter<'_> {
                 self.line("}");
             }
 
+            StmtKind::For { variable, iterable, body, .. } if crate::ast::whole_extend(variable, iterable, body).is_some() => {
+                let (list, given) = crate::ast::whole_extend(variable, iterable, body).expect("matched");
+                self.whole_extend(list, given, span)?;
+            }
             StmtKind::For { variable, second, iterable, body } => {
                 let begin = self.text_begin();
                 // A body that cannot change the list walks it in place.
@@ -19021,6 +19051,20 @@ print(maybe)
         let own = "packed class A high first {\n    x: u8\n    function set_bytes(self, b: list[u8]) -> bool {\n        return false\n    }\n}\n\
                    var a = A(x = 1)\nprint(a.set_bytes(a.bytes()))\n";
         assert_eq!(interpreted(own), "false\n");
+    }
+
+    /// `xs.extend(ys)` of plain items is one copy in C and LLVM (decision
+    /// 100.2), the same as the loop in every build, with no collector the
+    /// same blocks; items that are not plain stay a loop.
+    #[test]
+    fn extend_of_plain_items_is_one_copy() {
+        let source = include_str!("../tools/targets/edge-extend-whole.zeno");
+        same_as_interpreter("extend-whole", source);
+        no_collector_as_interpreter("extend-whole", source);
+        let c = compile(source).expect("it builds");
+        assert!(c.contains("zeno_bytes_extend(") && c.contains("zeno_list_extend("), "{c}");
+        let words = compile("var words = [\"a\"]\nlet more = [\"b\"]\nwords.extend(more)\nprint(words)\n").expect("it builds");
+        assert!(!words.contains("zeno_list_extend(") && words.contains("extend_at"), "{words}");
     }
 
     /// `xs.extend(ys)` (79.4) is a loop of `append`, the same in every

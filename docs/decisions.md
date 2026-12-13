@@ -26995,3 +26995,33 @@ the same place. C and LLVM call them; the old two are left in the text
 every program's C has until the last commit of the part, which takes
 them out, so that `tools/same.py` can tell the programs that repeat
 from the rest before it, and the deletion from anything else after it.
+
+### 100.2 `xs.extend(ys)` of plain items in one go
+
+`extend` stays a loop of `append` written before any engine sees it
+(79.4), for all sixteen. Where the items are plain (a kind of number,
+`bool`), the checker says so with the call, and the loop's position is
+named `extend_whole_at`; C and LLVM read such a loop (`ast::whole_extend`:
+that name, a made `range`, one `append` of the given list's item) as
+one call, `zeno_bytes_extend` or `zeno_list_extend`, two pieces. The
+interpreter, the VM and the thirteen languages run the loop. What the
+loop did, the call does, case by case:
+
+- **What is read, and when.** The loop reads the given list once, for
+  its length, and the list it adds to only at its first append. The
+  call reads the given list first, and the other only when there is
+  something to add: `grid[9].extend(empty)` says nothing in either.
+- **The list given to itself.** `xs.extend(xs)` copies the first `n`
+  items, `n` taken before; the growing moves `xs`'s items, and the call
+  looks for them after it. What is copied lies below the old length and
+  goes above it, so nothing overlaps.
+- **The pool.** With no collector the pool's blocks are never joined,
+  so asking for 4,096 bytes once is not asking for 2,048 and then 4,096.
+  The call grows the list as the appends did, as many times and to the
+  same sizes, then copies once: the same blocks in the same order, the
+  same "the memory pool is full" at the same line, and the same
+  `memory.pool_taken()` (tried against 0.38.0 in every build that has a
+  pool).
+- **What cannot get there.** Owned items are refused by the checker, and
+  so is a list of another kind of item; text, objects, lists and `or
+  none` stay a loop.
