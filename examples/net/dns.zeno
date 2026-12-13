@@ -1,0 +1,162 @@
+# Asking a name server for the address of a name (DNS, one question for
+# an A record, RFC 1035), and reading its answer: the address, that
+# there is no such name, or that the bytes are no answer to it. Names
+# the answer gives first (an alias, CNAME) are passed over to the
+# address.
+import net
+
+let port: u16 = 53
+
+packed class Head high first {
+    id: u16
+    answer: bool
+    operation: u4
+    authority: bool
+    cut: bool
+    recurse: bool
+    recursion: bool
+    spare: u3
+    code: u4
+    questions: u16
+    answers: u16
+    authorities: u16
+    more: u16
+}
+
+# What follows a record's name: its kind, class, how long it holds, and the size of what it carries.
+packed class Record high first {
+    kind: u16
+    group: u16
+    holds: u32
+    size: u16
+}
+
+# The question for `name` with the number `id`: the bytes that go in a
+# UDP packet to the name server, or none for a name that cannot be
+# asked (a part empty or over 63 bytes, the whole over 253, or no name
+# at all). One dot at its end is the same name.
+function question(name: str, id: u16) -> list[u8] or none {
+    var whole = name
+    if whole.ends_with(".") {
+        whole = whole.slice(0, len(whole) - 1)
+    }
+    if len(whole.bytes()) == 0 or len(whole.bytes()) > 253 {
+        return none
+    }
+    var out = Head(id=id, answer=false, operation=0, authority=false, cut=false, recurse=true, recursion=false, spare=0, code=0, questions=1, answers=0, authorities=0, more=0).bytes()
+    for part in whole.split(".") {
+        let bytes = part.bytes()
+        if len(bytes) == 0 or len(bytes) > 63 {
+            return none
+        }
+        out.append(u8(len(bytes)))
+        out.extend(bytes)
+    }
+    out.extend([0, 0, 1, 0, 1])
+    return out
+}
+
+# Past the name that begins at `at`: where what follows it begins, or
+# none when the bytes end first.
+function past_name(bytes: list[u8], at: int) -> int or none {
+    var here = at
+    while here < len(bytes) {
+        let size = int(bytes[here])
+        if size == 0 {
+            return here + 1
+        }
+        if size >= 0xC0 {
+            return here + 2
+        }
+        here += 1 + size
+    }
+    return none
+}
+
+enum Said {
+    address
+    no_such_name
+    not_an_answer
+}
+
+class Answer {
+    said: Said
+    address: list[u8, 4]
+}
+
+# What the name server's `bytes` say to the question numbered `id`.
+function answer(bytes: list[u8], id: u16) -> Answer {
+    var out = Answer(said=Said.not_an_answer, address=[0, 0, 0, 0])
+    let head = Head.from_bytes(bytes, at=0)
+    if head is none or head.id != id or not head.answer {
+        return out
+    }
+    if head.code == 3 {
+        out.said = Said.no_such_name
+        return out
+    }
+    if head.code != 0 {
+        return out
+    }
+    var at = Head.size
+    for n in range(int(head.questions)) {
+        let next = past_name(bytes, at)
+        if next is none {
+            return out
+        }
+        at = next + 4
+    }
+    for n in range(int(head.answers)) {
+        let next = past_name(bytes, at)
+        if next is none {
+            return out
+        }
+        let record = Record.from_bytes(bytes, at=next)
+        if record is none {
+            return out
+        }
+        at = next + Record.size
+        if at + int(record.size) > len(bytes) {
+            return out
+        }
+        if record.kind == 1 and record.size == 4 {
+            out.address.put(0, bytes.slice(at, at + 4))
+            out.said = Said.address
+            return out
+        }
+        at += int(record.size)
+    }
+    return out
+}
+
+# The question in a frame to the name server at `to`, whose address on
+# the wire (or its router's) is `mac`; none for a name that cannot be
+# asked.
+function frame(my_mac: list[u8, 6], my_ip: list[u8, 4], mac: list[u8, 6], to: list[u8, 4], my_port: u16, name: str, id: u16) -> list[u8] or none {
+    let inside = question(name, id)
+    if inside is none {
+        return none
+    }
+    var udp = net.Udp(source=my_port, target=port, length=u16(net.Udp.size + len(inside)), checksum=0).bytes()
+    udp.extend(inside)
+    return net.packet(mac, my_mac, my_ip, to, net.udp_protocol, udp)
+}
+
+# The name server's bytes in a frame that came to `my_port`, or none.
+function came(frame: list[u8], my_ip: list[u8, 4], my_port: u16) -> list[u8] or none {
+    let ethernet = net.Ethernet.from_bytes(frame, at=0)
+    let ip = net.Ip.from_bytes(frame, at=net.Ethernet.size)
+    if ethernet is none or ip is none {
+        return none
+    }
+    let start = net.Ethernet.size + net.Ip.size
+    let end = net.Ethernet.size + int(ip.length)
+    if ethernet.kind != net.ip_kind or ip.header_words != 5 or int(ip.protocol) != net.udp_protocol or ip.target != my_ip or end > len(frame) {
+        return none
+    }
+    let udp = net.Udp.from_bytes(frame, at=start)
+    if udp is none or udp.source != port or udp.target != my_port or start + net.Udp.size > end {
+        return none
+    }
+    return frame.slice(start + net.Udp.size, end)
+}

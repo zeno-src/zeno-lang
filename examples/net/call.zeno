@@ -1,0 +1,333 @@
+# The caller's side of TCP: one connection that this board opens. It
+# asks the wire who has the address (ARP), or the router to it, opens,
+# and sends what it is given at once, numbered after what waits, never
+# more than the other side's window nor its largest segment; a part
+# acknowledged is let go, and what is still not acknowledged after a
+# second goes again. It takes what comes in order and no more than its
+# window, and closes. A step that is not answered is sent again each
+# second; after five tries the call is given up, and so is a call that
+# waits five seconds with nothing new, unless it `stays`.
+import net
+
+enum State {
+    closed
+    finding
+    opening
+    open
+    closing     # this side's FIN sent, not yet acknowledged
+    finishing   # this side's FIN acknowledged, the other's still to come
+}
+
+class Link {
+    state: State
+    mac: list[u8, 6]
+    ip: list[u8, 4]
+    by: list[u8, 4]     # whose address on the wire is asked: `ip`, or the router to it
+    stays: bool         # an open call with nothing to say is not given up
+    port: u16
+    my_port: u16
+    sent: int           # the number of the first byte of `last`
+    gone: int           # how many bytes of `last` have been sent
+    window: int         # the room the other side last said, from `sent`
+    most: int           # the other side's largest segment
+    wanted: int         # the number of the next byte it wants
+    told: int           # the room this side last said
+    came: list[u8]      # what came, in order
+    last: list[u8]      # what was written and is not yet acknowledged
+    ended: bool         # the other side has closed
+    failed: bool        # reset, or given up
+    since: ms           # when something was last sent or came
+    tries: int
+}
+
+# The most this side takes of what comes: its window.
+let room = 1024
+# The most that waits to be acknowledged.
+let waiting_most = 1000
+let link = Link(state=State.closed, mac=[0] * 6, ip=[0] * 4, by=[0] * 4, stays=false, port=0, my_port=40000, sent=0, gone=0, window=0, most=536, wanted=0, told=0, came=[], last=[], ended=false, failed=false, since=0 ms, tries=0)
+
+function wrapped(number: int) -> int {
+    return number & 0xFFFF_FFFF
+}
+
+# A segment from this side in a frame.
+function segment(my_mac: list[u8, 6], my_ip: list[u8, 4], sequence: int, ack: bool, syn: bool, fin: bool, reset: bool, data: list[u8]) -> list[u8] {
+    link.told = room - len(link.came)
+    var inside = net.Tcp(source=link.my_port, target=link.port, sequence=u32(wrapped(sequence)), acknowledged=u32(wrapped(link.wanted)), header_words=5, spare=0,
+        less=false, echo=false, urgent_set=false, ack=ack, push=len(data) > 0, reset=reset, syn=syn, fin=fin, window=u16(link.told), checksum=0, urgent=0).bytes()
+    inside.extend(data)
+    let sum = net.tcp_check(my_ip, link.ip, inside, 0, len(inside))
+    inside[16] = u8(int(sum) >> 8)
+    inside[17] = u8(int(sum) & 0xFF)
+    return net.packet(link.mac, my_mac, my_ip, link.ip, net.tcp_protocol, inside)
+}
+
+# An acknowledgement with no data: it carries the next byte to send.
+function bare(my_mac: list[u8, 6], my_ip: list[u8, 4]) -> list[u8] {
+    return segment(my_mac, my_ip, link.sent + link.gone, true, false, false, false, [])
+}
+
+# What of `last` not yet sent fits the other side's window and its
+# largest segment: the frame that sends it, or none.
+function more(my_mac: list[u8, 6], my_ip: list[u8, 4]) -> list[u8] or none {
+    let count = min(len(link.last) - link.gone, link.most, link.window - link.gone)
+    if count <= 0 {
+        return none
+    }
+    let at = link.gone
+    link.gone += count
+    return segment(my_mac, my_ip, link.sent + at, true, false, false, false, link.last.slice(at, at + count))
+}
+
+# Gives the call up: the reset to send.
+function give_up(my_mac: list[u8, 6], my_ip: list[u8, 4]) -> list[u8] {
+    link.state = State.closed
+    link.failed = true
+    return segment(my_mac, my_ip, link.sent, true, false, false, true, [])
+}
+
+# Begins a call to `to` at `port`, asking the wire for `by` (`to`, or
+# the router to it): the frame to send.
+function start(my_mac: list[u8, 6], my_ip: list[u8, 4], to: list[u8, 4], by: list[u8, 4], port: u16, stays: bool, now: ms) -> list[u8] {
+    link.ip.put(0, to)
+    link.by.put(0, by)
+    link.stays = stays
+    link.port = port
+    link.my_port = u16(40000 + (int(link.my_port) - 39999) % 20000)
+    link.sent = wrapped(int(link.my_port) * 7919)
+    link.gone = 0
+    link.window = 0
+    link.most = 536
+    link.wanted = 0
+    link.came.clear()
+    link.last.clear()
+    link.ended = false
+    link.failed = false
+    link.since = now
+    link.tries = 1
+    link.state = State.finding
+    return net.who_has(my_mac, my_ip, link.by)
+}
+
+# The frame to send for a frame that came, or none.
+function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], now: ms) -> list[u8] or none {
+    let ethernet = net.Ethernet.from_bytes(frame, at=0)
+    if ethernet is none or link.state == State.closed {
+        return none
+    }
+    if ethernet.kind == net.arp_kind {
+        let arp = net.has(frame, link.by)
+        if arp is none or link.state != State.finding {
+            return none
+        }
+        link.mac.put(0, arp.sender_mac)
+        link.state = State.opening
+        link.since = now
+        link.tries = 1
+        return segment(my_mac, my_ip, link.sent, false, true, false, false, [])
+    }
+    let ip = net.Ip.from_bytes(frame, at=net.Ethernet.size)
+    if ip is none {
+        return none
+    }
+    let start = net.Ethernet.size + net.Ip.size
+    let end = net.Ethernet.size + int(ip.length)
+    if ethernet.kind != net.ip_kind or ip.header_words != 5 or int(ip.protocol) != net.tcp_protocol or ip.target != my_ip or ip.source != link.ip or end > len(frame) {
+        return none
+    }
+    let tcp = net.Tcp.from_bytes(frame, at=start)
+    if tcp is none {
+        return none
+    }
+    var data_at = start + 4 * int(tcp.header_words)
+    if tcp.target != link.my_port or tcp.source != link.port or data_at > end or net.tcp_check(ip.source, ip.target, frame, start, end - start) != 0 {
+        return none
+    }
+    if tcp.reset {
+        link.state = State.closed
+        link.failed = true
+        return none
+    }
+    if link.state == State.opening {
+        if not tcp.syn or not tcp.ack or int(tcp.acknowledged) != wrapped(link.sent + 1) {
+            return none
+        }
+        link.sent = wrapped(link.sent + 1)
+        link.wanted = wrapped(int(tcp.sequence) + 1)
+        link.window = int(tcp.window)
+        link.most = net.largest(frame, start + net.Tcp.size, data_at)
+        link.state = State.open
+        link.since = now
+        link.tries = 0
+        return segment(my_mac, my_ip, link.sent, true, false, false, false, [])
+    }
+    # what it says it has, and the room it says it has from there
+    if tcp.ack {
+        let has = wrapped(int(tcp.acknowledged) - link.sent)
+        if has > 0 and has <= link.gone {
+            link.sent = wrapped(link.sent + has)
+            link.last.cut(0, has)
+            link.gone -= has
+            link.since = now
+            link.tries = 0
+        }
+        if has <= link.gone {
+            link.window = int(tcp.window)
+        }
+    }
+    if link.state == State.closing and tcp.ack and int(tcp.acknowledged) == wrapped(link.sent + 1) {
+        link.sent = wrapped(link.sent + 1)
+        link.since = now
+        link.tries = 0
+        link.state = State.finishing
+        if link.ended {
+            link.state = State.closed
+        }
+    }
+    # A segment that begins with bytes this side has and goes on past
+    # them: the bytes had are passed over, and what is left, its close
+    # too, is taken as if it had come alone.
+    var count = end - data_at
+    var theirs = int(tcp.sequence)
+    let had = wrapped(link.wanted - theirs)
+    if had > 0 and had < 0x4000_0000 and (had < count or (had == count and tcp.fin)) {
+        data_at += had
+        count -= had
+        theirs = link.wanted
+    }
+    # what it sends: only the bytes wanted next, and no more than the room left
+    var answer = false
+    if theirs == link.wanted {
+        let taken = min(count, room - len(link.came))
+        if count > 0 {
+            link.came.extend(frame.slice(data_at, data_at + taken))
+            link.wanted = wrapped(link.wanted + taken)
+            answer = true
+            if taken > 0 {
+                link.since = now
+                link.tries = 0
+            }
+        }
+        if tcp.fin and taken == count {
+            link.wanted = wrapped(link.wanted + 1)
+            link.ended = true
+            answer = true
+            if link.state == State.finishing {
+                link.state = State.closed
+            }
+        }
+    } else if count > 0 or tcp.fin {
+        answer = true
+    }
+    # what waits and now fits goes, and says what came with it
+    if link.state == State.open {
+        let out = more(my_mac, my_ip)
+        if out is not none {
+            return out
+        }
+    }
+    if answer {
+        return bare(my_mac, my_ip)
+    }
+    return none
+}
+
+# How many bytes `write` takes now: none unless the call is open.
+function writable() -> int {
+    if link.state != State.open {
+        return 0
+    }
+    return waiting_most - len(link.last)
+}
+
+# Adds `bytes` to what waits to be acknowledged, if they fit
+# (`writable`), and sends what of it the other side has room for. The
+# frame, or none when nothing can go now: what was taken goes when room
+# comes. Bytes that do not fit are not taken; nothing is sent.
+function write(my_mac: list[u8, 6], my_ip: list[u8, 4], bytes: list[u8], now: ms) -> list[u8] or none {
+    if len(bytes) > writable() {
+        return none
+    }
+    if len(link.last) == 0 {
+        link.since = now
+        link.tries = 1
+    }
+    link.last.extend(bytes)
+    return more(my_mac, my_ip)
+}
+
+# Closes this side once all written is acknowledged: the frame to send.
+function close(my_mac: list[u8, 6], my_ip: list[u8, 4], now: ms) -> list[u8] or none {
+    if link.state != State.open or len(link.last) > 0 {
+        return none
+    }
+    link.state = State.closing
+    link.since = now
+    link.tries = 1
+    return segment(my_mac, my_ip, link.sent, true, false, true, false, [])
+}
+
+# Called now and then: what was not answered for a second is sent
+# again, and after five tries the call is given up; a call that waits
+# five seconds with nothing new is reset, unless it stays.
+function tick(my_mac: list[u8, 6], my_ip: list[u8, 4], now: ms) -> list[u8] or none {
+    if link.state == State.closed or now - link.since < 1000 ms {
+        return none
+    }
+    link.since = now
+    link.tries += 1
+    let waiting = link.state == State.finishing or (link.state == State.open and len(link.last) == 0)
+    if waiting {
+        if link.stays and link.state == State.open {
+            link.tries = 0
+            return none
+        }
+        if link.tries >= 5 {
+            return give_up(my_mac, my_ip)
+        }
+        return none
+    }
+    if link.tries > 5 {
+        link.state = State.closed
+        link.failed = true
+        return none
+    }
+    match link.state {
+        case State.finding {
+            return net.who_has(my_mac, my_ip, link.by)
+        }
+        case State.opening {
+            return segment(my_mac, my_ip, link.sent, false, true, false, false, [])
+        }
+        case State.open {
+            # Again from the first byte not acknowledged, as much as the
+            # window and the largest segment let; into a shut window a
+            # whole segment, to learn when it opens.
+            var count = min(len(link.last), link.most)
+            if link.window > 0 {
+                count = min(count, link.window)
+            }
+            link.gone = max(link.gone, count)
+            return segment(my_mac, my_ip, link.sent, true, false, false, false, link.last.slice(0, count))
+        }
+        case State.closing {
+            return segment(my_mac, my_ip, link.sent, true, false, true, false, [])
+        }
+        case State.finishing {
+            return none
+        }
+        case State.closed {
+            return none
+        }
+    }
+}
+
+# Takes the first `count` bytes that came out of `link.came`. Where the
+# room said last was under half and now is not, the frame that says so.
+function taken(my_mac: list[u8, 6], my_ip: list[u8, 4], count: int) -> list[u8] or none {
+    link.came.cut(0, count)
+    if link.state != State.closed and link.told < room // 2 and room - len(link.came) >= room // 2 {
+        return bare(my_mac, my_ip)
+    }
+    return none
+}

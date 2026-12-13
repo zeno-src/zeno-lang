@@ -1,0 +1,294 @@
+# A board that tells a broker its readings. It asks the network for its
+# address (DHCP), asks the name server for the broker's (DNS), opens a
+# TCP connection that stays, through the router where the broker is on
+# another network, and speaks MQTT over it: a reading five times a
+# second, every tenth one to be acknowledged, and what the broker says
+# of `bench/a/set` becomes its setpoint.
+import net.mac
+import net
+import net.call
+import net.dns
+import dhcp
+import mqtt
+import time
+
+let my_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+let broker = "broker.bench.test"
+let broker_port: u16 = 1883
+let keep = 10 s
+let my_port: u16 = 40053
+
+enum Step {
+    address     # no lease yet
+    neighbour   # asking whose wire address the name server (or the router to it) has
+    name        # the question is with the name server
+    calling     # the call is opening
+    greeting    # CONNECT sent
+    listening   # SUBSCRIBE sent
+    telling     # readings go
+    resting     # the call failed: a pause, then from the name again
+    unnamed     # the broker's name cannot be asked
+}
+
+var step = Step.address
+var since = time.now()
+var tries = 0
+let name_mac: list[u8, 6] = [0, 0, 0, 0, 0, 0]
+var question: u16 = 0x5A00
+let to: list[u8, 4] = [0, 0, 0, 0]
+var setpoint = 12000
+var reading = 0
+var next = time.now()
+var spoke = time.now()         # when this side last wrote a packet
+var heard = time.now()         # when the broker last sent one
+var sure: u16 = 0              # the number of the reading that waits for its PUBACK, 0 for none
+var sure_since = time.now()
+var sure_reading = 0
+var passing = 0                # bytes of a packet too long to take, still to pass over
+var looked = time.now()
+var pinged = time.now()
+
+# The address is the board's while the lease is held or being renewed.
+function holds() -> bool {
+    return dhcp.lease.state == dhcp.State.bound or dhcp.lease.state == dhcp.State.renewing
+}
+
+# The address to ask the wire for to reach `ip`.
+function near(ip: list[u8, 4]) -> list[u8, 4] {
+    return net.near(ip, dhcp.lease.ip, dhcp.lease.mask, dhcp.lease.router)
+}
+
+# Writes a packet whole, or not at all: whether it was taken.
+function write(bytes: list[u8], now: ms) -> bool {
+    if net.call.writable() < len(bytes) {
+        return false
+    }
+    let out = net.call.write(my_mac, dhcp.lease.ip, bytes, now)
+    if out is not none {
+        net.mac.send(out)
+    }
+    spoke = now
+    return true
+}
+
+function rest(why: str, now: ms) {
+    print(why)
+    step = Step.resting
+    since = now
+}
+
+# Asks the name server for the broker's address.
+function ask(now: ms) {
+    let out = net.dns.frame(my_mac, dhcp.lease.ip, name_mac, dhcp.lease.names, my_port, broker, question)
+    if out is none {
+        print(f"not a name: {broker}")
+        step = Step.unnamed
+        return
+    }
+    net.mac.send(out)
+    step = Step.name
+    since = now
+}
+
+net.mac.open(my_mac)
+print("ready")
+while true {
+    let now = time.now()
+    let frame = net.mac.receive()
+    if frame is not none {
+        var back = dhcp.arrive(frame, my_mac, now)
+        if back is none and holds() {
+            back = net.answer(frame, my_mac, dhcp.lease.ip)
+            if back is none {
+                back = net.call.arrive(frame, my_mac, dhcp.lease.ip, now)
+            }
+            if step == Step.neighbour {
+                let arp = net.has(frame, near(dhcp.lease.names))
+                if arp is not none {
+                    name_mac.put(0, arp.sender_mac)
+                    question = u16((int(question) + 1) & 0xFFFF)
+                    tries = 1
+                    ask(now)
+                }
+            }
+            if step == Step.name {
+                let bytes = net.dns.came(frame, dhcp.lease.ip, my_port)
+                if bytes is not none {
+                    let answer = net.dns.answer(bytes, question)
+                    if answer.said == net.dns.Said.address {
+                        to.put(0, answer.address)
+                        print(f"{broker} is {to[0]}.{to[1]}.{to[2]}.{to[3]}")
+                        net.mac.send(net.call.start(my_mac, dhcp.lease.ip, to, near(to), broker_port, true, now))
+                        step = Step.calling
+                        since = now
+                    } else if answer.said == net.dns.Said.no_such_name {
+                        rest(f"{broker}: no such name", now)
+                    }
+                }
+            }
+        }
+        if back is not none {
+            net.mac.send(back)
+        }
+    }
+    if now - looked >= 100 ms {
+        looked = looked + 100 ms
+        var again = dhcp.tick(my_mac, now)
+        if again is none and holds() {
+            again = net.call.tick(my_mac, dhcp.lease.ip, now)
+        }
+        if again is not none {
+            net.mac.send(again)
+        }
+    }
+    # The lease lost: the address is no longer the board's, and the call
+    # is given up without a word from it; the next lease begins again.
+    if step != Step.address and step != Step.unnamed and not holds() {
+        if net.call.link.state != net.call.State.closed {
+            net.call.give_up(my_mac, dhcp.lease.ip)
+        }
+        print("the lease was lost")
+        step = Step.address
+        continue
+    }
+    if step == Step.address and dhcp.lease.state == dhcp.State.bound {
+        print(f"I am {dhcp.lease.ip[0]}.{dhcp.lease.ip[1]}.{dhcp.lease.ip[2]}.{dhcp.lease.ip[3]}, names by {dhcp.lease.names[0]}.{dhcp.lease.names[1]}.{dhcp.lease.names[2]}.{dhcp.lease.names[3]}")
+        net.mac.send(net.who_has(my_mac, dhcp.lease.ip, near(dhcp.lease.names)))
+        step = Step.neighbour
+        since = now
+        tries = 1
+    }
+    if (step == Step.neighbour or step == Step.name) and now - since >= 1000 ms {
+        since = now
+        tries += 1
+        if tries > 5 {
+            rest(f"{broker}: the name server does not answer", now)
+        } else if step == Step.neighbour {
+            net.mac.send(net.who_has(my_mac, dhcp.lease.ip, near(dhcp.lease.names)))
+        } else {
+            ask(now)
+        }
+    }
+    if step == Step.resting and now - since >= 2000 ms {
+        step = Step.address
+    }
+    let linked = step == Step.calling or step == Step.greeting or step == Step.listening or step == Step.telling
+    if linked and net.call.link.state == net.call.State.closed {
+        if net.call.link.failed {
+            rest("the call failed", now)
+        } else {
+            rest("the broker closed", now)
+        }
+        continue
+    }
+    if linked and net.call.link.ended {
+        let end = net.call.close(my_mac, dhcp.lease.ip, now)
+        if end is not none {
+            net.mac.send(end)
+        }
+    }
+    if step == Step.calling and net.call.link.state == net.call.State.open {
+        if write(mqtt.connect("bench-a", keep), now) {
+            step = Step.greeting
+            heard = now
+            passing = 0
+        }
+    }
+    # What the broker sent, a packet at a time.
+    while linked {
+        if passing > 0 {
+            # a packet longer than the room can never be whole: it is
+            # passed over as it comes
+            let count = min(passing, len(net.call.link.came))
+            if count == 0 {
+                break
+            }
+            passing -= count
+            let ack = net.call.taken(my_mac, dhcp.lease.ip, count)
+            if ack is not none {
+                net.mac.send(ack)
+            }
+            heard = now
+            continue
+        }
+        let size = mqtt.said(net.call.link.came)
+        if size is none {
+            break
+        }
+        if size < 0 {
+            print("not MQTT: the call is given up")
+            net.mac.send(net.call.give_up(my_mac, dhcp.lease.ip))
+            break
+        }
+        if size > net.call.room {
+            print(f"a packet of {size} bytes is longer than the room: passed over")
+            passing = size
+            continue
+        }
+        if size > len(net.call.link.came) {
+            break
+        }
+        let packet = net.call.link.came.slice(0, size)
+        let ack = net.call.taken(my_mac, dhcp.lease.ip, size)
+        if ack is not none {
+            net.mac.send(ack)
+        }
+        heard = now
+        let kind = mqtt.kind(packet)
+        if kind == mqtt.connack_kind and step == Step.greeting {
+            if size == 4 and packet[3] == 0 and write(mqtt.subscribe("bench/a/set", 1), now) {
+                step = Step.listening
+            } else {
+                net.mac.send(net.call.give_up(my_mac, dhcp.lease.ip))
+            }
+        } else if kind == mqtt.suback_kind and step == Step.listening {
+            print("telling")
+            step = Step.telling
+            next = now
+        } else if kind == mqtt.puback_kind and mqtt.Word.from_bytes(packet, at=2) == mqtt.Word(value=sure) {
+            sure = 0
+        } else if kind == mqtt.publish_kind {
+            let about = mqtt.topic(packet)
+            let asked = mqtt.asks(packet)
+            if asked is not none {
+                write(mqtt.puback(asked), now)
+            }
+            let said = str.from_bytes(mqtt.payload(packet))
+            if about == "bench/a/set" and said is not none {
+                try {
+                    setpoint = int(said)
+                    print(f"set to {setpoint}")
+                } except ValueError as error {
+                    print(f"not a number: {said}")
+                }
+            }
+        }
+    }
+    if step == Step.telling and net.call.link.state == net.call.State.open {
+        if now >= next {
+            next = next + 200 ms
+            reading += 1
+            let text = f"{{\"n\":{reading},\"mv\":{setpoint - 2 + reading % 5}}}".bytes()
+            if reading % 10 == 0 and sure == 0 {
+                sure = u16(1 + reading % 60000)
+                sure_reading = reading
+                sure_since = now
+                write(mqtt.publish("bench/a/mv", text, true, false, sure), now)
+            } else {
+                write(mqtt.publish("bench/a/mv", text, false, false, 0), now)
+            }
+        }
+        if sure != 0 and now - sure_since >= 2000 ms {
+            sure_since = now
+            write(mqtt.publish("bench/a/mv", f"{{\"n\":{sure_reading},\"mv\":{setpoint}}}".bytes(), true, true, sure), now)
+        }
+        if (now - heard >= keep / 2 or now - spoke >= keep / 2) and now - pinged >= keep / 2 {
+            pinged = now
+            write(mqtt.ping(), now)
+        }
+        if now - heard >= keep * 2 {
+            print("the broker is silent")
+            net.mac.send(net.call.give_up(my_mac, dhcp.lease.ip))
+        }
+    }
+}

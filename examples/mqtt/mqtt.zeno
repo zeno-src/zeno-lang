@@ -1,0 +1,178 @@
+# MQTT 3.1.1, the client's packets: what a board that tells a broker its
+# readings, and hears what is set, writes and reads.
+
+let connect_kind = 1
+let connack_kind = 2
+let publish_kind = 3
+let puback_kind = 4
+let subscribe_kind = 8
+let suback_kind = 9
+let pingresp_kind = 13
+
+# A number of two bytes as MQTT carries it.
+packed class Word high first {
+    value: u16
+}
+
+# Text as MQTT carries it: its length in two bytes, then its bytes.
+function text(value: str) -> list[u8] {
+    let bytes = value.bytes()
+    var out = Word(value=u16(len(bytes))).bytes()
+    out.extend(bytes)
+    return out
+}
+
+# A packet: its first byte, the length of the rest (seven bits a byte,
+# the low ones first), the rest.
+function packet(first: int, rest: list[u8]) -> list[u8] {
+    var out: list[u8] = [u8(first)]
+    var left = len(rest)
+    while true {
+        var byte = left % 128
+        left = left // 128
+        if left > 0 {
+            byte = byte | 0x80
+        }
+        out.append(u8(byte))
+        if left == 0 {
+            break
+        }
+    }
+    out.extend(rest)
+    return out
+}
+
+function connect(name: str, keep: s) -> list[u8] {
+    var rest = text("MQTT")
+    rest.extend([4, 0x02])
+    rest.extend(Word(value=u16(int(keep / 1 s))).bytes())
+    rest.extend(text(name))
+    return packet(0x10, rest)
+}
+
+# `id` is asked back in a PUBACK when `sure` (QoS 1); `again` marks one sent again.
+function publish(topic: str, payload: list[u8], sure: bool, again: bool, id: u16) -> list[u8] {
+    var rest = text(topic)
+    var first = 0x30
+    if sure {
+        first = 0x32
+        rest.extend(Word(value=id).bytes())
+        if again {
+            first = 0x3A
+        }
+    }
+    rest.extend(payload)
+    return packet(first, rest)
+}
+
+function subscribe(topic: str, id: u16) -> list[u8] {
+    var rest = Word(value=id).bytes()
+    rest.extend(text(topic))
+    rest.append(0)
+    return packet(0x82, rest)
+}
+
+function ping() -> list[u8] {
+    return [0xC0, 0]
+}
+
+function puback(id: u16) -> list[u8] {
+    var out: list[u8] = [0x40, 2]
+    out.extend(Word(value=id).bytes())
+    return out
+}
+
+function goodbye() -> list[u8] {
+    return [0xE0, 0]
+}
+
+# How long the first packet in `bytes` says it is, once the bytes that
+# say so are there; none while more must come, -1 for a length no
+# packet has. It may be longer than what has come.
+function said(bytes: list[u8]) -> int or none {
+    var size = 0
+    var at = 1
+    var shift = 0
+    while true {
+        if at >= len(bytes) {
+            return none
+        }
+        if at > 4 {
+            return -1
+        }
+        size = size | (int(bytes[at]) & 0x7F) << shift
+        shift += 7
+        at += 1
+        if int(bytes[at - 1]) & 0x80 == 0 {
+            break
+        }
+    }
+    return at + size
+}
+
+# How long the first packet in `bytes` is, when it is all there; none
+# while more must come. -1 for a length no packet has.
+function whole(bytes: list[u8]) -> int or none {
+    let size = said(bytes)
+    if size is none or size < 0 {
+        return size
+    }
+    if size > len(bytes) {
+        return none
+    }
+    return size
+}
+
+function kind(packet: list[u8]) -> int {
+    return int(packet[0]) >> 4
+}
+
+# Where the rest of a whole packet begins.
+function rest_at(packet: list[u8]) -> int {
+    var at = 1
+    while int(packet[at]) & 0x80 != 0 {
+        at += 1
+    }
+    return at + 1
+}
+
+# The topic of a PUBLISH that came, or none when it is not text.
+function topic(packet: list[u8]) -> str or none {
+    let at = rest_at(packet)
+    let size = Word.from_bytes(packet, at=at)
+    if size is none or at + 2 + int(size.value) > len(packet) {
+        return none
+    }
+    return str.from_bytes(packet.slice(at + 2, at + 2 + int(size.value)))
+}
+
+# Where a PUBLISH's number would stand: after its topic.
+function after_topic(packet: list[u8]) -> int {
+    let at = rest_at(packet)
+    let size = Word.from_bytes(packet, at=at)
+    if size is none {
+        return len(packet)
+    }
+    return min(at + 2 + int(size.value), len(packet))
+}
+
+# The number of a PUBLISH that asks for a PUBACK, else none.
+function asks(packet: list[u8]) -> u16 or none {
+    if int(packet[0]) & 0x06 == 0 {
+        return none
+    }
+    let number = Word.from_bytes(packet, at=after_topic(packet))
+    if number is none {
+        return none
+    }
+    return number.value
+}
+
+# What a PUBLISH that came carries.
+function payload(packet: list[u8]) -> list[u8] {
+    var at = after_topic(packet)
+    if int(packet[0]) & 0x06 != 0 {
+        at = min(at + 2, len(packet))
+    }
+    return packet.slice(at)
+}

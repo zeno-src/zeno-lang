@@ -1,0 +1,7 @@
+# A board that tells a broker its readings over MQTT: its address by
+# DHCP, the broker's by DNS, through the router where it is on another
+# network, on the board of examples/net.
+package mqtt
+
+needs net in "../net"
+needs dhcp in "../dhcp"

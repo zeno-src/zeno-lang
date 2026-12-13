@@ -1,4 +1,6 @@
 import net
+import call
+import dns
 
 let my_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
 let my_ip: list[u8, 4] = [10, 0, 0, 2]
@@ -54,4 +56,247 @@ test "a frame cut short is no frame" {
     assert net.answer(frame("02000000000152540012aa0108004500003d123440004001148a0a0000010a0000020800f504beef"), my_mac, my_ip) is none
     assert net.answer(frame("02000000000152540012aa010800450000281234"), my_mac, my_ip) is none
     assert net.answer([], my_mac, my_ip) is none
+}
+
+# The caller's side (call.zeno): a board at 10.0.2.15 behind a router
+# at 10.0.2.2 calls a server far away.
+let call_ip: list[u8, 4] = [10, 0, 2, 15]
+let router: list[u8, 4] = [10, 0, 2, 2]
+let router_mac: list[u8, 6] = [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02]
+let far: list[u8, 4] = [192, 0, 2, 7]
+
+# A segment from the far side, as the router hands it on; `options`
+# go after its head (whole words).
+function from_far(sequence: int, acknowledged: int, syn: bool, fin: bool, window: int, options: list[u8], data: list[u8]) -> list[u8] {
+    var inside = net.Tcp(source=1883, target=call.link.my_port, sequence=u32(sequence & 0xFFFF_FFFF), acknowledged=u32(acknowledged & 0xFFFF_FFFF), header_words=u4(5 + len(options) // 4), spare=0,
+        less=false, echo=false, urgent_set=false, ack=true, push=len(data) > 0, reset=false, syn=syn, fin=fin, window=u16(window), checksum=0, urgent=0).bytes()
+    inside.extend(options)
+    inside.extend(data)
+    let sum = net.tcp_check(far, call_ip, inside, 0, len(inside))
+    inside[16] = u8(int(sum) >> 8)
+    inside[17] = u8(int(sum) & 0xFF)
+    return net.packet(my_mac, router_mac, far, call_ip, net.tcp_protocol, inside)
+}
+
+function router_has() -> list[u8] {
+    var out = net.Ethernet(target=my_mac.copy(), source=router_mac.copy(), kind=net.arp_kind).bytes()
+    out.extend(net.Arp(hardware=1, protocol=net.ip_kind, hardware_size=6, protocol_size=4, operation=2, sender_mac=router_mac.copy(), sender_ip=router.copy(), target_mac=my_mac.copy(), target_ip=call_ip.copy()).bytes())
+    return out
+}
+
+# What a frame from the board carries: its TCP data.
+function carried(frame: list[u8] or none) -> list[u8] {
+    if frame is none {
+        return []
+    }
+    return frame.slice(net.Ethernet.size + net.Ip.size + net.Tcp.size)
+}
+
+# The number of the first byte a frame from the board carries.
+function numbered(frame: list[u8] or none) -> int {
+    if frame is none {
+        return -1
+    }
+    let tcp = net.Tcp.from_bytes(frame, at=net.Ethernet.size + net.Ip.size)
+    if tcp is none {
+        return -1
+    }
+    return int(tcp.sequence)
+}
+
+# A call opened to the far side, whose first number is `theirs`, whose
+# window is `window` and whose opening says `options`: this side's
+# next number.
+function opened(theirs: int, window: int, options: list[u8]) -> int {
+    call.start(my_mac, call_ip, far, router, 1883, true, 0 ms)
+    call.arrive(router_has(), my_mac, call_ip, 10 ms)
+    call.arrive(from_far(theirs, call.link.sent + 1, true, false, window, options, []), my_mac, call_ip, 20 ms)
+    return call.link.sent
+}
+
+test "the wire is asked for the router to a far address" {
+    assert net.near(far, call_ip, [255, 255, 255, 0], router) == router
+    assert net.near([10, 0, 2, 9], call_ip, [255, 255, 255, 0], router) == [10, 0, 2, 9]
+    let asked = call.start(my_mac, call_ip, far, router, 1883, true, 0 ms)
+    let arp = net.Arp.from_bytes(asked, at=net.Ethernet.size)
+    assert arp is not none
+    assert arp.target_ip == router
+    let syn = call.arrive(router_has(), my_mac, call_ip, 10 ms)
+    assert syn is not none
+    assert syn.slice(0, 6) == router_mac
+    let ip = net.Ip.from_bytes(syn, at=net.Ethernet.size)
+    assert ip is not none
+    assert ip.target == far
+}
+
+test "two pieces go before the first is acknowledged, and a part acknowledged is let go" {
+    let first = opened(5000, 4096, [])
+    assert call.link.state == call.State.open
+    assert carried(call.write(my_mac, call_ip, [1, 2, 3], 30 ms)) == [1, 2, 3]
+    let second = call.write(my_mac, call_ip, [4, 5], 31 ms)
+    assert carried(second) == [4, 5] and numbered(second) == first + 3
+    assert call.link.last == [1, 2, 3, 4, 5]
+    call.arrive(from_far(5001, first + 3, false, false, 4096, [], []), my_mac, call_ip, 40 ms)
+    assert call.link.last == [4, 5]
+    # not acknowledged for a second: what is left goes again
+    assert carried(call.tick(my_mac, call_ip, 1100 ms)) == [4, 5]
+    call.arrive(from_far(5001, first + 5, false, false, 4096, [], []), my_mac, call_ip, 1200 ms)
+    assert call.link.last == []
+}
+
+test "a call that stays is not given up while it has nothing to say" {
+    opened(5000, 4096, [])
+    for second in range(1, 30) {
+        assert call.tick(my_mac, call_ip, second * 1000 ms) is none
+    }
+    assert call.link.state == call.State.open
+}
+
+test "what came is taken, and room that comes back is said" {
+    opened(5000, 4096, [])
+    call.arrive(from_far(5001, call.link.sent, false, false, 4096, [], [9] * 600), my_mac, call_ip, 30 ms)
+    assert len(call.link.came) == 600
+    assert call.link.told == 424
+    assert call.taken(my_mac, call_ip, 600) is not none
+    assert call.link.came == [] and call.link.told == 1024
+    call.arrive(from_far(5601, call.link.sent, false, false, 4096, [], [9] * 100), my_mac, call_ip, 40 ms)
+    assert call.taken(my_mac, call_ip, 100) is none
+}
+
+test "numbers that pass 2^32 on each side in the middle of a call" {
+    opened(0xFFFF_FFF0, 4096, [])
+    # the far side's numbers wrap inside what it sends
+    call.arrive(from_far(0xFFFF_FFF1, call.link.sent, false, false, 4096, [], [1] * 20), my_mac, call_ip, 30 ms)
+    assert len(call.link.came) == 20 and call.link.wanted == 5
+    call.arrive(from_far(5, call.link.sent, false, false, 4096, [], [2] * 10), my_mac, call_ip, 40 ms)
+    assert len(call.link.came) == 30 and call.link.wanted == 15
+    # and this side's
+    call.link.sent = 0xFFFF_FFFC
+    let out = call.write(my_mac, call_ip, [1, 2, 3, 4, 5, 6, 7, 8], 50 ms)
+    assert numbered(out) == 0xFFFF_FFFC
+    call.arrive(from_far(15, 4, false, false, 4096, [], []), my_mac, call_ip, 60 ms)
+    assert call.link.sent == 4 and call.link.last == []
+    assert numbered(call.write(my_mac, call_ip, [9], 70 ms)) == 4
+}
+
+test "a piece sent again with the next one behind it has the next one taken" {
+    opened(7000, 4096, [])
+    let first: list[u8] = [0x32, 3, 0, 1, 7]
+    let next: list[u8] = [0x30, 2, 0, 0]
+    call.arrive(from_far(7001, call.link.sent, false, false, 4096, [], first), my_mac, call_ip, 30 ms)
+    assert call.link.came == first
+    var both = first.copy()
+    both.extend(next)
+    let ack = call.arrive(from_far(7001, call.link.sent, false, false, 4096, [], both), my_mac, call_ip, 40 ms)
+    assert ack is not none
+    assert call.link.came == both and call.link.wanted == 7001 + 9
+    # the same again, nothing new: acknowledged, nothing taken
+    call.arrive(from_far(7001, call.link.sent, false, false, 4096, [], both), my_mac, call_ip, 50 ms)
+    assert len(call.link.came) == 9
+}
+
+test "only what the far side's window has room for goes" {
+    let first = opened(9000, 100, [])
+    let bytes: list[u8] = [7] * 300
+    assert carried(call.write(my_mac, call_ip, bytes, 30 ms)) == [7] * 100
+    assert call.link.gone == 100 and call.writable() == call.waiting_most - 300
+    # an acknowledgement that makes room: the next part goes with it
+    let more = call.arrive(from_far(9001, first + 100, false, false, 100, [], []), my_mac, call_ip, 40 ms)
+    assert carried(more) == [7] * 100 and numbered(more) == first + 100
+    # room said with no more taken: what fits goes
+    let rest = call.arrive(from_far(9001, first + 100, false, false, 200, [], []), my_mac, call_ip, 50 ms)
+    assert carried(rest) == [7] * 100 and numbered(rest) == first + 200
+    call.arrive(from_far(9001, first + 300, false, false, 100, [], []), my_mac, call_ip, 60 ms)
+    assert call.link.last == []
+}
+
+test "into a shut window what waits goes after a second, a whole segment" {
+    let first = opened(9500, 0, [])
+    assert call.write(my_mac, call_ip, [7] * 300, 30 ms) is none
+    assert call.link.last == [7] * 300 and call.link.gone == 0
+    assert call.tick(my_mac, call_ip, 500 ms) is none
+    let probe = call.tick(my_mac, call_ip, 1100 ms)
+    assert carried(probe) == [7] * 300 and numbered(probe) == first
+    call.arrive(from_far(9501, first + 300, false, false, 0, [], []), my_mac, call_ip, 1200 ms)
+    assert call.link.last == []
+}
+
+test "with no largest segment said, a piece goes in parts of 536" {
+    let first = opened(11000, 8192, [])
+    assert call.link.most == 536
+    assert carried(call.write(my_mac, call_ip, [7] * 600, 30 ms)) == [7] * 536
+    let rest = call.arrive(from_far(11001, first + 536, false, false, 8192, [], []), my_mac, call_ip, 40 ms)
+    assert carried(rest) == [7] * 64 and numbered(rest) == first + 536
+    # and what goes again is cut to it too
+    call.write(my_mac, call_ip, [8] * 600, 50 ms)
+    assert len(carried(call.tick(my_mac, call_ip, 1100 ms))) == 536
+}
+
+test "the largest segment said in the opening is kept to" {
+    opened(12000, 8192, [2, 4, 0x05, 0xB4])
+    assert call.link.most == 1460
+    assert carried(call.write(my_mac, call_ip, [7] * 600, 30 ms)) == [7] * 600
+    opened(12000, 8192, [1, 1, 2, 4, 0x01, 0x00, 0, 0])
+    assert call.link.most == 256
+}
+
+test "the question for a name" {
+    let asked: list[u8] = [0x5A, 0x01, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 6, 98, 114, 111, 107, 101, 114, 5, 98, 101, 110, 99, 104, 4, 116, 101, 115, 116, 0, 0, 1, 0, 1]
+    assert dns.question("broker.bench.test", 0x5A01) == asked
+    assert dns.question("broker.bench.test.", 0x5A01) == asked
+}
+
+test "a name that cannot be asked" {
+    assert dns.question("", 1) is none
+    assert dns.question(".", 1) is none
+    assert dns.question("a..b", 1) is none
+    assert dns.question(".a", 1) is none
+    var long = ""
+    for n in range(64) {
+        long += "x"
+    }
+    assert dns.question(long, 1) is none
+    assert dns.question(long.slice(0, 63), 1) is not none
+    var whole = long.slice(0, 63)
+    for n in range(3) {
+        whole += "." + long.slice(0, 63)
+    }
+    assert len(whole) == 255 and dns.question(whole, 1) is none
+    assert dns.question(whole.slice(0, 253), 1) is not none
+    assert dns.frame(my_mac, call_ip, router_mac, router, 40053, "a..b", 1) is none
+}
+
+test "an answer with an alias before the address" {
+    var bytes = dns.question("a.bc", 7)
+    assert bytes is not none
+    bytes[2] = 0x81
+    bytes[3] = 0x80
+    bytes[7] = 2
+    bytes.extend([0xC0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 4, 1, 120, 0xC0, 14])
+    bytes.extend([0xC0, 22, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 2, 2])
+    let answer = dns.answer(bytes, 7)
+    assert answer.said == dns.Said.address
+    assert answer.address == [10, 0, 2, 2]
+    # another number, an answer cut short, a question: no answer
+    assert dns.answer(bytes, 8).said == dns.Said.not_an_answer
+    assert dns.answer(bytes.slice(0, len(bytes) - 3), 7).said == dns.Said.not_an_answer
+    bytes[2] = 0x01
+    assert dns.answer(bytes, 7).said == dns.Said.not_an_answer
+    bytes[2] = 0x81
+    bytes[3] = 0x83
+    assert dns.answer(bytes, 7).said == dns.Said.no_such_name
+}
+
+test "the name server's bytes come only from its port to the board's" {
+    let asked = dns.frame(my_mac, call_ip, router_mac, router, 40053, "a.bc", 7)
+    assert asked is not none
+    # the question turned round, as a name server would send it back
+    var inside = net.Udp(source=53, target=40053, length=u16(net.Udp.size + 3), checksum=0).bytes()
+    inside.extend([1, 2, 3])
+    let back = net.packet(my_mac, router_mac, router, call_ip, net.udp_protocol, inside)
+    assert dns.came(back, call_ip, 40053) == [1, 2, 3]
+    assert dns.came(back, call_ip, 40054) is none
+    var other = net.Udp(source=54, target=40053, length=u16(net.Udp.size + 3), checksum=0).bytes()
+    other.extend([1, 2, 3])
+    assert dns.came(net.packet(my_mac, router_mac, router, call_ip, net.udp_protocol, other), call_ip, 40053) is none
 }

@@ -1,0 +1,49 @@
+import mqtt
+
+test "the packets this side writes" {
+    assert mqtt.connect("bench-a", 10 s) == [0x10, 19, 0, 4, 77, 81, 84, 84, 4, 2, 0, 10, 0, 7, 98, 101, 110, 99, 104, 45, 97]
+    assert mqtt.publish("a/b", "7".bytes(), false, false, 0) == [0x30, 6, 0, 3, 97, 47, 98, 55]
+    assert mqtt.publish("a/b", "7".bytes(), true, false, 258) == [0x32, 8, 0, 3, 97, 47, 98, 1, 2, 55]
+    assert mqtt.publish("a/b", "7".bytes(), true, true, 258) == [0x3A, 8, 0, 3, 97, 47, 98, 1, 2, 55]
+    assert mqtt.subscribe("a/b", 1) == [0x82, 8, 0, 1, 0, 3, 97, 47, 98, 0]
+    assert mqtt.puback(7) == [0x40, 2, 0, 7]
+    assert mqtt.ping() == [0xC0, 0]
+    assert mqtt.goodbye() == [0xE0, 0]
+}
+
+test "a packet is whole when all of it has come" {
+    let long = mqtt.publish("t", [7] * 200, false, false, 0)
+    assert long.slice(0, 3) == [0x30, 0xCB, 0x01]
+    assert mqtt.whole(long) == 206
+    assert mqtt.whole(long.slice(0, 205)) is none
+    assert mqtt.whole([0x30]) is none
+    assert mqtt.whole([0x30, 0x80]) is none
+    assert mqtt.whole([0x30, 0xFF, 0xFF, 0xFF, 0xFF, 1]) == -1
+    # two packets one behind the other: the first
+    var both = mqtt.ping()
+    both.extend(mqtt.puback(3))
+    assert mqtt.whole(both) == 2
+}
+
+test "a packet's length is said before it is all there" {
+    # a PUBLISH of 2,000 bytes: longer than the room of the call, so it
+    # can never be whole there, and is passed over
+    let head: list[u8] = [0x30, 0xD0, 0x0F, 0, 1, 116]
+    assert mqtt.said(head) == 3 + 2000
+    assert mqtt.whole(head) is none
+    assert mqtt.said(head.slice(0, 2)) is none
+    assert mqtt.said([0x30, 0xFF, 0xFF, 0xFF, 0xFF, 1]) == -1
+}
+
+test "a PUBLISH that came is read" {
+    let plain = mqtt.publish("bench/a/set", "11500".bytes(), false, false, 0)
+    assert mqtt.kind(plain) == mqtt.publish_kind
+    assert mqtt.topic(plain) == "bench/a/set"
+    assert mqtt.asks(plain) is none
+    assert mqtt.payload(plain) == "11500".bytes()
+    let sure = mqtt.publish("bench/a/set", "11500".bytes(), true, false, 7)
+    assert mqtt.asks(sure) == 7
+    assert mqtt.payload(sure) == "11500".bytes()
+    # a topic that runs past the packet is no topic
+    assert mqtt.topic([0x30, 3, 0, 9, 97]) is none
+}

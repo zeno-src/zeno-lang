@@ -38,6 +38,7 @@ class Lease {
     server: list[u8, 4]
     router: list[u8, 4]
     mask: list[u8, 4]
+    names: list[u8, 4]  # the name server
     lasts: s
     since: ms
     sent: ms
@@ -49,7 +50,7 @@ let client_port: u16 = 68
 let server_port: u16 = 67
 let everyone: list[u8, 6] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
 
-let lease = Lease(state=State.asking, id=0x5A454E4F, ip=[0, 0, 0, 0], server=[0, 0, 0, 0], router=[0, 0, 0, 0], mask=[0, 0, 0, 0], lasts=0 s, since=0 ms, sent=0 ms, tries=0)
+let lease = Lease(state=State.asking, id=0x5A454E4F, ip=[0, 0, 0, 0], server=[0, 0, 0, 0], router=[0, 0, 0, 0], mask=[0, 0, 0, 0], names=[0, 0, 0, 0], lasts=0 s, since=0 ms, sent=0 ms, tries=0)
 
 # A message of `kind` (1 DISCOVER, 3 REQUEST) in a broadcast frame.
 function message(my_mac: list[u8, 6], kind: int) -> list[u8] {
@@ -68,7 +69,7 @@ function message(my_mac: list[u8, 6], kind: int) -> list[u8] {
         inside.extend([54, 4])
         inside.extend(lease.server)
     }
-    inside.extend([55, 2, 1, 3, 255])
+    inside.extend([55, 3, 1, 3, 6, 255])
     var udp = net.Udp(source=client_port, target=server_port, length=u16(net.Udp.size + len(inside)), checksum=0).bytes()
     udp.extend(inside)
     var source: list[u8, 4] = [0, 0, 0, 0]
@@ -125,6 +126,7 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], now: ms) -> list[u8] or no
     var server: list[u8, 4] = [0, 0, 0, 0]
     var router: list[u8, 4] = [0, 0, 0, 0]
     var mask: list[u8, 4] = [0, 0, 0, 0]
+    var names: list[u8, 4] = [0, 0, 0, 0]
     var lasts = 0
     while at < end and frame[at] != 255 {
         if frame[at] == 0 {
@@ -149,6 +151,9 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], now: ms) -> list[u8] or no
         if option == 1 and size == 4 {
             mask.put(0, value)
         }
+        if option == 6 and size >= 4 {
+            names.put(0, value.slice(0, 4))
+        }
         if option == 51 and size == 4 {
             lasts = int(value[0]) << 24 | int(value[1]) << 16 | int(value[2]) << 8 | int(value[3])
         }
@@ -165,6 +170,7 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], now: ms) -> list[u8] or no
         lease.ip.put(0, bootp.yours)
         lease.router.put(0, router)
         lease.mask.put(0, mask)
+        lease.names.put(0, names)
         lease.lasts = lasts * 1 s
         lease.since = now
         lease.state = State.bound

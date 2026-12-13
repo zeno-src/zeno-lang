@@ -1050,6 +1050,7 @@ print(\"still\")
                 || path.ends_with("modbus_tcp/main.zeno")
                 || path.ends_with("dhcp/main.zeno")
                 || path.ends_with("http_get/main.zeno")
+                || path.ends_with("mqtt/main.zeno")
                 || path.ends_with("page/main.zeno")
                 || path.ends_with("loop/main.zeno")
                 || path.ends_with("drive/main.zeno");
