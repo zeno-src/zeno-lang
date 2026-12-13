@@ -27639,6 +27639,7 @@ test of `import memory` (99) started the program it had built by its
 name alone, which Windows looks for in the folder the tests run in and
 not in the one the program was started in: it is named with its folder
 now. And a program built with `--target py` asked Python for a thread
-of 512 MB of stack, for deep recursion; Windows gives a thread 256 MB
-at most, so Python refused and the program never began. It asks for
-256 MB where 512 is refused.
+of 512 MB of stack, for deep recursion; Python on Windows takes a size
+below 256 MB only, so it refused and the program never began. It asks
+for 255 MB where 512 is refused (256 is refused too: the first mend
+asked for it, and the trial on Windows said so).

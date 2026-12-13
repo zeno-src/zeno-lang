@@ -3008,12 +3008,12 @@ def start(files, main):
             status[0] = 1
 
     # Deep recursion needs a deep stack: the program runs on a thread
-    # with one of its own. Windows gives a thread 256 MB at most.
+    # with one of its own. Windows takes a size below 256 MB only.
     _sys.setrecursionlimit(1000000)
     try:
         _threading.stack_size(512 * 1024 * 1024)
     except ValueError:
-        _threading.stack_size(256 * 1024 * 1024)
+        _threading.stack_size(255 * 1024 * 1024)
     thread = _threading.Thread(target=run)
     thread.start()
     thread.join()
