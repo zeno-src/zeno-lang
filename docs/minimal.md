@@ -106,6 +106,10 @@ each.
    build for a board, `--board`: on a chip `printf` is copied into the
    program, some 20 KB of it, so `print` stays with the runtime there.
    Decision 52.4.)
+   A float's format, `{x:.2f}` or `{x:.3e}`, goes to `printf` too, so
+   it is the C library's digits: a NaN is written `nan` or `-nan`, as
+   the C library writes it, where the other builds write `NaN`. A
+   float or a u64 with `+` goes the runtime's way, as in other builds.
 5. **Statements the short way.** `x += 1`, not `x = (x + 1)`, and the
    top of the program is the body of `main`.
 6. **`-Os`.** The C compiler is asked for a small program.

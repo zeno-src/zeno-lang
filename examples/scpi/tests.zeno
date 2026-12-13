@@ -1,0 +1,83 @@
+import scpi
+import supply
+
+function told(line: str) -> str {
+    return scpi.said(line, supply.one)
+}
+
+test "a word in its long or short form, any case" {
+    assert scpi.is_word("VOLTage", "VOLT")
+    assert scpi.is_word("VOLTage", "voltage")
+    assert scpi.is_word("VOLTage", "Volt")
+    assert not scpi.is_word("VOLTage", "VOLTA")
+    assert not scpi.is_word("VOLTage", "VOL")
+}
+
+test "a header with words that may be left out" {
+    assert scpi.is_header("[SOURce]:VOLTage:[LEVel]", ["VOLT"])
+    assert scpi.is_header("[SOURce]:VOLTage:[LEVel]", ["sour", "volt", "lev"])
+    assert scpi.is_header("[SOURce]:VOLTage:[LEVel]", ["SOURCE", "VOLTAGE"])
+    assert not scpi.is_header("[SOURce]:VOLTage:[LEVel]", ["SOUR", "LEV"])
+    assert not scpi.is_header("[SOURce]:VOLTage:[LEVel]", ["VOLT", "LEV", "X"])
+    assert not scpi.is_header("[SOURce]:VOLTage:[LEVel]", [""])
+}
+
+test "numbers as they are written" {
+    assert scpi.number("12.5", "V", 0.0, 30.0) == 12.5
+    assert scpi.number("1.25E1", "V", 0.0, 30.0) == 12.5
+    assert scpi.number(" 500 mV ", "V", 0.0, 30.0) == 0.5
+    assert scpi.number("0.5A", "A", 0.0, 3.0) == 0.5
+    assert scpi.number("max", "V", 0.0, 30.0) == 30.0
+    assert scpi.number("twelve", "V", 0.0, 30.0) is none
+    assert scpi.number("", "V", 0.0, 30.0) is none
+    assert scpi.number("nan", "V", 0.0, 30.0) is none
+    assert scpi.number("-inf", "V", 0.0, 30.0) is none
+    assert scpi.number("1e999", "V", 0.0, 30.0) is none
+}
+
+test "a line of commands" {
+    assert told("*IDN?") == "ZENO,BENCH-A,0,0.42\n"
+    assert told("VOLT 12.5;CURR 500 mA;:OUTP ON") == ""
+    assert told("volt?;curr?;outp?") == "+1.25000E+01;+5.00000E-01;1\n"
+    assert told("MEAS:VOLT?; :MEASURE:CURRENT:DC?") == "+1.24980E+01;+5.00000E-01\n"
+    assert told("VOLT? MAX;VOLT? MIN;VOLT?") == "+3.00000E+01;+0.00000E+00;+1.25000E+01\n"
+    assert told("SYST:ERR?") == "0,\"No error\"\n"
+    assert told("*RST;VOLT?;OUTP?") == "+0.00000E+00;0\n"
+}
+
+test "what is wrong is kept for the one who asks" {
+    told("*CLS")
+    assert told("VOLT 99;FREQ 50;OUTP MAYBE;CURR;VOLT nan") == ""
+    assert told("SYST:ERR?") == "-222,\"Data out of range\"\n"
+    assert told("SYST:ERR?;SYST:ERR?;SYST:ERR?;SYST:ERR?;SYST:ERR?") == "-113,\"Undefined header\";-104,\"Data type error\";-109,\"Missing parameter\";-104,\"Data type error\";0,\"No error\"\n"
+    assert told("*ESR?") == "48\n"
+    assert told("*ESR?") == "0\n"
+    for n in range(12) {
+        told("NOPE")
+    }
+    for n in range(7) {
+        assert told("SYST:ERR?") == "-113,\"Undefined header\"\n"
+    }
+    assert told("SYST:ERR?") == "-350,\"Queue overflow\"\n"
+    assert told("SYST:ERR?") == "0,\"No error\"\n"
+}
+
+test "a question given what it does not take" {
+    told("*CLS;*RST;VOLT 5")
+    let wrong = "-108,\"Parameter not allowed\"\n"
+    assert told("VOLT? 7") == ""
+    assert told("SYST:ERR?") == wrong
+    assert told("CURR? 1 A") == ""
+    assert told("SYST:ERR?") == wrong
+    for question in ["OUTP? 1", "*IDN? x", "MEAS:VOLT? x", "MEAS:CURR? DC", "*ESR? 1", "*OPC? now"] {
+        assert told(question) == ""
+        assert told("SYST:ERR? ") == wrong
+    }
+    assert told("SYST:ERR? x") == ""
+    assert told("SYST:ERR?") == wrong
+    assert told("*RST 1;VOLT?") == "+5.00000E+00\n"
+    assert told("SYST:ERR?") == wrong
+    assert told("VOLT 9;*CLS now;SYST:ERR?") == wrong
+    assert told("VOLT? MAX;VOLT? minimum") == "+3.00000E+01;+0.00000E+00\n"
+    assert told("SYST:ERR?") == "0,\"No error\"\n"
+}

@@ -1,0 +1,104 @@
+# A bench supply told what to do: SCPI over TCP on port 5025 at
+# 10.0.2.15 and over serial port 1, on the board of examples/net.
+#
+#     zeno build --board boards/lm3s6965evb examples/scpi/main.zeno
+#     zeno test examples/scpi
+import net.mac
+import net
+import net.serve
+import scpi
+import supply
+import memory
+import time
+from board import serial
+
+let my_mac: list[u8, 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+let my_ip: list[u8, 4] = [10, 0, 2, 15]
+let line_most = 200
+
+# What a line of bytes answers, as bytes.
+function told_line(bytes: list[u8]) -> list[u8] {
+    let text = str.from_bytes(bytes)
+    if text is none {
+        scpi.error(-101)
+        return []
+    }
+    let line = text.strip()
+    if line.upper() == "DIAG:POOL?" {
+        let pool = memory.pool_taken()
+        let room = memory.text_most()
+        let stack = memory.stack_most()
+        if pool is not none and room is not none and stack is not none {
+            return f"{pool},{room},{stack}\n".bytes()
+        }
+        return "0,0,0\n".bytes()
+    }
+    return scpi.said(line, supply.one).bytes()
+}
+
+# The place after a line's end, when a whole line has come.
+function whole(bytes: list[u8]) -> int or none {
+    let end = bytes.find(10)
+    if end is none {
+        return none
+    }
+    return end + 1
+}
+
+function wrong(bytes: list[u8]) -> bool {
+    return len(bytes) > line_most and bytes.find(10) is none
+}
+
+function answer(request: list[u8], out: list[u8]) -> table[u8] {
+    out.extend(told_line(request))
+    return net.serve.nothing
+}
+
+let port = serial(1, 9600 baud)
+let typed: list[u8] = []
+# After a line too long for `typed`, what is left of it is passed over
+# up to its end.
+var passing = false
+
+net.mac.open(my_mac)
+print("ready")
+var looked = time.now()
+while true {
+    let frame = net.mac.receive()
+    if frame is not none {
+        let back = net.answer(frame, my_mac, my_ip)
+        if back is not none {
+            net.mac.send(back)
+        } else {
+            for segment in net.serve.arrive(frame, my_mac, my_ip, 5025, whole, answer, wrong, false) {
+                net.mac.send(segment)
+            }
+        }
+    }
+    while port.has_byte() {
+        let byte = port.read_byte()
+        if byte is not none {
+            if byte == 10 {
+                if not passing {
+                    port.write_bytes(told_line(typed))
+                }
+                typed.clear()
+                passing = false
+            } else if passing {
+                continue
+            } else if len(typed) < line_most {
+                typed.append(byte)
+            } else {
+                typed.clear()
+                passing = true
+                scpi.error(-363)
+            }
+        }
+    }
+    if time.now() - looked >= 200 ms {
+        looked = looked + 200 ms
+        for again in net.serve.tick(my_mac, my_ip, 5025, false) {
+            net.mac.send(again)
+        }
+    }
+}

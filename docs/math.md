@@ -57,6 +57,7 @@ and `round`). The decisions are 6.21 to 6.28 in
 | `math.atan2(y, x)` | two numbers | `rad` |
 | `math.exp(x)` | a number | `float` |
 | `math.log(x)`, `math.log2(x)`, `math.log10(x)` | a number above 0 | `float` |
+| `math.finite(x)` | a number | `bool`: false for infinity, minus infinity and NaN, true for every other float and every whole number (from 0.42) |
 
 `log` is the natural logarithm, the one with base e, as in C and
 Python. The other two have their base in their name.
@@ -70,6 +71,7 @@ What is not here, and what to write instead (6.21):
 | `fabs(x)` | `abs(x)` |
 | `degrees(x)`, `radians(x)` | `angle.deg`, `angle.rad` |
 | `round(x, 2)` | `f"{x:.2f}"` |
+| `isfinite(x)`, `math.isfinite(x)` | `math.finite(x)` |
 
 ## Angles
 

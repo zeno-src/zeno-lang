@@ -59,7 +59,7 @@ fi
 # beat, not the programs': the eleven examples not run here.
 count=0
 for program in examples/*.zeno examples/*/main.zeno; do
-    case $program in examples/blink.zeno | examples/display/main.zeno | examples/panel/main.zeno | examples/knob/main.zeno | examples/net/main.zeno | examples/modbus_tcp/main.zeno | examples/dhcp/main.zeno | examples/http_get/main.zeno | examples/mqtt/main.zeno | examples/page/main.zeno | examples/loop/main.zeno | examples/drive/main.zeno) continue ;; esac
+    case $program in examples/blink.zeno | examples/display/main.zeno | examples/panel/main.zeno | examples/knob/main.zeno | examples/net/main.zeno | examples/modbus_tcp/main.zeno | examples/dhcp/main.zeno | examples/http_get/main.zeno | examples/mqtt/main.zeno | examples/scpi/main.zeno | examples/page/main.zeno | examples/loop/main.zeno | examples/drive/main.zeno) continue ;; esac
     run run "$program" </dev/null >"$work/interpreter.txt" 2>&1 || { echo "$program fails:"; cat "$work/interpreter.txt"; exit 1; }
     run run --vm "$program" </dev/null >"$work/vm.txt" 2>&1 || { echo "$program fails with --vm:"; cat "$work/vm.txt"; exit 1; }
     if ! cmp -s "$work/interpreter.txt" "$work/vm.txt"; then

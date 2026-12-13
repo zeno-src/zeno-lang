@@ -120,6 +120,19 @@ renewed and one is refused, and the board must tell on after each. It
 says how much of the pool was cut, which must be no more than
 docs/mqtt.md argues; as fast as QEMU goes and at the chip's speed.
 
+There too the bench supply (examples/scpi/) is told what to do in SCPI
+by a real TCP of this computer on port 5025, through QEMU's user
+network, and on its serial port 1 (tools/supply.py): identity, levels
+set and asked in long and short forms, MIN and MAX, measurements, the
+errors in order (-108 for what a command does not take), the event
+bits, a line in three parts, bytes that are no text, a line too long
+on the serial port (one -363, nothing of its tail read) and on TCP (its
+caller reset), twenty more callers, lines made to be hard, and 500
+lines of five commands, each answer held to Python's `'%+.5E'`. The
+pool after them must be as it was after the first, and the most it cut
+no more than docs/scpi.md argues; as fast as QEMU goes and at the
+chip's speed. A QEMU with no user network leaves it out and says so.
+
 There too the stack, built with `--stack 16384`: a first life that goes
 deep, `restart()`, and a second life that reads only its own depth
 (`import memory`); then a recursion that reads nothing goes past the
@@ -181,6 +194,7 @@ import targets  # noqa: E402  (the programs, and how one is run)
 import minimal  # noqa: E402  (which programs a check stops)
 import page_callers  # noqa: E402  (callers of examples/page that make TCP hard)
 import broker  # noqa: E402  (the network of examples/mqtt, by frames)
+import supply  # noqa: E402  (the bench supply of examples/scpi, told in SCPI)
 from minimal import THE_SYSTEM_STOPS, UNDEFINED  # noqa: E402  (programs with a mistake no build checks)
 
 ZENO = targets.ZENO
@@ -2160,6 +2174,29 @@ def mqtt_check(scratch):
     return None
 
 
+SUPPLY = targets.REPO / "examples" / "scpi"
+SUPPLY_POOL = []              # how much of the pool the board cut, as fast as QEMU goes and at the chip's speed
+SUPPLY_POOL_MOST = 28 * 1024  # what docs/scpi.md argues the program ever needs of its pool
+SUPPLY_ROUNDS = 500           # lines of five commands, each answer held to Python's own
+
+
+def supply_check(scratch):
+    """examples/scpi on lm3s6965evb, told in SCPI by a TCP of this
+    computer and on its serial port: None, or what is wrong."""
+    program = targets.Program("examples/scpi", SUPPLY, "main.zeno")
+    binary, said = built(program, scratch / "scpi", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
+        problems, cut, printed = supply.run(binary, devices, SUPPLY_ROUNDS)
+        if problems:
+            return f"{speed}: " + "; ".join(problems[:5]) + f"; it printed:\n{printed[-2000:]}"
+        if cut is None or cut > SUPPLY_POOL_MOST:
+            return f"{speed}: the board cut {cut} bytes of its pool, more than the {SUPPLY_POOL_MOST} docs/scpi.md argues"
+        SUPPLY_POOL.append(cut)
+    return None
+
+
 GUARD = targets.REPO / "examples" / "guard"
 # What examples/guard prints in its four lives (decision 88.4), with the
 # reports of its work left out: two begun in order, two by the watchdog.
@@ -2667,6 +2704,20 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the broker of examples/mqtt\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/scpi") and not user_network():
+        print("lm3s6965evb, the supply: left out, because this QEMU has no user network (`-nic user`)")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/scpi"):
+        why = supply_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the supply: examples/scpi told in SCPI by TCP on port 5025 and on its serial port: "
+                  "identity, levels set and asked in long and short forms, MIN and MAX, measurements, the errors in order, "
+                  "the event bits, a line in three parts, bytes that are no text, lines too long on both, "
+                  f"twenty more callers, lines made to be hard, and {SUPPLY_ROUNDS} lines of five commands answered as Python's '%+.5E', "
+                  "the pool as it was after them, as fast as QEMU goes and at the chip's speed"
+                  + (f"; {max(SUPPLY_POOL)} bytes of its pool cut at most (no more than {SUPPLY_POOL_MOST})" if SUPPLY_POOL else ""))
+        else:
+            failed_any = True
+            print("\n  FAILED the supply of examples/scpi\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
     if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")

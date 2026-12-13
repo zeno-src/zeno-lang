@@ -1,0 +1,3 @@
+package scpi
+
+needs net in "../net"

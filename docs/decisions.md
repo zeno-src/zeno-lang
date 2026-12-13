@@ -27491,3 +27491,134 @@ in 30 seconds), 7,376.
   IPv6.
 - More than one call at a time (`call.zeno` has one).
 - A close remembered and not sent again (from AD's review).
+
+## 103. An instrument told what to do
+
+Part AF, planned in `plan-told.md` (2026-12-13), version 0.42.0, from
+a trial on 0.41.0: a bench supply told what to do in SCPI over TCP and
+a serial port, as a test program on a computer tells an instrument.
+The program built for the board, with no collector, at the first try,
+and three things were in the way: SCPI's error numbers are negative
+and could not be the cases of a `match`; an instrument answers a
+number as `+1.24980E+01`, and no format wrote a power of ten or a sign
+always; and `VOLT nan` set the supply to NaN, with nothing short to
+ask whether a float is a number. Timed by the board's own clock at the
+chip's speed in the trial, a command took 0.4 to 1.4 ms and a line of
+five 3.0 ms: quick enough for an instrument, so nothing was done for
+speed.
+
+### 103.1 A negative number is a pattern
+
+`case -101` and `case -0.5`: a `-` followed by a whole number or a
+float written out, in a case and in a case's fields. The pattern is
+the expression `-` applied to the literal, which every engine already
+worked out and compared, so the change is one arm in the parser.
+Anything else after the `-` (a name, a second `-`, a bracket, a text)
+is one message: "expected a number after `-` in a `case`, as in
+`case -101`". The smallest int cannot be written (its digits are too
+big for an int before the `-` is seen), as in an expression.
+
+### 103.2 A power of ten, and the sign always
+
+A format is `[align][+][0][width][.precision][type]`, and two things
+join it:
+
+- `e` and `E`: one digit, the point, `precision` digits (6 when none
+  is given), then `e` or `E`, the power's sign and at least two of its
+  digits: `{12.5:.3e}` is `1.250e+01`. The digits are exact and a
+  number exactly half way goes to the even one, as `.Nf` (53.4). A
+  quantity is written with its unit after a space. An int or a u64
+  with `e` is written as the float nearest it; inf, -inf and NaN are
+  written as `.Nf` writes them.
+- `+`: the sign in front of any number, `+` where it is not `-`
+  (`{7:+}` is `+7`, `{255:+x}` is `+ff`), and `+` never in front of
+  NaN. The zero fill puts its zeros after the sign, as it did after a
+  `-`. On what is not a number it is refused, with the message a
+  number's format gives there.
+
+Every runtime writes the power itself, so no C library's habit shows
+(two or three digits, `e+1`). The interpreter, the VM and Rust use
+`{:.*e}`, which is exact; Python, Go and C++ their own exact `e`; Java
+and Kotlin `BigDecimal` rounded half to even; Ruby a `Rational`;
+JavaScript, TypeScript, C# and Dart the float as big integers, as
+their `.Nf` does (JavaScript's `toExponential` rounds a half up);
+PHP and Lua cut their `.Nf`'s exact digits out and round those. C has
+a piece of the runtime, `ZENO_EXPONENT`, which works on the same big
+numbers as `.Nf` and is linked only into a program that writes `e` or
+`E`, and `ZENO_PLUS` for the sign: a program that writes neither is
+the same flash to the byte. On the LM3S6965 (`-Os`, Thumb-2)
+`zeno_exponent` is 1,020 bytes of flash and `zeno_plus` 36, and the
+first takes about 740 bytes of stack while it works, as `.Nf` does.
+A minimal build hands `e` to `printf` as it hands `.Nf`, so a NaN is
+written `nan` or `-nan` there; `%+` is used for an int, and a float or
+a u64 with `+` goes the runtime's way (`printf` writes `+nan`, and
+ignores `+` for an unsigned number). Checked: 3,752 lines of formats
+(powers from -324 to 308, halves, carries such as 9.9996, zeros, inf,
+NaN, every width, sign and fill) the same as Python's `format()` in
+every engine, every kind of build and every target.
+
+Fixed while there: PHP, Lua and Ruby took an f32 for something other
+than a number when they padded it, so `{f:08.2f}` of an f32 filled
+with spaces on the left where the other runtimes put zeros after the
+sign. A test of every target now formats an f32 so.
+
+### 103.3 `math.finite(x)`
+
+False for inf, -inf and NaN, true for every other float and f32, and
+true for every whole number, without a test. A built-in, as
+`math.sqrt`, so it takes every kind of number; each target writes its
+own (`isfinite`, `Number.isFinite`, `math.isfinite`, `.finite?`,
+`is_finite()`...), never under the Zeno name. `finite` and not
+`is_finite`: no name of a module begins with `is_`, and `if not
+math.finite(x)` reads as it means.
+
+### 103.4 examples/scpi
+
+The language in `scpi.zeno` (a line of commands, a header's words in
+their long or short form, numbers and units, MIN and MAX, the error
+queue of eight, the event bits, `*CLS`, `*ESR?`, `*OPC?`), the
+instrument in `supply.zeno`, and in `main.zeno` TCP on port 5025
+through `examples/net`'s `serve.zeno` and serial port 1. A line is at
+most 200 bytes: on TCP a caller that sends more with no end is reset,
+as `serve.zeno` resets any request that cannot be whole; on the serial
+port, where there is no one to reset, one -363 is queued and the rest
+of that line is passed over to its end, so its tail is never read as
+commands. -108 is raised for a question given anything but MIN or MAX
+where those are taken, for any other question given anything, and for
+`*RST` and `*CLS` given anything, and the command is not done, so the
+table of errors has no line that cannot happen. `DIAG:POOL?` is the
+example's own, for `tools/board.py`: the pool, the text room and the
+stack the board has used. `except ValueError` with no name where the
+error is not looked at.
+
+### 103.5 The pool
+
+Argued by the pool's own block sizes (101.5, 102.6): what
+`serve.zeno` needs with answers of at most 430 bytes (one of 2,048,
+three of 1,024, four in each size from 64 to 512, two of 512), the
+two lists that grow with a line (its commands, a header's words),
+which a line of 200 bytes bounds to one in every size up to 2,048
+each, the commands and words cut from a line, and a few dozen of 512
+and less: at most 28,672 bytes of the 32,768, which `tools/board.py`
+holds the board to (`SUPPLY_POOL_MOST`). Measured through all of
+`tools/supply.py`'s checks, at QEMU's speed and the chip's: at most
+16,536, nearly all of it from the line of 199 colons; the text room at
+most 430 of 1,024; the stack at most 1,788. The first line of five
+commands cuts 72 bytes for blocks of sizes no line before it used;
+after it, 2,000 more leave the pool as it was, so the check reads the
+pool after that first line and asks for the same number after the
+rest.
+
+### 103.6 Rows kept
+
+- `case -1` on a u8 is taken and never matches, as `case 300` is.
+- Several patterns in one case (`case 1, 2`).
+- `g`: the shortest of `e` and `f`, with a limit of digits; a space as
+  the sign.
+- The converters learning `%e` and `%+d`.
+- `float("1_000")` is refused where `int("1_000")` is 1000.
+- `\x1b` in a text (`char(27)` today).
+- A serial write of a long answer holds the loop at a slow baud rate.
+- `str.join` is `list.join(text)` only.
+- SCPI: `*SRE`, `*STB?` and a service request, `*SAV` and `*RCL`,
+  several numbers in one command, `DEF`.

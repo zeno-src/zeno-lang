@@ -173,6 +173,22 @@ function describe(code: int) -> str {
 print(describe(200), describe(404), describe(500))
 \end{zeno}
 
+A number in a case may be negative, as SCPI's error numbers and many
+a device's status codes are. The \verb|-| goes with the number, an
+\verb|int| or a \verb|float|, and nothing else may follow it:
+
+\begin{zeno}
+function meaning(number: int) -> str {
+    match number {
+        case 0 { return "No error" }
+        case -113 { return "Undefined header" }
+        case -222 { return "Data out of range" }
+        case _ { return "Error" }
+    }
+}
+print(meaning(-222), meaning(0))
+\end{zeno}
+
 There is no way to list every \verb|int| or every \verb|str|, so such a
 \verb|match| needs a final \verb|case _|:
 

@@ -1,0 +1,121 @@
+# The instrument: a bench supply, and the commands it takes.
+import scpi
+
+class Supply {
+    volts: float        # what it is set to
+    amps: float         # the most it gives
+    on: bool
+}
+
+let supply = Supply(volts=0.0, amps=1.0, on=false)
+let volts_most = 30.0
+let amps_most = 3.0
+
+# A level set or asked: `VOLT 12.5`, `VOLT?`, `VOLT? MAX`. A question
+# is given nothing, or MIN or MAX.
+function level(now: float, unit: str, most: float, asks: bool, given: str) -> float or none {
+    if asks and given == "" {
+        return now
+    }
+    let word = given.strip().upper()
+    if asks and word != "MIN" and word != "MINIMUM" and word != "MAX" and word != "MAXIMUM" {
+        scpi.error(-108)
+        return none
+    }
+    if given == "" {
+        scpi.error(-109)
+        return none
+    }
+    let value = scpi.number(given, unit, 0.0, most)
+    if value is none {
+        scpi.error(-104)
+        return none
+    }
+    if value < 0.0 or value > most {
+        scpi.error(-222)
+        return none
+    }
+    return value
+}
+
+function one(words: list[str], asks: bool, given: str) -> str or none {
+    if len(words) == 1 and words[0].upper() == "*IDN" and asks {
+        if not scpi.given_nothing(given) {
+            return ""
+        }
+        return "ZENO,BENCH-A,0,0.42"
+    }
+    if len(words) == 1 and words[0].upper() == "*RST" and not asks {
+        if scpi.given_nothing(given) {
+            supply.volts = 0.0
+            supply.amps = 1.0
+            supply.on = false
+        }
+        return ""
+    }
+    if scpi.is_header("[SOURce]:VOLTage:[LEVel]", words) {
+        let volts = level(supply.volts, "V", volts_most, asks, given)
+        if volts is none {
+            return ""
+        }
+        if asks {
+            return f"{volts:+.5E}"
+        }
+        supply.volts = volts
+        return ""
+    }
+    if scpi.is_header("[SOURce]:CURRent:[LIMit]", words) {
+        let amps = level(supply.amps, "A", amps_most, asks, given)
+        if amps is none {
+            return ""
+        }
+        if asks {
+            return f"{amps:+.5E}"
+        }
+        supply.amps = amps
+        return ""
+    }
+    if scpi.is_header("OUTPut:[STATe]", words) {
+        if asks {
+            if not scpi.given_nothing(given) {
+                return ""
+            }
+            if supply.on {
+                return "1"
+            }
+            return "0"
+        }
+        let on = scpi.flag(given)
+        if on is none {
+            scpi.error(-104)
+        } else {
+            supply.on = on
+        }
+        return ""
+    }
+    if scpi.is_header("MEASure:VOLTage:[DC]", words) and asks {
+        if not scpi.given_nothing(given) {
+            return ""
+        }
+        if supply.on {
+            return f"{supply.volts - 0.002:+.5E}"
+        }
+        return "+0.00000E+00"
+    }
+    if scpi.is_header("MEASure:CURRent:[DC]", words) and asks {
+        if not scpi.given_nothing(given) {
+            return ""
+        }
+        if supply.on {
+            return f"{min(supply.amps, supply.volts / 10.0):+.5E}"
+        }
+        return "+0.00000E+00"
+    }
+    if scpi.is_header("SYSTem:ERRor:[NEXT]", words) and asks {
+        if not scpi.given_nothing(given) {
+            return ""
+        }
+        return scpi.next_error()
+    }
+    return none
+}

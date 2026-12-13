@@ -1,0 +1,232 @@
+# SCPI, the language instruments on a bench are told in: a line of
+# commands, each a header of words joined by `:` (a word in its long or
+# its short form, any case), then what it is given; a `?` at the
+# header's end asks. Commands on a line are parted by `;`, and the
+# answers to its questions come back on one line, parted by `;` too.
+#
+# This file is the language. What the commands are is the instrument's:
+# it gives `said` a function that takes one command.
+
+import math
+
+# The errors that wait to be asked for, oldest first, and the bits of
+# the standard event register.
+let errors: list[int] = []
+let errors_most = 8
+var events = 0
+
+function error(number: int) {
+    if len(errors) == errors_most {
+        errors[errors_most - 1] = -350
+    } else {
+        errors.append(number)
+    }
+    if number <= -200 and number > -300 {
+        events = events | 0x10
+    } else if number <= -100 and number > -200 {
+        events = events | 0x20
+    } else {
+        events = events | 0x08
+    }
+}
+
+function meaning(number: int) -> str {
+    match number {
+        case 0 {
+            return "No error"
+        }
+        case -101 {
+            return "Invalid character"
+        }
+        case -104 {
+            return "Data type error"
+        }
+        case -108 {
+            return "Parameter not allowed"
+        }
+        case -109 {
+            return "Missing parameter"
+        }
+        case -113 {
+            return "Undefined header"
+        }
+        case -222 {
+            return "Data out of range"
+        }
+        case -350 {
+            return "Queue overflow"
+        }
+        case -363 {
+            return "Input buffer overrun"
+        }
+        case _ {
+            return "Error"
+        }
+    }
+}
+
+# The oldest error as `SYSTem:ERRor?` answers it, taken off the queue.
+function next_error() -> str {
+    var next = 0
+    if len(errors) > 0 {
+        next = errors.pop(0)
+    }
+    return f"{next},\"{meaning(next)}\""
+}
+
+# Whether `word` is the word `pattern` names: all of it, or its short
+# form, which is the capital letters it begins with. Any case.
+function is_word(pattern: str, word: str) -> bool {
+    var short = 0
+    while short < len(pattern) and pattern[short] == pattern[short].upper() {
+        short += 1
+    }
+    let given = word.upper()
+    return given == pattern.upper() or given == pattern.slice(0, short)
+}
+
+# Whether the words of a header are the command `pattern` names
+# (`"[SOURce]:VOLTage:[LEVel]"`); a word of the pattern in `[ ]` may
+# be left out.
+function is_header(pattern: str, words: list[str]) -> bool {
+    var at = 0
+    for part in pattern.split(":") {
+        let optional = part.starts_with("[")
+        var name = part
+        if optional {
+            name = part.slice(1, len(part) - 1)
+        }
+        if at < len(words) and is_word(name, words[at]) {
+            at += 1
+        } else if not optional {
+            return false
+        }
+    }
+    return at == len(words)
+}
+
+# The number a command is given: a number with or without a unit
+# (`12.5`, `1.25E1`, `500 mV`, `0.5A`), or MIN or MAX. none when it is
+# not one.
+function number(text: str, unit: str, least: float, most: float) -> float or none {
+    let given = text.strip().upper()
+    if given == "MIN" or given == "MINIMUM" {
+        return least
+    }
+    if given == "MAX" or given == "MAXIMUM" {
+        return most
+    }
+    var digits = given
+    var scale = 1.0
+    if given.ends_with("M" + unit) {
+        digits = given.slice(0, len(given) - len(unit) - 1)
+        scale = 0.001
+    } else if given.ends_with(unit) {
+        digits = given.slice(0, len(given) - len(unit))
+    }
+    try {
+        let value = float(digits.strip()) * scale
+        if not math.finite(value) {
+            return none
+        }
+        return value
+    } except ValueError {
+        return none
+    }
+}
+
+function flag(text: str) -> bool or none {
+    let given = text.strip().upper()
+    if given == "ON" or given == "1" {
+        return true
+    }
+    if given == "OFF" or given == "0" {
+        return false
+    }
+    return none
+}
+
+# Whether a question is given anything, or a command that takes nothing
+# is: that is error -108, and the command is not done.
+function given_nothing(given: str) -> bool {
+    if given == "" {
+        return true
+    }
+    error(-108)
+    return false
+}
+
+# The commands every instrument has (IEEE 488.2), or none when the
+# header is not one of them.
+function common(name: str, asks: bool, given: str) -> str or none {
+    let word = name.upper()
+    if word == "*CLS" and not asks {
+        if given_nothing(given) {
+            errors.clear()
+            events = 0
+        }
+        return ""
+    }
+    if word == "*ESR" and asks {
+        if not given_nothing(given) {
+            return ""
+        }
+        let were = events
+        events = 0
+        return f"{were}"
+    }
+    if word == "*OPC" and asks {
+        if not given_nothing(given) {
+            return ""
+        }
+        return "1"
+    }
+    return none
+}
+
+# A line of commands: the line that answers it, with its end, or ""
+# when nothing on it asked. `one(words, asks, given)` is the
+# instrument: the words of a header, whether it asks, and what it was
+# given; it answers a question, and gives "" when it has done what it
+# was told, and none for a header it does not know.
+function said(line: str, one: function(list[str], bool, str) -> str or none) -> str {
+    var out = ""
+    var asked = false
+    for command in line.split(";") {
+        let text = command.strip()
+        if text == "" {
+            continue
+        }
+        var header = text
+        var given = ""
+        let gap = text.find(" ")
+        if gap is not none {
+            header = text.slice(0, gap)
+            given = text.slice(gap + 1).strip()
+        }
+        if header.starts_with(":") {
+            header = header.slice(1)
+        }
+        let asks = header.ends_with("?")
+        if asks {
+            header = header.slice(0, len(header) - 1)
+        }
+        var answer = common(header, asks, given)
+        if answer is none {
+            answer = one(header.split(":"), asks, given)
+        }
+        if answer is none {
+            error(-113)
+        } else if answer != "" {
+            if asked {
+                out += ";"
+            }
+            out += answer
+            asked = true
+        }
+    }
+    if asked {
+        out += "\n"
+    }
+    return out
+}

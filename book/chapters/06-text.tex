@@ -132,6 +132,8 @@ Format & Means & \verb|f"[{v:...}]"| \\
 \verb|x|, \verb|X| & a whole number in hexadecimal & \verb|[ff]|, \verb|[FF]| \\
 \verb|b| & a whole number in binary & \verb|[101]| \\
 \verb|d| & a whole number & \verb|[42]| \\
+\verb|.3e|, \verb|.3E| & a power of ten, 3 digits after the point & \verb|[1.250e+01]| for \verb|12.5| \\
+\verb|+| & the sign, even when it is \verb|+| & \verb|[+42]| \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -142,6 +144,20 @@ let n = 42
 print(f"[{pi:.2f}] [{pi:8.3f}] [{n:6}] [{n:<6}] [{n:^6}] [{n:04}]")
 print(f"[{255:x}] [{255:X}] [{5:b}] [{0xA5:08b}]")
 print(f"[{'ab':>5}] [{'ab':<5}]")
+\end{zeno}
+
+The parts of a format come in one order: where it goes
+(\verb|<|, \verb|>|, \verb|^|), \verb|+|, \verb|0|, the width, a
+\verb|.| and the digits after the point, and last the kind. So
+\verb|{x:+.5E}| is how an instrument answers a number, \verb|+1.25000E+01|,
+and \verb|{t:+07.2f}| is \verb|+012.50|. The digits are exact, and a
+number exactly half way is rounded to the even one, as with \verb|f|.
+A power of ten has its sign and at least two digits. A whole number
+given \verb|e| is written as the float nearest it.
+
+\begin{zeno}
+let x = 12.5
+print(f"[{x:.3e}] [{x:+.5E}] [{x:+08.2f}] [{-x:+.1f}] [{0.000123:.2e}] [{7:+}]")
 \end{zeno}
 
 A format that makes no sense for the value is refused before the
