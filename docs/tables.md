@@ -195,10 +195,11 @@ argument an item, which cost about 13 bytes of flash an item and went
 through the stack. The list is still a list: owned, and it can change.
 
 A list or a table of more than 1000 whole numbers written out (`-5`
-among them) goes to Java, Kotlin, Rust and C++ as text that is read
-when the program starts: written as code, a few thousand numbers are
-more than Java and Kotlin take in one method, and more than rustc and
-g++ build in the memory and time of a machine. What the program prints
+among them) goes to Java, Kotlin, Rust, C++ and C# as text that is
+read when the program starts: written as code, a few thousand numbers
+are more than Java and Kotlin take in one method, more than rustc and
+g++ build in the memory and time of a machine, and a million are more
+than C#'s compiler builds in the time a build is given. What the program prints
 is the same.
 
 ## Only when it is written

@@ -1205,6 +1205,15 @@ static class Z
         return out_;
     }
 
+    // A piece: Z.numbers.
+    // The items of a long list of whole numbers, given as text (98.3).
+    public static object[] numbers(string[] pieces) {
+        var items = new System.Collections.Generic.List<object>();
+        foreach (var piece in pieces) foreach (var n in piece.Split(',')) items.Add(long.Parse(n, System.Globalization.CultureInfo.InvariantCulture));
+        return items.ToArray();
+    }
+    // The end of the piece Z.numbers.
+
     public static object list(object[] values) => new ZList(new System.Collections.Generic.List<object>(values));
 
     public static object dict(object[] flat, int line)

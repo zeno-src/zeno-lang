@@ -26562,7 +26562,7 @@ so that a package brings what it reads"), an empty file, one too big,
 no such file, a folder, a file that cannot be read, a `let`, a type not
 written, a type that is not `table[u8]`.
 
-### 98.3 A long list of numbers to Java, Kotlin, Rust and C++
+### 98.3 A long list of numbers to Java, Kotlin, Rust, C++ and C#
 
 **Fixed, old (part M).** A table, or a list, of a few thousand whole
 numbers written out was "code too large" in Java and Kotlin (a method
@@ -26578,6 +26578,16 @@ characters (the longest text Microsoft's C++ compiler takes in one
 piece), read into numbers when the list is made (`Z.numbers`,
 `z::written_numbers`, `Z::numbers`). What the program prints is the
 same. The other targets build such a list as it is.
+
+**C# too, found once the file was in git.** `targets` on GitHub
+ran the 1 MB table of `tools/targets/edge-table-file` in every target,
+and C# alone timed out: Roslyn took more than the two minutes a
+program is given over a million items written out (79 seconds on a
+computer here, where the text takes about two). C# gets the same text
+pieces at the same limit, read by `Z.numbers`, a piece of runtime.cs
+that only a program with such a list has: every other program's C# is
+as it was (536 of the 537 programs of `tools/targets.py`; the one is
+edge-table-file).
 
 ### 98.4 `serve.zeno` sends an answer in segments
 
