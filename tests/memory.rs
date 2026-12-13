@@ -37,6 +37,9 @@ fn ran(command: &mut Command) -> Option<(String, String)> {
     Some((String::from_utf8_lossy(&done.stdout).into_owned(), String::from_utf8_lossy(&done.stderr).into_owned()))
 }
 
+/// The program `name` in the test's folder. Windows looks for a program
+/// named without its folder in the folder `cargo test` runs in, not in
+/// the one it is started in, so it is always named with its folder.
 fn program(name: &str) -> String {
     if cfg!(windows) { format!("{name}.exe") } else { format!("./{name}") }
 }
@@ -73,7 +76,7 @@ fn where_nothing_is_counted_every_reading_is_none() {
             return;
         }
         assert!(ok, "{said}");
-        let (printed, _) = ran(Command::new(program(name)).current_dir(&dir)).expect("the program runs");
+        let (printed, _) = ran(Command::new(dir.join(program(name))).current_dir(&dir)).expect("the program runs");
         if name == "kept" {
             assert_eq!(printed, ALL_NONE);
         } else {
@@ -145,7 +148,7 @@ fn with_no_collector_the_pool_and_the_text_room_are_counted() {
         }
         assert!(ok, "{said}");
         let name = words[words.iter().position(|w| *w == "-o").expect("-o") + 1];
-        let (printed, report) = ran(Command::new(program(name)).current_dir(&dir)).expect("the program runs");
+        let (printed, report) = ran(Command::new(dir.join(program(name))).current_dir(&dir)).expect("the program runs");
         let number = |label: &str| -> i64 {
             let line = printed.lines().find(|line| line.starts_with(label)).unwrap_or_else(|| panic!("{label}: {printed}"));
             line[label.len() + 1..].split(' ').next().expect("a number").parse().unwrap_or_else(|_| panic!("{line}"))
