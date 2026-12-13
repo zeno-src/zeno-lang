@@ -129,6 +129,24 @@ run "openocd" "-f" "board/st_nucleo_f1.cfg" "-c" "program {program} verify reset
 program onto a board changes the board, and that stays a step you
 take.
 
+**The stack's least room** (new in 0.38). The linker script says how
+much of the RAM the stack must keep, after `_stack_top`, and checks it
+after the variables (`_heap_start`):
+
+```
+_stack_least = 4096;
+...
+ASSERT(_heap_start <= _stack_top - _stack_least, "the program's variables and its pool leave the stack less than 4096 bytes on this board: a smaller `--pool`")
+```
+
+When the linker stops there, or the RAM or the flash overflows, the
+build says one line in place of the linker's words: the ASSERT's, or
+"the program is N bytes more than the flash of this board holds". The
+three boards keep 4,096 (8,192 on the UNO Q); the deepest of the
+programs `tools/board.py` runs goes 2,632
+([`memory-readings.md`](memory-readings.md)). A board of your own
+says its own number in both places: the words are a fixed text.
+
 ## Try it with no hardware
 
 QEMU emulates a whole board with a Cortex-M3 on it, the Stellaris
@@ -271,6 +289,15 @@ qemu-system-arm -M lm3s6965evb -nographic -semihosting -kernel hello.elf
   and `encoder(a, b)` follows four knobs at most, each on two pins, at
   each change of either ([`knob.md`](knob.md), new in 0.30). The code
   of the knobs is built only in a program that makes one.
+- **The stack's deepest is read by `import memory`, and the floor is
+  guarded** (new in 0.38). In a program that reads its stack the
+  header says `ZENO_BOARD_STACK` and gives `zeno_board_stack_start()`,
+  `zeno_board_stack_most()` and `zeno_board_stack_size()`: the room
+  filled with a pattern before the program's first line, and one
+  region of the memory protection unit at the floor, whose fault the
+  header's own handler takes, through a copy of the vector table in
+  RAM ([`memory-readings.md`](memory-readings.md)). A program that
+  does not ask has none of it.
 - **`print` goes out of UART0, and the header does it**: the line
   `#define ZENO_BOARD_PRINTS` and four functions (decision 52). A
   warning and the message of an error go to the debugger, and so does

@@ -5,7 +5,8 @@ how it is: the board of [`examples/net`](net.md) answers HTTP on port 80,
 and the answers are JSON, written by `json.write` and read by
 `json.parse(text, Class)` ([`json.md`](json.md)) in the firmware itself.
 It is new in 0.36 (decision 97); since 0.37 it serves its own page too,
-from a table made from `page.html` (decision 98).
+from a table made from `page.html` (decision 98), and since 0.38 it
+says how full its memory is (`import memory`, decision 99).
 
 ```text
 zeno test examples/page                                              # requests and segments by hand
@@ -16,7 +17,7 @@ python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, 
 | asked | answered |
 |---|---|
 | `GET /` | 200, `text/html; charset=utf-8`: `page.html`, which shows the readings, asks `/status` each second, and has buttons that post to `/wanted` |
-| `GET /status` | 200 and the readings: `{"name":"bench \"A\"","voltage":11998,"setpoint":12000,"on":true,"warmth":36.5,"late":0,"last":[11999,11996,11998]}` |
+| `GET /status` | 200 and the readings: `{"name":"bench \"A\"","voltage":11999,"setpoint":12000,"on":true,"warmth":36.5,"late":0,"last":[11999,12000,11999],"pool":12336,"pool_size":32768,"stack":1600,"stack_size":30784}`. The last four are the board's memory ([`memory-readings.md`](memory-readings.md)): the pool taken and its size, the stack's deepest and its room, each `null` where nothing is counted, as on a computer |
 | `POST /wanted` with `{"setpoint": 11500}` or `{"on": false}` | 200 and the readings, the change kept; a member it leaves out stays as it is, and one it does not know is passed over |
 | `POST /wanted` with `{"setpoint": "x"}` | 400: ``{"error":"`setpoint` of http.Wanted should be an int, and the JSON has text"}`` |
 | `POST /wanted` with `{"setpoint": 99500}` | 422: `{"error":"the setpoint is 0 to 20000 mV"}` |
@@ -28,7 +29,7 @@ python3 tools/board.py --only examples/page --board lm3s6965evb      # on QEMU, 
 |---|---|
 | `zeno.package` | `needs net in "../net"`: the frames, the Ethernet and the TCP of `examples/net` |
 | `http.zeno` | the request read from its bytes, the answer made: `whole`, `answer` (which writes the answer onto the end of the list it is given), `wrong`, the classes `Status`, `Wanted`, `Problem`, and `page`, the table made from `page.html` |
-| `page.html` | the page, 1,582 bytes: kept in flash as `const page: table[u8] from "page.html"` ([`tables.md`](tables.md)) |
+| `page.html` | the page, 1,831 bytes, which shows the memory under the readings ("Memory: 12,336 of 32,768 bytes; stack 1,600 of 30,784") and nothing for a `null`: kept in flash as `const page: table[u8] from "page.html"` ([`tables.md`](tables.md)) |
 | `main.zeno` | the firmware: each frame is answered by `net` (ARP, ping) or by `net.serve`, the TCP, given HTTP's three functions |
 | `tests.zeno` | requests on a computer, and segments of TCP made by hand |
 
@@ -86,7 +87,7 @@ the callers do:
 - what waits of a request is a list for each place, and a request is
   at most 768 bytes.
 
-For the example's page of 1,582 bytes (its answer is 1,683), the
+For the example's page of 1,831 bytes (its answer is 1,931), the
 blocks alive at once are, by size:
 
 | size | blocks | what they are |
@@ -96,20 +97,22 @@ blocks alive at once are, by size:
 | 64 to 2,048 | 4 in each size | the frames to send: `arrive` gives at most two, `tick` at most two for each place, four, and they are sent before the next are made. Each is made at its segment's size, so the callers' largest segments choose the sizes, and over time four blocks may be cut in every size from 64 up (4,032 bytes for each, 16,128 for four) |
 | 512 and less | a few dozen | the JSON of `/status` and `/wanted`, the headers of a segment, what is read from a frame |
 
-at most about 27 KB of the 32,768, whatever the callers do. Measured
+at most 27 KB (27,648 bytes) of the 32,768, whatever the callers do. Measured
 on the board, with callers that make TCP hard
 (`tools/page_callers.py`: odd largest segments, small and shut
 windows, lost segments, half acknowledgements, requests in two parts
 or with the caller's own close), two at a time, 1,200 calls over six
-seeds: every page right, and at most 15,696 bytes of the pool cut.
-`tools/board.py` runs 100 of them with a fixed seed and says how much
-was cut.
+seeds: every page right, and at most 14,712 bytes of the pool cut.
+`tools/board.py` runs 100 of them with a fixed seed, says how much was
+cut and holds it to 27,648 bytes, and then asks `/status`: the board's
+own reading of its pool (`memory.pool_taken()`) must be what QEMU's
+monitor reads in its RAM, and its stack within its room.
 
 A bigger page needs bigger blocks for the two answers kept:
 
 | page | the answer kept in | pool cut, most measured | |
 |---|---|---|---|
-| up to about 1,940 bytes | 2,048 | 15,696 | the example |
+| up to about 1,940 bytes | 2,048 | 14,712 | the example |
 | up to about 3,990 bytes | 4,096 | 21,048 (3,900 bytes) | room to spare in the default pool |
 | 6,000 bytes | 8,192 | | stops the board in the default pool: "the memory pool is full: it is 32768 bytes, and --pool gives it more" |
 | 8,000 bytes, `--pool 57344` | 8,192 | 32,896 | the most the LM3S6965's 64 KB leave room for |

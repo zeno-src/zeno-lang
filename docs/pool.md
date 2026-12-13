@@ -269,7 +269,9 @@ blocks, and it is exact. The program runs in a pool of that many bytes
 and not in one a byte smaller (the test
 `with_no_collector_the_pool_has_an_end` tries both). It is exact for
 *that run*, of course: a program whose lists depend on its input needs
-the report from its worst input, and some room on top.
+the report from its worst input, and some room on top. A program can also
+read it while it runs, on a board too, with `import memory`
+([`memory-readings.md`](memory-readings.md), new in 0.38).
 
 Through LLVM it is the same option, and the same flag on the runtime
 file:

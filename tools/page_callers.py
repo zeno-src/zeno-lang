@@ -15,7 +15,9 @@ window, ended with the board's close.
 
 At the end the board's memory is read through QEMU's monitor: how much
 of the memory pool the board has cut, which with no collector is the
-most it ever needed at once.
+most it ever needed at once. Then `/status` is asked twice by a plain
+caller, and the second answer's own reading of the pool (`import memory`)
+must be the monitor's number, and its stack within the stack's room.
 
     run(elf, page_bytes, calls, seed, devices) -> (problems, pool_cut, printed)
 """
@@ -120,10 +122,10 @@ def run(elf, page, calls, seed, devices=()):
         timers.append((time.time() + delay, what))
 
     class Caller:
-        def __init__(self, n):
+        def __init__(self, n, plain=False):
             self.port = 20000 + n
-            self.path = chance.choice(["/", "/", "/", "/status"])
-            kind = chance.choice(["none", "536", "1460", "small", "odd", "tiny", "big", "nops"])
+            self.path = "/status" if plain else chance.choice(["/", "/", "/", "/status"])
+            kind = "1460" if plain else chance.choice(["none", "536", "1460", "small", "odd", "tiny", "big", "nops"])
             if kind == "none":
                 self.options, self.most = b"", 536
             elif kind == "536":
@@ -141,13 +143,17 @@ def run(elf, page, calls, seed, devices=()):
                 self.options, self.most = bytes([2, 4, 35, 40]), 1460
             else:
                 self.options, self.most = bytes([1, 1, 1, 3, 3, 7, 2, 4, 3, 232, 1, 0]), 1000
-            self.window_kind = chance.choice(["big", "big", "small", "shut"])
-            self.window = 64000 if self.window_kind == "big" else chance.randint(64, 1500)
-            self.drop = chance.choice([0, 0, 0.1, 0.3])
-            self.acks = chance.choice(["each", "two", "half"])
-            self.split = chance.random() < 0.3
-            self.closes_first = chance.random() < 0.15
-            self.lose_opening = chance.random() < 0.15
+            if plain:
+                self.window_kind, self.window, self.drop, self.acks = "big", 64000, 0, "each"
+                self.split = self.closes_first = self.lose_opening = False
+            else:
+                self.window_kind = chance.choice(["big", "big", "small", "shut"])
+                self.window = 64000 if self.window_kind == "big" else chance.randint(64, 1500)
+                self.drop = chance.choice([0, 0, 0.1, 0.3])
+                self.acks = chance.choice(["each", "two", "half"])
+                self.split = chance.random() < 0.3
+                self.closes_first = chance.random() < 0.15
+                self.lose_opening = chance.random() < 0.15
             self.first = chance.randint(0, 0xFFFFFFFF)
             self.next = (self.first + 1) & 0xFFFFFFFF
             self.wanted = None
@@ -335,7 +341,30 @@ def run(elf, page, calls, seed, devices=()):
         if stopped:
             time.sleep(0.5)
             return problems + ["the board stopped"], None, printed()
+        status = None
+        for n in range(2):
+            caller = Caller(calls + n, plain=True)
+            callers[caller.port] = caller
+            end = time.time() + 30
+            while not caller.done and time.time() < end and not stopped:
+                pump()
+                time.sleep(0.001)
+            why = caller.verdict() if caller.done else "no end"
+            if why:
+                problem(f"the last asking of /status: {why}")
+            else:
+                body = bytes(caller.got)[bytes(caller.got).find(b"\r\n\r\n") + 4:]
+                try:
+                    status = json.loads(body)
+                except ValueError:
+                    problem(f"the last /status is not JSON: {body[:40]!r}")
         cut = pool_cut(elf, monitor, folder)
+        if status is not None:
+            if status.get("pool") != cut:
+                problem(f"/status says the pool has {status.get('pool')} bytes cut, the monitor {cut}")
+            stack, room = status.get("stack"), status.get("stack_size")
+            if not (isinstance(stack, int) and isinstance(room, int) and 0 < stack <= room):
+                problem(f"/status says the stack is {stack} of {room}")
     finally:
         qemu.kill()
         link.close()

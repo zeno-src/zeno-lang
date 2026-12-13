@@ -956,6 +956,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     let files_part = program.modules.iter().position(|file| file.path == "library/files.zeno").map(|place| place + 1);
     let tasks_part = program.modules.iter().position(|file| file.path == "library/tasks.zeno").map(|place| place + 1);
     let bench_part = program.modules.iter().position(|file| file.path == "library/bench.zeno").map(|place| place + 1);
+    let memory_part = program.modules.iter().position(|file| file.path == "library/memory.zeno").map(|place| place + 1);
     // The files of Zeno's own library, which may mark a parameter that
     // only reads (83.6).
     let library_files: HashSet<usize> =
@@ -993,6 +994,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
+        checker.memory_part = memory_part;
         checker.library_files = library_files.clone();
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
@@ -1047,6 +1049,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.files_part = files_part;
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
+        checker.memory_part = memory_part;
         checker.library_files = library_files.clone();
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
@@ -2864,6 +2867,10 @@ fn value_member(object: &Ty, name: &str) -> Option<Ty> {
 /// `math.sqrt` is a function, `math.pi` a float. `module_member` reads
 /// it, and so does completion in an editor (13.5), so one list says
 /// both what a module has and what each name is.
+/// The six readings of `import memory`, built-ins under `program` that
+/// only library/memory.zeno may call (decision 99.2).
+pub const MEMORY_READINGS: &[&str] = &["pool_taken", "pool_size", "text_most", "text_size", "stack_most", "stack_size"];
+
 const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("math", "pi", Ty::Float),
     ("math", "sqrt", Ty::Builtin("sqrt")),
@@ -2926,6 +2933,13 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("program", "exit", Ty::Builtin("program.exit")),
     ("program", "environment", Ty::Builtin("program.environment")),
     ("program", "warn", Ty::Builtin("program.warn")),
+    // Only library/memory.zeno reaches these (decision 99.2).
+    ("program", "pool_taken", Ty::Builtin("program.pool_taken")),
+    ("program", "pool_size", Ty::Builtin("program.pool_size")),
+    ("program", "text_most", Ty::Builtin("program.text_most")),
+    ("program", "text_size", Ty::Builtin("program.text_size")),
+    ("program", "stack_most", Ty::Builtin("program.stack_most")),
+    ("program", "stack_size", Ty::Builtin("program.stack_size")),
     ("python", "module", Ty::Builtin("python.module")),
     ("python", "copy", Ty::Builtin("python.copy")),
     ("node", "module", Ty::Builtin("node.module")),
@@ -3026,6 +3040,9 @@ impl Checker {
             return None;
         }
         if module == "time" && matches!(name, "micros" | "sleep_micros") && Some(span.file()) != self.tasks_part {
+            return None;
+        }
+        if module == "program" && MEMORY_READINGS.contains(&name) && Some(span.file()) != self.memory_part {
             return None;
         }
         if name.starts_with("bench_") && matches!(module, "time" | "board") && Some(span.file()) != self.bench_part {
@@ -3156,6 +3173,10 @@ struct Checker {
     /// program: the one file that may call the built-ins of the bench
     /// (decision 78.1).
     bench_part: Option<usize>,
+    /// The number of the file library/memory.zeno, if it is joined to the
+    /// program: the one file that may call the readings under `program`
+    /// (decision 99.2).
+    memory_part: Option<usize>,
     /// The files of the library's parts, by the number a span gives.
     library_files: HashSet<usize>,
     /// The parameters of a function that may mark one `read_only[u8]`
@@ -3379,6 +3400,7 @@ impl Checker {
             files_part: None,
             tasks_part: None,
             bench_part: None,
+            memory_part: None,
             library_files: HashSet::new(),
             marking: false,
             written_lists: HashSet::new(),
@@ -12294,6 +12316,12 @@ impl Checker {
                 self.arity(name, arguments, 0, 0, span);
                 Ty::Quantity(Rc::from("ms"))
             }
+            // Only library/memory.zeno reaches these (decision 99.2).
+            "program.pool_taken" | "program.pool_size" | "program.text_most" | "program.text_size" | "program.stack_most"
+            | "program.stack_size" => {
+                self.arity(&name["program.".len()..], arguments, 0, 0, span);
+                Ty::Optional(Box::new(Ty::Int))
+            }
             // Only library/tasks.zeno reaches these (decision 73).
             "time.micros" => {
                 self.arity("micros", arguments, 0, 0, span);
@@ -16927,7 +16955,7 @@ try {
         ok("let a: list[int or none] = [none]\nlet b = [1] + a\nvar c = []\nc += [1]\nlet d = [1, \"x\"] + [2]\nprint(b, c, d)");
         assert_eq!(
             error("import radio"),
-            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench` and `order`"
+            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order` and `memory`"
         );
         assert_eq!(error("from math import nope"), "module `math` has no `nope`");
         // A name of the part of `math` that is written in Zeno, which

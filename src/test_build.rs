@@ -893,6 +893,11 @@ test "a list of lists written out" {
                 "ZENO_JSON_WRITE" => "import json\nclass P {\n    x: int\n    name: str = \"a\"\n}\ntest \"write\" {\n    \
                                       assert json.write(P(1)) == \"{\\\"x\\\":1,\\\"name\\\":\\\"a\\\"}\"\n    \
                                       assert json.write([1.5, 2.0]) == \"[1.5,2.0]\"\n}\n".to_string(),
+                "ZENO_MEMORY_READINGS" => "import memory\ntest \"the pool\" {\n    let size = memory.pool_size()\n    \
+                                           assert size is none or size > 0\n    let taken = memory.pool_taken()\n    \
+                                           assert taken is none or taken >= 0\n}\n".to_string(),
+                "ZENO_STACK_PIECE" => "import memory\ntest \"no stack on a computer\" {\n    assert memory.stack_most() is none\n    \
+                                       assert memory.stack_size() is none\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

@@ -53,7 +53,7 @@ test "the answers" {
     let status = asked("GET /status HTTP/1.1\r\nHost: board\r\n\r\n")
     assert status.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
     assert status.find("\r\nConnection: close\r\n") is not none
-    assert body(status.bytes()) == "{\"name\":\"bench \\\"A\\\"\",\"voltage\":11998,\"setpoint\":12000,\"on\":true,\"warmth\":36.5,\"late\":0,\"last\":[11999,11996,11998]}"
+    assert body(status.bytes()) == "{\"name\":\"bench \\\"A\\\"\",\"voltage\":11998,\"setpoint\":12000,\"on\":true,\"warmth\":36.5,\"late\":0,\"last\":[11999,11996,11998],\"pool\":null,\"pool_size\":null,\"stack\":null,\"stack_size\":null}"
     # a change wanted is kept, a member the class has not is passed over
     assert posted("{\"setpoint\": 11500, \"colour\": \"red\"}").starts_with("HTTP/1.1 200 OK")
     assert http.status.setpoint == 11500
@@ -284,36 +284,36 @@ let page_answer = answer_to("GET / HTTP/1.1\r\n\r\n".bytes())
 
 test "the page is its file, after its head" {
     let text = text_of(page_answer)
-    assert text.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1582\r\n")
+    assert text.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1831\r\n")
     assert body(page_answer).starts_with("<!doctype html>")
     assert page_answer.slice(len(page_answer) - len(http.page)) == http.page.slice(0)
     assert text.find("\r\n\r\n") == len(page_answer) - len(http.page) - 4
-    assert len(http.page) == 1582 and http.page[0] == 60
+    assert len(http.page) == 1831 and http.page[0] == 60
 }
 
 test "a page of three segments, the middle one lost" {
-    assert ask_for_the_page(u16(40200), 600) == "syn acknowledging 1001; nothing; 2"
+    assert ask_for_the_page(u16(40200), 700) == "syn acknowledging 1001; nothing; 2"
     let first = first_byte
     # two segments at once, each the caller's largest
-    assert numbers == [first, first + 600]
+    assert numbers == [first, first + 700]
     # the caller takes the first; the second was lost: the third comes,
     # and carries the board's close
     pieces.clear()
     numbers.clear()
     let request_end = 1001 + 18
-    assert came(from_caller(u16(40200), request_end, first + 600, false, false, [])) == "fin acknowledging 1019, with the answer"
-    assert seen == first + 1200 and seen_bytes == len(page_answer) - 1200
+    assert came(from_caller(u16(40200), request_end, first + 700, false, false, [])) == "fin acknowledging 1019, with the answer"
+    assert seen == first + 1400 and seen_bytes == len(page_answer) - 1400
     # the caller says again what it lacks: nothing new goes until a
     # second has passed, then the answer from its first byte not taken
-    assert came(from_caller(u16(40200), request_end, first + 600, false, false, [])) == "nothing"
+    assert came(from_caller(u16(40200), request_end, first + 700, false, false, [])) == "nothing"
     pieces.clear()
     numbers.clear()
     for n in range(0, 4) {
         assert kept(net.serve.tick(board_mac, board_ip, 80, true), u16(40200)) == 0
     }
     assert kept(net.serve.tick(board_mac, board_ip, 80, true), u16(40200)) == 2
-    assert numbers == [first + 600, first + 1200]
-    assert pieces == page_answer.slice(600)
+    assert numbers == [first + 700, first + 1400]
+    assert pieces == page_answer.slice(700)
     # all of it is taken, with the close, and the caller closes too
     let end = first + len(page_answer) + 1
     assert came(from_caller(u16(40200), request_end, end, false, false, [])) == "nothing"
@@ -386,18 +386,18 @@ test "a caller that sends its request with its own close has the answer kept unt
 }
 
 test "a window that opens lets the answer go on, and a close not taken goes again with the last byte" {
-    caller_window = 600
-    assert ask_for_the_page(u16(40204), 600) == "syn acknowledging 1001; nothing; 1"
+    caller_window = 700
+    assert ask_for_the_page(u16(40204), 700) == "syn acknowledging 1001; nothing; 1"
     let first = first_byte
     # the first is taken, and the window is shut: nothing goes
     caller_window = 0
-    assert came(from_caller(u16(40204), 1019, first + 600, false, false, [])) == "nothing"
+    assert came(from_caller(u16(40204), 1019, first + 700, false, false, [])) == "nothing"
     # the window opens, and nothing more is taken: what may follow goes
     caller_window = 64000
     pieces.clear()
     numbers.clear()
-    assert kept(net.serve.arrive(from_caller(u16(40204), 1019, first + 600, false, false, []), board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true), u16(40204)) == 2
-    assert numbers == [first + 600, first + 1200]
+    assert kept(net.serve.arrive(from_caller(u16(40204), 1019, first + 700, false, false, []), board_mac, board_ip, 80, http.whole, http.answer, http.wrong, true), u16(40204)) == 2
+    assert numbers == [first + 700, first + 1400]
     # all of the answer is taken, and not the board's close: its last
     # byte goes again with the close a second later
     let end = first + len(page_answer)

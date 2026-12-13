@@ -1011,6 +1011,11 @@ static size_t zeno_bytes_made = 0;
 static size_t zeno_blocks_held = 0;
 static size_t zeno_most_text = 0;
 #endif
+#ifdef ZENO_MEMORY_READINGS
+/* The most of the room for text in use at once, kept for a program that
+ * reads it with `memory.text_most()` (decision 99.2). */
+static size_t zeno_text_most_read = 0;
+#endif /* ZENO_MEMORY_READINGS */
 
 /* The pool: where lists, objects and errors live.
  *
@@ -1294,6 +1299,9 @@ static char *zeno_alloc_text(size_t size) {
 #ifdef ZENO_MEMORY_REPORT
     if (zeno_text_top > zeno_most_text) zeno_most_text = zeno_text_top;
 #endif
+#ifdef ZENO_MEMORY_READINGS
+    if (zeno_text_top > zeno_text_most_read) zeno_text_most_read = zeno_text_top;
+#endif /* ZENO_MEMORY_READINGS */
     return text;
 }
 
@@ -1324,6 +1332,9 @@ static char *zeno_alloc_text(size_t size) {
 #ifdef ZENO_MEMORY_REPORT
     if (zeno_text_top > zeno_most_text) zeno_most_text = zeno_text_top;
 #endif
+#ifdef ZENO_MEMORY_READINGS
+    if (zeno_text_top > zeno_text_most_read) zeno_text_most_read = zeno_text_top;
+#endif /* ZENO_MEMORY_READINGS */
     return text;
 }
 
@@ -2968,6 +2979,14 @@ static double zeno_acos(double x, int line, int col) {
  * (decision 91). A program with none reads the header as before. */
 #define ZENO_BOARD_FOLLOWS_ENCODERS 1
 #endif /* ZENO_ENCODER_PIECE */
+#ifdef ZENO_STACK_PIECE
+/* Said to the board's header before it is read: this program reads its
+ * stack (`memory.stack_most()`, `memory.stack_size()`), so a header that
+ * can fills the stack's room at the start and looks at its floor
+ * (decision 99.5). A program that does not ask reads the header as
+ * before. */
+#define ZENO_BOARD_READS_STACK 1
+#endif /* ZENO_STACK_PIECE */
 #include ZENO_BOARD
 #ifdef ZENO_BOARD_CLOCK
 /* A board may give its clock whole (decision 73): `ZENO_BOARD_MICROS`,
@@ -6395,6 +6414,52 @@ static bool zeno_parse_int_base(const char *text, int64_t base, int line, int co
 }
 #endif /* ZENO_FIRMWARE */
 #endif /* ZENO_INT_BASE */
+#ifdef ZENO_MEMORY_READINGS
+
+/* The readings of `import memory` (decision 99.2): 0 the bytes of the
+ * pool cut so far, 1 the pool's size, 2 the most of the room for text in
+ * use at once, 3 that room's size. -1 is `none`: with the collector
+ * there is no pool of a fixed size, and a pool that grows (`memory
+ * owned` on a computer) has no size, so what it gives as taken is what
+ * it asked of the system. */
+static int64_t zeno_memory_reading(int64_t which) {
+#ifdef ZENO_NO_COLLECTOR
+#ifdef ZENO_HEAP
+    if (which == 0) return (int64_t)zeno_pool_taken;
+    if (which == 2) return (int64_t)zeno_text_most_read;
+#else /* ZENO_HEAP */
+    if (which == 0) return (int64_t)zeno_pool_top;
+    if (which == 1) return (int64_t)ZENO_POOL;
+    if (which == 2) return (int64_t)zeno_text_most_read;
+    if (which == 3) return (int64_t)ZENO_TEXT_ROOM;
+#endif /* ZENO_HEAP */
+#endif /* ZENO_NO_COLLECTOR */
+    (void)which;
+    return -1;
+}
+#endif /* ZENO_MEMORY_READINGS */
+#ifdef ZENO_STACK_PIECE
+
+/* The stack's two readings: 4 the deepest it has gone, 5 what it may
+ * have before it meets the variables. Only a board whose header says
+ * ZENO_BOARD_STACK knows them; -1 (`none`) everywhere else. */
+static int64_t zeno_stack_reading(int64_t which) {
+#ifdef ZENO_BOARD_STACK
+    return which == 4 ? zeno_board_stack_most() : zeno_board_stack_size();
+#else
+    (void)which;
+    return -1;
+#endif
+}
+
+/* The first thing `main` does in a program that reads its stack: the
+ * board fills the stack's room, so that the deepest can be read. */
+static void zeno_stack_start(void) {
+#ifdef ZENO_BOARD_STACK
+    zeno_board_stack_start();
+#endif
+}
+#endif /* ZENO_STACK_PIECE */
 #ifdef ZENO_JSON_READ
 
 /* `json.parse(text, Class)` (decision 97). The compiler writes the reader

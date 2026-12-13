@@ -1,0 +1,57 @@
+# The module `memory`: how full the program is.
+#
+# A build with no collector has a pool of a fixed size for its lists,
+# objects and errors (`--pool`), and a room for the text a statement
+# builds (`--text-room`); a board has a stack between its variables and
+# the top of its RAM. A program reads how much of each it has used, to
+# choose `--pool` for a chip, or to say it, as examples/page does. Each
+# reading is a whole number of bytes, or `none` where the build has no
+# such thing: `zeno run`, the VM, a build with the collector and the
+# other languages Zeno builds for have none of the six, and only a
+# board whose header reads its stack has the last two (docs/memory.md).
+#
+# What is here is made of built-ins under `program` that only this file
+# can call (decision 99).
+
+strict
+
+import program
+
+# The bytes of the pool cut so far. Blocks given back are kept for lists
+# of their own size and the pool never takes them back, so this never
+# goes down. With a pool that grows (`memory owned` on a computer), what
+# was asked of the system.
+function pool_taken() -> int or none {
+    return program.pool_taken()
+}
+
+# The size of the pool: what `--pool` gave, or the build's own. None for
+# a pool that grows.
+function pool_size() -> int or none {
+    return program.pool_size()
+}
+
+# The most of the room for text that was in use at once, since the
+# program started.
+function text_most() -> int or none {
+    return program.text_most()
+}
+
+# The size of the room for text: what `--text-room` gave, or the build's
+# own. None for a room that grows.
+function text_size() -> int or none {
+    return program.text_size()
+}
+
+# The deepest the stack has gone since the program started, in bytes
+# from the top of the RAM. It looks through all of the stack's room that
+# was never used.
+function stack_most() -> int or none {
+    return program.stack_most()
+}
+
+# What the stack may have before it meets the variables, and what the C
+# library's `malloc` has taken for C that a program brings.
+function stack_size() -> int or none {
+    return program.stack_size()
+}

@@ -266,6 +266,10 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_sleep", "declare void @zeno_sleep(double)"),
     ("zeno_now", "declare double @zeno_now()"),
     ("zeno_micros", "declare i64 @zeno_micros()"),
+    // The readings of library/memory.zeno (decision 99.2).
+    ("zeno_memory_reading", "declare i64 @zeno_memory_reading(i64)"),
+    ("zeno_stack_reading", "declare i64 @zeno_stack_reading(i64)"),
+    ("zeno_stack_start", "declare void @zeno_stack_start()"),
     ("zeno_sleep_micros", "declare void @zeno_sleep_micros(i64)"),
     // The built-ins of library/bench.zeno (decision 78).
     ("zeno_bench_start", "declare void @zeno_bench_start()"),
@@ -2200,6 +2204,11 @@ impl Emitter<'_> {
         if self.collector {
             out += "  %base = alloca ptr\n";
             out += "  store ptr %base, ptr @zeno_stack_base\n";
+        }
+        // A program that reads its stack has the board fill the stack's
+        // room before anything else (decision 99.5).
+        if self.used.contains("zeno_stack_reading") {
+            out += "  call void @zeno_stack_start()\n";
         }
         if self.memory {
             out += "  %asked = call i32 @atexit(ptr @zeno_memory_report)\n";
@@ -7855,6 +7864,17 @@ impl Emitter<'_> {
             }
             ("time", "now", []) => Ok(Val::new(self.call("double", "zeno_now", ""), Kind::Quantity("ms".to_string()))),
             ("time", "micros", []) => Ok(Val::new(self.call("i64", "zeno_micros", ""), Kind::Int)),
+            // The runtime answers -1 for `none`.
+            ("program", reading, []) if crate::checker::MEMORY_READINGS.contains(&reading) => {
+                let which = crate::checker::MEMORY_READINGS.iter().position(|name| *name == reading).unwrap_or(0);
+                let function = if which >= 4 { "zeno_stack_reading" } else { "zeno_memory_reading" };
+                if which >= 4 {
+                    // `main` calls it first (decision 99.5).
+                    self.used.insert("zeno_stack_start");
+                }
+                let at = self.call("i64", function, &format!("i64 {which}"));
+                Ok(self.found(&at))
+            }
             ("time", "sleep_micros", [us]) if us.kind == Kind::Int => {
                 self.run("zeno_sleep_micros", format!("i64 {}", us.code));
                 Ok(Val::nothing())

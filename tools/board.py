@@ -96,8 +96,15 @@ hard (tools/page_callers.py: odd largest segments, small and shut
 windows, lost segments, half acknowledgements, requests in two parts
 or with the caller's close), two at a time, behind QEMU's socket
 network, each of which must get the page's bytes; it says how much of
-the memory pool the board then has cut. A QEMU with no user network
-leaves it out and says so.
+the memory pool the board then has cut, which must be no more than
+docs/page.md argues, and asks `/status` twice: the board's own reading
+of its pool must be that number, and its stack within its room. A QEMU
+with no user network leaves it out and says so.
+
+There too the stack (`import memory`): a first life that goes deep,
+`restart()`, and a second life that reads only its own depth; then a
+recursion that reads nothing goes past the stack's room, and the board
+stops with one line, "the stack went past its room".
 
 On both boards short waits are held to the board's own clock: 100
 sleeps of 100 us take 10 to 20 ms, and a task of `every(300 us)` is
@@ -838,6 +845,58 @@ def restart_check(scratch):
     wanted = "the first life finds the storage erased\nlife 2\nlife 3\ndone"
     if printed.strip() != wanted:
         return "it should print:\n" + wanted + "\nit printed:\n" + printed
+    return None
+
+
+# The stack (decision 99): a first life that goes deep, `restart()`, and a
+# second life that reads only its own depth, since each start fills the
+# stack's room again; then a recursion that reads nothing and goes past
+# the room, which the MPU's guard stops with one line and status 1.
+STACK = """from board import restart, storage
+import memory
+
+function deep(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    let x = deep(n - 1)
+    return (x * x + n) % 1000
+}
+
+let notes = storage(4)
+let life = notes.read(0, 1)[0]
+if life == 255 {
+    notes.write(0, [1])
+    print(f"first life: {deep(300)}")
+    print(f"stack {memory.stack_most()} of {memory.stack_size()}")
+    restart()
+}
+print(f"stack {memory.stack_most()} of {memory.stack_size()}")
+print(f"second life: {deep(1000000)}")
+"""
+
+
+def stack_check(scratch):
+    """STACK on lm3s6965evb: None, or what is wrong."""
+    folder = scratch / "stack"
+    folder.mkdir(exist_ok=True)
+    (folder / "lives.zeno").write_text(STACK)
+    program = targets.Program("the stack", folder, "lives.zeno")
+    binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    status, printed, errors = on_board(binary, program)
+    lines = (printed + errors).replace("\r", "").strip().splitlines()
+    readings = [re.fullmatch(r"stack (\d+) of (\d+)", line) for line in lines]
+    readings = [(int(m.group(1)), int(m.group(2))) for m in readings if m]
+    how = "; it printed:\n" + "\n".join(lines)
+    if status != 1 or len(readings) != 2 or lines[0] != "first life: 900":
+        return f"it ended with {status}" + how
+    (first, room), (second, room_again) = readings
+    if not (room == room_again and 0 < second < first <= room):
+        return "the second life should read less of the stack than the first, in the same room" + how
+    if lines[-1] != f"error: the stack went past its room: it is {room} bytes":
+        return "the recursion past the room should end with one line" + how
     return None
 
 
@@ -1696,6 +1755,7 @@ PAGE = targets.REPO / "examples" / "page"
 PAGE_CALLS = 200
 PAGE_MIXED = 100     # callers of tools/page_callers.py
 PAGE_POOL = []       # how much of the pool they made the board cut
+PAGE_POOL_MOST = 27 * 1024   # what docs/page.md argues the page ever needs of its pool
 
 
 def page_run(binary, devices):
@@ -1844,6 +1904,8 @@ def page_check(scratch):
     problems, cut, printed = page_callers.run(binary, (PAGE / "page.html").read_bytes(), PAGE_MIXED, 5)
     if problems:
         return f"{PAGE_MIXED} callers that make TCP hard: " + "; ".join(problems[:5]) + f"; it printed:\n{printed}"
+    if cut is None or cut > PAGE_POOL_MOST:
+        return f"{PAGE_MIXED} callers that make TCP hard made the board cut {cut} bytes of its pool, more than the {PAGE_POOL_MOST} docs/page.md argues"
     PAGE_POOL.append(cut)
     return None
 
@@ -2167,7 +2229,7 @@ def on_one_board(kind, program, folder, board, status, out, errors):
         return "pins"
     there, why = built(program, folder / board, ["--board", str(BOARDS / board)] + KINDS[kind])
     if there is None:
-        if re.search(r"region `?(RAM|FLASH)'? overflowed|will not fit in region", why):
+        if re.search(r"region `?(RAM|FLASH)'? overflowed|will not fit in region|leave the stack less than|more than the flash of this board", why):
             return "too big"
         return "the build for the board failed:\n" + why[-3000:]
     status_there, out_there, errors_there = on_board(there, program)
@@ -2363,7 +2425,8 @@ def main():
                   f"a request longer than it takes refused, two callers that say nothing reset, "
                   f"{PAGE_CALLS} calls one after another, each closed by the board, "
                   f"and {PAGE_MIXED} callers that make TCP hard, two at a time"
-                  + (f", after which {PAGE_POOL[0]} bytes of its pool of 32768 were cut" if PAGE_POOL and PAGE_POOL[0] else ""))
+                  + (f", after which {PAGE_POOL[0]} bytes of its pool of 32768 were cut (at most {PAGE_POOL_MOST}), "
+                     f"and /status said the same of its pool" if PAGE_POOL and PAGE_POOL[0] else ""))
         else:
             failed_any = True
             print("\n  FAILED the page of examples/page\n    " + why.replace("\n", "\n    "))
@@ -2391,6 +2454,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the second life\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "the stack"):
+        why = stack_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the stack: a deep first life, restart(), and the second life reads its own depth; "
+                  "a recursion that reads nothing goes past the stack's room and stops with one line")
+        else:
+            failed_any = True
+            print("\n  FAILED the stack\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/update") and version in UPDATE_LEFT_OUT:
         print(f"lm3s6965evb, the update: left out on QEMU {version}: {UPDATE_LEFT_OUT[version]}")
     elif "lm3s6965evb" in boards and (only is None or only in "examples/update"):

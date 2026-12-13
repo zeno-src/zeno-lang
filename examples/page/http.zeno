@@ -1,11 +1,14 @@
 # What a board that serves a page needs of HTTP: the request read from
 # its bytes, and an answer made: the page, from a table made from
 # `page.html` when the program is built, or JSON written and read by
-# `json`. Every answer closes the call (`Connection: close`).
+# `json`. Every answer closes the call (`Connection: close`). The
+# status says how full the board is (`import memory`): null where the
+# build has no such thing, as on a computer.
 #
 # A request is read from its bytes, and only a short line of it is ever
 # made text: a caller cannot fill the board's room for text.
 import json
+import memory
 
 class Status {
     name: str
@@ -15,6 +18,10 @@ class Status {
     warmth: float       # degrees C
     late: int
     last: list[int]     # the last readings, mV
+    pool: int or none = none        # bytes of the pool cut
+    pool_size: int or none = none
+    stack: int or none = none       # the deepest the stack went, bytes
+    stack_size: int or none = none
 }
 
 # What a caller may ask for. A member it leaves out stays as it is.
@@ -181,6 +188,10 @@ function answered(request: list[u8]) -> list[u8] {
     let method = first[0]
     let path = first[1]
     if method == "GET" and path == "/status" {
+        status.pool = memory.pool_taken()
+        status.pool_size = memory.pool_size()
+        status.stack = memory.stack_most()
+        status.stack_size = memory.stack_size()
         return reply("200 OK", json.write(status))
     }
     if method == "POST" and path == "/wanted" {

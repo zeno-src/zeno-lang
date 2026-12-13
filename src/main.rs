@@ -1173,7 +1173,16 @@ fn build_for_board(
     // one of the runtime's own `#error` lines means the board's header
     // lacks a part (decision 91.6).
     let ran = Command::new(compiler).args(&asks).stdout(std::process::Stdio::inherit()).stderr(std::process::Stdio::piped()).output();
+    // A program too big for the board's RAM or flash is the program's
+    // size, not a fault: one line says so, in place of the linker's
+    // (decision 99.3).
     if let Ok(ran) = &ran {
+        if !ran.status.success() {
+            if let Some(line) = too_big_for_board(&String::from_utf8_lossy(&ran.stderr), Path::new(folder), board) {
+                eprintln!("zeno: {line}");
+                return None;
+            }
+        }
         use std::io::Write;
         let _ = std::io::stderr().write_all(&ran.stderr);
     }
@@ -1207,6 +1216,41 @@ fn build_for_board(
             None
         }
     }
+}
+
+/// The words of a board's link.ld when the variables and the pool leave
+/// the stack less than its least (`_stack_least`, decision 99.1).
+const LEAVES_THE_STACK: &str = "the program's variables and its pool leave the stack less than ";
+
+/// One line for a link that failed because the program does not fit
+/// the board: the board's own words for a stack left too little room,
+/// the same words when the RAM itself overflows (the least read from
+/// the board's link.ld), or the flash's. `None` for any other failure.
+fn too_big_for_board(said: &str, folder: &Path, board: &board_build::Board) -> Option<String> {
+    if let Some(at) = said.find(LEAVES_THE_STACK) {
+        let line = said[at..].lines().next().unwrap_or_default();
+        return Some(line.trim_end().to_string());
+    }
+    if said.contains("region `RAM' overflowed") || said.contains("will not fit in region `RAM'") {
+        let script = board.script.as_ref().and_then(|script| std::fs::read_to_string(folder.join(script)).ok()).unwrap_or_default();
+        let least = script.lines().find_map(|line| {
+            let line = line.trim();
+            let rest = line.strip_prefix("_stack_least")?.trim_start().strip_prefix('=')?;
+            rest.trim().trim_end_matches(';').trim().parse::<u64>().ok()
+        });
+        return Some(match least {
+            Some(least) => format!("{LEAVES_THE_STACK}{least} bytes on this board: a smaller `--pool`"),
+            None => "the program's variables and its pool do not fit in the RAM of this board: a smaller `--pool`".to_string(),
+        });
+    }
+    if said.contains("region `FLASH' overflowed") || said.contains("will not fit in region `FLASH'") {
+        let over = said.split("region `FLASH' overflowed by ").nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok());
+        return Some(match over {
+            Some(over) => format!("the program is {over} bytes more than the flash of this board holds"),
+            None => "the program is more than the flash of this board holds".to_string(),
+        });
+    }
+    None
 }
 
 /// Why `--debug` cannot go with the rest of the command line, if it

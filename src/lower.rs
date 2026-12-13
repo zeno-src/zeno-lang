@@ -1646,6 +1646,14 @@ impl Lowerer {
             // from `time.now` and `time.sleep`, which every target has
             // (decision 73): `int(time.now() / 1 us)`, and
             // `time.sleep(n us)`. A counter truncates, and never goes back.
+            // The readings of library/memory.zeno: a target has no pool
+            // of a fixed size, no room for text and no board's stack, so
+            // each is none there (decision 99.2).
+            if let Some(reading) = name.strip_prefix("program.") {
+                if crate::checker::MEMORY_READINGS.contains(&reading) && values.is_empty() {
+                    return Ok(Expr::None);
+                }
+            }
             if name == "time.micros" && values.is_empty() {
                 let now = Expr::CallBuiltin { name: "time.now".to_string(), args: Vec::new(), line: at };
                 let one = Expr::Rt { name: "unit", args: vec![Expr::Int(1), Expr::Text("us".to_string())], line: at };

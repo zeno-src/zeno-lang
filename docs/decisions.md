@@ -26677,3 +26677,223 @@ its own: the checker kept one `extend` it was looking at, and checking
 - `\u{...}`, `\x..`, `\b`, `\f` in a text.
 - More than two places for callers, if a browser that opens spare
   connections needs them (Chromium did not).
+
+## 99. What a program reads of its own memory, and the stack's room
+
+Part AB, [`plan-full.md`](plan-full.md) ("Ruled", 2026-12-13, and the
+second ruling for the LM3S6965's guard), from the builder's answers in
+`answers-part-ab.md`. Version 0.38.0. Found by AA's page: how full its
+pool was could be read only through QEMU's monitor, from outside, and
+a `--pool` a little too large built and then stopped the board in
+silence when its stack reached the pool. Walkthrough:
+[`memory-readings.md`](memory-readings.md).
+
+### 99.1 The stack's least room
+
+Each board's `link.ld` says `_stack_least` after `_stack_top`, and an
+`ASSERT(_heap_start <= _stack_top - _stack_least, "...")` after the
+variables, with the board's own words: ld's words are a fixed text, so
+the number is written in them. 4,096 bytes for `lm3s6965evb` and
+`qemu-cortex-m3`; 8,192 for `arduino-uno-q`, whose Cortex-M33 saves
+its float registers too when an interrupt comes in float code (104
+bytes a frame, not 32), which nothing here can try, and whose room is
+160 KB.
+
+**Measured** in two whole runs of `tools/board.py` on 0.37.0, both
+ended 0, two ways: at the end of the 1,095 runs that end, a copy of
+the two QEMU boards' files whose exit looks from `_sbrk(0)` up for the
+first word that is not zero (QEMU's RAM starts at zero) and writes the
+depth to a file of the computer by semihosting; and, for those that
+never end (the page, Modbus TCP, DHCP, the net, the knob), a stand-in
+for `qemu-system-arm` that adds `-qmp` and saves the RAM every 30 ms.
+The deepest: 2,632 bytes, `tools/targets/edge-json-fit.zeno` on the
+lm3s (JSON nested 31, 32 and 40 deep, the last refused; 2,616 on
+qemu-cortex-m3); then `edge-plain-enum.zeno` 2,292; of the examples
+the logger 1,964 (qemu-cortex-m3), DHCP 1,948, Modbus TCP 1,908, the
+tour 1,916, the page 1,892 under the mixed callers. 4,096 is 1,464
+over the deepest, with the runtime's own frames and an interrupt's on
+top. A recursion of the program's own has no bound any number can
+give: that is what 99.5 is for.
+
+**Room left before this part** (`_stack_top - _heap_start`, every
+example that builds, the default pool): lm3s6965evb 29,876 at the
+least (`examples/modbus.zeno`), qemu-cortex-m3 23,588
+(`examples/panel`), arduino-uno-q 160,948. No example is refused.
+
+**Byte for byte**: a symbol and an ASSERT put nothing in flash; every
+lm3s example built with the new `link.ld` and the old has the same
+flash (`objcopy -O binary`, `cmp`).
+
+### 99.2 `import memory`: six readings, `int or none`
+
+`memory.pool_taken()`, `pool_size()`, `text_most()`, `text_size()`,
+`stack_most()`, `stack_size()`: functions of `library/memory.zeno`,
+each over a hidden built-in `program.<reading>` that only that file
+may call, as `library/tasks.zeno` calls `time.micros`. A library file,
+not a module of the compiler's own, because a program's own
+`memory.zeno` wins over a library file and loses to a module of the
+compiler's (tried with `order` and `time`): a program of 0.37.0 with a
+`memory.zeno` of its own keeps meaning what it meant. The head line
+`memory owned` is another shape (`memory` with `owned` or `collector`
+after it, alone on the line).
+
+**`int or none`**, not 0 for "no such thing": 0 is a true reading of
+`pool_taken()` before any list, JSON writes `none` as `null` by
+itself, and `assert memory.pool_size() is none` says what it means
+where `== 0` reads as an empty pool. Both were written into the page's
+`/status`; the one with 0 needed each of the four turned back by hand.
+
+Where each is a number:
+
+| build | pool and text | stack |
+|---|---|---|
+| no collector (C, LLVM, firmware, minimal, a board) | taken and size | a board whose header says `ZENO_BOARD_STACK` |
+| `--owned` on a computer | `pool_taken` is what was asked of the system, `text_most` counted; the sizes none (they grow) | none |
+| `zeno run`, the VM, a build with the collector, the 13 targets | none | none |
+
+The interpreter and the VM: one function in builtins.rs that gives
+none. C: a piece, `ZENO_MEMORY_READINGS`, only in a program that
+imports `memory`. LLVM: the same functions, declared. The 13 targets:
+`lower.rs` writes each as `none`, in the place it already writes
+`time.micros` out. `text_most` was counted only under `--memory`; it
+is counted now also in a program that imports `memory` (one compare a
+text made), and nowhere else.
+
+### 99.3 One line for a program too big for its board
+
+Before, `--pool 70000` on the lm3s ended with ld's three lines and
+"If it names `main.c`, that is a bug in Zeno": a pool too large was
+blamed on Zeno. The driver reads what the linker said once it ends,
+as it does for the runtime's `#error` lines (91.6), and says one line
+in place of all of it: the board's ASSERT words, or the same words
+for ld's "region `RAM' overflowed" (the least read from the board's
+`link.ld`), or, for the flash, "the program is N bytes more than the
+flash of this board holds". Never "a bug in Zeno" for either.
+
+**Changed**: a build whose variables and pool leave the stack less
+than the board's least is refused, where it built and stopped the
+board in silence: `--pool 61440` for `examples/page` on the lm3s
+(57,344 still builds).
+
+### 99.4 `tools/targets.py`: a program that does not check fails
+
+Found at AA's review: `tools/targets/edge-table-file/limit.bin` was
+never in git (`*.bin` in `.gitignore`), so on GitHub every engine
+refused the program alike, and alike was taken as right. The file is
+in git now, under an exception line, and `tools/targets.py` runs `zeno
+check` on each of its programs first: one that does not check is a
+failure by name.
+
+### 99.5 The stack's deepest, and its floor
+
+Only in a program that reads its stack: the compiler's piece
+`ZENO_STACK_PIECE` says `ZENO_BOARD_READS_STACK` before it reads the
+board's header, as `ZENO_BOARD_FOLLOWS_ENCODERS` (90). A header that
+reads its stack says `ZENO_BOARD_STACK` and gives
+`zeno_board_stack_start()`, `zeno_board_stack_most()`,
+`zeno_board_stack_size()`.
+
+**The fill** is in the header, not in startup.c: a flag the compiler
+writes into the program's C does not reach startup.c, and code there
+would be in every program's flash. The runtime calls
+`zeno_board_stack_start()` first in `main`: below the stack pointer
+all is free there, and the variables are set. It fills from the floor
+to the stack pointer it reads, through a pointer to `volatile` words,
+because gcc makes a plain fill loop into a call to `memset` (at `-O2`
+and `-Os`), and what `memset` saved below its stack pointer would be
+in the room it fills. About six cycles a word, reckoned from the
+instructions: 30 KB is about 3.4 ms at 12.5 MHz and 0.9 ms at 50 MHz;
+the UNO Q's 160 KB at the 4 MHz its startup leaves it at, about 55 ms.
+
+**The floor** is `_sbrk(0)`, not `_heap_start`: all three startups
+give C's `malloc` the memory from `_heap_start` up, and three book
+programs on qemu-cortex-m3 have `printf`'s buffers there; a look from
+`_heap_start` read them as stack. `STACK_ROOM`, the least `malloc`
+leaves, stays as it is: changing it moves the flash of every program
+that uses `malloc`.
+
+**The reading** looks up from the floor for the first word that is no
+longer the pattern, every time, as FreeRTOS's
+`uxTaskGetStackHighWaterMark` does: about nine cycles a word, so its
+cost is the room never used (30 KB about 5.5 ms at 12.5 MHz, 1.4 ms at
+50 MHz). Remembering the last mark and looking down from it would stop
+at the first word of pattern, and a frame can leave a word it never
+wrote. QEMU's RAM is zero at its start and kept over a reset, so the
+check that the pattern is what is read is a restart: a deep first
+life, `restart()`, and the second life reads its own depth
+(`tools/board.py` "the stack": 3,400 bytes, then 176).
+
+**The guard on the LM3S6965.** First ruled: the word 32 bytes above
+the floor looked at in `zeno_board_micros()`, which every sleep,
+`time.now()` and tasks' pause call. Tried: a recursion that reads
+nothing (`deep(1000000)`) ran over the variables and hung in silence,
+the case the part is for; only one that read the clock in each level
+stopped. Ruled again: the chip's memory protection unit, in a program
+that asks. From ARM's ARMv7-M description (B3.2, B3.5):
+
+- RNR = 0, RBAR = the floor rounded up to 32 with VALID, RASR =
+  XN, AP 000 (no access), SIZE 4 (32 bytes), ENABLE; MPU_CTRL =
+  PRIVDEFENA (the default map for the rest) and ENABLE; a `dsb` and an
+  `isb` after each change.
+- SHCSR bit 16 (MEMFAULTENA), so that the fault goes to MemManage and
+  not to HardFault.
+- The handler is the header's own: the 64 vectors are copied from
+  VTOR's table to a table in RAM aligned to 256, MemManage and HardFault
+  replaced, and VTOR set, so that startup.c and every other program's
+  flash stay as they were.
+- The handler is naked. If MMFSR is 0 the fault is not this one, and
+  it goes to the hard fault as it was. If MSTKERR is set (the fault came
+  pushing a frame) or the stack pointer is within 256 bytes of the
+  guard, it is the stack: the stack pointer is put back to
+  `_stack_top` first, so the line can be said with room, then "the stack
+  went past its room: it is N bytes" and the stop of a firmware error.
+  Otherwise `malloc` has grown into the guard (C a program brings): the
+  guard moves to the new floor, MMFSR is cleared, and the instruction
+  goes again.
+- HardFault goes through the same handler: a fault that comes while
+  interrupts are held off (PRIMASK, as the clock's reading holds them)
+  is raised to a hard fault, and without that a recursion that read
+  the clock in each level hung.
+
+Tried on QEMU: the pure recursion stops with the line and status 1;
+the same with `time.now()` in each level; a program that `malloc`s
+4,000 bytes after the start (its `stack_size()` goes from 29,152 to
+24,544) and then goes deep stops with the line for 24,544. QEMU
+forgives what a chip may not, so each register is written as ARM's
+description asks (the base aligned to the region's 32 bytes, the
+barriers after each change), with its reason beside it. Not tried on
+the chip.
+
+**The UNO Q** keeps the first ruling: the word 32 bytes above the
+floor looked at in `zeno_board_micros()` and at each reading, the
+same line and stop. Its Cortex-M33 has an MPU of another kind
+(ARMv8-M, base and limit), which nothing here can try. A recursion
+that never reads the clock is not caught there, and
+`memory-readings.md` says so. `qemu-cortex-m3` has no header, so its
+stack readings are none.
+
+### 99.6 The page says how full it is
+
+`examples/page`'s `Status` gains `pool`, `pool_size`, `stack`,
+`stack_size` (`int or none`, `null` on a computer), and `page.html`
+shows them under the readings, with nothing for a `null`.
+`tools/page_callers.py` keeps its look through QEMU's monitor and, at
+the end, asks `/status` twice by a plain caller: the second answer's
+pool must be the monitor's number (the first may cut what a `/status`
+needs), and its stack within its room. `tools/board.py` holds what was
+cut to 27,648 bytes, the number `page.md` argues. Measured again with
+the new page, 1,200 calls over six seeds: every page right, at most
+14,712 bytes cut, and `/status` said the monitor's number each time.
+
+The page grew to 1,831 bytes (its answer 1,931): still in blocks of
+2,048. Two of the page's tests made their segments at a largest
+segment of 600, which the longer page needed in four; they use 700.
+
+### 99.7 Rows kept
+
+- An MPU guard on the UNO Q (ARMv8-M), once something can try it.
+- A stack per task (tasks keep their place in the pool).
+- `--stack N` on the command line.
+- A guard on `qemu-cortex-m3`, which has no header.
+- `--memory`'s report on a board that prints by itself.
+- Why the board last started.

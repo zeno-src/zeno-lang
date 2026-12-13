@@ -169,7 +169,14 @@ static void zeno_board_input(int pin, int pull) {
  * (docs/board.md), so this board gives only these two. */
 #define ZENO_BOARD_MICROS
 
+#ifdef ZENO_BOARD_READS_STACK
+static void board_stack_look(void);
+#endif /* ZENO_BOARD_READS_STACK */
+
 static uint64_t zeno_board_micros(void) {
+#ifdef ZENO_BOARD_READS_STACK
+    board_stack_look(); /* the floor of the stack, below */
+#endif /* ZENO_BOARD_READS_STACK */
     return board_micros();
 }
 
@@ -299,3 +306,70 @@ static void zeno_board_stop(int status) {
     }
     board_stops(status);
 }
+
+/* ------------------------------------------------------------- The stack */
+
+/* The stack's deepest and its floor (decision 99.5), only in a program
+ * that reads its stack (`memory.stack_most()`, `memory.stack_size()`):
+ * the runtime says ZENO_BOARD_READS_STACK before it reads this file. A
+ * program that does not ask has none of this in its flash.
+ *
+ * The stack grows down from the top of the RAM towards the variables,
+ * and above them whatever C's `malloc` took (startup.c's `_sbrk`, for C
+ * a program brings). `zeno_board_stack_start()`, the first thing `main`
+ * does, fills the room between that and the stack pointer with a
+ * pattern; the deepest the stack went is the lowest word that is no
+ * longer the pattern, found by a look up from the floor. The floor is
+ * watched: when the word 32 bytes above it has been written, the stack
+ * has used its room, and the board stops with one line where it would
+ * write over the variables in silence. It is looked at with every
+ * reading of the clock (every sleep, doze and pause of the tasks) and
+ * with every reading of the stack. */
+#ifdef ZENO_BOARD_READS_STACK
+#define ZENO_BOARD_STACK
+
+void *_sbrk(ptrdiff_t more);
+extern uint32_t _stack_top;
+
+#define BOARD_STACK_FILL 0x5A5A5A5Au
+
+/* The end of the variables and of what `malloc` took, as a word. */
+static uint32_t *board_stack_floor(void) {
+    return (uint32_t *)(((uintptr_t)_sbrk(0) + 3u) & ~(uintptr_t)3u);
+}
+
+/* A loop of words: a plain one would be made a call of `memset`, and
+ * what that call saves below the stack pointer is in the room it fills. */
+static void zeno_board_stack_start(void) {
+    uint32_t *here;
+    __asm__ volatile("mov %0, sp" : "=r"(here));
+    for (volatile uint32_t *at = board_stack_floor(); at < here; at++) *at = BOARD_STACK_FILL;
+}
+
+static int64_t zeno_board_stack_size(void) {
+    return (int64_t)((uintptr_t)&_stack_top - (uintptr_t)board_stack_floor());
+}
+
+static void board_stack_look(void) {
+    if (((volatile uint32_t *)board_stack_floor())[8] == BOARD_STACK_FILL) return;
+    char line[64] = "error: the stack went past its room: it is ";
+    size_t count = 43;
+    char digits[12];
+    int many = 0;
+    for (uint32_t room = (uint32_t)zeno_board_stack_size(); many == 0 || room > 0; room /= 10u) {
+        digits[many++] = (char)('0' + room % 10u);
+    }
+    while (many > 0) line[count++] = digits[--many];
+    const char *end = " bytes\n";
+    while (*end) line[count++] = *end++;
+    zeno_board_warn(line, count);
+    zeno_board_stop(1);
+}
+
+static int64_t zeno_board_stack_most(void) {
+    board_stack_look();
+    const volatile uint32_t *at = board_stack_floor();
+    while (*at == BOARD_STACK_FILL) at++;
+    return (int64_t)((uintptr_t)&_stack_top - (uintptr_t)at);
+}
+#endif /* ZENO_BOARD_READS_STACK */

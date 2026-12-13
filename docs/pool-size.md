@@ -72,6 +72,12 @@ Each is refused where it means nothing, with a message that says why:
   The message gives an example.
 - **The same option twice.**
 
+On a board the pool comes out of the RAM the stack needs: a `--pool`
+that leaves the stack less than the board's least room is refused when
+the program is linked, with one line (new in 0.38). The program can
+read its pool, its text room and its stack while it runs with `import
+memory` ([`memory-readings.md`](memory-readings.md)).
+
 ## Spare blocks that are checked
 
 A block that a program gives back goes on a list of spare blocks of

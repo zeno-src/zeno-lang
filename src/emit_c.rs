@@ -37,7 +37,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::*;
-use crate::checker::{spot, FunctionKind, Kind, Pointee, Types};
+use crate::checker::{spot, FunctionKind, Kind, Pointee, Types, MEMORY_READINGS};
 use crate::error::Error;
 use crate::ints::{self, Width};
 use crate::test_build::TestBuild;
@@ -134,6 +134,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_STR_BYTES", "zeno_str_bytes"),
     ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
     ("ZENO_INT_BASE", "zeno_parse_int_base"),
+    ("ZENO_MEMORY_READINGS", "zeno_memory_reading"),
+    ("ZENO_STACK_PIECE", "zeno_stack_reading"),
     ("ZENO_JSON_READ", "zeno_json_scan"),
     ("ZENO_JSON_WRITE", "zeno_json_room"),
     ("ZENO_LIST_PUT", "zeno_list_put"),
@@ -801,6 +803,11 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         c.insert_str(c.len() - main_line.len(), &roots);
         c += "    void *base = NULL;\n";
         c += "    zeno_stack_base = &base; /* the stack starts here */\n";
+    }
+    // A program that reads its stack has the board fill the stack's room
+    // before anything else (decision 99.5).
+    if emitter.pieces.contains(&"ZENO_STACK_PIECE") {
+        c += "    zeno_stack_start();\n";
     }
     c += "#ifdef ZENO_MEMORY_REPORT\n    atexit(zeno_memory_report);\n#endif\n";
     c += &format!("    zeno_file = {};\n", c_string(file));
@@ -7988,6 +7995,14 @@ impl Emitter<'_> {
             // The clock moves by itself, so two readings are never one
             // value: it counts as a call, and is not worked out twice.
             ("time", "now", []) => Ok(self.called("zeno_now()".to_string(), &vals, Kind::Quantity("ms".to_string()))),
+            // The readings of library/memory.zeno (decision 99.2): the
+            // runtime answers -1 for `none`.
+            ("program", reading, []) if MEMORY_READINGS.contains(&reading) => {
+                let which = MEMORY_READINGS.iter().position(|name| *name == reading).unwrap_or(0);
+                let function = if which >= 4 { "zeno_stack_reading" } else { "zeno_memory_reading" };
+                self.uses_piece(if which >= 4 { "ZENO_STACK_PIECE" } else { "ZENO_MEMORY_READINGS" });
+                Ok(self.called(format!("zeno_found({function}({which}))"), &vals, Kind::Optional(Box::new(Kind::Int))))
+            }
             // The whole clock and sleep of library/tasks.zeno (decision 73).
             ("time", "micros", []) => {
                 self.uses_piece("ZENO_WHOLE_CLOCK");

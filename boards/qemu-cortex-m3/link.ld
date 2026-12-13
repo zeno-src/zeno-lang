@@ -14,6 +14,11 @@ MEMORY {
 /* The stack starts at the end of the RAM and grows down. */
 _stack_top = ORIGIN(RAM) + LENGTH(RAM);
 
+/* The least the stack is given: what is between the variables (the
+ * pool among them) and the top of the RAM must be at least this, or
+ * the program is refused when it is built (docs/memory.md). */
+_stack_least = 4096;
+
 SECTIONS {
     /* The code and the constants stay in flash. The table of vectors
      * must be the first thing there: the processor reads its first
@@ -50,4 +55,5 @@ SECTIONS {
 
     /* What is left of the RAM, between the variables and the stack. */
     _heap_start = .;
+    ASSERT(_heap_start <= _stack_top - _stack_least, "the program's variables and its pool leave the stack less than 4096 bytes on this board: a smaller `--pool`")
 }

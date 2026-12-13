@@ -22,6 +22,7 @@ td { padding: 0.2em 1em; }
 <button onclick="want({on: true})">On</button>
 <button onclick="want({on: false})">Off</button></p>
 <p id="said"></p>
+<p id="memory"></p>
 <script>
 function show(s) {
   document.getElementById("name").textContent = s.name;
@@ -31,6 +32,9 @@ function show(s) {
   const on = document.getElementById("on");
   on.textContent = s.on ? "on" : "off";
   on.className = s.on ? "" : "off";
+  const n = x => x.toLocaleString("en");
+  memory.textContent = s.pool == null ? "" : "Memory: " + n(s.pool) + " of " + n(s.pool_size) + " bytes"
+    + (s.stack == null ? "" : "; stack " + n(s.stack) + " of " + n(s.stack_size));
 }
 async function look() {
   try { show(await (await fetch("/status")).json()); } catch (e) { said.textContent = "the board does not answer"; }

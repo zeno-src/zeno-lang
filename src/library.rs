@@ -80,6 +80,13 @@ pub const PARTS: &[Part] = &[
         names: &["Heap", "heap", "place", "has"],
         built_in_too: false,
     },
+    Part {
+        module: "memory",
+        path: "library/memory.zeno",
+        source: include_str!("../library/memory.zeno"),
+        names: &["pool_taken", "pool_size", "text_most", "text_size", "stack_most", "stack_size"],
+        built_in_too: false,
+    },
 ];
 
 /// The part of `module` that is written in Zeno, if it has one.

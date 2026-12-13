@@ -755,6 +755,173 @@ static void zeno_board_stop(int status) {
     board_stops(status);
 }
 
+/* ------------------------------------------------------------- The stack */
+
+/* The stack's deepest and its floor (decision 99.5), only in a program
+ * that reads its stack (`memory.stack_most()`, `memory.stack_size()`):
+ * the runtime says ZENO_BOARD_READS_STACK before it reads this file. A
+ * program that does not ask has none of this in its flash.
+ *
+ * The stack grows down from the top of the RAM towards the variables,
+ * and above them whatever C's `malloc` took (startup.c's `_sbrk`, for C
+ * a program brings). `zeno_board_stack_start()`, the first thing `main`
+ * does, fills the room between that and the stack pointer with a
+ * pattern; the deepest the stack went is the lowest word that is no
+ * longer the pattern, found by a look up from the floor.
+ *
+ * The floor is guarded by the chip's memory protection unit (ARM's
+ * ARMv7-M description, B3.5): a region of 32 bytes at the floor that
+ * nothing may read or write. The push that would cross it faults at
+ * once, and the fault is this file's own, by a copy of the table of
+ * vectors in RAM: startup.c and the flash of every other program stay
+ * as they were. The handler puts the stack pointer back at the top of
+ * the RAM, says one line, and stops: a recursion that never sleeps or
+ * reads the clock is stopped too, where it would write over the
+ * variables in silence. When `malloc` grows into the region (C that a
+ * program brings), the region moves up to the new floor and the
+ * instruction goes again. */
+#ifdef ZENO_BOARD_READS_STACK
+#define ZENO_BOARD_STACK
+
+void *_sbrk(ptrdiff_t more);
+extern uint32_t _stack_top;
+
+#define BOARD_STACK_FILL 0x5A5A5A5Au
+#define BOARD_GUARD 32u
+
+/* The system control block and the MPU (ARMv7-M, B3.2 and B3.5). */
+#define BOARD_VTOR BOARD_REGISTER(0xE000ED08u)        /* where the vectors are */
+#define BOARD_SHCSR BOARD_REGISTER(0xE000ED24u)       /* bit 16: MemManage faults go to their own vector */
+#define BOARD_MMFSR (*(volatile uint8_t *)0xE000ED28u) /* what the MemManage fault was; a 1 written clears a bit */
+#define BOARD_MPU_CTRL BOARD_REGISTER(0xE000ED94u)
+#define BOARD_MPU_RNR BOARD_REGISTER(0xE000ED98u)
+#define BOARD_MPU_RBAR BOARD_REGISTER(0xE000ED9Cu)
+#define BOARD_MPU_RASR BOARD_REGISTER(0xE000EDA0u)
+
+/* The copy of the vectors: the chip's are at most 64 (16 of the
+ * processor's, 43 of its own), and VTOR asks for a table aligned to the
+ * power of two at or above its size (B3.2.5): 256 bytes. */
+static void (*board_vectors[64])(void) __attribute__((aligned(256)));
+
+/* Where the guard is: the end of the variables and of what `malloc`
+ * took, rounded up to 32 bytes, as a region's base must be (B3.5.8).
+ * The fault handler moves it, so the compiler may not keep it in a
+ * register across a call. */
+static volatile uintptr_t board_guard;
+
+static uintptr_t board_stack_floor(void) {
+    return ((uintptr_t)_sbrk(0) + (BOARD_GUARD - 1u)) & ~(uintptr_t)(BOARD_GUARD - 1u);
+}
+
+/* Region 0 over the guard: RBAR its base and VALID with the region's
+ * number (B3.5.9); RASR XN (no instruction from it), AP 000 (no access,
+ * the program runs privileged), SIZE 4 (2^(4+1) = 32 bytes) and ENABLE
+ * (B3.5.10). Barriers, so that the next access sees the new map. */
+static void board_guard_at(uintptr_t at) {
+    board_guard = at;
+    BOARD_MPU_RNR = 0;
+    BOARD_MPU_RBAR = (uint32_t)at | (1u << 4);
+    BOARD_MPU_RASR = (1u << 28) | (0u << 24) | (4u << 1) | 1u;
+    __asm__ volatile("dsb\n isb" ::: "memory");
+}
+
+/* The stack went past its room: what is left of it cannot be trusted,
+ * so the line is said from the top of the RAM. */
+__attribute__((noreturn, used)) static void board_stack_past(void) {
+    char line[64] = "error: the stack went past its room: it is ";
+    size_t count = 43;
+    char digits[12];
+    int many = 0;
+    for (uint32_t room = (uint32_t)((uintptr_t)&_stack_top - board_guard - BOARD_GUARD); many == 0 || room > 0; room /= 10u) {
+        digits[many++] = (char)('0' + room % 10u);
+    }
+    while (many > 0) line[count++] = digits[--many];
+    const char *end = " bytes\n";
+    while (*end) line[count++] = *end++;
+    BOARD_MPU_CTRL = 0; /* the board's own words go anywhere now */
+    __asm__ volatile("dsb\n isb" ::: "memory");
+    zeno_board_warn(line, count);
+    zeno_board_stop(1);
+    for (;;) {
+    }
+}
+
+/* `malloc` took memory past the guard: the guard goes to the new floor,
+ * the fault's bits are cleared, and the instruction goes again. */
+__attribute__((used)) static void board_guard_moves(void) {
+    board_guard_at(board_stack_floor());
+    BOARD_MMFSR = 0xFFu;
+}
+
+/* The hard fault as it was (startup.c's), for one that is not the
+ * guard's. */
+__attribute__((used)) static void (*board_hard_fault_was)(void);
+
+/* The MemManage fault, and the hard fault: a MemManage fault that comes
+ * while interrupts are held off (as when the clock is read) cannot be
+ * taken, and becomes a hard fault with the same bits in MMFSR (B1.5.6).
+ * A hard fault with none of them is not the guard's, and goes where it
+ * went before. Its own stack frame was pushed where the stack was; if
+ * the stack is at the guard, or the push itself faulted (MMFSR's
+ * MSTKERR, bit 4), the stack went past its room, and the handler moves
+ * to the top of the RAM before it calls anything. Else it was
+ * `malloc`. */
+__attribute__((naked)) static void board_memory_fault(void) {
+    __asm__ volatile(
+        "ldr r0, =0xE000ED28\n"
+        "ldrb r0, [r0]\n"
+        "cmp r0, #0\n"
+        "bne 2f\n"
+        "ldr r0, =board_hard_fault_was\n"
+        "ldr r0, [r0]\n"
+        "bx r0\n"
+        "2:\n"
+        "tst r0, #0x10\n"
+        "bne 1f\n"
+        "ldr r0, =board_guard\n"
+        "ldr r0, [r0]\n"
+        "add r0, r0, #256\n"
+        "cmp sp, r0\n"
+        "bls 1f\n"
+        "b board_guard_moves\n"
+        "1:\n"
+        "ldr r0, =_stack_top\n"
+        "mov sp, r0\n"
+        "b board_stack_past\n");
+}
+
+static void zeno_board_stack_start(void) {
+    uint32_t *here;
+    __asm__ volatile("mov %0, sp" : "=r"(here));
+    for (volatile uint32_t *at = (uint32_t *)board_stack_floor(); at < here; at++) *at = BOARD_STACK_FILL;
+    /* The vectors, copied from where the processor reads them now, with
+     * the MemManage fault (number 4) this file's. */
+    void (*const *from)(void) = (void (*const *)(void))BOARD_VTOR;
+    for (int i = 0; i < 64; i++) board_vectors[i] = from[i];
+    board_hard_fault_was = board_vectors[3];
+    board_vectors[3] = board_memory_fault;
+    board_vectors[4] = board_memory_fault;
+    __asm__ volatile("dsb" ::: "memory");
+    BOARD_VTOR = (uint32_t)(uintptr_t)board_vectors;
+    BOARD_SHCSR |= 1u << 16; /* MEMFAULTENA */
+    board_guard_at(board_stack_floor());
+    /* ENABLE, and PRIVDEFENA: the rest of the memory is as it was (B3.5.7). */
+    BOARD_MPU_CTRL = (1u << 2) | 1u;
+    __asm__ volatile("dsb\n isb" ::: "memory");
+}
+
+static int64_t zeno_board_stack_size(void) {
+    return (int64_t)((uintptr_t)&_stack_top - board_guard - BOARD_GUARD);
+}
+
+/* A look up from above the guard, which may not be read. */
+static int64_t zeno_board_stack_most(void) {
+    const volatile uint32_t *at = (const volatile uint32_t *)(board_guard + BOARD_GUARD);
+    while (*at == BOARD_STACK_FILL) at++;
+    return (int64_t)((uintptr_t)&_stack_top - (uintptr_t)at);
+}
+#endif /* ZENO_BOARD_READS_STACK */
+
 /* The watchdog (decision 88.1): the chip's Watchdog Timer 0, on the
  * processor's clock. It raises its interrupt at its first time-out and
  * resets the chip at its second, so it is loaded with half the time,
