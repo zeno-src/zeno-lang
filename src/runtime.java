@@ -2364,6 +2364,19 @@ final class Z {
     }
 
     static Object b_math_finite(Object[] args, int line) { return Double.isFinite(oneNumber("finite", args, line)); }
+    static Object b_math_isqrt(Object[] args, int line) {
+        arity("isqrt", args, 1, 1, line);
+        if (!(args[0] instanceof Long l)) throw wrongType("isqrt", "an int", args[0], line);
+        long n = l;
+        if (n < 0) throw raiseError("ValueError", "cannot take the whole square root of " + n, line);
+        long left = n, root = 0, bit = 1L << 62;
+        while (bit > n) bit >>= 2;
+        while (bit != 0) {
+            if (left >= root + bit) { left -= root + bit; root = (root >> 1) + bit; } else root >>= 1;
+            bit >>= 2;
+        }
+        return root;
+    }
     static Object b_math_exp(Object[] args, int line) { return Math.exp(oneNumber("exp", args, line)); }
 
     static Object b_math_log(Object[] args, int line) { return Math.log(aboveZero("log", args, line)); }
@@ -2987,6 +3000,7 @@ final class Z {
         BUILTINS.put("math.atan2", Z::b_math_atan2);
         BUILTINS.put("math.exp", Z::b_math_exp);
         BUILTINS.put("math.finite", Z::b_math_finite);
+        BUILTINS.put("math.isqrt", Z::b_math_isqrt);
         BUILTINS.put("math.log", Z::b_math_log);
         BUILTINS.put("math.log2", Z::b_math_log2);
         BUILTINS.put("math.log10", Z::b_math_log10);

@@ -1,0 +1,47 @@
+# A sum of known numbers is one written number where an f32 is wanted
+# (decision 104.4), and the root of an f32 is the root rounded once
+# (decision 104.3).
+import math
+
+const full = 32767.0
+let half = 0.5
+let scale: f32 = 1.0 / 32767.0
+const step: f32 = 2.0 * 3.14159265358979 / 64.0
+let edge: f32 = -(1.0 / 3.0)
+let by_name: f32 = half / full + 1.0
+
+function gain(x: f32) -> f32 {
+    return x * 2.0
+}
+
+function scaled(x: f32) -> f32 {
+    return x * f32(1.0 / full)
+}
+
+function root(x: f32) -> f32 {
+    return f32(math.sqrt(x))
+}
+
+print(scale, step, edge, by_name)
+print(gain(1.0 / 3.0), scaled(16384.0), f32(0.1 + 0.2))
+let values: list[f32] = [0.0, 2.0, 0.5, 3.4e38, 1.0e-45, 123456.789, 0.1, 7.0]
+var line = ""
+for v in values {
+    line += f"{root(v)} "
+}
+print(line)
+var seed = 7
+var same = 0
+for at in range(0, 3000) {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let x = f32(seed) * scale
+    if root(x) == f32(float(math.sqrt(x))) {
+        same += 1
+    }
+}
+print(same)
+try {
+    print(root(-2.0))
+} except ValueError as e {
+    print(e.message)
+}

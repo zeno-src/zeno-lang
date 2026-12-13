@@ -1550,8 +1550,8 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
             // caller's and the page's on it for their next frame, and on a
             // computer nothing presses, turns or sends one.
             // The control loop and the drive print how many beats they
-            // were late for, and on a computer that is the computer's, not
-            // the program's.
+            // were late for, and the meter's sums how long a cycle took,
+            // and on a computer that is the computer's, not the program's.
             if (source.contains("\nwhile true {") && !source.contains("break"))
                 || path.ends_with("panel/main.zeno")
                 || path.ends_with("knob/main.zeno")
@@ -1564,6 +1564,7 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
                 || path.ends_with("page/main.zeno")
                 || path.ends_with("loop/main.zeno")
                 || path.ends_with("drive/main.zeno")
+                || path.ends_with("rms/main.zeno")
             {
                 continue;
             }

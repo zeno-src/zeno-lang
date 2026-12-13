@@ -2392,6 +2392,16 @@ def _round(x):
     return _math.copysign(rounded, x)
 
 
+def _b_isqrt(args, line):
+    _arity("isqrt", args, 1, 1, line)
+    n = args[0]
+    if not _is_int(n):
+        _wrong_type("isqrt", "an int", n, line)
+    if n < 0:
+        _raise("ValueError", "cannot take the whole square root of " + str(n), line)
+    return _math.isqrt(n)
+
+
 def _b_sqrt(args, line):
     x = _one_number("sqrt", args, line)
     if x < 0:
@@ -2852,6 +2862,7 @@ BUILTINS = {
     "math.acos": lambda args, line: Quantity(_math.acos(_ratio("acos", args, line)), "rad"),
     "math.atan": lambda args, line: Quantity(_math.atan(_one_number("atan", args, line)), "rad"),
     "math.finite": lambda args, line: _math.isfinite(_one_number("finite", args, line)),
+    "math.isqrt": lambda args, line: _b_isqrt(args, line),
     "math.exp": lambda args, line: _safe(lambda x: _math.exp(x) if x < 710 else _math.inf, _one_number("exp", args, line)),
     "math.log": lambda args, line: _math.log(_above_zero("log", args, line)),
     "math.log2": lambda args, line: _math.log2(_above_zero("log2", args, line)),

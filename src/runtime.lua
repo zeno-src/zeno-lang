@@ -2403,6 +2403,24 @@ function Z.b_math_finite(args, line)
   local x = one_number("finite", args, line)
   return x == x and x ~= INF and x ~= -INF
 end
+function Z.b_math_isqrt(args, line)
+  arity("isqrt", args, 1, 1, line)
+  local n = args[1]
+  if not is_int(n) then wrong_type("isqrt", "an int", n, line) end
+  if n < 0 then raise_("ValueError", "cannot take the whole square root of " .. fmt("%d", n), line) end
+  local left, root, bit = n, 0, 1 << 62
+  while bit > n do bit = bit >> 2 end
+  while bit ~= 0 do
+    if left >= root + bit then
+      left = left - (root + bit)
+      root = (root >> 1) + bit
+    else
+      root = root >> 1
+    end
+    bit = bit >> 2
+  end
+  return root
+end
 function Z.b_math_exp(args, line) return math.exp(one_number("exp", args, line)) end
 function Z.b_math_log(args, line) return math.log(above_zero("log", args, line)) end
 function Z.b_math_log2(args, line) return math.log(above_zero("log2", args, line), 2) end

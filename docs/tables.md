@@ -181,7 +181,11 @@ that can change, no code at start and nothing on the stack, and
 A `table[u8]` takes one byte an item. A table of any other kind takes
 8 bytes an item, a `table[u16]` too: the items are kept as every list
 keeps them. Two bytes an item for a `table[u16]` is listed in
-[`missing.md`](missing.md).
+[`missing.md`](missing.md); decision 104.5 says what it needs.
+
+A `const` that is a number is that number in a C or LLVM build, and
+no variable (from 0.43): `wave[at % samples]` with `const samples = 64`
+is a mask, as [`rms.md`](rms.md) uses it.
 
 In `zeno run`, the VM and the 13 targets a table is a list, which the
 checker has kept from being changed.

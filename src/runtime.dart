@@ -2609,6 +2609,19 @@ class Z {
   }
 
   static Object? b_math_finite(List<Object?> args, int line) => oneNumber("finite", args, line).isFinite;
+  static Object? b_math_isqrt(List<Object?> args, int line) {
+    arity("isqrt", args, 1, 1, line);
+    final n = args[0];
+    if (n is! int) wrongType("isqrt", "an int", n, line);
+    if (n < 0) raiseError("ValueError", "cannot take the whole square root of " + n.toString(), line);
+    var left = n, root = 0, bit = 1 << 62;
+    while (bit > n) bit >>= 2;
+    while (bit != 0) {
+      if (left >= root + bit) { left -= root + bit; root = (root >> 1) + bit; } else root >>= 1;
+      bit >>= 2;
+    }
+    return root;
+  }
   static Object? b_math_exp(List<Object?> args, int line) => math.exp(oneNumber("exp", args, line));
 
   static Object? b_math_log(List<Object?> args, int line) => math.log(aboveZero("log", args, line));
@@ -3253,6 +3266,7 @@ class Z {
     "math.atan2": b_math_atan2,
     "math.exp": b_math_exp,
     "math.finite": b_math_finite,
+    "math.isqrt": b_math_isqrt,
     "math.log": b_math_log,
     "math.log2": b_math_log2,
     "math.log10": b_math_log10,

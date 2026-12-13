@@ -2748,6 +2748,32 @@ static const char *zeno_plus(const char *body, int width, char align, bool zeros
     return zeno_pad(zeno_join(2, "+", body), width, align, false);
 }
 #endif /* ZENO_PLUS */
+#ifdef ZENO_ISQRT
+
+/* `math.isqrt(n)`: the largest int whose square is not above `n`, bit by
+ * bit: no float and no division, so it is the same on a chip with no
+ * float unit. Below 0 a ValueError, as `math.sqrt`'s (decision 104.2). */
+static int64_t zeno_isqrt(int64_t n, int line, int col) {
+#ifndef ZENO_UNCHECKED
+    if (n < 0) zeno_fail("ValueError", zeno_join(2, "cannot take the whole square root of ", zeno_str_int(n)), line, col);
+#else
+    (void)line;
+    (void)col;
+#endif
+    uint64_t left = (uint64_t)n, root = 0, bit = UINT64_C(1) << 62;
+    while (bit > left) bit >>= 2;
+    while (bit != 0) {
+        if (left >= root + bit) {
+            left -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    return (int64_t)root;
+}
+#endif /* ZENO_ISQRT */
 
 /* ----------------------------------------------------------------- Built-ins */
 
@@ -2970,6 +2996,23 @@ static double zeno_sqrt(double x, int line, int col) {
 #endif
     return sqrt(x);
 }
+#ifdef ZENO_SQRTF
+
+/* `f32(math.sqrt(x))` of an f32: the root in 32 bits, which is the
+ * double root rounded once, bit for bit, and on a chip with no float unit
+ * far less work. Below 0 `math.sqrt`'s own ValueError (decision 104.3). */
+static float zeno_sqrtf(float x, int line, int col) {
+#ifndef ZENO_UNCHECKED
+    if (x < 0.0f) {
+        zeno_fail("ValueError", zeno_join(2, "cannot take the square root of ", zeno_str_float(x)), line, col);
+    }
+#else
+    (void)line;
+    (void)col;
+#endif
+    return sqrtf(x);
+}
+#endif /* ZENO_SQRTF */
 
 /* A logarithm is of a number above zero. `base` is 2 or 10, or 0 for
  * the natural one. */

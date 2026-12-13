@@ -3458,6 +3458,30 @@ func Zb_math_finite(args []ZV, line int) ZV {
 	x := zOneNumber("finite", args, line)
 	return !math.IsInf(x, 0) && !math.IsNaN(x)
 }
+func Zb_math_isqrt(args []ZV, line int) ZV {
+	zArity("isqrt", args, 1, 1, line)
+	n, ok := args[0].(int64)
+	if !ok {
+		zWrongType("isqrt", "an int", args[0], line)
+	}
+	if n < 0 {
+		zRaise("ValueError", "cannot take the whole square root of "+strconv.FormatInt(n, 10), line)
+	}
+	left, root, bit := n, int64(0), int64(1)<<62
+	for bit > n {
+		bit >>= 2
+	}
+	for bit != 0 {
+		if left >= root+bit {
+			left -= root + bit
+			root = root>>1 + bit
+		} else {
+			root >>= 1
+		}
+		bit >>= 2
+	}
+	return root
+}
 func Zb_math_exp(args []ZV, line int) ZV   { return math.Exp(zOneNumber("exp", args, line)) }
 func Zb_math_log(args []ZV, line int) ZV   { return math.Log(zAboveZero("log", args, line)) }
 func Zb_math_log2(args []ZV, line int) ZV  { return math.Log2(zAboveZero("log2", args, line)) }
@@ -4165,7 +4189,7 @@ func init() {
 		"math.sqrt": Zb_math_sqrt, "math.floor": Zb_math_floor, "math.ceil": Zb_math_ceil,
 		"math.round": Zb_math_round, "math.sin": Zb_math_sin, "math.cos": Zb_math_cos,
 		"math.tan": Zb_math_tan, "math.asin": Zb_math_asin, "math.acos": Zb_math_acos,
-		"math.atan": Zb_math_atan, "math.atan2": Zb_math_atan2, "math.exp": Zb_math_exp, "math.finite": Zb_math_finite,
+		"math.atan": Zb_math_atan, "math.atan2": Zb_math_atan2, "math.exp": Zb_math_exp, "math.finite": Zb_math_finite, "math.isqrt": Zb_math_isqrt,
 		"math.log": Zb_math_log, "math.log2": Zb_math_log2, "math.log10": Zb_math_log10,
 		"time.sleep": Zb_time_sleep, "time.now": Zb_time_now,
 		"files.read": Zb_files_read, "files.write": Zb_files_write, "files.read_bytes": Zb_files_read_bytes, "files.write_bytes": Zb_files_write_bytes, "files.append": Zb_files_append,

@@ -340,6 +340,20 @@ The message says to write \verb|f32(offset)| to work in 32 bits or
 nearest \verb|f32|, and one too big for an \verb|f32|, past about
 $3.4 \times 10^{38}$, is an \verb|OverflowError|.
 
+A sum of numbers known before the program runs is one written number
+where an \verb|f32| is wanted, rounded once; and the root of an
+\verb|f32| is the root in 32 bits, which can never be too big, so
+neither needs \verb|raises|:
+
+\begin{zeno}
+import math
+
+const full = 32767.0
+let scale: f32 = 1.0 / full
+let side: f32 = 2.0
+print(scale, f32(math.sqrt(side)))
+\end{zeno}
+
 \begin{why}
 C picks 64 bits when a \verb|float| meets a \verb|double|, so one
 \verb|1.5| written without an \verb|f| turns a whole filter into

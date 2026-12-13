@@ -327,6 +327,22 @@ pub struct Types {
     /// `const`, each as the kind of its items holds it: the C and LLVM
     /// builds write them as read-only data (decision 83.2).
     pub tables: HashMap<(usize, usize, usize), Vec<crate::known::Known>>,
+    /// Each `const`, and each `let` that is not `var`, at the top of a
+    /// file whose value is a number or a bool known as the program is
+    /// built, by the file, line and column of its statement, as its type
+    /// holds it: the C and LLVM builds write the number wherever the name
+    /// is used, and make no variable for it (decision 104.1).
+    pub named_numbers: HashMap<(usize, usize, usize), crate::value::Value>,
+    /// Each `math.sqrt(x)` of an f32 `x`, by the file, line and column of
+    /// the call; and of those, the ones that are all of an `f32( )`. Such
+    /// a root is the f32 root rounded once, so the C and LLVM builds take
+    /// it in 32 bits, and it asks no `raises` (decision 104.3).
+    pub roots_of_f32: HashSet<(usize, usize, usize)>,
+    pub f32_roots: HashSet<(usize, usize, usize)>,
+    /// Each sum of known numbers that goes where an f32 is wanted or into
+    /// `f32( )`, by its line and column, with its value: it is rewritten
+    /// into `f32(<the value>)` before the second check (decision 104.4).
+    pub f32_sums: HashMap<(usize, usize), f64>,
     /// Each call of `spi(...)`, by its file, line and column: it is made
     /// a call of three plain arguments, the mode by name put third, 0
     /// where it was left out (82.1). The index of the named argument, and
@@ -933,6 +949,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             && types.numbered.is_empty()
             && types.cases.is_empty()
             && types.f32s.is_empty()
+            && types.f32_sums.is_empty()
             && types.widened.is_empty()
             && types.u64s.is_empty()
             && types.wrapping.is_empty()
@@ -944,7 +961,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
         return (program, errors, types);
     }
     let Types {
-        fits, cut_to_fit, numbered, numbered_enums, cases, cases_enums, f32s, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
+        fits, cut_to_fit, numbered, numbered_enums, cases, cases_enums, f32s, f32_sums, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
     } =
         types;
     let program = program
@@ -953,7 +970,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
         .with_cut_to_fit(cut_to_fit)
         .with_numbers(numbered, &numbered_enums)
         .with_cases(&cases, &cases_enums)
-        .with_f32s(f32s, widened)
+        .with_f32s(f32s, f32_sums, widened)
         .with_readers(&readers)
         .with_resources(resource_lets, resource_params, gives);
     let (errors, types) = check_by(&program, rules);
@@ -2243,6 +2260,29 @@ fn below_int_max(expr: &Expr) -> bool {
     }
 }
 
+/// `+ - * /` or a `-` in front: what may make a sum of known numbers
+/// (104.4).
+fn is_sum(expr: &Expr) -> bool {
+    matches!(
+        &expr.kind,
+        ExprKind::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div, .. }
+            | ExprKind::Unary { op: UnaryOp::Neg, .. }
+    )
+}
+
+/// Is this an f32 that `with_f32s` made a float? The call it made has
+/// the f32's own place, where a `float(x)` written out starts before `x`.
+fn widening(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            matches!(&callee.kind, ExprKind::Name(name) if name == "float")
+                && callee.span == expr.span
+                && matches!(args.as_slice(), [only] if only.value.span == expr.span && only.name.is_none())
+        }
+        _ => false,
+    }
+}
+
 fn written(expr: &Expr) -> Option<Written> {
     match &expr.kind {
         ExprKind::Int(n) => Some(Written::Number(*n as i128, expr.span)),
@@ -2903,6 +2943,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("math", "log2", Ty::Builtin("log2")),
     ("math", "log10", Ty::Builtin("log10")),
     ("math", "finite", Ty::Builtin("finite")),
+    ("math", "isqrt", Ty::Builtin("isqrt")),
     ("time", "sleep", Ty::Builtin("sleep")),
     ("time", "now", Ty::Builtin("now")),
     // The whole clock and the whole sleep that library/tasks.zeno
@@ -3112,6 +3153,10 @@ struct Argument {
     /// The argument as a message names it, when it is a name or fields
     /// of one: `font.columns`.
     text: Option<String>,
+    /// The argument is an f32 that the first check made a float, as
+    /// `math.sqrt(x)` has it (`with_f32s`): the second check still knows
+    /// it for an f32 (104.3).
+    widening: bool,
 }
 
 struct Checker {
@@ -3269,6 +3314,15 @@ struct Checker {
     /// The value of each `const` that is a number the compiler knows,
     /// by its variable's number: an item of a table may name one (83.2).
     const_numbers: HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
+    /// The value of each top-of-file `let` that is not `var` and is a
+    /// number the compiler knows, by its variable's number (104.1): a sum
+    /// may name one (104.4). Only sums look here; a table or a bound does
+    /// not.
+    let_numbers: HashMap<usize, crate::value::Value>,
+    /// Each sum of numbers known as the program is built, such as
+    /// `1.0 / 32767.0`, by its place: where an f32 is wanted it is one
+    /// written number, the double sum rounded once (decision 104.4).
+    sums: HashMap<usize, f64>,
     /// The files told that a table inside another type is not there yet:
     /// once is enough for the one thing that is wished (83.4).
     told_not_in_another: HashSet<usize>,
@@ -3447,6 +3501,8 @@ impl Checker {
             touched: Vec::new(),
             consts: std::collections::HashSet::new(),
             const_numbers: HashMap::new(),
+            let_numbers: HashMap::new(),
+            sums: HashMap::new(),
             told_not_in_another: HashSet::new(),
             table_lengths: HashMap::new(),
             maybe_fields: HashMap::new(),
@@ -4055,11 +4111,40 @@ impl Checker {
         }
     }
 
+    /// A `let` at the top of a file whose value is a number or a bool
+    /// known as the program is built: noted for the C and LLVM builds,
+    /// which write the number where the name is used (104.1). Unlike a
+    /// `const`, a table may not name it.
+    fn number_named(&mut self, name: &str, value: &Expr, statement: &Stmt, env: &Env) {
+        let Some(variable) = env.get_here(name) else { return };
+        let ty = variable.ty.clone();
+        if !matches!(ty, Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Float | Ty::F32 | Ty::Bool) {
+            return;
+        }
+        if let Ok(found) = self.work_out(value, env) {
+            let at = statement.span;
+            let found = as_kind(found, &ty);
+            self.types.named_numbers.insert((at.file(), at.line, at.col), found.clone());
+            self.let_numbers.insert(variable.id, found);
+        }
+    }
+
     /// A number that is written out adapts to the sized type it is put in:
     /// `let b: u8 = 7` needs no `u8(7)`. This gives the type the value has
     /// there, after checking that the number fits. Anything that is not a
     /// written number keeps the type it was given.
     fn adapted(&mut self, written: Option<Written>, place: usize, given: Ty, wanted: &Ty, span: Span) -> Ty {
+        // `let scale: f32 = 1.0 / 32767.0`: a sum of known numbers is one
+        // written number where an f32 is wanted (104.4).
+        if written.is_none() && matches!(given, Ty::Float) && matches!(wanted.clone().looked_at(), Ty::F32) {
+            if let Some(&x) = self.sums.get(&place) {
+                if let Err(message) = f32_holds(x) {
+                    return self.error(message, span);
+                }
+                self.types.f32_sums.insert((span.line, span.col), x);
+                return Ty::F32;
+            }
+        }
         // `put(x & 0xFF)` where a u8 is wanted: an int seen to fit is
         // made one, as if `u8( )` were written around it (84.4).
         if let (Some(&(bound, right)), Ty::Int) = (self.bounds.get(&place), given.clone().looked_at()) {
@@ -5895,7 +5980,11 @@ impl Checker {
 
         match &statement.kind {
             StmtKind::Let { name, ty, value, mutable } => {
+                let mistakes = self.errors.len();
                 self.declaration(name, ty, value, *mutable, env, statement);
+                if env.top && !*mutable && self.errors.len() == mistakes {
+                    self.number_named(name, value, statement, env);
+                }
                 false
             }
             StmtKind::Receive { declare, places, value } => {
@@ -5938,7 +6027,12 @@ impl Checker {
                         ty @ (Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Float | Ty::F32 | Ty::Bool) => {
                             match self.work_out(value, env) {
                                 Ok(found) => {
-                                    self.const_numbers.insert(variable.id, Ok(as_kind(found, &ty)));
+                                    let found = as_kind(found, &ty);
+                                    if env.top && self.errors.len() == mistakes {
+                                        let at = statement.span;
+                                        self.types.named_numbers.insert((at.file(), at.line, at.col), found.clone());
+                                    }
+                                    self.const_numbers.insert(variable.id, Ok(found));
                                 }
                                 // Not the same in every build, or it fails:
                                 // a table that names it is told why.
@@ -6688,7 +6782,10 @@ impl Checker {
     /// known.
     fn work_out(&self, expr: &Expr, env: &Env) -> Result<crate::value::Value, crate::known::Unknown> {
         let numbers = &self.const_numbers;
-        crate::known::work_out(expr, &|name: &str| const_value(numbers, env, name))
+        let lets = &self.let_numbers;
+        crate::known::work_out(expr, &|name: &str| {
+            const_value(numbers, env, name).or_else(|| env.get(name).and_then(|variable| lets.get(&variable.id).cloned()).map(Ok))
+        })
     }
 
     /// A list written out of more than 32 items, each known when the
@@ -9464,6 +9561,15 @@ impl Checker {
                 return refused;
             }
         }
+        // A sum of numbers known as the program is built (104.4). One that
+        // is not finite is left as it was.
+        if matches!(ty, Ty::Float) && is_sum(expr) {
+            if let Ok(crate::value::Value::Float(x)) = self.work_out(expr, env) {
+                if x.is_finite() {
+                    self.sums.insert(expr as *const Expr as usize, x);
+                }
+            }
+        }
         match &expr.kind {
             ExprKind::List(items) => {
                 self.counted.insert(expr as *const Expr as usize, items.len() as i128);
@@ -10197,6 +10303,7 @@ impl Checker {
                                     at: arg.at.span(),
                                     below_int_max: false,
                                     text: None,
+                                    widening: false,
                                 });
                                 continue;
                             }
@@ -10295,6 +10402,7 @@ impl Checker {
                         at: arg.at.span(),
                         below_int_max: below_int_max(&arg.value),
                         text: place_text(&arg.value),
+                        widening: widening(&arg.value),
                     });
                 }
                 // Which parameter a plain argument is for is counted from
@@ -10925,7 +11033,7 @@ impl Checker {
         let found = self.errors.len();
         let callee = function.ty.clone().looked_at();
         let arguments = |types: Vec<Ty>| -> Vec<Argument> {
-            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None }).collect()
+            types.into_iter().map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false }).collect()
         };
         // `on` hands the event to a function that asks for it, and
         // nothing to one that does not.
@@ -12234,6 +12342,17 @@ impl Checker {
                     if let Err(message) = f32_holds(*x) {
                         return self.error(message, arguments[0].span);
                     }
+                } else if let Some(&x) = self.sums.get(&arguments[0].place).filter(|_| arguments[0].place != 0) {
+                    // `f32(1.0 / 32767.0)`: one written number (104.4).
+                    if let Err(message) = f32_holds(x) {
+                        return self.error(message, arguments[0].span);
+                    }
+                    let at = arguments[0].span;
+                    self.types.f32_sums.insert((at.line, at.col), x);
+                } else if self.types.roots_of_f32.contains(&(arguments[0].span.file(), arguments[0].span.line, arguments[0].span.col)) {
+                    // The root of an f32 is never too big for one (104.3).
+                    let at = arguments[0].span;
+                    self.types.f32_roots.insert((at.file(), at.line, at.col));
                 } else if matches!(first, Ty::Float) || first.is_loose() {
                     // A float too big for 32 bits.
                     self.can_raise("OverflowError", span);
@@ -12306,6 +12425,13 @@ impl Checker {
                 }
                 joined
             }
+            // The whole root of a whole number (104.2).
+            "isqrt" => {
+                if self.arity(name, arguments, 1, 1, span) && !matches!(first, Ty::Int | Ty::Sized(_)) && !first.is_loose() {
+                    wrong(self, "an int");
+                }
+                Ty::Int
+            }
             // Whether a number is one: false for inf, -inf and NaN.
             "finite" => {
                 self.math_widens(arguments);
@@ -12316,6 +12442,9 @@ impl Checker {
                 Ty::Bool
             }
             "sqrt" | "floor" | "ceil" | "round" | "exp" | "log" | "log2" | "log10" => {
+                if name == "sqrt" && arguments.len() == 1 && (matches!(first, Ty::F32) || arguments[0].widening) {
+                    self.types.roots_of_f32.insert((span.file(), span.line, span.col));
+                }
                 self.math_widens(arguments);
                 let first = if matches!(first, Ty::F32) { Ty::Float } else { first.clone() };
                 if self.arity(name, arguments, 1, 1, span) && !first.is_number() && !first.is_loose() {
@@ -12805,7 +12934,7 @@ impl Checker {
         let apply = |checker: &mut Checker, function: &Argument, types: Vec<Ty>| {
             let arguments = types
                 .into_iter()
-                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None })
+                .map(|ty| Argument { name: None, ty, span: function.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false })
                 .collect();
             // Several values are not a value (decision 57): `map` would
             // have nothing to put in its list.
@@ -13920,7 +14049,7 @@ impl Checker {
                 || self.callable(&argument.ty).is_some_and(|(slots, _)| slots.len() == takes.len());
             if fits {
                 let takes =
-                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false, text: None }).collect();
+                    takes.into_iter().map(|ty| Argument { name: None, ty, span: argument.span, written: None, place: 0, at: None, below_int_max: false, text: None, widening: false }).collect();
                 let returns = self.call(&argument.ty, takes, argument.span);
                 self.bind(&pattern.returns, &returns, &mut found);
             }
@@ -21049,6 +21178,28 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             (format!("{r}r.address = 5"), "a field cannot be set on Register[u8]"),
         ] {
             assert_eq!(error(&source), message, "\n{source}");
+        }
+    }
+
+    #[test]
+    fn a_sum_of_known_numbers_is_one_written_number_for_an_f32() {
+        // Decision 104.4: where an f32 is wanted and in `f32( )`, a sum of
+        // numbers written out and of named numbers; nothing else.
+        ok("const full = 32767.0\nlet half = 0.5\nlet a: f32 = 1.0 / 32767.0\nlet b: f32 = -(half / full) + 1.0\n\
+            function g(x: f32) -> f32 {\n    return x * f32(1.0 / full)\n}\nprint(a, b, g(2.0 * 0.25))");
+        for (source, message) in [
+            ("let a: f32 = 1.0e30 * 1.0e10", "1e40 does not fit in an f32, whose largest is about 3.4e38"),
+            ("print(f32(1.0e30 * 1.0e10))", "1e40 does not fit in an f32, whose largest is about 3.4e38"),
+            (
+                "var x = 1.5\nlet a: f32 = x * 2.0",
+                "`a` should be f32, but this is float. An f32 holds about 7 digits and a float about 16, so most floats are not one. Convert it with `f32( )`, which rounds it to the nearest f32",
+            ),
+            (
+                "function f(x: float) -> f32 {\n    let a: f32 = x / 2.0\n    return a\n}\nprint(f(1.0))",
+                "`a` should be f32, but this is float. An f32 holds about 7 digits and a float about 16, so most floats are not one. Convert it with `f32( )`, which rounds it to the nearest f32",
+            ),
+        ] {
+            assert_eq!(error(source), message, "\n{source}");
         }
     }
 

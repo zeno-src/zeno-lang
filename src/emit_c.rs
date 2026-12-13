@@ -150,6 +150,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_BYTES_LEND", "zeno_bytes_lend"),
     ("ZENO_LIST_LEND", "zeno_list_lend"),
     ("ZENO_EXPONENT", "zeno_exponent"),
+    ("ZENO_ISQRT", "zeno_isqrt"),
+    ("ZENO_SQRTF", "zeno_sqrtf"),
     ("ZENO_PLUS", "zeno_plus"),
 ];
 
@@ -1660,6 +1662,23 @@ struct Once {
     written: HashSet<String>,
     /// The locals made so far: (parameter, field) to the local and its kind.
     made: HashMap<(String, String), (String, Kind)>,
+}
+
+/// A number known as the program is built, as C writes it where a value
+/// of `kind` is wanted (104.1): a whole number as a written one is, so
+/// that `power_of_two` sees it. None for a kind it is not written as.
+fn number_code(number: &crate::value::Value, kind: &Kind) -> Option<String> {
+    use crate::value::Value;
+    Some(match (number, kind) {
+        (Value::Int(i64::MIN), Kind::Int) => "INT64_MIN".to_string(),
+        (Value::Int(n), Kind::Int) if (0..=i32::MAX as i64).contains(n) => n.to_string(),
+        (Value::Int(n), Kind::Int) => format!("INT64_C({n})"),
+        (Value::U64(n), Kind::U64) => format!("UINT64_C({n})"),
+        (Value::Float(x), Kind::Float) if x.is_finite() => format!("({x:?})"),
+        (Value::F32(x), Kind::F32) if x.is_finite() => format!("((float){:?})", f64::from(*x)),
+        (Value::Bool(b), Kind::Bool) => b.to_string(),
+        _ => return None,
+    })
 }
 
 /// `Some(3)` for the code of the number 8: which power of two a whole
@@ -4428,6 +4447,30 @@ impl Emitter<'_> {
                 match self.kind_of_type(ty) {
                     Some(Kind::Table(item)) => self.table(name, &item, &numbers, span)?,
                     _ => return Err(cannot("this table", span)),
+                }
+            }
+            StmtKind::Let { name, ty, value, .. } | StmtKind::Const { name, ty, value }
+                if top_level && self.types.named_numbers.contains_key(&(span.file(), span.line, span.col)) =>
+            {
+                // A name for a number known as the program is built is
+                // that number: no variable is made, and every use is the
+                // number written out, which C can fold (104.1).
+                let number = self.types.named_numbers[&(span.file(), span.line, span.col)].clone();
+                let expected = ty.as_ref().and_then(|ty| self.kind_of_type(ty));
+                let mark = self.lines.len();
+                let mut val = self.expr_as(value, expected.as_ref())?;
+                if let Some(expected) = &expected {
+                    val = self.coerce(val, expected, value.span)?;
+                }
+                self.lines.truncate(mark);
+                match number_code(&number, &val.kind) {
+                    Some(code) => {
+                        self.declare(name, val.kind);
+                        if let Some(variable) = self.scopes.last_mut().and_then(|scope| scope.get_mut(name)) {
+                            variable.c_name = code;
+                        }
+                    }
+                    None => self.bind(name, val, false, false, true, value.span)?,
                 }
             }
             StmtKind::Let { name, ty, value, .. } | StmtKind::Const { name, ty, value } => {
@@ -8428,11 +8471,25 @@ impl Emitter<'_> {
             },
             // Every int is a number: what it is still runs.
             Kind::Int if name == "finite" => return Ok(Val::from(format!("((void)({}), true)", x.code), Kind::Bool, &[x])),
+            Kind::Int if name == "isqrt" => {
+                self.uses_piece("ZENO_ISQRT");
+                let at = self.at(span);
+                return Ok(Val::from(format!("zeno_isqrt({}, {at})", x.code), Kind::Int, &[x]).failing_if(!self.minimal));
+            }
             Kind::Int | Kind::Float => x.double(),
             _ => return Err(cannot(format!("`{name}` called this way"), span)),
         };
         Ok(match name {
             "finite" => Val::from(format!("(isfinite({d}) != 0)"), Kind::Bool, &[x]),
+            // The root of an f32 that is all of an `f32( )` (104.3).
+            "sqrt" if self.types.f32_roots.contains(&(span.file(), span.line, span.col)) => {
+                if self.minimal {
+                    Val::from(format!("sqrtf((float)({d}))"), Kind::F32, &[x])
+                } else {
+                    self.uses_piece("ZENO_SQRTF");
+                    Val::from(format!("zeno_sqrtf((float)({d}), {})", self.at(span)), Kind::F32, &[x]).failing()
+                }
+            }
             "sqrt" if self.minimal => Val::from(format!("sqrt({d})"), Kind::Float, &[x]),
             "sqrt" => Val::from(format!("zeno_sqrt({d}, {})", self.at(span)), Kind::Float, &[x]).failing_if(!self.minimal),
             "floor" => Val::from(format!("zeno_whole(floor({d}))"), Kind::Int, &[x]),
@@ -11534,6 +11591,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_whole_square_root_matches() {
+        same_as_interpreter("isqrt", "import math\nlet byte: u8 = 250\nvar line = \"\"\nfor n in range(0, 18) {\n    line += f\"{math.isqrt(n)} \"\n}\nprint(line)\n\
+             print(math.isqrt(4611686018427387903), math.isqrt(4611686018427387904), math.isqrt(9223372036854775807), math.isqrt(byte))\n\
+             try {\n    print(math.isqrt(-5))\n} except ValueError as e {\n    print(e.message)\n}\n");
+    }
+
+    #[test]
+    fn a_named_number_is_the_number() {
+        // Decision 104.1: no variable in RAM, and `% 64` of a named 64 is a mask.
+        let c = compile("const samples = 64\nlet gain: f32 = 0.25\nfunction wrap(at: int) -> int {\n    return at % samples\n}\nprint(wrap(130), gain * 2.0)\n")
+            .expect("it compiles");
+        assert!(!c.contains("z_samples") && !c.contains("z_gain"), "{c}");
+        assert!(c.contains("(z_at & INT64_C(63))") && c.contains("((float)0.25)"), "{c}");
+        // A `var` stays a variable.
+        let c = compile("var samples = 64\nprint(samples)\n").expect("it compiles");
+        assert!(c.contains("z_samples"), "{c}");
+    }
+
+    #[test]
+    fn the_root_of_an_f32_is_in_32_bits() {
+        // Decision 104.3: no `raises`, and `sqrtf`.
+        let c = compile("import math\nfunction root(x: f32) -> f32 {\n    return f32(math.sqrt(x))\n}\n\
+             let values: list[f32] = [0.0, 2.0, 0.5, 3.4e38, 1.0e-45, 123456.789, 0.1]\nfor v in values {\n    print(root(v), f32(math.sqrt(v)) == f32(float(math.sqrt(v))))\n}\n\
+             try {\n    print(root(-1.0))\n} except ValueError as e {\n    print(e.message)\n}\n").expect("it compiles");
+        assert!(c.contains("zeno_sqrtf((float)("), "{c}");
+        same_as_interpreter("f32-root", "import math\nfunction root(x: f32) -> f32 {\n    return f32(math.sqrt(x))\n}\n\
+             let values: list[f32] = [0.0, 2.0, 0.5, 3.4e38, 1.0e-45, 123456.789, 0.1]\nfor v in values {\n    print(root(v), f32(math.sqrt(v)) == f32(float(math.sqrt(v))))\n}\n\
+             try {\n    print(root(-1.0))\n} except ValueError as e {\n    print(e.message)\n}\n");
+    }
+
+    #[test]
+    fn a_sum_for_an_f32_matches() {
+        // Decision 104.4.
+        same_as_interpreter("f32-sums", "import math\nconst full = 32767.0\nlet half = 0.5\nlet scale: f32 = 1.0 / 32767.0\nconst step: f32 = 2.0 * 3.14159265358979 / 64.0\n\
+             let edge: f32 = -(1.0 / 3.0)\nlet by_name: f32 = half / full + 1.0\n\
+             function gain(x: f32) -> f32 {\n    return x * 2.0\n}\nfunction scaled(x: f32) -> f32 {\n    return x * f32(1.0 / full)\n}\n\
+             print(scale, step, edge, by_name, gain(1.0 / 3.0), scaled(16384.0), f32(0.1 + 0.2))\n");
+    }
+
+    #[test]
+    fn a_named_number_matches() {
+        same_as_interpreter("named", "const samples = 64\nlet offset = -3\nconst big = 1 << 40\nlet gain: f32 = 0.25\nlet on = true\nconst tiny: u8 = 7\n\
+             let u: u64 = 4000000000\nlet neg = -9223372036854775807 - 1\nlet third = 1.0 / 3.0\n\
+             function wrap(at: int) -> int {\n    return at % samples + offset\n}\n\
+             function shadow() -> int {\n    let samples = 10\n    return 25 % samples\n}\n\
+             print(wrap(130), big, gain, on, tiny, u, samples * 2, neg, third, tiny + tiny, shadow())\n");
+    }
+
+    #[test]
     fn whether_a_float_is_a_number_matches() {
         same_as_interpreter("finite", "import math\nlet inf = 1e308 * 10.0\nlet nan = inf - inf\nlet f: f32 = 1.5\n\
              print(math.finite(0.0), math.finite(-1e308), math.finite(5e-324), math.finite(inf), math.finite(-inf), math.finite(nan))\n\
@@ -12204,12 +12310,14 @@ print()
 
     #[test]
     fn print_in_a_minimal_build_is_printf_wherever_printf_prints_the_same() {
-        let source = r#"let n = 42
-let low = -42
-let x = 3.14159
+        // Variables, so that `printf` is given them: a `let` of a number
+        // would be the number itself (decision 104.1).
+        let source = r#"var n = 42
+var low = -42
+var x = 3.14159
 let name = "Ada"
-let on = true
-let big = 9223372036854775807
+var on = true
+var big = 9223372036854775807
 print(n, low, x, name, on, big)
 print(f"{n} {low} {x} {name} {on} 100% of {big}")
 print(f"[{n:5}] [{n:<5}] [{n:05}] [{low:05}] [{low:>6}] [{n:^7}] [{n:d}]")
@@ -12251,7 +12359,7 @@ print([1, 2], ["a": 1], f"{[n, low]} {name}")
         // `{x:.3e}` goes to `printf` as `{x:.3f}` does; a `+` on a float
         // or a u64, or in hex, goes to the runtime, which writes NaN and
         // what has no sign as every other build does (decision 103.2).
-        let source = "let x = 1234.5\nlet n = 42\nlet big: u64 = 255\n\
+        let source = "var x = 1234.5\nvar n = 42\nvar big: u64 = 255\n\
                       print(f\"[{x:.3e}] [{x:12.2E}] [{n:.1e}] [{n:+}] [{n:+05d}] [{n:<+5}]\")\n\
                       print(f\"[{x:+.2e}] [{x:+.1f}] [{big:+}] [{n:+x}] [{1.5 V:.1e}]\")\n";
         let c = compile_minimal(source, Build::Ordinary, false);
@@ -15412,7 +15520,7 @@ print(shown, longest, n, label(shown).upper() + "!")
         assert!(most_text < 200, "text is piling up in the text room: {most_text} bytes");
 
         // What the C for one such statement looks like.
-        let c = compile_no_collector("let count = 3\nprint(f\"count: {count}\")\nprint(\"done\")").unwrap();
+        let c = compile_no_collector("var count = 3\nprint(f\"count: {count}\")\nprint(\"done\")").unwrap();
         assert!(
             c.contains(
                 "    size_t m1 = zeno_text_top;\n    \
@@ -20241,7 +20349,7 @@ print(flip(["one": 1, "two": 2]), tally(["a": 2.5], "b", 0.0), tally(["a": "x"],
         // worked out, and making the text of a list takes room while it
         // is made. So beside a list each text gets a line of its own:
         // first the values that are made by a call, then the texts.
-        let source = "let w = [\"x\", \"y\"]\nlet x = 2.5\nprint(w, x, w.join(\"+\"))\nprint(x, 3, len(w))\nprint(\"a\", w)\n";
+        let source = "let w = [\"x\", \"y\"]\nvar x = 2.5\nprint(w, x, w.join(\"+\"))\nprint(x, 3, len(w))\nprint(\"a\", w)\n";
         let c = compile(source).unwrap();
         let program = &c[c.rfind("static void zeno_program(void)").expect("the program")..];
         assert!(

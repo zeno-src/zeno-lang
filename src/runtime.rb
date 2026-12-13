@@ -2407,6 +2407,14 @@ module Z
       one_number("finite", args, line).finite?
     end
 
+    def b_math_isqrt(args, line)
+      arity("isqrt", args, 1, 1, line)
+      n = args[0]
+      wrong_type("isqrt", "an int", n, line) unless n.is_a?(Integer)
+      raise_("ValueError", "cannot take the whole square root of " + n.to_s, line) if n < 0
+      Integer.sqrt(n)
+    end
+
     def b_math_exp(args, line)
       Math.exp(one_number("exp", args, line))
     end

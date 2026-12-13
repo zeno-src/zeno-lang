@@ -164,10 +164,27 @@ impl Program {
     /// 41). The checker says where each such float and f32 begins, and
     /// here each is put in its call. Every engine then meets only `f32( )`
     /// and `float( )`, which it can do already.
-    pub fn with_f32s(mut self, mut f32s: HashSet<(usize, usize)>, mut widened: HashSet<(usize, usize)>) -> Program {
+    pub fn with_f32s(
+        mut self,
+        mut f32s: HashSet<(usize, usize)>,
+        mut sums: HashMap<(usize, usize), f64>,
+        mut widened: HashSet<(usize, usize)>,
+    ) -> Program {
         let mut visit = |node: Node| {
             let Node::Expr(expr) = node else { return };
             let span = expr.span;
+            // A sum of known numbers where an f32 is wanted: `f32(<its
+            // value>)`, a written float in `f32( )` as every engine meets it
+            // (104.4). A sum starts where its left side does, so the
+            // outermost, met first, is the one.
+            if matches!(expr.kind, ExprKind::Binary { .. } | ExprKind::Unary { .. }) {
+                if let Some(x) = sums.remove(&(span.line, span.col)) {
+                    let value = Expr { kind: ExprKind::Float(x), span };
+                    let callee = Box::new(Expr { kind: ExprKind::Name("f32".to_string()), span });
+                    expr.kind = ExprKind::Call { callee, args: vec![Arg { name: None, value, at: At::default() }] };
+                    return;
+                }
+            }
             let name = if matches!(expr.kind, ExprKind::Float(_)) && f32s.remove(&(span.line, span.col)) {
                 "f32"
             } else if widened.remove(&(span.line, span.col)) {

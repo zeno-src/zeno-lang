@@ -108,6 +108,12 @@ belongs in a \verb|let|:
 const NAME = input()
 \end{zeno}
 
+In a built program a \verb|const| that is a number or a \verb|bool|
+is that number wherever its name is used, and no variable in memory;
+so is a \verb|let| at the top of a file whose value is known when the
+program is built. \verb|at % SAMPLES| with \verb|const SAMPLES = 64|
+is as quick as \verb|at % 64| written out. (Decision 104.1.)
+
 \section{Types are optional}
 
 You can write the type of a name after a \verb|:|, or leave it out:

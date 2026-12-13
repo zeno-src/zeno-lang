@@ -1907,6 +1907,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("log2", Value::Builtin(Builtin { name: "log2", call: log2 })),
                 ("log10", Value::Builtin(Builtin { name: "log10", call: log10 })),
                 ("finite", Value::Builtin(Builtin { name: "finite", call: finite })),
+                ("isqrt", Value::Builtin(Builtin { name: "isqrt", call: isqrt })),
             ],
         ),
         "time" => (
@@ -2534,6 +2535,36 @@ fn atan2(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         (None, _) => wrong_type("atan2", "two numbers", &args[0], span),
         (_, None) => wrong_type("atan2", "two numbers", &args[1], span),
     }
+}
+
+/// `math.isqrt(n)`: the largest int whose square is not above `n`, bit
+/// by bit, with no float in it (decision 104.2).
+fn isqrt(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("isqrt", &args, 1, 1, span)?;
+    let Value::Int(n) = args[0] else { return wrong_type("isqrt", "an int", &args[0], span) };
+    if n < 0 {
+        return raise("ValueError", format!("cannot take the whole square root of {n}"), span);
+    }
+    Ok(Value::Int(whole_root(n as u64) as i64))
+}
+
+/// The whole root of `n`, bit by bit: no float, no division.
+pub fn whole_root(n: u64) -> u64 {
+    let (mut left, mut root) = (n, 0u64);
+    let mut bit = 1u64 << 62;
+    while bit > n {
+        bit >>= 2;
+    }
+    while bit != 0 {
+        if left >= root + bit {
+            left -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    root
 }
 
 /// `math.finite(x)`: false for inf, -inf and NaN, true for every other

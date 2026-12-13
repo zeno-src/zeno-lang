@@ -3762,6 +3762,37 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
     }
 
     #[test]
+    fn a_whole_square_root() {
+        // Decision 104.2.
+        assert_eq!(output("import math\nlet byte: u8 = 250\nvar line = \"\"\nfor n in range(0, 18) {\n    line += f\"{math.isqrt(n)} \"\n}\nprint(line)\n\
+             print(math.isqrt(4611686018427387903), math.isqrt(4611686018427387904), math.isqrt(9223372036854775807), math.isqrt(byte))\n\
+             try {\n    print(math.isqrt(-5))\n} except ValueError as e {\n    print(e.message)\n}\n"),
+            "0 1 1 1 2 2 2 2 2 3 3 3 3 3 3 3 4 4 \n2147483647 2147483648 3037000499 15\ncannot take the whole square root of -5\n");
+        assert_eq!(error("import math\nprint(math.isqrt(2.0))"), "`isqrt` needs an int, but this is a float");
+    }
+
+    #[test]
+    fn the_root_of_an_f32_is_the_root_rounded_once() {
+        // Decision 104.3: the same as before, and a build asks no `raises`.
+        assert_eq!(output("import math\nfunction root(x: f32) -> f32 {\n    return f32(math.sqrt(x))\n}\n\
+             let values: list[f32] = [0.0, 2.0, 0.5, 3.4e38, 0.25, 123456.789, 0.1]\nfor v in values {\n    print(root(v), f32(math.sqrt(v)) == f32(float(math.sqrt(v))))\n}\n\
+             try {\n    print(root(-1.0))\n} except ValueError as e {\n    print(e.message)\n}\n"),
+            "0.0 true\n1.4142135 true\n0.70710677 true\n1.8439089e19 true\n0.5 true\n351.3642 true\n0.31622776 true\ncannot take the square root of -1.0\n");
+    }
+
+    #[test]
+    fn a_named_number_is_what_it_was() {
+        // Decision 104.1: C and LLVM write it as the number; every engine
+        // prints the same.
+        assert_eq!(output("const samples = 64\nlet offset = -3\nconst big = 1 << 40\nlet gain: f32 = 0.25\nlet on = true\nconst tiny: u8 = 7\n\
+             let u: u64 = 4000000000\nlet neg = -9223372036854775807 - 1\nlet third = 1.0 / 3.0\n\
+             function wrap(at: int) -> int {\n    return at % samples + offset\n}\n\
+             function shadow() -> int {\n    let samples = 10\n    return 25 % samples\n}\n\
+             print(wrap(130), big, gain, on, tiny, u, samples * 2, neg, third, tiny + tiny, shadow())\n"),
+            "-1 1099511627776 0.25 true 7 4000000000 128 -9223372036854775808 0.3333333333333333 14 5\n");
+    }
+
+    #[test]
     fn a_negative_number_is_a_pattern() {
         // Decision 103.1: a `-` and a number written out, by itself and
         // inside a case of an enum.

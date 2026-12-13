@@ -2405,6 +2405,20 @@ object Z {
     }
 
     fun b_math_finite(args: Array<Any?>, line: Int): Any? = oneNumber("finite", args, line).isFinite()
+    fun b_math_isqrt(args: Array<Any?>, line: Int): Any? {
+        arity("isqrt", args, 1, 1, line)
+        val n = args[0] as? Long ?: wrongType("isqrt", "an int", args[0], line)
+        if (n < 0) raiseError("ValueError", "cannot take the whole square root of " + n, line)
+        var left = n
+        var root = 0L
+        var bit = 1L shl 62
+        while (bit > n) bit = bit shr 2
+        while (bit != 0L) {
+            if (left >= root + bit) { left -= root + bit; root = (root shr 1) + bit } else root = root shr 1
+            bit = bit shr 2
+        }
+        return root
+    }
     fun b_math_exp(args: Array<Any?>, line: Int): Any? = Math.exp(oneNumber("exp", args, line))
 
     fun b_math_log(args: Array<Any?>, line: Int): Any? = Math.log(aboveZero("log", args, line))
@@ -3019,6 +3033,7 @@ object Z {
         BUILTINS["math.atan2"] = ::b_math_atan2
         BUILTINS["math.exp"] = ::b_math_exp
         BUILTINS["math.finite"] = ::b_math_finite
+        BUILTINS["math.isqrt"] = ::b_math_isqrt
         BUILTINS["math.log"] = ::b_math_log
         BUILTINS["math.log2"] = ::b_math_log2
         BUILTINS["math.log10"] = ::b_math_log10

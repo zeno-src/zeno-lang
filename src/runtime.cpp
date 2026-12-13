@@ -2805,6 +2805,19 @@ V b_math_atan2(const Args& args, int line) {
 }
 
 V b_math_finite(const Args& args, int line) { return B(std::isfinite(oneNumber("finite", args, line))); }
+V b_math_isqrt(const Args& args, int line) {
+    arity("isqrt", args, 1, 1, line);
+    if (args[0].t != V::INT) wrongType("isqrt", "an int", args[0], line);
+    int64_t n = args[0].i;
+    if (n < 0) raiseError("ValueError", "cannot take the whole square root of " + std::to_string(n), line);
+    int64_t left = n, root = 0, bit = int64_t(1) << 62;
+    while (bit > n) bit >>= 2;
+    while (bit != 0) {
+        if (left >= root + bit) { left -= root + bit; root = (root >> 1) + bit; } else root >>= 1;
+        bit >>= 2;
+    }
+    return I(root);
+}
 V b_math_exp(const Args& args, int line) { return F(std::exp(oneNumber("exp", args, line))); }
 
 V b_math_log(const Args& args, int line) { return F(std::log(aboveZero("log", args, line))); }
@@ -3381,7 +3394,7 @@ const std::unordered_map<string, BuiltinBody>& builtins() {
             {"math.sqrt", b_math_sqrt}, {"math.floor", b_math_floor}, {"math.ceil", b_math_ceil},
             {"math.round", b_math_round}, {"math.sin", b_math_sin}, {"math.cos", b_math_cos}, {"math.tan", b_math_tan},
             {"math.asin", b_math_asin}, {"math.acos", b_math_acos}, {"math.atan", b_math_atan}, {"math.atan2", b_math_atan2},
-            {"math.exp", b_math_exp}, {"math.finite", b_math_finite}, {"math.log", b_math_log}, {"math.log2", b_math_log2}, {"math.log10", b_math_log10},
+            {"math.exp", b_math_exp}, {"math.finite", b_math_finite}, {"math.isqrt", b_math_isqrt}, {"math.log", b_math_log}, {"math.log2", b_math_log2}, {"math.log10", b_math_log10},
             {"time.sleep", b_time_sleep}, {"time.now", b_time_now},
             {"files.read", b_files_read}, {"files.write", b_files_write}, {"files.read_bytes", b_files_read_bytes}, {"files.write_bytes", b_files_write_bytes}, {"files.append", b_files_append},
             {"files.exists", b_files_exists}, {"files.remove", b_files_remove}, {"files.list", b_files_list}, {"files.make_folder", b_files_make_folder},

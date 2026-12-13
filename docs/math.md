@@ -58,6 +58,19 @@ and `round`). The decisions are 6.21 to 6.28 in
 | `math.exp(x)` | a number | `float` |
 | `math.log(x)`, `math.log2(x)`, `math.log10(x)` | a number above 0 | `float` |
 | `math.finite(x)` | a number | `bool`: false for infinity, minus infinity and NaN, true for every other float and every whole number (from 0.42) |
+| `math.isqrt(n)` | an int or a sized number, 0 or more | `int`: the largest whose square is not above `n`, exact for every int, with no float in it (from 0.43) |
+
+`math.isqrt(99)` is 9 and `math.isqrt(9223372036854775807)` is
+3037000499: worked out bit by bit, so it is the same on a chip with no
+float unit, where `int(math.sqrt(n))` would go through a double and
+the C library's root. Below 0 it stops as `math.sqrt` does:
+`cannot take the whole square root of -1`. A u64 is not taken, as
+`math.sqrt` does not take one.
+
+`f32(math.sqrt(x))` of an f32 `x` is the root in 32 bits, which is
+the same number as the root in 64 rounded once, for every f32; a C or
+LLVM build takes it with the C library's `sqrtf`, less work on a chip
+with no float unit, and it asks no `raises` ([`f32.md`](f32.md)).
 
 `log` is the natural logarithm, the one with base e, as in C and
 Python. The other two have their base in their name.
@@ -72,6 +85,7 @@ What is not here, and what to write instead (6.21):
 | `degrees(x)`, `radians(x)` | `angle.deg`, `angle.rad` |
 | `round(x, 2)` | `f"{x:.2f}"` |
 | `isfinite(x)`, `math.isfinite(x)` | `math.finite(x)` |
+| `isqrt(n)`, `math.isqrt(n)` (Python) | `math.isqrt(n)` |
 
 ## Angles
 

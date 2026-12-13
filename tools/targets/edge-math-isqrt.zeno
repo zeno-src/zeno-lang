@@ -1,0 +1,46 @@
+# `math.isqrt(n)`: the largest int whose square is not above `n`, exact
+# for every int (decision 104.2).
+import math
+
+var line = ""
+for n in range(0, 26) {
+    line += f"{math.isqrt(n)} "
+}
+print(line)
+var power = 1
+var shown = ""
+for at in range(0, 63) {
+    let root = math.isqrt(power)
+    if root * root > power or (root + 1) * (root + 1) <= power {
+        print(f"wrong at 2 to the {at}")
+    }
+    if at % 9 == 0 {
+        shown += f"{root} "
+    }
+    if at < 62 {
+        power *= 2
+    }
+}
+print(shown)
+print(math.isqrt(power - 1), math.isqrt(power), math.isqrt(power + 1))
+print(math.isqrt(9223372036854775807), math.isqrt(9223372030926249001), math.isqrt(9223372030926249000))
+let byte: u8 = 250
+let word: u16 = 65535
+print(math.isqrt(byte), math.isqrt(word), math.isqrt(int(byte) * 1000))
+var seed = 12345
+var sum = 0
+for at in range(0, 2000) {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let n = seed * seed + seed
+    let root = math.isqrt(n)
+    if root * root > n or (root + 1) * (root + 1) <= n {
+        print(f"wrong for {n}")
+    }
+    sum += root % 1000
+}
+print(sum)
+try {
+    print(math.isqrt(-1))
+} except ValueError as e {
+    print(e.message)
+}

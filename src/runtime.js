@@ -1979,6 +1979,19 @@ const Z = (function () {
       return new Quantity(Math.atan2(y, x), "rad");
     },
     "math.finite"(args, line) { return Number.isFinite(oneNumber("finite", args, line)); },
+    "math.isqrt"(args, line) {
+      arity("isqrt", args, 1, 1, line);
+      if (!isInt(args[0])) wrongType("isqrt", "an int", args[0], line);
+      const n = big(args[0]);
+      if (n < 0n) raise("ValueError", "cannot take the whole square root of " + n, line);
+      let left = n, root = 0n, bit = 1n << 62n;
+      while (bit > n) bit >>= 2n;
+      while (bit !== 0n) {
+        if (left >= root + bit) { left -= root + bit; root = (root >> 1n) + bit; } else root >>= 1n;
+        bit >>= 2n;
+      }
+      return int(root, line);
+    },
     "math.exp"(args, line) { return float(Math.exp(oneNumber("exp", args, line))); },
     "math.log"(args, line) { return float(Math.log(aboveZero("log", args, line))); },
     "math.log2"(args, line) { return float(Math.log2(aboveZero("log2", args, line))); },

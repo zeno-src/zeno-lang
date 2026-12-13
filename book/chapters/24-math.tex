@@ -40,6 +40,8 @@ Written & Takes & Gives \\
 \verb|math.atan2(y, x)| & two numbers & \verb|rad| \\
 \verb|math.exp(x)| & a number & \verb|float| \\
 \verb|math.log(x)|, \verb|log2|, \verb|log10| & a number above 0 & \verb|float| \\
+\verb|math.finite(x)| & a number & \verb|bool| \\
+\verb|math.isqrt(n)| & a whole number, 0 or more & \verb|int| \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -50,6 +52,17 @@ import math
 print(math.sqrt(2.0), math.pi)
 print(math.floor(-1.5), math.ceil(1.2), math.round(2.5), math.round(-2.5))
 print(math.log(math.e), math.log2(8.0), math.log10(1000.0), math.exp(0.0))
+\end{zeno}
+
+\verb|math.finite(x)| is false for infinity, minus infinity and NaN.
+\verb|math.isqrt(n)| is the whole root of a whole number, the largest
+int whose square is not above \verb|n|: exact for every int, and with
+no float in it, so it suits a chip with no float unit.
+
+\begin{zeno}
+import math
+
+print(math.isqrt(99), math.isqrt(100), math.isqrt(9223372036854775807))
 \end{zeno}
 
 \subsection{Rounding}

@@ -2919,6 +2919,28 @@ mod z {
         Ok(V::Bool(one_number("finite", &args, line)?.is_finite()))
     }
 
+    pub fn b_math_isqrt(args: Vec<V>, line: usize) -> R {
+        arity("isqrt", &args, 1, 1, line)?;
+        let V::Int(n) = args[0] else { return wrong_type("isqrt", "an int", &args[0], line) };
+        if n < 0 {
+            return raise_error("ValueError", format!("cannot take the whole square root of {n}"), line);
+        }
+        let (mut left, mut root, mut bit) = (n, 0i64, 1i64 << 62);
+        while bit > n {
+            bit >>= 2;
+        }
+        while bit != 0 {
+            if left >= root + bit {
+                left -= root + bit;
+                root = (root >> 1) + bit;
+            } else {
+                root >>= 1;
+            }
+            bit >>= 2;
+        }
+        Ok(V::Int(root))
+    }
+
     pub fn b_math_exp(args: Vec<V>, line: usize) -> R {
         Ok(V::Float(one_number("exp", &args, line)?.exp()))
     }
@@ -3649,6 +3671,7 @@ mod z {
             "math.atan2" => b_math_atan2,
             "math.exp" => b_math_exp,
             "math.finite" => b_math_finite,
+            "math.isqrt" => b_math_isqrt,
             "math.log" => b_math_log,
             "math.log2" => b_math_log2,
             "math.log10" => b_math_log10,

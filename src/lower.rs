@@ -267,7 +267,7 @@ pub fn module_members(module: &str) -> Option<&'static [&'static str]> {
     Some(match module {
         "math" => &[
             "pi", "e", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp",
-            "log", "log2", "log10", "finite",
+            "log", "log2", "log10", "finite", "isqrt",
         ],
         "time" => &["sleep", "now"],
         "files" => &[

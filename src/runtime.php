@@ -2020,6 +2020,19 @@ final class Z {
         return new ZQuantity(atan2($y, $x), "rad");
     }
     static function b_math_finite(array $args, int $line) { return is_finite(self::oneNumber("finite", $args, $line)); }
+    static function b_math_isqrt(array $args, int $line) {
+        self::arity("isqrt", $args, 1, 1, $line);
+        $n = $args[0];
+        if (!is_int($n)) self::wrongType("isqrt", "an int", $n, $line);
+        if ($n < 0) self::raise_("ValueError", "cannot take the whole square root of " . $n, $line);
+        $left = $n; $root = 0; $bit = 1 << 62;
+        while ($bit > $n) $bit >>= 2;
+        while ($bit != 0) {
+            if ($left >= $root + $bit) { $left -= $root + $bit; $root = ($root >> 1) + $bit; } else $root >>= 1;
+            $bit >>= 2;
+        }
+        return $root;
+    }
     static function b_math_exp(array $args, int $line) { return exp(self::oneNumber("exp", $args, $line)); }
     static function b_math_log(array $args, int $line) { return log(self::aboveZero("log", $args, $line)); }
     static function b_math_log2(array $args, int $line) { return log(self::aboveZero("log2", $args, $line), 2); }

@@ -913,6 +913,10 @@ test "a list of lists written out" {
                 "ZENO_EXPONENT" => "test \"a power of ten\" {\n    let x = 12.5\n    assert f\"{x:.5e}\" == \"1.25000e+01\"\n    \
                                     assert f\"{2.5:.0E}\" == \"2E+00\" and f\"{-1.5 V:.1e}\" == \"-1.5e+00 V\"\n    \
                                     assert f\"{5e-324:.2e}\" == \"4.94e-324\" and f\"{9.9996:.3e}\" == \"1.000e+01\"\n}\n".to_string(),
+                "ZENO_ISQRT" => "import math\ntest \"a whole root\" {\n    assert math.isqrt(0) == 0 and math.isqrt(99) == 9 and math.isqrt(100) == 10\n    \
+                                 assert math.isqrt(9223372036854775807) == 3037000499\n}\n".to_string(),
+                "ZENO_SQRTF" => "import math\ntest \"a root in 32 bits\" {\n    let x: f32 = 2.0\n    let r: f32 = 1.4142135\n    \
+                                 assert f32(math.sqrt(x)) == r and f32(math.sqrt(x * x)) == x\n}\n".to_string(),
                 "ZENO_PLUS" => "test \"a sign\" {\n    let n = 42\n    assert f\"{n:+05}\" == \"+0042\" and f\"{-n:+x}\" == \"-2a\"\n    \
                                 assert f\"{12.5:+.1f}\" == \"+12.5\" and f\"{0.5:+8.2f}\" == \"   +0.50\"\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),

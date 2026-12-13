@@ -292,6 +292,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_whole", "declare i64 @zeno_whole(double)"),
     ("zeno_sqrt", "declare double @zeno_sqrt(double, i32 signext, i32 signext)"),
     ("llvm.sqrt.f64", "declare double @llvm.sqrt.f64(double)"),
+    ("llvm.sqrt.f32", "declare float @llvm.sqrt.f32(float)"),
     ("pow", "declare double @pow(double, double)"),
     ("fabs", "declare double @fabs(double)"),
     ("floor", "declare double @floor(double)"),
@@ -324,6 +325,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_repr_str", "declare ptr @zeno_repr_str(ptr)"),
     ("zeno_fixed", "declare ptr @zeno_fixed(double, i32 signext)"),
     ("zeno_exponent", "declare ptr @zeno_exponent(double, i32 signext, i8 signext)"),
+    ("zeno_isqrt", "declare i64 @zeno_isqrt(i64, i32 signext, i32 signext)"),
     ("zeno_plus", "declare ptr @zeno_plus(ptr, i32 signext, i8 signext, i1 zeroext)"),
     ("zeno_fixed_quantity", "declare ptr @zeno_fixed_quantity(double, i32 signext, ptr)"),
     ("zeno_radix", "declare ptr @zeno_radix(i64, i8 signext)"),
@@ -668,6 +670,28 @@ refuse:
 root:
   %result = call double @llvm.sqrt.f64(double %x)
   ret double %result
+}
+",
+    ),
+    (
+        "zeno.sqrtf",
+        "; `f32(math.sqrt(x))` of an f32: the root in 32 bits, the double root
+; rounded once. Below zero the runtime's `zeno_sqrt` says what
+; `math.sqrt` says (decision 104.3).
+define internal float @zeno.sqrtf(float %x, i32 %line, i32 %col) {
+entry:
+  %below = fcmp olt float %x, 0.0
+  br i1 %below, label %refuse, label %root
+
+refuse:
+  %wide = fpext float %x to double
+  %never = call double @zeno_sqrt(double %wide, i32 %line, i32 %col)
+  %back = fptrunc double %never to float
+  ret float %back
+
+root:
+  %result = call float @llvm.sqrt.f32(float %x)
+  ret float %result
 }
 ",
     ),
@@ -1858,6 +1882,15 @@ fn named(sigil: char, prefix: &str, name: &str) -> String {
 /// A float as IR writes one. IR wants a decimal point in it, and has no
 /// spelling for infinity, so anything unusual is written as the 64 bits
 /// that make up the float.
+/// The double that the code of a value is, when it is a number written
+/// out: as `float_code` writes one, or a number in the program's text.
+fn written_double(code: &str) -> Option<f64> {
+    match code.strip_prefix("0x") {
+        Some(bits) => u64::from_str_radix(bits, 16).ok().map(f64::from_bits),
+        None => code.parse::<f64>().ok(),
+    }
+}
+
 fn float_code(x: f64) -> String {
     if !x.is_finite() {
         return format!("0x{:016X}", x.to_bits());
@@ -2342,6 +2375,9 @@ impl Emitter<'_> {
         if name == "zeno.sqrt" {
             self.used.insert("zeno_sqrt");
             self.used.insert("llvm.sqrt.f64");
+        } else if name == "zeno.sqrtf" {
+            self.used.insert("zeno_sqrt");
+            self.used.insert("llvm.sqrt.f32");
         } else if name.starts_with("zeno.box.keep.") {
             self.used.insert("zeno_alloc");
         } else if let Some(scalar) = name.strip_prefix("zeno.box.take.") {
@@ -3365,6 +3401,17 @@ impl Emitter<'_> {
                     _ => Err(cannot("this table", span)),
                 }
             }
+            StmtKind::Let { name, ty, .. } | StmtKind::Const { name, ty, .. }
+                if self.at_the_top() && self.named_number(ty.as_ref(), span).is_some() =>
+            {
+                // A name for a number known as the program is built is that
+                // number: no global is made, and every use is the constant
+                // itself, as in `emit_c` (104.1).
+                let (code, kind) = self.named_number(ty.as_ref(), span).expect("matched");
+                let variable = Variable { place: Place::Value(code), kind, open: false, owner: false, inner: None };
+                self.scopes.last_mut().expect("a scope").insert(name.clone(), variable);
+                Ok(())
+            }
             StmtKind::Let { name, ty, value, .. } | StmtKind::Const { name, ty, value } => {
                 let mutable = matches!(statement.kind, StmtKind::Let { mutable: true, .. });
                 // A type written beside the name settles what `none` and
@@ -3675,6 +3722,27 @@ impl Emitter<'_> {
     }
 
     /// `let name = val` or `var name = val`.
+    /// The constant and the kind of a statement at the top of the file
+    /// that names a number known as the program is built (104.1), if it
+    /// is one and its type, written beside it, is the number's own.
+    fn named_number(&self, ty: Option<&crate::ast::Type>, span: Span) -> Option<(String, Kind)> {
+        use crate::value::Value;
+        let number = self.types.named_numbers.get(&(span.file(), span.line, span.col))?;
+        let (code, kind) = match number {
+            Value::Int(n) => (n.to_string(), Kind::Int),
+            Value::U64(n) => ((*n as i64).to_string(), Kind::U64),
+            Value::Float(x) if x.is_finite() => (float_code(*x), Kind::Float),
+            Value::F32(x) if x.is_finite() => (float_code(f64::from(*x)), Kind::F32),
+            Value::Bool(b) => (b.to_string(), Kind::Bool),
+            _ => return None,
+        };
+        match ty.map(|ty| self.kind_of_type(ty)) {
+            Some(Some(wanted)) if wanted != kind => None,
+            Some(None) => None,
+            _ => Some((code, kind)),
+        }
+    }
+
     fn declare(&mut self, name: &str, val: Val, mutable: bool, owner: bool, span: Span) -> Result<(), Error> {
         let ty = ir_type(&val.kind, span)?;
         let (place, open) = if self.at_the_top() {
@@ -8292,6 +8360,9 @@ impl Emitter<'_> {
             },
             // Every int is a number: it has been worked out already.
             Kind::Int if name == "finite" => return Ok(Val::new("true".to_string(), Kind::Bool)),
+            Kind::Int if name == "isqrt" => {
+                return Ok(Val::new(self.call("i64", "zeno_isqrt", format!("i64 {}, {}", val.code, at(span))), Kind::Int));
+            }
             Kind::Int | Kind::Float => self.double(&val),
             _ => return Err(wrong()),
         };
@@ -8300,6 +8371,18 @@ impl Emitter<'_> {
             "finite" => {
                 let nothing = self.set(format!("fsub double {x}, {x}"));
                 Val::new(self.set(format!("fcmp oeq double {nothing}, 0.0")), Kind::Bool)
+            }
+            // The root of an f32 that is all of an `f32( )`, in 32 bits
+            // (104.3). An f32 is held as the double it is exactly.
+            "sqrt" if self.types.f32_roots.contains(&(span.file(), span.line, span.col)) => {
+                let narrow = self.set(format!("fptrunc double {x} to float"));
+                let root = if self.fast {
+                    self.uses("llvm.sqrt.f32");
+                    self.set(format!("call float @llvm.sqrt.f32(float {narrow})"))
+                } else {
+                    self.call("float", "zeno.sqrtf", format!("float {narrow}, {}", at(span)))
+                };
+                Val::new(self.set(format!("fpext float {root} to double")), Kind::F32)
             }
             "sqrt" => Val::new(self.call("double", "zeno.sqrt", format!("double {x}, {}", at(span))), Kind::Float),
             // The C library rounds, and the runtime turns the float that
@@ -8590,7 +8673,10 @@ impl Emitter<'_> {
             ("f32", [val]) => match val.kind {
                 Kind::F32 => val.clone(),
                 Kind::Int => Val::new(self.single(val), Kind::F32),
-                Kind::Float if val.code.parse::<f64>().is_ok() || val.code.starts_with("0x") => {
+                // A float written out was checked to fit; a named number
+                // (104.1) is a number written out here too, and is rounded
+                // as one only when it fits, or is not a number at all.
+                Kind::Float if written_double(&val.code).is_some_and(|x| !x.is_finite() || (x as f32).is_finite()) => {
                     Val::new(self.rounded(&val.code), Kind::F32)
                 }
                 Kind::Float => {
@@ -10886,6 +10972,50 @@ pub(crate) mod tests {
              print(abs(-5), abs(-2.5), min(3, 1, 2), max(3, 1, 2), min(2.5, 1.5), max(2.5, 1.5))\n\
              print(int(3.9), int(-3.9), int(\"42\"), float(3), float(\"2.5\"), int(7), int(1e30))\n",
         );
+    }
+
+    #[test]
+    fn a_whole_square_root_matches() {
+        same_as_interpreter("isqrt", "import math\nlet byte: u8 = 250\nvar line = \"\"\nfor n in range(0, 18) {\n    line += f\"{math.isqrt(n)} \"\n}\nprint(line)\n\
+             print(math.isqrt(4611686018427387903), math.isqrt(4611686018427387904), math.isqrt(9223372036854775807), math.isqrt(byte))\n\
+             try {\n    print(math.isqrt(-5))\n} except ValueError as e {\n    print(e.message)\n}\n");
+    }
+
+    #[test]
+    fn a_named_number_is_the_number() {
+        // Decision 104.1.
+        let ir = compile("const samples = 64\nfunction wrap(at: int) -> int {\n    return at % samples\n}\nprint(wrap(130))\n").expect("it compiles");
+        assert!(!ir.contains("@z_samples") && ir.contains("and i64 %arg.at, 63"), "{ir}");
+    }
+
+    #[test]
+    fn the_root_of_an_f32_is_in_32_bits() {
+        // Decision 104.3.
+        let ir = compile("import math\nfunction root(x: f32) -> f32 {\n    return f32(math.sqrt(x))\n}\n\
+             let values: list[f32] = [0.0, 2.0, 0.5, 3.4e38, 1.0e-45, 123456.789, 0.1]\nfor v in values {\n    print(root(v), f32(math.sqrt(v)) == f32(float(math.sqrt(v))))\n}\n\
+             try {\n    print(root(-1.0))\n} except ValueError as e {\n    print(e.message)\n}\n").expect("it compiles");
+        assert!(ir.contains("call float @zeno.sqrtf(float "), "{ir}");
+        same_as_interpreter("f32-root", "import math\nfunction root(x: f32) -> f32 {\n    return f32(math.sqrt(x))\n}\n\
+             let values: list[f32] = [0.0, 2.0, 0.5, 3.4e38, 1.0e-45, 123456.789, 0.1]\nfor v in values {\n    print(root(v), f32(math.sqrt(v)) == f32(float(math.sqrt(v))))\n}\n\
+             try {\n    print(root(-1.0))\n} except ValueError as e {\n    print(e.message)\n}\n");
+    }
+
+    #[test]
+    fn a_sum_for_an_f32_matches() {
+        // Decision 104.4.
+        same_as_interpreter("f32-sums", "import math\nconst full = 32767.0\nlet half = 0.5\nlet scale: f32 = 1.0 / 32767.0\nconst step: f32 = 2.0 * 3.14159265358979 / 64.0\n\
+             let edge: f32 = -(1.0 / 3.0)\nlet by_name: f32 = half / full + 1.0\n\
+             function gain(x: f32) -> f32 {\n    return x * 2.0\n}\nfunction scaled(x: f32) -> f32 {\n    return x * f32(1.0 / full)\n}\n\
+             print(scale, step, edge, by_name, gain(1.0 / 3.0), scaled(16384.0), f32(0.1 + 0.2))\n");
+    }
+
+    #[test]
+    fn a_named_number_matches() {
+        same_as_interpreter("named", "const samples = 64\nlet offset = -3\nconst big = 1 << 40\nlet gain: f32 = 0.25\nlet on = true\nconst tiny: u8 = 7\n\
+             let u: u64 = 4000000000\nlet neg = -9223372036854775807 - 1\nlet third = 1.0 / 3.0\n\
+             function wrap(at: int) -> int {\n    return at % samples + offset\n}\n\
+             function shadow() -> int {\n    let samples = 10\n    return 25 % samples\n}\n\
+             print(wrap(130), big, gain, on, tiny, u, samples * 2, neg, third, tiny + tiny, shadow())\n");
     }
 
     #[test]

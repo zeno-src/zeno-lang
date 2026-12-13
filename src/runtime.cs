@@ -2658,6 +2658,20 @@ static class Z
     }
 
     public static object b_math_finite(object[] args, int line) => double.IsFinite(oneNumber("finite", args, line));
+    public static object b_math_isqrt(object[] args, int line)
+    {
+        arity("isqrt", args, 1, 1, line);
+        if (args[0] is not long n) throw wrongType("isqrt", "an int", args[0], line);
+        if (n < 0) throw raiseError("ValueError", "cannot take the whole square root of " + n, line);
+        long left = n, root = 0, bit = 1L << 62;
+        while (bit > n) bit >>= 2;
+        while (bit != 0)
+        {
+            if (left >= root + bit) { left -= root + bit; root = (root >> 1) + bit; } else root >>= 1;
+            bit >>= 2;
+        }
+        return root;
+    }
     public static object b_math_exp(object[] args, int line) => System.Math.Exp(oneNumber("exp", args, line));
 
     public static object b_math_log(object[] args, int line) => System.Math.Log(aboveZero("log", args, line));
@@ -3279,7 +3293,7 @@ static class Z
             ["math.sqrt"] = b_math_sqrt, ["math.floor"] = b_math_floor, ["math.ceil"] = b_math_ceil,
             ["math.round"] = b_math_round, ["math.sin"] = b_math_sin, ["math.cos"] = b_math_cos, ["math.tan"] = b_math_tan,
             ["math.asin"] = b_math_asin, ["math.acos"] = b_math_acos, ["math.atan"] = b_math_atan, ["math.atan2"] = b_math_atan2,
-            ["math.exp"] = b_math_exp, ["math.finite"] = b_math_finite, ["math.log"] = b_math_log, ["math.log2"] = b_math_log2, ["math.log10"] = b_math_log10,
+            ["math.exp"] = b_math_exp, ["math.finite"] = b_math_finite, ["math.isqrt"] = b_math_isqrt, ["math.log"] = b_math_log, ["math.log2"] = b_math_log2, ["math.log10"] = b_math_log10,
             ["time.sleep"] = b_time_sleep, ["time.now"] = b_time_now,
             ["files.read"] = b_files_read, ["files.write"] = b_files_write, ["files.read_bytes"] = b_files_read_bytes, ["files.write_bytes"] = b_files_write_bytes, ["files.append"] = b_files_append,
             ["files.exists"] = b_files_exists, ["files.remove"] = b_files_remove, ["files.list"] = b_files_list, ["files.make_folder"] = b_files_make_folder,
