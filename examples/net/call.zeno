@@ -164,14 +164,15 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], now: m
     # what it says it has, and the room it says it has from there
     if tcp.ack {
         let has = wrapped(int(tcp.acknowledged) - link.sent)
-        if has > 0 and has <= link.gone {
+        let good = has <= link.gone
+        if has > 0 and good {
             link.sent = wrapped(link.sent + has)
             link.last.cut(0, has)
             link.gone -= has
             link.since = now
             link.tries = 0
         }
-        if has <= link.gone {
+        if good {
             link.window = int(tcp.window)
         }
     }

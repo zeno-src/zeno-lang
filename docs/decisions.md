@@ -27363,8 +27363,11 @@ does not do. Chapter 94 says what the file was; it is left as written.
 - The other side's window is kept to: what does not fit waits in
   `last` and goes with the next acknowledgement that makes room, which
   `arrive` gives as its one frame (data carries the acknowledgement),
-  or at the tick. Into a shut window what waits goes again after a
-  second, a whole segment, as `serve.zeno` does.
+  or at the tick. The window is read from every acknowledgement that
+  is not old, judged before what it acknowledges is let go: the usual
+  one acknowledges all that went, and must still say the window. Into
+  a shut window what waits goes again after a second, a whole segment,
+  as `serve.zeno` does; shut through five tries, the call is given up.
 - Its largest segment is read from its opening answer: 536 where it
   says none, at most 1,460 (`net.largest`, moved out of `serve.zeno`).
   A write and what goes again are cut to it. 1,000 bytes fit under
@@ -27409,8 +27412,9 @@ says the address, no such name, or that the bytes are no answer to the
 question (another number, not an answer, cut short); names the answer
 gives first (an alias) are passed over to the address, and a name that
 is a pointer or ends in one is passed over as such. `frame(...)` and
-`came(frame, my_ip, my_port)` put it in UDP and take it out, from port
-53 only. Its head and a record's fixed part are packed classes.
+`came(frame, my_ip, my_port, names)` put it in UDP and take it out,
+from port 53 of the name server asked only: an answer with the right
+number from anyone else would name the broker for them. Its head and a record's fixed part are packed classes.
 
 ### 102.4 examples/mqtt
 
@@ -27446,15 +27450,22 @@ network behind QEMU's socket network: the DHCP server and the router,
 and a name server and the broker on other networks. Every frame to
 them must go to the router's wire address, and the board must never
 ask the wire who has them. It answers the name first with another
-number, cut short and from another port, then late and twice; its TCP
-acknowledges at once, late and in parts, shuts its window and opens
-it, and passes 2^32 in its own numbers. The readings must come each
+number, cut short, from another port, and from a stranger with the
+right number, then late and twice; its TCP acknowledges at once, late
+and in parts, makes its window small, shuts it and opens it, saying so
+only with its next acknowledgement, and passes 2^32 in its own
+numbers. The readings must come each
 once and in order, never past the window said (a whole segment into a
 shut window after a second is a probe, and is not taken). It needs no
 root. Tried against two builds made wrong on purpose: one that sends
 past the window is caught ("bytes past the broker's window"), and one
 that asks the wire for the name server itself is caught ("the board
-asked the wire who has 192.0.2.53").
+asked the wire who has 192.0.2.53"). The review found two faults it did not:
+a window read only from an acknowledgement of part of what went, which
+the tool hid by saying each change of its window with a bare
+acknowledgement, and an answer taken from any address; it now says a
+change of window only with its next acknowledgement, and a stranger
+answers.
 
 ### 102.6 The pool
 
@@ -27465,7 +27476,7 @@ frame that came), three of 1,024 (`came`, the packet cut from it,
 and the part of `last` it carries (3,968), and a few dozen of 512 and
 less: at most 16,384 bytes, which `tools/board.py` holds the board to
 (`MQTT_POOL_MOST`). Measured: through all of `tools/broker.py`'s
-checks, 9,464 to 10,496; against a broker on this computer by real
+checks, 9,464 to 12,552, and 12,976 with a reading every 20 ms; against a broker on this computer by real
 sockets, a reading every 20 ms, 6,208 from the first readings on; a
 broker that publishes as fast as the window lets it (263,304 setpoints
 in 30 seconds), 7,376.

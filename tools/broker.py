@@ -11,10 +11,12 @@ the wire who has either of them: QEMU's user network cannot show this,
 since everything there is on the board's own network.
 
 The name server first answers with another number, cut short and from
-another port, and the right answer late, twice; then as a name server
+another port, a stranger answers with the right number, and then the
+right answer comes late, twice; then as a name server
 does (an alias, then the address); later not at all. The broker is a TCP
 of this file's own, with its own window and largest segment, that may
-acknowledge late or in parts, shut its window, publish as fast as the
+acknowledge late or in parts, make its window small and shut it with
+no acknowledgement of its own to say so, publish as fast as the
 board's window lets it, send a packet longer than the board's room,
 close, close in the middle of a packet, or say nothing. The lease is
 short, so it is renewed while the board tells; at the end a renewal is
@@ -45,6 +47,7 @@ ROUTER = bytes([10, 0, 2, 1])
 BOARD = bytes([10, 0, 2, 15])
 MASK = bytes([255, 255, 255, 0])
 NAMES = bytes([192, 0, 2, 53])
+STRANGER = bytes([203, 0, 113, 9])  # not the name server
 BROKER = bytes([198, 51, 100, 7])
 NAME = "broker.bench.test"
 LEASE = 40          # seconds: renewed at half, while the board tells
@@ -362,29 +365,31 @@ def run(elf, devices=()):
         names_asked.append((name, now))
         asked = question[12:end + 4]
 
-        def answer(ident=question[:2], port=53, cut=0):
+        def answer(ident=question[:2], port=53, cut=0, source=NAMES, address=BROKER):
             head = ident + (b"\x81\x80" if name == NAME else b"\x81\x83")
             if name == NAME:
                 alias = b"\x02mq\xc0\x13"
                 body = struct.pack("!HHHH", 1, 2, 0, 0) + asked
                 body += b"\xc0\x0c" + struct.pack("!HHIH", 5, 1, 60, len(alias)) + alias
-                body += b"\xc0" + bytes([len(asked) + 12 + 5]) + struct.pack("!HHIH", 1, 1, 60, 4) + BROKER
+                body += b"\xc0" + bytes([len(asked) + 12 + 5]) + struct.pack("!HHIH", 1, 1, 60, 4) + address
             else:
                 body = struct.pack("!HHHH", 1, 0, 0, 0) + asked
             data = head + body
             if cut:
                 data = data[:-cut]
-            send(udp_frame(BOARD_MAC, NAMES, port, BOARD, source_port, data))
+            send(udp_frame(BOARD_MAC, source, port, BOARD, source_port, data))
 
         if mode["names"] == "silent":
             return
         if mode["names"] == "tricky":
-            # another number, cut short, from another port: none of them
-            # an answer; then the right one, late, and again
+            # another number, cut short, from another port, from
+            # another address with the right number: none of them an
+            # answer; then the right one, late, and again
             mode["names"] = "late"
             answer(ident=bytes([question[0] ^ 0x55, question[1]]))
             answer(cut=3)
             answer(port=54)
+            answer(source=STRANGER, address=bytes([203, 0, 113, 99]))
             return
         if mode["names"] == "late":
             mode["names"] = "answer"
@@ -483,7 +488,7 @@ def run(elf, devices=()):
         check("no address and name server by DHCP", go(20, lambda: "I am 10.0.2.15, names by 192.0.2.53" in lines))
         check("the broker's name not asked and answered, through the router", go(15, lambda: f"{NAME} is 198.51.100.7" in lines))
         go(1.5)
-        check("the name taken more than once", lines.count(f"{NAME} is 198.51.100.7") == 1 and len([c for c in calls if c[0] == "open"]) == 1)
+        check("the name taken more than once, or from another than the name server", lines.count(f"{NAME} is 198.51.100.7") == 1 and len([c for c in calls if c[0] == "open"]) == 1 and not any("203.0.113.99" in line for line in lines))
         check("no CONNECT of MQTT 3.1.1, a clean session, keep 10", go(10, lambda: any(c[0] == "connect" for c in calls)) and
               [c for c in calls if c[0] == "connect"][0][1] == b"\x00\x04MQTT\x04\x02\x00\x0a\x00\x07bench-a"[:12])
         check("no `telling`", go(10, lambda: "telling" in lines))
@@ -512,14 +517,14 @@ def run(elf, devices=()):
         check("readings lost or twice with acknowledgements late or in parts", len(readings()) > count + 20 and in_order(count))
         # a window of 100, then a shut one, then open again
         count = len(readings())
+        # (each said only with what the broker acknowledges next, as a
+        # TCP does: the board learns it from an acknowledgement of all
+        # it sent, and of a shut window that opens, from its probe)
         mode["window"] = 100
-        broker["now"].ack()
         go(2)
         mode["window"] = 0
-        broker["now"].ack()
         go(3)
         mode["window"] = 8192
-        broker["now"].ack()
         go(3)
         check("readings lost or twice through a small and a shut window", len(readings()) > count + 25 and in_order(count))
         # the broker publishes as fast as the board's window lets it

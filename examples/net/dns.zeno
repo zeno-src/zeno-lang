@@ -142,8 +142,9 @@ function frame(my_mac: list[u8, 6], my_ip: list[u8, 4], mac: list[u8, 6], to: li
     return net.packet(mac, my_mac, my_ip, to, net.udp_protocol, udp)
 }
 
-# The name server's bytes in a frame that came to `my_port`, or none.
-function came(frame: list[u8], my_ip: list[u8, 4], my_port: u16) -> list[u8] or none {
+# The bytes of the name server at `names` in a frame that came from its
+# port 53 to `my_port`, or none: an answer from anyone else is not one.
+function came(frame: list[u8], my_ip: list[u8, 4], my_port: u16, names: list[u8, 4]) -> list[u8] or none {
     let ethernet = net.Ethernet.from_bytes(frame, at=0)
     let ip = net.Ip.from_bytes(frame, at=net.Ethernet.size)
     if ethernet is none or ip is none {
@@ -151,7 +152,7 @@ function came(frame: list[u8], my_ip: list[u8, 4], my_port: u16) -> list[u8] or 
     }
     let start = net.Ethernet.size + net.Ip.size
     let end = net.Ethernet.size + int(ip.length)
-    if ethernet.kind != net.ip_kind or ip.header_words != 5 or int(ip.protocol) != net.udp_protocol or ip.target != my_ip or end > len(frame) {
+    if ethernet.kind != net.ip_kind or ip.header_words != 5 or int(ip.protocol) != net.udp_protocol or ip.target != my_ip or ip.source != names or end > len(frame) {
         return none
     }
     let udp = net.Udp.from_bytes(frame, at=start)

@@ -287,16 +287,46 @@ test "an answer with an alias before the address" {
     assert dns.answer(bytes, 7).said == dns.Said.no_such_name
 }
 
-test "the name server's bytes come only from its port to the board's" {
+test "the name server's bytes come only from it, from its port to the board's" {
     let asked = dns.frame(my_mac, call_ip, router_mac, router, 40053, "a.bc", 7)
     assert asked is not none
     # the question turned round, as a name server would send it back
     var inside = net.Udp(source=53, target=40053, length=u16(net.Udp.size + 3), checksum=0).bytes()
     inside.extend([1, 2, 3])
     let back = net.packet(my_mac, router_mac, router, call_ip, net.udp_protocol, inside)
-    assert dns.came(back, call_ip, 40053) == [1, 2, 3]
-    assert dns.came(back, call_ip, 40054) is none
+    assert dns.came(back, call_ip, 40053, router) == [1, 2, 3]
+    assert dns.came(back, call_ip, 40054, router) is none
+    # the same from another address: not the name server asked
+    assert dns.came(net.packet(my_mac, router_mac, [203, 0, 113, 9], call_ip, net.udp_protocol, inside), call_ip, 40053, router) is none
     var other = net.Udp(source=54, target=40053, length=u16(net.Udp.size + 3), checksum=0).bytes()
     other.extend([1, 2, 3])
-    assert dns.came(net.packet(my_mac, router_mac, router, call_ip, net.udp_protocol, other), call_ip, 40053) is none
+    assert dns.came(net.packet(my_mac, router_mac, router, call_ip, net.udp_protocol, other), call_ip, 40053, router) is none
+}
+
+test "an acknowledgement of all that went says the window from there" {
+    let first = opened(9000, 100, [])
+    assert carried(call.write(my_mac, call_ip, [7] * 300, 30 ms)) == [7] * 100
+    let more = call.arrive(from_far(9001, first + 100, false, false, 1000, [], []), my_mac, call_ip, 40 ms)
+    assert carried(more) == [7] * 200 and numbered(more) == first + 100
+}
+
+test "an acknowledgement of all that went can shut the window" {
+    let first = opened(9000, 4096, [])
+    assert carried(call.write(my_mac, call_ip, [7] * 300, 30 ms)) == [7] * 300
+    call.arrive(from_far(9001, first + 300, false, false, 0, [], []), my_mac, call_ip, 40 ms)
+    assert call.link.window == 0
+    assert call.write(my_mac, call_ip, [8] * 300, 50 ms) is none
+    assert call.link.last == [8] * 300
+}
+
+test "a window shut through five tries gives the call up" {
+    let first = opened(9000, 0, [])
+    call.write(my_mac, call_ip, [7] * 300, 30 ms)
+    # the write is the first try, and four more go a second apart
+    for second in range(1, 5) {
+        assert len(carried(call.tick(my_mac, call_ip, second * 1000 ms + 100 ms))) == 300
+        call.arrive(from_far(9001, first, false, false, 0, [], []), my_mac, call_ip, second * 1000 ms + 200 ms)
+    }
+    assert call.tick(my_mac, call_ip, 5100 ms) is none
+    assert call.link.state == call.State.closed and call.link.failed
 }

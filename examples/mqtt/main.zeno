@@ -112,7 +112,7 @@ while true {
                 }
             }
             if step == Step.name {
-                let bytes = net.dns.came(frame, dhcp.lease.ip, my_port)
+                let bytes = net.dns.came(frame, dhcp.lease.ip, my_port, dhcp.lease.names)
                 if bytes is not none {
                     let answer = net.dns.answer(bytes, question)
                     if answer.said == net.dns.Said.address {
@@ -270,10 +270,14 @@ while true {
             reading += 1
             let text = f"{{\"n\":{reading},\"mv\":{setpoint - 2 + reading % 5}}}".bytes()
             if reading % 10 == 0 and sure == 0 {
-                sure = u16(1 + reading % 60000)
-                sure_reading = reading
-                sure_since = now
-                write(mqtt.publish("bench/a/mv", text, true, false, sure), now)
+                # waits for its PUBACK only once it is written: a reading
+                # that does not fit what waits to be acknowledged is not sent
+                let number = u16(1 + reading % 60000)
+                if write(mqtt.publish("bench/a/mv", text, true, false, number), now) {
+                    sure = number
+                    sure_reading = reading
+                    sure_since = now
+                }
             } else {
                 write(mqtt.publish("bench/a/mv", text, false, false, 0), now)
             }

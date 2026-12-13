@@ -49,7 +49,8 @@ address -> neighbour -> name -> calling -> greeting -> listening -> telling
   record) and reads the answer: an address, no such name, or bytes
   that are no answer to the question (another number, cut short, from
   another port), which are passed over. Names the answer gives first
-  (an alias) are passed over to the address.
+  (an alias) are passed over to the address. Only the name server the
+  lease named is listened to.
 - **calling.** `net.call.start(my_mac, my_ip, to, by, 1883, true, now)`:
   `by` is `net.near(to, ...)`, and `true` says the call stays.
 - **greeting, listening.** CONNECT (a clean session, kept alive every
@@ -59,6 +60,9 @@ address -> neighbour -> name -> calling -> greeting -> listening -> telling
   goes again, marked so (DUP). With nothing heard or said for half the
   keep-alive, a PINGREQ goes; with nothing heard for twice it, the
   board says `the broker is silent` and gives the call up.
+- A packet is written whole or not at all (`net.call.writable()`): a
+  reading that does not fit what waits to be acknowledged is not sent,
+  and the next one tries again.
 
 When the call fails or the broker closes, the board waits and goes
 back to the name. When the name server says nothing five times, it
@@ -76,7 +80,9 @@ asks one question and closes. A call that stays needed more:
 - `write` adds to what waits to be acknowledged (at most 1,000 bytes;
   `writable()` says how many more fit) and sends at once what the
   broker's window and largest segment let; the rest goes with the
-  acknowledgement that makes room. An acknowledgement of a part lets
+  acknowledgement that makes room. Into a shut window what waits goes
+  again after a second, and a window that stays shut through five
+  tries gives the call up, as any step not answered does. An acknowledgement of a part lets
   that part go. A real TCP acknowledges a small segment late, so a
   reading and a PUBACK must be able to go one after the other.
 - The broker's largest segment is read from its opening answer: 536
@@ -124,10 +130,10 @@ so that the most blocks alive at once in each size is known:
 | 512 and less | a few dozen | a reading's text and its packet, the topic, DHCP's and DNS's messages, what is read from a frame |
 
 at most 16 KB (16,384 bytes) of the 32,768. Measured on the board with
-`tools/board.py`'s broker, through all its checks, at most 10,496
-bytes cut; with a broker on this computer, a reading every 20 ms,
-6,208, and a broker that publishes as fast as the window lets it,
-7,376.
+`tools/board.py`'s broker, through all its checks, at most 12,552
+bytes cut, and 12,976 with a reading every 20 ms; with a broker on
+this computer, a reading every 20 ms, 6,208, and a broker that
+publishes as fast as the window lets it, 7,376.
 
 ## On QEMU
 
@@ -138,9 +144,11 @@ by frames: the DHCP server and the router (10.0.2.1), a name server
 (192.0.2.53) and the broker (198.51.100.7), both on other networks.
 Every frame the board sends them must go to the router's wire address,
 and the board must never ask the wire who has them. The name is
-answered after three answers that are none. The readings must come
+answered after four answers that are none, one of them from a stranger
+with the right number. The readings must come
 each once and in order through acknowledgements late and in parts, and
-through windows small and shut, and never past the window said. The
+through windows small and shut that the broker says only with its next
+acknowledgement, and never past the window said. The
 broker sends a setpoint in two pieces, setpoints as fast as the window
 lets, and a packet longer than the room; it closes, closes in the
 middle of a packet, and goes silent; the name server goes silent; a
