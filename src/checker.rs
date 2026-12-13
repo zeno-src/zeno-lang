@@ -12772,13 +12772,13 @@ impl Checker {
         }
     }
 
-    /// The result of calling a built-in method on a str, a list or a dict.
     /// A slice of a place by the built-in `slice` of a list, a fixed list
     /// or a table, already checked (decision 100.4).
     fn builtin_slice(&self, value: &Expr) -> bool {
         ast::lendable_slice(value).is_some() && self.builtin_slices.contains(&(value.span.file(), value.span.line, value.span.col))
     }
 
+    /// The result of calling a built-in method on a str, a list or a dict.
     fn method(&mut self, receiver: &Ty, name: &str, arguments: &[Argument], span: Span) -> Ty {
         let strs = |checker: &mut Checker| {
             for argument in arguments {
