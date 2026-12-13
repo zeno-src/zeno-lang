@@ -104,6 +104,22 @@ same callers then call a build whose page is 8,000 bytes, made in the
 temporary folder, in the same pool. A QEMU with no user network leaves
 it out and says so.
 
+There too the board that tells a broker (examples/mqtt/) runs behind
+QEMU's socket network with all of its network made by
+tools/broker.py: the DHCP server and the router, and a name server and
+an MQTT broker on other networks than the board's, so every frame to
+them must go to the router's wire address and the board must never ask
+the wire who has them (QEMU's user network cannot show a router). The
+name is answered after answers that are none; the readings must come
+each once, in order, through acknowledgements late and in parts and
+windows small and shut, never past the window; setpoints come in
+pieces and as fast as the window lets; a packet longer than the
+board's room is passed over; the broker closes, closes in the middle
+of a packet and goes silent, the name server goes silent, a lease is
+renewed and one is refused, and the board must tell on after each. It
+says how much of the pool was cut, which must be no more than
+docs/mqtt.md argues; as fast as QEMU goes and at the chip's speed.
+
 There too the stack, built with `--stack 16384`: a first life that goes
 deep, `restart()`, and a second life that reads only its own depth
 (`import memory`); then a recursion that reads nothing goes past the
@@ -164,6 +180,7 @@ sys.dont_write_bytecode = True  # no `__pycache__` beside the tools
 import targets  # noqa: E402  (the programs, and how one is run)
 import minimal  # noqa: E402  (which programs a check stops)
 import page_callers  # noqa: E402  (callers of examples/page that make TCP hard)
+import broker  # noqa: E402  (the network of examples/mqtt, by frames)
 from minimal import THE_SYSTEM_STOPS, UNDEFINED  # noqa: E402  (programs with a mistake no build checks)
 
 ZENO = targets.ZENO
@@ -2121,6 +2138,28 @@ def http_check(scratch):
     return None
 
 
+MQTT = targets.REPO / "examples" / "mqtt"
+MQTT_POOL = []              # how much of the pool the board cut, as fast as QEMU goes and at the chip's speed
+MQTT_POOL_MOST = 16 * 1024  # what docs/mqtt.md argues the program ever needs of its pool
+
+
+def mqtt_check(scratch):
+    """examples/mqtt on lm3s6965evb, its whole network made by
+    tools/broker.py by frames: None, or what is wrong."""
+    program = targets.Program("examples/mqtt", MQTT, "main.zeno")
+    binary, said = built(program, scratch / "mqtt", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    for speed, devices in (("as fast as QEMU goes", []), ("at the chip's speed", CHIP_SPEED)):
+        problems, cut, printed = broker.run(binary, devices)
+        if problems:
+            return f"{speed}: " + "; ".join(problems[:5]) + f"; it printed:\n{printed[-2000:]}"
+        if cut is None or cut > MQTT_POOL_MOST:
+            return f"{speed}: the board cut {cut} bytes of its pool, more than the {MQTT_POOL_MOST} docs/mqtt.md argues"
+        MQTT_POOL.append(cut)
+    return None
+
+
 GUARD = targets.REPO / "examples" / "guard"
 # What examples/guard prints in its four lives (decision 88.4), with the
 # reports of its work left out: two begun in order, two by the watchdog.
@@ -2616,6 +2655,18 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the page of examples/page\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/mqtt"):
+        why = mqtt_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the broker: examples/mqtt, behind a router this program is, with the name server and the broker on other networks: "
+                  "an address and a name server by DHCP, the name asked and answered through the router (after answers that are none), MQTT 3.1.1, "
+                  "readings in order through acknowledgements late and in parts and windows small and shut, setpoints in pieces and as fast as the window lets, "
+                  "a packet longer than its room passed over, a close, a close in the middle of a packet, a silent broker, a silent name server, "
+                  "a lease renewed and a lease lost, as fast as QEMU goes and at the chip's speed"
+                  + (f"; {max(MQTT_POOL)} bytes of its pool cut at most (no more than {MQTT_POOL_MOST})" if MQTT_POOL else ""))
+        else:
+            failed_any = True
+            print("\n  FAILED the broker of examples/mqtt\n    " + why.replace("\n", "\n    "))
     version = qemu_version()
     if "lm3s6965evb" in boards and (only is None or only in "examples/fat") and version in LOGGER_LEFT_OUT:
         print(f"lm3s6965evb, the volume: left out on QEMU {version}: {LOGGER_LEFT_OUT[version]}")

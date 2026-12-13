@@ -37,7 +37,9 @@ An answer to an older question, or to another board's, is not taken.
 
 The options are read in a loop, up to where the UDP length says the
 message ends: the kind of message (53), the server (54), the time
-(51), the mask (1) and the router (3).
+(51), the mask (1), the router (3) and, since 0.41, the name server
+(6), the first one where several are given (`lease.names`; it asks for
+it in option 55, decision 102.2).
 
 ```zeno
 while at < end and frame[at] != 255 {
@@ -56,7 +58,7 @@ its addresses are changed where they are, with `put`:
 - It asks again at half the time by broadcast, not by a message to the
   server alone. When the server says nothing, it does not turn to the
   other servers at 7/8 of the time.
-- It reads only the options 1, 3, 51, 53 and 54.
+- It reads only the options 1, 3, 6, 51, 53 and 54.
 - Its UDP has no checksum, which IPv4 allows.
 - A lease of 0xFFFFFFFF seconds means "for ever" in DHCP. Here it is
   asked again after about 68 years.

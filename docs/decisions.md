@@ -27325,3 +27325,158 @@ not finish in the tool's minute (an 8,000-byte page in small pieces
 through a window that shuts, losing a tenth) is still said, and is the
 tool's limit, not the board's.
 
+
+## 102. A board that tells a broker
+
+Part AE, planned in `plan-tell.md` (2026-12-13), version 0.41.0, from
+a trial on 0.40.0: a board that tells a broker its readings over MQTT,
+finds the broker by name, and reaches it through the router. What a supply or an inverter on a
+plant's network does most is neither serve nor ask once: it opens one
+connection to a broker it knows by name, keeps it for days, sends a
+reading several times a second, and hears now and then what to set.
+Nothing of the language was in the way: the program built for the
+board, with no collector, at the first try. These are the examples
+`examples/net`, `examples/dhcp`, `examples/http_get` and the new
+`examples/mqtt`, and `tools/board.py`; nothing in the compiler
+changes.
+
+### 102.1 The caller's side moves into examples/net and learns to stay
+
+`examples/http_get/caller.zeno` becomes `examples/net/call.zeno`
+(`import net.call`), beside `serve.zeno`, which the page and Modbus
+use. A package that `needs http_get` for its call would take
+`http.zeno` and its `main.zeno` with it, and be named for something it
+does not do. Chapter 94 says what the file was; it is left as written.
+
+- `start(my_mac, my_ip, to, by, port, stays, now)`: `by` is the
+  address the wire is asked for (`to`, or the router to it);
+  `stays` says that an open call with nothing to say is not given up.
+  With `stays` false every rule of 0.40 holds.
+- `write` adds to what waits to be acknowledged (`last`, at most 1,000
+  bytes together; `writable()` says how many more it takes, so a
+  program writes a packet whole or not at all) and sends at once what
+  the other side's window and its largest segment let, numbered after
+  what was sent. An acknowledgement of a part lets that part go.
+  A real TCP acknowledges a small segment late (Linux: 40 ms and more),
+  so with one piece at a time a reading and a PUBACK could not go one
+  after the other.
+- The other side's window is kept to: what does not fit waits in
+  `last` and goes with the next acknowledgement that makes room, which
+  `arrive` gives as its one frame (data carries the acknowledgement),
+  or at the tick. Into a shut window what waits goes again after a
+  second, a whole segment, as `serve.zeno` does.
+- Its largest segment is read from its opening answer: 536 where it
+  says none, at most 1,460 (`net.largest`, moved out of `serve.zeno`).
+  A write and what goes again are cut to it. 1,000 bytes fit under
+  every segment size met through QEMU and on Ethernet, but a server
+  that says 536, or says none, is wronged by more.
+- `taken(my_mac, my_ip, count)` cuts the first `count` bytes of `came`;
+  where the room said last was under half and is not now, it gives the
+  acknowledgement that says so.
+- An acknowledgement with no data carries the number of the next byte
+  to send: with one piece at a time that was the first not yet
+  acknowledged, and they were the same.
+- Every sum of sequence numbers wraps at 2^32 (`wanted`, `sent`). The
+  other side's first number can be anywhere: once `wanted` passed 2^32
+  unwrapped, no segment was ever the one wanted again, and the call
+  stalled until it was given up. Old in http_get, and rare there; a
+  call that stays passes it.
+- A segment that begins with bytes this side has and goes on past them
+  has only its new part read, as `serve.zeno` since 101.4: Linux joins
+  small segments when it sends them again, so a setpoint sent again
+  with the next PUBLISH behind it was only acknowledged.
+- The question "who has" and the reading of its answer are written once
+  in `net.zeno` (`who_has`, `has`), and `near(to, my_ip, mask, router)`
+  gives the address to ask for.
+
+http_get's frames are the same: of its eight tests seven pass byte for
+byte, and the eighth said that a second write is refused while the
+first waits, which is no longer so: it now says how many more bytes
+may be written. Its flash grew by about half a kilobyte.
+
+### 102.2 DHCP asks for the name server
+
+Option 6 is in the list asked (55), and the first name server given is
+kept as `lease.names`. The tests' frames change with it.
+
+### 102.3 A name asked of a name server
+
+`examples/net/dns.zeno` (`import net.dns`): `question(name, id)` gives
+the bytes of one question for an A record, or none for a name that
+cannot be asked (a part empty or over 63 bytes, the whole over 253, the
+root alone); one dot at the end is the same name. `answer(bytes, id)`
+says the address, no such name, or that the bytes are no answer to the
+question (another number, not an answer, cut short); names the answer
+gives first (an alias) are passed over to the address, and a name that
+is a pointer or ends in one is passed over as such. `frame(...)` and
+`came(frame, my_ip, my_port)` put it in UDP and take it out, from port
+53 only. Its head and a record's fixed part are packed classes.
+
+### 102.4 examples/mqtt
+
+The trial's program, and two things it did not do:
+
+- A packet whose length says more than the call's room can never be
+  whole there: `mqtt.said` reads the length a packet says before all of
+  it has come, and such a packet is passed over as it comes (a count of
+  bytes still to pass), and said in one line. In the trial it ended in
+  "the broker is silent" twenty seconds later, which was the wrong
+  thing to say.
+- A lease that is no longer held gives the call up, without a word on
+  the wire (the address is no longer the board's), and the program
+  waits for the next lease. A lease being renewed is still held: the
+  trial passed the board's frames on only while it was bound, so at
+  half the lease's time the call heard nothing until the renewal's
+  answer.
+
+`main.zeno` never ends: it is left out by name where every example is
+run (tools/release-check.sh, the tests in vm.rs and repl.rs).
+
+Three things met in the trial and left as they are: `take` is a word,
+so the function is `taken`; `keep // 1 s` and `t % 1 s` are refused
+and `int(keep / 1 s)` is how a time becomes a whole number (the row of
+73.7 stays); a number of two bytes is a packed class of one field
+(`packed class Word high first { value: u16 }`), which is there.
+
+### 102.5 The broker on QEMU, by frames
+
+QEMU's user network puts everything on the board's network, so a
+router cannot be shown there. `tools/broker.py` is the board's whole
+network behind QEMU's socket network: the DHCP server and the router,
+and a name server and the broker on other networks. Every frame to
+them must go to the router's wire address, and the board must never
+ask the wire who has them. It answers the name first with another
+number, cut short and from another port, then late and twice; its TCP
+acknowledges at once, late and in parts, shuts its window and opens
+it, and passes 2^32 in its own numbers. The readings must come each
+once and in order, never past the window said (a whole segment into a
+shut window after a second is a probe, and is not taken). It needs no
+root. Tried against two builds made wrong on purpose: one that sends
+past the window is caught ("bytes past the broker's window"), and one
+that asks the wire for the name server itself is caught ("the board
+asked the wire who has 192.0.2.53").
+
+### 102.6 The pool
+
+Argued by the pool's own block sizes, as 101.5: one of 2,048 (the
+frame that came), three of 1,024 (`came`, the packet cut from it,
+`last`), one in each size from 64 to 2,048 for the frame to send
+(4,032), two in each size from 64 to 1,024 for the segment inside it
+and the part of `last` it carries (3,968), and a few dozen of 512 and
+less: at most 16,384 bytes, which `tools/board.py` holds the board to
+(`MQTT_POOL_MOST`). Measured: through all of `tools/broker.py`'s
+checks, 9,464 to 10,496; against a broker on this computer by real
+sockets, a reading every 20 ms, 6,208 from the first readings on; a
+broker that publishes as fast as the window lets it (263,304 setpoints
+in 30 seconds), 7,376.
+
+### 102.7 Rows kept
+
+- `a // b` and `a % b` between two quantities of one kind (73.7).
+- A sized number read from bytes without a class.
+- MQTT: QoS 2, a will, a name and password, TLS, several subscriptions
+  with wildcards, a session kept.
+- DNS: more than one name server, an answer kept for the time it says,
+  IPv6.
+- More than one call at a time (`call.zeno` has one).
+- A close remembered and not sent again (from AD's review).

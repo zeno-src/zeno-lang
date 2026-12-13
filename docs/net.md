@@ -17,8 +17,10 @@ python3 tools/board.py --only examples/net --board lm3s6965evb    # on QEMU, on 
 | file | what it is |
 |---|---|
 | `mac.zeno` | the chip's Ethernet controller, by its registers: `open`, `receive` and `send` |
-| `net.zeno` | each frame as a packed class (Ethernet, ARP, IP, ICMP, UDP, TCP), the Internet checksum, the check of a TCP segment, `answer` and `beacon` |
+| `net.zeno` | each frame as a packed class (Ethernet, ARP, IP, ICMP, UDP, TCP), the Internet checksum, the check of a TCP segment, `answer` and `beacon`; who has an address on the wire (`who_has`, `has`), the address to ask for to reach another (`near`), and the other side's largest segment (`largest`) |
 | `serve.zeno` | a TCP that waits to be called, on one port, for two callers at once; what a request is and what answers it are given to its `arrive` ([`modbus-tcp.md`](modbus-tcp.md), [`page.md`](page.md)) |
+| `call.zeno` | the caller's side of TCP: one connection that the board opens, through the router where the address is on another network, that may stay ([`http-get.md`](http-get.md), [`mqtt.md`](mqtt.md)) |
+| `dns.zeno` | a name asked of a name server, and its answer read ([`mqtt.md`](mqtt.md)) |
 | `main.zeno` | the firmware: a frame that comes is answered, and the count is said by broadcast |
 | `tests.zeno` | the frames on a computer, written out in hexadecimal |
 
