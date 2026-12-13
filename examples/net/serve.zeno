@@ -273,12 +273,12 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], my_por
         if tcp is none {
             return frames
         }
-        let data_at = start + 4 * int(tcp.header_words)
+        var data_at = start + 4 * int(tcp.header_words)
         if tcp.target != my_port or data_at > end or net.tcp_check(ip.source, ip.target, frame, start, end - start) != 0 {
             return frames
         }
-        let count = end - data_at
-        let theirs = int(tcp.sequence)
+        var count = end - data_at
+        var theirs = int(tcp.sequence)
         let who = known(ip.source, tcp.source)
         if who is none {
             if tcp.reset {
@@ -344,6 +344,15 @@ function arrive(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4], my_por
             }
         }
         let room_before = room_for(who)
+        # A segment that begins with bytes this side has and goes on past
+        # them: the bytes had are passed over, and what is left, its close
+        # too, is taken as if it had come alone.
+        let had = wrapped(callers[who].wanted - theirs)
+        if had > 0 and had < 0x4000_0000 and (had < count or (had == count and tcp.fin)) {
+            data_at += had
+            count -= had
+            theirs = callers[who].wanted
+        }
         if theirs != callers[who].wanted {
             # Bytes past the next one wanted come after what did not fit
             # the room this side said, and are the caller's to send

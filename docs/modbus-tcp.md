@@ -75,6 +75,11 @@ sends: until 0.40 every request that came was answered at once and
 every answer kept, and two masters that each sent a segment of 121
 reads filled the memory pool and stopped the board.
 
+A segment that begins with bytes the board already has and goes on past
+them, as a master sends one again whole, has only its new part read:
+the request behind the one sent again, or the close that came with the
+requests before it.
+
 `callers` is a `let` at the top of `serve.zeno`, so with no collector a
 function changes the lists in it where they are and gives none of them
 a new one. `extend` adds to the field of an item of it, and `cut` takes

@@ -27258,6 +27258,17 @@ forgotten at once and the answer kept was dropped. With `closes`
 (the page) the board closes with its first answer, as before, and what
 waits after it is not read.
 
+A caller that keeps its segments whole sends one again from its first
+byte: a close not yet acknowledged comes again with the requests before
+it. So a segment that begins with bytes the board has and goes on past
+them has those bytes passed over, and what is left, its close too, is
+taken as if it had come alone (RFC 9293, 3.10.7.4: only a segment's new
+part is processed). A segment with nothing new is a repeat, as before.
+Without this the close was never taken and the place stayed held. The
+same was old for data: a request sent again whole after a byte of it
+was taken, or sent again with the next request behind it, never had
+its new bytes taken.
+
 ### 101.5 The pool, argued again
 
 With the page out of the pool (101.1), one answer kept (101.2) and

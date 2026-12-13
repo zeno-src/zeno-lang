@@ -237,3 +237,61 @@ test "room that comes back while the master's window is shut is said" {
     assert arrived(from_master(port, 7001 + 36, first + 13, false, false, 0, [])) == 1
     assert len(got) == 0 and window_said == 1024 - 12
 }
+
+test "a close that comes with requests and is sent again whole is taken" {
+    let port = u16(40403)
+    assert arrived(from_master(port, 9000, 0, true, false, 64000, [])) == 1
+    let first = board_next
+    let asks = reads(3)
+    got.clear()
+    assert arrived(from_master(port, 9001, first, false, true, 64000, asks)) == 1
+    assert len(got) == 13 and acknowledged_said == 9001 + 36
+    # a master that keeps its segments whole sends the requests and its
+    # close again from the first byte: only the new part, the close, is
+    # read, and it waits behind the requests not yet answered
+    got.clear()
+    assert arrived(from_master(port, 9001, first + 13, false, true, 64000, asks)) == 1
+    assert len(got) == 13 and int(got[1]) == 1 and acknowledged_said == 9001 + 36
+    got.clear()
+    arrived(from_master(port, 9001, first + 26, false, true, 64000, asks))
+    assert len(got) == 13 and int(got[1]) == 2 and acknowledged_said == 9001 + 37
+    # the last answer and the board's close taken: forgotten
+    arrived(from_master(port, 9001 + 37, first + 40, false, false, 64000, []))
+    assert net.serve.known(master_ip, port) is none
+}
+
+test "a request sent again whole after a byte of it was taken is answered" {
+    let port = u16(40404)
+    assert arrived(from_master(port, 11000, 0, true, false, 64000, [])) == 1
+    let first = board_next
+    let ask = reads(1)
+    got.clear()
+    assert arrived(from_master(port, 11001, first, false, false, 64000, ask.slice(0, 1))) == 1
+    assert len(got) == 0 and acknowledged_said == 11002
+    got.clear()
+    assert arrived(from_master(port, 11001, first, false, false, 64000, ask)) == 1
+    assert len(got) == 13 and acknowledged_said == 11001 + 12
+    # the answer taken, the master closes: closed back, and forgotten
+    arrived(from_master(port, 11001 + 12, first + 13, false, true, 64000, []))
+    assert net.serve.known(master_ip, port) is none
+}
+
+test "a request sent again with the next one behind it has the next one taken" {
+    let port = u16(40405)
+    assert arrived(from_master(port, 13000, 0, true, false, 64000, [])) == 1
+    let first = board_next
+    let asks = reads(2)
+    got.clear()
+    assert arrived(from_master(port, 13001, first, false, false, 64000, asks.slice(0, 12))) == 1
+    assert len(got) == 13 and int(got[1]) == 0 and acknowledged_said == 13001 + 12
+    # the first again, the second behind it: the second is taken and
+    # waits for the first answer
+    got.clear()
+    assert arrived(from_master(port, 13001, first, false, false, 64000, asks)) == 1
+    assert len(got) == 0 and acknowledged_said == 13001 + 24
+    got.clear()
+    assert arrived(from_master(port, 13001 + 24, first + 13, false, false, 64000, [])) == 1
+    assert len(got) == 13 and int(got[1]) == 1
+    arrived(from_master(port, 13001 + 24, first + 26, false, true, 64000, []))
+    assert net.serve.known(master_ip, port) is none
+}
