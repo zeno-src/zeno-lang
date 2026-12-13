@@ -27631,3 +27631,14 @@ rest.
 - `str.join` is `list.join(text)` only.
 - SCPI: `*SRE`, `*STB?` and a service request, `*SAV` and `*RCL`,
   several numbers in one command, `DEF`.
+
+### 103.7 Found on Windows
+
+Trying AF on Windows found two old faults, neither of AF's making. A
+test of `import memory` (99) started the program it had built by its
+name alone, which Windows looks for in the folder the tests run in and
+not in the one the program was started in: it is named with its folder
+now. And a program built with `--target py` asked Python for a thread
+of 512 MB of stack, for deep recursion; Windows gives a thread 256 MB
+at most, so Python refused and the program never began. It asks for
+256 MB where 512 is refused.
