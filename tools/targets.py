@@ -243,7 +243,7 @@ def main():
     # What `zeno run` prints is what every target must print.
     def run_zeno(program):
         status, out, errors = run([str(ZENO), "run", program.file] + program.args, program.folder, program.stdin)
-        return status, out, stopped_by(errors), warned(errors)
+        return status, printed(program, out), stopped_by(errors), warned(errors)
 
     expected = dict(zip((p.name for p in found), pool.map(run_zeno, found)))
 
@@ -284,6 +284,7 @@ def main():
         command = [part.replace("{file}", str(out_dir / file)).replace("{dir}", str(out_dir))
                    for part in spec["run"]]
         status, out, errors = run(command + program.args, program.folder, program.stdin)
+        out = printed(program, out)
         ended, want, stopped, warnings = expected[program.name]
         ok = ended == 0
         same = status == ended and out == want and same_warnings(warnings, warned(errors))
