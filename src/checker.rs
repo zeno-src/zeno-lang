@@ -4878,6 +4878,25 @@ impl Checker {
         }
     }
 
+    /// `T.size`, `T.from_bytes` or `T.from_number` in a generic: a
+    /// mistake of its own, said once, for every type `T` may be.
+    fn asked_of_a_type_parameter(&mut self, object: &Expr, name: &str, env: &Env, span: Span) -> Option<Ty> {
+        // `T.size` in a generic function: its copy for a packed class
+        // would say the class has no `size`, which it has.
+        let ExprKind::Name(written) = &object.kind else { return None };
+        if !matches!(name, "size" | "from_bytes" | "from_number") {
+            return None;
+        }
+        env.get(written).filter(|variable| self.type_params.contains(&variable.id))?;
+        Some(self.error(
+            format!(
+                "a generic function cannot ask its type `{written}` for `size`, `from_bytes` or `from_number` yet: \
+                 give the function the number, or the made function, as a parameter"
+            ),
+            span,
+        ))
+    }
+
     /// A parameter looks at what it is given. If the value has one
     /// owner, the caller goes on owning it, and the parameter's type is
     /// a look at it. `take` is the word for a parameter that takes the
@@ -10903,6 +10922,9 @@ impl Checker {
                         if name == crate::modules::HERE {
                             self.note_scope(env);
                         }
+                        if let Some(ty) = self.asked_of_a_type_parameter(receiver, name, env, callee.span) {
+                            return ty;
+                        }
                         let looked = self.owned.looking.len();
                         let (object, length, table) = self.look_kept(receiver, env);
                         if matches!(name.as_str(), "from_bytes" | "set_bytes") {
@@ -11246,6 +11268,9 @@ impl Checker {
             ExprKind::Field { object, name, at } => {
                 if name == crate::modules::HERE {
                     self.note_scope(env);
+                }
+                if let Some(ty) = self.asked_of_a_type_parameter(object, name, env, span) {
+                    return ty;
                 }
                 if let Some(ty) = self.method_value(expr, object, name, *at, env) {
                     return ty;
@@ -18614,7 +18639,7 @@ try {
         ok("let a: list[int or none] = [none]\nlet b = [1] + a\nvar c = []\nc += [1]\nlet d = [1, \"x\"] + [2]\nprint(b, c, d)");
         assert_eq!(
             error("import radio"),
-            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory` and `hash`"
+            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date` and `keep`"
         );
         assert_eq!(error("from math import nope"), "module `math` has no `nope`");
         // A name of the part of `math` that is written in Zeno, which
@@ -18873,6 +18898,21 @@ try {
             "`Node` needs a copy of itself for a bigger type every time, and that never ends. \
              It got as far as `Node[list[list[list[list[list[list[list[list[list[list[list[...`"
         );
+    }
+
+    #[test]
+    fn a_generic_cannot_ask_its_type_for_what_a_packed_class_or_an_enum_has() {
+        // Its copy for a packed class used to say "the type Rec has no
+        // field or method `size`", which Rec has.
+        let rec = "packed class Rec low first {\n a: u16\n}\nenum Kind {\n A = 1\n}\n";
+        let wanted = "a generic function cannot ask its type `T` for `size`, `from_bytes` or `from_number` yet: \
+                      give the function the number, or the made function, as a parameter";
+        for asked in ["T.size", "T.from_bytes([1, 2])", "T.from_number(1)"] {
+            let source = format!("{rec}function f[T](x: T) -> int {{\n let y = {asked}\n return 1\n}}\nprint(f(Rec(1)), f(Kind.A))\n");
+            assert_eq!(check(&source, false), vec![wanted.to_string()], "{asked}");
+        }
+        // A packed class's own name still has them.
+        ok(&format!("{rec}print(Rec.size, Rec.from_bytes([1, 2]))"));
     }
 
     #[test]

@@ -28486,3 +28486,140 @@ fixed length, as it does inside a table (107.3). It does now.
   where another list is wanted").
 - The JavaScript converter keeps a template literal with a ternary
   inside it, as it keeps one with other code.
+
+## 109. The date, and settings that outlast a cut
+
+Part AL, planned in `plan-dates.md` (2026-12-14), version 0.48.0.
+Written from trial programs on the LM3S6965 under QEMU: a clock that
+names the day from a DS1338, and a supply that keeps its settings in
+the board's storage. Each needed sums of days, and a save that a power
+cut cannot spoil, written by hand. No change to the language: two
+modules written in Zeno, two examples, three pages.
+
+### 109.1 `import date`
+
+`library/date.zeno`, a part all in Zeno (33): `date.Stamp(year, month,
+day, hour, minute, second)`, all but the year with a default, and its
+methods `real`, `days`, `seconds`, `weekday`, `day_name`, `text`;
+`date.from_seconds`, `date.read`, `date.leap`, `date.days_in`.
+
+- Seconds from 1970-01-01 00:00:00, 86,400 a day, no leap seconds, no
+  zone: what Unix, ext4 and most messages count. An
+  `int`, so the years 1 to 9999 are one count.
+- Days by the sums of the proleptic Gregorian calendar with the year
+  taken to begin in March, in whole numbers, `//` and `%` (which floor
+  in every engine and target): no float, no table of years, no loop.
+  The months' lengths are a `table[u8]` (83), in flash on a board.
+- Nothing raises. What is past its place is carried (`timegm`, a
+  spreadsheet): adding to a date is a sum of seconds, or a month more.
+  `real()` says whether a stamp is a calendar's and a clock's; `text()`
+  writes the numbers as they are, and the page says to ask `real()` of
+  what came from outside.
+- `date.read` takes exactly four shapes, the ones ISO 8601 and RFC 3339
+  share ("2026-12-14 08:15:02", with `T`, with `Z`, the day alone), and
+  only real stamps. Other shapes and zones are rows.
+- Methods, as `order.Heap` has them: `stamp.text()` reads as what it
+  is; functions of the module would need `date.text(stamp)` each time.
+- `day_name()` is a chain of values chosen by a test (108), not a list
+  at the top of the file: a list there would be made when the module is
+  imported, in every program that imports it. So `import date` alone
+  adds nothing to a board's flash (the same 1,056 bytes of text as no
+  import, on the lm3s), and what is not called is left out (33).
+
+### 109.2 `import keep`
+
+`library/keep.zeno`: `keep.room(size)`, `keep.load(memory, size)`,
+`keep.save(memory, record) -> bool`, `keep.turn(memory, size)`, each
+with `at = 0`.
+
+- Two places, one after the other, each a head (turn `u32`, CRC-32
+  `u32`, low byte first) and the record. A save writes the place that
+  does not hold the newest good record, with the next turn, so a cut at
+  any byte leaves the old record or the new. A load takes the good
+  place with the later turn; turns go round, and the later is the one
+  less than half the circle ahead.
+- The CRC-32 is `hash.crc32` of the record's size and turn (eight bytes)
+  and then the record. The ruling said the turn and the record; the
+  size was added because four bytes of 255 have the CRC-32 0xFFFFFFFF,
+  so a storage never written, read as a record of no bytes, would have
+  been a good place of turn 0xFFFFFFFF; with the size in it no storage
+  of 255s or of zeros is good for any size, and a record of another size
+  is never taken for this one.
+- Over bytes, so no generic is needed: a packed class's `bytes()`, a
+  text's, a JSON's. `at` lets one storage keep records side by side.
+- `save` reads its place back and gives whether it is good: a false is
+  a storage that did not take the bytes; the old record is still there.
+- A storage too small stops with the storage's own `IndexError`, at the
+  line of `keep.zeno` that read past its end (the row of 59.6).
+- On the lm3s, `keep` with `save`, `load` and `turn` adds 3.5 KB of
+  flash to a program that already uses the storage, the CRC's table of
+  16 words with it.
+
+### 109.3 A part of the library imports another
+
+`keep` is the first part that needs another part. A part may now
+import a part that is all written in Zeno and listed before it in
+`library.rs` (`keep` imports `hash`); the loader reads the list from
+its end, so a part asked for by a part is read after it and joined
+before it. What the program reaches is followed through both, so a
+program that uses `keep` gets `hash.crc32` and none of SHA-256.
+`the_parts_are_what_library_rs_says_they_are` holds the list to it.
+
+### 109.4 The clock chip
+
+`examples/clock_chip/ds1338.zeno` reads the DS1338 by its data sheet:
+`now(bus)` reads eight bytes from 00h, the time and the control byte in
+one transaction, and is none when the chip does not answer, CH (bit 7
+of 00h) is 1, OSF (bit 5 of 07h) is 1, the hours are in 12-hour mode,
+or the digits are no real date (a digit above 9 too). The chip's day of
+the week is never read: the data sheet leaves its count to the program.
+`set(bus, stamp)` takes a real stamp of 2000 to 2099, writes 00h to 06h
+with CH 0, 24-hour mode and `stamp.weekday()`, then the control byte as
+read with OSF 0. On QEMU (`-device ds1338,address=0x68`) `-icount` with
+`-rtc clock=vm` makes the chip's seconds the board's, so board.py holds
+the date and minute QEMU began at, and each read after a set one second
+after the one before, never a read straight after the set. QEMU's model
+keeps no CH and no 12-hour mode: those are tried on the bench, with
+every byte value in every register and every day of 2000 to 2099 set
+and read back.
+
+### 109.5 The settings, and a second life
+
+`examples/saved/` keeps a supply's settings with `keep`. Its tests cut
+a save after every byte, spoil both places, fill the storage with
+zeros and with 255s, give a record of another size, start at turn
+0xFFFFFFFE, and keep two records side by side. board.py "the settings"
+runs it on the lm3s: the first life finds QEMU's zeros (no record),
+saves, restarts; the second loads what the first saved.
+
+### 109.6 Mended with it
+
+In a generic function, `T.size`, `T.from_bytes( )` and
+`T.from_number( )` said, in the copy for a packed class, "the type Rec
+has no field or method `size`", which Rec has. It says now, once: "a
+generic function cannot ask its type `T` for `size`, `from_bytes` or
+`from_number` yet: give the function the number, or the made function,
+as a parameter". The programs refused are the same.
+
+### 109.7 How it was tried
+
+`tools/dates.py` (seed 2026) writes `tools/targets/library-date.zeno`:
+142 counts of seconds, 28 texts and 60 carried stamps, each with what
+Python's `datetime` says, and every day of 1900 to 2199 in a row; every
+engine, build and target runs it and prints "WRONG" where it differs.
+`tools/dates.py --every zeno` holds every day of the years 1 to 9999
+(3,652,059 lines) of a C build to `datetime`; `cargo test` runs every
+day of them in C as well, each its own count, real, its weekday the one
+after the day before's, and its text read back.
+
+### 109.8 Rows kept
+
+- What day it is on a computer: `date.now()`.
+- Time zones and summer time (an offset in seconds is a sum today).
+- A stamp with parts of a second.
+- `date.read` of other shapes (RFC 2822, a zone offset).
+- Names of days and months in other languages; a week number.
+- Wear levelling over more than two places.
+- A keeper that gives the record itself, which wants a generic to ask
+  its type for `from_bytes` (109.6).
+- SNTP for examples/net; an alarm from the chip.

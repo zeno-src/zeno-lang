@@ -20611,6 +20611,35 @@ if volume is not none {
     }
 
     #[test]
+    fn every_day_of_the_years_1_to_9999_is_one_day_after_the_last() {
+        // Too many for the interpreter in a test: the C alone. Each day
+        // is its own count of days, real, the 1st only after a month's
+        // last day, its weekday the one after the last day's, and its
+        // text read back is the same stamp. tools/dates.py --every holds
+        // each one to Python's datetime as well.
+        let source = "import date\n\n\
+            var bad = 0\nvar left = -1\nvar weekday = 0\n\
+            let first = date.Stamp(1).days()\nlet last = date.Stamp(10000).days()\n\
+            for day in range(first, last) {\n\
+            \x20   let stamp = date.from_seconds(day * 86400 + 86399)\n\
+            \x20   let next = if weekday == 7 { 1 } else { weekday + 1 }\n\
+            \x20   let back = date.read(stamp.text())\n\
+            \x20   if stamp.days() != day or not stamp.real() or (stamp.day == 1) != (left <= 0) or (weekday != 0 and stamp.weekday() != next) {\n\
+            \x20       bad += 1\n\
+            \x20   } else if back is none or back.seconds() != day * 86400 + 86399 {\n\
+            \x20       bad += 1\n\
+            \x20   }\n\
+            \x20   left = date.days_in(stamp.year, stamp.month) - stamp.day\n\
+            \x20   weekday = stamp.weekday()\n\
+            }\n\
+            print(last - first, bad, date.from_seconds(first * 86400).text(), date.from_seconds(last * 86400 - 1).text())\n";
+        let c = compile(source).expect("it compiles");
+        let Some((out, err, ok)) = build_and_run("every-day", &c, &["-O2"]) else { return };
+        assert!(ok, "{err}");
+        assert_eq!(out, "3652059 0 0001-01-01 00:00:00 9999-12-31 23:59:59\n");
+    }
+
+    #[test]
     fn the_library_written_in_zeno_is_the_same_in_every_build() {
         // `math.hypot` and its neighbours, and `random`: one file of
         // Zeno each, that every engine and every build runs as it runs
@@ -20623,6 +20652,29 @@ if volume is not none {
         let hash = include_str!("../tools/targets/library-hash.zeno");
         assert!(!interpreted(hash).contains("WRONG"), "{}", interpreted(hash));
         no_collector_as_interpreter("library-hash", hash);
+        // `date`: stamps, texts and carries held to Python's datetime
+        // (tools/dates.py writes the program), and every day of 1900 to
+        // 2199 one after the other.
+        let date = include_str!("../tools/targets/library-date.zeno");
+        assert!(interpreted(date).ends_with(" days: 0 wrong\n"), "{}", interpreted(date));
+        no_collector_as_interpreter("library-date", date);
+        // `keep`, which imports `hash`: saves, a save torn after its
+        // tenth byte, both places spoiled, a record of another size, two
+        // records side by side.
+        no_collector_as_interpreter(
+            "library-keep",
+            "import keep\nfrom board import storage\n\n\
+             let memory = storage(keep.room(4) + keep.room(2))\n\
+             print(keep.load(memory, 4), keep.turn(memory, 4))\n\
+             for n in range(3) {\n    print(keep.save(memory, [u8(n), 1, 2, 3]), keep.load(memory, 4), keep.turn(memory, 4))\n}\n\
+             let before = memory.read(0, keep.room(4))\n\
+             print(keep.save(memory, [9, 9, 9, 9]))\n\
+             var torn = memory.read(0, 10)\ntorn.extend(before.slice(10))\nmemory.write(0, torn)\n\
+             print(keep.load(memory, 4), keep.turn(memory, 4))\n\
+             print(keep.save(memory, [7, 7], at = keep.room(4)), keep.load(memory, 2, at = keep.room(4)), keep.load(memory, 3))\n\
+             memory.write(9, [0])\nmemory.write(21, [0])\n\
+             print(keep.load(memory, 4), keep.turn(memory, 4), keep.load(memory, 2, at = keep.room(4)))\n",
+        );
         // A mistake inside the library stops the program in every
         // build with the same words, and names the library's file.
         same_as_interpreter(

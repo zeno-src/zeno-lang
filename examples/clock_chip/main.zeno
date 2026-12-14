@@ -1,0 +1,31 @@
+# The date and the hour from a DS1338 clock chip on I2C bus 0. The
+# program says what the chip says, sets it to a last second of February,
+# and reads it each second as the month turns.
+#
+#     zeno build --board ../../boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/clock_chip
+import ds1338
+import date
+import time
+from board import i2c
+
+let bus = i2c(0, 100 kHz)
+
+function say(stamp: date.Stamp or none) {
+    if stamp is none {
+        print("the clock does not say")
+    } else {
+        print(stamp.text(), stamp.day_name())
+    }
+}
+
+say(ds1338.now(bus))
+let wanted = date.read("2027-02-28 23:59:58")
+if wanted is not none {
+    print("set", ds1338.set(bus, wanted))
+}
+for beat in range(3) {
+    time.sleep(1 s)
+    say(ds1338.now(bus))
+}
+print("done")

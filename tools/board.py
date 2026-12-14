@@ -180,6 +180,7 @@ This needs `arm-none-eabi-gcc` with its C library (newlib) and
 """
 
 import binascii
+import datetime
 import json
 import os
 import re
@@ -2535,6 +2536,73 @@ def update_check(scratch):
     return None
 
 
+CLOCK_CHIP = targets.REPO / "examples" / "clock_chip"
+
+
+def clock_chip_check(scratch):
+    """examples/clock_chip on lm3s6965evb with QEMU's DS1338, whose clock
+    is the board's own (`-rtc clock=vm` under `-icount`): None, or what
+    is wrong. Held: the date and the minute QEMU was started at, the set
+    taken, and each read after it a second after the one before, from
+    the second set; a seconds read straight after a set is never held."""
+    program = targets.Program("examples/clock_chip", CLOCK_CHIP, "main.zeno")
+    binary, said = built(program, scratch / "clock_chip", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    devices = ["-device", "ds1338,address=0x68,bus=i2c", "-icount", "shift=7,align=off",
+               "-rtc", "base=2026-12-14T08:15:02,clock=vm"]
+    tree = []
+
+    def each_line(ask, count):
+        if count == 0:
+            tree.append(qtree_of(ask))
+
+    _, printed, why = qemu_until(binary, scratch, devices, "done", each_line)
+    where = "\nThe I2C buses in QEMU's tree:\n" + (tree[0] if tree else "(no tree)")
+    if why:
+        return why + "; it printed:\n" + printed + where
+    got = [line for line in printed.strip().split("\n") if line]
+    wrong = "it printed:\n" + printed + where
+    if len(got) != 6 or not got[0].startswith("2026-12-14 08:15:") or not got[0].endswith(" Monday"):
+        return "the first line is not the date and minute QEMU began at; " + wrong
+    if got[1] != "set true" or got[5] != "done":
+        return wrong
+    set_at = datetime.datetime(2027, 2, 28, 23, 59, 58)
+    for count, line in enumerate(got[2:5]):
+        try:
+            read = datetime.datetime.strptime(line, "%Y-%m-%d %H:%M:%S %A")
+        except ValueError:
+            return f"line {count + 3} is no date; " + wrong
+        if line.split()[-1] != read.strftime("%A"):
+            return f"line {count + 3} names another day; " + wrong
+        if read - set_at != datetime.timedelta(seconds=count + 1):
+            return f"line {count + 3} is not {count + 1} s after the second set; " + wrong
+    return None
+
+
+SAVED = targets.REPO / "examples" / "saved"
+
+
+def saved_check(scratch):
+    """examples/saved on lm3s6965evb: None, or what is wrong. Held: the
+    first life finds no settings in the board's storage (QEMU's RAM
+    starts as zeros, which `keep` does not take for a record), saves new
+    ones and restarts; the second life loads what the first saved."""
+    program = targets.Program("examples/saved", SAVED, "main.zeno")
+    binary, said = built(program, scratch / "saved", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    _, printed, why = qemu_until(binary, scratch, [], "done")
+    if why:
+        return why + "; it printed:\n" + printed
+    wanted = ["saves 0: 12000 mV, 8000 mA, soft start true, address 1", "saved true",
+              "saves 1: 13250 mV, 8000 mA, soft start true, address 7", "done"]
+    got = [line for line in printed.strip().split("\n") if line]
+    if got != wanted:
+        return "it should print:\n" + "\n".join(wanted) + "\nit printed:\n" + printed
+    return None
+
+
 def logger_check(scratch):
     """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
     and the display (decision 84.5): None, or what is wrong. Held: 24 lines
@@ -2943,6 +3011,20 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the guard of examples/guard\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/clock_chip"):
+        why = clock_chip_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the clock chip: examples/clock_chip reads QEMU's DS1338, sets it, and reads it a second apart as the month turns")
+        else:
+            failed_any = True
+            print("\n  FAILED the clock chip of examples/clock_chip\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/saved"):
+        why = saved_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the settings: examples/saved finds none, saves its settings with `keep`, starts again, and its second life loads them")
+        else:
+            failed_any = True
+            print("\n  FAILED the settings of examples/saved\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "the flood"):
         why = flood_check(scratch)
         if why is None:

@@ -1,0 +1,47 @@
+# A bench supply's settings, kept in the board's storage with `keep`:
+# a power cut in the middle of a save leaves the settings before it or
+# the ones after it, never a mix of the two.
+import keep
+from board import storage
+
+packed class Settings low first {
+    target_mV: u16
+    limit_mA: u16
+    soft_start: bool
+    spare: u7 = 0
+    address: u8
+}
+
+let memory = storage(keep.room(Settings.size))
+
+# What a new board starts with.
+function first() -> Settings {
+    return Settings(target_mV=12000, limit_mA=8000, soft_start=true, address=1)
+}
+
+# The settings saved last, or the first ones when none were.
+function load() -> Settings {
+    let bytes = keep.load(memory, Settings.size)
+    if bytes is not none {
+        let saved = Settings.from_bytes(bytes)
+        if saved is not none {
+            return saved
+        }
+    }
+    return first()
+}
+
+# True when the settings were saved and read back good.
+function save(now: Settings) -> bool {
+    return keep.save(memory, now.bytes())
+}
+
+# How many saves there have been, 0 on a new board.
+function saves() -> int {
+    let turn = keep.turn(memory, Settings.size)
+    return if turn is none { 0 } else { int(turn) }
+}
+
+function text(now: Settings) -> str {
+    return f"{now.target_mV} mV, {now.limit_mA} mA, soft start {now.soft_start}, address {now.address}"
+}

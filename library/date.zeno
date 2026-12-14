@@ -1,0 +1,181 @@
+# The module `date`: a day and an hour of it, the count of seconds it
+# is, and its text.
+#
+# Seconds are counted from the start of 1970, as Unix, most file
+# systems and most messages count them: whole seconds, no leap seconds,
+# no time zone. A stamp is what a clock on the wall says, wherever the
+# wall is.
+#
+# Nothing in it raises. A stamp whose month, day, hour, minute or
+# second is past its place is carried, as a spreadsheet and C's `timegm`
+# carry it: the 32nd of December is the 1st of January, minute 90 is an
+# hour and a half. `real()` says whether a stamp is a day a calendar
+# shows and an hour a clock shows: ask it of what came from outside.
+#
+# Written in Zeno, in whole numbers and nothing else, so it runs the same
+# way under `zeno run`, in a compiled program, on a board with no float
+# unit, and in every language `zeno build --target` writes. Nothing is
+# made when it is imported: what a program does not call is not in it.
+strict
+
+# The days of each month of a year that is not a leap year.
+private const in_month: table[u8] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+# Does the year have a 29th of February?
+function leap(year: int) -> bool {
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+# How many days the month has. A month past 12 or before 1 is carried
+# into the years: month 14 of 2027 is February of 2028.
+function days_in(year: int, month: int) -> int {
+    let at = (month - 1) % 12
+    let in_year = year + (month - 1) // 12
+    return if at == 1 and leap(in_year) { 29 } else { int(in_month[at]) }
+}
+
+class Stamp {
+    year: int
+    month: int = 1
+    day: int = 1
+    hour: int = 0
+    minute: int = 0
+    second: int = 0
+
+    # Is this a day a calendar shows, in the years 1 to 9999, and an hour
+    # a clock shows?
+    function real(self) -> bool {
+        if self.year < 1 or self.year > 9999 or self.month < 1 or self.month > 12 {
+            return false
+        }
+        if self.day < 1 or self.day > days_in(self.year, self.month) {
+            return false
+        }
+        if self.hour < 0 or self.hour > 23 or self.minute < 0 or self.minute > 59 {
+            return false
+        }
+        return self.second >= 0 and self.second <= 59
+    }
+
+    # Whole days from 1970-01-01 to this day: below 0 before it. What is
+    # past its place is carried.
+    function days(self) -> int {
+        let months = self.month - 1
+        let year = self.year + months // 12
+        let month = months % 12 + 1
+        # The year is taken to begin in March, so that the day a leap
+        # year adds is its last.
+        let y = if month <= 2 { year - 1 } else { year }
+        let era = y // 400
+        let of_era = y - era * 400
+        let m = if month > 2 { month - 3 } else { month + 9 }
+        let of_year = (153 * m + 2) // 5 + self.day - 1
+        let day_of_era = of_era * 365 + of_era // 4 - of_era // 100 + of_year
+        return era * 146097 + day_of_era - 719468
+    }
+
+    # Seconds from the start of 1970 to this stamp: below 0 before it.
+    function seconds(self) -> int {
+        return ((self.days() * 24 + self.hour) * 60 + self.minute) * 60 + self.second
+    }
+
+    # The day of the week, as ISO 8601 counts it: 1 is Monday and 7 is
+    # Sunday. 1970-01-01 was a Thursday.
+    function weekday(self) -> int {
+        return (self.days() + 3) % 7 + 1
+    }
+
+    # "Monday" to "Sunday".
+    function day_name(self) -> str {
+        let day = self.weekday()
+        return if day == 1 {
+            "Monday"
+        } else if day == 2 {
+            "Tuesday"
+        } else if day == 3 {
+            "Wednesday"
+        } else if day == 4 {
+            "Thursday"
+        } else if day == 5 {
+            "Friday"
+        } else if day == 6 {
+            "Saturday"
+        } else {
+            "Sunday"
+        }
+    }
+
+    # "2026-12-14 08:15:02". A stamp that is not real is written with its
+    # numbers as they are.
+    function text(self) -> str {
+        return f"{self.year:04}-{self.month:02}-{self.day:02} {self.hour:02}:{self.minute:02}:{self.second:02}"
+    }
+}
+
+# The stamp `count` seconds from the start of 1970 (before it, when
+# below 0). It is always real for the years 1 to 9999.
+function from_seconds(count: int) -> Stamp {
+    let z = count // 86400 + 719468
+    let in_day = count % 86400
+    let era = z // 146097
+    let day_of_era = z - era * 146097
+    let of_era = (day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096) // 365
+    let of_year = day_of_era - (365 * of_era + of_era // 4 - of_era // 100)
+    let m = (5 * of_year + 2) // 153
+    let day = of_year - (153 * m + 2) // 5 + 1
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let year = of_era + era * 400 + (if month <= 2 { 1 } else { 0 })
+    return Stamp(year, month, day, in_day // 3600, in_day // 60 % 60, in_day % 60)
+}
+
+# The whole number written in digits from `first` up to `last`, or none.
+private function digits(written: str, first: int, last: int) -> int or none {
+    var value = 0
+    for at in range(first, last) {
+        let code = written[at].code()
+        if code < 48 or code > 57 {
+            return none
+        }
+        value = value * 10 + code - 48
+    }
+    return value
+}
+
+# "2026-12-14 08:15:02", "2026-12-14T08:15:02", either with a `Z` after
+# it, or "2026-12-14" alone, as a stamp. Anything else (another shape, a
+# time zone, a day or an hour that is not real) is none.
+function read(written: str) -> Stamp or none {
+    var size = len(written)
+    if size == 20 and written[19] == "Z" {
+        size = 19
+    }
+    if size != 10 and size != 19 {
+        return none
+    }
+    if written[4] != "-" or written[7] != "-" {
+        return none
+    }
+    let year = digits(written, 0, 4)
+    let month = digits(written, 5, 7)
+    let day = digits(written, 8, 10)
+    if year is none or month is none or day is none {
+        return none
+    }
+    var stamp = Stamp(year, month, day)
+    if size == 19 {
+        if (written[10] != " " and written[10] != "T") or written[13] != ":" or written[16] != ":" {
+            return none
+        }
+        let hour = digits(written, 11, 13)
+        let minute = digits(written, 14, 16)
+        let second = digits(written, 17, 19)
+        if hour is none or minute is none or second is none {
+            return none
+        }
+        stamp = Stamp(year, month, day, hour, minute, second)
+    }
+    if stamp.real() {
+        return stamp
+    }
+    return none
+}

@@ -122,6 +122,23 @@ Name & Is \\
 \verb|s.add(bytes)|, \verb|so_far()| & adds bytes; the SHA-256 of all added so far, as often as asked \\
 \verb|hex(bytes)| & the bytes as text, two hex digits a byte \\
 \midrule
+\multicolumn{2}{l}{\texttt{import date}} \\
+\verb|Stamp(year, month, day, ...)| & a day and an hour, and the minute and second; all but the year may be left out \\
+\verb|s.real()| & whether a calendar and a clock show it \\
+\verb|s.seconds()|, \verb|days()| & from the start of 1970: below 0 before it \\
+\verb|s.weekday()|, \verb|day_name()| & 1 for Monday to 7 for Sunday; \verb|"Monday"| to \verb|"Sunday"| \\
+\verb|s.text()| & \verb|"2026-12-14 08:15:02"| \\
+\verb|from_seconds(count)| & the stamp that many seconds from the start of 1970 \\
+\verb|read(text)| & the stamp a text of ISO 8601 writes, or \verb|none| \\
+\verb|leap(year)|, \verb|days_in(year, month)| & whether it has a 29th of February; the days of the month \\
+\midrule
+\multicolumn{2}{l}{\texttt{import keep}} \\
+\verb|room(size)| & the bytes of storage two places of a record take \\
+\verb|save(memory, record)| & saves the bytes so that a cut leaves the old or the new; \verb|true| when good \\
+\verb|load(memory, size)| & the newest good record, or \verb|none| \\
+\verb|turn(memory, size)| & how many saves there have been, or \verb|none| \\
+\verb|at = n| & where the two places begin, for each of them \\
+\midrule
 \multicolumn{2}{l}{\texttt{import time} (\hyperref[ch-units]{\ref*{ch-units}})} \\
 \verb|sleep(t)| & waits; \verb|t| has a unit of time \\
 \verb|now()| & a clock that only goes forward, in \verb|ms| \\

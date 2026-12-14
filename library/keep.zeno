@@ -1,0 +1,114 @@
+# The module `keep`: a record's bytes in a storage, kept so that a power
+# cut in the middle of a save leaves the old record or the new one,
+# never a mix.
+#
+# The record is kept in two places, one after the other, each a head
+# (its turn and a CRC-32) and the record's bytes. A save writes the
+# place that does NOT hold the newest good record, with the next turn,
+# so the newest good one is never touched while it is written. A load
+# takes the good place with the later turn. Good means its CRC-32, of
+# the record's length, the turn and the record, is right.
+#
+# Over bytes, so it takes any record: a packed class's `bytes()`, a
+# text's, a JSON's. `at` says where the two places begin, so that one
+# storage can keep several records side by side; `room(size)` is the
+# bytes the two take. A storage too small stops with the storage's own
+# IndexError.
+#
+# Written in Zeno over `hash.crc32`, so it runs the same way under
+# `zeno run`, with the bench, and on every board with a storage.
+strict
+
+import hash
+
+private packed class Head low first {
+    turn: u32
+    crc: u32
+}
+
+# What the CRC-32 is taken of before the record.
+private packed class Before low first {
+    size: u32
+    turn: u32
+}
+
+# The bytes of storage the two places of a record of `size` bytes take.
+function room(size: int) -> int {
+    return 2 * (Head.size + size)
+}
+
+# The CRC-32 of a record of `size` bytes saved at turn `turn`.
+private function crc_of(size: int, turn: u32, record: list[u8]) -> u32 {
+    let before = Before(size=u32.wrap(size), turn=turn)
+    return hash.crc32(record, hash.crc32(before.bytes()))
+}
+
+# The turn of the good record at place `which` (0 or 1), or none.
+private function turn_at(memory: Storage, size: int, at: int, which: int) -> u32 or none {
+    let whole = Head.size + size
+    let bytes = memory.read(at + which * whole, whole)
+    let head = Head.from_bytes(bytes, at=0)
+    if head is none {
+        return none
+    }
+    if head.crc != crc_of(size, head.turn, bytes.slice(Head.size)) {
+        return none
+    }
+    return head.turn
+}
+
+# The place that holds the newest good record: 0, 1, or -1 for neither.
+private function newest(memory: Storage, size: int, at: int) -> int {
+    let first = turn_at(memory, size, at, 0)
+    let second = turn_at(memory, size, at, 1)
+    if first is none {
+        return if second is none { -1 } else { 1 }
+    }
+    if second is none {
+        return 0
+    }
+    # Turns go round: the later one is less than half the circle ahead.
+    return if u32.wrap(first - second) < 0x80000000 { 0 } else { 1 }
+}
+
+# The newest good turn: how many saves there have been, for a count of
+# wear. None when neither place holds a good record.
+function turn(memory: Storage, size: int, at: int = 0) -> u32 or none {
+    let which = newest(memory, size, at)
+    if which < 0 {
+        return none
+    }
+    return turn_at(memory, size, at, which)
+}
+
+# The bytes of the newest good record of `size` bytes, or none when
+# neither place holds one: a new chip, a storage of zeros, a record of
+# another size.
+function load(memory: Storage, size: int, at: int = 0) -> list[u8] or none {
+    let which = newest(memory, size, at)
+    if which < 0 {
+        return none
+    }
+    return memory.read(at + which * (Head.size + size) + Head.size, size)
+}
+
+# Write `record` to the place that does not hold the newest good
+# record, with the next turn, and read it back: true when what was read
+# is the good record just saved.
+function save(memory: Storage, record: list[u8], at: int = 0) -> bool {
+    let size = len(record)
+    let which = newest(memory, size, at)
+    var next: u32 = 1
+    if which >= 0 {
+        let last = turn_at(memory, size, at, which)
+        if last is not none {
+            next = u32.wrap(last + 1)
+        }
+    }
+    let to = if which == 0 { 1 } else { 0 }
+    var bytes = Head(turn=next, crc=crc_of(size, next, record)).bytes()
+    bytes.extend(record)
+    memory.write(at + to * (Head.size + size), bytes)
+    let back = turn_at(memory, size, at, to)
+    return back is not none and back == next
+}

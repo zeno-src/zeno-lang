@@ -1,0 +1,84 @@
+# A DS1338 clock chip on an I2C bus, read and set as its data sheet
+# says: registers 00h to 06h hold the time, each number in two decimal
+# digits of four bits; 07h is the control byte.
+#
+# The chip's own day of the week is never read: the data sheet leaves
+# its count to the program, and `date` works it out from the day.
+import date
+
+const ADDRESS = 0x68
+
+# Bit 7 of the seconds: the oscillator is halted (CH).
+const HALTED = 0x80
+# Bit 6 of the hours: the hours are counted 1 to 12 (12-hour mode).
+const TWELVE = 0x40
+# Bit 5 of the control byte: the oscillator stopped since the bit was
+# last cleared (OSF), as at the first power or a battery run down.
+const STOPPED = 0x20
+
+# The number written in the two decimal digits of `byte` that `mask`
+# keeps, or none when a digit is above 9.
+function digits(byte: u8, mask: u8) -> int or none {
+    let tens = int(byte & mask) >> 4
+    let ones = int(byte & mask) & 0x0F
+    if tens > 9 or ones > 9 {
+        return none
+    }
+    return tens * 10 + ones
+}
+
+# `number`, 0 to 99, as two decimal digits.
+function written(number: int) -> u8 {
+    return u8(number // 10 * 16 + number % 10)
+}
+
+# The date and hour the chip says, or none: it does not answer, it is
+# halted, its oscillator stopped since it was set, it counts 12 hours,
+# or its digits are no real date.
+function now(bus: I2C) -> date.Stamp or none {
+    let bytes = bus.write_read(ADDRESS, [0], 8)
+    if bytes is none {
+        return none
+    }
+    if (bytes[0] & HALTED) != 0 or (bytes[2] & TWELVE) != 0 or (bytes[7] & STOPPED) != 0 {
+        return none
+    }
+    let second = digits(bytes[0], 0x7F)
+    let minute = digits(bytes[1], 0x7F)
+    let hour = digits(bytes[2], 0x3F)
+    let day = digits(bytes[4], 0x3F)
+    let month = digits(bytes[5], 0x1F)
+    let year = digits(bytes[6], 0xFF)
+    if second is none or minute is none or hour is none or day is none or month is none or year is none {
+        return none
+    }
+    let stamp = date.Stamp(2000 + year, month, day, hour, minute, second)
+    return if stamp.real() { stamp } else { none }
+}
+
+# Sets the chip to `stamp`, a real one of the years 2000 to 2099, and
+# starts it: 24-hour mode, the oscillator running, its stop forgotten.
+# True when the chip took every byte.
+function set(bus: I2C, stamp: date.Stamp) -> bool {
+    if not stamp.real() or stamp.year < 2000 or stamp.year > 2099 {
+        return false
+    }
+    let control = bus.write_read(ADDRESS, [7], 1)
+    if control is none {
+        return false
+    }
+    let time: list[u8] = [
+        0,
+        written(stamp.second),
+        written(stamp.minute),
+        written(stamp.hour),
+        u8(stamp.weekday()),
+        written(stamp.day),
+        written(stamp.month),
+        written(stamp.year - 2000),
+    ]
+    if not bus.write(ADDRESS, time) {
+        return false
+    }
+    return bus.write(ADDRESS, [7, control[0] & ~STOPPED])
+}

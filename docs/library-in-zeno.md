@@ -32,6 +32,8 @@ The decisions are chapter 33 of [`decisions.md`](decisions.md).
 | `library/order.zeno` | `Heap`, `heap`, `place`, `has` (chapter 90, [`order.md`](order.md)) |
 | `library/memory.zeno` | `pool_taken`, `pool_size`, `text_most`, `text_size`, `stack_most`, `stack_size`, over six built-ins only it may call (chapter 99, [`memory-readings.md`](memory-readings.md)) |
 | `library/hash.zeno` | `crc32`, `sha256`, `Sha256`, `sha256_begin`, `hex` (chapter 105, [`hash.md`](hash.md)) |
+| `library/date.zeno` | `Stamp`, `from_seconds`, `read`, `leap`, `days_in` (chapter 109, [`date.md`](date.md)) |
+| `library/keep.zeno` | `room`, `load`, `save`, `turn`, over `hash.crc32` (chapter 109, [`keep.md`](keep.md)) |
 | `src/library.rs` | The list of those files, and their text, kept inside `zeno` |
 | `src/modules.rs` | Reads a part when a program asks, and joins in what the program reaches |
 | `tools/targets/library.zeno` | A program that tries all of both, run by every engine, build and target |
@@ -116,6 +118,12 @@ Part {
 built, so there is nothing to install beside it. `built_in_too` says
 that `math` also has `sqrt` and the rest, which the checker knows:
 a name the part does not declare is left alone for it.
+
+A part imports the built-in part of its own module, a module that
+comes with Zeno and has no part in Zeno (`tasks` imports `time`), or
+a part that is all written in Zeno and listed before it in
+`library.rs`: `keep` imports `hash`. A program that imports `keep`
+gets the functions of `hash` that `keep` reaches, and no more.
 
 ## Only what you use
 

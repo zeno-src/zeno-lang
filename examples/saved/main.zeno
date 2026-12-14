@@ -1,0 +1,19 @@
+# The settings of a bench supply, kept through a restart. The first life
+# finds none, saves new ones and starts the board again; the second
+# finds them.
+#
+#     zeno run main.zeno
+#     zeno build --board ../../boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/saved
+import settings
+from board import restart
+
+var now = settings.load()
+print(f"saves {settings.saves()}: {settings.text(now)}")
+if settings.saves() == 0 {
+    now.target_mV = 13250
+    now.address = 7
+    print("saved", settings.save(now))
+    restart()
+}
+print("done")

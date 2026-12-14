@@ -1,0 +1,133 @@
+# The settings on a computer: the simulated board's storage, written by
+# hand where a test needs a power cut, a worn chip or another record.
+#
+#     zeno test .
+import keep
+import hash
+import settings
+from board import storage
+
+let memory = settings.memory
+let room = keep.room(settings.Settings.size)
+
+# The bytes of one place of a record of `size` bytes: its turn, its
+# CRC-32 (of the size, the turn and the record) and the record, as
+# `keep` writes them.
+function place(size: int, turn: u32, record: list[u8]) -> list[u8] {
+    var before: list[u8] = []
+    for shift in [0, 8, 16, 24] {
+        before.append(u8.wrap(size >> shift))
+    }
+    for shift in [0, 8, 16, 24] {
+        before.append(u8.wrap(int(turn) >> shift))
+    }
+    let crc = hash.crc32(record, hash.crc32(before))
+    var bytes = before.slice(4)
+    for shift in [0, 8, 16, 24] {
+        bytes.append(u8.wrap(int(crc) >> shift))
+    }
+    bytes.extend(record)
+    return bytes
+}
+
+test "a new board has no settings, and starts with the first ones" {
+    memory.erase()
+    assert keep.load(memory, settings.Settings.size) is none
+    assert keep.turn(memory, settings.Settings.size) is none
+    assert settings.saves() == 0
+    assert settings.load().target_mV == 12000
+}
+
+test "each save goes to the other place, and the newest is loaded" {
+    memory.erase()
+    var now = settings.first()
+    for volts in [5000, 5100, 5200, 5300] {
+        now.target_mV = u16(volts)
+        assert settings.save(now)
+        assert settings.load().target_mV == volts
+    }
+    assert settings.saves() == 4
+    # Saves 1 and 3 went to the first place, 2 and 4 to the second.
+    assert memory.read(0, 4) == [3, 0, 0, 0]
+    assert memory.read(room // 2, 4) == [4, 0, 0, 0]
+}
+
+test "power lost after any byte of a save leaves the old settings or the new" {
+    for cut in range(room + 1) {
+        memory.erase()
+        var now = settings.first()
+        now.target_mV = 5000
+        assert settings.save(now)
+        now.target_mV = 6000
+        assert settings.save(now)
+        let before = memory.read(0, room)
+        now.target_mV = 7000
+        assert settings.save(now)
+        let after = memory.read(0, room)
+        # Only the first `cut` bytes of the third save arrived.
+        var torn = after.slice(0, cut)
+        torn.extend(before.slice(cut))
+        memory.write(0, torn)
+        let back = settings.load().target_mV
+        assert back == 6000 or back == 7000, f"cut at {cut}: {back}"
+        if cut >= room // 2 {
+            assert back == 7000, f"cut at {cut}: {back}"
+        }
+        if cut <= 8 {
+            assert back == 6000, f"cut at {cut}: {back}"
+        }
+    }
+}
+
+test "both places bad, all zeros or all 255s: no settings" {
+    memory.erase()
+    var now = settings.first()
+    assert settings.save(now)
+    assert settings.save(now)
+    # A byte of the first record worn: the second place is the newest.
+    memory.write(9, [0x55])
+    assert settings.saves() == 2
+    memory.write(room // 2 + 9, [0x55])
+    assert keep.load(memory, settings.Settings.size) is none
+    assert settings.load().address == 1
+    memory.write(0, [0] * room)
+    assert keep.load(memory, settings.Settings.size) is none
+    memory.write(0, [255] * room)
+    assert keep.load(memory, settings.Settings.size) is none
+}
+
+test "a record of another size is not taken for the settings" {
+    memory.erase()
+    assert keep.save(memory, [1, 2, 3])
+    assert keep.load(memory, 3) == [1, 2, 3]
+    assert keep.load(memory, settings.Settings.size) is none
+}
+
+test "the turn goes round" {
+    memory.erase()
+    let record = settings.first().bytes()
+    memory.write(0, place(len(record), 0xFFFFFFFE, record))
+    memory.write(room // 2, place(len(record), 0xFFFFFFFF, record))
+    assert keep.turn(memory, len(record)) == 0xFFFFFFFF
+    var now = settings.first()
+    for step in range(4) {
+        now.limit_mA = u16(100 + step)
+        assert settings.save(now)
+        assert settings.load().limit_mA == 100 + step, f"step {step}"
+    }
+    assert settings.saves() == 3
+}
+
+test "two records side by side do not touch" {
+    let wide = storage(room + keep.room(2) + 1)
+    wide.erase()
+    let size = settings.Settings.size
+    assert keep.save(wide, settings.first().bytes())
+    assert keep.save(wide, [0xA5, 0x5A], at=room)
+    assert keep.save(wide, [0x11, 0x22], at=room)
+    assert keep.load(wide, size) == settings.first().bytes()
+    assert keep.load(wide, 2, at=room) == [0x11, 0x22]
+    assert keep.turn(wide, size) == 1
+    assert keep.turn(wide, 2, at=room) == 2
+    assert wide.read(room + keep.room(2), 1) == [255]
+}

@@ -94,6 +94,20 @@ pub const PARTS: &[Part] = &[
         names: &["crc32", "Sha256", "sha256_begin", "sha256", "hex"],
         built_in_too: false,
     },
+    Part {
+        module: "date",
+        path: "library/date.zeno",
+        source: include_str!("../library/date.zeno"),
+        names: &["leap", "days_in", "Stamp", "from_seconds", "read"],
+        built_in_too: false,
+    },
+    Part {
+        module: "keep",
+        path: "library/keep.zeno",
+        source: include_str!("../library/keep.zeno"),
+        names: &["room", "turn", "load", "save"],
+        built_in_too: false,
+    },
 ];
 
 /// The part of `module` that is written in Zeno, if it has one.

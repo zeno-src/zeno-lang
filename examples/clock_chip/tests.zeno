@@ -1,0 +1,97 @@
+# The clock chip on a computer: the bench's I2C device is the chip, with
+# its registers set as a test needs them.
+#
+#     zeno test .
+import bench
+import ds1338
+import date
+from board import i2c
+
+let bus = i2c(0, 100 kHz)
+
+function text(stamp: date.Stamp or none) -> str {
+    return if stamp is none { "none" } else { stamp.text() }
+}
+
+test "the chip's digits are read as a date" {
+    bench.reset()
+    bench.i2c_device(0, 0x68, [0x59, 0x59, 0x23, 0x05, 0x28, 0x02, 0x27, 0x00])
+    let stamp = ds1338.now(bus)
+    assert text(stamp) == "2027-02-28 23:59:59"
+    assert stamp is not none
+    # The chip said Friday; the 28th of February 2027 is a Sunday.
+    assert stamp.day_name() == "Sunday"
+    assert date.from_seconds(stamp.seconds() + 1).text() == "2027-03-01 00:00:00"
+}
+
+test "a chip that is not there says none" {
+    bench.reset()
+    assert ds1338.now(bus) is none
+    let wanted = date.Stamp(2026, 12, 14)
+    assert not ds1338.set(bus, wanted)
+}
+
+test "halted, stopped since it was set, or counting 12 hours: none" {
+    bench.reset()
+    bench.i2c_device(0, 0x68, [0x80, 0, 0, 1, 1, 1, 0x26, 0])
+    assert ds1338.now(bus) is none
+    bench.i2c_device(0, 0x68, [0x00, 0, 0, 1, 1, 1, 0x26, 0x20])
+    assert ds1338.now(bus) is none
+    bench.i2c_device(0, 0x68, [0x00, 0, 0x52, 1, 1, 1, 0x26, 0])
+    assert ds1338.now(bus) is none
+    bench.i2c_device(0, 0x68, [0x00, 0, 0x12, 1, 1, 1, 0x26, 0x13])
+    assert text(ds1338.now(bus)) == "2026-01-01 12:00:00"
+}
+
+test "digits that are no date say none, and never raise" {
+    bench.reset()
+    let wrongs: list[list[u8]] = [[0x5A, 0, 0, 1, 1, 1, 0x26, 0], [0, 0x60, 0, 1, 1, 1, 0x26, 0], [0, 0, 0x24, 1, 1, 1, 0x26, 0],
+        [0, 0, 0, 1, 0x31, 0x02, 0x26, 0], [0, 0, 0, 1, 0x29, 0x02, 0x26, 0], [0, 0, 0, 1, 0, 1, 0x26, 0],
+        [0, 0, 0, 1, 1, 0x13, 0x26, 0], [0, 0, 0, 1, 1, 0, 0x26, 0], [0, 0, 0, 1, 1, 1, 0xA0, 0]]
+    for wrong in wrongs {
+        bench.i2c_device(0, 0x68, wrong)
+        assert ds1338.now(bus) is none, f"{wrong}"
+    }
+    for byte in range(256) {
+        bench.i2c_device(0, 0x68, [u8(byte), u8(byte), u8(byte), u8(byte), u8(byte), u8(byte), u8(byte), 0])
+        let stamp = ds1338.now(bus)
+        assert stamp is none or stamp.real()
+    }
+}
+
+test "setting writes the digits, starts the chip and forgets its stop" {
+    bench.reset()
+    bench.i2c_device(0, 0x68, [0x80, 0, 0x45, 0, 0, 0, 0, 0x33])
+    assert ds1338.now(bus) is none
+    let wanted = date.read("2028-02-29 07:08:09")
+    assert wanted is not none
+    assert ds1338.set(bus, wanted)
+    # The 29th of February 2028 is a Tuesday: 2 as the chip counts.
+    assert bench.i2c_registers(0, 0x68) == [0x09, 0x08, 0x07, 0x02, 0x29, 0x02, 0x28, 0x13]
+    assert text(ds1338.now(bus)) == "2028-02-29 07:08:09"
+}
+
+test "only a real stamp of the years 2000 to 2099 is set" {
+    bench.reset()
+    bench.i2c_device(0, 0x68, [0, 0, 0, 1, 1, 1, 0, 0])
+    assert not ds1338.set(bus, date.Stamp(2100, 1, 1))
+    assert not ds1338.set(bus, date.Stamp(1999, 12, 31, 23, 59, 59))
+    assert not ds1338.set(bus, date.Stamp(2026, 2, 30))
+    assert ds1338.set(bus, date.Stamp(2099, 12, 31, 23, 59, 59))
+    assert text(ds1338.now(bus)) == "2099-12-31 23:59:59"
+    assert ds1338.set(bus, date.Stamp(2000))
+    assert text(ds1338.now(bus)) == "2000-01-01 00:00:00"
+}
+
+test "every day of 2000 to 2099 is set and read back" {
+    bench.reset()
+    bench.i2c_device(0, 0x68, [0, 0, 0, 1, 1, 1, 0, 0])
+    let first = date.Stamp(2000).days()
+    for day in range(first, date.Stamp(2100).days()) {
+        let stamp = date.from_seconds(day * 86400 + (day - first) * 7 % 86400)
+        assert ds1338.set(bus, stamp)
+        let back = ds1338.now(bus)
+        assert back is not none and back.seconds() == stamp.seconds(), stamp.text()
+        assert bench.i2c_registers(0, 0x68)[3] == stamp.weekday()
+    }
+}

@@ -246,6 +246,7 @@ struct Unit {
 }
 
 /// `import shapes` (no names) or `from shapes import area, Point`.
+#[derive(Clone)]
 struct Import {
     /// The module as the line writes it.
     module: String,
@@ -262,6 +263,7 @@ impl Loader<'_> {
     fn file(&mut self, module: String, package: usize, path: String, source: String) {
         let number = self.files.len();
         let is_part = self.parts.contains_key(&number);
+        let this = module.clone();
         // The first line of this file, for a mistake that is about the
         // file as a whole.
         let top = Span { line: number * LINES_A_FILE + 1, col: 1 };
@@ -308,11 +310,14 @@ impl Loader<'_> {
             if builtins::comes_with_zeno(&module) && !self.own_module(package, &module) {
                 // A module that comes with Zeno may have a part that is
                 // written in Zeno. It is wanted if this file spells one
-                // of the names of that part. (The part itself imports
-                // the built-in part of its module, and nothing more.)
+                // of the names of that part. A part imports the built-in
+                // part of its own module, or another part that is all
+                // written in Zeno and listed before it (`keep` imports
+                // `hash`), and nothing more.
                 let completing = self.completing;
-                let part = library::part(&module).filter(|part| {
-                    !is_part && (!part.built_in_too || completing || part.spelt_in(&self.files[number].source))
+                let part = library::part(&module).filter(|part| match is_part {
+                    true => !part.built_in_too && module != this,
+                    false => !part.built_in_too || completing || part.spelt_in(&self.files[number].source),
                 });
                 if part.is_some() {
                     let import = Import { module: module.clone(), global: module, names: names.clone(), span: statement.span };
@@ -509,13 +514,17 @@ impl Loader<'_> {
     /// the parts still come first: a part imports nothing of the
     /// program's, and what the program's files do at their top may use it.
     fn library(&mut self) {
-        let wanted = std::mem::take(&mut self.wanted);
+        let mut wanted = std::mem::take(&mut self.wanted);
         if wanted.is_empty() || !self.errors.is_empty() {
             return;
         }
         let mut order = Vec::new();
-        for part in library::PARTS {
+        // From the last part to the first: a part that imports another
+        // one adds it to what is wanted, and the other is listed before
+        // it. In the joined program they come in the list's order.
+        for part in library::PARTS.iter().rev() {
             let Some((_, first)) = wanted.iter().find(|(_, import)| import.module == part.module) else { continue };
+            let first = first.clone();
             if self.files.len() >= MOST_FILES {
                 self.errors.push(Error::new(format!("a program can have {MOST_FILES} files, and this would be one more"), first.span));
                 continue;
@@ -538,8 +547,9 @@ impl Loader<'_> {
             self.parts.insert(number, first.span);
             self.numbers.insert(part.module.to_string(), number);
             self.file(part.module.to_string(), 0, part.path.to_string(), part.source.to_string());
+            wanted.append(&mut self.wanted);
             self.order.retain(|other| *other != number);
-            order.push(number);
+            order.insert(0, number);
         }
         order.append(&mut self.order);
         self.order = order;
@@ -2290,7 +2300,11 @@ mod tests {
                     let module = module.join(".");
                     let own = part.built_in_too && module == part.module;
                     let other = module != part.module && crate::builtins::comes_with_zeno(&module) && crate::library::part(&module).is_none();
-                    assert!((own || other) && names.is_empty(), "{} imports {module:?}", part.path);
+                    // Or a part all in Zeno that is listed before it.
+                    let before = crate::library::PARTS.iter().take_while(|other| other.module != part.module).any(|other| {
+                        other.module == module && !other.built_in_too
+                    });
+                    assert!((own || other || before) && names.is_empty(), "{} imports {module:?}", part.path);
                 }
             }
             // And it is a module that comes with Zeno.
@@ -2473,7 +2487,7 @@ mod tests {
         assert_eq!(
             error("import shapes\nimport drivers.uart\nimport shapes\n"),
             "there is no module `shapes`. `import shapes` reads the file `shapes.zeno`, and there is no such file. \
-             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory` and `hash`"
+             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date` and `keep`"
         );
         assert_eq!(load("import shapes\nimport shapes\nfrom shapes import x\n").program.unwrap_err().len(), 1);
         assert_eq!(
@@ -2486,7 +2500,7 @@ mod tests {
             "`import shapes` goes at the top of the file, not inside a function or a block. \
              Only a module that comes with Zeno, such as `math`, can be imported in here"
         );
-        assert_eq!(error("import maths\n"), "there is no module `maths`. `import maths` reads the file `maths.zeno`, and there is no such file. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory` and `hash`");
+        assert_eq!(error("import maths\n"), "there is no module `maths`. `import maths` reads the file `maths.zeno`, and there is no such file. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date` and `keep`");
         assert_eq!(
             error("import test\n"),
             "`test.zeno` is the file the program starts in, and no file imports that one. \
@@ -2723,7 +2737,7 @@ mod tests {
         assert_eq!(
             needs("import filters\nimport control\n", "==> control.zeno\nlet x = 1\n==> lib/filters.zeno\nimport control\n"),
             "there is no module `control`. `import control` reads the file `lib/control.zeno`, and there is no such file. \
-             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory` and `hash`"
+             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date` and `keep`"
         );
         // A file is one module, and a module is one file.
         assert_eq!(

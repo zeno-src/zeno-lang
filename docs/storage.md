@@ -57,9 +57,10 @@ settings that did not change costs none. `erase()` is writes of 255,
 and the same holds: only the bytes that are not 255 already are
 written.
 
-There is no checksum, no wear levelling, and no promise about power
-lost in the middle of a write. A checksum is a few lines of the
-program; the example has one.
+A storage has no checksum, no wear levelling, and no promise about
+power lost in the middle of a write. The module `keep` adds the first
+and the last: a record saved so that a cut at any byte leaves the old
+one or the new ([`keep.md`](keep.md)).
 
 ## On a computer
 
@@ -166,5 +167,5 @@ example on the lm3s6965 under QEMU.
 
 ## Not yet
 
-More than one area of storage; wear levelling; a promise about power
-lost in the middle of a write.
+More than one area of storage; wear levelling. A promise about power
+lost in the middle of a save is the module `keep` ([`keep.md`](keep.md)).
