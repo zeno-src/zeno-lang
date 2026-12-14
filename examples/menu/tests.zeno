@@ -1,0 +1,51 @@
+# The menu on a computer: the draft against what is kept.
+#
+#     zeno test .
+import menu
+
+test "a change to the draft never reaches what is kept, and cancel throws it away" {
+    let kept = menu.first()
+    var draft = kept.copy()
+    let plan = menu.burn_in()
+    assert menu.change(draft, plan, "target 9000") == "target 9000 mV"
+    assert menu.change(draft, plan, "address 7") == "address 7"
+    assert kept.target_mV == 12000 and kept.address == 1
+    assert draft.target_mV == 9000 and draft.address == 7
+    draft = kept.copy()
+    assert draft.target_mV == 12000 and draft.address == 1
+}
+
+test "a step added to the draft's profile never shows in the kept one" {
+    let profile = menu.burn_in()
+    let plan = profile.copy()
+    let draft = menu.first()
+    assert menu.change(draft, plan, "step soak 9000 30") == "3 steps"
+    plan.steps[0].hold_s = 1
+    plan.name = "long"
+    assert len(profile.steps) == 2 and len(plan.steps) == 3
+    assert profile.steps[0].hold_s == 60 and profile.name == "burn-in"
+    assert menu.shown(plan) == "long: warm 5000 mV 1 s, full 12000 mV 600 s, soak 9000 mV 30 s"
+}
+
+test "what ok saves is loaded when the board starts again" {
+    menu.memory.erase()
+    assert menu.load().target_mV == 12000
+    let draft = menu.load().copy()
+    let plan = menu.burn_in()
+    assert menu.change(draft, plan, "limit 2500") == "limit 2500 mA"
+    let settings = draft.copy()
+    assert settings.bytes() == draft.bytes()
+    assert menu.save(settings)
+    let loaded = menu.load()
+    assert loaded.limit_mA == 2500 and loaded.target_mV == 12000
+}
+
+test "a line it does not take is said back, and changes nothing" {
+    let draft = menu.first()
+    let plan = menu.burn_in()
+    for line in ["limit x", "address 0", "address 248", "target 70000", "step soak 9000", "repeat now", "", "target -1"] {
+        assert menu.change(draft, plan, line) == f"? {line}"
+    }
+    assert menu.text(draft) == "12000 mV 8000 mA address 1"
+    assert len(plan.steps) == 2 and not plan.repeat
+}

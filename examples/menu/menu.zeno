@@ -1,0 +1,119 @@
+# A bench supply's settings menu over a line of text. What a command
+# changes is a draft: a copy of the kept settings and profile, made with
+# `copy()`. `ok` keeps the draft, and saves the settings with `keep`;
+# `cancel` throws it away. Until then nothing reaches what is kept, not
+# even a step added to the draft's profile. main.zeno holds the two.
+import keep
+from board import storage
+
+packed class Settings low first {
+    target_mV: u16
+    limit_mA: u16
+    address: u8
+}
+
+class Step {
+    name: str
+    at_mV: int
+    hold_s: int
+}
+
+class Profile {
+    name: str
+    steps: list[Step]
+    repeat: bool = false
+}
+
+let memory = storage(keep.room(Settings.size))
+
+# What a new board starts with.
+function first() -> Settings {
+    return Settings(target_mV=12000, limit_mA=8000, address=1)
+}
+
+# The settings saved last, or the first ones when none were.
+function load() -> Settings {
+    let bytes = keep.load(memory, Settings.size)
+    if bytes is not none {
+        let saved = Settings.from_bytes(bytes)
+        if saved is not none {
+            return saved
+        }
+    }
+    return first()
+}
+
+# True when the settings were saved and read back good.
+function save(now: Settings) -> bool {
+    return keep.save(memory, now.bytes())
+}
+
+# The profile a board starts with.
+function burn_in() -> Profile {
+    return Profile("burn-in", [Step("warm", 5000, 60), Step("full", 12000, 600)])
+}
+
+# A whole number of up to five digits, or none.
+function number(word: str) -> int or none {
+    let digits = word.bytes()
+    if len(digits) == 0 or len(digits) > 5 {
+        return none
+    }
+    var value = 0
+    for digit in digits {
+        if digit < 0x30 or digit > 0x39 {
+            return none
+        }
+        value = value * 10 + int(digit) - 0x30
+    }
+    return value
+}
+
+function text(now: Settings) -> str {
+    return f"{now.target_mV} mV {now.limit_mA} mA address {now.address}"
+}
+
+function shown(profile: Profile) -> str {
+    var parts: list[str] = []
+    for step in profile.steps {
+        parts.append(f"{step.name} {step.at_mV} mV {step.hold_s} s")
+    }
+    let again = if profile.repeat { ", again" } else { "" }
+    return f"{profile.name}: {parts.join(', ')}{again}"
+}
+
+# Does what one line says to the draft, and says what it did.
+function change(draft: Settings, plan: Profile, line: str) -> str {
+    let words = line.split(" ")
+    let command = words[0]
+    if command == "repeat" and len(words) == 1 {
+        plan.repeat = not plan.repeat
+        return f"repeat {plan.repeat}"
+    }
+    if command == "step" and len(words) == 4 {
+        let at = number(words[2])
+        let hold = number(words[3])
+        if at is not none and hold is not none {
+            plan.steps.append(Step(words[1], at, hold))
+            return f"{len(plan.steps)} steps"
+        }
+    }
+    if len(words) == 2 {
+        let value = number(words[1])
+        if value is not none and value <= 65535 {
+            if command == "target" {
+                draft.target_mV = u16(value)
+                return f"target {value} mV"
+            }
+            if command == "limit" {
+                draft.limit_mA = u16(value)
+                return f"limit {value} mA"
+            }
+            if command == "address" and value >= 1 and value <= 247 {
+                draft.address = u8(value)
+                return f"address {value}"
+            }
+        }
+    }
+    return f"? {line}"
+}

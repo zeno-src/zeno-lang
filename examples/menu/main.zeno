@@ -1,0 +1,53 @@
+# The settings menu on a line of text: UART1 on the board, what is typed
+# on a computer. `show` shows what is kept and the draft, `ok` keeps the
+# draft, `cancel` throws it away, `restart` starts the board again (which
+# loads what `ok` saved) and `end` ends.
+#
+#     zeno run main.zeno
+#     zeno build --board ../../boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/menu
+import menu
+from board import restart, serial
+
+let port = serial(1, 115200 baud)
+var settings = menu.load()
+var profile = menu.burn_in()
+var draft = settings.copy()
+var plan = profile.copy()
+print(f"ready: {menu.text(settings)}")
+
+var line: list[u8] = []
+var going = true
+while going {
+    let byte = port.read_byte()
+    if byte is none {
+        going = false
+    } else if byte == 0x0D {
+    } else if byte != 0x0A {
+        line.append(byte)
+    } else {
+        let said = str.from_bytes(line)
+        line.clear()
+        if said is none {
+            print("? not text")
+        } else if said == "show" {
+            print(f"kept: {menu.text(settings)}; {menu.shown(profile)}")
+            print(f"draft: {menu.text(draft)}; {menu.shown(plan)}")
+        } else if said == "ok" {
+            settings = draft.copy()
+            profile = plan.copy()
+            print(f"saved {menu.save(settings)}")
+        } else if said == "cancel" {
+            draft = settings.copy()
+            plan = profile.copy()
+            print("cancelled")
+        } else if said == "restart" {
+            restart()
+        } else if said == "end" {
+            going = false
+        } else {
+            print(menu.change(draft, plan, said))
+        }
+    }
+}
+print("done")
