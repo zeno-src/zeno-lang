@@ -36,7 +36,7 @@ pub const PART_COLUMN: usize = 5_000_000;
 /// How many places a part's column keeps for each column of the line:
 /// an f-string's text this long or longer, or one that begins this far
 /// along its line, gives its tokens the f-string's own place.
-const PART_ROOM: usize = 4_096;
+const PART_ROOM: usize = 2_048;
 
 impl Span {
     /// The place of a token inside an f-string that begins at `self`,
@@ -353,3 +353,6 @@ impl TokenKind {
         )
     }
 }
+
+// Every part's column is below the columns rewrites make (104.7).
+const _: () = assert!(PART_COLUMN + PART_ROOM * PART_ROOM <= crate::ast::MADE_COLUMN);

@@ -27805,8 +27805,10 @@ column written and below the columns rewrites make
 (`token::PART_COLUMN`), from the f-string's column and how far into its
 text the token is; every message is shown where the f-string begins,
 as before (`Span::shown`, in `Error::new`, and in what the editor is
-told). An f-string that begins past column 4,095, or is longer than
-that, keeps the one place, as before. A root is noted for `f32( )` only
+told, and in the place a built program shows when it stops). An
+f-string that begins past column 2,047, or is longer than that, keeps
+the one place, as before: so every part's column stays below the
+columns rewrites make. A root is noted for `f32( )` only
 when what is inside is the call itself. Messages are the same, at the
 same place.
 

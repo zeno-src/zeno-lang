@@ -1842,6 +1842,8 @@ fn scalar(inner: &Kind, span: Span) -> Result<&'static str, Error> {
 
 /// `line, col` as the last two arguments of a runtime call that can fail.
 fn at(span: Span) -> String {
+    // Shown as a message shows it (104.7).
+    let span = span.shown();
     format!("i32 {}, i32 {}", span.line, span.col)
 }
 
@@ -11013,6 +11015,17 @@ pub(crate) mod tests {
     fn a_note_is_its_own_expressions() {
         // Decision 104.7.
         same_as_interpreter("own-places", crate::emit_c::tests::OWN_PLACES);
+    }
+
+    #[test]
+    fn a_built_program_shows_the_place_of_an_f_string() {
+        // Decision 104.7.
+        let source = "let most = 9223372036854775807\nvar one = 1\nprint(\"before\")\n    print(f\"sum {one} {most + one} end\")\n";
+        for (name, ir, firmware) in [("part-place", compile(source), false), ("part-place-firmware", compile_firmware(source), true)] {
+            let Some((printed, errors, finished)) = build_and_run(name, &ir.unwrap(), firmware) else { return };
+            assert_eq!((printed.as_str(), finished), ("before\n", false));
+            assert_eq!(errors, "error: uncaught OverflowError: the result is too big for an int\n --> test.zeno:4:11\n");
+        }
     }
 
     #[test]

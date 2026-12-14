@@ -2616,7 +2616,12 @@ impl Emitter<'_> {
     fn at(&self, span: Span) -> String {
         match self.minimal {
             true => NO_PLACE.to_string(),
-            false => format!("{}, {}", span.line, span.col),
+            // Shown as a message shows it: a token inside an f-string
+            // at the f-string (104.7).
+            false => {
+                let span = span.shown();
+                format!("{}, {}", span.line, span.col)
+            }
         }
     }
 
@@ -11648,6 +11653,18 @@ pub(crate) mod tests {
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(printed, "7 14 8 8\n0.33333334 0.6666667 3.051851e-5\n6.0 2.5 2.5 6.0\n1.41421356237309515e+00 1.414 7.39\n1.4142135 2.4142137 2.414213562373095\n2.3333333 0.5833333\n11976.25 2.5\n");
         same_as_interpreter("own-places", OWN_PLACES);
+    }
+
+    #[test]
+    fn a_built_program_shows_the_place_of_an_f_string() {
+        // A token inside an f-string has a place of its own; a built
+        // program that stops there shows the f-string's (104.7).
+        let source = "let most = 9223372036854775807\nvar one = 1\nprint(\"before\")\n    print(f\"sum {one} {most + one} end\")\n";
+        for (name, c) in [("part-place", compile(source)), ("part-place-firmware", compile_firmware(source))] {
+            let Some((printed, errors, finished)) = build_and_run(name, &c.unwrap(), &[]) else { return };
+            assert_eq!((printed.as_str(), finished), ("before\n", false));
+            assert_eq!(errors, "error: uncaught OverflowError: the result is too big for an int\n --> test.zeno:4:11\n");
+        }
     }
 
     #[test]
