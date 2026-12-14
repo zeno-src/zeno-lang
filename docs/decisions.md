@@ -28208,6 +28208,10 @@ reads a list can be given a table. For a list that can change, give it a copy,
 `t.slice(0)`
 ```
 
+A parameter written `take` never takes a table, in any build: nobody
+takes a table over ("`t` is a table, which nobody may take over, and
+`eat` takes its `data` (`take`). Give it a copy, `t.slice(0)`").
+
 Why reading and not a word on the parameter (`p: looks list[u8]`):
 every function that reads would need it written, and 36.4 already
 reads the body for lengths. One reader with two asks keeps one place
@@ -28219,16 +28223,33 @@ the function is given the table as it lies, with no copy, and nothing is
 freed or counted. `read_only[u8]` (92.2) stays for code the compiler
 makes; programs never see it.
 
-### 107.2 Methods inside a body
+### 107.2 Each call as the checker found it
 
-36.4 refused a call of a method inside the body. Now a method is
-followed when its object is a name, `self`, a parameter or a file-level
-name of a class the checker knows, or a chain of fields of one. This
-serves fixed lists too: `list[T, N]` given where a method only reads is
-taken where it was refused (fixed-lists.md says so). Still refused: a
-method of an interface (what a class does there cannot be read where
-the call is; 0.45 let a fixed list grow through one, a hole now shut),
-a function value, a method of a call's result.
+36.4 looked up the name a call is written with in the file's names, and
+refused a call of a method. Both are now what the checker found when it
+checked the body: it notes, for each call, what the call calls (a
+function by its own name, a method of an object whose class it knows:
+`self`, a parameter, a `let` or `var` of the function, a loop's name, a
+chain of fields, what a call gives), and the reading follows that. A
+name the function declares for itself is its own: a `let reader =
+wiper`, a parameter `reader: function(...)`, `for reader in [wiper]`,
+a function written inside, `let meter = Wiper()`. 36.4 read the file's
+`reader` there while the function's own ran, so a list of a fixed
+length could grow through a shadowed name since 0.6; now a function
+held in a variable is not known and refuses, a function written inside
+is read, and a method is the method of the class the object is. Where
+one call was found to call two things (a generic's body checked for two
+types) it is not known. This serves fixed lists too: `list[T, N]` given
+where a method only reads is taken where it was refused (fixed-lists.md
+says so). Still refused: a method of an interface (what a class does
+there cannot be read where the call is; 0.45 let a fixed list grow
+through one, a hole now shut), a function held in a variable or a
+field.
+
+A list made by a rule of the list, `[data for i in range(2)]`, keeps it
+in each item: 36.4 read the element as a look, so a list of a fixed
+length could grow through `all[0].append(5)` since 0.6; now it is kept,
+as `[data]` was.
 
 ### 107.3 Generic functions
 
@@ -28242,8 +28263,11 @@ lists, and the instance's body is read as any other:
 not copied: it is 100.4's lend, a list header on the stack over the
 table's own items (`ZENO_BYTES_LEND`, `ZENO_LIST_LEND`), marked at the
 end of the check only when the sliced thing is a table and the
-parameter's body only reads. A slice of a list is still a copy, since
-the list may change while the part is read.
+parameter's body only reads, and no function written inside it, or
+inside a function it hands the list to, names the list: such a function
+could be called after the call is over, when the header is gone, so it
+is given a copy, which it keeps. A slice of a list is still a copy,
+since the list may change while the part is read.
 
 ### 107.5 Task functions: a row
 
@@ -28290,6 +28314,8 @@ trial on the board: written again for a table 2,646 us and a pool of
 ### 107.8 Rows kept
 
 - A table given to a task function (107.5).
-- A method of an interface, a function value, a method of a call's
-  result, when given a table or a fixed list.
+- A method of an interface, a function held in a variable or a field,
+  when given a table or a fixed list.
+- A part lent to a function that writes a function inside it naming
+  the list but never keeps it.
 - A slice of a list lent where the list cannot change while it is read.

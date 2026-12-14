@@ -34,6 +34,11 @@ pub enum Ask {
     /// Could it change the list in any way: its length or an item
     /// (107.1)? Only a function that only reads may be given a table.
     Reads,
+    /// As `Reads`, and could a function written inside it name the
+    /// list? A part of a table is lent only to a function that only
+    /// reads it and keeps no function that could read it later, once
+    /// the part is gone (107.4).
+    Lends,
 }
 
 /// Where the function being read is, for the lines its reasons name: the
@@ -71,7 +76,7 @@ pub fn changes_length(
     ask: Ask,
     callee: &mut dyn FnMut(&Expr, &[Arg], usize) -> Callee,
 ) -> Option<String> {
-    let mut reader = Reader { param, place, ask, callee, found: None };
+    let mut reader = Reader { param, place, ask, callee, found: None, inside: 0 };
     reader.block(body);
     reader.found
 }
@@ -82,6 +87,8 @@ struct Reader<'a> {
     ask: Ask,
     callee: &'a mut dyn FnMut(&Expr, &[Arg], usize) -> Callee,
     found: Option<String>,
+    /// How many functions written inside the body the reading is in.
+    inside: usize,
 }
 
 impl Reader<'_> {
@@ -92,9 +99,24 @@ impl Reader<'_> {
     /// `data[i]` given a new value: an item changes, which only a
     /// reading that asks about items reports.
     fn item_given(&mut self, target: &Expr) {
-        if self.ask == Ask::Reads {
+        if self.ask != Ask::Length {
             self.report(format!("it gives an item of `{}` a new value", self.param), target.span);
         }
+    }
+
+    /// The list named inside a function written inside the body, which
+    /// could be called after the body is over.
+    fn named_inside(&mut self, expr: &Expr) {
+        if self.ask == Ask::Lends && self.inside > 0 && self.is_param(expr) {
+            self.report(format!("a function written inside it names `{}`", self.param), expr.span);
+        }
+    }
+
+    /// The body of a function written inside, which sees the list too.
+    fn inner(&mut self, body: &[Stmt]) {
+        self.inside += 1;
+        self.block(body);
+        self.inside -= 1;
     }
 
     fn report(&mut self, what: String, span: Span) {
@@ -164,14 +186,10 @@ impl Reader<'_> {
                     _ => self.kept(value, "keeps"),
                 }
             }
-            StmtKind::Expr(expr) => {
-                if !self.is_param(expr) {
-                    self.expr(expr);
-                }
-            }
+            StmtKind::Expr(expr) => self.look(expr),
             StmtKind::Return(Some(value)) => self.kept(value, "returns"),
             StmtKind::Raise(value) | StmtKind::Wait { value, .. } => self.expr(value),
-            StmtKind::Function(function) => self.block(&function.body),
+            StmtKind::Function(function) => self.inner(&function.body),
             StmtKind::If { condition, then_block, else_block } => {
                 self.look(condition);
                 self.block(then_block);
@@ -221,8 +239,9 @@ impl Reader<'_> {
 
     /// An expression that reads the list, if it is the list.
     fn look(&mut self, expr: &Expr) {
-        if !self.is_param(expr) {
-            self.expr(expr);
+        match self.is_param(expr) {
+            true => self.named_inside(expr),
+            false => self.expr(expr),
         }
     }
 
@@ -239,9 +258,10 @@ impl Reader<'_> {
                 self.expr(index);
             }
             ExprKind::Field { object, name, .. } if self.is_param(object) => {
+                self.named_inside(object);
                 let changes = match self.ask {
                     Ask::Length => GROWS,
-                    Ask::Reads => CHANGES_A_LIST,
+                    Ask::Reads | Ask::Lends => CHANGES_A_LIST,
                 };
                 if changes.contains(&name.as_str()) {
                     self.report(format!("it calls `{}.{name}`", self.param), expr.span);
@@ -252,7 +272,7 @@ impl Reader<'_> {
             // item has changed.
             ExprKind::Take(place) => {
                 if let ExprKind::Index { object, .. } = &place.kind {
-                    if self.is_param(object) && self.ask == Ask::Reads {
+                    if self.is_param(object) && self.ask != Ask::Length {
                         self.report(format!("it takes an item out of `{}`", self.param), place.span);
                     }
                 }
@@ -265,18 +285,19 @@ impl Reader<'_> {
                         self.expr(&arg.value);
                         continue;
                     }
+                    self.named_inside(&arg.value);
                     let shown = callee_text(callee);
                     match (self.callee)(callee, args, index) {
                         Callee::Looks | Callee::Function(None) => {}
                         Callee::Function(Some(why)) => {
-                            self.report(format!("it gives `{}` to `{shown}`, and {why}", self.param), arg.value.span)
+                            self.report(format!("it gives `{}` to {shown}, and {why}", self.param), arg.value.span)
                         }
                         Callee::Unknown => {
                             let may = match self.ask {
                                 Ask::Length => "which may keep it",
-                                Ask::Reads => "which may keep it or change its items",
+                                Ask::Reads | Ask::Lends => "which may keep it or change its items",
                             };
-                            self.report(format!("it gives `{}` to `{shown}`, {may}", self.param), arg.value.span)
+                            self.report(format!("it gives `{}` to {shown}, {may}", self.param), arg.value.span)
                         }
                     }
                 }
@@ -292,9 +313,11 @@ impl Reader<'_> {
                 }
             }
             ExprKind::Unary { operand, .. } => self.look(operand),
+            // Each item of the list it makes is the element: the list
+            // made of the list keeps it.
             ExprKind::ListComp { element, iterable, condition, .. } => {
                 self.look(iterable);
-                self.look(element);
+                self.kept(element, "puts in a list");
                 if let Some(condition) = condition {
                     self.look(condition);
                 }
@@ -324,17 +347,28 @@ impl Reader<'_> {
                 }
             }
             // A function written inside sees the list too.
-            ExprKind::Function(function) => self.block(&function.body),
+            ExprKind::Function(function) => self.inner(&function.body),
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Inline { .. } | ExprKind::Bool(_) | ExprKind::None => {}
         }
     }
 }
 
-/// How a callee is shown in a message: `pad`, or `frame.fill`.
+/// How a callee is shown in a message: `` `pad` ``, `` `frame.fill` ``,
+/// `` `make( ).takes` `` for a method of what a call gives, or "a
+/// function".
 fn callee_text(callee: &Expr) -> String {
-    match &callee.kind {
-        ExprKind::Name(name) => name.clone(),
-        ExprKind::Field { object, name, .. } => format!("{}.{name}", callee_text(object)),
-        _ => "a function".to_string(),
+    match written(callee) {
+        Some(text) => format!("`{text}`"),
+        None => "a function".to_string(),
+    }
+}
+
+fn written(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name.clone()),
+        ExprKind::Field { object, name, .. } => Some(format!("{}.{name}", written(object)?)),
+        ExprKind::Call { callee, .. } => Some(format!("{}( )", written(callee)?)),
+        ExprKind::Index { object, .. } => Some(format!("{}[ ]", written(object)?)),
+        _ => None,
     }
 }

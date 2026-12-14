@@ -157,11 +157,14 @@ reads the function to know, as it does for a list of a fixed length
 ([`fixed-lists.md`](fixed-lists.md)): the function must not change the
 length, give an item a new value (`data[i] = v`, `data[i] += v`,
 `sort`, `reverse`, `put`, `take data[i]`), keep the list (in a
-variable, a field, a list, a dict, a `return`), or hand it to anything
-that might: a function it cannot read, a function of an interface, or
-a task function, which keeps what it is given while it runs. Handing it
-on to functions and methods that only read is fine, however deep. A
-generic's `list[T]` takes a table too.
+variable, a field, a list, a list made by a rule, a dict, a
+`return`), or hand it to anything that might: a function it cannot
+read (one held in a variable or a parameter), a function of an
+interface, or a task function, which keeps what it is given while it
+runs. Handing it on to functions and methods that only read is fine,
+however deep, the method of an object made in the function too. A
+generic's `list[T]` takes a table too. A parameter written `take`
+never takes a table: nobody takes one over.
 
 ```zeno
 const image: table[u8] from "image.bin"
@@ -190,7 +193,9 @@ serves lists and tables, and nothing is copied or taken from the pool.
 A slice of a table written straight as the argument of such a function,
 or of a built-in that reads, is lent where it lies too: the function
 sees those items of the table, and an end out of range is the
-`IndexError` of `slice`. A slice of a list given to a function of the
+`IndexError` of `slice`. Not to a function that writes a function
+inside it that names the list, which could be called after the call is
+over: that one is given a copy, which it keeps. A slice of a list given to a function of the
 program is still a copy, as the list could change while it is read.
 
 A `table[T]` parameter takes only a table, as it may keep it for good.

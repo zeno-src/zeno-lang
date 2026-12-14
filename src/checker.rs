@@ -3317,8 +3317,14 @@ struct Checker {
     /// (decision 100.4), never a class's own method of that name.
     builtin_slices: HashSet<(usize, usize, usize)>,
     /// Those of them that are of a table: lent where they lie to a
-    /// function of the program that only reads (decision 107.3).
+    /// function of the program that only reads (decision 107.4).
     table_slices: HashSet<(usize, usize, usize)>,
+    /// What each call checked calls, by where its callee is written, as
+    /// the checker found it there: what the reading of a body by the
+    /// rule of lengths follows (107.2). `None` where a name calls a
+    /// function held in a variable of its own, or one call was found to
+    /// call two things (a generic's body checked for two types).
+    called: HashMap<usize, Option<Ty>>,
     /// The arguments that are such a slice, with nothing after them that
     /// runs code, by where their expression is: what `fixed_arguments`
     /// asks to hold to the rule.
@@ -3557,6 +3563,7 @@ impl Checker {
             put_into: HashMap::new(),
             builtin_slices: HashSet::new(),
             table_slices: HashSet::new(),
+            called: HashMap::new(),
             lendable_parts: HashMap::new(),
             put_count: None,
             library_parts: Rc::default(),
@@ -9413,8 +9420,8 @@ impl Checker {
         let decl = &method.decl;
         // Names for its parameters that cannot be the object's.
         let mut params = Vec::new();
-        for (index, param) in decl.params.iter().skip(1).enumerate() {
-            let mut fresh = format!("a{index}");
+        for param in decl.params.iter().skip(1) {
+            let mut fresh = param.name.clone();
             while fresh == *object_name {
                 fresh.insert(0, 'a');
             }
@@ -10535,6 +10542,22 @@ impl Checker {
                     };
                     self.types.buses.insert((expr.span.file(), expr.span.line, expr.span.col), reset.to_string());
                 }
+                // A name calls what it was declared as, or a value held
+                // in a variable, which could be any function of its type.
+                let callee_at = &**callee as *const Expr as usize;
+                let declared = match &callee.kind {
+                    ExprKind::Name(name) => env.get(name).is_some_and(|variable| {
+                        !variable.mutable
+                            && match &variable.ty {
+                                Ty::Function(info) => info.decl.name == *name,
+                                Ty::Generic(generic) => generic.name == *name,
+                                Ty::Builtin(_) => true,
+                                _ => false,
+                            }
+                    }),
+                    ExprKind::Field { .. } => true,
+                    _ => false,
+                };
                 let callee = match &callee.kind {
                     // `object.method(...)`: the call looks at the object.
                     ExprKind::Field { object: receiver, name, at } => {
@@ -10644,6 +10667,15 @@ impl Checker {
                     callee if callee.is_owned() => self.looked(callee, &**args_callee(expr)),
                     callee => callee,
                 };
+                let found = Some(callee.clone()).filter(|_| declared);
+                let known = match self.called.get(&callee_at) {
+                    Some(was) => match (was, &found) {
+                        (Some(was), Some(now)) if same_callee(was, now) => found,
+                        _ => None,
+                    },
+                    None => found,
+                };
+                self.called.insert(callee_at, known);
                 // Where each argument is going decides what passing it
                 // means, so find that out before looking at any of them.
                 let slots = self.slots(&callee);
@@ -11581,7 +11613,7 @@ impl Checker {
             Ty::CFunction(library, at) => self.c_call(library, *at, &arguments, span),
             Ty::Function(function) => {
                 let signature = self.signature(function);
-                self.fixed_arguments(&function.decl, &function.env, function.self_type.as_ref(), &signature.params, &mut arguments);
+                self.fixed_arguments(&function.decl, function.self_type.as_ref(), &signature.params, &mut arguments);
                 self.any_time(&function.decl, &signature, &mut arguments);
                 self.arguments(&signature.name, &signature.params, &arguments, span);
                 for kind in &signature.raises {
@@ -11593,7 +11625,7 @@ impl Checker {
                 let signature = self.signature(function);
                 // `self` is already supplied by the object.
                 let params = signature.params.get(1..).unwrap_or_default();
-                self.fixed_arguments(&function.decl, &function.env, function.self_type.as_ref(), params, &mut arguments);
+                self.fixed_arguments(&function.decl, function.self_type.as_ref(), params, &mut arguments);
                 self.arguments(&signature.name, params, &arguments, span);
                 for kind in &signature.raises {
                     self.can_raise(kind, span);
@@ -11738,7 +11770,6 @@ impl Checker {
     fn fixed_arguments(
         &mut self,
         decl: &Arc<ast::Function>,
-        env: &Env,
         self_type: Option<&Ty>,
         slots: &[Slot],
         arguments: &mut [Argument],
@@ -11758,10 +11789,34 @@ impl Checker {
             let Some(slot) = slots.get(index) else {
                 continue;
             };
+            let looked = argument.ty.clone().looked_at();
+            // Nobody takes a table over: it is the program's, for as long
+            // as the program runs (107.1).
+            // `take` is an owner only where the program has one owner for
+            // each value; it is written on the parameter in every build.
+            let skipped = decl.params.len().saturating_sub(slots.len());
+            let taken = slot.ty.is_owned()
+                || decl.params.get(index + skipped).is_some_and(|param| matches!(param.ty, Some(ast::Type::Take(_))));
+            if let (true, Ty::Table(_)) = (taken, &looked) {
+                let (name, copy) = match &argument.text {
+                    Some(text) => (format!("`{text}`"), format!("`{text}.slice(0)`")),
+                    None => ("this".to_string(), "with `.slice(0)`".to_string()),
+                };
+                self.error(
+                    format!(
+                        "{name} is a table, which nobody may take over, and {} takes its `{}` (`take`). \
+                         Give it a copy, {copy}",
+                        function_called(decl),
+                        slot.name
+                    ),
+                    argument.span,
+                );
+                argument.ty = Ty::Invalid;
+                continue;
+            }
             let Ty::List(wanted) = slot.ty.clone().looked_at() else {
                 continue;
             };
-            let looked = argument.ty.clone().looked_at();
             let given = match (fixed_length(&looked), &looked) {
                 (Some(length), _) => Given::Fixed(length),
                 // A parameter marked `read_only[u8]` takes a table as it
@@ -11780,7 +11835,6 @@ impl Checker {
             // function further down is read after its body is.
             self.length_checks.push(LengthCheck {
                 decl: decl.clone(),
-                env: env.clone(),
                 self_type: self_type.cloned(),
                 param: slot.name.clone(),
                 given,
@@ -11799,17 +11853,18 @@ impl Checker {
     fn check_lengths(&mut self) {
         let mut said = HashSet::new();
         for check in std::mem::take(&mut self.length_checks) {
-            let LengthCheck { decl, env, self_type, param, given, span } = check;
+            let LengthCheck { decl, self_type, param, given, span } = check;
             if !said.insert((span.line, span.col, param.clone())) {
                 continue;
             }
             let ask = match given {
                 Given::Fixed(_) => lengths::Ask::Length,
-                Given::Table(_) | Given::Part(_) => lengths::Ask::Reads,
+                Given::Table(_) => lengths::Ask::Reads,
+                Given::Part(_) => lengths::Ask::Lends,
             };
             let mut seen = HashSet::new();
-            let read = Read { reads_only: &self.reads_only, home: span.file(), ask };
-            let why = length_changed(&decl, &env, self_type.as_ref(), &param, &read, &mut seen);
+            let read = Read { reads_only: &self.reads_only, called: &self.called, home: span.file(), ask };
+            let why = length_changed(&decl, self_type.as_ref(), &param, &read, &mut seen);
             match (given, why) {
                 (Given::Part(key), None) => {
                     self.types.parts_lent.insert(key);
@@ -11818,10 +11873,10 @@ impl Checker {
                 (Given::Fixed(length), Some(why)) => {
                     self.error(
                         format!(
-                            "this list always has {length} items, and `{}` may change how many its `{param}` has: {why}. \
+                            "this list always has {length} items, and {} may change how many its `{param}` has: {why}. \
                              A function that only reads a list, or gives its items new values, can be given one of a \
                              fixed length",
-                            decl.name
+                            function_called(&decl)
                         ),
                         span,
                     );
@@ -11833,10 +11888,10 @@ impl Checker {
                     };
                     self.error(
                         format!(
-                            "{name} is a table, which nobody may change, and `{}` may change its `{param}`: {why}. \
+                            "{name} is a table, which nobody may change, and {} may change its `{param}`: {why}. \
                              A function that only reads a list can be given a table. For a list that can change, \
                              give it a copy, {copy}",
-                            decl.name
+                            function_called(&decl)
                         ),
                         span,
                     );
@@ -14284,7 +14339,7 @@ impl Checker {
                     reads: false,
                 })
                 .collect();
-            self.fixed_arguments(decl, &generic.env, None, &slots, &mut arguments);
+            self.fixed_arguments(decl, None, &slots, &mut arguments);
         }
         // The compilers find the copy by the call. `expr` has seen to it
         // that a generic is only ever called by its own name.
@@ -15949,7 +16004,6 @@ fn unowned_text(ty: &Ty) -> String {
 /// every body has been checked (`check_lengths`).
 struct LengthCheck {
     decl: Arc<ast::Function>,
-    env: Env,
     /// For a method, the type of `self`.
     self_type: Option<Ty>,
     param: String,
@@ -15973,6 +16027,7 @@ enum Given {
 /// the question.
 struct Read<'a> {
     reads_only: &'a HashSet<usize>,
+    called: &'a HashMap<usize, Option<Ty>>,
     home: usize,
     ask: lengths::Ask,
 }
@@ -15985,7 +16040,6 @@ struct Read<'a> {
 /// written.
 fn length_changed(
     decl: &Arc<ast::Function>,
-    env: &Env,
     self_type: Option<&Ty>,
     param: &str,
     read: &Read,
@@ -16016,35 +16070,19 @@ fn length_changed(
         if read.reads_only.contains(&(&args[index].value as *const Expr as usize)) {
             return lengths::Callee::Looks;
         }
-        let found = match &callee.kind {
-            ExprKind::Name(name) => env.get(name).map(|variable| variable.ty),
-            // `files.write_bytes(path, data)`: a module's functions are
-            // built in, and only look.
-            ExprKind::Field { object, name, .. } => match &object.kind {
-                ExprKind::Name(module) if matches!(env.get(module).map(|variable| variable.ty), Some(Ty::Module(_))) => {
-                    return lengths::Callee::Looks;
-                }
-                // `count.add(data)`, `self.sum.add(data)`: a method of a
-                // class the checker knows, read in its turn (107.2).
-                _ => match class_of(object, decl, env, self_type) {
-                    Some(class) if !class.interface => {
-                        let method = class.methods.borrow().get(name).cloned();
-                        match method {
-                            Some(method) => Some(Ty::BoundMethod(method)),
-                            None => return lengths::Callee::Unknown,
-                        }
-                    }
-                    _ => None,
-                },
-            },
-            _ => None,
+        // What the call was found to call where the body was checked: a
+        // function by its own name, a method of an object whose class is
+        // known there (107.2). An interface's method has no body here.
+        let found = match read.called.get(&(callee as *const Expr as usize)) {
+            Some(Some(found)) => found.clone(),
+            _ => return lengths::Callee::Unknown,
         };
-        let (called, called_env, called_self) = match found {
-            Some(Ty::Builtin(_)) => return lengths::Callee::Looks,
-            Some(Ty::Function(info)) if info.self_type.is_none() => (info.decl.clone(), info.env.clone(), None),
-            Some(Ty::BoundMethod(info)) => (info.decl.clone(), info.env.clone(), info.self_type.clone()),
-            Some(Ty::Generic(generic)) => match &generic.template {
-                Template::Function(function) => (function.clone(), generic.env.clone(), None),
+        let (called, called_self) = match found {
+            Ty::Builtin(_) => return lengths::Callee::Looks,
+            Ty::Function(info) if info.self_type.is_none() => (info.decl.clone(), None),
+            Ty::BoundMethod(info) => (info.decl.clone(), info.self_type.clone()),
+            Ty::Generic(generic) => match &generic.template {
+                Template::Function(function) => (function.clone(), None),
                 Template::Class(_) | Template::Enum(_) => return lengths::Callee::Unknown,
             },
             _ => return lengths::Callee::Unknown,
@@ -16058,37 +16096,27 @@ fn length_changed(
         let Some(param) = at.and_then(|at| called.params.get(at)) else {
             return lengths::Callee::Unknown;
         };
-        lengths::Callee::Function(length_changed(&called, &called_env, called_self.as_ref(), &param.name, read, seen))
+        lengths::Callee::Function(length_changed(&called, called_self.as_ref(), &param.name, read, seen))
     })
 }
 
-/// The class of the object a method is called on inside `decl`, where
-/// the checker can tell it from what is written: `self` in a method, a
-/// parameter whose type is written as a class, a name of the file that
-/// holds an object, and a field of any of these, a step at a time.
-fn class_of(object: &Expr, decl: &ast::Function, env: &Env, self_type: Option<&Ty>) -> Option<Rc<ClassInfo>> {
-    let ty = match &object.kind {
-        ExprKind::Name(name) if name == "self" => self_type?.clone(),
-        ExprKind::Name(name) => match decl.params.iter().find(|param| param.name == *name) {
-            Some(param) => match &param.ty {
-                Some(ast::Type::Named { name, args, .. }) if args.is_empty() => match env.get(name).map(|variable| variable.ty) {
-                    Some(Ty::Class(class)) => Ty::Instance(class),
-                    _ => return None,
-                },
-                _ => return None,
-            },
-            None => env.get(name)?.ty,
-        },
-        ExprKind::Field { object, name, .. } => {
-            let class = class_of(object, decl, env, self_type)?;
-            let field = class.fields.borrow().iter().find(|field| field.name == *name)?.ty.clone();
-            field
-        }
-        _ => return None,
-    };
-    match without_owner(&ty).looked_at() {
-        Ty::Instance(class) => Some(class),
-        _ => None,
+/// A function as a message names it: `` `pad` ``, or "this function"
+/// for one written as a value, which has no name.
+fn function_called(decl: &ast::Function) -> String {
+    match decl.name.is_empty() {
+        true => "this function".to_string(),
+        false => format!("`{}`", decl.name),
+    }
+}
+
+/// Do two callees found for one call call the same thing?
+fn same_callee(was: &Ty, now: &Ty) -> bool {
+    match (was, now) {
+        (Ty::Function(was), Ty::Function(now)) | (Ty::BoundMethod(was), Ty::BoundMethod(now)) => Rc::ptr_eq(was, now),
+        (Ty::Generic(was), Ty::Generic(now)) => Rc::ptr_eq(was, now),
+        (Ty::Builtin(was), Ty::Builtin(now)) => was == now,
+        (Ty::BuiltinMethod(_, was), Ty::BuiltinMethod(_, now)) => was == now,
+        _ => false,
     }
 }
 
@@ -17031,12 +17059,14 @@ try {
             ("    out.append(of)", "out.append"),
             ("    out.insert(0, of)", "out.insert"),
             ("    let q = Q(xs = of)\n    print(len(q.xs))", "Q"),
-            ("    let w = W()\n    w.eat(of)", "w.eat"),
         ] {
             let said = found(body, super::Rules::default());
             assert_eq!(said.len(), 1, "{body}: {said:?}");
             assert!(said[0].starts_with(&format!("this list always has 6 items, and `f` may change how many its `of` has: it gives `of` to `{to}`, which may keep it")), "{said:?}");
         }
+        // A method of an object made in the function is read in its turn
+        // (107.2): `W.eat` keeps the length.
+        assert_eq!(found("    let w = W()\n    w.eat(of)", super::Rules::default()), Vec::<String>::new());
         // A length mistake, and another mistake below it: by place.
         let said = found("    out.append(of)", super::Rules::default());
         let source = format!("{start}    out.append(of){end}let wrong: int = \"x\"\n");
@@ -17283,6 +17313,62 @@ try {
              what a class does in it cannot be read here. A function that only reads a list, or gives its items new values, can be given \
              one of a fixed length"
         );
+    }
+
+    /// What a function does with the list it is given is read as the
+    /// checker found each call in its body: a name the function declares
+    /// for itself is its own, not the file's; a list made of the list
+    /// keeps it; a method of an object made in the body is followed; and
+    /// nobody takes a table over (107.2, 107.1). For a table and for a
+    /// list of a fixed length alike.
+    #[test]
+    fn a_list_given_is_read_as_the_checker_found_each_call() {
+        let start = "function reader(d: list[u8]) -> int {\n    return len(d)\n}\nfunction wiper(d: list[u8]) -> int {\n    d.append(5)\n    \
+                     d[0] = 5\n    return 1\n}\nclass Reader {\n    function take_in(self, d: list[u8]) -> int {\n        return len(d)\n    }\n}\n\
+                     class Wiper {\n    function take_in(self, d: list[u8]) -> int {\n        d.append(5)\n        d[0] = 5\n        return 1\n    }\n}\n\
+                     let meter = Reader()\n";
+        let refused = [
+            ("function f(data: list[u8]) -> int {\n    var all = [data for i in range(2)]\n    all[0][0] = 5\n    return 0\n}\n", "it puts in a list `data`"),
+            ("function f(data: list[u8]) -> int {\n    let reader = wiper\n    return reader(data)\n}\n", "it gives `data` to `reader`, which may keep it"),
+            ("function f(data: list[u8], reader: function(list[u8]) -> int) -> int {\n    return reader(data)\n}\n", "it gives `data` to `reader`, which may keep it"),
+            ("function f(data: list[u8]) -> int {\n    var n = 0\n    for reader in [wiper] {\n        n += reader(data)\n    }\n    return n\n}\n", "it gives `data` to `reader`, which may keep it"),
+            ("function f(data: list[u8]) -> int {\n    function reader(d: list[u8]) -> int {\n        d.append(5)\n        return 1\n    }\n    return reader(data)\n}\n", "it gives `data` to `reader`, and it calls `d.append`"),
+            ("function f(data: list[u8]) -> int {\n    let meter = Wiper()\n    return meter.take_in(data)\n}\n", "it gives `data` to `meter.take_in`, and it calls `d.append`"),
+            ("function f(data: list[u8]) -> int {\n    var n = 0\n    for meter in [Wiper()] {\n        n += meter.take_in(data)\n    }\n    return n\n}\n", "it gives `data` to `meter.take_in`, and it calls `d.append`"),
+            ("function made() -> Wiper {\n    return Wiper()\n}\nfunction f(data: list[u8]) -> int {\n    return made().take_in(data)\n}\n", "it gives `data` to `made( ).take_in`, and it calls `d.append`"),
+        ];
+        let tried = [
+            ("const t: table[u8] = [9, 2, 7]\n", "`t` is a table, which nobody may change, and `f` may change its `data`: "),
+            ("var t: list[u8, 3] = [9, 2, 7]\n", "this list always has 3 items, and `f` may change how many its `data` has: "),
+        ];
+        for (program, why) in refused {
+            let call = if program.contains("reader: function") { "f(t, wiper)" } else { "f(t)" };
+            for (given, says) in tried {
+                let said = error(&format!("{start}{given}{program}print({call}, t)\n"));
+                assert!(said.starts_with(says) && said.contains(why), "{program}\n{said}");
+            }
+        }
+        // The function's own is read where it is the one that runs, and a
+        // method of an object made in the body is followed.
+        let reads = [
+            "function f(data: list[u8]) -> int {\n    function wiper(d: list[u8]) -> int {\n        return len(d)\n    }\n    return wiper(data)\n}\n",
+            "function f(data: list[u8]) -> int {\n    let wiper = Reader()\n    return wiper.take_in(data)\n}\n",
+            "function f(data: list[u8]) -> int {\n    var n = 0\n    for i in range(2) {\n        let r = Reader()\n        n += r.take_in(data) + meter.take_in(data)\n    }\n    return n\n}\n",
+        ];
+        for program in reads {
+            for given in ["const t: table[u8] = [9, 2, 7]\n", "var t: list[u8, 3] = [9, 2, 7]\n"] {
+                assert_eq!(errors(&format!("{start}{given}{program}print(f(t), t)\n")), Vec::<String>::new(), "{program}");
+            }
+        }
+        // Nobody takes a table over, with a collector or without.
+        let take = "const t: table[u8] = [9, 2, 7]\nfunction eat(data: take list[u8]) -> int {\n    return len(data)\n}\nprint(eat(t))\n";
+        assert_eq!(
+            error(take),
+            "`t` is a table, which nobody may take over, and `eat` takes its `data` (`take`). Give it a copy, `t.slice(0)`"
+        );
+        // A method held as a value is a function with no name.
+        let value = format!("{start}const t: table[u8] = [9, 2, 7]\nlet w = Wiper()\nlet go = w.take_in\nprint(go(t))\n");
+        assert!(error(&value).starts_with("`t` is a table, which nobody may change, and this function may change its `d`: it gives `d` to `w.take_in`"));
     }
 
     /// The single message expected from a program with one mistake.

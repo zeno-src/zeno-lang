@@ -128,14 +128,17 @@ error: this list always has 64 items, and `pad` may change how many its `data` h
 
 What counts as a change: `append`, `pop`, `insert` and `clear`, and
 anything that keeps the list where it could be changed later: a
-variable, another list, a dict, a field, a `return`, or a function the
+variable, another list (a list made by a rule, `[data for i in
+range(2)]`, too), a dict, a field, a `return`, or a function the
 checker cannot read, such as one held in a variable or a function of
 an interface (whichever class's own is called could change it). Handing
 the list on to another function of the program is fine when that
 function keeps the length too, and so is handing it to a method of an
-object the checker knows the class of: `self`, a parameter whose type
-is a class, a name of the file, or a field of one of these, as in
-`sum.add(data)` (new in 0.46). The same reading tells whether a
+object whose class the checker knows, as in `sum.add(data)` (new in
+0.46). Each call is read as the checker found it where it is written:
+a name the function declares for itself (a `let`, a parameter, a loop's
+name, a function written inside) is its own, never the file's of the
+same name. The same reading tells whether a
 function only reads a list, which is what a table needs
 ([`tables.md`](tables.md)). So is handing it to a built-in that only reads it:
 `out.extend(data)`, `out.put(0, data)`, `out.find(data)`, a storage's

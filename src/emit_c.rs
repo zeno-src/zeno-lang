@@ -20459,6 +20459,28 @@ if volume is not none {
     }
 
     #[test]
+    fn a_slice_is_not_lent_to_a_function_that_keeps_a_function_naming_it() {
+        // Decision 107.4: a part lent lies over the table only while the
+        // call runs. A function that returns a function written inside it
+        // that reads the list is given a copy, which that function keeps:
+        // it reads the same bytes after the call has returned.
+        let source = "const image: table[u8] = [9, 2, 7, 4, 250, 6, 7, 0, 13, 255, 1, 128]\n\n\
+                      function later(data: list[u8]) -> function() -> int {\n    return function() -> int {\n        var total = len(data) * 1000\n        \
+                      for b in data {\n            total += b\n        }\n        return total\n    }\n}\n\n\
+                      function inner(data: list[u8]) -> int {\n    function count() -> int {\n        return len(data)\n    }\n    return count()\n}\n\n\
+                      function make(a: int, b: int) -> function() -> int {\n    return later(image.slice(a, b))\n}\n\n\
+                      function deep(n: int) -> int {\n    if n == 0 {\n        return 0\n    }\n    let here: list[u8] = [u8(n % 250), 1, 2, 3]\n    \
+                      return here[0] + len(here.slice(1, 3)) + deep(n - 1)\n}\n\n\
+                      let a = make(1, 4)\nlet b = make(4, 12)\nprint(deep(200))\nprint(a(), b(), inner(image.slice(2, 5)))\n";
+        let c = compile(source).expect("it compiles");
+        assert_eq!(c.matches("zeno_bytes_lend(&(zeno_list){0}, ").count(), 0, "no slice is lent:\n{c}");
+        let ir = crate::emit_llvm::tests::compile(source).expect("it compiles");
+        assert_eq!(ir.matches("call ptr @zeno_bytes_lend(").count(), 0, "nor in LLVM");
+        same_as_interpreter("slice-kept-by-a-function", source);
+        crate::emit_llvm::tests::same_as_interpreter("slice-kept-by-a-function", source);
+    }
+
+    #[test]
     fn a_sum_of_hash_takes_no_copy_and_the_pool_stays_where_it_was() {
         // `hash.sha256(bytes)` and `sum.add(bytes)` read the bytes where
         // they are: no copy of them, in any function the sum goes through.
