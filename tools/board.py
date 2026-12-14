@@ -1405,7 +1405,8 @@ def rms_check(scratch):
 IMAGE_SUMS = """image: 4096 bytes, crc32 e362dd00, sha256 decb5595687a9a19fa8d0616a973bdb0bd9b3ee42ec09713ba7a4dd2d8c0cde1
 as it came: right
 one bit turned over at 1000: crc32 0167c44d, not e362dd00; sha256 wrong
-the last piece missing: 3840 bytes, not 4096; crc32 0642eca5, not e362dd00; sha256 wrong
+the last 256 bytes missing: 3840 bytes, not 4096; crc32 0642eca5, not e362dd00; sha256 wrong
+no memory taken by the sums: true
 """
 
 

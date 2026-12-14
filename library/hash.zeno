@@ -2,9 +2,9 @@
 # were meant. `crc32` finds a byte spoiled on the way; `sha256` also
 # finds a change somebody made on purpose. `hex` shows either as text.
 #
-# Each takes a list[u8] or a list of a fixed length. A table cannot be
-# given to a function written in Zeno yet, so bytes in a table are
-# added in pieces: `sum.add(image.slice(at, at + 256))`.
+# Each takes a list[u8], a list of a fixed length or a table, and only
+# reads it; a slice of a table given straight to one is read where it
+# lies: `hash.crc32(image.slice(0, body))`.
 #
 # Written in Zeno and nothing else, so it runs the same way under
 # `zeno run`, in a compiled program, on a board, and in every language

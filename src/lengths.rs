@@ -1,11 +1,14 @@
-//! Does a function change how many items a list it is given has?
+//! Does a function change how many items a list it is given has, or
+//! the items themselves?
 //!
 //! A list of a fixed length (`list[u8, 64]`, decision 36.4) may be given
 //! to a function whose parameter is an ordinary `list[u8]` only if the
 //! function never changes how long that list is: it reads it, gives its
 //! items new values, walks it, or passes it on to a function that does
-//! the same. This module reads the body of the function, as written, and
-//! answers with the first thing in it that could change the length.
+//! the same. A table (`table[u8]`, decision 107) may be given to one
+//! only if the function also gives no item a new value: it only reads.
+//! This module reads the body of the function, as written, and answers
+//! with the first thing in it that could do what is asked about.
 //!
 //! It is careful in one direction only. Whatever it cannot be sure of
 //! (the list kept in a variable, put in another list, returned, handed
@@ -17,6 +20,21 @@ use crate::token::Span;
 
 /// The methods that change how many items a list has.
 pub const GROWS: &[&str] = &["append", "extend", "pop", "insert", "clear", "cut"];
+
+/// The methods that change a list in any way: those that change how
+/// many items it has, and those that give its items new values. A table
+/// has none of them (83.2).
+pub const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "put", "cut"];
+
+/// What a reading of a function asks about its list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ask {
+    /// Could it change how many items the list has (36.4)?
+    Length,
+    /// Could it change the list in any way: its length or an item
+    /// (107.1)? Only a function that only reads may be given a table.
+    Reads,
+}
 
 /// Where the function being read is, for the lines its reasons name: the
 /// file of the mistake, and the name of the function. A line in another
@@ -37,16 +55,23 @@ pub enum Callee {
     /// the length, or the reason it may not.
     Function(Option<String>),
     /// Something that cannot be read: a function held in a variable, a
-    /// method of an object, a class being made.
+    /// method of an interface, a class being made.
     Unknown,
 }
 
 /// The first thing in `body` that could change how many items the list
 /// named `param` has, as a reason a person can read, with where it is.
 /// `callee` is asked about each call that is handed the list itself:
-/// the call, and which of its arguments the list is.
-pub fn changes_length(body: &[Stmt], param: &str, place: Where, callee: &mut dyn FnMut(&Expr, &[Arg], usize) -> Callee) -> Option<String> {
-    let mut reader = Reader { param, place, callee, found: None };
+/// the call, and which of its arguments the list is. With `Ask::Reads`
+/// a change to an item is found too.
+pub fn changes_length(
+    body: &[Stmt],
+    param: &str,
+    place: Where,
+    ask: Ask,
+    callee: &mut dyn FnMut(&Expr, &[Arg], usize) -> Callee,
+) -> Option<String> {
+    let mut reader = Reader { param, place, ask, callee, found: None };
     reader.block(body);
     reader.found
 }
@@ -54,6 +79,7 @@ pub fn changes_length(body: &[Stmt], param: &str, place: Where, callee: &mut dyn
 struct Reader<'a> {
     param: &'a str,
     place: Where<'a>,
+    ask: Ask,
     callee: &'a mut dyn FnMut(&Expr, &[Arg], usize) -> Callee,
     found: Option<String>,
 }
@@ -61,6 +87,14 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn is_param(&self, expr: &Expr) -> bool {
         matches!(&expr.kind, ExprKind::Name(name) if name == self.param)
+    }
+
+    /// `data[i]` given a new value: an item changes, which only a
+    /// reading that asks about items reports.
+    fn item_given(&mut self, target: &Expr) {
+        if self.ask == Ask::Reads {
+            self.report(format!("it gives an item of `{}` a new value", self.param), target.span);
+        }
     }
 
     fn report(&mut self, what: String, span: Span) {
@@ -97,7 +131,10 @@ impl Reader<'_> {
             StmtKind::Assign { target, op, value } => {
                 match &target.kind {
                     // `data[i] = 7` gives an item a new value.
-                    ExprKind::Index { object, index } if self.is_param(object) => self.expr(index),
+                    ExprKind::Index { object, index } if self.is_param(object) => {
+                        self.item_given(target);
+                        self.expr(index)
+                    }
                     _ if self.is_param(target) => {
                         let how = if op.is_some() { "changes" } else { "gives a new value to" };
                         self.report(format!("it {how} `{}`", self.param), target.span);
@@ -111,7 +148,10 @@ impl Reader<'_> {
                 for place in places {
                     if let Place::Target(target) = place {
                         match &target.kind {
-                            ExprKind::Index { object, index } if self.is_param(object) => self.expr(index),
+                            ExprKind::Index { object, index } if self.is_param(object) => {
+                                self.item_given(target);
+                                self.expr(index)
+                            }
                             _ if self.is_param(target) => {
                                 self.report(format!("it gives a new value to `{}`", self.param), target.span)
                             }
@@ -199,13 +239,25 @@ impl Reader<'_> {
                 self.expr(index);
             }
             ExprKind::Field { object, name, .. } if self.is_param(object) => {
-                if GROWS.contains(&name.as_str()) {
+                let changes = match self.ask {
+                    Ask::Length => GROWS,
+                    Ask::Reads => CHANGES_A_LIST,
+                };
+                if changes.contains(&name.as_str()) {
                     self.report(format!("it calls `{}.{name}`", self.param), expr.span);
                 }
             }
             ExprKind::Field { object, .. } => self.expr(object),
-            // It leaves `none` in an item: the list is no longer.
-            ExprKind::Take(place) => self.expr(place),
+            // It leaves `none` in an item: the list is no longer, but an
+            // item has changed.
+            ExprKind::Take(place) => {
+                if let ExprKind::Index { object, .. } = &place.kind {
+                    if self.is_param(object) && self.ask == Ask::Reads {
+                        self.report(format!("it takes an item out of `{}`", self.param), place.span);
+                    }
+                }
+                self.expr(place)
+            }
             ExprKind::Call { callee, args } => {
                 self.expr(callee);
                 for (index, arg) in args.iter().enumerate() {
@@ -219,10 +271,13 @@ impl Reader<'_> {
                         Callee::Function(Some(why)) => {
                             self.report(format!("it gives `{}` to `{shown}`, and {why}", self.param), arg.value.span)
                         }
-                        Callee::Unknown => self.report(
-                            format!("it gives `{}` to `{shown}`, which may keep it", self.param),
-                            arg.value.span,
-                        ),
+                        Callee::Unknown => {
+                            let may = match self.ask {
+                                Ask::Length => "which may keep it",
+                                Ask::Reads => "which may keep it or change its items",
+                            };
+                            self.report(format!("it gives `{}` to `{shown}`, {may}", self.param), arg.value.span)
+                        }
                     }
                 }
             }

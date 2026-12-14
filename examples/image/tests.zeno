@@ -18,8 +18,8 @@ test "any bit turned over is found by both sums" {
     }
 }
 
-test "a missing piece is found by its length" {
-    let said = check.judged(check.arrived(-1, check.piece))
+test "missing bytes are found by the length" {
+    let said = check.judged(check.arrived(-1, 256))
     assert said.starts_with("3840 bytes, not 4096"), said
 }
 
@@ -28,11 +28,10 @@ test "pieces of any size give the sums of the whole" {
         var crc: u32 = 0
         let sum = hash.sha256_begin()
         var at = 0
-        while at < len(check.image) {
-            let end = min(at + size, len(check.image))
-            let bytes = check.image.slice(at, end)
-            crc = hash.crc32(bytes, so_far=crc)
-            sum.add(bytes)
+        while at < check.body {
+            let end = min(at + size, check.body)
+            crc = hash.crc32(check.image.slice(at, end), so_far=crc)
+            sum.add(check.image.slice(at, end))
             at = end
         }
         assert crc == check.crc_given(), f"{size}"

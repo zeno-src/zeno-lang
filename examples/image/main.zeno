@@ -5,11 +5,13 @@
 #     zeno build --board boards/lm3s6965evb examples/image/main.zeno
 #
 # It checks the image as it came, with one bit turned over, and with its
-# last piece missing, and says which sums fail. Then it prints how long
-# the CRC-32 and the SHA-256 of the whole image take: on a board, the
-# board's time.
+# last 256 bytes missing, and says which sums fail. Then it prints how
+# long the CRC-32 and the SHA-256 of the whole body take: on a board,
+# the board's time. The sums are worked out where the image lies, so
+# they take nothing from the memory a program is given.
 import time
 import hash
+import memory
 import check
 
 function micros(since: ms) -> int {
@@ -19,21 +21,19 @@ function micros(since: ms) -> int {
 print(f"image: {check.length_given()} bytes, crc32 {check.crc_given():08x}, sha256 {hash.hex(check.sha_given())}")
 print(f"as it came: {check.judged(check.arrived(-1, 0))}")
 print(f"one bit turned over at 1000: {check.judged(check.arrived(1000, 0))}")
-print(f"the last piece missing: {check.judged(check.arrived(-1, check.piece))}")
+print(f"the last 256 bytes missing: {check.judged(check.arrived(-1, 256))}")
 
-# The two sums alone, over the whole image in its pieces.
-var crc: u32 = 0
-var began = time.now()
-for at in range(0, len(check.image), check.piece) {
-    crc = hash.crc32(check.image.slice(at, min(at + check.piece, len(check.image))), so_far=crc)
-}
-let crc_took = micros(began)
+# The two sums alone, over the whole body where it lies.
 let sum = hash.sha256_begin()
+let taken = memory.pool_taken()
+var began = time.now()
+let crc = hash.crc32(check.image.slice(0, check.body))
+let crc_took = micros(began)
 began = time.now()
-for at in range(0, len(check.image), check.piece) {
-    sum.add(check.image.slice(at, min(at + check.piece, len(check.image))))
-}
-let sha = sum.so_far()
+sum.add(check.image.slice(0, check.body))
 let sha_took = micros(began)
+let none_taken = memory.pool_taken() == taken
+let sha = sum.so_far()
+print(f"no memory taken by the sums: {none_taken}")
 print(f"crc32: {crc_took} us ({crc == check.crc_given()})")
 print(f"sha256: {sha_took} us ({sha == check.sha_given()})")

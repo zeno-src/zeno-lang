@@ -54,22 +54,22 @@ it asks for `raises` in a build.
 
 ## Bytes in a table
 
-A table (`const image: table[u8] from "image.bin"`) cannot be given to
-a function written in Zeno yet: the function's parameter is a list,
-which it might change, and nobody may change a table. So the bytes of
-a table are added in pieces, each a slice of it, which is a list of
-its own:
+Every function of `hash` only reads the list it is given, so it may be
+given a table (`const image: table[u8] from "image.bin"`), or a slice
+of one, as well as a list or a fixed list ([`tables.md`](tables.md)):
 
 ```zeno
+let crc = hash.crc32(image)
 let sum = hash.sha256_begin()
-for at in range(0, len(image), 256) {
-    sum.add(image.slice(at, min(at + 256, len(image))))
-}
+sum.add(image.slice(0, 4096))
 ```
 
-That is how an update arrives anyway, a piece at a time. A piece of
-256 bytes is made and freed for each step; the pool holds one at a
-time. [`image.md`](image.md) is a whole program that does it.
+In a build the table is read where it lies, in flash on a board, and a
+slice of a table given straight to such a function is not a copy: it
+takes nothing from the pool. Before 0.46 a table could not be given to
+a function written in Zeno, and its bytes were added a slice at a time,
+each a list of its own. [`image.md`](image.md) is a whole program that
+reads a table this way.
 
 ## On a board
 

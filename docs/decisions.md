@@ -28177,3 +28177,119 @@ was.
 - A u32 kept in 32 bits in C and LLVM (the representation: the rest
   between a checked SHA-256 and C).
 - The trap word as a run of the gate of its own.
+
+## 107. A table where a function only reads
+
+Part AJ, planned in `plan-looks.md` (2026-12-14), version 0.46.0. A
+table (83) could go only where a built-in reads (92.2). A function
+written in Zeno that took a `list[T]` could not be given one, though
+nearly every such function only reads: `hash.crc32(image)` was refused,
+and examples/image (105) added its bytes a copied slice at a time and
+kept what the sender said in a second file, so that no part of a table
+was asked for (105.3, 105.5). No new word: the rule is 36.4's, one step
+on.
+
+### 107.1 The rule
+
+A table may be given to a `list[T]` parameter, of a function or a
+method, whose body only reads it: it keeps the length and gives no item
+a new value. The checker reads the body with the reader of 36.4, asked
+one more thing: besides what changes the length (`append`, `extend`,
+`pop`, `insert`, `clear`, `cut`), what gives an item a new value
+(`p[i] = x`, `p[i] += x`, a `receive` into `p[i]`, `sort`, `reverse`,
+`put`) and `take p[i]`. It follows the parameter into every function
+and method it is given to, as 36.4 did. Otherwise the call is refused
+at the argument, with the line of the body that changes it:
+
+```text
+`t` is a table, which nobody may change, and `f` may change its `p`:
+it gives an item of `p` a new value (line 4). A function that only
+reads a list can be given a table. For a list that can change, give it a copy,
+`t.slice(0)`
+```
+
+Why reading and not a word on the parameter (`p: looks list[u8]`):
+every function that reads would need it written, and 36.4 already
+reads the body for lengths. One reader with two asks keeps one place
+that knows what a built-in does to a list.
+
+A table's header and items in a build are a list's, in read-only data
+(83.3), and the collector never follows an address outside its pages:
+the function is given the table as it lies, with no copy, and nothing is
+freed or counted. `read_only[u8]` (92.2) stays for code the compiler
+makes; programs never see it.
+
+### 107.2 Methods inside a body
+
+36.4 refused a call of a method inside the body. Now a method is
+followed when its object is a name, `self`, a parameter or a file-level
+name of a class the checker knows, or a chain of fields of one. This
+serves fixed lists too: `list[T, N]` given where a method only reads is
+taken where it was refused (fixed-lists.md says so). Still refused: a
+method of an interface (what a class does there cannot be read where
+the call is; 0.45 let a fixed list grow through one, a hole now shut),
+a function value, a method of a call's result.
+
+### 107.3 Generic functions
+
+`list[T]` binds to `table[X]` with `T = X`, one instance shared with
+lists, and the instance's body is read as any other:
+`order.place(w, 3)` and `random.pick(w)` take a `table[int]`.
+
+### 107.4 A slice of a table, lent
+
+`t.slice(a, b)` written straight as the argument of such a function is
+not copied: it is 100.4's lend, a list header on the stack over the
+table's own items (`ZENO_BYTES_LEND`, `ZENO_LIST_LEND`), marked at the
+end of the check only when the sliced thing is a table and the
+parameter's body only reads. A slice of a list is still a copy, since
+the list may change while the part is read.
+
+### 107.5 Task functions: a row
+
+A task function given a table is refused ("a task keeps what it is
+given for as long as it runs"). The plan allowed it with the collector
+where the body only reads; a task's parameters are kept in the object
+the rewrite of tasks makes (68), so a table there would be a field
+that is a list. Kept as a row.
+
+### 107.6 What each module function does with a list
+
+| function | what it does |
+|---|---|
+| `hash.crc32`, `hash.sha256`, `hash.hex`, `Sha256.add` | read: take a table |
+| `order.place`, `order.has` | read: take a table |
+| `random.pick` | read: takes a table |
+| `bench.i2c_device`, `bench.serial_receive` | copy the bytes into the bench: take a table |
+| `bench.i2c_write`, `i2c_write_read`, `spi_transfer`, `spi_write`, `serial_write_bytes` | what the built-ins are made under `import bench`: read |
+| `File.write_bytes` (`files`) | hands the bytes to the runtime, which reads |
+| `bench.i2c_function`, `spi_function`, `serial_function` | take a function, not a list |
+
+No built-in fills a list it is given; one that did would be refused
+with "which may keep it or change its items".
+
+### 107.7 examples/image
+
+`image.bin` is one file: the body of 4,096 bytes, then 40 bytes of what
+the sender says, the body's length and CRC-32 low byte first and its
+SHA-256, read by `packed class Tail low first` with
+`Tail.from_bytes(image, at=body)`. The pieces of 256 are slices of the
+table, lent. `main.zeno` prints that the pool holds as much after the
+sums of the whole body as before. On `lm3s6965evb` at `-icount shift=5`:
+
+| | CRC-32 of 4,096 bytes | SHA-256 | flash |
+|---|---|---|---|
+| 0.45, in pieces copied | 2,893 us | 11,146 us | 18,828 |
+| 0.46, the body where it lies | 2,649 us | 10,657 us | 19,004 |
+
+The flash grows by the packed class's reading of the tail. The plan's
+trial on the board: written again for a table 2,646 us and a pool of
+0; pieces of 256 copied 2,898 us and 304 bytes; the whole copied
+2,770 us and 4,104 bytes.
+
+### 107.8 Rows kept
+
+- A table given to a task function (107.5).
+- A method of an interface, a function value, a method of a call's
+  result, when given a table or a fixed list.
+- A slice of a list lent where the list cannot change while it is read.

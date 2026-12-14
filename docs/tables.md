@@ -149,14 +149,53 @@ It goes where a built-in reads a list of its kind: `bus.write`,
 `bus.transfer`, `i2c.write` and `write_read`, `port.write_bytes`,
 `storage.write`, `files.write_bytes`, `xs.extend(t)`, `xs.put(at, t)`, a packed class's
 `from_bytes` and `set_bytes` ([`packed.md`](packed.md)), and the
-devices of the bench ([`bench.md`](bench.md)), which are given a copy.
+devices of the bench ([`bench.md`](bench.md)), which copy it.
 
-It does not go where a function of the program takes a `list[T]`,
-because that function may change it:
+It goes where a function or a method of the program, or of the
+library, takes a `list[T]` and only reads it (new in 0.46). The checker
+reads the function to know, as it does for a list of a fixed length
+([`fixed-lists.md`](fixed-lists.md)): the function must not change the
+length, give an item a new value (`data[i] = v`, `data[i] += v`,
+`sort`, `reverse`, `put`, `take data[i]`), keep the list (in a
+variable, a field, a list, a dict, a `return`), or hand it to anything
+that might: a function it cannot read, a function of an interface, or
+a task function, which keeps what it is given while it runs. Handing it
+on to functions and methods that only read is fine, however deep. A
+generic's `list[T]` takes a table too.
+
+```zeno
+const image: table[u8] from "image.bin"
+
+function ones(bytes: list[u8]) -> int {
+    var count = 0
+    for byte in bytes {
+        count += byte & 1
+    }
+    return count
+}
+
+print(ones(image))                  # the table itself, no copy
+print(ones(image.slice(0, 100)))    # these 100 bytes, where they lie
+```
+
+Otherwise the call is refused where the table is given, with the line
+in the function:
 
 ```
-error: `t` is a table, which nobody may change, and `fill` takes a list[u8], which it may change. Give it a copy, `t.slice(0)`, or let `fill` take a `table[u8]`
+error: `t` is a table, which nobody may change, and `fill` may change its `data`: it gives an item of `data` a new value (line 14). A function that only reads a list can be given a table. For a list that can change, give it a copy, `t.slice(0)`
 ```
+
+In a build the function is given the table where it is: one function
+serves lists and tables, and nothing is copied or taken from the pool.
+A slice of a table written straight as the argument of such a function,
+or of a built-in that reads, is lent where it lies too: the function
+sees those items of the table, and an end out of range is the
+`IndexError` of `slice`. A slice of a list given to a function of the
+program is still a copy, as the list could change while it is read.
+
+A `table[T]` parameter takes only a table, as it may keep it for good.
+So the type to write for "items I only read" is `list[T]`: it takes a
+list, a list of a fixed length and a table.
 
 And a list never becomes a table: a table must stay as it was written,
 and a list can change under the one who holds it.

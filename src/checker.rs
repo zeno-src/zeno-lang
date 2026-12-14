@@ -3316,6 +3316,13 @@ struct Checker {
     /// by where they are written: only such a slice may be a part lent
     /// (decision 100.4), never a class's own method of that name.
     builtin_slices: HashSet<(usize, usize, usize)>,
+    /// Those of them that are of a table: lent where they lie to a
+    /// function of the program that only reads (decision 107.3).
+    table_slices: HashSet<(usize, usize, usize)>,
+    /// The arguments that are such a slice, with nothing after them that
+    /// runs code, by where their expression is: what `fixed_arguments`
+    /// asks to hold to the rule.
+    lendable_parts: HashMap<usize, (usize, usize, usize)>,
     /// The length of the `const` table given to the `put` being checked.
     put_count: Option<u64>,
     /// The numbers of the files that are parts of Zeno's library written
@@ -3439,7 +3446,7 @@ struct Checker {
     /// be held to the rule of lengths once every body has been checked:
     /// the function, where it was made, the parameter, the length, and
     /// where the list is given (decision 92.2).
-    length_checks: Vec<(Arc<ast::Function>, Env, String, u64, Span)>,
+    length_checks: Vec<LengthCheck>,
     /// Which owned values have been given away, in the function body being
     /// checked. See the section "Owned values".
     owned: Ownership,
@@ -3549,6 +3556,8 @@ impl Checker {
             extend_here: Vec::new(),
             put_into: HashMap::new(),
             builtin_slices: HashSet::new(),
+            table_slices: HashSet::new(),
+            lendable_parts: HashMap::new(),
             put_count: None,
             library_parts: Rc::default(),
             task_vars: Vec::new(),
@@ -10586,6 +10595,9 @@ impl Checker {
                             && matches!(without_owner(&object).clone().looked_at(), Ty::List(_) | Ty::Fixed(..) | Ty::Table(_))
                         {
                             self.builtin_slices.insert((expr.span.file(), expr.span.line, expr.span.col));
+                            if table {
+                                self.table_slices.insert((expr.span.file(), expr.span.line, expr.span.col));
+                            }
                         }
                         self.field_used(&object, name, &method, *at);
                         // A method that takes out what its object owns:
@@ -10779,6 +10791,17 @@ impl Checker {
                     {
                         let at = arg.value.span;
                         self.types.parts_lent.insert((at.file(), at.line, at.col));
+                    }
+                    // A slice of a table given to a parameter of the
+                    // program's own: lent too, if the function turns out
+                    // to only read it (107.3, `fixed_arguments`).
+                    let at = arg.value.span;
+                    if slot.is_some_and(|slot| !slot.reads)
+                        && self.builtin_slice(&arg.value)
+                        && self.table_slices.contains(&(at.file(), at.line, at.col))
+                        && !args[position + 1..].iter().any(|later| ast::calls_anything(&later.value))
+                    {
+                        self.lendable_parts.insert(&arg.value as *const Expr as usize, (at.file(), at.line, at.col));
                     }
                     arguments.push(Argument {
                         name: arg.name.clone(),
@@ -11558,7 +11581,7 @@ impl Checker {
             Ty::CFunction(library, at) => self.c_call(library, *at, &arguments, span),
             Ty::Function(function) => {
                 let signature = self.signature(function);
-                self.fixed_arguments(&function.decl, &function.env, &signature.params, &mut arguments);
+                self.fixed_arguments(&function.decl, &function.env, function.self_type.as_ref(), &signature.params, &mut arguments);
                 self.any_time(&function.decl, &signature, &mut arguments);
                 self.arguments(&signature.name, &signature.params, &arguments, span);
                 for kind in &signature.raises {
@@ -11570,7 +11593,7 @@ impl Checker {
                 let signature = self.signature(function);
                 // `self` is already supplied by the object.
                 let params = signature.params.get(1..).unwrap_or_default();
-                self.fixed_arguments(&function.decl, &function.env, params, &mut arguments);
+                self.fixed_arguments(&function.decl, &function.env, function.self_type.as_ref(), params, &mut arguments);
                 self.arguments(&signature.name, params, &arguments, span);
                 for kind in &signature.raises {
                     self.can_raise(kind, span);
@@ -11707,10 +11730,19 @@ impl Checker {
 
     /// A list of a fixed length given where a plain list is wanted goes
     /// there if the function never changes how many items that list has
-    /// (decision 36.4). Then the argument is read as the plain list it
-    /// is to the function; otherwise the message says what in the
-    /// function could change it.
-    fn fixed_arguments(&mut self, decl: &Arc<ast::Function>, env: &Env, slots: &[Slot], arguments: &mut [Argument]) {
+    /// (decision 36.4); a table, if the function only reads it (107.1).
+    /// Then the argument is read as the plain list it is to the function;
+    /// otherwise the message says what in the function could change it.
+    /// And a slice of a table given straight to a list parameter is lent
+    /// where it lies if the function only reads it (107.3).
+    fn fixed_arguments(
+        &mut self,
+        decl: &Arc<ast::Function>,
+        env: &Env,
+        self_type: Option<&Ty>,
+        slots: &[Slot],
+        arguments: &mut [Argument],
+    ) {
         let mut next = 0;
         for argument in arguments.iter_mut() {
             let index = match &argument.name {
@@ -11726,41 +11758,89 @@ impl Checker {
             let Some(slot) = slots.get(index) else {
                 continue;
             };
-            let Some(length) = fixed_length(&argument.ty.clone().looked_at()) else {
+            let Ty::List(wanted) = slot.ty.clone().looked_at() else {
                 continue;
             };
+            let looked = argument.ty.clone().looked_at();
+            let given = match (fixed_length(&looked), &looked) {
+                (Some(length), _) => Given::Fixed(length),
+                // A parameter marked `read_only[u8]` takes a table as it
+                // is (83.6).
+                (_, Ty::Table(item)) if !slot.reads && same(item, &wanted) => Given::Table(argument.text.clone()),
+                _ => match self.lendable_parts.get(&argument.place) {
+                    Some(&key) if !slot.reads => Given::Part(key),
+                    _ => continue,
+                },
+            };
             let plain = unfixed(argument.ty.clone());
-            if !matches!(slot.ty.clone().looked_at(), Ty::List(_)) || !fits(&plain, &slot.ty) {
+            if !fits(&plain, &slot.ty) {
                 continue;
             }
             // Held to the rule once every body has been checked: a
             // function further down is read after its body is.
-            self.length_checks.push((decl.clone(), env.clone(), slot.name.clone(), length, argument.span));
+            self.length_checks.push(LengthCheck {
+                decl: decl.clone(),
+                env: env.clone(),
+                self_type: self_type.cloned(),
+                param: slot.name.clone(),
+                given,
+                span: argument.span,
+            });
             argument.ty = plain;
         }
     }
 
     /// The end of a pass: each list of a fixed length given to a plain
     /// list parameter, held to the rule of lengths (decision 36.4) now
-    /// that the checker knows which built-in calls only read (92.2).
-    /// What could change the length is said where the list is given.
+    /// that the checker knows which built-in calls only read (92.2); and
+    /// each table, and part of one, to the rule that the function only
+    /// reads (107.1). What could change the list is said where the list
+    /// is given; a part that could change is a copy, as it was.
     fn check_lengths(&mut self) {
         let mut said = HashSet::new();
-        for (decl, env, param, length, span) in std::mem::take(&mut self.length_checks) {
+        for check in std::mem::take(&mut self.length_checks) {
+            let LengthCheck { decl, env, self_type, param, given, span } = check;
             if !said.insert((span.line, span.col, param.clone())) {
                 continue;
             }
+            let ask = match given {
+                Given::Fixed(_) => lengths::Ask::Length,
+                Given::Table(_) | Given::Part(_) => lengths::Ask::Reads,
+            };
             let mut seen = HashSet::new();
-            if let Some(why) = length_changed(&decl, &env, &param, &self.reads_only, span.file(), &mut seen) {
-                self.error(
-                    format!(
-                        "this list always has {length} items, and `{}` may change how many its `{param}` has: {why}. \
-                         A function that only reads a list, or gives its items new values, can be given one of a \
-                         fixed length",
-                        decl.name
-                    ),
-                    span,
-                );
+            let read = Read { reads_only: &self.reads_only, home: span.file(), ask };
+            let why = length_changed(&decl, &env, self_type.as_ref(), &param, &read, &mut seen);
+            match (given, why) {
+                (Given::Part(key), None) => {
+                    self.types.parts_lent.insert(key);
+                }
+                (Given::Part(_), Some(_)) | (_, None) => {}
+                (Given::Fixed(length), Some(why)) => {
+                    self.error(
+                        format!(
+                            "this list always has {length} items, and `{}` may change how many its `{param}` has: {why}. \
+                             A function that only reads a list, or gives its items new values, can be given one of a \
+                             fixed length",
+                            decl.name
+                        ),
+                        span,
+                    );
+                }
+                (Given::Table(text), Some(why)) => {
+                    let (name, copy) = match &text {
+                        Some(text) => (format!("`{text}`"), format!("`{text}.slice(0)`")),
+                        None => ("this".to_string(), "with `.slice(0)`".to_string()),
+                    };
+                    self.error(
+                        format!(
+                            "{name} is a table, which nobody may change, and `{}` may change its `{param}`: {why}. \
+                             A function that only reads a list can be given a table. For a list that can change, \
+                             give it a copy, {copy}",
+                            decl.name
+                        ),
+                        span,
+                    );
+                }
             }
         }
     }
@@ -14204,7 +14284,7 @@ impl Checker {
                     reads: false,
                 })
                 .collect();
-            self.fixed_arguments(decl, &generic.env, &slots, &mut arguments);
+            self.fixed_arguments(decl, &generic.env, None, &slots, &mut arguments);
         }
         // The compilers find the copy by the call. `expr` has seen to it
         // that a generic is only ever called by its own name.
@@ -14642,6 +14722,9 @@ impl Checker {
                 found.insert(name.to_string(), merged);
             }
             (Ty::List(pattern), Ty::List(actual))
+            // A table where a list is taken: the call is then held to the
+            // rule that the function only reads it (107.1).
+            | (Ty::List(pattern), Ty::Table(actual))
             | (Ty::Optional(pattern), Ty::Optional(actual))
             | (Ty::Owned(pattern), Ty::Owned(actual))
             | (Ty::Borrowed(pattern), Ty::Borrowed(actual)) => self.bind(pattern, actual, found),
@@ -15862,61 +15945,151 @@ fn unowned_text(ty: &Ty) -> String {
     }
 }
 
+/// A list given to a function's list parameter, held to a rule once
+/// every body has been checked (`check_lengths`).
+struct LengthCheck {
+    decl: Arc<ast::Function>,
+    env: Env,
+    /// For a method, the type of `self`.
+    self_type: Option<Ty>,
+    param: String,
+    given: Given,
+    span: Span,
+}
+
+/// What was given to a list parameter.
+enum Given {
+    /// A list of this fixed length (36.4).
+    Fixed(u64),
+    /// A table, named as the message names it (107.1).
+    Table(Option<String>),
+    /// A slice of a table, lent where it lies if the function only reads
+    /// (107.3): where the slice is written.
+    Part((usize, usize, usize)),
+}
+
+/// What every reading of a function by `length_changed` shares: the
+/// built-in calls that only read, the file of the call that asks, and
+/// the question.
+struct Read<'a> {
+    reads_only: &'a HashSet<usize>,
+    home: usize,
+    ask: lengths::Ask,
+}
+
 /// What in `decl` could change how many items its parameter `param` has,
-/// reading the functions it hands the list on to as well. `seen` holds
-/// the ones being read already: a function that calls itself is taken
-/// to keep the length there, and anything that changes it is found
-/// where it is written.
+/// or, asked `Ask::Reads`, could change it at all, reading the functions
+/// and methods it hands the list on to as well. `seen` holds the ones
+/// being read already: a function that calls itself is taken to keep
+/// the list there, and anything that changes it is found where it is
+/// written.
 fn length_changed(
     decl: &Arc<ast::Function>,
     env: &Env,
+    self_type: Option<&Ty>,
     param: &str,
-    reads_only: &HashSet<usize>,
-    home: usize,
+    read: &Read,
     seen: &mut HashSet<(usize, String)>,
 ) -> Option<String> {
     if !seen.insert((Arc::as_ptr(decl) as usize, param.to_string())) {
         return None;
     }
-    let place = lengths::Where { home, declared_by: &decl.name };
-    lengths::changes_length(&decl.body, param, place, &mut |callee, args, index| {
+    // A task function keeps what it is given for as long as the task
+    // runs, in the task it makes (71.1).
+    if decl.task || decl.name.ends_with("..task") {
+        return Some("it is a task function, and a task keeps what it is given for as long as it runs".to_string());
+    }
+    // A function of an interface has no body here: each class that is
+    // the interface writes its own, and any may be the one called.
+    if let Some(Ty::Instance(class)) = self_type.map(|ty| without_owner(ty).looked_at()) {
+        if class.interface {
+            return Some(format!(
+                "it is a function of the interface `{}`, and what a class does in it cannot be read here",
+                class.name
+            ));
+        }
+    }
+    let place = lengths::Where { home: read.home, declared_by: &decl.name };
+    lengths::changes_length(&decl.body, param, place, read.ask, &mut |callee, args, index| {
         // `out.extend(of)`, `bus.write(0x48, of)`: a built-in's method
         // that only reads it (92.2).
-        if reads_only.contains(&(&args[index].value as *const Expr as usize)) {
+        if read.reads_only.contains(&(&args[index].value as *const Expr as usize)) {
             return lengths::Callee::Looks;
         }
         let found = match &callee.kind {
             ExprKind::Name(name) => env.get(name).map(|variable| variable.ty),
             // `files.write_bytes(path, data)`: a module's functions are
             // built in, and only look.
-            ExprKind::Field { object, .. } => match &object.kind {
-                ExprKind::Name(name) => match env.get(name).map(|variable| variable.ty) {
-                    Some(Ty::Module(_)) => return lengths::Callee::Looks,
+            ExprKind::Field { object, name, .. } => match &object.kind {
+                ExprKind::Name(module) if matches!(env.get(module).map(|variable| variable.ty), Some(Ty::Module(_))) => {
+                    return lengths::Callee::Looks;
+                }
+                // `count.add(data)`, `self.sum.add(data)`: a method of a
+                // class the checker knows, read in its turn (107.2).
+                _ => match class_of(object, decl, env, self_type) {
+                    Some(class) if !class.interface => {
+                        let method = class.methods.borrow().get(name).cloned();
+                        match method {
+                            Some(method) => Some(Ty::BoundMethod(method)),
+                            None => return lengths::Callee::Unknown,
+                        }
+                    }
                     _ => None,
                 },
-                _ => None,
             },
             _ => None,
         };
-        let (called, called_env) = match found {
+        let (called, called_env, called_self) = match found {
             Some(Ty::Builtin(_)) => return lengths::Callee::Looks,
-            Some(Ty::Function(info)) if info.self_type.is_none() => (info.decl.clone(), info.env.clone()),
+            Some(Ty::Function(info)) if info.self_type.is_none() => (info.decl.clone(), info.env.clone(), None),
+            Some(Ty::BoundMethod(info)) => (info.decl.clone(), info.env.clone(), info.self_type.clone()),
             Some(Ty::Generic(generic)) => match &generic.template {
-                Template::Function(function) => (function.clone(), generic.env.clone()),
+                Template::Function(function) => (function.clone(), generic.env.clone(), None),
                 Template::Class(_) | Template::Enum(_) => return lengths::Callee::Unknown,
             },
             _ => return lengths::Callee::Unknown,
         };
-        // Which parameter the list arrives at.
+        // Which parameter the list arrives at: a method's first is `self`.
+        let skip = usize::from(called_self.is_some() && called.params.first().is_some_and(|first| first.name == "self"));
         let at = match &args[index].name {
             Some(name) => called.params.iter().position(|param| param.name == *name),
-            None => Some(args[..index].iter().filter(|arg| arg.name.is_none()).count()),
+            None => Some(skip + args[..index].iter().filter(|arg| arg.name.is_none()).count()),
         };
         let Some(param) = at.and_then(|at| called.params.get(at)) else {
             return lengths::Callee::Unknown;
         };
-        lengths::Callee::Function(length_changed(&called, &called_env, &param.name, reads_only, home, seen))
+        lengths::Callee::Function(length_changed(&called, &called_env, called_self.as_ref(), &param.name, read, seen))
     })
+}
+
+/// The class of the object a method is called on inside `decl`, where
+/// the checker can tell it from what is written: `self` in a method, a
+/// parameter whose type is written as a class, a name of the file that
+/// holds an object, and a field of any of these, a step at a time.
+fn class_of(object: &Expr, decl: &ast::Function, env: &Env, self_type: Option<&Ty>) -> Option<Rc<ClassInfo>> {
+    let ty = match &object.kind {
+        ExprKind::Name(name) if name == "self" => self_type?.clone(),
+        ExprKind::Name(name) => match decl.params.iter().find(|param| param.name == *name) {
+            Some(param) => match &param.ty {
+                Some(ast::Type::Named { name, args, .. }) if args.is_empty() => match env.get(name).map(|variable| variable.ty) {
+                    Some(Ty::Class(class)) => Ty::Instance(class),
+                    _ => return None,
+                },
+                _ => return None,
+            },
+            None => env.get(name)?.ty,
+        },
+        ExprKind::Field { object, name, .. } => {
+            let class = class_of(object, decl, env, self_type)?;
+            let field = class.fields.borrow().iter().find(|field| field.name == *name)?.ty.clone();
+            field
+        }
+        _ => return None,
+    };
+    match without_owner(&ty).looked_at() {
+        Ty::Instance(class) => Some(class),
+        _ => None,
+    }
 }
 
 /// The numbers a value of this type may be, if it is a sized type.
@@ -16662,10 +16835,9 @@ try {
             error(&format!("{t}class F {{\n    c: table[u8]\n}}\nlet f = F(c=t)\nf.c[0] = 1\n")),
             "`f.c` is a table: it is written into the program, and nobody may change it. For a list that can change, take a copy: `var mine = f.c.slice(0)`"
         );
-        assert_eq!(
-            error(&format!("{t}function fill(xs: list[u8]) {{\n    xs[0] = 1\n}}\nfill(t)\n")),
-            "`t` is a table, which nobody may change, and `fill` takes a list[u8], which it may change. Give it a copy, `t.slice(0)`, or let `fill` take a `table[u8]`"
-        );
+        let said = error(&format!("{t}function fill(xs: list[u8]) {{\n    xs[0] = 1\n}}\nfill(t)\n"));
+        assert!(said.starts_with("`t` is a table, which nobody may change, and `fill` may change its `xs`: it gives an item of `xs` a new value (line "), "{said}");
+        assert!(said.ends_with("A function that only reads a list can be given a table. For a list that can change, give it a copy, `t.slice(0)`"), "{said}");
         assert!(error(&format!("{t}function f(x: table[u8]) -> int {{\n    return x[0]\n}}\nprint(f([1, 2]))\n")).ends_with(
             "A list never becomes a table: a table is written out, item by item, in a `const` at the top of a file, as in `const name: table[u8] = [...]`"
         ));
@@ -16736,13 +16908,11 @@ try {
             error("from board import spi\nlet bus = spi(0, 1 MHz, mode=1, mode=2)\n"),
             "`spi` was given `mode` twice. Give it once, last, as in `spi(0, 1 MHz, mode = 3)`"
         );
-        // A function of the library cannot be changed to take a table.
+        // A function of the library that only reads takes a table, as
+        // one of the program's does (107.1): `i2c_device` copies it.
         let program = crate::modules::testing::built("import bench\nconst t: table[u8] = [1, 2]\nbench.i2c_device(0, 0x48, t)\n");
         let (errors, _) = super::check_by(&program, super::Rules::default());
-        assert_eq!(
-            errors[0].message,
-            "`t` is a table, which nobody may change, and `bench.i2c_device` takes a list[u8], which it may change. Give it a copy, `t.slice(0)`"
-        );
+        assert!(errors.is_empty(), "{:?}", errors.iter().map(|error| &error.message).collect::<Vec<_>>());
     }
 
     /// A list written out for a built-in's bytes, or for `extend` on a
@@ -16793,7 +16963,7 @@ try {
             "    b.append(1)\n    return []",
             "    return b",
             "    let kept: list[u8] = b\n    return []",
-            "    let keep = function(x: list[u8]) -> int { return x[0] }\n    print(keep(b))\n    return []",
+            "    let keep = function(x: list[u8]) -> int {\n        x[0] = 1\n        return 0\n    }\n    print(keep(b))\n    return []",
             "    let all = [b]\n    return []",
         ] {
             assert_eq!(made(body).len(), 1, "{body}: {:?}", made(body));
@@ -17031,6 +17201,88 @@ try {
             let said = one_owner_error(&format!("{class}{}", find.replace("RETURNED", "file")));
             assert!(said.ends_with("Use it here, or pass it to a parameter that looks"), "{said}");
         }
+    }
+
+    /// A table goes where a function or a method of the program takes a
+    /// list and only reads it (decision 107.1): read through the
+    /// functions and methods it hands the list to, generics too. What
+    /// could change the list is said where the table is given.
+    #[test]
+    fn a_table_goes_where_a_function_only_reads() {
+        let start = "const t: table[u8] = [1, 2, 3]\n\nfunction total(data: list[u8]) -> int {\n    var n = 0\n    for b in data {\n        \
+                     n += b\n    }\n    return n + len(data)\n}\n\n";
+        let reads = [
+            "print(total(t))\n",
+            "function twice(data: list[u8]) -> int {\n    return total(data) + total(data)\n}\nprint(twice(t))\n",
+            "function first(data: list[u8]) -> int {\n    if len(data) == 0 {\n        return 0\n    }\n    return first(data.slice(1)) + data[0]\n}\nprint(first(t))\n",
+            "class Sum {\n    n: int = 0\n\n    function add(self, data: list[u8]) {\n        self.n += total(data)\n    }\n}\n\
+             class Holder {\n    sum: Sum = Sum()\n}\nfunction feed(holder: Holder, data: list[u8]) {\n    holder.sum.add(data)\n}\n\
+             let h = Holder()\nfeed(h, t)\nh.sum.add(t)\nprint(h.sum.n)\n",
+            "function largest[T](xs: list[T]) -> T {\n    var most = xs[0]\n    for x in xs {\n        if x > most {\n            most = x\n        }\n    }\n    \
+             return most\n}\nprint(largest(t))\n",
+            "function shown(data: list[u8]) -> str {\n    let f = function(x: u8) -> int { return x * 2 }\n    return f\"{data} {data.map(f)} {data.find(2)}\"\n}\n\
+             print(shown(t), total(t.slice(1, 3)))\n",
+        ];
+        for program in reads {
+            assert_eq!(errors(&format!("{start}{program}")), Vec::<String>::new(), "{program}");
+        }
+        let changes = [
+            ("function zero(data: list[u8]) {\n    data[0] = 0\n}\nzero(t)\n", "`zero` may change its `data`: it gives an item of `data` a new value (line 12)"),
+            ("function more(data: list[u8]) {\n    data[1] += 1\n}\nmore(t)\n", "`more` may change its `data`: it gives an item of `data` a new value (line 12)"),
+            ("function order(data: list[u8]) {\n    data.sort()\n}\norder(t)\n", "`order` may change its `data`: it calls `data.sort` (line 12)"),
+            ("function back(data: list[u8]) {\n    data.reverse()\n}\nback(t)\n", "`back` may change its `data`: it calls `data.reverse` (line 12)"),
+            ("function over(data: list[u8]) {\n    data.put(0, [7])\n}\nover(t)\n", "`over` may change its `data`: it calls `data.put` (line 12)"),
+            ("function grow(data: list[u8]) {\n    data.append(4)\n}\ngrow(t)\n", "`grow` may change its `data`: it calls `data.append` (line 12)"),
+            ("function kept(data: list[u8]) -> list[u8] {\n    return data\n}\nprint(kept(t))\n", "`kept` may change its `data`: it returns `data` (line 12)"),
+            (
+                "function deep(data: list[u8]) {\n    data[0] = 1\n}\nfunction on(data: list[u8]) -> int {\n    deep(data)\n    return total(data)\n}\nprint(on(t))\n",
+                "`on` may change its `data`: it gives `data` to `deep`, and it gives an item of `data` a new value (line 12) (line 15)",
+            ),
+            (
+                "class Box {\n    function fill(self, data: list[u8]) {\n        data[0] = 1\n    }\n}\nfunction via(box: Box, data: list[u8]) {\n    box.fill(data)\n}\n\
+                 via(Box(), t)\n",
+                "`via` may change its `data`: it gives `data` to `box.fill`, and it gives an item of `data` a new value (line 13) (line 17)",
+            ),
+            (
+                "interface Sink {\n    function take_in(self, data: list[u8])\n}\nclass Reader is Sink {\n    function take_in(self, data: list[u8]) {\n        \
+                 print(len(data))\n    }\n}\nlet sink: Sink = Reader()\nsink.take_in(t)\n",
+                "`take_in` may change its `data`: it is a function of the interface `Sink`, and what a class does in it cannot be read here",
+            ),
+            (
+                "function given(f: function(list[u8]) -> int, data: list[u8]) -> int {\n    return f(data)\n}\nprint(given(total, t))\n",
+                "`given` may change its `data`: it gives `data` to `f`, which may keep it or change its items (line 12)",
+            ),
+        ];
+        for (program, why) in changes {
+            assert_eq!(
+                error(&format!("{start}{program}")),
+                format!(
+                    "`t` is a table, which nobody may change, and {why}. A function that only reads a list can be given a table. \
+                     For a list that can change, give it a copy, `t.slice(0)`"
+                ),
+                "{program}"
+            );
+        }
+        // A task keeps what it is given for as long as it runs.
+        let task = "import tasks\nconst t: table[u8] = [1, 2]\ntask function walk(data: list[u8]) {\n    print(len(data))\n    wait 1 ms\n}\nwalk(t)\ntasks.run()\n";
+        let program = crate::modules::testing::built(task);
+        let (said, _) = super::check_by(&program, super::Rules::default());
+        assert_eq!(said.len(), 1, "{:?}", said.iter().map(|error| &error.message).collect::<Vec<_>>());
+        assert!(said[0].message.contains("`walk` may change its `data`: it is a task function, and a task keeps what it is given for as long as it runs"));
+        // A list of a fixed length is read the same way, through a
+        // method of an object a parameter names (new in 107.2), and not
+        // through an interface's.
+        let fixed = "class Sum {\n    n: int = 0\n\n    function add(self, data: list[u8]) {\n        self.n += len(data)\n    }\n}\n\
+                     function feed(sum: Sum, data: list[u8]) {\n    sum.add(data)\n}\nlet xs: list[u8, 4] = [1, 2, 3, 4]\nlet s = Sum()\nfeed(s, xs)\nprint(s.n)\n";
+        assert_eq!(errors(fixed), Vec::<String>::new());
+        let through = "interface Sink {\n    function take_in(self, data: list[u8])\n}\nclass Grower is Sink {\n    function take_in(self, data: list[u8]) {\n        \
+                       data.append(9)\n    }\n}\nvar xs: list[u8, 3] = [1, 2, 3]\nlet sink: Sink = Grower()\nsink.take_in(xs)\n";
+        assert_eq!(
+            error(through),
+            "this list always has 3 items, and `take_in` may change how many its `data` has: it is a function of the interface `Sink`, and \
+             what a class does in it cannot be read here. A function that only reads a list, or gives its items new values, can be given \
+             one of a fixed length"
+        );
     }
 
     /// The single message expected from a program with one mistake.

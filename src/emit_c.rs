@@ -20436,6 +20436,29 @@ if volume is not none {
     }
 
     #[test]
+    fn a_table_is_read_where_it_lies_by_a_function_that_only_reads() {
+        // Decision 107: a table given to a list parameter that only
+        // reads, and a slice of one given straight there, are not
+        // copied: the function is given the table's own header, or one
+        // that points into its items. Nothing is taken from the pool.
+        let source = "import memory\nimport hash\n\nconst t: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\nconst w: table[int] = [5, -7, 9]\n\n\
+                      function total(data: list[u8]) -> int {\n    var n = 0\n    for b in data {\n        n += b\n    }\n    return n + len(data)\n}\n\n\
+                      function largest[T](xs: list[T]) -> T {\n    var most = xs[0]\n    for x in xs {\n        if x > most {\n            most = x\n        }\n    }\n    \
+                      return most\n}\n\nclass Sum {\n    n: int = 0\n\n    function add(self, data: list[u8]) {\n        self.n += total(data)\n    }\n}\n\n\
+                      function zeroed(data: list[u8]) -> int {\n    data[0] = 0\n    return total(data)\n}\n\n\
+                      let s = Sum()\nlet before = memory.pool_taken()\nlet a = total(t) + total(t.slice(2, 5)) + total(t.slice(7))\n\
+                      s.add(t)\ns.add(t.slice(0, 3))\nlet b = largest(w) + int(largest(t)) + int(hash.crc32(t.slice(1, 9)))\n\
+                      print(memory.pool_taken() == before)\nprint(a, s.n, b)\nprint(zeroed(t.slice(4, 8)), t)\n";
+        let c = compile(source).expect("it compiles");
+        assert!(c.contains("z_total(((zeno_list *)&zeno_table_"), "the table itself is given");
+        assert_eq!(c.matches("zeno_bytes_lend(&(zeno_list){0}, ").count(), 4, "each slice that is only read is lent:\n{c}");
+        assert_eq!(c.matches("zeno_bytes_slice(((zeno_list *)").count(), 1, "the slice that is changed is a copy");
+        let ir = crate::emit_llvm::tests::compile(source).expect("it compiles");
+        assert_eq!(ir.matches("call ptr @zeno_bytes_lend(").count(), 4, "the same in LLVM");
+        no_collector_as_interpreter("table-read-where-it-lies", source);
+    }
+
+    #[test]
     fn a_sum_of_hash_takes_no_copy_and_the_pool_stays_where_it_was() {
         // `hash.sha256(bytes)` and `sum.add(bytes)` read the bytes where
         // they are: no copy of them, in any function the sum goes through.

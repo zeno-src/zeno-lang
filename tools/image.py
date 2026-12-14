@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Write examples/image/image.bin and examples/image/image.sums.
+"""Write examples/image/image.bin.
 
-image.bin stands for a firmware image that came over a wire: 4,096 bytes
-that look like code, made the same way every time (a xorshift of 32
-bits from a fixed seed), so the example needs nothing from outside.
+image.bin stands for a firmware image that came over a wire, with what
+its sender says about it at its own end, as a real image carries it:
 
-image.sums is what the sender says about it, 40 bytes: the image's
-length (4 bytes), its CRC-32 (4 bytes), both low byte first as a
-Cortex-M keeps them, and its SHA-256 (32 bytes).
+- the body, 4,096 bytes that look like code, made the same way every
+  time (a xorshift of 32 bits from a fixed seed), so the example needs
+  nothing from outside;
+- the tail, 40 bytes: the body's length (4 bytes) and CRC-32 (4 bytes),
+  both low byte first as a Cortex-M keeps them, and its SHA-256 (32
+  bytes).
 
-    python3 tools/image.py          write both files
-    python3 tools/image.py --check  say whether both are as written
+    python3 tools/image.py          write the file
+    python3 tools/image.py --check  say whether it is as written
 """
 import hashlib
 import struct
@@ -38,14 +40,14 @@ def sums(data):
 
 def main():
     data = image()
-    wanted = {"image.bin": data, "image.sums": sums(data)}
+    wanted = {"image.bin": data + sums(data)}
     if "--check" in sys.argv:
         wrong = [name for name, content in wanted.items() if not (FOLDER / name).exists() or (FOLDER / name).read_bytes() != content]
         print("as written" if not wrong else "not as written: " + ", ".join(wrong))
         return 1 if wrong else 0
     for name, content in wanted.items():
         (FOLDER / name).write_bytes(content)
-    print(f"image.bin: {len(data)} bytes, crc32 {zlib.crc32(data):08x}, sha256 {hashlib.sha256(data).hexdigest()}")
+    print(f"image.bin: a body of {len(data)} bytes, crc32 {zlib.crc32(data):08x}, sha256 {hashlib.sha256(data).hexdigest()}")
     return 0
 
 

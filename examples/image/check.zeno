@@ -1,20 +1,25 @@
 # An image checked before it is trusted (docs/image.md).
 #
-# `image.bin` stands for an update that came over a wire, and
-# `image.sums` for what its sender says about it: its length and CRC-32,
-# low byte first, and its SHA-256. Both are tables, kept in flash on a
-# board; tools/image.py writes them.
+# `image.bin` stands for an update that came over a wire: a body, and at
+# its own end what its sender says about it: the body's length and
+# CRC-32, low byte first, and its SHA-256. It is a table, kept in flash
+# on a board; tools/image.py writes it.
 #
-# The image is added to the sums in pieces of 256 bytes, as an update
-# arrives. A table cannot be given to a function written in Zeno yet, so
-# each piece is a slice of it: a list of 256 bytes, made and freed.
+# The sums are worked out over the body where it lies: a slice of a
+# table given straight to a function that only reads it is not a copy.
 import hash
 
 const image: table[u8] from "image.bin"
-const sums: table[u8] from "image.sums"
 
-# How many bytes come at a time.
-let piece = 256
+# What the sender says, at the end of the image.
+packed class Tail low first {
+    length: u32
+    crc: u32
+    sha: list[u8, 32]
+}
+
+# How many bytes of the image are the body.
+let body = len(image) - Tail.size
 
 # What the bytes of an image came to.
 class Found {
@@ -23,41 +28,48 @@ class Found {
     sha: list[u8]
 }
 
-# Four bytes of `sums`, from `at`, low byte first.
-function given(at: int) -> int {
-    return int(sums[at]) | (int(sums[at + 1]) << 8) | (int(sums[at + 2]) << 16) | (int(sums[at + 3]) << 24)
+# The tail, read where it is.
+function told() -> Tail {
+    let tail = Tail.from_bytes(image, at=body)
+    if tail is none {
+        return Tail(length=0, crc=0, sha=[0] * 32)
+    }
+    return tail
 }
+
+let tail = told()
 
 # The length, CRC-32 and SHA-256 the sender gave.
 function length_given() -> int {
-    return given(0)
+    return tail.length
 }
 
 function crc_given() -> u32 {
-    return u32.wrap(given(4))
+    return tail.crc
 }
 
 function sha_given() -> list[u8] {
-    return sums.slice(8, 40)
+    return tail.sha.slice(0)
 }
 
-# The image as it arrives, in pieces, worked out as it comes. The byte
-# at `spoil` has its lowest bit turned over on the way (-1: none), and
-# the last `short` bytes never come.
+# The body as it arrived, worked out where it lies. The byte at `spoil`
+# has its lowest bit turned over on the way (-1: none), and the last
+# `short` bytes never come.
 function arrived(spoil: int, short: int) -> Found {
-    let length = len(image) - short
-    var crc: u32 = 0
+    let length = body - short
     let sum = hash.sha256_begin()
-    var at = 0
-    while at < length {
-        let end = min(at + piece, length)
-        let bytes = image.slice(at, end)
-        if spoil >= at and spoil < end {
-            bytes[spoil - at] = bytes[spoil - at] ^ 1
-        }
-        crc = hash.crc32(bytes, so_far=crc)
-        sum.add(bytes)
-        at = end
+    var crc: u32 = 0
+    if spoil < 0 {
+        crc = hash.crc32(image.slice(0, length))
+        sum.add(image.slice(0, length))
+    } else {
+        crc = hash.crc32(image.slice(0, spoil))
+        sum.add(image.slice(0, spoil))
+        let turned: list[u8] = [image[spoil] ^ 1]
+        crc = hash.crc32(turned, so_far=crc)
+        sum.add(turned)
+        crc = hash.crc32(image.slice(spoil + 1, length), so_far=crc)
+        sum.add(image.slice(spoil + 1, length))
     }
     return Found(length, crc, sum.so_far())
 }

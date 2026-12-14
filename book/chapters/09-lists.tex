@@ -360,6 +360,35 @@ than as a new kind of list, because it is a list: one that cannot
 grow. (Decision 36.4.)
 \end{why}
 
+\section{A table}
+
+\verb|table[u8]| is a list written into the program when it is built,
+at the top of a file with \verb|const|. Anybody may read it and nobody
+may change it; in a build for a board it lies in flash. A function
+whose parameter is a \verb|list[u8]| can be given one, if nothing in
+the function could change the list: its length or any item. The
+checker reads the function, as for a list of a fixed length, and the
+function is given the table where it lies, with no copy. So is a
+slice of a table given straight to such a function:
+
+\begin{zeno}
+const frame: table[u8] = [0x7E, 1, 2, 0x7F]
+
+function total(data: list[u8]) -> int {
+    var sum = 0
+    for b in data {
+        sum += b
+    }
+    return sum
+}
+
+print(total(frame), total(frame.slice(1, 3)))
+\end{zeno}
+
+A function that changes its list is refused a table, with the line
+that changes it; give it a copy, \verb|frame.slice(0)|. (Decision
+107; \texttt{docs/tables.md}.)
+
 \begin{summary}
 A list holds values of one type, in order, from position 0. It grows
 with \verb|append|, \verb|insert| and \verb|+=|, shrinks with
@@ -368,7 +397,8 @@ with \verb|append|, \verb|insert| and \verb|+=|, shrinks with
 \verb|map|, \verb|filter| and \verb|reduce| give new values.
 Comprehensions build lists in one line, and \verb|[0] * 64| repeats
 one. A list is shared, never copied without being asked. A
-\verb|list[u8, 64]| always has 64 items.
+\verb|list[u8, 64]| always has 64 items; a \verb|table[u8]| never
+changes, and goes where a function only reads.
 \end{summary}
 
 \begin{tryit}
