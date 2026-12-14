@@ -84,6 +84,11 @@ So adding to a date is a sum of seconds, or of days: a week on is
 next month is `date.Stamp(stamp.year, stamp.month + 1, stamp.day)`,
 carried to the next month where that one is shorter.
 
+Nothing raises for a date, real or not; a stamp so far out that its
+count of seconds does not fit an `int` (a year past 292 billion, or a
+field near the end of an `int`) stops with an `OverflowError`, as any
+sum too big does. `real()` and `from_seconds` take any `int`.
+
 `text()` writes the numbers as they are, real or not. **Ask `real()`
 of a stamp that came from outside** (a chip, a message, a file) before
 trusting it. `date.read` and the clock chip of
@@ -114,6 +119,22 @@ twelve, in flash; the names of the days are a choice in `day_name()`,
 not a list made when the module is imported. With no collector a stamp
 is an object of the pool, given back as any is, and `text()` is a text
 of nineteen bytes.
+
+As an object with one owner, a stamp is not taken out of a field, nor
+returned from a parameter that is only looked at
+([`no-collector.md`](no-collector.md)). So a record, a list or a field
+keeps the count of seconds, an `int`, and a stamp is made from it with
+`date.from_seconds` where one is shown:
+
+```zeno
+class Reading {
+    taken: int
+    value: int
+}
+
+let reading = Reading(date.Stamp(2026, 12, 14, 8, 15).seconds(), 512)
+print(date.from_seconds(reading.taken).text(), reading.value)
+```
 
 `date` has no clock of its own. A board learns the date from a clock
 chip ([`clock-chip.md`](clock-chip.md)), from a message, or from a
