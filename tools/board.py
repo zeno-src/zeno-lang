@@ -857,6 +857,13 @@ UPDATE_LEFT_OUT = {
               "even when it is named onto `i2c` (QEMU's tree shows it there)",
 }
 
+# The clock chip (decision 109) is on I2C too, and on QEMU 10.2.1 the
+# ds1338 lands on the second controller's bus as the at24c-eeprom does.
+CLOCK_LEFT_OUT = {
+    "10.2.1": "the ds1338 lands on the bus of the second I2C controller (0x40021000), which 8.2.2 does not have, "
+              "even when it is named onto `i2c` (QEMU's tree shows it there)",
+}
+
 # The second life (decisions 87.2 and 87.3): a program that notes in the
 # storage how many lives it has had, and restarts until it has had
 # three. What the storage holds outlasts each restart; the first life
@@ -3011,7 +3018,9 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the guard of examples/guard\n    " + why.replace("\n", "\n    "))
-    if "lm3s6965evb" in boards and (only is None or only in "examples/clock_chip"):
+    if "lm3s6965evb" in boards and (only is None or only in "examples/clock_chip") and version in CLOCK_LEFT_OUT:
+        print(f"lm3s6965evb, the clock chip: left out on QEMU {version}: {CLOCK_LEFT_OUT[version]}")
+    elif "lm3s6965evb" in boards and (only is None or only in "examples/clock_chip"):
         why = clock_chip_check(scratch)
         if why is None:
             print("lm3s6965evb, the clock chip: examples/clock_chip reads QEMU's DS1338, sets it, and reads it a second apart as the month turns")
