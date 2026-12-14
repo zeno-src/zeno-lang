@@ -328,7 +328,12 @@ impl Repl {
             .into_iter()
             .filter(|statement| match &statement.kind {
                 StmtKind::Function(function) => {
-                    function.name.contains("..") && !is_new(statement) && !self.made.contains(&(function.name.clone(), statement.span.line, statement.span.col))
+                    // One in a module's file runs with the module's other
+                    // statements, as any of its lines not run yet.
+                    function.name.contains("..")
+                        && statement.span.file() == 0
+                        && !is_new(statement)
+                        && !self.made.contains(&(function.name.clone(), statement.span.line, statement.span.col))
                 }
                 _ => false,
             })
@@ -363,10 +368,12 @@ impl Repl {
         self.ran.extend(files);
         self.imported.extend(given);
         self.made.extend(own);
-        // The readers of JSON (97.1) name their classes, which this entry
-        // may declare: they are declared with its statements, as in a file.
-        let (readers, made): (Vec<Stmt>, Vec<Stmt>) =
-            made.into_iter().partition(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name.starts_with("json..")));
+        // The readers of JSON (97.1) and the copies (110) name their
+        // classes, which this entry may declare: they are declared with its
+        // statements, as in a file.
+        let (readers, made): (Vec<Stmt>, Vec<Stmt>) = made.into_iter().partition(|statement| {
+            matches!(&statement.kind, StmtKind::Function(function) if function.name.starts_with("json..") || function.name.starts_with("copy.."))
+        });
         for statement in &readers {
             if let StmtKind::Function(function) = &statement.kind {
                 self.made.insert((function.name.clone(), statement.span.line, statement.span.col));

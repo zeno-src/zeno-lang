@@ -28633,3 +28633,120 @@ after the day before's, and its text read back.
 - A keeper that gives the record itself, which wants a generic to ask
   its type for `from_bytes` (109.6).
 - SNTP for examples/net; an alarm from the chip.
+
+## 110. A copy of an object
+
+Part AM, planned in `plan-copy.md` (2026-12-14), version 0.49.0. From
+a trial program: a settings menu whose draft is changed and then kept
+or thrown away. With a collector `var draft = settings` is the same
+object, so a cancel undid nothing; with one owner a stamp could not
+be taken out of a field nor returned from a parameter that looks. Each
+copy was a function written by hand per class, kept up to date with
+every field. `xs.copy()` (92.4) copied only lists of values.
+
+### 110.1 `x.copy()`, all the way down
+
+`x.copy()` is the same value again, yours to change: every field, every
+list and dict inside, every object inside those, made again; nothing is
+shared with `x`. The name is found among a class's own members first: a
+method, a field or an interface's `copy` keeps its meaning, so no
+program changes. No word is taken.
+
+- Of a plain value (a number, `bool`, a text, a quantity, a table, an
+  enum of plain cases) it is the value itself: what cannot change has
+  nothing to share, and a generic that copies its `T` works for a plain
+  `T`. A table's `copy()` was refused before; it is the table now.
+- `none` is checked first, as for every method.
+- A packed class: every field by name, spare ones too, so the bytes of
+  the copy are the bytes of the original.
+- An enum that carries values: a `match`, each case made again with
+  what it carries copied.
+- A list of a fixed length keeps its length.
+
+### 110.2 Written by the checker, in Zeno
+
+Each `copy()` the first check sees is noted with the type it copies.
+Before the second check (as the readers of 97) the checker writes, for
+each class it reaches, a function `copy..Class` with one constructor
+call naming every field, in the class's own file (so private fields may
+be named); for each list, fixed list, dict, `or none` and enum of what
+has owners, a function named by the type, such as `copy..list[Step]`,
+so that a type has one copy wherever it is first asked for. The call
+becomes a call of the one for its type, or, of a plain value, the
+value. A list of values
+stays `slice(0)` (92.4), the same C as before. So there is no runtime
+piece and no change to any engine or target: each runs the made
+functions as any other. Only what a written `copy()` reaches is made.
+A generic class is made by the generic's name (`Stack(items = ...)`),
+its type worked out from the fields.
+
+### 110.3 A class's own `copy`
+
+At the top, a class's own `copy` is called, as before. Inside a copied
+class, a field's class (or a list's item) with a method `copy(self) ->
+ThatClass` that raises nothing and does not wait is copied by calling
+it: a class that writes its own copy says what its copy is, and a class
+the C converter wrote, with its `copy`, can be a field of a copied
+class. Any other own `copy` there (a field, more parameters, another
+type given back, one that raises or waits) refuses the copy of what
+holds it, saying which.
+
+### 110.4 Refused, at the first check
+
+Naming the field and the class it is in: a `Resource` (released twice);
+a part of the board or of the page (there is one); anything of `tasks`
+(the tasks that share it would never see a copy); a function value
+(what it reached would be shared); a value of `import c`; a value of
+Python or JavaScript (the message names `python.copy` and `node.copy`);
+an interface's value (its class is not known where `copy()` is
+written); an error; a class or enum that can hold itself, through a
+field, a list or a case (the message names the path: a copy of a chain
+or a ring would not end). A generic function whose one `copy()` would
+copy two types differently (made for an `int` and a class) is refused
+for now: the copies of a generic share their syntax, and one place gets
+one copy. It says to copy where the type is known.
+
+### 110.5 The messages
+
+"... is only looked at here ..." and "... holds an owned value, which
+cannot be taken out of the object it is in ..." end with ", or take a
+copy: `name.copy()`" when the type can be copied, and only then. The
+list's hint was `name.slice(0, len(name))`; it is `name.copy()` now,
+one way to say it, in the tests and the pages with it.
+
+### 110.6 Mended with it
+
+With no collector, a constructor given `none` for an owned field before
+a list or dict made in a later argument did not build ("needs a type
+for a variable that only ever holds `none`"): the held value had the
+type of `none`. `none` holds nothing to free, so it is not held. Found
+by the trial of 110.
+
+### 110.7 The menu
+
+`examples/menu`: a supply's settings (a packed class) and a profile of
+steps, kept and a draft of each; `ok` keeps the draft with `copy()` and
+saves the settings with `keep` (109.2), `cancel` makes the draft a copy
+of what is kept. A function may not give a field of a looked-at object
+a new value with one owner, so the two pairs are `var`s at the top of
+main.zeno, given new values there, and `menu.change` changes the draft
+in place. `tools/board.py` sends each life its lines on UART1 and
+holds what it prints across a restart.
+
+### 110.8 How it was tried
+
+`tools/targets/edge-copy-object.zeno` (objects, lists of them, lists of
+lists, dicts, an `or none` field, enums that carry values, a packed
+class, a class with its own `copy`, a generic class, plain values) in
+the interpreter, the VM, C, LLVM, `--fast`, `--minimal`, with no
+collector under `--memory` (0 blocks left) and in every target; the
+checker's tests hold each refusal and message.
+
+### 110.9 Rows kept
+
+- A generic that copies two types (110.4).
+- A copy of a ring or a tree, a class that holds itself.
+- An interface that asks for `copy`.
+- A function that gives a field of a looked-at object a new object, with
+  one owner (110.7).
+- `copy.deepcopy` and Java's `clone` in the converters.

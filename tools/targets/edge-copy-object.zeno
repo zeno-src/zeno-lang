@@ -1,0 +1,121 @@
+# `x.copy()` of objects, lists of them, dicts and enums: the same value
+# again, all the way down, and nothing shared (decision 110).
+
+const steps: table[u8] = [1, 2, 3]
+
+class Point {
+    x: int
+    y: int
+}
+
+class Shape {
+    name: str
+    corners: list[Point]
+    centre: Point
+    note: Point or none
+    sizes: dict[str, int]
+}
+
+enum Step {
+    Wait(ms: int)
+    Path(points: list[Point])
+    Stop
+}
+
+packed class Header low first {
+    kind: u8
+    spare: u8
+    length: u16
+}
+
+class Frame {
+    header: Header
+    body: list[u8]
+}
+
+class Counter {
+    n: int
+
+    function copy(self) -> Counter {
+        return Counter(0)
+    }
+}
+
+class Tally {
+    counter: Counter
+    seen: int
+}
+
+class Stack[T] {
+    items: list[T]
+}
+
+function show(step: Step) -> str {
+    match step {
+        case Wait(ms) { return f"wait {ms}" }
+        case Path(points) { return f"path {len(points)} {points[0].x}" }
+        case Stop { return "stop" }
+    }
+}
+
+function moved(shape: Shape) -> Shape {
+    var other = shape.copy()
+    other.name = "moved"
+    other.corners[0].x = 100
+    other.corners.append(Point(7, 7))
+    other.centre.y = -1
+    other.sizes["wide"] = 9
+    return other
+}
+
+let square = Shape(
+    name="square",
+    corners=[Point(0, 0), Point(1, 1)],
+    centre=Point(5, 5),
+    note=none,
+    sizes=["tall": 2]
+)
+let other = moved(square)
+print(square.name, square.corners[0].x, len(square.corners), square.centre.y, len(square.sizes))
+print(other.name, other.corners[0].x, len(other.corners), other.centre.y, len(other.sizes))
+var noted = square.copy()
+noted.note = Point(3, 4)
+print(square.note is none, noted.note is not none)
+
+var points = [Point(1, 2), Point(3, 4)]
+var twin = points.copy()
+twin[1].y = 40
+print(points[1].y, twin[1].y)
+
+let rows = [[1, 2], [3]]
+var rows_twin = rows.copy()
+rows_twin[1].append(4)
+print(rows, rows_twin)
+
+let by_name: dict[str, list[int]] = ["a": [1]]
+var by_name_twin = by_name.copy()
+by_name_twin["a"].append(2)
+print(by_name, by_name_twin)
+
+let path = Step.Path([Point(8, 9)])
+let path_twin = path.copy()
+match path_twin {
+    case Path(points) { points[0].x = 80 }
+    case _ { }
+}
+print(show(path), show(path_twin), show(Step.Wait(5).copy()), show(Step.Stop.copy()))
+
+let frame = Frame(header=Header(kind=1, spare=7, length=513), body=[1, 2, 3])
+var frame_twin = frame.copy()
+frame_twin.body[0] = 9
+print(frame_twin.header.bytes() == frame.header.bytes(), frame_twin.header.spare, frame.body, frame_twin.body)
+
+let tally = Tally(counter=Counter(5), seen=3)
+print(tally.copy().counter.n, tally.copy().seen, Counter(4).copy().n)
+
+let stack = Stack(items=[Point(1, 1)])
+var stack_twin = stack.copy()
+stack_twin.items[0].x = 11
+print(stack.items[0].x, stack_twin.items[0].x)
+
+print(5.copy(), "text".copy(), true.copy(), 2.5.copy(), steps.copy()[2])

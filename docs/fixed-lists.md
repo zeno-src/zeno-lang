@@ -190,10 +190,11 @@ let mac: list[u8, 6] = [2, 0, 0, 0, 0, 1]
 var frame = Ethernet(target=mac.copy(), source=mac.copy(), kind=0x0800)
 ```
 
-It copies values: numbers, `bool`, `str`, a quantity, an enum of plain
-cases, and `or none` of them. A list whose items are objects, lists or
-dicts is refused: each item would be the same one in both lists. A
-table has no `copy()`: it is read where it is.
+Of values (numbers, `bool`, `str`, a quantity, an enum of plain cases,
+and `or none` of them) it is the same C as a slice. Since 0.49 a list
+whose items are objects, lists or dicts is copied all the way down, each
+item made again, and a fixed one keeps its length; a table's copy is
+the table, which nobody may change anyway ([`copy.md`](copy.md)).
 
 ## In every build
 

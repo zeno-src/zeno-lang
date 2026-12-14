@@ -402,6 +402,21 @@ pub struct Types {
     /// call, with what it reads: it becomes `json..fit(...)`, and the
     /// readers are added (decision 97).
     pub json_fits: HashMap<(usize, usize, usize), crate::json_fit::Read>,
+    /// Each `x.copy()` of a value that is not a list of plain values
+    /// (decision 110), by the file, line and column of the call: the
+    /// function written in Zeno it becomes a call of, or `None` where the
+    /// copy is the value itself (a number, a text, a plain enum).
+    pub object_copies: HashMap<(usize, usize, usize), Option<String>>,
+    /// The functions that make those copies: the text of each, with the
+    /// file it goes in, and each name that stands in the text with the
+    /// name it is (`copy_of.rs`).
+    pub copy_pieces: Vec<(usize, String)>,
+    pub copy_names: HashMap<String, String>,
+    /// What each copy made so far is called in the text: by the class's
+    /// name, or the type a helper copies.
+    copy_made: HashMap<String, String>,
+    /// The enums whose copy is being written, outermost first.
+    copying_enums: Vec<String>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -985,13 +1000,15 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.packed_at.is_empty()
             || !types.copies.is_empty()
             || !types.int_bases.is_empty()
-            || !types.json_fits.is_empty())
+            || !types.json_fits.is_empty()
+            || !types.object_copies.is_empty())
     {
         true => {
             let program =
                 program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
                     .with_packed_at(types.packed_at)
                     .with_copies(types.copies)
+                    .with_object_copies(types.object_copies, types.copy_pieces, types.copy_names)
                     .with_int_bases(types.int_bases)
                     .with_json_fits(types.json_fits)
                     .with_extends(types.extends)
@@ -8859,10 +8876,10 @@ impl Checker {
                         // table, which anybody may keep (83.8).
                         match inner {
                             Ty::List(item) if env.get(name).is_some_and(|variable| variable.top) && table_item(&item) => format!(
-                                ", or keep a copy: `{name}.slice(0, len({name}))`, or make it a table, which anybody may \
+                                ", or take a copy: `{name}.copy()`, or make it a table, which anybody may \
                                  keep: `const {name}: table[{item}] = [...]`"
                             ),
-                            Ty::List(_) => format!(", or keep a copy: `{name}.slice(0, len({name}))`"),
+                            inner if self.can_copy(&inner) => format!(", or take a copy: `{name}.copy()`"),
                             _ => String::new(),
                         }
                     ),
@@ -8876,7 +8893,11 @@ impl Checker {
                     ),
                     ExprKind::Field { name, .. } => format!(
                         "`{name}` holds an owned value, which cannot be taken out of the object it is in. \
-                         Use it where it is, or pass it to a parameter that looks"
+                         Use it where it is, or pass it to a parameter that looks{}",
+                        match self.can_copy(&inner) {
+                            true => format!(", or take a copy: `{}.copy()`", crate::printer::expr(expr)),
+                            false => String::new(),
+                        }
                     ),
                     // `d.get(key)` of a dict that owns its values (56.12).
                     ExprKind::Call { callee, .. }
@@ -9350,8 +9371,13 @@ impl Checker {
     fn list_copy(&mut self, expr: &Expr, object: &Ty, length: Option<u64>, table: bool, args: &[ast::Arg], at: Span) -> Option<Ty> {
         let span = expr.span;
         let looked = object.clone().looked_at();
+        // A table cannot change, so its copy is the table itself (110).
         if table {
-            return Some(self.error("a table has no `copy()`: it is read where it is", at));
+            if !args.is_empty() {
+                return Some(self.error("`copy()` takes nothing: it makes the same value again", at));
+            }
+            self.types.object_copies.insert((span.file(), span.line, span.col), None);
+            return Some(object.clone());
         }
         let item = match &looked {
             Ty::List(item) | Ty::Fixed(item, _) => item.clone(),
@@ -9361,21 +9387,261 @@ impl Checker {
             return Some(self.error("`copy()` takes nothing: it makes a new list of all the items", span));
         }
         if borrowable(&item) {
-            let are = items_are(&item);
-            return Some(self.error(
-                format!(
-                    "`copy()` makes a new list of the same values, and the items of this {} are {are}, which it does not copy. \
-                     Make a new list and make each item for it",
-                    Ty::List(item.clone())
-                ),
-                at,
-            ));
+            // Items with owners of their own are copied each (110).
+            return None;
         }
         self.types.copies.insert((span.file(), span.line, span.col));
         self.types.made.insert(expr as *const Expr as usize);
         Some(match length {
             Some(length) => Ty::Fixed(item, length),
             None => Ty::List(item),
+        })
+    }
+
+    /// `x.copy()` of an object, a list of objects or lists, a dict or a
+    /// plain value (decision 110). The copy is written in Zeno: a function
+    /// for each class, one constructor call naming every field, and a
+    /// helper for each list, dict or optional of what has owners of its
+    /// own; `checked` puts them in the program and makes the call one of
+    /// them. Of a plain value the copy is the value itself. `None` where
+    /// this is no such call: a class with a `copy` of its own, a value
+    /// that may be `none`, a type not known yet.
+    fn object_copy(&mut self, expr: &Expr, object: &Ty, args: &[ast::Arg], at: Span) -> Option<Ty> {
+        let ty = without_owner(&object.clone().looked_at());
+        match &ty {
+            Ty::Instance(class) if own_copy(class).is_some() => return None,
+            Ty::Optional(_) | Ty::Alias(_) | Ty::Class(_) | Ty::Enum(_) | Ty::Module(_) => return None,
+            ty if ty.is_loose() => return None,
+            _ => {}
+        }
+        if !args.is_empty() {
+            return Some(self.error("`copy()` takes nothing: it makes the same value again", at));
+        }
+        let file = expr.span.file();
+        let made = match self.copy_of(&ty, file, &mut Vec::new()) {
+            Ok(made) => made,
+            Err(why) => return Some(self.error(format!("a copy of {} cannot be made: {why}", a_type(&ty)), at)),
+        };
+        let call = match made {
+            Copied::Same => None,
+            Copied::Call(function) => Some(self.types.copy_names[&function].clone()),
+            // A list of plain values: handled by `list_copy` before.
+            Copied::Slice | Copied::Own => return None,
+        };
+        let key = (expr.span.file(), expr.span.line, expr.span.col);
+        // The copy of a generic is checked once for each type it is made
+        // for, at the same place: one place, one copy.
+        if let Some(before) = self.types.object_copies.get(&key) {
+            if *before != call {
+                return Some(self.error(
+                    format!(
+                        "this `copy()` would copy {} here and another type where the generic is made for another type, \
+                         and a copy that differs by the type is not made yet. Copy where the type is known",
+                        a_type(&ty)
+                    ),
+                    at,
+                ));
+            }
+        }
+        self.types.object_copies.insert(key, call.clone());
+        if call.is_some() {
+            self.types.made.insert(expr as *const Expr as usize);
+        }
+        Some(ty)
+    }
+
+    /// Whether `x.copy()` of a value of `ty` makes a copy, for a message's
+    /// hint: nothing of what a copy would write is kept.
+    fn can_copy(&mut self, ty: &Ty) -> bool {
+        let ty = without_owner(&ty.clone().looked_at());
+        if let Ty::Instance(class) = &ty {
+            if let Some(own) = own_copy(class) {
+                return own.is_ok();
+            }
+        }
+        if matches!(ty, Ty::Optional(_)) || ty.is_loose() {
+            return false;
+        }
+        let kept = (self.types.copy_names.clone(), self.types.copy_made.clone(), self.types.copy_pieces.len());
+        let made = self.copy_of(&ty, 0, &mut Vec::new()).is_ok();
+        (self.types.copy_names, self.types.copy_made) = (kept.0, kept.1);
+        self.types.copy_pieces.truncate(kept.2);
+        made
+    }
+
+    /// How a value of `ty` is copied, with every function and helper it
+    /// needs written; `holding` is the classes whose copy is being
+    /// written, outermost first, with the field each is in. Else why it
+    /// cannot be.
+    fn copy_of(&mut self, ty: &Ty, file: usize, holding: &mut Vec<(Rc<ClassInfo>, String)>) -> Result<Copied, String> {
+        let ty = without_owner(&ty.clone().looked_at());
+        Ok(match &ty {
+            Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Str | Ty::Bool | Ty::None | Ty::Quantity(_) | Ty::Sized(_)
+            | Ty::Table(_) | Ty::Pull | Ty::Edge => Copied::Same,
+            Ty::Error(_) => return Err("an error is not copied: it is raised, caught and told where it is".to_string()),
+            Ty::EnumValue(info) if !info.carries || info.plain.get() => Copied::Same,
+            Ty::EnumValue(info) => {
+                if self.types.copying_enums.contains(&info.name) {
+                    return Err(format!(
+                        "{0} has a case that can hold a {0}, so a copy all the way down of a chain of them would not end",
+                        info.name
+                    ));
+                }
+                if let Some(name) = self.types.copy_made.get(&info.name) {
+                    return Ok(Copied::Call(name.clone()));
+                }
+                let cases: Vec<(String, Vec<Ty>)> = info
+                    .cases
+                    .borrow()
+                    .iter()
+                    .map(|case| (case.name.clone(), case.fields.iter().map(|slot| slot.ty.clone()).collect()))
+                    .collect();
+                self.types.copying_enums.push(info.name.clone());
+                let maker = info.origin.as_ref().map_or(info.name.clone(), |(generic, _)| generic.name.clone());
+                let mut arms = String::new();
+                for (case, fields) in cases {
+                    if fields.is_empty() {
+                        arms.push_str(&format!("        case {case} {{\n            return {maker}.{case}\n        }}\n"));
+                        continue;
+                    }
+                    let mut given = Vec::new();
+                    for (k, field) in fields.iter().enumerate() {
+                        match self.copy_of(field, file, holding) {
+                            Ok(made) => given.push(made.of(&format!("v{k}"))),
+                            Err(why) => {
+                                self.types.copying_enums.pop();
+                                return Err(match why.starts_with('`') || why.starts_with(&info.name) {
+                                    true => why,
+                                    false => format!(
+                                        "`{case}` of {} carries {}, and {why}",
+                                        info.name,
+                                        a_type(&without_owner(&field.clone().looked_at()))
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    let names: Vec<String> = (0..fields.len()).map(|k| format!("v{k}")).collect();
+                    arms.push_str(&format!(
+                        "        case {case}({}) {{\n            return {maker}.{case}({})\n        }}\n",
+                        names.join(", "),
+                        given.join(", ")
+                    ));
+                }
+                self.types.copying_enums.pop();
+                let name = format!("zeno__y{}", self.types.copy_names.len());
+                self.types.copy_names.insert(name.clone(), format!("copy..{}", info.name));
+                self.types.copy_made.insert(info.name.clone(), name.clone());
+                self.types.copy_pieces.push((
+                    file,
+                    format!("function {name}(x: {0}) -> {0} {{\n    match x {{\n{arms}    }}\n}}\n", info.name),
+                ));
+                Copied::Call(name)
+            }
+            Ty::List(item) | Ty::Fixed(item, _) if !borrowable(item) => Copied::Slice,
+            Ty::List(item) | Ty::Fixed(item, _) | Ty::Optional(item) | Ty::Dict(_, item) => {
+                let key = self.spelled(&ty);
+                if let Some(name) = self.types.copy_made.get(&key) {
+                    return Ok(Copied::Call(name.clone()));
+                }
+                let inner = self.copy_of(item, file, holding)?;
+                // Named by the type, so that the same type has the same
+                // copy wherever and whenever it is first asked for.
+                let name = format!("zeno__y{}", self.types.copy_names.len());
+                self.types.copy_names.insert(name.clone(), format!("copy..{key}"));
+                self.types.copy_made.insert(key.clone(), name.clone());
+                let (written, of) = (key.clone(), inner.of("item"));
+                let body = match &ty {
+                    Ty::List(_) => format!(
+                        "    var out: {written} = []\n    for item in x {{\n        out.append({of})\n    }}\n    return out\n"
+                    ),
+                    Ty::Fixed(_, length) => {
+                        let items: Vec<String> = (0..*length).map(|k| inner.of(&format!("x[{k}]"))).collect();
+                        format!("    return [{}]\n", items.join(", "))
+                    }
+                    Ty::Dict(..) => format!(
+                        "    var out: {written} = [:]\n    for key in x.keys() {{\n        out[key] = {}\n    }}\n    return out\n",
+                        inner.of("x[key]")
+                    ),
+                    _ => format!("    if x is none {{\n        return none\n    }}\n    return {}\n", inner.of("x")),
+                };
+                self.types.copy_pieces.push((file, format!("function {name}(x: {written}) -> {written} {{\n{body}}}\n")));
+                Copied::Call(name)
+            }
+            Ty::Instance(class) => {
+                if class.interface {
+                    return Err(format!(
+                        "{} is an interface, and which class a value of it is is not known where it is written",
+                        class.name
+                    ));
+                }
+                if self.is_resource(&ty) {
+                    return Err(format!("{} is a `Resource`, which is had once: a copy would release it twice", class.name));
+                }
+                if class.name.starts_with("tasks.") {
+                    return Err(format!("{} belongs to `tasks`, and the tasks that share it would never see a copy", class.name));
+                }
+                if let Some(own) = own_copy(class) {
+                    return match own {
+                        Ok(()) => Ok(Copied::Own),
+                        Err(why) => Err(format!("{} has a `copy` of its own that {why}, so it is not its copy", class.name)),
+                    };
+                }
+                if let Some(at) = holding.iter().position(|(held, _)| Rc::ptr_eq(held, class)) {
+                    let path: Vec<String> = holding[at..].iter().map(|(held, field)| format!("`{field}` of {}", held.name)).collect();
+                    return Err(format!(
+                        "{} can hold a {} ({}), so a copy all the way down of a chain or a ring of them would not end",
+                        class.name,
+                        class.name,
+                        path.join(", then ")
+                    ));
+                }
+                if let Some(name) = self.types.copy_made.get(&class.name) {
+                    return Ok(Copied::Call(name.clone()));
+                }
+                let fields: Vec<(String, Ty)> = class.fields.borrow().iter().map(|slot| (slot.name.clone(), slot.ty.clone())).collect();
+                let mut given = Vec::new();
+                for (field, field_ty) in fields {
+                    holding.push((class.clone(), field.clone()));
+                    let made = self.copy_of(&field_ty, class.file, holding);
+                    holding.pop();
+                    match made {
+                        Ok(made) => given.push(format!("{field} = {}", made.of(&format!("x.{field}")))),
+                        Err(why) if why.starts_with('`') => return Err(why),
+                        Err(why) => return Err(format!("`{field}` of {} is {}, and {why}", class.name, a_type(&without_owner(&field_ty.clone().looked_at())))),
+                    }
+                }
+                let k = self.types.copy_names.len();
+                let (name, made) = (format!("zeno__y{k}"), format!("zeno__c{k}"));
+                self.types.copy_names.insert(name.clone(), format!("copy..{}", class.name));
+                // A copy of a generic is made by the generic's name:
+                // `Stack(items = ...)`, its type worked out from the fields.
+                let maker = class.origin.as_ref().map_or(class.name.clone(), |(generic, _)| generic.name.clone());
+                self.types.copy_names.insert(made.clone(), maker);
+                self.types.copy_made.insert(class.name.clone(), name.clone());
+                self.types.copy_pieces.push((
+                    class.file,
+                    format!("function {name}(x: {0}) -> {0} {{\n    return {made}({1})\n}}\n", class.name, given.join(", ")),
+                ));
+                Copied::Call(name)
+            }
+            Ty::Pin | Ty::InputPin | Ty::AnalogPin | Ty::PwmPin | Ty::Ticker | Ty::Interrupt | Ty::Serial | Ty::Storage
+            | Ty::I2C | Ty::SPI | Ty::Watchdog | Ty::Encoder | Ty::Register(_) | Ty::Timer | Ty::Element | Ty::Event => {
+                return Err(format!("{ty} is a part of the board or of the page, which there is one of"))
+            }
+            Ty::Callable(_) | Ty::Function(_) | Ty::BoundMethod(_) | Ty::Builtin(_) | Ty::BuiltinMethod(..) => {
+                return Err("a function is not copied: what it reached would be shared".to_string())
+            }
+            Ty::Pointer(_) | Ty::CPointer(_) | Ty::CLibrary(_) | Ty::CFunction(..) => {
+                return Err("a value of `import c` points at memory that C keeps, which Zeno does not copy".to_string())
+            }
+            Ty::Dynamic => {
+                return Err("what it is is known only when the program runs, as for a value of Python or JavaScript, which \
+                            Zeno does not copy: `python.copy(value)` or `node.copy(value)` makes a list or a dict of theirs \
+                            one of Zeno"
+                    .to_string())
+            }
+            other => return Err(format!("{other} is not copied")),
         })
     }
 
@@ -10935,6 +11201,16 @@ impl Checker {
                         // `xs.copy()`: a new list of the same values (92.4).
                         if name == "copy" {
                             if let Some(ty) = self.list_copy(expr, &object, length, table, args, callee.span) {
+                                return ty;
+                            }
+                            // `x.copy()` of anything else: the same value
+                            // again, all the way down (110).
+                            // A list of a fixed length keeps it (110).
+                            let whole = match (without_owner(&object.clone().looked_at()), length) {
+                                (Ty::List(item), Some(length)) => Ty::Fixed(item, length),
+                                _ => object.clone(),
+                            };
+                            if let Some(ty) = self.object_copy(expr, &whole, args, callee.span) {
                                 return ty;
                             }
                         }
@@ -16203,17 +16479,61 @@ fn borrowable(ty: &Ty) -> bool {
     }
 }
 
-/// What the items of a list are, in a message, when they have an owner
-/// of their own: "objects", "lists".
-fn items_are(item: &Ty) -> &'static str {
-    match item {
-        Ty::Owned(inner) | Ty::Borrowed(inner) | Ty::Optional(inner) => items_are(inner),
-        Ty::List(_) | Ty::Fixed(..) => "lists",
-        Ty::Dict(..) => "dicts",
-        Ty::Callable(_) => "functions",
-        Ty::Error(_) => "errors",
-        Ty::EnumValue(_) => "cases that carry values",
-        _ => "objects",
+/// How a value is copied (decision 110): it is the value itself, a list
+/// of plain values sliced whole, the class's own `copy`, or a call of a
+/// function written for it.
+#[derive(Clone)]
+enum Copied {
+    Same,
+    Slice,
+    Own,
+    Call(String),
+}
+
+impl Copied {
+    /// The copy of `value`, as Zeno text.
+    fn of(&self, value: &str) -> String {
+        match self {
+            Copied::Same => value.to_string(),
+            // Made `slice(0)` with a place of its own, a copy (92.4).
+            Copied::Slice => format!("{value}.zeno__copy()"),
+            Copied::Own => format!("{value}.copy()"),
+            Copied::Call(function) => format!("{function}({value})"),
+        }
+    }
+}
+
+/// A class's own member called `copy`, if it has one: `Ok` when it is a
+/// method `copy(self)` that gives back an object of the class, raises
+/// nothing and is no task, which is then the class's copy; else what it
+/// is (decision 110).
+fn own_copy(class: &ClassInfo) -> Option<Result<(), &'static str>> {
+    if class.fields.borrow().iter().any(|slot| slot.name == "copy") {
+        return Some(Err("is a field"));
+    }
+    let method = class.methods.borrow().get("copy").cloned()?;
+    let decl = &method.decl;
+    let short = class.name.rsplit('.').next().unwrap_or(&class.name);
+    let gives = matches!(&decl.return_type, Some(ast::Type::Named { name, args, .. }) if args.is_empty() && (name == short || *name == class.name));
+    Some(if decl.params.len() != 1 {
+        Err("takes more than the object")
+    } else if !gives {
+        Err("gives back another type")
+    } else if !decl.raises.is_empty() {
+        Err("raises")
+    } else if decl.task {
+        Err("waits")
+    } else {
+        Ok(())
+    })
+}
+
+/// A type in a message, with its article: "a Settings", "an I2C".
+fn a_type(ty: &Ty) -> String {
+    let text = ty.to_string();
+    match text.chars().next() {
+        Some('a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U') => format!("an {text}"),
+        _ => format!("a {text}"),
     }
 }
 
@@ -17541,23 +17861,77 @@ try {
     /// (92.4). A table has none, and a class's own `copy` is its own.
     #[test]
     fn a_copy_of_a_list_is_of_values() {
-        let said = |items: &str, are: &str, of: &str| {
-            assert_eq!(
-                error(&format!("{items}print(xs.copy())\n")),
-                format!(
-                    "`copy()` makes a new list of the same values, and the items of this {of} are {are}, which it does not copy. \
-                     Make a new list and make each item for it"
-                )
-            );
-        };
-        said("class F {\n    n: int\n}\nlet xs = [F(1)]\n", "objects", "list[F]");
-        said("let xs = [[1], [2]]\n", "lists", "list[list[int]]");
-        said("let d: dict[str, int] = [\"a\": 1]\nlet xs = [d]\n", "dicts", "list[dict[str, int]]");
-        assert_eq!(error("const t: table[u8] = [1, 2]\nprint(t.copy())\n"), "a table has no `copy()`: it is read where it is");
         assert_eq!(error("let xs = [1]\nprint(xs.copy(1))\n"), "`copy()` takes nothing: it makes a new list of all the items");
         ok("let xs: list[int or none] = [1, none]\nlet ys: list[int or none] = xs.copy()\nlet s = [\"a\"].copy()\nprint(ys, s)\n");
         ok("class F {\n    n: int\n    function copy(self) -> F {\n        return F(self.n)\n    }\n}\nprint(F(1).copy().n)\n");
         ok("let mac: list[u8, 6] = [1, 2, 3, 4, 5, 6]\nlet again: list[u8, 6] = mac.copy()\nprint(again)\n");
+        // Since 110 a list of objects, lists or dicts is copied all the
+        // way down, and a table's copy is the table.
+        ok("class F {\n    n: int\n}\nlet xs = [F(1)]\nprint(xs.copy()[0].n)\n");
+        ok("let xs = [[1], [2]]\nprint(xs.copy())\n");
+        ok("const t: table[u8] = [1, 2]\nprint(t.copy())\n");
+        assert_eq!(error("const t: table[u8] = [1, 2]\nprint(t.copy(1))\n"), "`copy()` takes nothing: it makes the same value again");
+    }
+
+    /// `x.copy()` of an object (110): the same value again, all the way
+    /// down. What cannot be copied is refused at the first check, naming
+    /// the field and the class it is in.
+    #[test]
+    fn a_copy_of_an_object_is_made_all_the_way_down_or_refused() {
+        let point = "class Point {\n    x: int\n}\n";
+        ok(&format!("{point}class Shape {{\n    at: Point\n    more: list[Point]\n    note: Point or none\n    d: dict[str, list[int]]\n}}\n\
+                     let s = Shape(Point(1), [Point(2)], none, [\"a\": [1]])\nvar t = s.copy()\nt.at.x = 5\nprint(s.at.x, t.at.x, 5.copy(), \"a\".copy())\n"));
+        ok("enum Step {\n    Path(points: list[int])\n    Stop\n}\nlet a = Step.Path([1]).copy()\nlet b = Step.Stop.copy()\n");
+        ok("class Stack[T] {\n    items: list[T]\n}\nlet s = Stack(items = [1])\nprint(s.copy().items)\n");
+        assert_eq!(
+            error(&format!("{point}let p = Point(1)\nprint(p.copy(2))\n")),
+            "`copy()` takes nothing: it makes the same value again"
+        );
+        assert_eq!(
+            error("class Node {\n    value: int\n    next: Node or none\n}\nprint(Node(1, none).copy().value)\n"),
+            "a copy of a Node cannot be made: `next` of Node is a Node or none, and Node can hold a Node (`next` of Node), \
+             so a copy all the way down of a chain or a ring of them would not end"
+        );
+        assert_eq!(
+            error("class Holder {\n    f: function(int) -> int\n}\nfunction twice(x: int) -> int {\n    return 2 * x\n}\nlet g = Holder(twice).copy()\n"),
+            "a copy of a Holder cannot be made: `f` of Holder is a function(int) -> int, and a function is not copied: what it reached would be shared"
+        );
+        assert_eq!(
+            error("class Bad {\n    x: int\n    function copy(self, n: int) -> Bad {\n        return Bad(n)\n    }\n}\nclass Outer {\n    b: Bad\n}\nlet p = Outer(Bad(1)).copy()\n"),
+            "a copy of an Outer cannot be made: `b` of Outer is a Bad, and Bad has a `copy` of its own that takes more than the object, so it is not its copy"
+        );
+        assert_eq!(
+            error("class Bad {\n    x: int\n    function copy(self) -> int {\n        return 1\n    }\n}\nclass Outer {\n    b: Bad\n}\nlet p = Outer(Bad(1)).copy()\n"),
+            "a copy of an Outer cannot be made: `b` of Outer is a Bad, and Bad has a `copy` of its own that gives back another type, so it is not its copy"
+        );
+        assert_eq!(
+            error("enum Chain {\n    Link(value: int, next: Chain)\n    End\n}\nlet c = Chain.Link(1, Chain.End).copy()\n"),
+            "a copy of a Chain cannot be made: Chain has a case that can hold a Chain, so a copy all the way down of a chain of them would not end"
+        );
+        let program = crate::modules::testing::built("import tasks\nclass Q {\n    q: tasks.Queue[int]\n}\nlet b = Q(tasks.queue(4)).copy()\n");
+        let (said, _) = super::check_by(&program, super::Rules::default());
+        assert_eq!(
+            said.iter().map(|error| error.message.as_str()).collect::<Vec<_>>(),
+            ["a copy of a Q cannot be made: `q` of Q is a tasks.Queue[int], and tasks.Queue[int] belongs to `tasks`, \
+              and the tasks that share it would never see a copy"]
+        );
+        let program = crate::modules::testing::built("import date\nlet a = date.Stamp(2026, 12, 14)\nprint(a.copy().text())\n");
+        assert!(super::check_by(&program, super::Rules::default()).0.is_empty());
+        assert_eq!(
+            error("interface Shape {\n    function area(self) -> int\n}\nclass Box {\n    s: Shape\n}\nfunction f(b: Box) {\n    let c = b.copy()\n}\n"),
+            "a copy of a Box cannot be made: `s` of Box is a Shape, and Shape is an interface, and which class a value of it is \
+             is not known where it is written"
+        );
+        let program = crate::modules::testing::built(
+            "owned class Handle is Resource {\n    n: int\n    function release(self) {\n        print(\"gone\")\n    }\n}\nlet h = Handle(1)\nlet g = h.copy()\n",
+        );
+        let (said, _) = super::check_by(&program, super::Rules::default());
+        assert_eq!(
+            said.iter().map(|error| error.message.as_str()).collect::<Vec<_>>(),
+            ["a copy of a Handle cannot be made: Handle is a `Resource`, which is had once: a copy would release it twice"]
+        );
+        // A class's own `copy` keeps its meaning, at the top and inside.
+        ok("class C {\n    n: int\n    function copy(self) -> C {\n        return C(0)\n    }\n}\nclass T {\n    c: C\n}\nprint(T(C(5)).copy().c.n)\n");
     }
 
     /// `int(text, base = 16)` (92.6): the base by name, one of three when
@@ -18942,7 +19316,7 @@ try {
         assert_eq!(
             bad("function f(p: Frame) -> Frame { return same(p) }"),
             "`p` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over"
+             If it is a parameter, write `take` in front of its type to take the value over, or take a copy: `p.copy()`"
         );
         // `take T` is right for a number too, in every build: there the
         // word changes nothing.
@@ -20028,19 +20402,19 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         // A list says how to keep a copy of it.
         assert_eq!(
             one_owner_error("function keep(body: list[u8]) -> list[u8] {\n var out = body\n out.append(1)\n return out\n}"),
-            "`body` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: `body.slice(0, len(body))`"
+            "`body` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over, or take a copy: `body.copy()`"
         );
         assert_eq!(
             owned_error("function keep(p: Packet) -> Packet { return p }"),
-            "`p` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over"
+            "`p` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over, or take a copy: `p.copy()`"
         );
         assert_eq!(
             owned_error("function pass_on(p: Packet) -> int { return send(p) }"),
-            "`p` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over"
+            "`p` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. If it is a parameter, write `take` in front of its type to take the value over, or take a copy: `p.copy()`"
         );
         assert_eq!(
             owned_error("let p = make()\nlet d = p.data"),
-            "`data` holds an owned value, which cannot be taken out of the object it is in. Use it where it is, or pass it to a parameter that looks"
+            "`data` holds an owned value, which cannot be taken out of the object it is in. Use it where it is, or pass it to a parameter that looks, or take a copy: `p.data.copy()`"
         );
         assert_eq!(
             owned_error("function f(xs: list[int]) -> int { return len(xs) }\nlet ys: owned list[int] = [1]\nprint(f(ys))"),
@@ -20100,7 +20474,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             owned_error("let data = make().data"),
             "`data` holds an owned value, which cannot be taken out of the object it is in. \
-             Use it where it is, or pass it to a parameter that looks"
+             Use it where it is, or pass it to a parameter that looks, or take a copy: `make().data.copy()`"
         );
     }
 
@@ -20735,9 +21109,9 @@ function total(xs: owned list[int]) -> int { return len(xs) }
                      If it is a parameter, write `take` in front of its type to take the value over";
         assert_eq!(
             error("function same[T](x: T) -> T { return x }\nlet xs = same([1, 2])"),
-            format!("{looks}, or keep a copy: `x.slice(0, len(x))`")
+            format!("{looks}, or take a copy: `x.copy()`")
         );
-        assert_eq!(error("function same[T](x: T) -> T { return x }\nlet p = same(Point(1, 2))"), looks);
+        assert_eq!(error("function same[T](x: T) -> T { return x }\nlet p = same(Point(1, 2))"), format!("{looks}, or take a copy: `x.copy()`"));
         ok("function same[T](x: take T) -> T { return x }\nlet xs = same([1, 2])\nlet p = same(Point(1, 2))\nprint(xs, p.x)");
     }
 
@@ -20936,8 +21310,8 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             error("var xs = [1, 2]\nprint(apply(function(n: int) -> int { return n + send(xs) }, 1))"),
             "`xs` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
-             `xs.slice(0, len(xs))`, or make it a table, which anybody may keep: `const xs: table[int] = [...]`"
+             If it is a parameter, write `take` in front of its type to take the value over, or take a copy: \
+             `xs.copy()`, or make it a table, which anybody may keep: `const xs: table[int] = [...]`"
         );
         // A function of the program still cannot reach a `var`.
         assert_eq!(
@@ -21007,7 +21381,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             one_owner_error("class Frame {\n    id: int\n}\nfunction keep(frame: Frame) -> Frame { return frame }"),
             "`frame` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over"
+             If it is a parameter, write `take` in front of its type to take the value over, or take a copy: `frame.copy()`"
         );
         // Where values are shared, the same program means the same
         // thing: `take` on a shared value changes nothing.
@@ -21047,8 +21421,8 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             one_owner_error(&format!("{TABLE}function all() -> list[int] {{ return table }}")),
             "`table` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
-             `table.slice(0, len(table))`, or make it a table, which anybody may keep: `const table: table[int] = [...]`"
+             If it is a parameter, write `take` in front of its type to take the value over, or take a copy: \
+             `table.copy()`, or make it a table, which anybody may keep: `const table: table[int] = [...]`"
         );
         assert_eq!(
             one_owner_error(&format!("{TABLE}function last() -> Task {{ return tasks.pop() }}")),
@@ -21354,7 +21728,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             one_owner_error("function keep(d: dict[str, int]) -> dict[str, int] {\n return d\n}"),
             "`d` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-             If it is a parameter, write `take` in front of its type to take the value over"
+             If it is a parameter, write `take` in front of its type to take the value over, or take a copy: `d.copy()`"
         );
         // In an ordinary build `owned` in front makes it so by request.
         ok("let d: owned dict[str, int] = [\"a\": 1]\nd[\"b\"] = 2\nprint(d)");

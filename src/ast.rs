@@ -697,6 +697,90 @@ impl Program {
         self
     }
 
+    /// `x.copy()` of an object, of a list of objects or lists, of a dict
+    /// (decision 110): the calls the checker noted, by their file, line
+    /// and column, become a call of the function written for the type, or,
+    /// of a plain value, the value itself. The functions, written in Zeno
+    /// by the checker, are put at the end of the program, in the file of
+    /// their class or of the call, after any line that file has.
+    pub fn with_object_copies(
+        mut self,
+        mut calls: HashMap<(usize, usize, usize), Option<String>>,
+        pieces: Vec<(usize, String)>,
+        names: HashMap<String, String>,
+    ) -> Program {
+        if calls.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let ExprKind::Call { callee, args } = &mut expr.kind else { return };
+            if !args.is_empty() || !matches!(&callee.kind, ExprKind::Field { name, .. } if name == "copy") {
+                return;
+            }
+            let Some(function) = calls.remove(&(expr.span.file(), expr.span.line, expr.span.col)) else { return };
+            let ExprKind::Call { callee, .. } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a call") };
+            let callee = *callee;
+            let ExprKind::Field { object, .. } = callee.kind else { unreachable!("a method") };
+            match function {
+                Some(function) => {
+                    expr.kind = ExprKind::Call {
+                        callee: Box::new(Expr { kind: ExprKind::Name(function), span: callee.span }),
+                        args: vec![Arg { name: None, value: *object, at: At::default() }],
+                    }
+                }
+                None => *expr = *object,
+            }
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        let mut by_file: Vec<(usize, String)> = Vec::new();
+        for (file, source) in pieces {
+            match by_file.iter_mut().find(|(at, _)| *at == file) {
+                Some((_, text)) => text.push_str(&source),
+                None => by_file.push((file, source)),
+            }
+        }
+        for (file, source) in by_file {
+            let first = file * crate::token::LINES_A_FILE + COPIES_LINE;
+            let tokens = crate::lexer::lex_after(&source, first).expect("the copies are Zeno");
+            let mut made = crate::parser::parse(tokens).expect("the copies are Zeno").statements;
+            let mut visit = |node: Node| match node {
+                Node::Stmt(statement) => {
+                    if let StmtKind::Function(function) = &mut statement.kind {
+                        if let Some(name) = names.get(&function.name) {
+                            Arc::make_mut(function).name = name.clone();
+                        }
+                    }
+                }
+                Node::Expr(expr) => {
+                    let span = expr.span;
+                    match &mut expr.kind {
+                        ExprKind::Name(name) => {
+                            if let Some(own) = names.get(name.as_str()) {
+                                *name = own.clone();
+                            }
+                        }
+                        // A list of plain values, sliced whole: a copy (92.4).
+                        ExprKind::Call { callee, args } => {
+                            if let ExprKind::Field { name, .. } = &mut callee.kind {
+                                if name == "zeno__copy" && args.is_empty() {
+                                    *name = "slice".to_string();
+                                    let made = Span { line: span.line, col: MADE_COLUMN + span.col * 64 + 3 };
+                                    args.push(Arg { name: None, value: Expr { kind: ExprKind::Int(0), span: made }, at: At::default() });
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Node::Block(_) => {}
+            };
+            fresh_statements(&mut made, &mut visit);
+            self.statements.extend(made);
+        }
+        self
+    }
+
     /// `int(text, base = 16)` becomes `int..base(text, 16)` (decision
     /// 92.6): the calls the checker noted, by their file, line and column.
     /// `int..base` is a name only `checked` writes.
@@ -1630,6 +1714,9 @@ pub fn fresh_statements(block: &mut Block, visit: &mut dyn FnMut(Node)) {
 /// The line of its file where the readers that `json.parse(text, Class)`
 /// needs begin: past any line a file of a program has.
 pub const READERS_LINE: usize = 900_000;
+/// The first line, in its file, of the copies the checker writes
+/// (decision 110).
+pub const COPIES_LINE: usize = 950_000;
 
 fn fresh_block(block: &mut Block, visit: &mut dyn FnMut(Node)) {
     visit(Node::Block(block));

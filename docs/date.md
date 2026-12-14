@@ -122,9 +122,10 @@ of nineteen bytes.
 
 As an object with one owner, a stamp is not taken out of a field, nor
 returned from a parameter that is only looked at
-([`no-collector.md`](no-collector.md)). So a record, a list or a field
-keeps the count of seconds, an `int`, and a stamp is made from it with
-`date.from_seconds` where one is shown:
+([`no-collector.md`](no-collector.md)). `stamp.copy()` is a stamp of
+its own that may go anywhere ([`copy.md`](copy.md)). A record, a list
+or a field may also keep the count of seconds, an `int`, and make a
+stamp from it with `date.from_seconds` where one is shown:
 
 ```zeno
 class Reading {

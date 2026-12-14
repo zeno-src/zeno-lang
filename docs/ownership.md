@@ -108,7 +108,7 @@ function keep(p: Packet) -> Packet { return p }
 ```
 error: `p` is only looked at here: its owner still has it. So it cannot
 be kept, returned or given away. If it is a parameter, write `take` in
-front of its type to take the value over
+front of its type to take the value over, or take a copy: `p.copy()`
 ```
 
 A parameter written `owned list[int]` looks at any list, owned or

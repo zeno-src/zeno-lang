@@ -8819,7 +8819,8 @@ impl Emitter<'_> {
             // such a failure frees it.
             let taken = owned.get(places[index]).copied().unwrap_or(false);
             let later_work = args[index + 1..].iter().any(|arg| !is_plain(&arg.value));
-            if taken && later_work && self.firmware {
+            // `none` holds nothing to free.
+            if taken && later_work && self.firmware && !matches!(next.kind, Kind::None) {
                 if !self.types.moves(&arg.value) {
                     next = self.temp(next, arg.value.span)?;
                 }
@@ -21795,6 +21796,41 @@ print(m)
         no_collector_as_interpreter("copy-kept", kept);
     }
 
+    /// `x.copy()` of objects, lists of them, dicts, enums that carry
+    /// values, a packed class, a class with its own `copy`, a generic class
+    /// and plain values (110), in every build: the copy shares nothing,
+    /// and with no collector every block is given back.
+    #[test]
+    fn a_copy_of_an_object_is_the_same_in_every_build() {
+        let source = include_str!("../tools/targets/edge-copy-object.zeno");
+        assert_eq!(
+            interpreted(source),
+            "square 0 2 5 1\nmoved 100 3 -1 2\ntrue true\n4 40\n[[1, 2], [3]] [[1, 2], [3, 4]]\n[\"a\": [1]] [\"a\": [1, 2]]\n\
+             path 1 8 path 1 80 wait 5 stop\ntrue 7 [1, 2, 3] [9, 2, 3]\n0 3 0\n1 11\n5 text true 2.5 3\n"
+        );
+        same_as_interpreter("copy-object", source);
+        no_collector_as_interpreter("copy-object", source);
+        // A list of a fixed length of objects keeps its length.
+        let fixed = "class Point {\n    x: int\n}\nlet fixed: list[Point, 2] = [Point(1), Point(2)]\nvar twin = fixed.copy()\n\
+                     twin[0].x = 50\nlet again: list[Point, 2] = twin\nprint(fixed[0].x, again[0].x, len(again))\n";
+        assert_eq!(interpreted(fixed), "1 50 2\n");
+        same_as_interpreter("copy-fixed-objects", fixed);
+        // What the copy needs is made only when a program asks for it.
+        let c = compile("class Point {\n    x: int\n}\nprint(Point(1).x)\n").expect("compiles");
+        assert!(!c.contains("z_copy_"), "a copy nobody asked for");
+    }
+
+    /// With no collector, `none` given to an owned field before a made
+    /// list or dict is given to a later one builds: `none` holds nothing
+    /// to free (an old fault, found by 110).
+    #[test]
+    fn none_before_a_made_list_in_a_constructor_builds_with_no_collector() {
+        let source = "class Point {\n    x: int\n}\nclass Shape {\n    note: Point or none\n    sizes: list[int]\n    d: dict[str, int]\n}\n\
+                      let s = Shape(note=none, sizes=[2], d=[\"a\": 1])\nprint(s.note is none, s.sizes, len(s.d))\n";
+        assert_eq!(interpreted(source), "true [2] 1\n");
+        no_collector_as_interpreter("none-first", source);
+    }
+
     /// A list of lists written out where a `list[list[u8]]` is wanted, as
     /// an argument too, is made of lists of u8.
     #[test]
@@ -23099,8 +23135,8 @@ try {
                 "Returning or keeping what a parameter only looks at",
                 "function same(row: list[int]) -> list[int] {\n    return row\n}\nprint(same([1, 2]))\n",
                 "`row` is only looked at here: its owner still has it. So it cannot be kept, returned or given away. \
-                 If it is a parameter, write `take` in front of its type to take the value over, or keep a copy: \
-                 `row.slice(0, len(row))`",
+                 If it is a parameter, write `take` in front of its type to take the value over, or take a copy: \
+                 `row.copy()`",
             ),
             (
                 "`filter` on a list of lists or of objects",

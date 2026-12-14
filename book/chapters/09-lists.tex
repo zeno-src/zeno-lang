@@ -292,8 +292,9 @@ add_reading(also_mine, 21.0)
 print(mine)
 \end{zeno}
 
-When you want a separate list, make one: \verb|xs.slice(0)| copies the
-whole list.
+When you want a separate list, make one: \verb|xs.copy()| copies the
+whole list, and the lists, dicts and objects in it too
+(\hyperref[ch-classes]{Classes}).
 
 \begin{why}
 Sharing is what Python, Java and JavaScript programmers expect, and it

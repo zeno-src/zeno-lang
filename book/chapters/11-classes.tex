@@ -210,6 +210,48 @@ print(mine.count)
 This is what lets a function change an object it is given, and it is
 the same rule as for lists (\hyperref[ch-lists]{Lists}).
 
+\section{A copy of an object}
+
+When a second object is wanted, one that starts out the same and then
+goes its own way, \verb|copy()| makes it. It copies all the way down:
+every field, every list and dict inside, every object inside those, so
+that nothing is shared:
+
+\begin{zeno}
+class Step {
+    name: str
+    at_mV: int
+}
+
+class Profile {
+    name: str
+    steps: list[Step]
+}
+
+let kept = Profile("burn-in", [Step("warm", 5000), Step("full", 12000)])
+var draft = kept.copy()
+draft.steps[0].at_mV = 4000
+draft.steps.append(Step("soak", 9000))
+print(len(kept.steps), kept.steps[0].at_mV)
+print(len(draft.steps), draft.steps[0].at_mV)
+\end{zeno}
+
+The first line prints \verb|2 5000|, the second \verb|3 4000|. A
+class that has its own method \verb|copy| keeps it, and a copy of a
+class around it calls it. What cannot be copied, such as a pin of the
+board, a function value or a class that can hold itself, is refused
+where \verb|copy()| is written, naming the field. \verb|copy()| of a
+number, a text or anything else that cannot change is the value
+itself.
+
+\begin{why}
+Sharing is the right default: it is what lets a function change what
+it is given. A copy is wanted far less often, but when it is, writing
+one by hand means a function per class, kept up to date with every new
+field. One word, the same for lists, dicts and objects, says it once.
+(Decision 110; \verb|docs/copy.md|.)
+\end{why}
+
 \section{Equal objects}
 
 Two objects are equal when they are of the same class and every field
