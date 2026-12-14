@@ -1041,9 +1041,9 @@ print(\"still\")
                 // panel's, the knob's, and the network's, Modbus's, DHCP's, the HTTP caller's
                 // and the page's on it, which wait for the next key, turn or frame. The
                 // control loop and the drive print how many beats this
-                // computer was late for, and the meter's sums how long a
-                // cycle took, which is the computer's and not the
-                // program's.
+                // computer was late for, the meter's sums how long a cycle
+                // took, and the image how long its sums took, which is the
+                // computer's and not the program's.
                 || (source.contains("\nwhile true {") && !source.contains("break"))
                 || path.ends_with("panel/main.zeno")
                 || path.ends_with("knob/main.zeno")
@@ -1056,7 +1056,8 @@ print(\"still\")
                 || path.ends_with("page/main.zeno")
                 || path.ends_with("loop/main.zeno")
                 || path.ends_with("drive/main.zeno")
-                || path.ends_with("rms/main.zeno");
+                || path.ends_with("rms/main.zeno")
+                || path.ends_with("image/main.zeno");
             let Some(entries) = entries_of(&source) else { continue };
             if reads {
                 continue;

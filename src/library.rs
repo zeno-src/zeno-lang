@@ -87,6 +87,13 @@ pub const PARTS: &[Part] = &[
         names: &["pool_taken", "pool_size", "text_most", "text_size", "stack_most", "stack_size"],
         built_in_too: false,
     },
+    Part {
+        module: "hash",
+        path: "library/hash.zeno",
+        source: include_str!("../library/hash.zeno"),
+        names: &["crc32", "Sha256", "sha256_begin", "sha256", "hex"],
+        built_in_too: false,
+    },
 ];
 
 /// The part of `module` that is written in Zeno, if it has one.

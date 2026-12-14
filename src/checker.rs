@@ -339,6 +339,10 @@ pub struct Types {
     /// it in 32 bits, and it asks no `raises` (decision 104.3).
     pub roots_of_f32: HashSet<(usize, usize, usize)>,
     pub f32_roots: HashSet<(usize, usize, usize)>,
+    /// Each `for` over a list whose body cannot change the list, by the
+    /// file, line and column of the statement: the loop walks the list
+    /// where it lies, with no copy (decision 105.2).
+    pub in_place: HashSet<(usize, usize, usize)>,
     /// Each sum of known numbers that goes where an f32 is wanted or into
     /// `f32( )`, by its line and column, with its value: it is rewritten
     /// into `f32(<the value>)` before the second check (decision 104.4).
@@ -746,6 +750,12 @@ impl Types {
     /// knows: the items (decision 83.1).
     pub fn long_list(&self, expr: &ast::Expr) -> Option<&[crate::known::Known]> {
         self.long_lists.get(&(expr.span.file(), expr.span.line, expr.span.col)).map(Vec::as_slice)
+    }
+
+    /// Does the `for` statement at `span` walk its list where it lies
+    /// (105.2)?
+    pub fn walks_in_place(&self, span: Span) -> bool {
+        self.in_place.contains(&(span.file(), span.line, span.col))
     }
 
     /// If `expr` is a variable read where a check has narrowed it (`user`
@@ -3326,6 +3336,11 @@ struct Checker {
     /// `1.0 / 32767.0`, by its place: where an f32 is wanted it is one
     /// written number, the double sum rounded once (decision 104.4).
     sums: HashMap<usize, f64>,
+    /// While the body of a `for` over a list is checked: the type of each
+    /// expression in it, by its address, for `in_place_here` (105.2).
+    typed: HashMap<usize, Ty>,
+    /// How many such bodies are being checked.
+    typing: usize,
     /// The files told that a table inside another type is not there yet:
     /// once is enough for the one thing that is wished (83.4).
     told_not_in_another: HashSet<usize>,
@@ -3506,6 +3521,8 @@ impl Checker {
             const_numbers: HashMap::new(),
             let_numbers: HashMap::new(),
             sums: HashMap::new(),
+            typed: HashMap::new(),
+            typing: 0,
             told_not_in_another: HashSet::new(),
             table_lengths: HashMap::new(),
             maybe_fields: HashMap::new(),
@@ -6304,7 +6321,23 @@ impl Checker {
                     && matches!(env.get("range"), Some(Variable { ty: Ty::Builtin("range"), .. }));
                 self.frame().no_wait.push(if counts { "" } else { "for" });
                 let entry = self.enter_loop();
+                // A loop over a list reached from a name: what its body
+                // does decides whether it walks the list where it lies.
+                let walked_root = match (&iterable_type.clone().looked_at(), reader) {
+                    (Ty::List(_) | Ty::Fixed(..) | Ty::Table(_), false) => walked_root(iterable),
+                    _ => None,
+                };
+                self.typing += walked_root.is_some() as usize;
                 let exits = self.statements(body, &scope);
+                if let Some(root) = walked_root {
+                    if self.in_place_here(root, &iterable_type, body, env) {
+                        self.types.in_place.insert((span.file(), span.line, span.col));
+                    }
+                    self.typing -= 1;
+                    if self.typing == 0 {
+                        self.typed.clear();
+                    }
+                }
                 self.leave_loop(entry, exits);
                 self.frame().no_wait.pop();
                 self.frame().loops -= 1;
@@ -8883,6 +8916,36 @@ impl Checker {
         before
     }
 
+    /// May the `for` over `walked`, reached from the name `root`, walk
+    /// its list where it lies, with no copy (decision 105.2)? The copy is
+    /// there so that the loop walks the list as it was when it began
+    /// (5.5c), and it can go when nothing in the body can change the
+    /// list, give `root` another value, or, with no collector, free the
+    /// list or what owns it. Whatever the body holds that this does not
+    /// know for harmless keeps the copy:
+    ///
+    /// - `root` is read only: never given a value, a `let` of its own,
+    ///   or a `for` or `except` name;
+    /// - every call is a built-in function that only works out a value
+    ///   (`print`, `len`, `range`, `u32( )`, `u32.wrap( )`, `math.*`, ...),
+    ///   or a method of a number, a text, a list or a dict; a function or
+    ///   a method of the program's could reach the list another way;
+    /// - a list changed in the body (an item given a value, a method that
+    ///   changes a list) is of another type than the walked list, so it
+    ///   cannot be the walked list under another name; a type with a type
+    ///   parameter in it counts as the same;
+    /// - with no collector, nothing in the body frees an owned value: no
+    ///   name or field that holds a list, an object or a dict is given
+    ///   another, and no list or dict of them is changed;
+    /// - there is no function literal, `wait` or declaration.
+    fn in_place_here(&self, root: &str, walked: &Ty, body: &[Stmt], env: &Env) -> bool {
+        let Some(walked) = alias_kind(walked) else { return false };
+        let mut declared = HashSet::new();
+        declared_in(body, &mut declared);
+        let walk = InPlace { checker: self, root, walked, declared, env };
+        body.iter().all(|stmt| walk.stmt(stmt))
+    }
+
     /// Declare the variable of a `for` loop, which holds `item` on each
     /// trip.
     fn loop_variable(&mut self, scope: &Env, variable: &str, item: Ty, span: Span) {
@@ -9556,6 +9619,9 @@ impl Checker {
     fn expr(&mut self, expr: &Expr, env: &Env) -> Ty {
         let several = std::mem::take(&mut self.several);
         let ty = self.expr_inner(expr, env);
+        if self.typing > 0 {
+            self.typed.insert(expr as *const Expr as usize, ty.clone());
+        }
         // Several values are not a value (decision 57, rule 3).
         if let (Ty::Several(types), false) = (&ty, several) {
             self.not_one.insert(expr as *const Expr as usize);
@@ -15556,6 +15622,253 @@ fn args_callee(call: &Expr) -> &Box<Expr> {
 
 /// The variable an expression reaches into: `a` for `a`, for `a.items`
 /// and for `a.rows[2].cells`.
+/// The name a list walked by a `for` is reached from: `data` in `data`,
+/// `self` in `self.tasks`. None for any other way of reaching it.
+fn walked_root(iterable: &Expr) -> Option<&str> {
+    match &iterable.kind {
+        ExprKind::Name(name) => Some(name),
+        ExprKind::Field { object, .. } => walked_root(object),
+        _ => None,
+    }
+}
+
+/// What a list of this type is, as far as one list may be another under
+/// another name: a fixed list and a table are lists of their items. None
+/// for a type with a type parameter in it, which may be any list.
+fn alias_kind(ty: &Ty) -> Option<Kind> {
+    fn generic(ty: &Ty) -> bool {
+        match ty {
+            Ty::Fixed(inner, _) | Ty::Table(inner) => generic(inner),
+            ty => has_param(ty) || matches!(ty, Ty::Applied(..) | Ty::Generic(_)),
+        }
+    }
+    match ty.clone().looked_at() {
+        Ty::List(item) | Ty::Fixed(item, _) | Ty::Table(item) if !generic(&item) => match kind(&Ty::List(item)) {
+            Kind::Owned(inner) => Some(*inner),
+            kind => Some(kind),
+        },
+        _ => None,
+    }
+}
+
+/// Does a value of this type have an owner, which frees it when it is
+/// given another? Text keeps its room to itself, and a number, a bool and
+/// a table have none. Anything else may.
+fn holds_owned(ty: &Ty) -> bool {
+    match ty.clone().looked_at() {
+        Ty::Optional(inner) => holds_owned(&inner),
+        Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) | Ty::Bool | Ty::Str | Ty::None => false,
+        Ty::Table(_) | Ty::Pin | Ty::InputPin => false,
+        _ => true,
+    }
+}
+
+/// The names `body` declares anywhere: its `let`s and `const`s, its
+/// `for` names, its `except` names and the names `let a, b = ...` makes.
+fn declared_in(body: &[Stmt], names: &mut HashSet<String>) {
+    for stmt in body {
+        match &stmt.kind {
+            StmtKind::Let { name, .. } | StmtKind::Const { name, .. } => {
+                names.insert(name.clone());
+            }
+            StmtKind::Receive { places, .. } => {
+                for place in places {
+                    if let ast::Place::Name { name, .. } = place {
+                        names.insert(name.clone());
+                    }
+                }
+            }
+            StmtKind::If { then_block, else_block, .. } => {
+                declared_in(then_block, names);
+                declared_in(else_block.as_deref().unwrap_or_default(), names);
+            }
+            StmtKind::While { body, .. } => declared_in(body, names),
+            StmtKind::For { variable, second, body, .. } => {
+                names.insert(variable.clone());
+                names.extend(second.clone());
+                declared_in(body, names);
+            }
+            StmtKind::Try { body, handlers } => {
+                declared_in(body, names);
+                for handler in handlers {
+                    names.extend(handler.binding.clone());
+                    declared_in(&handler.body, names);
+                }
+            }
+            StmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    declared_in(&arm.body, names);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Built-in functions that only work out a value from what they are
+/// given: a loop whose body calls them may walk its list where it lies
+/// (105.2). With them: the sized conversions (`u32( )`), and the names
+/// the checker makes itself, which have two dots (`u64..of`).
+const ONLY_WORK_OUT: &[&str] = &[
+    "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "round", "chr", "ord", "range", "f32", "u64",
+];
+
+/// The body of a `for` read for `in_place_here`.
+struct InPlace<'a> {
+    checker: &'a Checker,
+    root: &'a str,
+    walked: Kind,
+    declared: HashSet<String>,
+    env: &'a Env,
+}
+
+impl InPlace<'_> {
+    fn block(&self, block: &[Stmt]) -> bool {
+        block.iter().all(|stmt| self.stmt(stmt))
+    }
+
+    fn stmt(&self, stmt: &Stmt) -> bool {
+        match &stmt.kind {
+            StmtKind::Let { name, value, .. } | StmtKind::Const { name, value, .. } => name != self.root && self.expr(value),
+            StmtKind::Receive { declare, places, value } => {
+                let names_root = places.iter().any(|place| match place {
+                    ast::Place::Name { name, .. } => name == self.root,
+                    ast::Place::Drop => false,
+                    ast::Place::Target(target) => matches!(&target.kind, ExprKind::Name(name) if name == self.root),
+                });
+                // Places that exist are given values: with no collector
+                // each may free what it held.
+                let gives = declare.is_none() && self.checker.types.one_owner;
+                !names_root && !gives && self.expr(value)
+            }
+            StmtKind::Assign { target, value, .. } => self.assign(target, value),
+            StmtKind::Expr(e) | StmtKind::Raise(e) => self.expr(e),
+            StmtKind::Assert(e, message) => self.expr(e) && message.as_ref().is_none_or(|m| self.expr(m)),
+            StmtKind::Return(value) => value.as_ref().is_none_or(|v| self.expr(v)),
+            StmtKind::If { condition, then_block, else_block } => {
+                self.expr(condition) && self.block(then_block) && else_block.as_ref().is_none_or(|b| self.block(b))
+            }
+            StmtKind::While { condition, body } => self.expr(condition) && self.block(body),
+            StmtKind::For { variable, second, iterable, body } => {
+                variable != self.root && second.as_deref() != Some(self.root) && self.expr(iterable) && self.block(body)
+            }
+            StmtKind::Try { body, handlers } => {
+                self.block(body)
+                    && handlers.iter().all(|handler| handler.binding.as_deref() != Some(self.root) && self.block(&handler.body))
+            }
+            StmtKind::Match { subject, arms } => {
+                let root = format!("{:?}", self.root);
+                self.expr(subject) && arms.iter().all(|arm| !format!("{:?}", arm.pattern).contains(&root) && self.block(&arm.body))
+            }
+            StmtKind::Break | StmtKind::Continue => true,
+            _ => false,
+        }
+    }
+
+    /// `target = value`, and `target += value`.
+    fn assign(&self, target: &Expr, value: &Expr) -> bool {
+        let one_owner = self.checker.types.one_owner;
+        // With no collector, giving a name or a field a list, an object
+        // or a dict frees the one it held. Not known is not harmless.
+        let frees = one_owner && self.ty(value).is_none_or(holds_owned);
+        let place = match &target.kind {
+            ExprKind::Name(name) => name != self.root && !frees,
+            ExprKind::Field { object, .. } => self.expr(object) && !frees,
+            ExprKind::Index { object, index } => self.expr(object) && self.expr(index) && self.changes(object),
+            _ => false,
+        };
+        place && self.expr(value)
+    }
+
+    /// May the list or dict `object` be changed: given an item, or by a
+    /// method that changes it? Only one that cannot be the walked list,
+    /// and, with no collector, only one whose items have no owner.
+    fn changes(&self, object: &Expr) -> bool {
+        let one_owner = self.checker.types.one_owner;
+        match self.ty(object).map(|ty| ty.clone().looked_at()) {
+            Some(ty @ (Ty::List(_) | Ty::Fixed(..))) => {
+                let item = match &ty {
+                    Ty::List(item) | Ty::Fixed(item, _) => (**item).clone(),
+                    _ => unreachable!(),
+                };
+                alias_kind(&ty).is_some_and(|kind| kind != self.walked) && !(one_owner && holds_owned(&item))
+            }
+            Some(Ty::Dict(_, value)) => !(one_owner && holds_owned(&value)),
+            _ => false,
+        }
+    }
+
+    fn ty(&self, expr: &Expr) -> Option<&Ty> {
+        self.checker.typed.get(&(expr as *const Expr as usize))
+    }
+
+    fn expr(&self, e: &Expr) -> bool {
+        let go = |e: &Expr| self.expr(e);
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None => true,
+            // Reading the walked list, or anything, changes nothing.
+            ExprKind::Name(_) => true,
+            ExprKind::Unit { value, .. } => go(value),
+            ExprKind::FormatStr(parts) => parts.iter().all(|part| match part {
+                FormatPart::Text(_) => true,
+                FormatPart::Value { value, .. } => go(value),
+            }),
+            ExprKind::Unary { operand, .. } => go(operand),
+            ExprKind::Binary { left, right, .. } => go(left) && go(right),
+            ExprKind::Compare { first, rest } => go(first) && rest.iter().all(|(_, e)| go(e)),
+            ExprKind::Field { object, .. } => go(object),
+            ExprKind::Index { object, index } => go(object) && go(index),
+            ExprKind::List(items) => items.iter().all(go),
+            ExprKind::Dict(entries) => entries.iter().all(|(key, value)| go(key) && go(value)),
+            ExprKind::Call { callee, args } => self.call(callee) && args.iter().all(|arg| go(&arg.value)),
+            _ => false,
+        }
+    }
+
+    /// Is a call of `callee` one that cannot reach the walked list?
+    fn call(&self, callee: &Expr) -> bool {
+        // A built-in, and not a name the program gave something.
+        let built_in = |name: &str| {
+            !self.declared.contains(name)
+                && match self.env.get(name) {
+                    None => true,
+                    Some(variable) => matches!(variable.ty, Ty::Builtin(_) | Ty::Module(_)),
+                }
+        };
+        match &callee.kind {
+            ExprKind::Name(name) => {
+                (ONLY_WORK_OUT.contains(&name.as_str()) || crate::ints::width(name).is_some() || name.contains(".."))
+                    && built_in(name)
+            }
+            ExprKind::Field { object, name, .. } => match &object.kind {
+                ExprKind::Name(module) if module == "math" && built_in(module) => true,
+                ExprKind::Name(sized) if crate::ints::wrapping(&format!("{sized}.{name}")).is_some() && built_in(sized) => true,
+                _ => self.method(object, name),
+            },
+            _ => false,
+        }
+    }
+
+    /// Is `object.name( )` a method that cannot reach the walked list?
+    fn method(&self, object: &Expr, name: &str) -> bool {
+        if !self.expr(object) {
+            return false;
+        }
+        let one_owner = self.checker.types.one_owner;
+        match self.ty(object).map(|ty| ty.clone().looked_at()) {
+            Some(Ty::Str | Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) | Ty::Bool) => true,
+            Some(Ty::List(_) | Ty::Fixed(..) | Ty::Table(_)) if CHANGES_A_LIST.contains(&name) => self.changes(object),
+            Some(Ty::List(_) | Ty::Fixed(..) | Ty::Table(_)) => LIST_METHODS.contains(&name),
+            Some(Ty::Dict(_, value)) => match name {
+                "get" | "keys" | "values" => true,
+                "pop" | "clear" => !(one_owner && holds_owned(&value)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 fn root(expr: &Expr) -> Option<&String> {
     match &expr.kind {
         ExprKind::Name(name) | ExprKind::Give(name) => Some(name),
@@ -17185,7 +17498,7 @@ try {
         ok("let a: list[int or none] = [none]\nlet b = [1] + a\nvar c = []\nc += [1]\nlet d = [1, \"x\"] + [2]\nprint(b, c, d)");
         assert_eq!(
             error("import radio"),
-            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order` and `memory`"
+            "there is no module `radio`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory` and `hash`"
         );
         assert_eq!(error("from math import nope"), "module `math` has no `nope`");
         // A name of the part of `math` that is written in Zeno, which

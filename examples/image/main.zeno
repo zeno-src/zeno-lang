@@ -1,0 +1,39 @@
+# A firmware image checked before it is trusted (docs/image.md).
+#
+#     zeno run examples/image/main.zeno
+#     zeno test examples/image
+#     zeno build --board boards/lm3s6965evb examples/image/main.zeno
+#
+# It checks the image as it came, with one bit turned over, and with its
+# last piece missing, and says which sums fail. Then it prints how long
+# the CRC-32 and the SHA-256 of the whole image take: on a board, the
+# board's time.
+import time
+import hash
+import check
+
+function micros(since: ms) -> int {
+    return int((time.now() - since) / 1 us)
+}
+
+print(f"image: {check.length_given()} bytes, crc32 {check.crc_given():08x}, sha256 {hash.hex(check.sha_given())}")
+print(f"as it came: {check.judged(check.arrived(-1, 0))}")
+print(f"one bit turned over at 1000: {check.judged(check.arrived(1000, 0))}")
+print(f"the last piece missing: {check.judged(check.arrived(-1, check.piece))}")
+
+# The two sums alone, over the whole image in its pieces.
+var crc: u32 = 0
+var began = time.now()
+for at in range(0, len(check.image), check.piece) {
+    crc = hash.crc32(check.image.slice(at, min(at + check.piece, len(check.image))), so_far=crc)
+}
+let crc_took = micros(began)
+let sum = hash.sha256_begin()
+began = time.now()
+for at in range(0, len(check.image), check.piece) {
+    sum.add(check.image.slice(at, min(at + check.piece, len(check.image))))
+}
+let sha = sum.so_far()
+let sha_took = micros(began)
+print(f"crc32: {crc_took} us ({crc == check.crc_given()})")
+print(f"sha256: {sha_took} us ({sha == check.sha_given()})")

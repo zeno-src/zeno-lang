@@ -1,0 +1,82 @@
+# An image checked before it is trusted (docs/image.md).
+#
+# `image.bin` stands for an update that came over a wire, and
+# `image.sums` for what its sender says about it: its length and CRC-32,
+# low byte first, and its SHA-256. Both are tables, kept in flash on a
+# board; tools/image.py writes them.
+#
+# The image is added to the sums in pieces of 256 bytes, as an update
+# arrives. A table cannot be given to a function written in Zeno yet, so
+# each piece is a slice of it: a list of 256 bytes, made and freed.
+import hash
+
+const image: table[u8] from "image.bin"
+const sums: table[u8] from "image.sums"
+
+# How many bytes come at a time.
+let piece = 256
+
+# What the bytes of an image came to.
+class Found {
+    length: int
+    crc: u32
+    sha: list[u8]
+}
+
+# Four bytes of `sums`, from `at`, low byte first.
+function given(at: int) -> int {
+    return int(sums[at]) | (int(sums[at + 1]) << 8) | (int(sums[at + 2]) << 16) | (int(sums[at + 3]) << 24)
+}
+
+# The length, CRC-32 and SHA-256 the sender gave.
+function length_given() -> int {
+    return given(0)
+}
+
+function crc_given() -> u32 {
+    return u32.wrap(given(4))
+}
+
+function sha_given() -> list[u8] {
+    return sums.slice(8, 40)
+}
+
+# The image as it arrives, in pieces, worked out as it comes. The byte
+# at `spoil` has its lowest bit turned over on the way (-1: none), and
+# the last `short` bytes never come.
+function arrived(spoil: int, short: int) -> Found {
+    let length = len(image) - short
+    var crc: u32 = 0
+    let sum = hash.sha256_begin()
+    var at = 0
+    while at < length {
+        let end = min(at + piece, length)
+        let bytes = image.slice(at, end)
+        if spoil >= at and spoil < end {
+            bytes[spoil - at] = bytes[spoil - at] ^ 1
+        }
+        crc = hash.crc32(bytes, so_far=crc)
+        sum.add(bytes)
+        at = end
+    }
+    return Found(length, crc, sum.so_far())
+}
+
+# What is wrong with an image that came to `found`, as one line, or
+# "right".
+function judged(found: Found) -> str {
+    var wrong: list[str] = []
+    if found.length != length_given() {
+        wrong.append(f"{found.length} bytes, not {length_given()}")
+    }
+    if found.crc != crc_given() {
+        wrong.append(f"crc32 {found.crc:08x}, not {crc_given():08x}")
+    }
+    if found.sha != sha_given() {
+        wrong.append("sha256 wrong")
+    }
+    if len(wrong) == 0 {
+        return "right"
+    }
+    return wrong.join("; ")
+}

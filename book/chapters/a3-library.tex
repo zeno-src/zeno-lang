@@ -114,6 +114,14 @@ Name & Is \\
 \verb|pick(items)| & one of the items of a list \\
 \verb|seed(n)| & starts the numbers again from \verb|n| \\
 \midrule
+\multicolumn{2}{l}{\texttt{import hash}} \\
+\verb|crc32(bytes)| & the CRC-32 of zip, PNG and Ethernet, a \verb|u32| \\
+\verb|crc32(bytes, so_far=crc)| & the CRC-32 of the bytes that gave \verb|crc| and these after them \\
+\verb|sha256(bytes)| & the SHA-256, a \verb|list[u8]| of 32 \\
+\verb|sha256_begin()| & a \verb|Sha256| with nothing added yet \\
+\verb|s.add(bytes)|, \verb|so_far()| & adds bytes; the SHA-256 of all added so far, as often as asked \\
+\verb|hex(bytes)| & the bytes as text, two hex digits a byte \\
+\midrule
 \multicolumn{2}{l}{\texttt{import time} (\hyperref[ch-units]{\ref*{ch-units}})} \\
 \verb|sleep(t)| & waits; \verb|t| has a unit of time \\
 \verb|now()| & a clock that only goes forward, in \verb|ms| \\

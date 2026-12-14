@@ -1,0 +1,47 @@
+# The image's sums, held to what tools/image.py wrote and to sums known
+# from outside (FIPS 180-4, zlib).
+import hash
+import check
+
+test "the image as it came is right" {
+    let found = check.arrived(-1, 0)
+    assert found.length == 4096
+    assert f"{found.crc:08x}" == "e362dd00"
+    assert hash.hex(found.sha) == "decb5595687a9a19fa8d0616a973bdb0bd9b3ee42ec09713ba7a4dd2d8c0cde1"
+    assert check.judged(found) == "right"
+}
+
+test "any bit turned over is found by both sums" {
+    for at in [0, 255, 256, 1000, 4095] {
+        let said = check.judged(check.arrived(at, 0))
+        assert "crc32" in said and said.ends_with("sha256 wrong"), f"{at}: {said}"
+    }
+}
+
+test "a missing piece is found by its length" {
+    let said = check.judged(check.arrived(-1, check.piece))
+    assert said.starts_with("3840 bytes, not 4096"), said
+}
+
+test "pieces of any size give the sums of the whole" {
+    for size in [1, 63, 64, 65, 1000] {
+        var crc: u32 = 0
+        let sum = hash.sha256_begin()
+        var at = 0
+        while at < len(check.image) {
+            let end = min(at + size, len(check.image))
+            let bytes = check.image.slice(at, end)
+            crc = hash.crc32(bytes, so_far=crc)
+            sum.add(bytes)
+            at = end
+        }
+        assert crc == check.crc_given(), f"{size}"
+        assert sum.so_far() == check.sha_given(), f"{size}"
+    }
+}
+
+test "the sums of known bytes" {
+    assert hash.hex(hash.sha256("abc".bytes())) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert hash.hex(hash.sha256([])) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert hash.crc32("123456789".bytes()) == 0xcbf43926
+}

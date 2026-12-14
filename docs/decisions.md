@@ -27820,3 +27820,205 @@ above the largest f32 and below the halfway point past it
 to the largest f32; and a `list[f32]` written out of more than 32
 numbers was built in C and LLVM as a list of floats, so that `sum += w
 * w` over it did not build (83.1): it is a row of f32s now.
+
+## 105. An image checked before it is trusted
+
+Part AH, planned in `plan-check.md` (2026-12-14), version 0.44.0, from
+a trial on 0.43.0: a board that takes new firmware, a page from flash
+or settings from storage has to know the bytes are the ones that were
+sent. That is a CRC-32 for a slip on the wire and a SHA-256 for trust.
+Zeno had neither: `examples/checksum.zeno` asked Node, and every Modbus
+and XMODEM example wrote its CRC by hand. The trial wrote both in Zeno
+(a SHA-256 and a CRC-32 of a 4,096-byte image) and the same two in C
+in an `inline c` block, on `lm3s6965evb` at the chip's speed
+(`-icount shift=5`). Zeno's answered right the first time.
+
+The two sums of 4,096 bytes, in microseconds:
+
+| | SHA-256 | CRC-32 |
+|---|---|---|
+| C, in an `inline c` block | 6,675 | 5,925 (bit by bit) |
+| 0.43, checked | 37,391 | 10,243 (bit by bit) |
+| 0.43, minimal | 11,963 | 14,044 (bit by bit) |
+| 0.44 `hash`, checked | 38,205 | 3,945 (a table of 16) |
+| 0.44 `hash`, minimal | 12,062 | 3,548 (a table of 16) |
+
+0.43 is the trial's program as it had to be written; 0.44 is
+`examples/image`, whose sums go through `import hash` in pieces of 256
+bytes. The SHA-256 is as quick as the trial's: a checked build still
+checks what cannot go wrong (every `u32.wrap( )` of a sum is four
+additions with their overflow tests, every index its bounds), which is
+part AI (chapter 106). The minimal build, which has no checks, is about
+its floor. What is left between that and C is the representation: a
+u32 is an int of 64 bits in C, two instructions for each operation on a
+32-bit chip (a row since 95).
+
+### 105.1 `import hash`
+
+`hash.crc32(bytes, so_far=0) -> u32`, `hash.sha256(bytes) -> list[u8]`
+(32 bytes), `hash.sha256_begin()` giving a `hash.Sha256` with
+`add(bytes)` and `so_far() -> list[u8]`, and `hash.hex(bytes) -> str`.
+Written in Zeno, as `order` is (chapter 33), in `library/hash.zeno`: so
+it is the same in `zeno run`, the VM, every build, on a board and in
+every target, and no runtime has a line of it. `hash` came later than
+programs could have a file of that name, so a program's own
+`hash.zeno` still wins (68.8). The name is free in all 15 targets: they
+name a module's things `hash_crc32` and so on, which meet nothing of
+Python's `hash()`, PHP's `hash_*` or Ruby's `Object#hash`.
+
+- **The CRC-32 of zip, PNG and Ethernet** (reflected, 0xEDB88320), four
+  bits at a time from a table of 16 numbers. On the board, by index:
+  bit by bit 10,119 µs checked and +556 bytes of flash; a table of 16
+  3,825 µs and +1,500; a table of 256 2,384 µs and +3,348 (a `table[u32]`
+  is 8 bytes an item, 104.5). 16 is 2.6 times quicker than bit by bit
+  for about a kilobyte, and the table of 256 saves little more for two.
+- **`so_far`** is the CRC-32 of the earlier pieces, as zlib's `crc32`
+  takes it: no exclusive or by hand between pieces.
+- **The SHA-256 of FIPS 180-4**, written so that part AI can see what
+  cannot go wrong: the rotations in place with written counts inside
+  `u32.wrap( )`, the eight words and the 64 words of a block as lists of
+  a fixed length, the 64 round numbers a table, every sum of u32s inside
+  `u32.wrap( )`.
+- **`bytes` is a `list[u8]` or a list of a fixed length**, read where it
+  is: no function of `hash` copies it or keeps it. `Sha256.add` is a
+  method that calls a function of the file (`added`), and
+  `hash.sha256` calls that function too, because the checker reads a
+  function to see whether it keeps how many items a list has (36.4,
+  92.2), and it cannot read a method of an object made in the function
+  it reads: through the method, `hash.sha256` could not be given a list
+  of a fixed length.
+- **With no collector nothing grows.** A sum is one object: the eight
+  words, the tail (up to 64 bytes) and the 64 words of a block.
+  `so_far()` makes its 32 bytes and its copy of the words; nothing else
+  is made. A hundred sums of a kilobyte use the pool as one does (a
+  test).
+
+Held to known sums in `tools/targets/library-hash.zeno` in every engine,
+build and target: NIST's "abc", the empty message and the 448-bit
+message, and from Python's hashlib and zlib, 55, 56, 63, 64, 65 and
+1,000 bytes (each side of a block's end and of the room for the
+length), whole and in three pieces, the CRC-32 in pieces through
+`so_far`, `so_far()` asked twice and added to after, and a list of a
+fixed length.
+
+### 105.2 A loop walks its list where it lies when nothing can change it
+
+`for x in xs` walks the list as it was when the loop began (5.5c). So a
+C or LLVM build copied the list first, unless the body passed a test
+on its words alone (`ast::walks_in_place`): the list's name not named
+in it at all, no call but a few built-ins and `math`, no `try`, no
+`match`, no item given a value. An inner `for bit in range(0, 8)` was a
+call; `crc = crc ^ byte` on a u32 is made `u32(crc ^ byte)` by the
+checker, a call; `u32.wrap( )` was a call. Each brought the copy back,
+and on the board a copy of 12,000 bytes is a block of 16 KB beside the
+list's own: a CRC over it by `for byte in data` stopped with "the
+memory pool is full: it is 32768 bytes", where by index it ran.
+
+The copy is needed only if the body can change the list while it is
+walked, give its name another list, reach it another way, or, with no
+collector, free it. The checker now answers, with the types at hand
+(`Types::walks_in_place`, asked by both emitters at the `for`). The
+loop walks the list where it lies unless the body holds, at any depth:
+
+- **its name given a value**, or a `let`, a `for` or an `except` name
+  of the same spelling;
+- **a call that could reach a list**: anything but the built-in
+  functions that only work out a value (`print`, `len`, `range`, `str`,
+  `int`, `min`, `u32( )`, `u32.wrap( )`, the names the checker makes
+  with `..`, `math.*`, ...) and the methods of numbers, text, lists and
+  dicts. A function or a method of the program's could reach the list
+  through a top-of-file name, a field or an argument;
+- **a change to a list of the same type**: an item given a value, or a
+  method that changes a list (`append`, `pop`, `put`, `extend`, `cut`,
+  `clear`, `sort`, ...), on a list whose items could be the walked
+  list's. It may be the walked list under another name. A list of
+  another type cannot be, so `w[i] = ...` on a `list[u32]` while
+  walking a `list[u8]` is no reason. A type with a type parameter in
+  it counts as the same;
+- **with no collector, anything that frees an owned value**: a name or
+  a field that holds a list, an object or a dict given another (the old
+  value is freed, and it may be the walked list or what owns it), and a
+  change to a list or a dict whose items are owned. Text is not in this:
+  its room is its own;
+- **a function literal**, a `wait`, or a declaration.
+
+Reading the list in the body is no reason: `xs[i]`, `len(xs)`, `xs`
+printed. The trial's seven loops all walk where they lie now, with the
+same answers; the CRC of 12,000 bytes by `for byte in data` runs on the
+board with the pool as it was (`tools/board.py`). A test in each
+emitter holds every bullet both ways: eleven functions, of which the
+ones that should copy do, with a collector and with none.
+
+The planner asked whether the old rule let through a body that frees
+the walked list with no collector. It did not, in four tries: the
+ownership checks refuse each such body before the build is asked.
+
+A row: `out.append(byte)` where `out` is a list of the walked list's
+type still copies. Knowing that `out` is a new list nobody else names
+takes a step of following names that the rule leaves out.
+
+### 105.3 A table cannot be given to a function written in Zeno: a row
+
+`hash.sha256(page)` with `page` a `table[u8]` is refused: "`page` is a
+table, which nobody may change, and `hash.sha256` takes a list[u8],
+which it may change. Give it a copy, `page.slice(0)`". A built-in that only reads takes a table (92.2); a
+function written in Zeno has no way to say that its parameter only
+looks. That is a part of its own (a parameter that only looks), kept as
+a row. Until it comes, the bytes of a table are added in pieces, each a
+slice: `sum.add(image.slice(at, min(at + 256, len(image))))`. That is how
+an update arrives anyway, and the pool holds one piece at a time.
+
+### 105.4 `so_far()`, and no `done()`
+
+The plan had `done()`, after which `add` and `done` would raise. A sum
+that can be done is a state a program can get wrong, and a function
+that raises asks every caller in a build for `raises`. `so_far()`
+works the SHA-256 out on a copy of the eight words and the tail, so it
+may be asked again, and more may be added after it: each time it is the
+SHA-256 of everything added until then, as Python's `digest()` is.
+Nothing in `hash` raises.
+
+### 105.5 examples/image
+
+`image.bin` (4,096 bytes from a xorshift of 32 bits, the same every
+time) and `image.sums` (its length and CRC-32, low byte first, and its
+SHA-256), both `table[u8] from` (98), written by `tools/image.py`.
+Two files, so that no part of a table is asked for. `check.arrived`
+works the three out as the image arrives in pieces of 256, with a bit
+turned over or the last piece missing when asked; `main.zeno` says
+which sums fail for each and how long each sum takes. Its tests hold the
+sums to `tools/image.py`'s, a bit turned over at five places, pieces of
+1, 63, 64, 65 and 1,000 bytes, and sums known from outside.
+`tools/board.py` holds it on `lm3s6965evb` under `-icount shift=5` to
+the sums `zeno run` prints, the CRC-32 below 6,000 µs (47 instructions
+a byte) and the SHA-256 below 60,000 µs (about 450 instructions a
+round); part AI is to narrow both.
+
+### 105.6 Found on the way
+
+- **A field's default made a list that a `return` never freed.** With
+  no collector, `return B()` where a field of `B` starts as `[0] * 64`
+  left two blocks behind: the list of one `0` that `*` repeats belongs
+  to the statement, and was held in the scope of the call's parameters,
+  which goes when the default is worked out, so the `return`, which
+  frees what the statement holds on its way out, did not see it. It is
+  held where the call is now, in C and LLVM. Met in `hash.sha256`,
+  whose `Sha256()` is such an object; old (0.42 does it).
+- **The text room of C and LLVM may differ by a few bytes at its
+  most.** `check(f"s {n}", text())`: C leaves the order of a call's
+  arguments to the compiler, and gcc works the second out first, so the
+  most text in the room at once is 2 bytes less than LLVM's, which goes
+  left to right. Nothing is printed otherwise, and what is given back is
+  the same. A row; the targets file of `hash` names its texts first.
+
+### 105.7 Rows kept
+
+- A parameter that only looks, so that a table may be given to a
+  function written in Zeno (105.3).
+- `out.append(x)` on a new list of the walked list's type, inside a
+  `for` (105.2).
+- HMAC, SHA-1, MD5, and the CRC-16s by name (Modbus, XMODEM).
+- Blocks of the pool in powers of two: `[0] * 20000` of bytes takes a
+  block of 32 KB.
+- A u32 kept in 32 bits in C (the representation).
+- The order of a call's arguments in C as in LLVM (105.6).

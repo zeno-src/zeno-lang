@@ -1363,7 +1363,7 @@ struct Emitter<'a> {
     /// floats are LLVM's own instructions (decision 23.1).
     fast: bool,
     /// The `for` loop being opened has a body that cannot change its
-    /// list, so it needs no copy of it (`ast::walks_in_place`).
+    /// list, so it needs no copy of it (`Types::walks_in_place`, 105.2).
     in_place: bool,
     /// For a `for` loop over a variable holding text: the body never
     /// names the variable, so the text stays put while the loop walks it.
@@ -3578,8 +3578,7 @@ impl Emitter<'_> {
                 // before the first trip: see `open_loop`.
                 let begin = self.text_begin();
                 // A body that cannot change the list walks it in place.
-                let built_in = |name: &str| self.lookup(name).is_none() && !self.functions.contains_key(name);
-                self.in_place = crate::ast::walks_in_place(iterable, body, &built_in);
+                self.in_place = self.types.walks_in_place(span);
                 self.text_stays = matches!(&iterable.kind, ExprKind::Name(name) if !crate::ast::mentions(body, name));
                 let count = self.open_loop(variable, second.as_deref(), iterable, Some(begin));
                 self.in_place = false;
@@ -7773,6 +7772,11 @@ impl Emitter<'_> {
         let mut inside = std::mem::take(&mut self.scopes);
         outside.insert(0, inside.remove(0));
         self.scopes = outside;
+        // What working the default out made and gave to nobody is held
+        // where the call is now, as in emit_c's `default_value`.
+        for (key, held) in inside.pop().into_iter().flatten().filter(|(key, _)| key.starts_with("held ")) {
+            self.scopes.last_mut().expect("a scope").insert(key, held);
+        }
         val
     }
 
@@ -11029,6 +11033,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_loop_walks_its_list_where_it_lies_unless_the_body_can_change_it() {
+        // Decision 105.2, as the C build has it.
+        use crate::emit_c::tests::{copies_of, walks_wanted, WALKS};
+        let ir = compile(WALKS).expect("it compiles");
+        assert_eq!(copies_of(&ir, "\ndefine "), walks_wanted(true), "{ir}");
+        let ir = compile_no_collector(WALKS).expect("it compiles");
+        assert_eq!(copies_of(&ir, "\ndefine "), walks_wanted(false), "{ir}");
+        same_as_interpreter("walks", WALKS);
+    }
+
+    #[test]
     fn a_named_number_matches() {
         same_as_interpreter("named", "const samples = 64\nlet offset = -3\nconst big = 1 << 40\nlet gain: f32 = 0.25\nlet on = true\nconst tiny: u8 = 7\n\
              let u: u64 = 4000000000\nlet neg = -9223372036854775807 - 1\nlet third = 1.0 / 3.0\n\
@@ -11885,9 +11900,10 @@ end1:
         // docs/one-owner.md, in IR.
         let ir = compile_no_collector(
             "class Point {\n    x: int\n}\n\
+             function show(p: Point, n: int) {\n    print(p.x, n)\n}\n\
              let points = [Point(1), Point(2)]\n\
              points[0] = Point(3)\n\
-             for p in points {\n    print(p.x, len(points))\n}\n\
+             for p in points {\n    show(p, len(points))\n}\n\
              let grid = [[points.pop()]]\n",
         )
         .unwrap();
@@ -11906,7 +11922,7 @@ end1:
         // A new item frees the one whose place it takes.
         assert!(
             program.contains(
-                "  %t9 = call ptr @zeno_list_at(ptr %t7, i64 0, i32 5, i32 1)
+                "  %t9 = call ptr @zeno_list_at(ptr %t7, i64 0, i32 8, i32 1)
   %t10 = load ptr, ptr %t9
   call void @zeno.drop.Point(ptr %t10)
   store i64 %t8, ptr %t9
@@ -11915,14 +11931,15 @@ end1:
             "{program}"
         );
         // The copy a loop walks is freed alone: its items are the list's.
+        // (`show` is the program's, and could reach the list: 105.2.)
         assert!(program.contains("done1:\n  call void @zeno_list_drop(ptr %t12)\n"), "{program}");
         // The end of the program frees each list with its items.
         assert!(
             program.ends_with(
-                "  %t36 = load ptr, ptr @z_grid
-  call void @zeno_list_drop_2_Point(ptr %t36)
-  %t37 = load ptr, ptr @z_points
-  call void @zeno_list_drop_1_Point(ptr %t37)
+                "  %t32 = load ptr, ptr @z_grid
+  call void @zeno_list_drop_2_Point(ptr %t32)
+  %t33 = load ptr, ptr @z_points
+  call void @zeno_list_drop_1_Point(ptr %t33)
   ret void"
             ),
             "{program}"
@@ -12181,6 +12198,23 @@ for n in [1, 5] {
         };
         assert!(finished, "{errors}");
         assert_eq!(printed, "1\nfine\n5 is too big\n");
+        assert!(errors.contains("no collector, 0 blocks left at the end\n"), "{errors}");
+    }
+
+    #[test]
+    fn an_object_returned_as_it_is_made_frees_what_its_defaults_made() {
+        // The list of one `0` that `[0] * 64` repeats, made for a field's
+        // default, was freed nowhere when the new object was returned
+        // as it was made (as in emit_c's test of the same name).
+        let source = "class B {\n    tail: list[u8, 64] = [0] * 64\n}\n\nfunction begin() -> B {\n    return B()\n}\n\n\
+                      let b = begin()\nprint(len(b.tail))\n";
+        let ir = compile_no_collector(source).expect("it compiles");
+        let Some((printed, errors, finished)) = build_and_run_as("default-made-returned", &ir, Build::NoCollector, &["-DZENO_MEMORY_REPORT"])
+        else {
+            return;
+        };
+        assert!(finished, "{errors}");
+        assert_eq!(printed, "64\n");
         assert!(errors.contains("no collector, 0 blocks left at the end\n"), "{errors}");
     }
 

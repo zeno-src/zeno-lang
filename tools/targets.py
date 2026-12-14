@@ -127,10 +127,11 @@ KEEPS_A_BEAT = {"examples/loop", "examples/drive"}
 LATE = re.compile(r"(?m), \d+ late$")
 
 
-# examples/rms prints how long the sums of a cycle took, which is the
-# machine's too: the time is not held to another build's, the rest is.
-TIMED = {"examples/rms"}
-TIME = re.compile(r"(?m): \d+ us a cycle")
+# examples/rms prints how long the sums of a cycle took, and
+# examples/image how long its two sums took, which is the machine's too:
+# the time is not held to another build's, the rest is.
+TIMED = {"examples/rms", "examples/image"}
+TIME = re.compile(r"(?m): \d+ us\b")
 
 
 def printed(program, out):
@@ -138,7 +139,7 @@ def printed(program, out):
     if program.name in KEEPS_A_BEAT:
         return LATE.sub(", some late", out)
     if program.name in TIMED:
-        return TIME.sub(": some us a cycle", out)
+        return TIME.sub(": some us", out)
     return out
 
 

@@ -7,9 +7,11 @@
 # With the number from the page as a second word, it says whether the
 # two are the same.
 #
-# Zeno has no SHA-256 of its own. Node has one, in the `crypto` that
-# comes with it, and `import node` lets a Zeno program use it: that
-# module, and any package that `npm install` put in the folder.
+# Zeno has a SHA-256 of its own, `import hash` (docs/hash.md), which
+# needs nothing else. This program shows the other way: Node has one,
+# in the `crypto` that comes with it, and `import node` lets a Zeno
+# program use it: that module, and any package that `npm install` put
+# in the folder.
 #
 # It needs Node.
 

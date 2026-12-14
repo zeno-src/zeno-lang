@@ -1957,43 +1957,6 @@ impl BinaryOp {
 
 // ------------------------------------------------- Loops that need no copy
 
-/// Can `for item in iterable { body }` walk the list where it is, with no
-/// copy made for the loop?
-///
-/// A loop walks the list as it was when the loop began (decision 5.5c),
-/// so the compilers give it a copy of its own: the body may add to the
-/// list, take from it, or give its variable another list. The copy costs
-/// a block of memory and a pass over the list on every loop, which in a
-/// short loop run often (the planets of bench/nbody.zeno, five of them,
-/// moved ten million times) is a large part of the time.
-///
-/// When the body cannot change the list, the copy and the list are the
-/// same, and the copy can go. This answers yes only when that is plain
-/// from the words of the body, whatever the types:
-///
-/// - the name the list is reached from (`bodies` in `bodies` or in
-///   `bodies.inner`, `self` in `self.tasks`) is not written anywhere in
-///   the body, so the body neither changes it nor hands it to anything;
-/// - nothing is called but the built-in functions that only look at
-///   their arguments (`print`, `len`, `str`, `math.sqrt`, ...), which
-///   `built_in` says, so no function can reach the list another way;
-/// - no item of any list is replaced (`xs[i] = v`), which with no
-///   collector frees the item that was there, and there is no function
-///   literal, which could be kept and called later.
-///
-/// Changing a field of an item (`b.x += dt * b.vx`) is allowed: the list
-/// is the same list, holding the same items, after it.
-pub fn walks_in_place(iterable: &Expr, body: &[Stmt], built_in: &dyn Fn(&str) -> bool) -> bool {
-    let mut root = iterable;
-    loop {
-        match &root.kind {
-            ExprKind::Field { object, .. } => root = object,
-            ExprKind::Name(name) => return body.iter().all(|stmt| stmt_leaves(stmt, name, built_in)),
-            _ => return false,
-        }
-    }
-}
-
 /// Whether any statement of `body` names the variable `name`: reads it,
 /// changes it, gives it away or captures it. A loop over text uses this
 /// to know that the text stays where it is while the loop walks it.

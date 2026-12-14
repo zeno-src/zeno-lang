@@ -31,6 +31,7 @@ The decisions are chapter 33 of [`decisions.md`](decisions.md).
 | `library/files.zeno` | `join` (decision 59.22) |
 | `library/order.zeno` | `Heap`, `heap`, `place`, `has` (chapter 90, [`order.md`](order.md)) |
 | `library/memory.zeno` | `pool_taken`, `pool_size`, `text_most`, `text_size`, `stack_most`, `stack_size`, over six built-ins only it may call (chapter 99, [`memory-readings.md`](memory-readings.md)) |
+| `library/hash.zeno` | `crc32`, `sha256`, `Sha256`, `sha256_begin`, `hex` (chapter 105, [`hash.md`](hash.md)) |
 | `src/library.rs` | The list of those files, and their text, kept inside `zeno` |
 | `src/modules.rs` | Reads a part when a program asks, and joins in what the program reaches |
 | `tools/targets/library.zeno` | A program that tries all of both, run by every engine, build and target |

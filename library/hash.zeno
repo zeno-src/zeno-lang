@@ -1,0 +1,191 @@
+# The module `hash`: the sums that tell whether bytes are the ones that
+# were meant. `crc32` finds a byte spoiled on the way; `sha256` also
+# finds a change somebody made on purpose. `hex` shows either as text.
+#
+# Each takes a list[u8] or a list of a fixed length. A table cannot be
+# given to a function written in Zeno yet, so bytes in a table are
+# added in pieces: `sum.add(image.slice(at, at + 256))`.
+#
+# Written in Zeno and nothing else, so it runs the same way under
+# `zeno run`, in a compiled program, on a board, and in every language
+# `zeno build --target` writes. Nothing in it raises.
+strict
+
+# The CRC-32 of zip, PNG and Ethernet (reflected, polynomial
+# 0xEDB88320), four bits at a time: 16 numbers in flash, not 256.
+private const crc_steps: table[u32] = [
+    0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+    0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c
+]
+
+# The CRC-32 of `bytes`. `so_far` is the CRC-32 of the bytes that came
+# before them, so that bytes that come in pieces give the CRC-32 of all
+# of them: `crc = hash.crc32(piece, so_far=crc)`.
+function crc32(bytes: list[u8], so_far: u32 = 0) -> u32 {
+    var crc: u32 = so_far ^ 0xFFFFFFFF
+    for at in range(0, len(bytes)) {
+        crc = crc ^ bytes[at]
+        crc = (crc >> 4) ^ crc_steps[crc & 15]
+        crc = (crc >> 4) ^ crc_steps[crc & 15]
+    }
+    return crc ^ 0xFFFFFFFF
+}
+
+# SHA-256's 64 round numbers (FIPS 180-4, 4.2.2).
+private const rounds: table[u32] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]
+
+# What `hash.sha256_begin()` gives: a SHA-256 that bytes are added to
+# in pieces. `so_far()` is the SHA-256 of all of them, and more may be
+# added after it.
+class Sha256 {
+    # The eight words, after every whole block of 64 bytes added.
+    private words: list[u32, 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+    # The bytes after the last whole block: the first `kept` of them.
+    private tail: list[u8, 64] = [0] * 64
+    private kept: int = 0
+    # How many bytes have been added in all.
+    private count: int = 0
+    # The block's 64 words, made again for every block.
+    private schedule: list[u32, 64] = [0] * 64
+
+    # Adds `bytes` after the ones added before.
+    function add(self, bytes: list[u8]) {
+        added(self, bytes)
+    }
+
+    # The SHA-256 of all the bytes added so far: 32 bytes. It is worked
+    # out on a copy of the words and the tail, so more may be added after
+    # it, and it may be asked again.
+    function so_far(self) -> list[u8] {
+        let words = self.words.copy()
+        let last: list[u8, 64] = [0] * 64
+        for at in range(0, self.kept) {
+            last[at] = self.tail[at]
+        }
+        last[self.kept] = 0x80
+        if self.kept >= 56 {
+            block(words, self.schedule, last, 0)
+            for at in range(0, 64) {
+                last[at] = 0
+            }
+        }
+        let bits = self.count * 8
+        for at in range(0, 8) {
+            last[56 + at] = u8.wrap(bits >> (56 - at * 8))
+        }
+        block(words, self.schedule, last, 0)
+        var sum: list[u8] = []
+        for at in range(0, 8) {
+            sum.append(u8.wrap(words[at] >> 24))
+            sum.append(u8.wrap(words[at] >> 16))
+            sum.append(u8.wrap(words[at] >> 8))
+            sum.append(u8.wrap(words[at]))
+        }
+        return sum
+    }
+}
+
+# `sum.add(bytes)`. It is a function of its own so that the checker,
+# which reads a function to see whether it keeps how many items `bytes`
+# has, can read it from `hash.sha256` too: then both may be given a list
+# of a fixed length.
+private function added(sum: Sha256, bytes: list[u8]) {
+    sum.count += len(bytes)
+    var at = 0
+    while at < len(bytes) and sum.kept > 0 {
+        sum.tail[sum.kept] = bytes[at]
+        sum.kept += 1
+        at += 1
+        if sum.kept == 64 {
+            block(sum.words, sum.schedule, sum.tail, 0)
+            sum.kept = 0
+        }
+    }
+    while at + 64 <= len(bytes) {
+        block(sum.words, sum.schedule, bytes, at)
+        at += 64
+    }
+    while at < len(bytes) {
+        sum.tail[sum.kept] = bytes[at]
+        sum.kept += 1
+        at += 1
+    }
+}
+
+# Takes the 64 bytes of `bytes` from `at` into `words`
+# (FIPS 180-4, 6.2.2). `w` is room for the block's 64 words, made
+# again for every block.
+private function block(words: list[u32, 8], w: list[u32, 64], bytes: list[u8], at: int) {
+    for i in range(0, 16) {
+        let p = at + i * 4
+        w[i] = u32.wrap((int(bytes[p]) << 24) | (int(bytes[p + 1]) << 16) | (int(bytes[p + 2]) << 8) | int(bytes[p + 3]))
+    }
+    for i in range(16, 64) {
+        let x = w[i - 15]
+        let y = w[i - 2]
+        let s0 = u32.wrap((x >> 7) | (x << 25)) ^ u32.wrap((x >> 18) | (x << 14)) ^ (x >> 3)
+        let s1 = u32.wrap((y >> 17) | (y << 15)) ^ u32.wrap((y >> 19) | (y << 13)) ^ (y >> 10)
+        w[i] = u32.wrap(w[i - 16] + s0 + w[i - 7] + s1)
+    }
+    var a = words[0]
+    var b = words[1]
+    var c = words[2]
+    var d = words[3]
+    var e = words[4]
+    var f = words[5]
+    var g = words[6]
+    var h = words[7]
+    for i in range(0, 64) {
+        let s1 = u32.wrap((e >> 6) | (e << 26)) ^ u32.wrap((e >> 11) | (e << 21)) ^ u32.wrap((e >> 25) | (e << 7))
+        let choice = (e & f) ^ (~e & g)
+        let t1 = u32.wrap(h + s1 + choice + rounds[i] + w[i])
+        let s0 = u32.wrap((a >> 2) | (a << 30)) ^ u32.wrap((a >> 13) | (a << 19)) ^ u32.wrap((a >> 22) | (a << 10))
+        let most = (a & b) ^ (a & c) ^ (b & c)
+        h = g
+        g = f
+        f = e
+        e = u32.wrap(d + t1)
+        d = c
+        c = b
+        b = a
+        a = u32.wrap(t1 + s0 + most)
+    }
+    words[0] = u32.wrap(words[0] + a)
+    words[1] = u32.wrap(words[1] + b)
+    words[2] = u32.wrap(words[2] + c)
+    words[3] = u32.wrap(words[3] + d)
+    words[4] = u32.wrap(words[4] + e)
+    words[5] = u32.wrap(words[5] + f)
+    words[6] = u32.wrap(words[6] + g)
+    words[7] = u32.wrap(words[7] + h)
+}
+
+# A SHA-256 with nothing added yet.
+function sha256_begin() -> Sha256 {
+    return Sha256()
+}
+
+# The SHA-256 of `bytes`: 32 bytes.
+function sha256(bytes: list[u8]) -> list[u8] {
+    let sum = Sha256()
+    added(sum, bytes)
+    return sum.so_far()
+}
+
+# `bytes` as text, two hex digits a byte: `[0xde, 0xad]` is "dead".
+function hex(bytes: list[u8]) -> str {
+    var text = ""
+    for at in range(0, len(bytes)) {
+        text += f"{bytes[at]:02x}"
+    }
+    return text
+}

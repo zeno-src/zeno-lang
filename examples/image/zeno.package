@@ -1,0 +1,3 @@
+# A firmware image checked before it is trusted: its length, CRC-32 and
+# SHA-256, worked out in pieces as an update arrives.
+package image

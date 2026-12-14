@@ -1,0 +1,87 @@
+# The module `hash`: CRC-32 and SHA-256, held to known sums. SHA-256's
+# from FIPS 180-4 and NIST's examples ("abc", the empty message, the
+# 448-bit message); the rest from Python's hashlib and zlib, for the
+# lengths on each side of a block's end. Every engine and every target
+# must print the same, and every line must say "right".
+strict
+
+import hash
+
+function check(what: str, got: str, wanted: str) {
+    if got == wanted {
+        print(what, "right")
+    } else {
+        print(what, "WRONG:", got)
+    }
+}
+
+# The bytes 3, 10, 17, ... (each 7 more, kept to a byte), `n` of them.
+function pattern(n: int) -> list[u8] {
+    var bytes: list[u8] = []
+    for i in range(0, n) {
+        bytes.append(u8.wrap(i * 7 + 3))
+    }
+    return bytes
+}
+
+function crc_text(crc: u32) -> str {
+    return f"{crc:08x}"
+}
+
+let abc = "abc".bytes()
+check("sha256 abc", hash.hex(hash.sha256(abc)), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+check("sha256 empty", hash.hex(hash.sha256([])), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".bytes()
+check("sha256 448 bits", hash.hex(hash.sha256(long)), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+check("crc32 abc", crc_text(hash.crc32(abc)), "352441c2")
+check("crc32 empty", crc_text(hash.crc32([])), "00000000")
+check("crc32 check", crc_text(hash.crc32("123456789".bytes())), "cbf43926")
+
+# Each length: the whole at once, in three pieces, and the CRC-32 in
+# the same pieces through `so_far`.
+let lengths: list[int] = [55, 56, 63, 64, 65, 1000]
+let sums: list[str] = [
+    "e7313d333c272e639f790978283f9eb392e843d0f29b7016828bb1daa4aac70b",
+    "4324d65f3c103567f5589c710bc08f8523f929a9272e3af36fc968e52abc6c27",
+    "81c80242132f230c3bd41b3e63bbcff16107339549214a99614ff26664625055",
+    "39e3d7b6b5d075d37d053ad89b24b41bef4f3c29760c84447cab3f3be1882241",
+    "aacca6ff74fdbb296d165a45cecfa04e5127bc008770fbbdd48006f2d2fae95e",
+    "1e9bc38cbf860b9ec31918b065f9b52476c549a782e0e7990bed8ce3868d2371",
+]
+let crcs: list[str] = ["30c94412", "cb5e10b8", "b7350c2a", "cbd9ecf0", "6d195777", "17bc2a46"]
+
+for at in range(0, len(lengths)) {
+    let n = lengths[at]
+    let bytes = pattern(n)
+    let whole = hash.hex(hash.sha256(bytes))
+    check(f"sha256 {n}", whole, sums[at])
+    let sum = hash.sha256_begin()
+    sum.add(bytes.slice(0, n // 3))
+    sum.add(bytes.slice(n // 3, n // 3 + 1))
+    sum.add(bytes.slice(n // 3 + 1, n))
+    let pieces = hash.hex(sum.so_far())
+    check(f"sha256 {n} in pieces", pieces, sums[at])
+    let crc_whole = crc_text(hash.crc32(bytes))
+    check(f"crc32 {n}", crc_whole, crcs[at])
+    var crc = hash.crc32(bytes.slice(0, 7))
+    crc = hash.crc32(bytes.slice(7, n), so_far=crc)
+    let crc_pieces = crc_text(crc)
+    check(f"crc32 {n} in pieces", crc_pieces, crcs[at])
+}
+
+# `so_far()` may be asked again, and more added after it.
+let sum = hash.sha256_begin()
+check("nothing added", hash.hex(sum.so_far()), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+sum.add(abc)
+check("abc so far", hash.hex(sum.so_far()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+check("abc asked again", hash.hex(sum.so_far()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+sum.add(abc)
+check("abc twice", hash.hex(sum.so_far()), "bbb59da3af939f7af5f360f2ceb80a496e3bae1cd87dde426db0ae40677e1c2c")
+
+# A list of a fixed length is taken as a list[u8] is.
+let fixed: list[u8, 4] = [0xde, 0xad, 0xbe, 0xef]
+check("hex", hash.hex(fixed), "deadbeef")
+check("hex empty", hash.hex([]), "")
+check("crc32 fixed", crc_text(hash.crc32(fixed)), "7c9ca35a")
+check("sha256 fixed", hash.hex(hash.sha256(fixed)), "5f78c33274e43fa9de5659265c1d917e25c03722dcb0b8d27db8d5feaa813953")
+print(len(hash.sha256(abc)), hash.crc32(abc))

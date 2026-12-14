@@ -1512,7 +1512,7 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
             ("print(\"before\")\nbreak", "`break` outside a loop"),
             ("function f() { continue }\nprint(\"before\")\nf()", "`continue` outside a loop"),
             ("print(\"before\")\nlet x = 1\nlet x = 2", "`x` is already declared in this block"),
-            ("print(\"before\")\nimport nothing", "there is no module `nothing`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order` and `memory`"),
+            ("print(\"before\")\nimport nothing", "there is no module `nothing`. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory` and `hash`"),
             ("print(\"before\")\nfrom math import nothing", "module `math` has no `nothing`"),
             ("print(\"before\")\nprint(5 parsecs)", "`parsecs` is not a unit Zeno knows"),
         ] {
@@ -1550,8 +1550,9 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
             // caller's and the page's on it for their next frame, and on a
             // computer nothing presses, turns or sends one.
             // The control loop and the drive print how many beats they
-            // were late for, and the meter's sums how long a cycle took,
-            // and on a computer that is the computer's, not the program's.
+            // were late for, the meter's sums how long a cycle took, and the
+            // image how long its sums took, and on a computer that is the
+            // computer's, not the program's.
             if (source.contains("\nwhile true {") && !source.contains("break"))
                 || path.ends_with("panel/main.zeno")
                 || path.ends_with("knob/main.zeno")
@@ -1565,6 +1566,7 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
                 || path.ends_with("loop/main.zeno")
                 || path.ends_with("drive/main.zeno")
                 || path.ends_with("rms/main.zeno")
+                || path.ends_with("image/main.zeno")
             {
                 continue;
             }

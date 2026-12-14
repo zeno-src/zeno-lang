@@ -1711,7 +1711,7 @@ struct Emitter<'a> {
     pieces: Vec<&'static str>,
     board_parts: Vec<&'static str>,
     /// The `for` loop being opened has a body that cannot change its
-    /// list, so it needs no copy of it (`ast::walks_in_place`).
+    /// list, so it needs no copy of it (`Types::walks_in_place`, 105.2).
     in_place: bool,
     /// For a `for` loop over a variable holding text: the body never names
     /// the variable, so the text stays where it is while the loop walks it.
@@ -4559,8 +4559,7 @@ impl Emitter<'_> {
             StmtKind::For { variable, second, iterable, body } => {
                 let begin = self.text_begin();
                 // A body that cannot change the list walks it in place.
-                let built_in = |name: &str| self.lookup_depth(name).is_none() && !self.functions.contains_key(name);
-                self.in_place = crate::ast::walks_in_place(iterable, body, &built_in);
+                self.in_place = self.types.walks_in_place(span);
                 self.text_stays = matches!(&iterable.kind, ExprKind::Name(name) if !crate::ast::mentions(body, name));
                 let walked = self.open_loop(variable, second.as_deref(), iterable);
                 self.in_place = false;
@@ -8692,6 +8691,13 @@ impl Emitter<'_> {
         let mut inside = std::mem::take(&mut self.scopes);
         outside.insert(0, inside.remove(0));
         self.scopes = outside;
+        // What working the default out made and gave to nobody (the `[0]`
+        // of `[0] * 64`, see `belongs`) was held in the scope of the
+        // parameters. It is held where the call is now, so that a
+        // `return` that leaves from the call's statement frees it too.
+        for (key, held) in inside.pop().into_iter().flatten().filter(|(key, _)| key.starts_with("held ")) {
+            self.scopes.last_mut().expect("there is always a scope").insert(key, held);
+        }
         val
     }
 
@@ -11665,6 +11671,62 @@ pub(crate) mod tests {
             assert_eq!((printed.as_str(), finished), ("before\n", false));
             assert_eq!(errors, "error: uncaught OverflowError: the result is too big for an int\n --> test.zeno:4:11\n");
         }
+    }
+
+    /// A loop over a list walks it where it lies unless its body can
+    /// change it (105.2): one function for each rule, both ways.
+    pub(crate) const WALKS: &str = "class Counter {\n    n: int = 0\n\n    function bump(self) {\n        self.n += 1\n    }\n}\n\nfunction helper(x: int) -> int {\n    return x + 1\n}\n\nfunction reads(data: list[u8]) -> int {\n    var total = 0\n    for b in data {\n        total += len(data) + int(data[0]) + b\n    }\n    return total\n}\n\nfunction renames(data: list[u8]) -> int {\n    var list = data.slice(0, len(data))\n    var total = 0\n    for b in list {\n        list = [9]\n        total += b\n    }\n    return total\n}\n\nfunction calls(data: list[u8]) -> int {\n    var total = 0\n    for b in data {\n        total += helper(b)\n    }\n    return total\n}\n\nfunction methods(data: list[u8], c: Counter) -> int {\n    for b in data {\n        c.bump()\n    }\n    return c.n\n}\n\nfunction other(data: list[u8]) -> int {\n    var out: list[int] = []\n    var marks: list[bool] = [false, false]\n    for b in data {\n        out.append(b)\n        marks[0] = true\n    }\n    return len(out)\n}\n\nfunction same(data: list[u8]) -> int {\n    var out: list[u8] = []\n    for b in data {\n        out.append(b)\n    }\n    return len(out)\n}\n\nfunction same_item(data: list[u8], into: list[u8]) -> int {\n    for b in data {\n        into[0] = b\n    }\n    return into[0]\n}\n\nfunction gives(data: list[u8]) -> int {\n    var keep: list[int] = []\n    for b in data {\n        keep = [int(b)]\n    }\n    return len(keep)\n}\n\nfunction owned_items(data: list[u8]) -> int {\n    var rows: list[list[int]] = []\n    for b in data {\n        rows.append([int(b)])\n    }\n    return len(rows)\n}\n\nfunction literal(data: list[u8]) -> int {\n    var total = 0\n    for b in data {\n        let twice = function(x: int) -> int { return x * 2 }\n        total += twice(b)\n    }\n    return total\n}\n\nfunction generic[T](xs: list[T], ys: list[T]) -> int {\n    for x in xs {\n        ys.append(x)\n    }\n    return len(ys)\n}\n\nlet d: list[u8] = [1, 2, 3]\nvar more: list[u8] = [7]\nprint(reads(d), renames(d), calls(d), methods(d, Counter()), other(d), same(d), same_item(d, more), gives(d), owned_items(d), literal(d), generic(d, more))\n";
+
+    /// For each function of `WALKS` with a loop: whether it copies the
+    /// list it walks, in this C or LLVM text.
+    pub(crate) fn copies_of(text: &str, opens: &str) -> Vec<(String, bool)> {
+        const WALKERS: [&str; 11] = [
+            "z_reads", "z_renames", "z_calls", "z_methods", "z_other", "z_same", "z_same_item", "z_gives", "z_owned_items", "z_literal",
+            "z_generic_u8",
+        ];
+        let mut found: Vec<(String, bool)> = Vec::new();
+        for piece in text.split(opens).skip(1) {
+            let first = piece.lines().next().unwrap_or("");
+            let Some(open) = first.find('(') else { continue };
+            // LLVM writes a generic copy as `@"z_generic[u8]"`, C as `z_generic_u8`.
+            let name = first[..open].rsplit([' ', '@', '*']).next().unwrap_or("").replace('"', "").replace('[', "_").replace(']', "");
+            if !first.trim_end().ends_with('{') || !WALKERS.contains(&name.as_str()) || found.iter().any(|(seen, _)| *seen == name) {
+                continue;
+            }
+            let body = piece.split("\n}\n").next().unwrap_or("");
+            found.push((name, body.contains("zeno_bytes_copy(") || body.contains("zeno_list_copy(")));
+        }
+        found
+    }
+
+    /// What `WALKS` must give: the functions whose loop copies, with a
+    /// collector and with none.
+    pub(crate) fn walks_wanted(collector: bool) -> Vec<(String, bool)> {
+        [
+            ("z_reads", false),
+            ("z_renames", true),
+            ("z_calls", true),
+            ("z_methods", true),
+            ("z_other", false),
+            ("z_same", true),
+            ("z_same_item", true),
+            ("z_gives", !collector),
+            ("z_owned_items", !collector),
+            ("z_literal", true),
+            ("z_generic_u8", true),
+        ]
+        .into_iter()
+        .map(|(name, copies)| (name.to_string(), copies))
+        .collect()
+    }
+
+    #[test]
+    fn a_loop_walks_its_list_where_it_lies_unless_the_body_can_change_it() {
+        let c = compile(WALKS).expect("it compiles");
+        assert_eq!(copies_of(&c, "\nstatic "), walks_wanted(true), "{c}");
+        let c = compile_no_collector(WALKS).expect("it compiles");
+        assert_eq!(copies_of(&c, "\nstatic "), walks_wanted(false), "{c}");
+        same_as_interpreter("walks", WALKS);
     }
 
     #[test]
@@ -19957,6 +20019,67 @@ if volume is not none {
         assert!(c.contains("z_tasks_After") && !c.contains("z_tasks_Edges"), "the edges of a pin are in a program without when_edge");
     }
 
+    /// The C of the function `name` (as C names it), from its first line
+    /// to the `}` that closes it.
+    pub(crate) fn function_text<'a>(c: &'a str, name: &str) -> &'a str {
+        let first = c.match_indices(&format!("{name}(")).map(|(at, _)| at).find(|at| {
+            let line_start = c[..*at].rfind('\n').map_or(0, |start| start + 1);
+            let line_end = c[*at..].find('\n').map_or(c.len(), |end| at + end);
+            let before = c[..*at].chars().next_back().unwrap_or(' ');
+            c[line_start..].starts_with("static ") && !before.is_alphanumeric() && before != '_' && c[*at..line_end].trim_end().ends_with('{')
+        });
+        let Some(first) = first else { panic!("no function {name} in\n{c}") };
+        let end = c[first..].find("\n}\n").map_or(c.len(), |end| first + end);
+        &c[first..end]
+    }
+
+    #[test]
+    fn a_sum_of_hash_takes_no_copy_and_the_pool_stays_where_it_was() {
+        // `hash.sha256(bytes)` and `sum.add(bytes)` read the bytes where
+        // they are: no copy of them, in any function the sum goes through.
+        let source = "import hash\nlet data: list[u8] = [1, 2, 3]\nlet sum = hash.sha256_begin()\nsum.add(data)\n\
+                      print(hash.hex(hash.sha256(data)), hash.hex(sum.so_far()), hash.crc32(data))\n";
+        for c in [compile(source).expect("it compiles"), compile_no_collector(source).expect("it compiles")] {
+            for name in ["z_hash_sha256", "z_hash_added", "z_hash_block", "z_hash_crc32", "z_hash_hex", "z_hash_Sha256_add"] {
+                let text = function_text(&c, name);
+                assert!(!text.contains("_copy(") && !text.contains("_slice("), "{name} copies:\n{text}");
+            }
+        }
+        // With no collector nothing grows: a hundred sums of a kilobyte
+        // use the pool as one does.
+        let many = |count: usize| {
+            format!(
+                "import hash\nvar data: list[u8] = []\nfor i in range(0, 1000) {{\n    data.append(u8.wrap(i))\n}}\n\
+                 var last = \"\"\nfor i in range(0, {count}) {{\n    let sum = hash.sha256_begin()\n    sum.add(data)\n    \
+                 last = hash.hex(sum.so_far())\n    last = hash.hex(hash.sha256(data))\n}}\nprint(last, hash.crc32(data))\n"
+            )
+        };
+        let mut most = Vec::new();
+        for count in [1, 100] {
+            let c = compile_no_collector(&many(count)).expect("it compiles");
+            let Some((printed, errors, finished)) = build_and_run(&format!("hash-pool-{count}"), &c, &["-O1", "-DZENO_MEMORY_REPORT"]) else {
+                return;
+            };
+            assert!(finished, "{errors}");
+            assert_eq!(printed, "a8af099bf2e878609558dbf69d8f88f4a31040a8cf84b549a0cfa912f12ffc3f 1961098049\n", "{errors}");
+            assert!(errors.contains("no collector, 0 blocks left at the end\n"), "{errors}");
+            most.push(errors.lines().find(|line| line.starts_with("memory:")).map(|line| line.split(", at most ").nth(1).unwrap_or("").to_string()));
+        }
+        assert_eq!(most[0], most[1], "the pool grew with the count of sums");
+    }
+
+    #[test]
+    fn an_object_returned_as_it_is_made_frees_what_its_defaults_made() {
+        // `[0] * 64` as a field's default makes a list of one `0` that
+        // nobody keeps. A `return` of the new object freed it nowhere,
+        // with no collector: two blocks left at the end.
+        no_collector_as_interpreter(
+            "default-made-returned",
+            "class B {\n    tail: list[u8, 64] = [0] * 64\n    words: list[u32] = [7] * 3\n}\n\n\
+             function begin() -> B {\n    return B()\n}\n\nlet b = begin()\nprint(len(b.tail), b.words)\n",
+        );
+    }
+
     #[test]
     fn the_library_written_in_zeno_is_the_same_in_every_build() {
         // `math.hypot` and its neighbours, and `random`: one file of
@@ -19965,6 +20088,11 @@ if volume is not none {
         no_collector_as_interpreter("library", include_str!("../tools/targets/library.zeno"));
         // `order`: a heap and a search in a list in order.
         no_collector_as_interpreter("library-order", include_str!("../tools/targets/library-order.zeno"));
+        // `hash`: CRC-32 and SHA-256, held to known sums, so every line
+        // the interpreter prints says "right".
+        let hash = include_str!("../tools/targets/library-hash.zeno");
+        assert!(!interpreted(hash).contains("WRONG"), "{}", interpreted(hash));
+        no_collector_as_interpreter("library-hash", hash);
         // A mistake inside the library stops the program in every
         // build with the same words, and names the library's file.
         same_as_interpreter(
@@ -22220,9 +22348,10 @@ print(total)
     fn the_c_for_a_list_that_owns_its_items() {
         let c = compile_no_collector(
             "class Point {\n    x: int\n}\n\
+             function show(p: Point, n: int) {\n    print(p.x, n)\n}\n\
              let points = [Point(1), Point(2)]\n\
              points[0] = Point(3)\n\
-             for p in points {\n    print(p.x, len(points))\n}\n\
+             for p in points {\n    show(p, len(points))\n}\n\
              let grid = [[points.pop()]]\n",
         )
         .unwrap();
@@ -22244,12 +22373,14 @@ print(total)
         // A new item frees the one whose place it takes.
         assert!(program.contains("zeno_drop_Point(((z_Point *)(*t"), "{program}");
         // The copy a loop walks is freed alone: its items are the list's.
-        let after_loop = program.split("print").nth(1).expect("a loop");
+        // (`show` is the program's, and could reach the list: 105.2.)
+        let after_loop = program.split("z_show(").nth(1).expect("a loop");
         assert!(after_loop.contains("    }\n    zeno_list_drop(t"), "{program}");
         // The end of the program frees each list with its items.
         assert!(program.contains("zeno_list_drop_2_Point(z_grid);\n    zeno_list_drop_1_Point(z_points);"), "{program}");
-        // A body that cannot change the list (it does not name it, and
-        // calls nothing of the program's) walks it where it is.
+        // A body that cannot change the list (it changes no list of
+        // Points, frees nothing, and calls nothing of the program's)
+        // walks it where it is.
         let c = compile_no_collector("class Point {\n    x: int\n}\nlet points = [Point(1), Point(2)]\nfor p in points {\n    p.x += 1\n    print(p.x)\n}\n").unwrap();
         let program = c.split("static void zeno_program(void) {\n").nth(1).expect("the program");
         assert!(!program.contains("zeno_list_copy") && program.contains("zeno_list *t2 = z_points;"), "{program}");

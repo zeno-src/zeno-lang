@@ -153,7 +153,11 @@ ticks each 3 us. There too the control loop (examples/loop/) must print
 its three voltages, and the inverter (examples/drive/) its three lines of
 duties, with no beat late, and the meter's sums (examples/rms/) their
 RMS and harmonics, with a cycle of the sums in whole numbers below
-1,000 us and the same in f32 taking more than twice as long. These run
+1,000 us and the same in f32 taking more than twice as long, and the
+image (examples/image/) its sums as `zeno run` does, which find a bit
+turned over and a piece missing, with the CRC-32 of 4,096 bytes below
+6,000 us and their SHA-256 below 60,000 us. A loop over a list of
+12,000 bytes walks it where it lies, in a pool of 32,768. These run
 under QEMU's `-icount shift=N,sleep=off`, where the clock is the count
 of instructions run: what they measure is the same on every computer.
 
@@ -1392,6 +1396,95 @@ def rms_check(scratch):
         return f"a cycle of the sums in whole numbers took {whole} us, and not below 1,000:\n" + printed
     if single <= 2 * whole:
         return f"a cycle in f32 took {single} us, and not more than twice the {whole} us of whole numbers:\n" + printed
+    return None
+
+
+# What the image's sums (examples/image) must print on the board, before
+# the two lines that time them: the same as `zeno run` prints.
+IMAGE_SUMS = """image: 4096 bytes, crc32 e362dd00, sha256 decb5595687a9a19fa8d0616a973bdb0bd9b3ee42ec09713ba7a4dd2d8c0cde1
+as it came: right
+one bit turned over at 1000: crc32 0167c44d, not e362dd00; sha256 wrong
+the last piece missing: 3840 bytes, not 4096; crc32 0642eca5, not e362dd00; sha256 wrong
+"""
+
+
+def image_check(scratch):
+    """examples/image on lm3s6965evb under its COUNTED: None, or what is wrong.
+
+    Under `-icount shift=5` an instruction takes 32 ns. The CRC-32 takes
+    each byte in two steps of a table of 16, a load, a shift, a mask and
+    an exclusive or each, with the checks of a checked build: below
+    6,000 us for 4,096 bytes is below 47 instructions a byte. SHA-256
+    takes the 4,096 bytes in 64 blocks of 64 rounds, each round some 30
+    operations on 32-bit words, a load from the table of round numbers
+    and the checks of the indexes and of `u32.wrap`: below 60,000 us is
+    below 29,000 instructions a block, some 450 a round. AI is to narrow
+    both (docs/decisions.md, 105)."""
+    folder = targets.REPO / "examples" / "image"
+    program = targets.Program("examples/image", folder, "main.zeno")
+    binary, said = built(program, scratch / "image", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "it does not build:\n" + said
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)] + COUNTED["lm3s6965evb"],
+                         capture_output=True, text=True, timeout=300)
+    printed = ran.stdout
+    if ran.returncode != 0 or not printed.startswith(IMAGE_SUMS):
+        return f"it ended with {ran.returncode} and printed\n{printed}--- and not, to begin with\n{IMAGE_SUMS}"
+    times = re.fullmatch(r"crc32: (\d+) us \(true\)\nsha256: (\d+) us \(true\)\n", printed[len(IMAGE_SUMS):])
+    if times is None:
+        return "it printed something else after its sums:\n" + printed
+    crc, sha = int(times[1]), int(times[2])
+    if crc >= 6000:
+        return f"the CRC-32 of 4,096 bytes took {crc} us, and not below 6,000:\n" + printed
+    if sha >= 60000:
+        return f"the SHA-256 of 4,096 bytes took {sha} us, and not below 60,000:\n" + printed
+    return None
+
+
+# A loop over a list walks it where it lies when its body cannot change
+# the list (105.2): 12,000 bytes in a pool of 32,768 have no room for a
+# copy. Each CRC-32 must be zlib's, and the pool as it was.
+WALKED = """import memory
+
+function crc_each(data: list[u8]) -> u32 {
+    var crc: u32 = 0xFFFFFFFF
+    for byte in data {
+        crc = crc ^ byte
+        for bit in range(0, 8) {
+            if crc & 1 == 1 {
+                crc = (crc >> 1) ^ 0xEDB88320
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    return crc ^ 0xFFFFFFFF
+}
+
+var image: list[u8] = [0] * 12000
+for i in range(0, 12000) {
+    image[i] = u8.wrap(i * 7 + (i >> 3))
+}
+let before = memory.pool_taken()
+print(f"{crc_each(image):08x}")
+print(memory.pool_taken() == before, memory.pool_size())
+"""
+
+
+def walked_check(scratch):
+    """WALKED on lm3s6965evb: None, or what is wrong."""
+    folder = scratch / "walked"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "main.zeno").write_text(WALKED)
+    program = targets.Program("walked", folder, "main.zeno")
+    binary, said = built(program, folder, ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "it does not build:\n" + said
+    data = bytes((i * 7 + (i >> 3)) & 0xFF for i in range(12000))
+    wanted = f"{zlib.crc32(data):08x}\ntrue 32768\n"
+    status, printed, errors = on_board(binary, program)
+    if status != 0 or printed != wanted:
+        return f"it ended with {status} and printed\n{printed}{errors}--- and not\n{wanted}"
     return None
 
 
@@ -2668,6 +2761,22 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the meter's sums of examples/rms\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/image"):
+        why = image_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the image's sums: examples/image prints its sums as `zeno run` does, finds a bit turned over "
+                  "and a piece missing, the CRC-32 of 4,096 bytes below 6,000 us and their SHA-256 below 60,000 us")
+        else:
+            failed_any = True
+            print("\n  FAILED the image's sums of examples/image\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "walked"):
+        why = walked_check(scratch)
+        if why is None:
+            print("lm3s6965evb, a loop that walks its list where it lies: 12,000 bytes in a pool of 32,768, "
+                  "the CRC-32 zlib's and the pool as it was")
+        else:
+            failed_any = True
+            print("\n  FAILED the loop that walks its list where it lies\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
         why = screen_check(scratch)
         if why is None:
