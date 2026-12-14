@@ -258,7 +258,7 @@ line and says what to write instead where there is something.
 |---|---|
 | A list, object or enum value used after it was given away (`let b = a`, then `a`) | it has one owner ([`one-owner.md`](one-owner.md)) |
 | A function that uses a `var` of the function around it | the two would share the variable, and nothing is shared. Use `let`, or an object |
-| Keeping an item of a list of lists or of objects, which `[ ]` only looks at (`let row = grid[0]`) | the list owns its items. Use it where it is, pass it to a parameter that looks, or take it out with `pop()` ([`one-owner.md`](one-owner.md)) |
+| Keeping an item of a list of lists or of objects, which `[ ]` only looks at (`let row = grid[0]`) | the list owns its items. Use it where it is, pass it to a parameter that looks, take it out with `pop()`, or take a copy: `grid[0].copy()` ([`one-owner.md`](one-owner.md)) |
 | A function that is kept and uses a `var` from outside it | a kept function takes what it uses, and the `var` could be given a new value after it was taken. Declare it with `let` ([`kept-functions.md`](kept-functions.md)) |
 | Replacing a list or an object that a parameter only looks at (`b.items = [7, 8]`, where `b` has no `take`) | only the owner may replace what a field holds: something else may have been lent the old value. Write `take` on the parameter, or return the new value |
 | Taking an item out of a list while a `for` walks it (`xs.pop()` in `for x in xs`) | the loop is still looking at the items, and a taken item would be freed under it (5.15e). Take them after the loop, or walk `range(len(xs))` |

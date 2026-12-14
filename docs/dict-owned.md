@@ -76,7 +76,7 @@ place (`channels["amps"].readings.append(4)`) and passed on, but not
 kept:
 
 ```
-error: this value is an owned Channel, which has one owner: the dict. `[ ]` only looks at it. Use it where it is, pass it to a parameter that looks, or take it out with `pop(key)`
+error: this value is an owned Channel, which has one owner: the dict. `[ ]` only looks at it. Use it where it is, pass it to a parameter that looks, take it out with `pop(key)`, or take a copy: `channels["volts"].copy()`
  --> keep.zeno:7:13
   |
 7 | let volts = channels["volts"]

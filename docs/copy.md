@@ -51,6 +51,9 @@ object it is in. Use it where it is, or pass it to a parameter that
 looks, or take a copy: `reading.at.copy()`
 ```
 
+An item of a list or a value of a dict says so too: "take it out with
+`pop()`, or take a copy: `steps[0].copy()`".
+
 So `copy()` is how a draft, an undo, a reading kept past the next one,
 or a value out of a field is made, in every build the same way.
 
@@ -70,7 +73,8 @@ or a value out of a field is made, in every build the same way.
 
 A copy of a generic class (`Stack[int]`) is a `Stack[int]`, made by
 `Stack(...)`. A class of another module (`date.Stamp`) is copied the
-same way. `copy()` takes nothing; `x.copy(1)` is refused.
+same way. `copy()` takes nothing; `x.copy(1)` is refused, and `x.copy`
+with no `( )` says it is a method.
 
 `x.copy()` of a value that may be `none` is refused, as any method is:
 test it with `is not none` first ([`enums-and-none.md`](enums-and-none.md)).
@@ -114,10 +118,18 @@ none, and Node can hold a Node (`next` of Node), so a copy all the way
 down of a chain or a ring of them would not end
 ```
 
-A generic function that copies its `T` (`return x.copy()`) works for
-the type it is made for. When it is made for two types that copy
-differently (an `int` and a class, two classes), it is refused for
-now: copy where the type is known.
+A generic that copies its `T` (`return x.copy()`) works for every type
+it is made for when they are copied the same way: numbers and texts,
+or lists of values. When it is made for two types that are copied
+differently (an `int` and a list, a list of numbers and a list of
+objects, two classes), it is refused for now, in every build: copy
+where the type is known.
+
+```
+error: this `copy()` copies a list[int] where the generic is made for
+one type, and a list[P] where it is made for another, and a copy that
+differs by the type is not made yet. Copy where the type is known
+```
 
 ## With one owner
 

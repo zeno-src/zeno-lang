@@ -28701,16 +28701,25 @@ Python or JavaScript (the message names `python.copy` and `node.copy`);
 an interface's value (its class is not known where `copy()` is
 written); an error; a class or enum that can hold itself, through a
 field, a list or a case (the message names the path: a copy of a chain
-or a ring would not end). A generic function whose one `copy()` would
-copy two types differently (made for an `int` and a class) is refused
-for now: the copies of a generic share their syntax, and one place gets
-one copy. It says to copy where the type is known.
+or a ring would not end).
+
+A generic whose one `copy()` would copy two types differently (made
+for an `int` and a list, a list of numbers and a list of objects, two
+classes) is refused for now, in every build: the copies of a generic
+share their syntax, and one place is rewritten once, so one place has
+one copy. Without the refusal a list of objects would get a list of
+values' copy, and share its items (found by the review). It says to
+copy where the type is known.
 
 ### 110.5 The messages
 
 "... is only looked at here ..." and "... holds an owned value, which
 cannot be taken out of the object it is in ..." end with ", or take a
-copy: `name.copy()`" when the type can be copied, and only then. The
+copy: `name.copy()`" when the type can be copied, and only then; so do
+the messages for an item of a list and a value of a dict ("take it out
+with `pop()`, or take a copy: `xs[0].copy()`"). `x.copy` with no `( )`
+says "`copy` is a method". A name in a message has the article it is
+said with: "an H", "an Expr". The
 list's hint was `name.slice(0, len(name))`; it is `name.copy()` now,
 one way to say it, in the tests and the pages with it.
 
@@ -28721,6 +28730,13 @@ a list or dict made in a later argument did not build ("needs a type
 for a variable that only ever holds `none`"): the held value had the
 type of `none`. `none` holds nothing to free, so it is not held. Found
 by the trial of 110.
+
+`xs.extend(ys)` in a generic made for lists of two item types (`int`
+and `str`) was refused ("`extend_items` should be list[str]"), on main
+too: the rewrite into appends (79.4) wrote the item type of the copy
+checked last. Where the copies of a generic give different types at
+one place, the rewrite names no type and appends a time each, which is
+right for both. Found by the review of 110.
 
 ### 110.7 The menu
 
@@ -28744,7 +28760,8 @@ checker's tests hold each refusal and message.
 
 ### 110.9 Rows kept
 
-- A generic that copies two types (110.4).
+- A generic that copies two types (110.4): a copy for each copy of the
+  generic, as `Box[T]` copying itself for two `T`s would need.
 - A copy of a ring or a tree, a class that holds itself.
 - An interface that asks for `copy`.
 - A function that gives a field of a looked-at object a new object, with

@@ -21820,6 +21820,18 @@ print(m)
         assert!(!c.contains("z_copy_"), "a copy nobody asked for");
     }
 
+    /// `extend` in a generic made for lists of two item types is a loop of
+    /// `append` that names no type, right for both (an old fault, found by
+    /// the review of 110).
+    #[test]
+    fn extend_in_a_generic_made_for_two_item_types_is_the_same_in_every_build() {
+        let source = "function twice[T](xs: list[T]) -> list[T] {\n    var out = xs.copy()\n    out.extend(xs.copy())\n    return out\n}\n\
+                      print(twice([1, 2]), twice([\"a\"]), twice([2.5]))\n";
+        assert_eq!(interpreted(source), "[1, 2, 1, 2] [\"a\", \"a\"] [2.5, 2.5]\n");
+        same_as_interpreter("extend-generic", source);
+        no_collector_as_interpreter("extend-generic", source);
+    }
+
     /// With no collector, `none` given to an owned field before a made
     /// list or dict is given to a later one builds: `none` holds nothing
     /// to free (an old fault, found by 110).

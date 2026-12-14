@@ -417,6 +417,9 @@ pub struct Types {
     copy_made: HashMap<String, String>,
     /// The enums whose copy is being written, outermost first.
     copying_enums: Vec<String>,
+    /// What the `copy()` at each place does, and the type it copies: a
+    /// generic's copies share their places, and one place has one copy.
+    copy_kinds: HashMap<(usize, usize, usize), (String, String)>,
     /// Each `let`, `var` or `const` whose variable owns its value, and so
     /// frees it when its block ends.
     owners: HashSet<usize>,
@@ -8916,8 +8919,12 @@ impl Checker {
                     }
                     ExprKind::Index { .. } if self.dict_values.contains(&(expr as *const Expr as usize)) => format!(
                         "this value is {}, which has one owner: the dict. `[ ]` only looks at it. \
-                         Use it where it is, pass it to a parameter that looks, or take it out with `pop(key)`",
-                        an_owned(&inner)
+                         Use it where it is, pass it to a parameter that looks, {}",
+                        an_owned(&inner),
+                        match self.can_copy(&inner) {
+                            true => format!("take it out with `pop(key)`, or take a copy: `{}.copy()`", crate::printer::expr(expr)),
+                            false => "or take it out with `pop(key)`".to_string(),
+                        }
                     ),
                     ExprKind::Index { .. } if matches!(inner, Ty::Optional(_)) => format!(
                         "this item is {}, which has one owner: the list. `[ ]` only looks at it. \
@@ -8928,8 +8935,12 @@ impl Checker {
                     ),
                     ExprKind::Index { .. } => format!(
                         "this item is {}, which has one owner: the list. `[ ]` only looks at it. \
-                         Use it where it is, pass it to a parameter that looks, or take it out with `pop()`",
-                        an_owned(&inner)
+                         Use it where it is, pass it to a parameter that looks, {}",
+                        an_owned(&inner),
+                        match self.can_copy(&inner) {
+                            true => format!("take it out with `pop()`, or take a copy: `{}.copy()`", crate::printer::expr(expr)),
+                            false => "or take it out with `pop()`".to_string(),
+                        }
                     ),
                     ExprKind::Function(_) => "this function uses a value from outside it that has one owner, \
                          so it must be gone before that value is, and cannot be kept, returned or given away. \
@@ -9376,6 +9387,9 @@ impl Checker {
             if !args.is_empty() {
                 return Some(self.error("`copy()` takes nothing: it makes the same value again", at));
             }
+            if !self.one_copy(span, "the table itself", object, at) {
+                return Some(Ty::Invalid);
+            }
             self.types.object_copies.insert((span.file(), span.line, span.col), None);
             return Some(object.clone());
         }
@@ -9389,6 +9403,9 @@ impl Checker {
         if borrowable(&item) {
             // Items with owners of their own are copied each (110).
             return None;
+        }
+        if !self.one_copy(span, "a slice", object, at) {
+            return Some(Ty::Invalid);
         }
         self.types.copies.insert((span.file(), span.line, span.col));
         self.types.made.insert(expr as *const Expr as usize);
@@ -9429,19 +9446,8 @@ impl Checker {
             Copied::Slice | Copied::Own => return None,
         };
         let key = (expr.span.file(), expr.span.line, expr.span.col);
-        // The copy of a generic is checked once for each type it is made
-        // for, at the same place: one place, one copy.
-        if let Some(before) = self.types.object_copies.get(&key) {
-            if *before != call {
-                return Some(self.error(
-                    format!(
-                        "this `copy()` would copy {} here and another type where the generic is made for another type, \
-                         and a copy that differs by the type is not made yet. Copy where the type is known",
-                        a_type(&ty)
-                    ),
-                    at,
-                ));
-            }
+        if !self.one_copy(expr.span, call.as_deref().unwrap_or("the value itself"), &ty, at) {
+            return Some(Ty::Invalid);
         }
         self.types.object_copies.insert(key, call.clone());
         if call.is_some() {
@@ -9469,6 +9475,35 @@ impl Checker {
         made
     }
 
+    /// The copy of a generic is checked once for each type it is made
+    /// for, at the same place, and the place is rewritten once: true when
+    /// this copy does what every copy before at the place does. Else the
+    /// copy is refused, in every build (110.4).
+    fn one_copy(&mut self, span: Span, does: &str, ty: &Ty, at: Span) -> bool {
+        let key = (span.file(), span.line, span.col);
+        let written = without_owner(&ty.clone().looked_at()).to_string();
+        match self.types.copy_kinds.get(&key) {
+            Some((before, _)) if before == does => true,
+            Some((_, other)) => {
+                let other = other.clone();
+                self.error(
+                    format!(
+                        "this `copy()` copies {} where the generic is made for one type, and {} where it is made for \
+                         another, and a copy that differs by the type is not made yet. Copy where the type is known",
+                        with_article(&other),
+                        with_article(&written)
+                    ),
+                    at,
+                );
+                false
+            }
+            None => {
+                self.types.copy_kinds.insert(key, (does.to_string(), written));
+                true
+            }
+        }
+    }
+
     /// How a value of `ty` is copied, with every function and helper it
     /// needs written; `holding` is the classes whose copy is being
     /// written, outermost first, with the field each is in. Else why it
@@ -9483,8 +9518,9 @@ impl Checker {
             Ty::EnumValue(info) => {
                 if self.types.copying_enums.contains(&info.name) {
                     return Err(format!(
-                        "{0} has a case that can hold a {0}, so a copy all the way down of a chain of them would not end",
-                        info.name
+                        "{} has a case that can hold {}, so a copy all the way down of a chain of them would not end",
+                        info.name,
+                        with_article(&info.name)
                     ));
                 }
                 if let Some(name) = self.types.copy_made.get(&info.name) {
@@ -9590,9 +9626,9 @@ impl Checker {
                 if let Some(at) = holding.iter().position(|(held, _)| Rc::ptr_eq(held, class)) {
                     let path: Vec<String> = holding[at..].iter().map(|(held, field)| format!("`{field}` of {}", held.name)).collect();
                     return Err(format!(
-                        "{} can hold a {} ({}), so a copy all the way down of a chain or a ring of them would not end",
+                        "{} can hold {} ({}), so a copy all the way down of a chain or a ring of them would not end",
                         class.name,
-                        class.name,
+                        with_article(&class.name),
                         path.join(", then ")
                     ));
                 }
@@ -11779,6 +11815,14 @@ impl Checker {
 
     /// The type of `object.name`.
     fn field(&mut self, object: &Ty, name: &str, span: Span) -> Ty {
+        // `x.copy` with no `( )`, of what has no `copy` of its own (110).
+        if name == "copy" {
+            let ty = without_owner(&object.clone().looked_at());
+            let own = matches!(&ty, Ty::Instance(class) if own_copy(class).is_some());
+            if !own && !matches!(ty, Ty::Optional(_) | Ty::Class(_) | Ty::Enum(_) | Ty::Module(_)) && !ty.is_loose() && self.can_copy(&ty) {
+                return self.error("`copy` is a method: `copy()` makes the copy", span);
+            }
+        }
         if name == crate::modules::HERE {
             self.note_members(object, span);
             return Ty::Invalid;
@@ -14608,7 +14652,16 @@ impl Checker {
                         item.clone().looked_at(),
                         Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Bool | Ty::Quantity(_) | Ty::Sized(_)
                     );
-                    self.types.extends.insert((span.file(), span.line, span.col), (written, plain));
+                    // The copies of a generic share their places: where two
+                    // give their items different types, the rewrite names no
+                    // type and appends a time each, which is right for both.
+                    let key = (span.file(), span.line, span.col);
+                    let noted = match self.types.extends.get(&key) {
+                        Some((before, was)) if (*was, before) != (plain, &written) => (None, false),
+                        _ => (written, plain),
+                    };
+                    let plain = noted.1;
+                    self.types.extends.insert(key, noted);
                     if !plain {
                         // Only plain items are copied in one go: the
                         // others are appended a time each, and lent no
@@ -16530,10 +16583,24 @@ fn own_copy(class: &ClassInfo) -> Option<Result<(), &'static str>> {
 
 /// A type in a message, with its article: "a Settings", "an I2C".
 fn a_type(ty: &Ty) -> String {
-    let text = ty.to_string();
-    match text.chars().next() {
-        Some('a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U') => format!("an {text}"),
-        _ => format!("a {text}"),
+    with_article(&ty.to_string())
+}
+
+/// A name with its article, as it is said: "an Expr", "a Step", and of a
+/// name said letter by letter ("H", "SPI", "list[int]" is a word) the
+/// letter's sound: "an H", "an SPI", "a USB".
+fn with_article(text: &str) -> String {
+    let word: String = text.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    let short = word.rsplit('.').next().unwrap_or(&word);
+    let spelt = !short.is_empty() && short.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    let first = text.chars().next().unwrap_or('x');
+    let an = match spelt {
+        true => matches!(first, 'A' | 'E' | 'F' | 'H' | 'I' | 'L' | 'M' | 'N' | 'O' | 'R' | 'S' | 'X'),
+        false => matches!(first.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u'),
+    };
+    match an {
+        true => format!("an {text}"),
+        false => format!("a {text}"),
     }
 }
 
@@ -17930,6 +17997,26 @@ try {
             said.iter().map(|error| error.message.as_str()).collect::<Vec<_>>(),
             ["a copy of a Handle cannot be made: Handle is a `Resource`, which is had once: a copy would release it twice"]
         );
+        // A generic's copies share their places: one `copy()` that would
+        // copy two types differently is refused, in every build.
+        let stack = "class P {\n    x: int\n}\nclass Stack[T] {\n    items: list[T]\n    function all(self) -> list[T] {\n        return self.items.copy()\n    }\n}\n";
+        let differs = "this `copy()` copies a list[int] where the generic is made for one type, and a list[P] where it is made for another, \
+                       and a copy that differs by the type is not made yet. Copy where the type is known";
+        assert_eq!(error(&format!("{stack}print(Stack([1, 2]).all(), Stack([P(1)]).all()[0].x)\n")), differs);
+        assert_eq!(one_owner_error(&format!("{stack}print(Stack([1, 2]).all(), Stack([P(1)]).all()[0].x)\n")), differs);
+        assert_eq!(
+            error("function dup[T](x: T) -> T {\n    return x.copy()\n}\nprint(dup(5), dup([1, 2]))\n"),
+            "this `copy()` copies an int where the generic is made for one type, and a list[int] where it is made for another, \
+             and a copy that differs by the type is not made yet. Copy where the type is known"
+        );
+        ok("function dup[T](x: T) -> T {\n    return x.copy()\n}\nprint(dup(5), dup(\"a\"), dup(true))\n");
+        ok("function dup[T](x: T) -> T {\n    return x.copy()\n}\nprint(dup([1]), dup([\"b\"]))\n");
+        assert_eq!(
+            error("class H {\n    next: H or none\n}\nlet h = H(none).copy()\n"),
+            "a copy of an H cannot be made: `next` of H is an H or none, and H can hold an H (`next` of H), \
+             so a copy all the way down of a chain or a ring of them would not end"
+        );
+        assert_eq!(error(&format!("{point}let p = Point(1)\nlet f = p.copy\n")), "`copy` is a method: `copy()` makes the copy");
         // A class's own `copy` keeps its meaning, at the top and inside.
         ok("class C {\n    n: int\n    function copy(self) -> C {\n        return C(0)\n    }\n}\nclass T {\n    c: C\n}\nprint(T(C(5)).copy().c.n)\n");
     }
@@ -20760,7 +20847,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             item("let first = ps[0]"),
             "this item is an owned Packet, which has one owner: the list. `[ ]` only looks at it. \
-             Use it where it is, pass it to a parameter that looks, or take it out with `pop()`"
+             Use it where it is, pass it to a parameter that looks, take it out with `pop()`, or take a copy: `ps[0].copy()`"
         );
         assert_eq!(item("print(send(ps[0]))"), item("let first = ps[0]"));
         assert_eq!(
@@ -21072,7 +21159,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             error("let grid = [[1], [2]]\nlet row = grid[0]"),
             "this item is an owned list[int], which has one owner: the list. `[ ]` only looks at it. \
-             Use it where it is, pass it to a parameter that looks, or take it out with `pop()`"
+             Use it where it is, pass it to a parameter that looks, take it out with `pop()`, or take a copy: `grid[0].copy()`"
         );
         // A field that holds one belongs to the object.
         ok("class Bag {\n items: list[int]\n spare: Point\n}\nlet b = Bag([1], Point(0, 0))\nb.items = [2]\nb.spare = Point(1, 1)\nprint(b)");
@@ -21756,7 +21843,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(
             bad("let f = d[\"a\"]"),
             "this value is an owned Frame, which has one owner: the dict. `[ ]` only looks at it. \
-             Use it where it is, pass it to a parameter that looks, or take it out with `pop(key)`"
+             Use it where it is, pass it to a parameter that looks, take it out with `pop(key)`, or take a copy: `d[\"a\"].copy()`"
         );
         assert_eq!(
             bad("let g = d.get(\"a\")"),
