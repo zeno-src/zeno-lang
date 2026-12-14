@@ -28237,7 +28237,13 @@ a function written inside, `let meter = Wiper()`. 36.4 read the file's
 `reader` there while the function's own ran, so a list of a fixed
 length could grow through a shadowed name since 0.6; now a function
 held in a variable is not known and refuses, a function written inside
-is read, and a method is the method of the class the object is. Where
+is read, and a method is the method of the class the object is. A
+`let` (never a `var`) whose value is written as the name of a function,
+or of another such `let`, is that function, at the top of a file or
+inside one: `let handler = reader`, then `handler(data)` reads `reader`,
+as 0.45 did for one of the file's. A loop's name, a parameter, and a
+`let` of what a call gives or of an item of a list could be any
+function of the type, and are not known. Where
 one call was found to call two things (a generic's body checked for two
 types) it is not known. This serves fixed lists too: `list[T, N]` given
 where a method only reads is taken where it was refused (fixed-lists.md
@@ -28254,7 +28260,9 @@ as `[data]` was.
 ### 107.3 Generic functions
 
 `list[T]` binds to `table[X]` with `T = X`, one instance shared with
-lists, and the instance's body is read as any other:
+lists, and the instance's body is read as any other, in the copy that
+is called, which is the body the checker checked with its calls noted;
+a call of a generic inside a body is read as the copy it calls:
 `order.place(w, 3)` and `random.pick(w)` take a `table[int]`.
 
 ### 107.4 A slice of a table, lent

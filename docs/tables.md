@@ -159,7 +159,8 @@ length, give an item a new value (`data[i] = v`, `data[i] += v`,
 `sort`, `reverse`, `put`, `take data[i]`), keep the list (in a
 variable, a field, a list, a list made by a rule, a dict, a
 `return`), or hand it to anything that might: a function it cannot
-read (one held in a variable or a parameter), a function of an
+read (one held in a `var`, a parameter or a loop's name; a `let`
+written as a function's name is that function), a function of an
 interface, or a task function, which keeps what it is given while it
 runs. Handing it on to functions and methods that only read is fine,
 however deep, the method of an object made in the function too. A

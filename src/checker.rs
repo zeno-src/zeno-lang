@@ -3321,10 +3321,16 @@ struct Checker {
     table_slices: HashSet<(usize, usize, usize)>,
     /// What each call checked calls, by where its callee is written, as
     /// the checker found it there: what the reading of a body by the
-    /// rule of lengths follows (107.2). `None` where a name calls a
-    /// function held in a variable of its own, or one call was found to
+    /// rule of lengths follows (107.2). With the `let` it was called
+    /// through, if it was: that is the function only if the `let` is
+    /// one of `function_lets`. `None` where a name calls a function held
+    /// in a `var`, a parameter or a loop's name, or one call was found to
     /// call two things (a generic's body checked for two types).
-    called: HashMap<usize, Option<Ty>>,
+    called: HashMap<usize, Option<(Ty, Option<usize>)>>,
+    /// The `let`s, by their variable, whose value is written as the name
+    /// of a function, or of another such `let`: `let handler = reader`.
+    /// Calling one calls that function (107.2).
+    function_lets: HashSet<usize>,
     /// The arguments that are such a slice, with nothing after them that
     /// runs code, by where their expression is: what `fixed_arguments`
     /// asks to hold to the rule.
@@ -3564,6 +3570,7 @@ impl Checker {
             builtin_slices: HashSet::new(),
             table_slices: HashSet::new(),
             called: HashMap::new(),
+            function_lets: HashSet::new(),
             lendable_parts: HashMap::new(),
             put_count: None,
             library_parts: Rc::default(),
@@ -6071,6 +6078,18 @@ impl Checker {
             StmtKind::Let { name, ty, value, mutable } => {
                 let mistakes = self.errors.len();
                 self.declaration(name, ty, value, *mutable, env, statement);
+                // `let handler = reader`: the name is that function (107.2).
+                if let (false, ExprKind::Name(written)) = (*mutable, &value.kind) {
+                    let is_function = |variable: &Variable| match &variable.ty {
+                        Ty::Function(info) => info.decl.name == *written || self.function_lets.contains(&variable.id),
+                        _ => false,
+                    };
+                    if let (Some(variable), Some(of)) = (env.get_here(name), env.get(written)) {
+                        if !of.mutable && is_function(&of) && matches!(variable.ty, Ty::Function(_)) {
+                            self.function_lets.insert(variable.id);
+                        }
+                    }
+                }
                 // A `let` keeps its value, and so the value's range.
                 if !*mutable {
                     if let Some(variable) = env.get_here(name) {
@@ -10542,21 +10561,23 @@ impl Checker {
                     };
                     self.types.buses.insert((expr.span.file(), expr.span.line, expr.span.col), reset.to_string());
                 }
-                // A name calls what it was declared as, or a value held
-                // in a variable, which could be any function of its type.
+                // A name calls what it was declared as, or the function a
+                // `let` was written as; a value held in anything else could
+                // be any function of its type.
                 let callee_at = &**callee as *const Expr as usize;
                 let declared = match &callee.kind {
-                    ExprKind::Name(name) => env.get(name).is_some_and(|variable| {
-                        !variable.mutable
-                            && match &variable.ty {
-                                Ty::Function(info) => info.decl.name == *name,
-                                Ty::Generic(generic) => generic.name == *name,
-                                Ty::Builtin(_) => true,
-                                _ => false,
-                            }
-                    }),
-                    ExprKind::Field { .. } => true,
-                    _ => false,
+                    ExprKind::Name(name) => match env.get(name) {
+                        Some(variable) if !variable.mutable => match &variable.ty {
+                            Ty::Function(info) if info.decl.name == *name => Some(None),
+                            Ty::Function(_) => Some(Some(variable.id)),
+                            Ty::Generic(generic) if generic.name == *name => Some(None),
+                            Ty::Builtin(_) => Some(None),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    ExprKind::Field { .. } => Some(None),
+                    _ => None,
                 };
                 let callee = match &callee.kind {
                     // `object.method(...)`: the call looks at the object.
@@ -10667,15 +10688,7 @@ impl Checker {
                     callee if callee.is_owned() => self.looked(callee, &**args_callee(expr)),
                     callee => callee,
                 };
-                let found = Some(callee.clone()).filter(|_| declared);
-                let known = match self.called.get(&callee_at) {
-                    Some(was) => match (was, &found) {
-                        (Some(was), Some(now)) if same_callee(was, now) => found,
-                        _ => None,
-                    },
-                    None => found,
-                };
-                self.called.insert(callee_at, known);
+                self.note_called(callee_at, declared.map(|through| (callee.clone(), through)));
                 // Where each argument is going decides what passing it
                 // means, so find that out before looking at any of them.
                 let slots = self.slots(&callee);
@@ -11760,6 +11773,19 @@ impl Checker {
         }
     }
 
+    /// What the call whose callee is written at `at` was found to call
+    /// (107.2): not known once one call is found to call two things.
+    fn note_called(&mut self, at: usize, found: Option<(Ty, Option<usize>)>) {
+        let known = match self.called.get(&at) {
+            Some(was) => match (was, &found) {
+                (Some((was, by)), Some((now, through))) if same_callee(was, now) && by == through => found,
+                _ => None,
+            },
+            None => found,
+        };
+        self.called.insert(at, known);
+    }
+
     /// A list of a fixed length given where a plain list is wanted goes
     /// there if the function never changes how many items that list has
     /// (decision 36.4); a table, if the function only reads it (107.1).
@@ -11863,7 +11889,7 @@ impl Checker {
                 Given::Part(_) => lengths::Ask::Lends,
             };
             let mut seen = HashSet::new();
-            let read = Read { reads_only: &self.reads_only, called: &self.called, home: span.file(), ask };
+            let read = Read { reads_only: &self.reads_only, called: &self.called, function_lets: &self.function_lets, home: span.file(), ask };
             let why = length_changed(&decl, self_type.as_ref(), &param, &read, &mut seen);
             match (given, why) {
                 (Given::Part(key), None) => {
@@ -14322,7 +14348,10 @@ impl Checker {
         }
         // `first(buffer)`, where `first` takes a `list[T]`: as for any
         // function, a list of a fixed length goes there if the function
-        // never changes how long it is (decision 36.4).
+        // never changes how long it is (decision 36.4). It is held to the
+        // rule in the copy that is called, whose body is the one checked,
+        // with its calls noted (107.3).
+        let first_check = self.length_checks.len();
         if let Template::Function(decl) = &generic.template {
             let slots: Vec<Slot> = decl
                 .params
@@ -14361,6 +14390,19 @@ impl Checker {
             }),
             Template::Enum(_) => None,
         };
+        if let Some(Ty::Function(copy)) = &copy {
+            for check in self.length_checks.iter_mut().skip(first_check) {
+                check.decl = copy.decl.clone();
+            }
+            // And a reading that meets this call reads the copy too.
+            if let ExprKind::Call { callee, .. } = &call.kind {
+                let at = &**callee as *const Expr as usize;
+                if let Some(Some((Ty::Generic(_), _))) = self.called.get(&at) {
+                    self.called.remove(&at);
+                }
+                self.note_called(at, Some((Ty::Function(copy.clone()), None)));
+            }
+        }
         match copy {
             // From here on it is an ordinary call of an ordinary function.
             Some(copy) => self.call(&copy, arguments, span),
@@ -16027,7 +16069,8 @@ enum Given {
 /// the question.
 struct Read<'a> {
     reads_only: &'a HashSet<usize>,
-    called: &'a HashMap<usize, Option<Ty>>,
+    called: &'a HashMap<usize, Option<(Ty, Option<usize>)>>,
+    function_lets: &'a HashSet<usize>,
     home: usize,
     ask: lengths::Ask,
 }
@@ -16074,7 +16117,8 @@ fn length_changed(
         // function by its own name, a method of an object whose class is
         // known there (107.2). An interface's method has no body here.
         let found = match read.called.get(&(callee as *const Expr as usize)) {
-            Some(Some(found)) => found.clone(),
+            Some(Some((found, None))) => found.clone(),
+            Some(Some((found, Some(through)))) if read.function_lets.contains(through) => found.clone(),
             _ => return lengths::Callee::Unknown,
         };
         let (called, called_self) = match found {
@@ -17329,7 +17373,7 @@ try {
                      let meter = Reader()\n";
         let refused = [
             ("function f(data: list[u8]) -> int {\n    var all = [data for i in range(2)]\n    all[0][0] = 5\n    return 0\n}\n", "it puts in a list `data`"),
-            ("function f(data: list[u8]) -> int {\n    let reader = wiper\n    return reader(data)\n}\n", "it gives `data` to `reader`, which may keep it"),
+            ("function f(data: list[u8]) -> int {\n    let reader = wiper\n    return reader(data)\n}\n", "it gives `data` to `reader`, and it calls `d.append`"),
             ("function f(data: list[u8], reader: function(list[u8]) -> int) -> int {\n    return reader(data)\n}\n", "it gives `data` to `reader`, which may keep it"),
             ("function f(data: list[u8]) -> int {\n    var n = 0\n    for reader in [wiper] {\n        n += reader(data)\n    }\n    return n\n}\n", "it gives `data` to `reader`, which may keep it"),
             ("function f(data: list[u8]) -> int {\n    function reader(d: list[u8]) -> int {\n        d.append(5)\n        return 1\n    }\n    return reader(data)\n}\n", "it gives `data` to `reader`, and it calls `d.append`"),
@@ -17369,6 +17413,42 @@ try {
         // A method held as a value is a function with no name.
         let value = format!("{start}const t: table[u8] = [9, 2, 7]\nlet w = Wiper()\nlet go = w.take_in\nprint(go(t))\n");
         assert!(error(&value).starts_with("`t` is a table, which nobody may change, and this function may change its `d`: it gives `d` to `w.take_in`"));
+    }
+
+    /// A generic function is read in the copy that is called, whose body
+    /// is the one checked (107.3), and a `let` written as a function's
+    /// name is that function (107.2): what 0.45 took for a list of a
+    /// fixed length it takes still, and a table goes there too.
+    #[test]
+    fn a_generic_and_a_let_of_a_function_are_read_as_what_they_call() {
+        let found = |source: &str| -> Vec<String> {
+            let loaded = crate::modules::testing::load(source);
+            let (_, errors, _) = super::checked(loaded.program.unwrap(), super::Rules::default());
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        let start = "import order\nimport random\nfunction count[T](xs: list[T]) -> int {\n    print(xs)\n    return len(xs) + helper(xs)\n}\n\
+                     function helper[T](ys: list[T]) -> int {\n    return len(ys)\n}\nfunction reader(d: list[int]) -> int {\n    return len(d)\n}\n\
+                     let handler = reader\nlet again = handler\nfunction g(data: list[int]) -> int {\n    let inside = reader\n    \
+                     return count(data) + order.place(data, 6) + handler(data) + again(data) + inside(data)\n}\n";
+        let uses = "print(g(xs), count(xs), order.place(xs, 6), order.has(xs, 5), random.pick(xs) > 0, handler(xs))\n";
+        for given in ["var xs: list[int, 3] = [1, 5, 9]\n", "const xs: table[int] = [1, 5, 9]\n"] {
+            assert_eq!(found(&format!("{start}{given}{uses}")), Vec::<String>::new(), "{given}");
+        }
+        // What could be any function stays not known: a loop's name, a
+        // `let` of what a call gives or of an item of a list.
+        let wiper = "function reader(d: list[int]) -> int {\n    return len(d)\n}\nfunction wiper(d: list[int]) -> int {\n    d.append(1)\n    return 1\n}\n\
+                     function choose(a: function(list[int]) -> int, b: function(list[int]) -> int) -> function(list[int]) -> int {\n    return b\n}\n";
+        for body in [
+            "    var n = 0\n    for reader in [reader, wiper] {\n        n += reader(data)\n    }\n    return n\n",
+            "    let reader = choose(reader, wiper)\n    return reader(data)\n",
+            "    let reader = [reader, wiper][1]\n    return reader(data)\n",
+        ] {
+            for given in ["var xs: list[int, 3] = [1, 5, 9]\n", "const xs: table[int] = [1, 5, 9]\n"] {
+                let said = found(&format!("{wiper}function f(data: list[int]) -> int {{\n{body}}}\n{given}print(f(xs))\n"));
+                assert_eq!(said.len(), 1, "{body}: {said:?}");
+                assert!(said[0].contains("it gives `data` to `reader`, which may keep it"), "{said:?}");
+            }
+        }
     }
 
     /// The single message expected from a program with one mistake.
