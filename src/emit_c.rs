@@ -153,7 +153,16 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_ISQRT", "zeno_isqrt"),
     ("ZENO_SQRTF", "zeno_sqrtf"),
     ("ZENO_PLUS", "zeno_plus"),
+    ("ZENO_NEVER", "zeno_never_fired"),
+    ("ZENO_NEVER", "zeno_never_list_at"),
+    ("ZENO_NEVER", "zeno_never_bytes_at"),
 ];
+
+/// `ZENO_NEVER=trap`: the tests a build leaves out because they cannot
+/// fire are kept as traps (decision 106), to show they never do.
+pub fn never_traps() -> bool {
+    std::env::var("ZENO_NEVER").is_ok_and(|word| word == "trap")
+}
 
 /// Are these the kinds of what `files.{name}` is given, for one of the
 /// built-ins under a `files.Reader` or a `files.Writer` (decision 59.6)?
@@ -191,7 +200,17 @@ pub fn pieces_in_ir(ir: &str) -> Vec<&'static str> {
 /// A piece that a program may also use by another of its functions:
 /// `bench.watchdog_bites()` needs the watchdog's, in a program that
 /// starts none (decision 88.3).
-const PIECES_ALSO: &[(&str, &str)] = &[("ZENO_WATCHDOG_PIECE", "zeno_bench_watchdog_bites")];
+const PIECES_ALSO: &[(&str, &str)] = &[
+    ("ZENO_WATCHDOG_PIECE", "zeno_bench_watchdog_bites"),
+    ("ZENO_NEVER", "zeno_never_add"),
+    ("ZENO_NEVER", "zeno_never_sub"),
+    ("ZENO_NEVER", "zeno_never_mul"),
+    ("ZENO_NEVER", "zeno_never_shl"),
+    ("ZENO_NEVER", "zeno_never_shr"),
+    ("ZENO_NEVER", "zeno_never_neg"),
+    ("ZENO_NEVER", "zeno_never_fit"),
+    ("ZENO_NEVER", "zeno_never_fired"),
+];
 
 /// `runtime` with each part marked `#ifdef` one of `names` ... `#endif /*
 /// name */` kept, without the two lines, when `used` names it, and left
@@ -419,6 +438,10 @@ pub struct Options {
     /// that the program uses are in the file, and `print` is C's own
     /// `printf` where it can be.
     pub minimal: bool,
+    /// `ZENO_NEVER=trap` (`never_traps`): each test left out because it
+    /// cannot fire is kept as a trap (decision 106). Not in a minimal
+    /// build, which leaves out every test.
+    pub never_traps: bool,
     /// `--memory`, which a minimal build has to know of when the C is
     /// written: it leaves out the lines that count memory unless they
     /// are asked for. Every other build writes them behind
@@ -494,6 +517,10 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         release: options.release || options.fast || options.minimal,
         fast: options.fast || options.minimal,
         minimal: options.minimal,
+        never_here: false,
+        fits_here: false,
+        index_here: false,
+        trap: options.never_traps && !options.minimal,
         board_prints: options.board_prints,
         // For a board, the clock made from a whole one, if its header
         // gives that (decision 73). Not in the C of any other build.
@@ -1703,6 +1730,19 @@ struct Emitter<'a> {
     /// `--minimal`: no checks at all, and C as a person would write it
     /// where that can be done (decisions chapter 30).
     minimal: bool,
+    /// The operator being written has a test that cannot fire
+    /// (`Types::never_fails`, decision 106): it is C's own.
+    never_here: bool,
+    /// The number given to the sized type being made is one of its own
+    /// (`Types::always_fits`).
+    fits_here: bool,
+    /// The index being written is one of the list's own positions
+    /// (`Types::never_fails` of the `[ ]`): C's own `[ ]`.
+    index_here: bool,
+    /// `ZENO_NEVER=trap` in the environment of the build: each test left
+    /// out is kept as a trap that stops the program, which nothing
+    /// catches, so a run shows whether one would have fired.
+    trap: bool,
     /// `print` is the runtime's also in a minimal build (`Options`).
     board_prints: bool,
     /// The parts of `BOARD_PARTS` the program uses, such as
@@ -2630,21 +2670,38 @@ impl Emitter<'_> {
     ///
     /// The runtime's `zeno_list_at` checks the index first. A minimal
     /// build has no check, so there it is C's own `[ ]`.
+    ///
+    /// So it is at an index the build has seen to be one of the list's
+    /// (`index_here`, decision 106). With `ZENO_NEVER=trap` the check is
+    /// a trap there, by another name.
     fn slot_at(&self, list: &str, index: &str, item: &Kind, span: Span) -> String {
-        match (self.minimal, item) {
+        let never = if self.index_here { "never_" } else { "" };
+        match (self.minimal || (self.index_here && !self.trap), item) {
             (true, Kind::Byte) => format!("ZENO_BYTES({list})[{index}]"),
-            (false, Kind::Byte) => format!("*zeno_bytes_at({list}, {index}, {})", self.at(span)),
+            (false, Kind::Byte) => format!("*zeno_{never}bytes_at({list}, {index}, {})", self.at(span)),
             (true, _) => format!("{list}->items[{index}]"),
-            (false, _) => format!("*zeno_list_at({list}, {index}, {})", self.at(span)),
+            (false, _) => format!("*zeno_{never}list_at({list}, {index}, {})", self.at(span)),
         }
     }
 
     /// Where that slot is, as a C pointer to it.
     fn slot_address(&self, list: &str, index: &str, span: Span) -> String {
-        match self.minimal {
+        let never = if self.index_here { "never_" } else { "" };
+        match self.minimal || (self.index_here && !self.trap) {
             true => format!("&{list}->items[{index}]"),
-            false => format!("zeno_list_at({list}, {index}, {})", self.at(span)),
+            false => format!("zeno_{never}list_at({list}, {index}, {})", self.at(span)),
         }
+    }
+
+    /// Notes whether the `[ ]` of `at` is at one of the list's own
+    /// positions, for `slot_at` and `slot_address`, and uses the traps if
+    /// it is and they are asked for.
+    fn index_at(&mut self, at: &Expr) -> bool {
+        self.index_here = !self.minimal && self.types.never_fails(at);
+        if self.index_here && self.trap {
+            self.uses_piece("ZENO_NEVER");
+        }
+        self.index_here
     }
 
     /// C for one float divided by another. The runtime's `zeno_div`
@@ -5786,70 +5843,142 @@ impl Emitter<'_> {
                 let mut vals = self.sequence(&[object, index])?;
                 let index = vals.pop().expect("two values");
                 let object = vals.pop().expect("two values");
-                // Through a pointer: the item is stored at its own size,
-                // and nothing is checked. That is what `unsafe` is for.
-                if let Kind::Pointer(pointee) = &object.kind {
-                    let val = self.coerce(val, &pointee.kind(), span)?;
-                    self.line(format!("{}[{}] = ({}){};", object.code, index.code, pointee.c_type(), val.code));
-                    return Ok(());
-                }
-                // `ages["Ada"] = 36`. With no collector the value is
-                // already a copy that the dict can call its own (`keep`,
-                // above), and the dict frees the one it had.
-                if let Kind::Dict(key, item) = &object.kind {
-                    let val = self.coerce(val, item, span)?;
-                    // With no collector a plain enum goes into a box of the
-                    // dict's own, as into a list's (decision 77.3).
-                    let (key, slot) = (to_slot(key, &index.code, span)?, self.dict_slot(item, &val.code, span)?);
-                    // A dict that owns its values frees the one that was
-                    // under the key (decision 56.12).
-                    let set = match self.drops.owns_values(item) {
-                        true => self.drops.dict_helper("put", item),
-                        false => "zeno_dict_set".to_string(),
-                    };
-                    self.line(format!("{set}({}, {key}, {slot});", object.code));
-                    return Ok(());
-                }
-                let Kind::List(item) = &object.kind else {
-                    return Err(cannot("an assignment to this", target.span));
-                };
-                let item = (**item).clone();
-                // The list owns an item that has one owner. Any other
-                // list has no use for one that was just made.
-                let owns = self.drops.owns(&item);
-                if needs_owner && !owns {
-                    return Err(Self::no_owner(at));
-                }
-                let val = self.coerce(val, &item, span)?;
-                let slot = self.kept_slot(&val.kind, &val.code, span)?;
-                if owns {
-                    // The item that was there is freed, as a field's
-                    // old value is, and the new one takes its place.
-                    let place = self.new_temp();
-                    self.line(format!("zeno_slot *{place} = {};", self.slot_address(&object.code, &index.code, span)));
-                    self.line(self.drops.code(&item, &from_slot(&item, &format!("(*{place})"), span)?));
-                    self.line(format!("*{place} = {slot};"));
-                } else if !self.collector && is_text(&val.kind) {
-                    // The list is done with the text it held there.
-                    let place = self.new_temp();
-                    self.line(format!("zeno_slot *{place} = {};", self.slot_address(&object.code, &index.code, span)));
-                    self.line(format!("zeno_text_drop({place}->s);"));
-                    self.line(format!("*{place} = {slot};"));
-                } else if !self.collector && is_boxed(&val.kind) {
-                    // And with the box it kept the number in (56.14). The
-                    // new box is made first, as the LLVM build makes it,
-                    // so that both use the pool alike.
-                    let (boxed, place) = (self.new_temp(), self.new_temp());
-                    self.line(format!("zeno_slot {boxed} = {slot};"));
-                    self.line(format!("zeno_slot *{place} = {};", self.slot_address(&object.code, &index.code, span)));
-                    let free = self.drops.box_free(&val.kind, span)?;
-                    self.line(format!("{free}({place}->p);"));
-                    self.line(format!("*{place} = {boxed};"));
-                } else {
-                    self.line(format!("{} = {slot};", self.slot_at(&object.code, &index.code, &item, span)));
-                }
+                self.index_at(target);
+                let done = self.index_assign(target, val, object, index, needs_owner, at, span);
+                self.index_here = false;
+                return done;
             }
             _ => return Err(cannot("an assignment to this", target.span)),
+        }
+        Ok(())
+    }
+
+    /// `u32.wrap(x)`, or the wrap of another size of 32 bits or fewer,
+    /// where the checker found operators in `x` that can be worked out on
+    /// 32 bits (`Types::narrow`): the parts under them are worked out as
+    /// before, left to right, and cut to their low 32 bits; the operators
+    /// are C's own on `uint32_t`, which wrap round as the low bits of the
+    /// 64-bit sum would (decision 106).
+    fn narrow_wrap(&mut self, root: &Expr, width: ints::Width) -> Result<Val, Error> {
+        let mut parts = Vec::new();
+        self.narrow_parts(root, &mut parts);
+        let vals = self.sequence(&parts)?;
+        let mut next = 0;
+        let low = self.narrow_code(root, &vals, &mut next);
+        let code = match (width.bits, width.signed) {
+            (32, false) => format!("((int64_t){low})"),
+            (bits, signed) => format!("zeno_wrap((int64_t){low}, {bits}, {signed})"),
+        };
+        let given: Vec<&Val> = vals.iter().collect();
+        Ok(Val::from(code, Kind::Int, &given))
+    }
+
+    /// The parts of a narrowed `expr` that are worked out as before, in
+    /// the order they are met.
+    fn narrow_parts<'e>(&self, expr: &'e Expr, parts: &mut Vec<&'e Expr>) {
+        match &expr.kind {
+            ExprKind::Binary { left, right, .. } if self.types.worked_on_32(expr) => {
+                self.narrow_parts(left, parts);
+                self.narrow_parts(right, parts);
+            }
+            ExprKind::Unary { operand, .. } if self.types.worked_on_32(expr) => self.narrow_parts(operand, parts),
+            _ => parts.push(expr),
+        }
+    }
+
+    /// The C of a narrowed `expr`, a `uint32_t`, from the values of its
+    /// parts. A shift's count is the count as it is (0 to 31).
+    fn narrow_code(&self, expr: &Expr, vals: &[Val], next: &mut usize) -> String {
+        let part = |next: &mut usize| {
+            *next += 1;
+            vals[*next - 1].code.clone()
+        };
+        match &expr.kind {
+            ExprKind::Binary { op, left, right } if self.types.worked_on_32(expr) => {
+                let l = self.narrow_code(left, vals, next);
+                match op {
+                    BinaryOp::Shl => format!("((uint32_t)({l} << ({})))", part(next)),
+                    BinaryOp::Shr => format!("({l} >> ({}))", part(next)),
+                    _ => {
+                        let r = self.narrow_code(right, vals, next);
+                        format!("((uint32_t)({l} {} {r}))", op.text())
+                    }
+                }
+            }
+            ExprKind::Unary { op: UnaryOp::BitNot, operand } if self.types.worked_on_32(expr) => {
+                format!("((uint32_t)~{})", self.narrow_code(operand, vals, next))
+            }
+            ExprKind::Unary { operand, .. } if self.types.worked_on_32(expr) => {
+                format!("((uint32_t)(0u - {}))", self.narrow_code(operand, vals, next))
+            }
+            _ => format!("((uint32_t)({}))", part(next)),
+        }
+    }
+
+    /// `list[index] = val`, once both are worked out.
+    #[allow(clippy::too_many_arguments)]
+    fn index_assign(&mut self, target: &Expr, val: Val, object: Val, index: Val, needs_owner: bool, at: Span, span: Span) -> Result<(), Error> {
+        // Through a pointer: the item is stored at its own size,
+        // and nothing is checked. That is what `unsafe` is for.
+        if let Kind::Pointer(pointee) = &object.kind {
+            let val = self.coerce(val, &pointee.kind(), span)?;
+            self.line(format!("{}[{}] = ({}){};", object.code, index.code, pointee.c_type(), val.code));
+            return Ok(());
+        }
+        // `ages["Ada"] = 36`. With no collector the value is
+        // already a copy that the dict can call its own (`keep`,
+        // above), and the dict frees the one it had.
+        if let Kind::Dict(key, item) = &object.kind {
+            let val = self.coerce(val, item, span)?;
+            // With no collector a plain enum goes into a box of the
+            // dict's own, as into a list's (decision 77.3).
+            let (key, slot) = (to_slot(key, &index.code, span)?, self.dict_slot(item, &val.code, span)?);
+            // A dict that owns its values frees the one that was
+            // under the key (decision 56.12).
+            let set = match self.drops.owns_values(item) {
+                true => self.drops.dict_helper("put", item),
+                false => "zeno_dict_set".to_string(),
+            };
+            self.line(format!("{set}({}, {key}, {slot});", object.code));
+            return Ok(());
+        }
+        let Kind::List(item) = &object.kind else {
+            return Err(cannot("an assignment to this", target.span));
+        };
+        let item = (**item).clone();
+        // The list owns an item that has one owner. Any other
+        // list has no use for one that was just made.
+        let owns = self.drops.owns(&item);
+        if needs_owner && !owns {
+            return Err(Self::no_owner(at));
+        }
+        let val = self.coerce(val, &item, span)?;
+        let slot = self.kept_slot(&val.kind, &val.code, span)?;
+        if owns {
+            // The item that was there is freed, as a field's
+            // old value is, and the new one takes its place.
+            let place = self.new_temp();
+            self.line(format!("zeno_slot *{place} = {};", self.slot_address(&object.code, &index.code, span)));
+            self.line(self.drops.code(&item, &from_slot(&item, &format!("(*{place})"), span)?));
+            self.line(format!("*{place} = {slot};"));
+        } else if !self.collector && is_text(&val.kind) {
+            // The list is done with the text it held there.
+            let place = self.new_temp();
+            self.line(format!("zeno_slot *{place} = {};", self.slot_address(&object.code, &index.code, span)));
+            self.line(format!("zeno_text_drop({place}->s);"));
+            self.line(format!("*{place} = {slot};"));
+        } else if !self.collector && is_boxed(&val.kind) {
+            // And with the box it kept the number in (56.14). The
+            // new box is made first, as the LLVM build makes it,
+            // so that both use the pool alike.
+            let (boxed, place) = (self.new_temp(), self.new_temp());
+            self.line(format!("zeno_slot {boxed} = {slot};"));
+            self.line(format!("zeno_slot *{place} = {};", self.slot_address(&object.code, &index.code, span)));
+            let free = self.drops.box_free(&val.kind, span)?;
+            self.line(format!("{free}({place}->p);"));
+            self.line(format!("*{place} = {boxed};"));
+        } else {
+            self.line(format!("{} = {slot};", self.slot_at(&object.code, &index.code, &item, span)));
         }
         Ok(())
     }
@@ -6547,6 +6676,14 @@ impl Emitter<'_> {
                     Kind::Int if self.release => {
                         Ok(Val::from(format!("((int64_t)(0 - (uint64_t)({})))", val.code), Kind::Int, &[&val]))
                     }
+                    Kind::Int if self.types.never_fails(expr) && !self.trap => {
+                        Ok(Val::from(format!("(-({}))", val.code), Kind::Int, &[&val]))
+                    }
+                    Kind::Int if self.types.never_fails(expr) => {
+                        self.uses_piece("ZENO_NEVER");
+                        let code = format!("zeno_never_neg({}, {})", val.code, self.at(span));
+                        Ok(Val::from(code, Kind::Int, &[&val]).failing_if(!self.minimal))
+                    }
                     Kind::Int => {
                         Ok(Val::from(format!("zeno_neg({}, {})", val.code, self.at(span)), Kind::Int, &[&val]).failing_if(!self.minimal))
                     }
@@ -6600,7 +6737,11 @@ impl Emitter<'_> {
                     val.reads |= !matches!(left.kind, Kind::Int | Kind::Float | Kind::Bool | Kind::Str | Kind::Quantity(_));
                     return Ok(val);
                 }
-                self.arithmetic(*op, left, right, span)
+                // A minimal build has no tests to leave out.
+                self.never_here = !self.minimal && self.types.never_fails(expr);
+                let val = self.arithmetic(*op, left, right, span);
+                self.never_here = false;
+                val
             }
             ExprKind::Compare { first, rest } => self.chain(first, rest, span),
 
@@ -6669,12 +6810,13 @@ impl Emitter<'_> {
                 let Kind::List(item) = &list.kind else {
                     return Err(cannot("`[ ]` on anything but a list, a dict or a str", span));
                 };
+                let checked = !self.minimal && !(self.index_at(expr) && !self.trap);
                 let slot = match self.minimal {
                     true => self.slot_at(&list.code, &index.code, item, span),
                     false => format!("({})", self.slot_at(&list.code, &index.code, item, span)),
                 };
-                let mut val =
-                    Val::from(from_slot(item, &slot, span)?, read_kind(item), &[&list, &index]).failing_if(!self.minimal);
+                self.index_here = false;
+                let mut val = Val::from(from_slot(item, &slot, span)?, read_kind(item), &[&list, &index]).failing_if(checked);
                 val.reads = true;
                 Ok(self.lend(val))
             }
@@ -7657,6 +7799,16 @@ impl Emitter<'_> {
                 let sign = match op { Add => "+", Sub => "-", _ => "*" };
                 Val::from(format!("((int64_t)((uint64_t)({l}) {sign} (uint64_t)({r})))"), Int, &parts)
             }
+            // A sum the build has seen stays inside an int: C's own `+`,
+            // `-` or `*` (decision 106).
+            (Add | Sub | Mul, Int, Int) if self.never_here && !self.trap => Val::from(format!("({l} {symbol} {r})"), Int, &parts),
+            // `ZENO_NEVER=trap`: the test, in a call of another name, so
+            // that the C is the C with the test but for the name.
+            (Add | Sub | Mul, Int, Int) if self.never_here => {
+                let name = match op { Add => "add", Sub => "sub", _ => "mul" };
+                self.uses_piece("ZENO_NEVER");
+                Val::from(format!("zeno_never_{name}({l}, {r}, {})", self.at(span)), Int, &parts).failing_if(!self.minimal)
+            }
             (Add, Int, Int) => Val::from(format!("zeno_add({l}, {r}, {})", self.at(span)), Int, &parts).failing_if(!self.minimal),
             (Sub, Int, Int) => Val::from(format!("zeno_sub({l}, {r}, {})", self.at(span)), Int, &parts).failing_if(!self.minimal),
             (Mul, Int, Int) => Val::from(format!("zeno_mul({l}, {r}, {})", self.at(span)), Int, &parts).failing_if(!self.minimal),
@@ -7679,6 +7831,16 @@ impl Emitter<'_> {
             // The bits of whole numbers. C's own operators do these three.
             // The two shifts go through the runtime, which checks how far.
             (BitAnd | BitOr | BitXor, Int, Int) => Val::from(format!("({l} {symbol} {r})"), Int, &parts),
+            // A count from 0 to 63, and a result that fits: no test.
+            (Shl, Int, Int) if self.never_here && !self.trap => {
+                Val::from(format!("((int64_t)((uint64_t)({l}) << ({r})))"), Int, &parts)
+            }
+            (Shr, Int, Int) if self.never_here && !self.trap => Val::from(format!("({l} >> ({r}))"), Int, &parts),
+            (Shl | Shr, Int, Int) if self.never_here => {
+                let name = if op == Shl { "shl" } else { "shr" };
+                self.uses_piece("ZENO_NEVER");
+                Val::from(format!("zeno_never_{name}({l}, {r}, {})", self.at(span)), Int, &parts).failing_if(!self.minimal)
+            }
             (Shl, Int, Int) => Val::from(format!("zeno_shl({l}, {r}, {})", self.at(span)), Int, &parts).failing_if(!self.minimal),
             (Shr, Int, Int) => Val::from(format!("zeno_shr({l}, {r}, {})", self.at(span)), Int, &parts).failing_if(!self.minimal),
 
@@ -7964,7 +8126,10 @@ impl Emitter<'_> {
                     let code = format!("zeno_error_new({}, {message}, NULL)", c_string(name));
                     return Ok(Val::from(code, Kind::Error, &parts));
                 }
-                self.builtin(name, vals, span)
+                self.fits_here = matches!(args, [arg] if self.types.always_fits(&arg.value));
+                let val = self.builtin(name, vals, span);
+                self.fits_here = false;
+                val
             }
             ExprKind::Field { object, name, .. } => {
                 if let ExprKind::Name(owner) = &object.kind {
@@ -7992,11 +8157,24 @@ impl Emitter<'_> {
                         }
                         // `u8.wrap(n)`: the low bits of `n`, which cannot fail.
                         if let (Some(width), "wrap", [arg]) = (self.sized_name(owner), name.as_str(), args) {
+                            // Worked out on 32 bits (decision 106). Not with
+                            // the traps, which keep the 64-bit work.
+                            if self.types.worked_on_32(&arg.value) && !self.trap && !self.minimal && arg.name.is_none() {
+                                return self.narrow_wrap(&arg.value, width);
+                            }
                             let n = self.expr(&arg.value)?;
                             if n.kind != Kind::Int || arg.name.is_some() {
                                 return Err(cannot(format!("`{owner}.wrap` called this way"), span));
                             }
-                            let code = format!("zeno_wrap({}, {}, {})", n.code, width.bits, width.signed);
+                            // Of a number of the type itself: that number.
+                            if self.types.always_fits(&arg.value) && !self.minimal {
+                                if !self.trap {
+                                    return Ok(Val::from(n.code.clone(), Kind::Int, &[&n]));
+                                }
+                                self.uses_piece("ZENO_NEVER");
+                            }
+                            let wrap = if self.types.always_fits(&arg.value) && !self.minimal { "zeno_never_wrap" } else { "zeno_wrap" };
+                            let code = format!("{wrap}({}, {}, {})", n.code, width.bits, width.signed);
                             return Ok(Val::from(code, Kind::Int, &[&n]));
                         }
                         // `Shape.Circle(1.0)`
@@ -10339,11 +10517,24 @@ impl Emitter<'_> {
             _ if self.minimal && ints::width(name).is_some() && matches!(one(), Ok(val) if val.kind == Kind::Int) => {
                 Val::from(one()?.code.clone(), Kind::Int, &parts)
             }
+            // A number the build has seen is one of the type's own.
+            _ if self.fits_here && !self.trap && ints::width(name).is_some() && matches!(one(), Ok(val) if val.kind == Kind::Int) => {
+                Val::from(one()?.code.clone(), Kind::Int, &parts)
+            }
             _ if ints::width(name).is_some() && matches!(one(), Ok(val) if val.kind == Kind::Int) => {
                 let width = ints::width(name).unwrap_or(ints::WIDTHS[0]);
                 let article = if width.signed { "an" } else { "a" };
+                // `ZENO_NEVER=trap`: the test of one the build has seen
+                // fits, by another name.
+                let fit = match self.fits_here {
+                    true => {
+                        self.uses_piece("ZENO_NEVER");
+                        "zeno_never_fit"
+                    }
+                    false => "zeno_fit",
+                };
                 let code = format!(
-                    "zeno_fit({}, INT64_C({}), INT64_C({}), \"{article} {name}\", {})",
+                    "{fit}({}, INT64_C({}), INT64_C({}), \"{article} {name}\", {})",
                     one()?.code,
                     width.min(),
                     width.max(),
@@ -11461,17 +11652,33 @@ pub(crate) mod tests {
     use std::process::Command;
 
     fn compile(source: &str) -> Result<String, String> {
+        compile_as(source, false)
+    }
+
+    /// The options of a build that a test runs (`run`): with
+    /// `ZENO_NEVER=trap` in the environment of `cargo test`, each test
+    /// left out because it cannot fire is kept as a trap (decision 106).
+    /// A test that reads the C is given the C of every day.
+    pub(crate) fn run_options(run: bool) -> Options {
+        Options { never_traps: run && never_traps(), ..Default::default() }
+    }
+
+    fn compile_as(source: &str, run: bool) -> Result<String, String> {
         let program = crate::modules::testing::built(source);
         let (errors, types) = crate::checker::check_with_types(&program, true);
         if let Some(error) = errors.first() {
             let line = source.lines().nth(error.span.line.saturating_sub(1)).unwrap_or_default();
             panic!("the test program has mistakes: {:?}\nline {}: {line}", error.message, error.span.line);
         }
-        emit(&program, &types, "test.zeno", Build::Ordinary).map_err(|error| error.message)
+        emit_with(&program, &types, "test.zeno", Build::Ordinary, run_options(run)).map_err(|error| error.message)
     }
 
     /// The same, as `zeno build --firmware` compiles it.
     fn compile_firmware(source: &str) -> Result<String, String> {
+        compile_firmware_as(source, false)
+    }
+
+    fn compile_firmware_as(source: &str, run: bool) -> Result<String, String> {
         let program = crate::modules::testing::built(source);
         let (errors, types) = crate::checker::check_by(&program, Build::Firmware.rules());
         // A firmware build's check refuses a few programs that `zeno run`
@@ -11479,7 +11686,7 @@ pub(crate) mod tests {
         if let Some(error) = errors.first() {
             return Err(error.message.clone());
         }
-        emit(&program, &types, "test.zeno", Build::Firmware).map_err(|error| error.message)
+        emit_with(&program, &types, "test.zeno", Build::Firmware, run_options(run)).map_err(|error| error.message)
     }
 
     /// Build the C with the machine's C compiler, run it, and return what it
@@ -11523,7 +11730,7 @@ pub(crate) mod tests {
         // ordinary one, and `--firmware`, where errors travel as values.
         for firmware in [false, true] {
             let c = if firmware {
-                match compile_firmware(source) {
+                match compile_firmware_as(source, true) {
                     Ok(c) => c,
                     // A firmware build refuses a few things on purpose,
                     // and says so. Any other refusal is a failure.
@@ -11533,7 +11740,7 @@ pub(crate) mod tests {
                     }
                 }
             } else {
-                compile(source).expect("the test program compiles")
+                compile_as(source, true).expect("the test program compiles")
             };
             let name = if firmware { format!("{name}-firmware") } else { name.to_string() };
             // ZENO_COLLECT_ALWAYS runs the garbage collector before every
@@ -15102,13 +15309,17 @@ function main() -> int raises Refused {
 
     /// The same, as `zeno build --no-collector` compiles it.
     fn compile_no_collector(source: &str) -> Result<String, String> {
+        compile_no_collector_as(source, false)
+    }
+
+    fn compile_no_collector_as(source: &str, run: bool) -> Result<String, String> {
         let program = crate::modules::testing::built(source);
         let (errors, types) = crate::checker::check_by(&program, Build::NoCollector.rules());
         if let Some(error) = errors.first() {
             // Who owns what is the checker's to say in this build.
             return Err(error.message.clone());
         }
-        emit(&program, &types, "test.zeno", Build::NoCollector).map_err(|error| error.message)
+        emit_with(&program, &types, "test.zeno", Build::NoCollector, run_options(run)).map_err(|error| error.message)
     }
 
     /// The same, as `zeno build --board <name> --no-collector` compiles
@@ -15154,7 +15365,7 @@ function main() -> int raises Refused {
     /// that is not freed by some line of the program is never freed.
     /// Returns the most text that was in the text room at once.
     fn no_collector_as_interpreter(name: &str, source: &str) -> Option<usize> {
-        let c = match compile_no_collector(source) {
+        let c = match compile_no_collector_as(source, true) {
             Ok(c) => c,
             Err(message) => {
                 // Say where, when it is the checker that refused.
@@ -15196,7 +15407,7 @@ function main() -> int raises Refused {
     fn grown_as_interpreter(name: &str, source: &str, printed: &str, report: &str) {
         let program = crate::modules::testing::built(source);
         let (_, types) = crate::checker::check_by(&program, Build::NoCollector.rules());
-        let options = Options { release: false, grows: true, fast: false, ..Default::default() };
+        let options = Options { release: false, grows: true, fast: false, ..run_options(true) };
         let c = emit_with(&program, &types, "test.zeno", Build::NoCollector, options).expect("it builds");
         assert!(c.contains("zeno_pool_cut") && !c.contains("zeno_pool.bytes"), "the pool does not grow");
         let flags = ["-O1", "-DZENO_MEMORY_REPORT", "-DZENO_POOL=64", "-DZENO_TEXT_ROOM=64"];
@@ -23160,10 +23371,17 @@ print(frame)
         // Small going in, an ordinary int coming out.
         assert!(c.contains("    self->z_kind = (uint8_t)z_kind;\n"), "{c}");
         assert!(c.contains("    z_p->z_kind = (uint8_t)9;\n"), "{c}");
-        assert!(c.contains("zeno_add(((int64_t)z_p->z_kind), ((int64_t)z_p->z_offset), 11, 7)"), "{c}");
+        // Two sized numbers make a sum that fits an int: C's own `+`
+        // (decision 106).
+        assert!(c.contains("(((int64_t)z_p->z_kind) + ((int64_t)z_p->z_offset))"), "{c}");
         // A sized number outside an object is an int64_t like any other.
         let c = compile("function next(n: u8) -> u8 { return u8.wrap(n + 1) }\nlet a: u8 = next(255)\n").unwrap();
-        assert!(c.contains("static int64_t z_next(int64_t z_n) {\n    return zeno_wrap(zeno_add(z_n, 1, 1, 45), 8, false);\n}"), "{c}");
+        // Its `+` cannot leave an int, and `u8.wrap` keeps the low bits,
+        // so the sum is worked out on 32 bits (decision 106).
+        assert!(
+            c.contains("static int64_t z_next(int64_t z_n) {\n    return zeno_wrap((int64_t)((uint32_t)(((uint32_t)(z_n)) + ((uint32_t)(1)))), 8, false);\n}"),
+            "{c}"
+        );
     }
 
     // ----- Generics -----
@@ -26308,7 +26526,7 @@ static void z_set_bit(int64_t z_port, int64_t z_bit) {
     {
         int64_t t1 = 200;
         z_bytes[0] = (uint8_t)t1;
-        int64_t t2 = zeno_fit(zeno_add(((int64_t)z_bytes[0]), 1, 23, 19), INT64_C(0), INT64_C(255), \"a u8\", 23, 16);
+        int64_t t2 = zeno_fit((((int64_t)z_bytes[0]) + 1), INT64_C(0), INT64_C(255), \"a u8\", 23, 16);
         z_bytes[1] = (uint8_t)t2;
         int64_t t3 = -300;
         z_words[1] = (int16_t)t3;

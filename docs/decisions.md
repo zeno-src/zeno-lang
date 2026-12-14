@@ -28022,3 +28022,144 @@ round); part AI is to narrow both.
   block of 32 KB.
 - A u32 kept in 32 bits in C (the representation).
 - The order of a call's arguments in C as in LLVM (105.6).
+
+## 106. Checks that cannot fire
+
+Part AI, planned in `plan-check.md` (AH2, 2026-12-14), version 0.45.0.
+A checked build tested what could not go wrong: the sum of two `u8`s
+for an overflow, `w[i]` of a `list[u32, 64]` for `i` in `range(16, 64)`
+for its bounds, `u32.wrap( )` of the sum of two `u32`s for an
+overflow before it kept the low bits. Chapter 105 measured what that
+costs on `lm3s6965evb` at the chip's speed (`-icount shift=5`); the
+same, after, in microseconds for 4,096 bytes:
+
+| | SHA-256 | CRC-32 | flash of examples/image |
+|---|---|---|---|
+| C, in an `inline c` block | 6,675 | | |
+| 0.44, checked | 38,205 | 3,945 | 21,200 |
+| 0.45, ranges, `for` names and indexes (106.1, 106.2) | 14,769 | 2,895 | 19,008 |
+| 0.45, and 32 bits inside `.wrap( )` (106.4) | 11,146 | 2,893 | 18,848 |
+| 0.44 and 0.45, minimal | 12,062 | 3,548 | 15,388 |
+
+A checked SHA-256 is now quicker than the minimal build, which has no
+checks but works in 64 bits; what is left between it and C is the
+representation: the eight words and every name are 64-bit ints, two
+registers each on a 32-bit chip (a row since 95). The CRC-32's
+checks left are of each byte's index into a `list[u8]` whose length
+is not known.
+
+### 106.1 A range for each whole number
+
+`src/ranges.rs` is an interval of 128 bits, `low` to `high`, with the
+operators: `+ - *` by their corners, `<<` by a count in 0 to 63, `>>`,
+`&` (of numbers not below 0, at most the smaller), `| ^` (within the
+bits they take), `~`, unary `-`, and `%` by a number above 0. The
+checker works one out for each expression after typing it, in its last
+round only, from:
+
+- the type: a `u8` is 0 to 255, an `i16` -32,768 to 32,767, and so on;
+- a number written out, a named number (104.1), and a `let`, which
+  keeps the range of its value;
+- `int(x)` keeps the range of `x`; `u8(x)` and `u8.wrap(x)` are a `u8`;
+- the name of `for i in range(stop)` or `range(start, stop)` is in
+  `start.low` to `stop.high - 1` (a step only if it is a positive number
+  written out), and the position of `for i, x in xs` over a list of a
+  fixed length or a table is one of its own. A `for` name cannot be
+  given a new value, so the range holds for the whole body.
+
+Anything else is any int, and a `var` has no range. A place is checked
+more than once when it is in a generic's copies: a check once seen to
+be able to fire there is kept for good.
+
+### 106.2 What is left out
+
+- `+`, `-`, `*` and `<<` whose range fits an int: C's own operator
+  (`add nsw` and the like in LLVM), and a shift by a count in 0 to 63
+  with no count test;
+- `>>` by a count in 0 to 63 of a number not below 0: C's own `>>`;
+- unary `-` of a number above the smallest int;
+- `u8( )` of a number in 0 to 255: the number, with no `zeno_fit`;
+  `u8.wrap( )` of one: the number;
+- `xs[i]` of a list of a fixed length or a table, at one of its
+  positions, read or given a value: C's own `[ ]`.
+
+A check that could fire is there, with its message and its place. Not
+left out yet (rows): `x += k`, which is checked as a statement; `//`
+and `%` by a number that is not 0; an index of a list whose length is
+not known.
+
+### 106.3 `ZENO_NEVER=trap`
+
+The whole risk of this part is a range that is wrong, and a wrong one
+says nothing: a check is not there. So a build asked for with the word
+`trap` in `ZENO_NEVER` keeps each check it leaves out as a trap: a call
+of another name with the arguments the check takes (`zeno_never_add`
+for `zeno_add`, `zeno_never_list_at` for `zeno_list_at`, in the runtime's
+piece `ZENO_NEVER`), and works nothing out on 32 bits. A trap that
+fires stops the program with "a check Zeno left out would have fired"
+and its place, which no `try` catches, as none could catch a check that
+was not there.
+
+- `tools/same.py --never` builds every program every way with the word
+  and puts the names back: the C and IR are then the build with the
+  checks, byte for byte. That shows the build changed nothing else.
+- `cargo test` given the word builds every program that its helpers
+  run (same as the interpreter, with no collector, grown, LLVM) with the
+  traps; a test that reads the C is given the C of every day.
+- `tools/board.py` passes the word on to its builds; with it, the
+  image's bounds are 0.44's.
+
+### 106.4 On 32 bits inside `.wrap( )`
+
+The low 32 bits of `a + b`, `a - b`, `a * b`, `a & b`, `a | b`, `a ^ b`,
+`~a`, `-a` and `a << k` (k in 0 to 31) are those of the same operator on
+the low 32 bits of `a` and `b`; and for an `a` in 0 to 2^32 - 1, `a >> k`
+is the low 32 bits of `a` shifted. So where none of their checks can
+fire, the work on `uint32_t` and the wrap give what the 64-bit work and
+the wrap gave.
+
+The checker marks, from the top of the argument of a `.wrap( )` of 32
+bits or fewer, each such operator whose own check was left out by
+106.2, and `>>` only of a number already in a `u32`'s range: never of a
+sum, so `u32.wrap((a + b) >> 1)` keeps its 33rd bit. Under the first
+part that is not such an operator (a name, an item, a call, `//`, `%`,
+a comparison) the work is as it was, and that part is cut to 32 bits; a
+part that is not an int or a sized number (a `u64`) leaves the whole
+wrap as it was. C writes `(uint32_t)` operators and keeps the result
+for a `u32`, or hands it to `zeno_wrap` for a smaller or signed size;
+LLVM works on `i32` and widens. With the trap word nothing is
+narrowed, so the trap build checks the 64-bit work. Minimal is as it
+was.
+
+### 106.5 How it was shown
+
+- The planner's 62 checks that must still fire
+  (`image-check/must-fire/fire.sh`, seven builds each): 434 builds,
+  none wrong, with and without the trap word. Its `edges.zeno`
+  (fourteen sums in 32 bits at twenty edge values) as Python gives
+  them in `zeno run`, the VM, nine builds with and without the word,
+  and on the board, checked and minimal.
+- Every program of `tools/same.py` built by 0.44 and 0.45 in C, LLVM,
+  firmware and with no collector under `--memory`, and run: 2,236 runs,
+  2,220 the same. The 16 others print times or late beats, which are
+  the machine's (`drive`, `loop`, `rms`, `image`), or read a block after
+  it was freed (the book's sample of that mistake, chapter 33); and with
+  no collector the text room of `drive` and `loop` is at most 2 bytes
+  less, as an argument that cannot fail is no longer worked out first
+  (C's order of arguments, 105.6).
+- `tools/same.py --never` against 0.44: 8,385 builds, all the same.
+- Flash of every example on both QEMU boards: 109 builds, 68 the same,
+  36 smaller (`modbus_tcp` by 3,392 bytes, `page` by 3,224, `scpi` by
+  2,656, `image` by 2,352), 5 larger by 8 to 64 bytes where gcc now puts
+  a function inline; 39,104 bytes less in all.
+
+### 106.6 Rows kept
+
+- `x += k` with its range; a `var` with a range (a rule for loops).
+- `//` and `%` by a number with a range that has no 0.
+- An index of a list whose length is known only as the program runs
+  (`for i in range(len(xs))`).
+- A u32 kept in 32 bits in C and LLVM (the representation: the rest
+  between a checked SHA-256 and C).
+- `--minimal` on 32 bits inside `.wrap( )`.
+- The trap word as a run of the gate of its own.

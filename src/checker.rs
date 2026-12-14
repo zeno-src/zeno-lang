@@ -343,6 +343,22 @@ pub struct Types {
     /// file, line and column of the statement: the loop walks the list
     /// where it lies, with no copy (decision 105.2).
     pub in_place: HashSet<(usize, usize, usize)>,
+    /// The expressions whose test cannot fire, by their place in the
+    /// tree (decision 106): a sum, a difference, a product or a shift whose
+    /// sides' ranges keep it inside an int (and a shift's count inside 0
+    /// to 63), and a `u8( )` ... `i32( )` or `.wrap( )` whose argument's
+    /// range is inside the type. A build writes no test for them.
+    pub never: HashSet<usize>,
+    /// The argument of each `u8( )` ... `i32( )` and `.wrap( )` whose
+    /// range is inside the type, by its place in the tree (decision 106):
+    /// it is the number it is, with no test and no wrapping.
+    pub sized_fits: HashSet<usize>,
+    /// The operators inside the argument of `u32.wrap( )`, or of another
+    /// size of 32 bits or fewer, that can be worked out on 32 bits: only
+    /// the low bits of what they make are kept, they have no test that
+    /// could fire, a `<<` shifts by 0 to 31, and a `>>` shifts a number
+    /// that is one of a u32's by 0 to 31 (decision 106).
+    pub narrow: HashSet<usize>,
     /// Each sum of known numbers that goes where an f32 is wanted or into
     /// `f32( )`, by its line and column, with its value: it is rewritten
     /// into `f32(<the value>)` before the second check (decision 104.4).
@@ -756,6 +772,23 @@ impl Types {
     /// (105.2)?
     pub fn walks_in_place(&self, span: Span) -> bool {
         self.in_place.contains(&(span.file(), span.line, span.col))
+    }
+
+    /// Can the test of `expr` (an operator, or the making of a sized
+    /// number) never fire (decision 106)?
+    pub fn never_fails(&self, expr: &ast::Expr) -> bool {
+        self.never.contains(&(expr as *const ast::Expr as usize))
+    }
+
+    /// Is `arg`, the argument of a `u8( )` ... `i32( )` or a `.wrap( )`,
+    /// always a number of that type (decision 106)?
+    pub fn always_fits(&self, arg: &ast::Expr) -> bool {
+        self.sized_fits.contains(&(arg as *const ast::Expr as usize))
+    }
+
+    /// Is `expr` an operator that `narrow` names?
+    pub fn worked_on_32(&self, expr: &ast::Expr) -> bool {
+        self.narrow.contains(&(expr as *const ast::Expr as usize))
     }
 
     /// If `expr` is a variable read where a check has narrowed it (`user`
@@ -3339,6 +3372,20 @@ struct Checker {
     /// While the body of a `for` over a list is checked: the type of each
     /// expression in it, by its address, for `in_place_here` (105.2).
     typed: HashMap<usize, Ty>,
+    /// The range of each expression typed in the last round, by its
+    /// place in the tree (decision 106).
+    ranges: HashMap<usize, crate::ranges::Range>,
+    /// Places seen once where a test could fire: a body checked again
+    /// (a generic's copy) never drops it there.
+    doubted: HashSet<usize>,
+    /// The range of each `let` whose value had one, by the variable's id.
+    let_ranges: HashMap<usize, crate::ranges::Range>,
+    /// Operators seen once where they could not be worked out on 32 bits.
+    wide: HashSet<usize>,
+    /// Places whose value is an int or a sized number, and those seen
+    /// once where it was something else.
+    whole: HashSet<usize>,
+    not_whole: HashSet<usize>,
     /// How many such bodies are being checked.
     typing: usize,
     /// The files told that a table inside another type is not there yet:
@@ -3522,6 +3569,12 @@ impl Checker {
             let_numbers: HashMap::new(),
             sums: HashMap::new(),
             typed: HashMap::new(),
+            ranges: HashMap::new(),
+            doubted: HashSet::new(),
+            let_ranges: HashMap::new(),
+            wide: HashSet::new(),
+            whole: HashSet::new(),
+            not_whole: HashSet::new(),
             typing: 0,
             told_not_in_another: HashSet::new(),
             table_lengths: HashMap::new(),
@@ -6002,6 +6055,15 @@ impl Checker {
             StmtKind::Let { name, ty, value, mutable } => {
                 let mistakes = self.errors.len();
                 self.declaration(name, ty, value, *mutable, env, statement);
+                // A `let` keeps its value, and so the value's range.
+                if !*mutable {
+                    if let Some(variable) = env.get_here(name) {
+                        match self.ranges.get(&(value as *const Expr as usize)).copied() {
+                            Some(range) => self.let_ranges.insert(variable.id, range),
+                            None => self.let_ranges.remove(&variable.id),
+                        };
+                    }
+                }
                 if env.top && !*mutable && self.errors.len() == mistakes {
                     self.number_named(name, value, statement, env);
                 }
@@ -6310,6 +6372,7 @@ impl Checker {
                     }
                     _ => self.loop_variable(&scope, variable, item, span),
                 }
+                self.loop_range(&scope, variable, second.is_some(), iterable, &iterable_type, env);
                 self.frame().loops += 1;
                 // A `for` that a `wait` may stand in goes over
                 // `range(stop)` or `range(start, stop)` (71.4).
@@ -6818,6 +6881,189 @@ impl Checker {
     /// What `expr` is when the program is built, every `const` and
     /// `math.pi` read as the checker knows them (83.2), or why it is not
     /// known.
+    /// The range of `expr`, from the ranges of its parts, which were
+    /// typed before it (decision 106). Notes it, and notes a test that
+    /// cannot fire: an operator whose result stays inside an int (and
+    /// whose shift count stays inside 0 to 63), and the argument of a
+    /// sized type's making or wrapping that is a number of the type.
+    fn range_here(&mut self, expr: &Expr, ty: &Ty, env: &Env) {
+        use crate::ranges::Range;
+        let of = |checker: &Checker, part: &Expr| checker.ranges.get(&(part as *const Expr as usize)).copied();
+        let place = expr as *const Expr as usize;
+        match matches!(ty, Ty::Int | Ty::Sized(_)) {
+            true => self.whole.insert(place),
+            false => self.not_whole.insert(place),
+        };
+        let worked: Option<Range> = match &expr.kind {
+            ExprKind::Int(n) => Some(Range::one(*n as i128)),
+            ExprKind::Name(name) => match self.work_out(expr, env) {
+                Ok(crate::value::Value::Int(n)) => Some(Range::one(n as i128)),
+                _ => env.get(name).and_then(|variable| self.let_ranges.get(&variable.id).copied()),
+            },
+            ExprKind::Unary { op: UnaryOp::Neg, operand } => {
+                let found = of(self, operand);
+                self.mark_never(place, found.is_some_and(|a| a.low > i64::MIN as i128) && matches!(ty, Ty::Int | Ty::Sized(_)));
+                found.map(Range::neg)
+            }
+            ExprKind::Unary { op: UnaryOp::BitNot, operand } => of(self, operand).map(Range::not),
+            ExprKind::Binary { op, left, right } => match (of(self, left), of(self, right)) {
+                (Some(a), Some(b)) => {
+                    let found = match op {
+                        BinaryOp::Add => Range::add(a, b),
+                        BinaryOp::Sub => Range::sub(a, b),
+                        BinaryOp::Mul => Range::mul(a, b),
+                        BinaryOp::Shl => Range::shl(a, b),
+                        BinaryOp::Shr => Range::shr(a, b),
+                        BinaryOp::BitAnd => Some(Range::and(a, b)),
+                        BinaryOp::BitOr | BinaryOp::BitXor => Some(Range::or(a, b)),
+                        BinaryOp::Mod => Range::rem(a, b),
+                        _ => None,
+                    };
+                    let safe = match op {
+                        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Shl => found.is_some_and(|r| r.an_int()),
+                        // `>>` of a number not below 0 is C's own.
+                        BinaryOp::Shr => found.is_some() && a.low >= 0,
+                        _ => false,
+                    };
+                    if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Shl | BinaryOp::Shr) {
+                        self.mark_never(place, safe && matches!(ty, Ty::Int | Ty::Sized(_)));
+                    }
+                    found
+                }
+                _ => {
+                    self.mark_never(place, false);
+                    None
+                }
+            },
+            ExprKind::Call { callee, args } if args.len() == 1 && args[0].name.is_none() => {
+                let given = of(self, &args[0].value);
+                let made = match &callee.kind {
+                    ExprKind::Name(name) if name == "int" => return self.note_range(place, given.or(sized_range(ty))),
+                    ExprKind::Name(name) => crate::ints::width(name).filter(|_| matches!(env.get(name).map(|v| v.ty), None | Some(Ty::Builtin(_)))),
+                    ExprKind::Field { object, name, .. } if name == "wrap" => match &object.kind {
+                        ExprKind::Name(sized) => crate::ints::width(sized).filter(|_| matches!(env.get(sized).map(|v| v.ty), None | Some(Ty::Builtin(_)))),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let arg = &args[0].value as *const Expr as usize;
+                // `u32.wrap( )` keeps the low bits: what is inside it may
+                // be worked out on 32 bits.
+                if let ExprKind::Field { name, .. } = &callee.kind {
+                    if let (Some(width), "wrap") = (made, name.as_str()) {
+                        if width.bits <= 32 {
+                            self.narrow_inside(&args[0].value);
+                        }
+                    }
+                }
+                if let (Some(width), Some(given)) = (made, given) {
+                    if given.inside(Range::sized(width.bits, width.signed)) && !self.doubted.contains(&arg) {
+                        self.types.sized_fits.insert(arg);
+                        return self.note_range(place, Some(given));
+                    }
+                }
+                self.doubted.insert(arg);
+                self.types.sized_fits.remove(&arg);
+                None
+            }
+            _ => None,
+        };
+        // A value of a sized type holds only that type's numbers.
+        let typed = sized_range(ty);
+        let range = match (worked, typed) {
+            (Some(a), Some(b)) => Some(Range::new(a.low.max(b.low), a.high.min(b.high))),
+            (a, b) => a.or(b),
+        };
+        self.note_range(place, range);
+    }
+
+    /// The parts of `expr` if it is an operator that can be worked out on
+    /// 32 bits inside a `.wrap( )` that keeps 32 bits or fewer; `None` if
+    /// it is a part that is worked out as before and cut to 32 bits.
+    fn narrow_parts<'e>(&self, expr: &'e Expr) -> Option<Vec<&'e Expr>> {
+        let place = expr as *const Expr as usize;
+        let range = |part: &Expr| self.ranges.get(&(part as *const Expr as usize)).copied();
+        let counts = |count: &Expr| range(count).is_some_and(|r| r.low >= 0 && r.high <= 31);
+        let never = self.types.never.contains(&place);
+        if self.wide.contains(&place) {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Binary { op: BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor, left, right } => Some(vec![left, right]),
+            ExprKind::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul, left, right } if never => Some(vec![left, right]),
+            ExprKind::Binary { op: BinaryOp::Shl, left, right } if never && counts(right) => Some(vec![left]),
+            // Of a number that is one of a u32's, whose 32 bits are all
+            // of it: never of a sum that may have more.
+            ExprKind::Binary { op: BinaryOp::Shr, left, right }
+                if never && counts(right) && range(left).is_some_and(|r| r.low >= 0 && r.high <= u32::MAX as i128) =>
+            {
+                Some(vec![left])
+            }
+            ExprKind::Unary { op: UnaryOp::BitNot, operand } => Some(vec![operand]),
+            ExprKind::Unary { op: UnaryOp::Neg, operand } if never => Some(vec![operand]),
+            _ => None,
+        }
+    }
+
+    /// Is every part of `expr` a whole number, an int or a sized one?
+    fn all_whole(&self, expr: &Expr) -> bool {
+        let place = expr as *const Expr as usize;
+        let whole = self.whole.contains(&place) && !self.not_whole.contains(&place);
+        whole && self.narrow_parts(expr).is_none_or(|parts| parts.iter().all(|part| self.all_whole(part)))
+    }
+
+    /// Notes each operator of `expr`, the argument of a `.wrap( )` that
+    /// keeps 32 bits or fewer, that can be worked out on 32 bits, from the
+    /// top down (decision 106). A wrap with a part that is not a whole
+    /// number of 64 bits or fewer, such as a u64, is left as it was.
+    fn narrow_inside(&mut self, expr: &Expr) {
+        let whole = self.all_whole(expr);
+        self.narrow_marks(expr, whole);
+    }
+
+    fn narrow_marks(&mut self, expr: &Expr, narrows: bool) {
+        let place = expr as *const Expr as usize;
+        let Some(parts) = self.narrow_parts(expr) else {
+            self.types.narrow.remove(&place);
+            return;
+        };
+        match narrows {
+            true => self.types.narrow.insert(place),
+            false => {
+                self.wide.insert(place);
+                self.types.narrow.remove(&place)
+            }
+        };
+        for part in parts {
+            self.narrow_marks(part, narrows);
+        }
+    }
+
+    /// Notes whether the test at `place` can fire. Once it could, it is
+    /// kept there for good.
+    fn mark_never(&mut self, place: usize, never: bool) {
+        match never && !self.doubted.contains(&place) {
+            true => {
+                self.types.never.insert(place);
+            }
+            false => {
+                self.doubted.insert(place);
+                self.types.never.remove(&place);
+            }
+        }
+    }
+
+    fn note_range(&mut self, place: usize, range: Option<crate::ranges::Range>) {
+        match range {
+            Some(range) => {
+                self.ranges.insert(place, range);
+            }
+            None => {
+                self.ranges.remove(&place);
+            }
+        }
+    }
+
     fn work_out(&self, expr: &Expr, env: &Env) -> Result<crate::value::Value, crate::known::Unknown> {
         let numbers = &self.const_numbers;
         let lets = &self.let_numbers;
@@ -7120,6 +7366,7 @@ impl Checker {
                 }
                 self.index_inside(index, length, "a list");
                 let index_type = self.look(index, env);
+                self.index_seen(target, index, length);
                 if let Ty::Dict(key, value) = &object {
                     // `ages["Ada"] = 36` puts the key in, or gives it a
                     // new value if it is there already.
@@ -8862,6 +9109,71 @@ impl Checker {
 
     /// `buffer[64]` on a `list[u8, 64]`: a position written as a number
     /// is checked before the program runs.
+    /// Notes `list[index]` (`at`) as an index that cannot be out of the
+    /// list: one of a fixed length, or a table, at a position the build
+    /// has seen to be one of its own (decision 106).
+    fn index_seen(&mut self, at: &Expr, index: &Expr, length: Option<u64>) {
+        if !self.last_round {
+            return;
+        }
+        let range = self.ranges.get(&(index as *const Expr as usize)).copied();
+        let inside = match (range, length) {
+            (Some(range), Some(length)) => range.low >= 0 && range.high < length as i128,
+            _ => false,
+        };
+        self.mark_never(at as *const Expr as usize, inside);
+    }
+
+    /// The range of a `for` name (decision 106): the numbers of Zeno's own
+    /// `range( )` when its ends have ranges and its step is a positive
+    /// number written out, or the position in a list of a fixed length
+    /// or a table, when the loop has two names.
+    fn loop_range(&mut self, scope: &Env, variable: &str, two: bool, iterable: &Expr, walked: &Ty, env: &Env) {
+        use crate::ranges::Range;
+        if !self.last_round {
+            return;
+        }
+        let of = |checker: &Checker, part: &Expr| checker.ranges.get(&(part as *const Expr as usize)).copied();
+        let own_range = matches!(env.get("range"), Some(Variable { ty: Ty::Builtin("range"), .. }));
+        let range = match &iterable.kind {
+            ExprKind::Call { callee, args }
+                if !two
+                    && own_range
+                    && matches!(&callee.kind, ExprKind::Name(name) if name == "range")
+                    && args.iter().all(|arg| arg.name.is_none()) =>
+            {
+                let ends = |checker: &Checker, start: &Expr, stop: &Expr| match (of(checker, start), of(checker, stop)) {
+                    (Some(a), Some(b)) => Some(Range::new(a.low, (b.high - 1).max(a.low))),
+                    _ => None,
+                };
+                match args.as_slice() {
+                    [stop] => of(self, &stop.value).map(|stop| Range::new(0, (stop.high - 1).max(0))),
+                    [start, stop] => ends(self, &start.value, &stop.value),
+                    [start, stop, step] if matches!(step.value.kind, ExprKind::Int(n) if n > 0) => {
+                        ends(self, &start.value, &stop.value)
+                    }
+                    _ => None,
+                }
+            }
+            _ if two => {
+                let length = match &iterable.kind {
+                    ExprKind::Name(name) if matches!(walked.clone().looked_at(), Ty::Table(_)) => {
+                        env.get(name).and_then(|variable| self.table_lengths.get(&variable.id).copied())
+                    }
+                    _ => fixed_length(&walked.clone().looked_at()),
+                };
+                length.filter(|length| *length > 0).map(|length| Range::new(0, length as i128 - 1))
+            }
+            _ => None,
+        };
+        if let Some(variable) = scope.get_here(variable) {
+            match range {
+                Some(range) => self.let_ranges.insert(variable.id, range),
+                None => self.let_ranges.remove(&variable.id),
+            };
+        }
+    }
+
     fn index_inside(&mut self, index: &Expr, length: Option<u64>, what: &str) {
         if let (Some(length), Some(Written::Number(at, _))) = (length, written(index)) {
             if at >= length as i128 || at < 0 {
@@ -9619,6 +9931,9 @@ impl Checker {
     fn expr(&mut self, expr: &Expr, env: &Env) -> Ty {
         let several = std::mem::take(&mut self.several);
         let ty = self.expr_inner(expr, env);
+        if self.last_round {
+            self.range_here(expr, &ty, env);
+        }
         if self.typing > 0 {
             self.typed.insert(expr as *const Expr as usize, ty.clone());
         }
@@ -10644,6 +10959,7 @@ impl Checker {
                 let (object, length, table) = self.look_kept(object, env);
                 self.index_inside(index, length, if table { "a table" } else { "a list" });
                 let index_type = self.look(index, env);
+                self.index_seen(expr, index, length);
                 if let Ty::Dict(key, value) = &object {
                     // `ages["Ada"]`: the value kept under that key. One
                     // that has one owner stays in the dict, which owns
@@ -15601,6 +15917,14 @@ fn length_changed(
         };
         lengths::Callee::Function(length_changed(&called, &called_env, &param.name, reads_only, home, seen))
     })
+}
+
+/// The numbers a value of this type may be, if it is a sized type.
+fn sized_range(ty: &Ty) -> Option<crate::ranges::Range> {
+    match ty {
+        Ty::Sized(width) => Some(crate::ranges::Range::sized(width.bits, width.signed)),
+        _ => None,
+    }
 }
 
 /// The length of a list of a fixed length, through `owned` or a look.

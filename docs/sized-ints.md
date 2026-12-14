@@ -537,6 +537,17 @@ For a signed size the second is `sext` ("sign extend"), which fills
 the new bits with copies of the top one. That is the `low - 256` of
 the Rust version, done by the processor in one instruction.
 
+**A number seen to fit** (decision 106) needs neither. `u8(a & 15)`
+is `a & 15` itself, since the checker has seen it is 0 to 15, and
+`u8.wrap(n)` of a `u8` is `n`. Inside a `.wrap( )` of 32 bits or
+fewer, an operator whose own check cannot fire is worked out on
+`uint32_t` (`i32` in LLVM): `u32.wrap(a + b)` of two `u32`s is
+`(uint32_t)a + (uint32_t)b`, which wraps round as the low 32 bits of
+the 64-bit sum would. A `>>` there shifts only a number that is
+already one of a `u32`'s, so `u32.wrap((a + b) >> 1)` keeps its 33
+bits under the shift. See [`compiler.md`](compiler.md), "Checks that
+cannot fire are not written".
+
 ## Where the size is real: a field of an object
 
 If a `u8` is an `int64_t` everywhere, what was the point? The point is

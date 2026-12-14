@@ -71,6 +71,7 @@ mod package;
 mod page;
 mod parser;
 mod printer;
+mod ranges;
 mod registry;
 // A page has no prompt: the REPL needs a thread and a terminal.
 #[cfg(not(target_arch = "wasm32"))]
@@ -941,7 +942,8 @@ fn how_built(
         (false, _, true) => (emit_c::Build::Firmware, false),
         (false, _, false) => (emit_c::Build::Ordinary, false),
     };
-    (kind, emit_c::Options { release: release || fast, grows, fast, ..Default::default() })
+    let never_traps = emit_c::never_traps();
+    (kind, emit_c::Options { release: release || fast, grows, fast, never_traps, ..Default::default() })
 }
 
 /// `zeno build <file>`: compile the program to C, then hand the C to the

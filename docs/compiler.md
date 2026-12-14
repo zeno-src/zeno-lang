@@ -157,6 +157,65 @@ mark in front of each statement, naming the `.zeno` file and its line,
 and compiles it with `-g -Og`, so that gdb steps through the Zeno. See
 [`debugging.md`](debugging.md).
 
+## Checks that cannot fire are not written
+
+Most of the checks above can fire, and some cannot. A sum of two `u8`s
+is at most 510: it cannot leave an int. The checker works out a range
+for each whole number it can (decision 106), and where a check cannot
+fire, C and LLVM write the operator as it is:
+
+- a sized number is in its type's range: a `u8` is 0 to 255;
+- a number written out, and a named one, is itself; a `let` keeps the
+  range of its value;
+- `+`, `-`, `*`, `<<`, `>>`, `&`, `|`, `^`, `~`, `%` and unary `-` of
+  numbers with ranges have a range, worked out on 128 bits;
+- `u8.wrap( )` is a `u8`, and `int( )` of a number keeps its range;
+- the name of `for i in range(a, b)` is in `a` to `b - 1` when `a` and
+  `b` have ranges, and so is the position of `for i, x in xs` over a
+  list of a fixed length or a table.
+
+Then a `+`, `-`, `*` or `<<` whose range fits an int has no overflow
+test, a shift by a count in 0 to 63 no count test, a `u8( )` of a
+number in 0 to 255 no `zeno_fit`, and `xs[i]` of a list of a fixed
+length, or of a table, at one of its positions no bounds test. Inside
+`u32.wrap( )`, and the wrap of any size of 32 bits or fewer, an
+operator with no test left is worked out on 32 bits, since only the low
+bits are kept. Everything else is as it was: a check that could fire is
+there, with its message and its place. `zeno run`, the VM, `--minimal`
+(which has no checks) and the targets are not touched.
+
+```
+function rotated(x: u32) -> u32 {
+    return u32.wrap((x >> 7) | (x << 25))
+}
+```
+
+`x >> 7` cannot fire and `x << 25` cannot leave an int: the rotation is
+`((uint32_t)x >> 7) | ((uint32_t)x << 25)`, with no call.
+
+**To see that none of them would have fired**, build with the word
+`trap` in `ZENO_NEVER`:
+
+```
+ZENO_NEVER=trap zeno build program.zeno
+```
+
+Each check left out is then written back as a trap, a call of another
+name with the same arguments (`zeno_never_add` for `zeno_add`), and
+nothing is worked out on 32 bits. A trap that fires stops the program
+with
+
+```
+error: a check Zeno left out would have fired
+ --> program.zeno:12:9
+```
+
+and no `try` catches it, as none could catch a check that was not
+there. The tests of the compiler run with it when `cargo test` is
+given the word, and so does `tools/board.py`; `tools/same.py --never`
+shows that such a build is the build with the checks, but for the
+names of the traps.
+
 ## Order: the part C leaves open
 
 ```

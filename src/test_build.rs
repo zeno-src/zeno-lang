@@ -513,9 +513,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zeno-test-build-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temporary folder");
         let binary = dir.join(emit_c::program_file("tests"));
+        // The traps (decision 106) when `cargo test` is given the word,
+        // and always for the test of their piece.
+        let options = emit_c::Options { never_traps: emit_c::never_traps() || name.starts_with("piece-ZENO_NEVER"), ..Default::default() };
         let mut command = match llvm {
             false => {
-                let c = emit_c::emit_tests(&program, &types, "test.zeno", build, emit_c::Options::default(), &built)
+                let c = emit_c::emit_tests(&program, &types, "test.zeno", build, options, &built)
                     .unwrap_or_else(|error| panic!("the C build refused it: {}", error.message));
                 std::fs::write(dir.join("tests.c"), c).expect("the C is written");
                 let mut command = Command::new("cc");
@@ -523,7 +526,7 @@ mod tests {
                 command
             }
             true => {
-                let ir = emit_llvm::emit_tests(&program, &types, "test.zeno", build, true, emit_c::Options::default(), &built)
+                let ir = emit_llvm::emit_tests(&program, &types, "test.zeno", build, true, options, &built)
                     .unwrap_or_else(|error| panic!("the LLVM build refused it: {}", error.message));
                 let runtime = emit_c::with_pieces(&emit_llvm::runtime_for(build, false), &emit_c::pieces_in_ir(&ir));
                 let runtime = emit_c::with_board_parts(&runtime, &emit_c::board_parts_in_ir(&ir));
@@ -919,6 +922,13 @@ test "a list of lists written out" {
                                  assert f32(math.sqrt(x)) == r and f32(math.sqrt(x * x)) == x\n}\n".to_string(),
                 "ZENO_PLUS" => "test \"a sign\" {\n    let n = 42\n    assert f\"{n:+05}\" == \"+0042\" and f\"{-n:+x}\" == \"-2a\"\n    \
                                 assert f\"{12.5:+.1f}\" == \"+12.5\" and f\"{0.5:+8.2f}\" == \"   +0.50\"\n}\n".to_string(),
+                // Built with the traps (`compiled`): every check below is
+                // one the build leaves out, kept as a trap that does not fire.
+                "ZENO_NEVER" => "test \"checks left out\" {\n    let a: u8 = 200\n    let b: u16 = 60000\n    \
+                                 let xs: list[u32, 4] = [1, 2, 3, 4]\n    let bs: list[u8, 2] = [5, 6]\n    var total = 0\n    \
+                                 for i in range(0, 4) {\n        total += xs[i] * a + b - bs[1]\n    }\n    assert total == 241976\n    \
+                                 assert u32.wrap(a << 4) == 3200 and -a == -200 and u8(a >> 1) == 100 and b >> 3 == 7500\n}\n"
+                    .to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

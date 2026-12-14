@@ -156,7 +156,8 @@ RMS and harmonics, with a cycle of the sums in whole numbers below
 1,000 us and the same in f32 taking more than twice as long, and the
 image (examples/image/) its sums as `zeno run` does, which find a bit
 turned over and a piece missing, with the CRC-32 of 4,096 bytes below
-6,000 us and their SHA-256 below 60,000 us. A loop over a list of
+4,000 us and their SHA-256 below 15,000 us (with `ZENO_NEVER=trap`,
+whose checks are all there as traps, 6,000 and 60,000). A loop over a list of
 12,000 bytes walks it where it lies, in a pool of 32,768. These run
 under QEMU's `-icount shift=N,sleep=off`, where the clock is the count
 of instructions run: what they measure is the same on every computer.
@@ -1413,13 +1414,15 @@ def image_check(scratch):
 
     Under `-icount shift=5` an instruction takes 32 ns. The CRC-32 takes
     each byte in two steps of a table of 16, a load, a shift, a mask and
-    an exclusive or each, with the checks of a checked build: below
-    6,000 us for 4,096 bytes is below 47 instructions a byte. SHA-256
-    takes the 4,096 bytes in 64 blocks of 64 rounds, each round some 30
-    operations on 32-bit words, a load from the table of round numbers
-    and the checks of the indexes and of `u32.wrap`: below 60,000 us is
-    below 29,000 instructions a block, some 450 a round. AI is to narrow
-    both (docs/decisions.md, 105)."""
+    an exclusive or each; the checks a checked build leaves are of the
+    byte's index and of the `>>` of a sum (decision 106): below 4,000 us
+    for 4,096 bytes is below 31 instructions a byte. SHA-256 takes the
+    4,096 bytes in 64 blocks of 64 rounds, each round some 30 operations
+    on 32-bit words, its sums and rotations on 32 bits inside
+    `u32.wrap( )`, the words kept in 64: below 15,000 us is below 7,400
+    instructions a block, some 115 a round. With `ZENO_NEVER=trap` every
+    check left out is a trap again and nothing is worked out on 32 bits,
+    so the bounds are 0.44's: 6,000 and 60,000 us."""
     folder = targets.REPO / "examples" / "image"
     program = targets.Program("examples/image", folder, "main.zeno")
     binary, said = built(program, scratch / "image", ["--board", str(BOARDS / "lm3s6965evb")])
@@ -1434,10 +1437,11 @@ def image_check(scratch):
     if times is None:
         return "it printed something else after its sums:\n" + printed
     crc, sha = int(times[1]), int(times[2])
-    if crc >= 6000:
-        return f"the CRC-32 of 4,096 bytes took {crc} us, and not below 6,000:\n" + printed
-    if sha >= 60000:
-        return f"the SHA-256 of 4,096 bytes took {sha} us, and not below 60,000:\n" + printed
+    crc_most, sha_most = (6000, 60000) if os.environ.get("ZENO_NEVER") == "trap" else (4000, 15000)
+    if crc >= crc_most:
+        return f"the CRC-32 of 4,096 bytes took {crc} us, and not below {crc_most:,}:\n" + printed
+    if sha >= sha_most:
+        return f"the SHA-256 of 4,096 bytes took {sha} us, and not below {sha_most:,}:\n" + printed
     return None
 
 

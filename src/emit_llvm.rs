@@ -193,6 +193,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("llvm.ssub.with.overflow.i64", "declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)"),
     ("llvm.smul.with.overflow.i64", "declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)"),
     ("zeno_overflow", "declare void @zeno_overflow(i32 signext, i32 signext)"),
+    ("zeno_never_fired", "declare void @zeno_never_fired(i32 signext, i32 signext)"),
     ("zeno_by_zero", "declare void @zeno_by_zero(i32 signext, i32 signext)"),
     ("zeno_gone", "declare void @zeno_gone(i32 signext, i32 signext)"),
     ("zeno_pow", "declare i64 @zeno_pow(i64, i64, i32 signext, i32 signext)"),
@@ -284,6 +285,11 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_shl", "declare i64 @zeno_shl(i64, i64, i32 signext, i32 signext)"),
     ("zeno_fit", "declare i64 @zeno_fit(i64, i64, i64, ptr, i32 signext, i32 signext)"),
     ("zeno_shr", "declare i64 @zeno_shr(i64, i64, i32 signext, i32 signext)"),
+    ("zeno_never_shl", "declare i64 @zeno_never_shl(i64, i64, i32 signext, i32 signext)"),
+    ("zeno_never_shr", "declare i64 @zeno_never_shr(i64, i64, i32 signext, i32 signext)"),
+    ("zeno_never_list_at", "declare ptr @zeno_never_list_at(ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_never_bytes_at", "declare ptr @zeno_never_bytes_at(ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_never_fit", "declare i64 @zeno_never_fit(i64, i64, i64, ptr, i32 signext, i32 signext)"),
     ("zeno_range_count", "declare i64 @zeno_range_count(i64, i64, i64, i32 signext, i32 signext)"),
     ("zeno_range_list", "declare ptr @zeno_range_list(i64, i64, i64, i32 signext, i32 signext)"),
     ("zeno_floordiv_float", "declare double @zeno_floordiv_float(double, double, i32 signext, i32 signext)"),
@@ -1362,6 +1368,15 @@ struct Emitter<'a> {
     /// `--fast`: no index check on a list, and `/` and `math.sqrt` of
     /// floats are LLVM's own instructions (decision 23.1).
     fast: bool,
+    /// The operator being written has a test that cannot fire
+    /// (`Types::never_fails`, decision 106): it is one instruction.
+    never_here: bool,
+    /// `ZENO_NEVER=trap`: each test left out is kept as a trap
+    /// (`emit_c::never_traps`).
+    trap: bool,
+    /// The `[ ]` being written is at one of the list's own positions
+    /// (`Types::never_fails`): the address is worked out here.
+    index_here: bool,
     /// The `for` loop being opened has a body that cannot change its
     /// list, so it needs no copy of it (`Types::walks_in_place`, 105.2).
     in_place: bool,
@@ -2020,6 +2035,9 @@ fn emit_all(
     let mut emitter = Emitter {
         release: options.release || options.fast,
         fast: options.fast,
+        never_here: false,
+        trap: options.never_traps,
+        index_here: false,
         in_place: false,
         text_stays: false,
         once: None,
@@ -4007,7 +4025,9 @@ impl Emitter<'_> {
                 let slot = self.kept_slot(&new, span)?;
                 // The runtime checks the index and gives back the address
                 // of that item's slot.
+                self.index_here = self.types.never_fails(target);
                 let place = self.list_place(&object.code, &index.code, &item, span);
+                self.index_here = false;
                 if owns {
                     // The item that was there is freed, as a field's old
                     // value is, and the new one takes its place.
@@ -4848,14 +4868,63 @@ impl Emitter<'_> {
         (count, slot)
     }
 
+    /// An `i32` of the low 32 bits of a narrowed `expr` (`Types::narrow`,
+    /// decision 106): its parts worked out as before, left to right, and
+    /// cut; its operators on `i32`, which wrap round. A shift's count is
+    /// 0 to 31.
+    fn narrow_ir(&mut self, expr: &Expr) -> Result<String, Error> {
+        if !self.types.worked_on_32(expr) {
+            let val = self.expr(expr)?;
+            if val.kind != Kind::Int {
+                return Err(cannot("`.wrap` of this", expr.span));
+            }
+            return Ok(self.set(format!("trunc i64 {} to i32", val.code)));
+        }
+        Ok(match &expr.kind {
+            ExprKind::Binary { op: op @ (BinaryOp::Shl | BinaryOp::Shr), left, right } => {
+                let l = self.narrow_ir(left)?;
+                let count = self.expr(right)?;
+                let count = self.set(format!("trunc i64 {} to i32", count.code));
+                let instruction = if *op == BinaryOp::Shl { "shl" } else { "lshr" };
+                self.set(format!("{instruction} i32 {l}, {count}"))
+            }
+            ExprKind::Binary { op, left, right } => {
+                let l = self.narrow_ir(left)?;
+                let r = self.narrow_ir(right)?;
+                let instruction = match op {
+                    BinaryOp::Add => "add",
+                    BinaryOp::Sub => "sub",
+                    BinaryOp::Mul => "mul",
+                    BinaryOp::BitAnd => "and",
+                    BinaryOp::BitOr => "or",
+                    _ => "xor",
+                };
+                self.set(format!("{instruction} i32 {l}, {r}"))
+            }
+            ExprKind::Unary { op: UnaryOp::BitNot, operand } => {
+                let x = self.narrow_ir(operand)?;
+                self.set(format!("xor i32 {x}, -1"))
+            }
+            ExprKind::Unary { operand, .. } => {
+                let x = self.narrow_ir(operand)?;
+                self.set(format!("sub i32 0, {x}"))
+            }
+            _ => return Err(cannot("`.wrap` of this", expr.span)),
+        })
+    }
+
     /// The address of item `index` of the list at `list`. The runtime
     /// checks the index; with `--fast` it is worked out here, unchecked.
     fn list_place(&mut self, list: &str, index: &str, item: &Kind, span: Span) -> String {
-        let (step, checked) = match item {
-            Kind::Byte => ("i8", "zeno_bytes_at"),
-            _ => ("i64", "zeno_list_at"),
+        let (step, checked) = match (item, self.index_here && self.trap) {
+            (Kind::Byte, false) => ("i8", "zeno_bytes_at"),
+            (_, false) => ("i64", "zeno_list_at"),
+            // `ZENO_NEVER=trap`: the check, by another name.
+            (Kind::Byte, true) => ("i8", "zeno_never_bytes_at"),
+            (_, true) => ("i64", "zeno_never_list_at"),
         };
-        if self.fast {
+        // At one of the list's own positions (decision 106): no check.
+        if self.fast || (self.index_here && !self.trap) {
             let array_at = self.field_at("%zeno_list", list, 2);
             let array = self.set(format!("load ptr, ptr {array_at}"));
             return self.set(format!("getelementptr {step}, ptr {array}, i64 {index}"));
@@ -6163,7 +6232,12 @@ impl Emitter<'_> {
                 _ => {
                     let val = self.expr(operand)?;
                     match val.kind {
-                        Kind::Int => Val::new(self.checked("ssub", "0", &val.code, span), Kind::Int),
+                        Kind::Int => {
+                            self.never_here = self.types.never_fails(expr);
+                            let negated = self.checked("ssub", "0", &val.code, span);
+                            self.never_here = false;
+                            Val::new(negated, Kind::Int)
+                        }
                         Kind::Float | Kind::F32 | Kind::Quantity(_) => {
                             Val::new(self.set(format!("fneg double {}", val.code)), val.kind)
                         }
@@ -6205,7 +6279,12 @@ impl Emitter<'_> {
                     | BinaryOp::BitOr
                     | BinaryOp::BitXor
                     | BinaryOp::Shl
-                    | BinaryOp::Shr => self.arithmetic(*op, left, right, span)?,
+                    | BinaryOp::Shr => {
+                        self.never_here = self.types.never_fails(expr);
+                        let val = self.arithmetic(*op, left, right, span);
+                        self.never_here = false;
+                        val?
+                    }
                     BinaryOp::In | BinaryOp::NotIn => self.contains(*op, left, right, span)?,
                     _ => Val::new(self.compare(*op, &left, &right, span)?, Kind::Bool),
                 }
@@ -6258,7 +6337,9 @@ impl Emitter<'_> {
                     // The runtime checks the index and gives back the
                     // address of that item's slot.
                     Kind::List(item) => {
+                        self.index_here = self.types.never_fails(expr);
                         let place = self.list_place(&list.code, &position.code, item, span);
+                        self.index_here = false;
                         let slot = self.load_item(&place, item);
                         let val = self.from_slot(item, &slot, span)?;
                         self.lend(val)
@@ -6401,6 +6482,11 @@ impl Emitter<'_> {
         // `--fast`: with `nsw` ("no signed wrap"), which is what a C
         // compiler says of a C program's `+`: it does not overflow, and
         // LLVM may build on that (decision 23.6).
+        // A sum the build has seen stays inside an int (decision 106).
+        if self.never_here && !self.trap && !self.release {
+            let plain = match op { "sadd" => "add", "ssub" => "sub", _ => "mul" };
+            return self.set(format!("{plain} nsw i64 {left}, {right}"));
+        }
         if self.release {
             let plain = match op { "sadd" => "add", "ssub" => "sub", _ => "mul" };
             let sure = if self.fast { " nsw" } else { "" };
@@ -6418,7 +6504,9 @@ impl Emitter<'_> {
         let (overflow, fits) = (format!("overflow{n}"), format!("fits{n}"));
         self.jump_if(&overflowed, &overflow, &fits);
         self.place(&overflow);
-        self.run("zeno_overflow", at(span));
+        // `ZENO_NEVER=trap`: the test, with another name for its end.
+        let fail = if self.never_here && self.trap { "zeno_never_fired" } else { "zeno_overflow" };
+        self.run(fail, at(span));
         self.end("unreachable");
         self.place(&fits);
         result
@@ -6519,6 +6607,15 @@ impl Emitter<'_> {
                 Val::new(self.set(format!("{instruction} i64 {l}, {r}")), Int)
             }
             // The two shifts go through the runtime, which checks how far.
+            // A count from 0 to 63, and a result that fits: no test.
+            (Shl | Shr, Int, Int) if self.never_here && !self.trap => {
+                let instruction = if op == Shl { "shl nsw" } else { "ashr" };
+                Val::new(self.set(format!("{instruction} i64 {l}, {r}")), Int)
+            }
+            (Shl | Shr, Int, Int) if self.never_here => {
+                let name = if op == Shl { "zeno_never_shl" } else { "zeno_never_shr" };
+                Val::new(self.call("i64", name, format!("i64 {l}, i64 {r}, {}", at(span))), Int)
+            }
             (Shl | Shr, Int, Int) => {
                 let name = if op == Shl { "zeno_shl" } else { "zeno_shr" };
                 Val::new(self.call("i64", name, format!("i64 {l}, i64 {r}, {}", at(span))), Int)
@@ -7594,9 +7691,29 @@ impl Emitter<'_> {
                         // `u8.wrap(n)`: cut `n` down to eight bits and
                         // make it an i64 again. Two instructions, no call.
                         if let (Some(width), "wrap", [arg]) = (self.sized_name(owner), name.as_str(), args) {
+                            // Worked out on 32 bits (decision 106), as in C.
+                            if self.types.worked_on_32(&arg.value) && !self.trap && arg.name.is_none() {
+                                let low = self.narrow_ir(&arg.value)?;
+                                let code = match (width.bits, width.signed) {
+                                    (32, false) => self.set(format!("zext i32 {low} to i64")),
+                                    (32, true) => self.set(format!("sext i32 {low} to i64")),
+                                    (bits, signed) => {
+                                        let small = self.set(format!("trunc i32 {low} to i{bits}"));
+                                        let extend = if signed { "sext" } else { "zext" };
+                                        self.set(format!("{extend} i{bits} {small} to i64"))
+                                    }
+                                };
+                                return Ok(Val::new(code, Kind::Int));
+                            }
                             let n = self.expr(&arg.value)?;
                             if n.kind != Kind::Int || arg.name.is_some() {
                                 return Err(cannot(format!("`{owner}.wrap` called this way"), span));
+                            }
+                            // Of a number of the type itself: that number.
+                            // (`ZENO_NEVER=trap` keeps the two instructions:
+                            // the C build's trap shows the number is one.)
+                            if self.types.always_fits(&arg.value) && !self.trap {
+                                return Ok(Val::new(n.code, Kind::Int));
                             }
                             // LLVM has a whole number of every width:
                             // `i3` for a `u3` (72.2).
@@ -8534,6 +8651,19 @@ impl Emitter<'_> {
             }
             // `u8(n)`: `n` itself, once the runtime has seen that it fits.
             // The size goes along in words, for the message.
+            // A number the build has seen is one of the type's own.
+            (sized, [n]) if ints::width(sized).is_some() && n.kind == Kind::Int && self.types.always_fits(&args[0].value) => {
+                let width = ints::width(sized).unwrap_or(ints::WIDTHS[0]);
+                match self.trap {
+                    false => Val::new(n.code.clone(), Kind::Int),
+                    // `ZENO_NEVER=trap`: the test, by another name.
+                    true => {
+                        let said = self.string(&format!("{} {sized}", if width.signed { "an" } else { "a" }));
+                        let args = format!("i64 {}, i64 {}, i64 {}, ptr {said}, {}", n.code, width.min(), width.max(), at(span));
+                        Val::new(self.call("i64", "zeno_never_fit", args), Kind::Int)
+                    }
+                }
+            }
             (sized, [n]) if ints::width(sized).is_some() && n.kind == Kind::Int => {
                 let width = ints::width(sized).unwrap_or(ints::WIDTHS[0]);
                 let said = self.string(&format!("{} {sized}", if width.signed { "an" } else { "a" }));
@@ -10777,14 +10907,25 @@ pub(crate) mod tests {
     use std::process::Command;
 
     pub(crate) fn compile(source: &str) -> Result<String, String> {
+        compile_as(source, false)
+    }
+
+    /// `run`: for a test that runs the program, with the options of
+    /// `emit_c::tests::run_options` (`ZENO_NEVER=trap`).
+    fn compile_as(source: &str, run: bool) -> Result<String, String> {
         let program = crate::modules::testing::built(source);
         let (errors, types) = crate::checker::check_with_types(&program, true);
         assert!(errors.is_empty(), "the test program has mistakes: {:?}", errors[0].message);
-        emit(&program, &types, "test.zeno", Build::Ordinary, false).map_err(|error| error.message)
+        let options = emit_c::tests::run_options(run);
+        emit_with(&program, &types, "test.zeno", Build::Ordinary, false, options).map_err(|error| error.message)
     }
 
     /// The same, as `zeno build --llvm --firmware` compiles it.
     fn compile_firmware(source: &str) -> Result<String, String> {
+        compile_firmware_as(source, false)
+    }
+
+    fn compile_firmware_as(source: &str, run: bool) -> Result<String, String> {
         let program = crate::modules::testing::built(source);
         let (errors, types) = crate::checker::check_by(&program, Build::Firmware.rules());
         // A firmware build's check refuses a few programs that `zeno run`
@@ -10792,7 +10933,8 @@ pub(crate) mod tests {
         if let Some(error) = errors.first() {
             return Err(error.message.clone());
         }
-        emit(&program, &types, "test.zeno", Build::Firmware, false).map_err(|error| error.message)
+        let options = emit_c::tests::run_options(run);
+        emit_with(&program, &types, "test.zeno", Build::Firmware, false, options).map_err(|error| error.message)
     }
 
     #[test]
@@ -10938,7 +11080,7 @@ pub(crate) mod tests {
         // travel as values.
         for firmware in [false, true] {
             let ir = if firmware {
-                match compile_firmware(source) {
+                match compile_firmware_as(source, true) {
                     Ok(ir) => ir,
                     // A firmware build refuses a few things on purpose,
                     // and says so. Any other refusal is a failure.
@@ -10948,7 +11090,7 @@ pub(crate) mod tests {
                     }
                 }
             } else {
-                compile(source).expect("the test program compiles")
+                compile_as(source, true).expect("the test program compiles")
             };
             let name = if firmware { format!("{name}-firmware") } else { name.to_string() };
             let Some((compiled, errors, finished)) = build_and_run(&name, &ir, firmware) else {
@@ -11742,12 +11884,17 @@ print(work(2000))
 
     /// The same, as `zeno build --llvm --no-collector --memory` compiles it.
     pub(crate) fn compile_no_collector(source: &str) -> Result<String, String> {
+        compile_no_collector_as(source, false)
+    }
+
+    fn compile_no_collector_as(source: &str, run: bool) -> Result<String, String> {
         let program = crate::modules::testing::built(source);
         let (errors, types) = crate::checker::check_by(&program, Build::NoCollector.rules());
         if let Some(error) = errors.first() {
             return Err(error.message.clone());
         }
-        emit(&program, &types, "test.zeno", Build::NoCollector, true).map_err(|error| error.message)
+        let options = emit_c::tests::run_options(run);
+        emit_with(&program, &types, "test.zeno", Build::NoCollector, true, options).map_err(|error| error.message)
     }
 
     /// A program that the C build with no collector accepted and ran.
@@ -11759,7 +11906,7 @@ print(work(2000))
     /// same report, line for line. So the two backends take and give back
     /// memory at the same places, and neither leaves a block behind.
     pub(crate) fn no_collector_as_c(name: &str, source: &str, printed: &str, report: &str) {
-        let ir = match compile_no_collector(source) {
+        let ir = match compile_no_collector_as(source, true) {
             Ok(ir) => ir,
             Err(message) => panic!("the build with no collector through LLVM refused this: {message}"),
         };
@@ -12513,21 +12660,24 @@ safe1:
         // read back with its sign.
         assert!(
             program.contains(
-                "  %t17 = load ptr, ptr @z_words
-  %t18 = getelementptr i16, ptr %t17, i64 1
-  %t19 = trunc i64 -300 to i16
-  store i16 %t19, ptr %t18
+                "  %t15 = load ptr, ptr @z_words
+  %t16 = getelementptr i16, ptr %t15, i64 1
+  %t17 = trunc i64 -300 to i16
+  store i16 %t17, ptr %t16
 "
             ),
             "{program}"
         );
-        assert!(program.contains("  %t25 = load i16, ptr %t24\n  %t26 = sext i16 %t25 to i64\n"), "{program}");
+        assert!(program.contains("  %t23 = load i16, ptr %t22\n  %t24 = sext i16 %t23 to i64\n"), "{program}");
         // `bytes + 1` is an address one item further on.
         assert!(
-            program.contains("  %t21 = getelementptr i8, ptr %t20, i64 1\n  %t22 = call i64 @z_sum(ptr %t21, i64 3)\n"),
+            program.contains("  %t19 = getelementptr i8, ptr %t18, i64 1\n  %t20 = call i64 @z_sum(ptr %t19, i64 3)\n"),
             "{program}"
         );
-        assert!(program.contains("  call void @zeno_release(ptr %t29)\n"), "{program}");
+        assert!(program.contains("  call void @zeno_release(ptr %t27)\n"), "{program}");
+        // A byte and 1 make a sum that fits an int: one instruction
+        // (decision 106).
+        assert!(program.contains("  %t10 = add nsw i64 %t9, 1\n"), "{program}");
     }
 
     #[test]

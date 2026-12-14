@@ -5024,6 +5024,81 @@ static uint8_t *zeno_bytes_at(zeno_list *list, int64_t i, int line, int col) {
     return &ZENO_BYTES(list)[i];
 }
 
+#ifdef ZENO_NEVER
+
+/* The traps, for a build asked for with the word `trap` (decision 106): each test
+ * the build left out because it cannot fire is kept as a trap, to show
+ * that it never does. Each takes what the test takes, so that the program
+ * is the one with the tests but for their names. One that fires stops
+ * the program; no `try` catches it, as none could catch a test that the
+ * build without the word leaves out. */
+static void zeno_never_fired(int line, int col) {
+    zeno_bug("a check Zeno left out would have fired", line, col);
+}
+
+static int64_t zeno_never_add(int64_t a, int64_t b, int line, int col) {
+    int64_t result;
+    if (zeno_add_overflows(a, b, &result)) zeno_never_fired(line, col);
+    return result;
+}
+
+static int64_t zeno_never_sub(int64_t a, int64_t b, int line, int col) {
+    int64_t result;
+    if (zeno_sub_overflows(a, b, &result)) zeno_never_fired(line, col);
+    return result;
+}
+
+static int64_t zeno_never_mul(int64_t a, int64_t b, int line, int col) {
+    int64_t result;
+    if (zeno_mul_overflows(a, b, &result)) zeno_never_fired(line, col);
+    return result;
+}
+
+static int64_t zeno_never_neg(int64_t a, int line, int col) {
+    return zeno_never_sub(0, a, line, col);
+}
+
+static int64_t zeno_never_shl(int64_t a, int64_t n, int line, int col) {
+    if (n < 0 || n > 63) zeno_never_fired(line, col);
+    int64_t shifted = (int64_t)((uint64_t)a << n);
+    if ((shifted < 0 ? ~(~shifted >> n) : shifted >> n) != a) zeno_never_fired(line, col);
+    return shifted;
+}
+
+/* Left out only for a number not below 0. */
+static int64_t zeno_never_shr(int64_t a, int64_t n, int line, int col) {
+    if (n < 0 || n > 63 || a < 0) zeno_never_fired(line, col);
+    return a >> n;
+}
+
+/* `xs[i]` at one of the list's own positions. */
+static zeno_slot *zeno_never_list_at(zeno_list *list, int64_t i, int line, int col) {
+    if (i < 0 || i >= list->len) zeno_never_fired(line, col);
+    return &list->items[i];
+}
+
+static uint8_t *zeno_never_bytes_at(zeno_list *list, int64_t i, int line, int col) {
+    if (i < 0 || i >= list->len) zeno_never_fired(line, col);
+    return &ZENO_BYTES(list)[i];
+}
+
+/* `u8(n)` of a number seen to be a u8's. */
+static int64_t zeno_never_fit(int64_t n, int64_t min, int64_t max, const char *size, int line, int col) {
+    (void)size;
+    if (n < min || n > max) zeno_never_fired(line, col);
+    return n;
+}
+
+/* `u8.wrap(n)` of a number seen to be a u8's: the number itself. */
+static int64_t zeno_never_wrap(int64_t n, int bits, bool is_signed) {
+    if (zeno_wrap(n, bits, is_signed) != n) {
+        zeno_sayf("error: a check Zeno left out would have fired: `.wrap` of a number not of its type\n");
+        zeno_stop(1);
+    }
+    return n;
+}
+/* (the end of the traps) */
+#endif /* ZENO_NEVER */
 static int64_t zeno_bytes_pop(zeno_list *list, int line, int col) {
 #ifndef ZENO_MINIMAL
     if (list->len == 0) zeno_fail("IndexError", "cannot pop from an empty list", line, col);

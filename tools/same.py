@@ -7,6 +7,7 @@
     python3 tools/same.py --old old/zeno --ways firmware,llvm
     python3 tools/same.py --old old/zeno --show             # the first lines that differ
     python3 tools/same.py --list                            # the programs and the ways
+    python3 tools/same.py --old old/zeno --never            # the new one with ZENO_NEVER=trap
 
 Two programs that are given the same C, or the same LLVM IR, run the
 same instructions and take the same bytes of flash. So a change to the
@@ -29,6 +30,15 @@ the same words. A program whose `zeno.package` needs another folder
 (`needs net in "../net"`) is run with a copy of that folder beside its
 own. The output names each program and way that differ, and the exit
 code is 1 if any did.
+
+With --never the new `zeno` builds with `ZENO_NEVER=trap`: each test it
+leaves out because it cannot fire (decision 106) it writes back as a
+trap, a call of another name that takes what the test takes. What it
+wrote is read with those names put back (`zeno_never_add` is `zeno_add`,
+and so on), with the traps' own part of the runtime taken out, and the
+`declare` lines of LLVM IR left out on both sides, as their order
+follows the names. Each program then the same shows that the build left
+out those tests and changed nothing else.
 """
 
 import argparse
@@ -96,7 +106,7 @@ def needed(folder, found=None):
     return found
 
 
-def outcome(zeno, words, folder, file, place):
+def outcome(zeno, words, folder, file, place, never=False):
     """Run one `zeno` in a fresh copy of the program's folder, with a copy
     of each folder its packages are in beside it. What it printed, how it
     ended, and every file it added to its own folder, by name."""
@@ -108,6 +118,9 @@ def outcome(zeno, words, folder, file, place):
     shutil.copytree(folder, place, symlinks=True)
     before = {p.relative_to(place) for p in place.rglob("*")}
     env = dict(os.environ, CC="true", CLANG="true")
+    env.pop("ZENO_NEVER", None)
+    if never:
+        env["ZENO_NEVER"] = "trap"
     try:
         run = subprocess.run([str(zeno), *words, file], cwd=place, capture_output=True, env=env, timeout=120)
         said = (run.returncode, run.stdout, run.stderr)
@@ -119,6 +132,20 @@ def outcome(zeno, words, folder, file, place):
         if name not in before and path.is_file():
             added[str(name)] = path.read_bytes()
     return said, added
+
+
+TRAPS = re.compile(rb"\n/\* The traps, for a build asked for with the word `trap`.*?/\* \(the end of the traps\) \*/\n", re.S)
+
+
+def as_tests(text, never):
+    """What a build wrote, read for --never: the traps by the names of the
+    tests, the traps' part of the runtime left out, and no `declare` line."""
+    if not never:
+        return text
+    text = TRAPS.sub(b"", text)
+    text = text.replace(b"zeno_never_fired", b"zeno_overflow")
+    text = re.sub(rb"zeno_never_(\w+)\(", rb"zeno_\1(", text)
+    return b"\n".join(line for line in text.split(b"\n") if not line.startswith(b"declare "))
 
 
 def first_difference(old, new):
@@ -133,10 +160,12 @@ def first_difference(old, new):
 def compare(job):
     """Compare one program built one way by both. None if the same, or
     a few lines that say what differs."""
-    (name, folder, file), way, old, new, scratch, show = job
+    (name, folder, file), way, old, new, scratch, show, never = job
     key = f"{name.replace('/', '_').replace('#', '_')}-{way}"
     said_old, files_old = outcome(old, WAYS[way], folder, file, scratch / "old" / key)
-    said_new, files_new = outcome(new, WAYS[way], folder, file, scratch / "new" / key)
+    said_new, files_new = outcome(new, WAYS[way], folder, file, scratch / "new" / key, never)
+    files_old = {name: as_tests(text, never) for name, text in files_old.items()}
+    files_new = {name: as_tests(text, never) for name, text in files_new.items()}
     shutil.rmtree(scratch / "old" / key, ignore_errors=True)
     shutil.rmtree(scratch / "new" / key, ignore_errors=True)
     problems = []
@@ -173,6 +202,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="how many at once (one per processor)")
     parser.add_argument("--show", action="store_true", help="say where each difference begins")
     parser.add_argument("--list", action="store_true", help="name the programs and the ways, and run nothing")
+    parser.add_argument("--never", action="store_true", help="the new zeno with ZENO_NEVER=trap, its traps read as tests")
     args = parser.parse_args()
 
     ways = [w for w in args.ways.split(",") if w] or list(WAYS)
@@ -193,7 +223,7 @@ def main():
         for zeno in (old, new):
             if not zeno.is_file():
                 sys.exit(f"same.py: there is no zeno at {zeno}")
-        jobs = [(program, way, old, new, scratch, args.show) for program in found for way in ways]
+        jobs = [(program, way, old, new, scratch, args.show, args.never) for program in found for way in ways]
         with ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(compare, jobs))
         differ = [r for r in results if r]
