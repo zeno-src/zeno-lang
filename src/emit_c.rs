@@ -21832,6 +21832,20 @@ print(m)
         no_collector_as_interpreter("extend-generic", source);
     }
 
+    /// Copies in one chain, of an object, a list of values, a list of
+    /// lists and a table, are each their own copy: a call and the calls
+    /// in its chain start at one place, so each is noted by its name.
+    #[test]
+    fn copies_in_one_chain_are_each_their_own() {
+        let source = "const t: table[int] = [1, 2, 3]\nclass P {\n    items: list[int]\n    n: int\n}\nclass Q {\n    p: P\n}\n\
+                      let q = Q(P([1, 2], 3))\nlet grid = [[1], [2]]\nlet xs = [4, 5, 6]\n\
+                      print(q.copy().p.copy().items.copy()[0], q.p.copy().n.copy(), grid.copy()[1].copy())\n\
+                      print(t.copy().slice(0, 2).copy(), xs.copy().slice(1, 3).copy().copy())\n";
+        assert_eq!(interpreted(source), "1 3 [2]\n[1, 2] [5, 6]\n");
+        same_as_interpreter("copy-chain", source);
+        no_collector_as_interpreter("copy-chain", source);
+    }
+
     /// With no collector, `none` given to an owned field before a made
     /// list or dict is given to a later one builds: `none` holds nothing
     /// to free (an old fault, found by 110).

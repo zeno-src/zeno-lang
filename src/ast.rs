@@ -616,7 +616,7 @@ impl Program {
     }
 
     /// `xs.copy()` of a list becomes `xs.slice(0)` (decision 92.4): the
-    /// calls the checker noted, by their file, line and column. The `0`
+    /// calls the checker noted, by the place of the name `copy`. The `0`
     /// has a place past any column written, which tells the checker that
     /// the slice is a copy, so that of a `list[T, N]` it is one too.
     pub fn with_copies(mut self, mut calls: HashSet<(usize, usize, usize)>) -> Program {
@@ -626,12 +626,14 @@ impl Program {
         let mut visit = |node: Node| {
             let Node::Expr(expr) = node else { return };
             let ExprKind::Call { callee, args } = &mut expr.kind else { return };
-            let ExprKind::Field { name, .. } = &mut callee.kind else { return };
-            if !args.is_empty() || name != "copy" || !calls.remove(&(expr.span.file(), expr.span.line, expr.span.col)) {
+            let ExprKind::Field { name, at, .. } = &mut callee.kind else { return };
+            // Noted by the place of the name `copy`, its own in a chain.
+            let at = *at;
+            if !args.is_empty() || name != "copy" || !calls.remove(&(at.file(), at.line, at.col)) {
                 return;
             }
             *name = "slice".to_string();
-            let made = Span { line: expr.span.line, col: MADE_COLUMN + expr.span.col * 64 + 3 };
+            let made = Span { line: at.line, col: MADE_COLUMN + at.col * 64 + 3 };
             args.push(Arg { name: None, value: Expr { kind: ExprKind::Int(0), span: made }, at: At::default() });
         };
         fresh_block(&mut self.statements, &mut visit);
@@ -698,8 +700,8 @@ impl Program {
     }
 
     /// `x.copy()` of an object, of a list of objects or lists, of a dict
-    /// (decision 110): the calls the checker noted, by their file, line
-    /// and column, become a call of the function written for the type, or,
+    /// (decision 110): the calls the checker noted, by the place of the
+    /// name `copy`, become a call of the function written for the type, or,
     /// of a plain value, the value itself. The functions, written in Zeno
     /// by the checker, are put at the end of the program, in the file of
     /// their class or of the call, after any line that file has.
@@ -715,10 +717,12 @@ impl Program {
         let mut visit = |node: Node| {
             let Node::Expr(expr) = node else { return };
             let ExprKind::Call { callee, args } = &mut expr.kind else { return };
-            if !args.is_empty() || !matches!(&callee.kind, ExprKind::Field { name, .. } if name == "copy") {
+            let ExprKind::Field { name, at, .. } = &callee.kind else { return };
+            if !args.is_empty() || name != "copy" {
                 return;
             }
-            let Some(function) = calls.remove(&(expr.span.file(), expr.span.line, expr.span.col)) else { return };
+            // Noted by the place of the name `copy`, its own in a chain.
+            let Some(function) = calls.remove(&(at.file(), at.line, at.col)) else { return };
             let ExprKind::Call { callee, .. } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a call") };
             let callee = *callee;
             let ExprKind::Field { object, .. } = callee.kind else { unreachable!("a method") };

@@ -9380,7 +9380,7 @@ impl Checker {
     /// are not. `None` when the object is not a list, so a class's own
     /// `copy` is as it was.
     fn list_copy(&mut self, expr: &Expr, object: &Ty, length: Option<u64>, table: bool, args: &[ast::Arg], at: Span) -> Option<Ty> {
-        let span = expr.span;
+        let span = copy_place(expr);
         let looked = object.clone().looked_at();
         // A table cannot change, so its copy is the table itself (110).
         if table {
@@ -9390,7 +9390,7 @@ impl Checker {
             if !self.one_copy(span, "the table itself", object, at) {
                 return Some(Ty::Invalid);
             }
-            self.types.object_copies.insert((span.file(), span.line, span.col), None);
+            self.types.object_copies.insert(place_key(span), None);
             return Some(object.clone());
         }
         let item = match &looked {
@@ -9398,7 +9398,7 @@ impl Checker {
             _ => return None,
         };
         if !args.is_empty() {
-            return Some(self.error("`copy()` takes nothing: it makes a new list of all the items", span));
+            return Some(self.error("`copy()` takes nothing: it makes a new list of all the items", expr.span));
         }
         if borrowable(&item) {
             // Items with owners of their own are copied each (110).
@@ -9407,7 +9407,7 @@ impl Checker {
         if !self.one_copy(span, "a slice", object, at) {
             return Some(Ty::Invalid);
         }
-        self.types.copies.insert((span.file(), span.line, span.col));
+        self.types.copies.insert(place_key(span));
         self.types.made.insert(expr as *const Expr as usize);
         Some(match length {
             Some(length) => Ty::Fixed(item, length),
@@ -9445,8 +9445,9 @@ impl Checker {
             // A list of plain values: handled by `list_copy` before.
             Copied::Slice | Copied::Own => return None,
         };
-        let key = (expr.span.file(), expr.span.line, expr.span.col);
-        if !self.one_copy(expr.span, call.as_deref().unwrap_or("the value itself"), &ty, at) {
+        let span = copy_place(expr);
+        let key = place_key(span);
+        if !self.one_copy(span, call.as_deref().unwrap_or("the value itself"), &ty, at) {
             return Some(Ty::Invalid);
         }
         self.types.object_copies.insert(key, call.clone());
@@ -9480,7 +9481,7 @@ impl Checker {
     /// this copy does what every copy before at the place does. Else the
     /// copy is refused, in every build (110.4).
     fn one_copy(&mut self, span: Span, does: &str, ty: &Ty, at: Span) -> bool {
-        let key = (span.file(), span.line, span.col);
+        let key = place_key(span);
         let written = without_owner(&ty.clone().looked_at()).to_string();
         match self.types.copy_kinds.get(&key) {
             Some((before, _)) if before == does => true,
@@ -16584,6 +16585,23 @@ fn own_copy(class: &ClassInfo) -> Option<Result<(), &'static str>> {
 /// A type in a message, with its article: "a Settings", "an I2C".
 fn a_type(ty: &Ty) -> String {
     with_article(&ty.to_string())
+}
+
+/// Where a `copy()` is noted: the place of its name `copy`, which is
+/// its own even in a chain of copies (`p.copy().items.copy()`, whose
+/// calls start at one place), and which the copies of a generic share.
+fn copy_place(call: &Expr) -> Span {
+    match &call.kind {
+        ExprKind::Call { callee, .. } => match &callee.kind {
+            ExprKind::Field { at, .. } => *at,
+            _ => call.span,
+        },
+        _ => call.span,
+    }
+}
+
+fn place_key(span: Span) -> (usize, usize, usize) {
+    (span.file(), span.line, span.col)
 }
 
 /// A name with its article, as it is said: "an Expr", "a Step", and of a

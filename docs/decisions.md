@@ -28738,6 +28738,14 @@ checked last. Where the copies of a generic give different types at
 one place, the rewrite names no type and appends a time each, which is
 right for both. Found by the review of 110.
 
+Two `xs.copy()` of lists in one chain (`xs.copy().slice(1, 3).copy()`)
+were refused ("a list has no field or method `copy`"), on main too
+(since 92.4): a call and the calls of its chain start at one place,
+and the copies were noted by it, so only one was rewritten. Each copy
+is now noted by the place of its name `copy`, its own in a chain and
+shared by the copies of a generic, as 110.4 needs. Found by the review
+of 110.
+
 ### 110.7 The menu
 
 `examples/menu`: a supply's settings (a packed class) and a profile of
