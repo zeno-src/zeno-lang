@@ -77,7 +77,8 @@ With no collector `hash` takes nothing from the pool that it does not
 give back: a sum is the object `sha256_begin()` makes (eight words, the
 tail of up to 64 bytes and the 64 words of a block), and `so_far()`
 makes the 32 bytes it gives. The CRC-32 takes each byte in two steps of
-a table of 16 numbers, 64 bytes of flash, where a table of 256 would
-take 1,024 and be a little faster.
+a table of 16 numbers, 128 bytes of flash (a `table[u32]` keeps 8
+bytes an item), where a table of 256 would take 2,048 and be a little
+faster.
 
 The decisions are chapter 105 of [`decisions.md`](decisions.md).
