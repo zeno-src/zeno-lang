@@ -1,0 +1,29 @@
+const nine = 9
+const steps: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+var limit = 5
+limit = limit * 50
+
+class Both {
+    low: u8 = 0
+    high: u8 = 0
+}
+
+function twice(n: u8) -> int {
+    return n * 2
+}
+
+function for_len_other(n: int) -> int {
+    let xs = [1, 2, 3, 4, 5, 6, 7, 8]
+    var ys = [1, 2, 3, 4, 5, 6, 7, 8]
+    if n > 0 {
+        ys = [1, 2]
+    }
+    var sum = 0
+    for i in range(0, len(xs)) {
+        sum += ys[i]
+    }
+    return sum
+}
+
+print(for_len_other(0))
+print(for_len_other(1))

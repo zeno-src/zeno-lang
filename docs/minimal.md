@@ -174,6 +174,10 @@ zeno build --minimal --memory main.zeno         # the program reports its memory
 zeno build --minimal --fast main.zeno           # -O3 in place of -Os
 ```
 
+A minimal build is compiled for size, so a checked build, compiled for
+speed, can be the quicker of the two where few of its checks are left;
+`--fast` is the minimal build for speed.
+
 A program that never makes a list, an object or a piece of text has no
 memory management in it under any of these. One that does has what its
 kind of build needs: with the collector that is about 500 lines of C,

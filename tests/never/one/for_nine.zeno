@@ -1,0 +1,27 @@
+const nine = 9
+const steps: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+var limit = 5
+limit = limit * 50
+
+class Both {
+    low: u8 = 0
+    high: u8 = 0
+}
+
+function twice(n: u8) -> int {
+    return n * 2
+}
+
+function for_nine(n: int) -> int {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var sum = n
+    for i in range(0, nine) {
+        if i >= n {
+            sum += xs[i]
+        }
+    }
+    return sum
+}
+
+print(for_nine(9))
+print(for_nine(8))

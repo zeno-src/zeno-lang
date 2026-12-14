@@ -10937,6 +10937,15 @@ pub(crate) mod tests {
         emit_with(&program, &types, "test.zeno", Build::Firmware, false, options).map_err(|error| error.message)
     }
 
+    /// A program as `zeno build --llvm` builds it with the word `trap`.
+    pub(crate) fn compile_trapped(source: &str) -> Result<String, String> {
+        let program = crate::modules::testing::built(source);
+        let (errors, types) = crate::checker::check_with_types(&program, true);
+        assert!(errors.is_empty(), "the test program has mistakes: {:?}", errors[0].message);
+        let options = emit_c::Options { never_traps: true, ..Default::default() };
+        emit_with(&program, &types, "test.zeno", Build::Ordinary, false, options).map_err(|error| error.message)
+    }
+
     #[test]
     fn starting_another_program_is_left_to_zeno_run() {
         let message = compile("import program\nprint(program.run(\"ls\", [\"-l\"]))").err().unwrap_or_else(|| "it compiled".to_string());

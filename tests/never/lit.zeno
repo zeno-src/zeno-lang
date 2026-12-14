@@ -1,0 +1,74 @@
+function count(text: str) -> int {
+    var n = 0
+    for letter in text {
+        n += 1
+    }
+    return n
+}
+
+function a1(k: int) -> int {
+    return 7 << (k & 31)
+}
+
+function a2(k: int) -> int {
+    return (1 << 31) + (k & 1)
+}
+
+function a3(k: int) -> int {
+    return 65536 * 65536 + (k & 1)
+}
+
+function a4(k: int) -> int {
+    return 100000 * (100000 + (k & 1))
+}
+
+function a5(k: int) -> int {
+    return 2147483647 + 1 + (k & 1)
+}
+
+function a6(k: int) -> int {
+    return 31 >> (k & 63)
+}
+
+function a7(k: int) -> int {
+    return (1 << (k & 31)) * 4
+}
+
+function a8(k: int) -> int {
+    return -2147483647 - 2 - (k & 1)
+}
+
+function a9(k: int) -> int {
+    return 3000000000 >> (k & 63)
+}
+
+function a10(k: int) -> int {
+    return ~(1 << (k & 31))
+}
+
+function a11(k: u8) -> int {
+    return (1 << (k & 15)) * 65536 * (k + 1)
+}
+
+function a12(k: u8) -> u32 {
+    return u32.wrap(1 << (k & 63))
+}
+
+function a13(k: u8) -> u32 {
+    return u32.wrap(3 * (1 << (k & 31)))
+}
+
+let k31 = count("1234567890123456789012345678901")
+let k32 = k31 + 1
+let k40 = k31 + 9
+print(a1(k31), a1(k32), a1(3))
+print(a2(k31), a2(k32))
+print(a3(k31), a4(k31), a4(k32), a5(k31))
+print(a6(k31), a6(k32), a6(k40), a6(2))
+print(a7(k31), a7(30))
+print(a8(k31), a8(k32))
+print(a9(k31), a9(k32), a9(k40))
+print(a10(k31), a10(30))
+print(a11(15), a11(31), a11(8))
+print(a12(31), a12(32), a12(40), a12(63))
+print(a13(31), a13(30))

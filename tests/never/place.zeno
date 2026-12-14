@@ -1,0 +1,102 @@
+function count(text: str) -> int {
+    var n = 0
+    for letter in text {
+        n += 1
+    }
+    return n
+}
+
+function left_side(a: u8, n: int) -> int raises OverflowError {
+    return a + a + n
+}
+
+function left_mul(a: u16, n: int) -> int raises OverflowError {
+    return a * a * n
+}
+
+function left_shift(a: u8, n: int) -> int raises OverflowError {
+    return a << 4 << n
+}
+
+function index_sum(n: int) -> int raises OverflowError {
+    let xs: list[int, 4] = [1, 2, 3, 9223372036854775807]
+    var sum = 0
+    for i in range(0, 4) {
+        sum = xs[i] + n
+    }
+    return sum
+}
+
+function grid_at(j: int) -> int raises IndexError {
+    let grid: list[list[int, 4], 4] = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]]
+    var sum = 0
+    for i in range(0, 4) {
+        sum += grid[i][j]
+    }
+    return sum
+}
+
+function grid_row(j: int) -> int raises IndexError {
+    let grid: list[list[int, 4], 4] = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]]
+    var sum = 0
+    for i in range(0, 4) {
+        sum += grid[j][i]
+    }
+    return sum
+}
+
+function fit_of_fit(a: int) -> u8 raises OverflowError {
+    return u8(u8(a & 255) + u8(a & 3))
+}
+
+function index_of_index(k: int) -> int raises IndexError {
+    let xs: list[int, 4] = [0, 1, 2, 7]
+    let ys: list[int, 4] = [10, 20, 30, 40]
+    var sum = 0
+    for i in range(0, 4) {
+        if i >= k {
+            sum += ys[xs[i]]
+        }
+    }
+    return sum
+}
+
+function in_text(a: u8, n: int, k: int) -> str raises OverflowError, IndexError {
+    let xs: list[int, 4] = [0, 1, 2, 7]
+    return f"{a + a} {a + n} {xs[k & 3]} {xs[k]} {u8(a & 255)} {u8(n & 511)} {a + a + n}"
+}
+
+function in_text_twice(a: u8, n: int) -> str raises OverflowError {
+    return f"{a * 2}{n * 2}{a * 2}"
+}
+
+function show(which: int, n: int) {
+    try {
+        if which == 0 { print(left_side(255, n)) }
+        if which == 1 { print(left_mul(65535, n)) }
+        if which == 2 { print(left_shift(255, n & 63)) }
+        if which == 3 { print(index_sum(n & 1)) }
+        if which == 4 { print(grid_at(n & 7)) }
+        if which == 5 { print(grid_row(n & 7)) }
+        if which == 6 { print(fit_of_fit(n & 255)) }
+        if which == 7 { print(index_of_index(n & 7)) }
+        if which == 8 { print(in_text(255, n, 1)) }
+        if which == 9 { print(in_text(255, 5, n & 7)) }
+        if which == 10 { print(in_text(255, n & 511, 1)) }
+        if which == 11 { print(in_text_twice(255, n)) }
+    } except OverflowError as error {
+        print(f"{which}: {error}")
+    } except IndexError as error {
+        print(f"{which}: {error}")
+    }
+}
+
+let k = count("")
+for which in range(0, 12) {
+    show(which, k + 1)
+    show(which, k + 4)
+    show(which, k + 9223372036854775807)
+    show(which, k + 54)
+    show(which, k + 300)
+    show(which, k + 4611686018427387904)
+}

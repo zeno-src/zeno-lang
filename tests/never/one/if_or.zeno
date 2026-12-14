@@ -1,0 +1,24 @@
+const nine = 9
+const steps: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+var limit = 5
+limit = limit * 50
+
+class Both {
+    low: u8 = 0
+    high: u8 = 0
+}
+
+function twice(n: u8) -> int {
+    return n * 2
+}
+
+function if_or(n: int) -> int {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    if n < 8 or n == 11 {
+        return xs[n & 15]
+    }
+    return 0
+}
+
+print(if_or(1))
+print(if_or(11))

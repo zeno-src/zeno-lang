@@ -1,0 +1,20 @@
+const nine = 9
+const steps: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+var limit = 5
+limit = limit * 50
+
+class Both {
+    low: u8 = 0
+    high: u8 = 0
+}
+
+function twice(n: u8) -> int {
+    return n * 2
+}
+
+function i16_sum(a: i16, b: i16) -> i16 {
+    return i16(a - b)
+}
+
+print(i16_sum(3, 4))
+print(i16_sum(30000, -30000))

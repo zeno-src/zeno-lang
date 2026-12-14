@@ -158,6 +158,19 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_NEVER", "zeno_never_bytes_at"),
 ];
 
+/// `code` as a whole number of 64 bits, for the left side of one of C's
+/// own operators. A number written out, and C made of such numbers
+/// only, is a C `int` of 32 bits, whose `65536 * 65536` overflows and
+/// whose `31 >> 40` C leaves undefined: it is made an `int64_t` first.
+/// Anything with a name in it is one already.
+fn wide(code: &str) -> String {
+    let named = code.replace("INT64_C", "").chars().any(|c| c.is_ascii_alphabetic() || c == '_');
+    match named {
+        true => code.to_string(),
+        false => format!("((int64_t){code})"),
+    }
+}
+
 /// `ZENO_NEVER=trap`: the tests a build leaves out because they cannot
 /// fire are kept as traps (decision 106), to show they never do.
 pub fn never_traps() -> bool {
@@ -6672,12 +6685,12 @@ impl Emitter<'_> {
                     Kind::Int if matches!(operand.kind, ExprKind::Int(_)) => {
                         Ok(Val::plain(format!("-{}", val.code), Kind::Int))
                     }
-                    Kind::Int if self.fast => Ok(Val::from(format!("(-({}))", val.code), Kind::Int, &[&val])),
+                    Kind::Int if self.fast => Ok(Val::from(format!("(-({}))", wide(&val.code)), Kind::Int, &[&val])),
                     Kind::Int if self.release => {
                         Ok(Val::from(format!("((int64_t)(0 - (uint64_t)({})))", val.code), Kind::Int, &[&val]))
                     }
                     Kind::Int if self.types.never_fails(expr) && !self.trap => {
-                        Ok(Val::from(format!("(-({}))", val.code), Kind::Int, &[&val]))
+                        Ok(Val::from(format!("(-({}))", wide(&val.code)), Kind::Int, &[&val]))
                     }
                     Kind::Int if self.types.never_fails(expr) => {
                         self.uses_piece("ZENO_NEVER");
@@ -7794,14 +7807,16 @@ impl Emitter<'_> {
             // compiler takes it that none does, as it does for a program
             // written in C: a count that only goes up is never below
             // zero, and the `%` of it needs no mending (decision 23.6).
-            (Add | Sub | Mul, Int, Int) if self.fast => Val::from(format!("({l} {symbol} {r})"), Int, &parts),
+            (Add | Sub | Mul, Int, Int) if self.fast => Val::from(format!("({} {symbol} {r})", wide(l)), Int, &parts),
             (Add | Sub | Mul, Int, Int) if self.release => {
                 let sign = match op { Add => "+", Sub => "-", _ => "*" };
                 Val::from(format!("((int64_t)((uint64_t)({l}) {sign} (uint64_t)({r})))"), Int, &parts)
             }
             // A sum the build has seen stays inside an int: C's own `+`,
             // `-` or `*` (decision 106).
-            (Add | Sub | Mul, Int, Int) if self.never_here && !self.trap => Val::from(format!("({l} {symbol} {r})"), Int, &parts),
+            (Add | Sub | Mul, Int, Int) if self.never_here && !self.trap => {
+                Val::from(format!("({} {symbol} {r})", wide(l)), Int, &parts)
+            }
             // `ZENO_NEVER=trap`: the test, in a call of another name, so
             // that the C is the C with the test but for the name.
             (Add | Sub | Mul, Int, Int) if self.never_here => {
@@ -7835,7 +7850,7 @@ impl Emitter<'_> {
             (Shl, Int, Int) if self.never_here && !self.trap => {
                 Val::from(format!("((int64_t)((uint64_t)({l}) << ({r})))"), Int, &parts)
             }
-            (Shr, Int, Int) if self.never_here && !self.trap => Val::from(format!("({l} >> ({r}))"), Int, &parts),
+            (Shr, Int, Int) if self.never_here && !self.trap => Val::from(format!("({} >> ({r}))", wide(l)), Int, &parts),
             (Shl | Shr, Int, Int) if self.never_here => {
                 let name = if op == Shl { "shl" } else { "shr" };
                 self.uses_piece("ZENO_NEVER");
@@ -20242,6 +20257,155 @@ if volume is not none {
         let Some(first) = first else { panic!("no function {name} in\n{c}") };
         let end = c[first..].find("\n}\n").map_or(c.len(), |end| first + end);
         &c[first..end]
+    }
+
+    #[test]
+    fn checks_that_cannot_fire_are_left_out_and_the_rest_are_there() {
+        // Decision 106. None of these can fire: a sum and a product of
+        // sized numbers, an item of a fixed list at a `for` name over its
+        // positions, a rotation of a u32 inside `u32.wrap( )`, `u8( )` of
+        // a number of 0 to 15, and `-` of a u8.
+        let source = "function mix(a: u8, b: u16, xs: list[u32, 4]) -> int {\n    var total = 0\n    for i in range(0, 4) {\n        \
+                      total += xs[i] * a + b\n    }\n    return total + u32.wrap((xs[0] >> 7) | (xs[0] << 25)) + u8(a & 15) + -a\n}\n\
+                      print(mix(200, 60000, [1, 2, 3, 4000000000]))\n";
+        let c = compile(source).unwrap();
+        let mix = function_text(&c, "z_mix");
+        for gone in ["zeno_list_at", "zeno_mul", "zeno_fit", "zeno_neg", "zeno_shl", "zeno_shr"] {
+            assert!(!mix.contains(gone), "`{gone}` is still there:\n{mix}");
+        }
+        assert!(mix.contains("(uint32_t)"), "{mix}");
+        same_as_interpreter("never-left-out", source);
+        no_collector_as_interpreter("never-left-out", source);
+        // Each of these can fire, and does, with its message and place:
+        // a u32 cubed, a sum of two u8s made a u8, a shift by a name, an
+        // index one past a fixed list, a `for` over a `var`. The last
+        // keeps the 33rd bit of a sum under its `>>`.
+        for (name, fires) in [
+            ("never-u32-cubed", "function cube(a: u32) -> int {\n    return a * a * a\n}\nprint(cube(3000000))\n"),
+            ("never-u8-sum", "function add(a: u8, b: u8) -> u8 {\n    return u8(a + b)\n}\nprint(add(200, 100))\n"),
+            ("never-shift-name", "function up(k: int) -> int {\n    return 1 << k\n}\nprint(up(64))\n"),
+            (
+                "never-one-past",
+                "let xs: list[int, 4] = [1, 2, 3, 4]\nvar total = 0\nfor i in range(0, 5) {\n    total += xs[i]\n}\nprint(total)\n",
+            ),
+            ("never-var-bound", "let xs: list[int, 4] = [1, 2, 3, 4]\nvar n = 4\nn += 1\nfor i in range(n) {\n    print(xs[i])\n}\n"),
+            (
+                "never-sum-shifted",
+                "function average(a: u32, b: u32) -> u32 {\n    return u32.wrap((a + b) >> 1)\n}\nprint(average(4294967295, 4294967295))\n",
+            ),
+        ] {
+            same_as_interpreter(name, fires);
+        }
+    }
+
+    /// The programs of tests/never, by name: sums of every size at their
+    /// edges, numbers written out where C would read them as an `int`,
+    /// and checks that must still fire; `one` holds one stop each.
+    pub(crate) fn never_programs(folder: &str) -> Vec<(String, String)> {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/never").join(folder);
+        let mut found: Vec<(String, String)> = std::fs::read_dir(&folder)
+            .expect("the folder tests/never")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|end| end == "zeno"))
+            .map(|path| {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                (name, std::fs::read_to_string(&path).expect("a program of tests/never"))
+            })
+            .collect();
+        found.sort();
+        assert!(!found.is_empty(), "no programs in {}", folder.display());
+        found
+    }
+
+    /// A program as `zeno build` builds it with the word `trap`.
+    fn compile_trapped(source: &str, firmware: bool) -> Result<String, String> {
+        let program = crate::modules::testing::built(source);
+        let build = if firmware { Build::Firmware } else { Build::Ordinary };
+        let (errors, types) = crate::checker::check_by(&program, build.rules());
+        if let Some(error) = errors.first() {
+            return Err(error.message.clone());
+        }
+        let options = Options { never_traps: true, ..Default::default() };
+        emit_with(&program, &types, "test.zeno", build, options).map_err(|error| error.message)
+    }
+
+    /// What the interpreter prints, and the two lines of its error, if
+    /// it stops with one, as a built program writes them.
+    pub(crate) fn interpreted_with_error(source: &str) -> (String, String) {
+        let program = crate::modules::testing::program(source);
+        let (printed, result) = crate::vm::run_both(&program, source);
+        let error = match result {
+            Ok(()) => String::new(),
+            Err(error) => format!("error: {}\n --> {}\n", error.message, crate::modules::testing::place(&program, error.span)),
+        };
+        (printed, error)
+    }
+
+    #[test]
+    fn programs_with_checks_left_out_do_what_the_interpreter_does() {
+        // Decision 106: every program of tests/never, in each kind of
+        // build, C and LLVM. And C's own warnings about an `int` that
+        // overflows, or a shift by too much, are errors here: a number
+        // written out is a C `int` of 32 bits, so that the `65536 * 65536`
+        // of a sum left unchecked once gave 0.
+        let warned = ["-Werror=overflow", "-Werror=shift-count-overflow", "-Werror=shift-count-negative", "-Werror=shift-overflow=2"];
+        for (name, source) in never_programs("") {
+            same_as_interpreter(&format!("never-{name}"), &source);
+            let (printed, error) = interpreted_with_error(&source);
+            let c = compile(&source).expect("it compiles");
+            let Some((compiled, errors, _)) = build_and_run(&format!("never-{name}-warned"), &c, &warned) else { return };
+            assert_eq!((compiled, errors), (printed.clone(), error.clone()), "{name}");
+            let Ok(c) = compile_firmware(&source) else { continue };
+            let Some((compiled, errors, _)) = build_and_run(&format!("never-{name}-firmware-warned"), &c, &warned) else { return };
+            assert_eq!((compiled, errors), (printed, error), "{name}, firmware");
+        }
+    }
+
+    #[test]
+    fn each_check_that_must_fire_stops_the_program_where_it_should() {
+        // tests/never/one: each program stops at a check a build could
+        // take for one that cannot fire, with the interpreter's message
+        // at the interpreter's place, in C and in LLVM.
+        for (name, source) in never_programs("one") {
+            let (printed, error) = interpreted_with_error(&source);
+            assert!(!error.is_empty(), "{name} does not stop");
+            let c = compile(&source).expect("it compiles");
+            let Some((compiled, errors, _)) = build_and_run(&format!("never-one-{name}"), &c, &[]) else { return };
+            assert_eq!((compiled, errors), (printed.clone(), error.clone()), "{name}");
+            let ir = crate::emit_llvm::tests::compile(&source).expect("it compiles");
+            let Some(ran) = crate::emit_llvm::tests::built_output(&format!("never-one-{name}"), &ir, Build::Ordinary, &[]) else { continue };
+            let ran = (String::from_utf8_lossy(&ran.stdout).into_owned(), String::from_utf8_lossy(&ran.stderr).into_owned());
+            assert_eq!(ran, (printed, error), "{name}, LLVM");
+        }
+    }
+
+    #[test]
+    fn the_word_trap_keeps_each_check_left_out_and_changes_nothing_else() {
+        // `ZENO_NEVER=trap` (decision 106): each check a build leaves out
+        // is there, under another name, and the program does all it did.
+        let rotated = "function rotated(x: u32) -> u32 {\n    return u32.wrap((x >> 7) | (x << 25))\n}\nprint(rotated(4000000000))\n";
+        let c = compile_trapped(rotated, false).expect("it compiles");
+        let text = function_text(&c, "z_rotated");
+        assert!(text.contains("zeno_never_shr(") && text.contains("zeno_never_shl("), "{text}");
+        assert!(!text.contains("(uint32_t)"), "a build with traps works nothing out on 32 bits:\n{text}");
+        assert!(!function_text(&compile(rotated).expect("it compiles"), "z_rotated").contains("zeno_never_"));
+        let ir = crate::emit_llvm::tests::compile_trapped(rotated).expect("it compiles");
+        assert!(ir.contains("@zeno_never_shr(") && ir.contains("@zeno_never_shl("), "{ir}");
+        let mut trapped = 0;
+        for (name, source) in never_programs("").into_iter().chain([("rotated".to_string(), rotated.to_string())]) {
+            let (printed, error) = interpreted_with_error(&source);
+            for firmware in [false, true] {
+                let Ok(c) = compile_trapped(&source, firmware) else { continue };
+                trapped += usize::from(c.contains("zeno_never_fired("));
+                let Some((compiled, errors, _)) = build_and_run(&format!("never-trap-{name}-{firmware}"), &c, &[]) else { return };
+                assert_eq!((compiled, errors), (printed.clone(), error.clone()), "{name}, firmware: {firmware}");
+            }
+            let ir = crate::emit_llvm::tests::compile_trapped(&source).expect("it compiles");
+            let Some(ran) = crate::emit_llvm::tests::built_output(&format!("never-trap-{name}"), &ir, Build::Ordinary, &[]) else { continue };
+            let ran = (String::from_utf8_lossy(&ran.stdout).into_owned(), String::from_utf8_lossy(&ran.stderr).into_owned());
+            assert_eq!(ran, (printed, error), "{name}, LLVM");
+        }
+        assert!(trapped >= 10, "only {trapped} builds have a trap");
     }
 
     #[test]

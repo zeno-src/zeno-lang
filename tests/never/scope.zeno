@@ -1,0 +1,121 @@
+function count(text: str) -> int {
+    var n = 0
+    for letter in text {
+        n += 1
+    }
+    return n
+}
+
+function two_loops(n: int) -> int raises IndexError {
+    let xs: list[int, 4] = [1, 2, 3, 4]
+    var sum = 0
+    for i in range(0, 4) {
+        sum += xs[i]
+    }
+    for i in range(0, n) {
+        sum += xs[i]
+    }
+    return sum
+}
+
+function siblings(flag: bool, a: int) -> u8 raises OverflowError {
+    if flag {
+        let m = a & 3
+        return u8(m)
+    } else {
+        let m = a & 1023
+        return u8(m)
+    }
+}
+
+function after_block(flag: bool, a: int) -> u8 raises OverflowError {
+    var out: u8 = 0
+    if flag {
+        let m = a & 3
+        out = u8(m)
+    }
+    let m = a
+    return u8(m + out)
+}
+
+function loop_then_let(a: int) -> int raises IndexError {
+    let xs: list[int, 4] = [1, 2, 3, 4]
+    var sum = 0
+    for i in range(0, 4) {
+        sum += xs[i]
+    }
+    let i = a
+    return sum + xs[i]
+}
+
+function inner_let(a: int) -> int raises IndexError {
+    let xs: list[int, 4] = [1, 2, 3, 4]
+    var sum = 0
+    for i in range(0, 4) {
+        let j = i + a
+        sum += xs[j]
+    }
+    return sum
+}
+
+function nested(a: int) -> int raises IndexError {
+    let xs: list[int, 4] = [1, 2, 3, 4]
+    var sum = 0
+    for i in range(0, 2) {
+        for j in range(0, a) {
+            sum += xs[i + j]
+        }
+        for j in range(0, 2) {
+            sum += xs[i + j]
+        }
+    }
+    return sum
+}
+
+function in_match(a: int) -> u8 raises OverflowError {
+    match a & 3 {
+        case 0 {
+            let m = a & 255
+            return u8(m)
+        }
+        case _ {
+            let m = a & 511
+            return u8(m)
+        }
+    }
+}
+
+function in_literal(a: int) -> int raises IndexError {
+    let xs: list[int, 4] = [1, 2, 3, 4]
+    var sum = 0
+    for i in range(0, 4) {
+        let pick = function(i: int) -> int { return i * a }
+        sum += pick(i)
+    }
+    let other = function(i: int) -> int raises IndexError { return xs[i] }
+    return sum + other(a)
+}
+
+function show(which: int, a: int) {
+    try {
+        if which == 0 { print(two_loops(a)) }
+        if which == 1 { print(siblings(a > 4, a), siblings(a < 4, a)) }
+        if which == 2 { print(after_block(a > 4, a), after_block(a < 4, a)) }
+        if which == 3 { print(loop_then_let(a)) }
+        if which == 4 { print(inner_let(a)) }
+        if which == 5 { print(nested(a)) }
+        if which == 6 { print(in_match(a)) }
+        if which == 7 { print(in_literal(a)) }
+    } except OverflowError as error {
+        print(f"{which}: {error}")
+    } except IndexError as error {
+        print(f"{which}: {error}")
+    }
+}
+
+let k = count("")
+for which in range(0, 8) {
+    for a in [0, 1, 3, 4, 5, 300, 511, 1023, 260] {
+        show(which, a + k)
+    }
+}

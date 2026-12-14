@@ -1437,12 +1437,17 @@ def image_check(scratch):
     if times is None:
         return "it printed something else after its sums:\n" + printed
     crc, sha = int(times[1]), int(times[2])
-    crc_most, sha_most = (6000, 60000) if os.environ.get("ZENO_NEVER") == "trap" else (4000, 15000)
+    crc_most, sha_most = image_bounds()
     if crc >= crc_most:
         return f"the CRC-32 of 4,096 bytes took {crc} us, and not below {crc_most:,}:\n" + printed
     if sha >= sha_most:
         return f"the SHA-256 of 4,096 bytes took {sha} us, and not below {sha_most:,}:\n" + printed
     return None
+
+
+def image_bounds():
+    """The bounds of `image_check`, in us: the CRC-32's and the SHA-256's."""
+    return (6000, 60000) if os.environ.get("ZENO_NEVER") == "trap" else (4000, 15000)
 
 
 # A loop over a list walks it where it lies when its body cannot change
@@ -2768,8 +2773,9 @@ def main():
     if "lm3s6965evb" in boards and (only is None or only in "examples/image"):
         why = image_check(scratch)
         if why is None:
+            crc_most, sha_most = image_bounds()
             print("lm3s6965evb, the image's sums: examples/image prints its sums as `zeno run` does, finds a bit turned over "
-                  "and a piece missing, the CRC-32 of 4,096 bytes below 6,000 us and their SHA-256 below 60,000 us")
+                  f"and a piece missing, the CRC-32 of 4,096 bytes below {crc_most:,} us and their SHA-256 below {sha_most:,} us")
         else:
             failed_any = True
             print("\n  FAILED the image's sums of examples/image\n    " + why.replace("\n", "\n    "))

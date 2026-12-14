@@ -1,0 +1,26 @@
+const nine = 9
+const steps: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+var limit = 5
+limit = limit * 50
+
+class Both {
+    low: u8 = 0
+    high: u8 = 0
+}
+
+function twice(n: u8) -> int {
+    return n * 2
+}
+
+function if_then_moved(n: int) -> int {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var i = n
+    if i < 8 and i >= 0 {
+        i = i + 5
+        return xs[i]
+    }
+    return 0
+}
+
+print(if_then_moved(1))
+print(if_then_moved(4))

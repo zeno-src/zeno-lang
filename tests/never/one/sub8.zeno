@@ -1,0 +1,20 @@
+const nine = 9
+const steps: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+var limit = 5
+limit = limit * 50
+
+class Both {
+    low: u8 = 0
+    high: u8 = 0
+}
+
+function twice(n: u8) -> int {
+    return n * 2
+}
+
+function sub8(a: u8, b: u8) -> u8 {
+    return u8(a - b)
+}
+
+print(sub8(5, 3))
+print(sub8(3, 5))

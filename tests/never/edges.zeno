@@ -1,0 +1,107 @@
+const marks: table[u32] = [0, 1, 2, 3, 127, 128, 255, 256, 32767, 32768, 65535, 65536, 2147483647, 2147483648, 4294967294, 4294967295, 305419896, 2596069104, 3735928559, 16909060]
+
+function rotate(a: u32, k: int) -> u32 {
+    return u32.wrap((a >> k) | (a << (32 - k)))
+}
+
+function average(a: u32, b: u32) -> u32 {
+    return u32.wrap((a + b) >> 1)
+}
+
+function half_gap(a: u32, b: u32) -> u32 {
+    return u32.wrap((a - b) >> 1)
+}
+
+function gap_halved(a: u32, b: u32) -> u32 {
+    return u32.wrap((a - b) // 2)
+}
+
+function high_word(a: u32, b: u16) -> u32 {
+    return u32.wrap((a * b) >> 16)
+}
+
+function three_halves(a: u32) -> u32 {
+    return u32.wrap((a * 3) // 2)
+}
+
+function rest(a: u32, b: u32) -> u32 {
+    return u32.wrap((a + b) % 7)
+}
+
+function carried(a: u32, b: u32) -> u32 {
+    var out: u32 = 0
+    if a + b > 4294967295 {
+        out = 1
+    }
+    return u32.wrap(out + ((a + b) >> 32))
+}
+
+function mixed(a: u32, b: u32) -> u32 {
+    return u32.wrap((a ^ b) + (a & b) + (a | b) + (~a))
+}
+
+function squared_low(a: u16, b: u16) -> u32 {
+    return u32.wrap(a * b * a)
+}
+
+function wrapped_twice(a: u32, b: u32) -> u32 {
+    return u32.wrap(u32.wrap(a + b) + u32.wrap(a - b) + (u32.wrap(a + b) >> 3))
+}
+
+function small(a: u32, b: u32) -> u8 {
+    return u8.wrap((a + b) >> 1)
+}
+
+function signed(a: u32, b: u32) -> i32 {
+    return i32.wrap(a - b)
+}
+
+function widened(a: u32, b: u32) -> u64 {
+    let wide: u64 = u64(a)
+    return u64.wrap(wide * u64(b) + u64(a))
+}
+
+function compare(a: u32, b: u32) -> int {
+    var n = 0
+    if u32.wrap(a + b) < a {
+        n += 1
+    }
+    if a - b < 0 {
+        n += 2
+    }
+    if (a + b) >> 1 > 2147483647 {
+        n += 4
+    }
+    return n
+}
+
+function fold(sum: u32, x: u32) -> u32 {
+    return u32.wrap(sum * 31 + x)
+}
+
+var sums: list[u32, 14] = [0] * 14
+var compares = 0
+var wide: u64 = 0
+for a in marks {
+    for b in marks {
+        sums[0] = fold(sums[0], rotate(a, int(b & 15) + 1))
+        sums[1] = fold(sums[1], average(a, b))
+        sums[2] = fold(sums[2], half_gap(a, b))
+        sums[3] = fold(sums[3], gap_halved(a, b))
+        sums[4] = fold(sums[4], high_word(a, u16.wrap(b)))
+        sums[5] = fold(sums[5], three_halves(a))
+        sums[6] = fold(sums[6], rest(a, b))
+        sums[7] = fold(sums[7], carried(a, b))
+        sums[8] = fold(sums[8], mixed(a, b))
+        sums[9] = fold(sums[9], squared_low(u16.wrap(a), u16.wrap(b)))
+        sums[10] = fold(sums[10], wrapped_twice(a, b))
+        sums[11] = fold(sums[11], u32(small(a, b)))
+        sums[12] = fold(sums[12], u32.wrap(signed(a, b)))
+        compares = compares * 3 % 1000003 + compare(a, b)
+        wide = (wide >> 1) ^ widened(a, b)
+    }
+    print(f"{a}: {rotate(a, 7)} {average(a, 4294967295)} {half_gap(a, 4294967295)} {gap_halved(0, a)} {high_word(a, 65535)} {three_halves(a)} {mixed(a, 1)} {signed(0, a)} {compare(a, 4294967295)}")
+}
+print(sums)
+print(compares)
+print(wide)

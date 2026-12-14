@@ -1,0 +1,75 @@
+function count(text: str) -> int {
+    var n = 0
+    for letter in text {
+        n += 1
+    }
+    return n
+}
+
+function gap(a: u64, b: u64) -> u64 raises OverflowError {
+    return (a >> 40) - (b >> 40)
+}
+
+function top(a: u64, b: u64) -> u64 raises OverflowError {
+    return (a >> 1) + (b >> 1) + (a >> 1)
+}
+
+function twice(a: u64) -> u64 raises OverflowError {
+    return a + a
+}
+
+function shifted(a: u64, k: int) -> u64 raises OverflowError {
+    return (a >> 60) << (k & 63)
+}
+
+function down(a: u64, k: int) -> u64 raises OverflowError {
+    return a >> (k & 63)
+}
+
+function masked(a: u64, b: u64) -> u64 raises OverflowError {
+    return (a & 255) * (b & 255) - (b & 65535)
+}
+
+function to_small(a: u64) -> u8 raises OverflowError {
+    return u8(int(a >> 56))
+}
+
+function to_small_bad(a: u64) -> u8 raises OverflowError {
+    return u8(int(a >> 55))
+}
+
+function wrapped(a: u64) -> u32 raises OverflowError {
+    return u32.wrap(int(a >> 16))
+}
+
+function wrapped_sum(a: u64, b: u64) -> u32 raises OverflowError {
+    return u32.wrap(int((a >> 2) + (b >> 2)) + int(a >> 1))
+}
+
+function show(name: str, a: u64, b: u64, k: int) {
+    try {
+        if name == "gap" { print(name, gap(a, b)) }
+        if name == "top" { print(name, top(a, b)) }
+        if name == "twice" { print(name, twice(a)) }
+        if name == "shifted" { print(name, shifted(a, k)) }
+        if name == "down" { print(name, down(a, k)) }
+        if name == "masked" { print(name, masked(a, b)) }
+        if name == "to_small" { print(name, to_small(a)) }
+        if name == "to_small_bad" { print(name, to_small_bad(a)) }
+        if name == "wrapped" { print(name, wrapped(a)) }
+        if name == "wrapped_sum" { print(name, wrapped_sum(a, b)) }
+    } except OverflowError as error {
+        print(f"{name}: {error}")
+    }
+}
+
+let most: u64 = 18446744073709551615
+let half: u64 = 9223372036854775808
+let one: u64 = 1
+let k = count("")
+for name in ["gap", "top", "twice", "shifted", "down", "masked", "to_small", "to_small_bad", "wrapped", "wrapped_sum"] {
+    show(name, most, most, k + 4)
+    show(name, one, most, k + 63)
+    show(name, half, one, k + 1)
+    show(name, most, half, k)
+}

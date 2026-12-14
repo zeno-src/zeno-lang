@@ -1,0 +1,729 @@
+const nine = 9
+const steps: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+var limit = 5
+limit = limit * 50
+
+class Both {
+    low: u8 = 0
+    high: u8 = 0
+}
+
+function twice(n: u8) -> int {
+    return n * 2
+}
+
+function mul32(a: u32, b: u32) -> int raises OverflowError {
+    return a * b
+}
+
+function mul16x5(a: u16) -> int raises OverflowError {
+    return a * a * a * a * a
+}
+
+function shift_up(a: u32, k: int) -> int raises OverflowError {
+    return a << k
+}
+
+function shift_name(k: int) -> int raises ValueError {
+    return 1 << k
+}
+
+function sum8(a: u8, b: u8) -> u8 raises OverflowError {
+    return u8(a + b)
+}
+
+function mask9(a: int) -> u8 raises OverflowError {
+    return u8(a & 511)
+}
+
+function mask_neg(a: int) -> u8 raises OverflowError {
+    return u8(a & -1)
+}
+
+function shr23(a: u32) -> u8 raises OverflowError {
+    return u8(a >> 23)
+}
+
+function shr_neg(a: int) -> u8 raises OverflowError {
+    return u8(a >> 60)
+}
+
+function mod_neg(a: int) -> u8 raises OverflowError {
+    return u8(a % (0 - 8))
+}
+
+function mod_var(a: int, m: int) -> u8 raises OverflowError {
+    return u8(a % m)
+}
+
+function mod_zero(a: int, m: u8) -> int raises ZeroDivisionError {
+    return a % m
+}
+
+function div_zero(a: int, m: u8) -> int raises ZeroDivisionError {
+    return a // m
+}
+
+function i8_mask(a: int) -> i8 raises OverflowError {
+    return i8(a & 255)
+}
+
+function i16_sum(a: i16, b: i16) -> i16 raises OverflowError {
+    return i16(a - b)
+}
+
+function wrap_sum(a: int, b: int) -> u32 raises OverflowError {
+    return u32(u32.wrap(a) + u32.wrap(b))
+}
+
+function u8_chain(a: u8) -> int raises OverflowError {
+    return a * 256 * 256 * 256 * 256 * 256 * 256 * 256 * 256
+}
+
+function u64_add(a: u64) -> u64 raises OverflowError {
+    return a + 1
+}
+
+function u64_mul(a: u64, b: u64) -> u64 raises OverflowError {
+    return a * b
+}
+
+function u64_to_int(a: u64) -> int raises OverflowError {
+    return int(a)
+}
+
+function neg_min(a: int) -> int raises OverflowError {
+    return 0 - a - 2
+}
+
+function fixed_mask(i: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    return xs[i & 15]
+}
+
+function fixed_mod(i: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    return xs[i % nine]
+}
+
+function fixed_modneg(i: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    return xs[i % (0 - 8)]
+}
+
+function fixed_u8(i: u8) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    return xs[i]
+}
+
+function fixed_shr(i: u8) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    return xs[i >> 4]
+}
+
+function table_at(i: int) -> int raises IndexError {
+    return steps[i & 31]
+}
+
+function table_u8(i: u8) -> int raises IndexError {
+    return steps[i >> 3]
+}
+
+function for_plus(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var sum = 0
+    for i in range(0, n) {
+        sum += xs[i + 1]
+    }
+    return sum
+}
+
+function for_past(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var sum = 0
+    for i in range(0, n) {
+        sum += xs[i]
+    }
+    return sum
+}
+
+function for_below(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var sum = 0
+    for i in range(n, 8) {
+        sum += xs[i]
+    }
+    return sum
+}
+
+function for_nine(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var sum = n
+    for i in range(0, nine) {
+        if i >= n {
+            sum += xs[i]
+        }
+    }
+    return sum
+}
+
+function for_table(n: int) -> int raises IndexError {
+    var sum = 0
+    for i in range(0, 17) {
+        if i >= n {
+            sum += steps[i]
+        }
+    }
+    return sum
+}
+
+function for_len_pop(n: int) -> int raises IndexError {
+    var xs = [1, 2, 3, 4, 5, 6, 7, 8]
+    var sum = 0
+    for i in range(0, len(xs)) {
+        if i == n {
+            let gone = xs.pop()
+            sum += gone
+        }
+        sum += xs[i]
+    }
+    return sum
+}
+
+function for_len_other(n: int) -> int raises IndexError {
+    let xs = [1, 2, 3, 4, 5, 6, 7, 8]
+    var ys = [1, 2, 3, 4, 5, 6, 7, 8]
+    if n > 0 {
+        ys = [1, 2]
+    }
+    var sum = 0
+    for i in range(0, len(xs)) {
+        sum += ys[i]
+    }
+    return sum
+}
+
+function for_var_bound(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var top = 8
+    top = top + n
+    var sum = 0
+    for i in range(0, top) {
+        sum += xs[i]
+    }
+    return sum
+}
+
+function for_sum8(n: int) -> u8 raises OverflowError {
+    var sum: u8 = 0
+    for i in range(0, n) {
+        sum = u8(sum + 1)
+    }
+    return sum
+}
+
+function for_plus8(n: int) -> u8 raises OverflowError {
+    var sum: u8 = 0
+    for i in range(0, n) {
+        sum += 1
+    }
+    return sum
+}
+
+function for_mul(n: int) -> int raises OverflowError {
+    var sum = 1
+    for i in range(0, 8) {
+        sum = sum * (i + n)
+    }
+    return sum
+}
+
+function while_at(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var i = 0
+    var sum = 0
+    while i <= n {
+        sum += xs[i]
+        i += 1
+    }
+    return sum
+}
+
+function if_then_moved(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    var i = n
+    if i < 8 and i >= 0 {
+        i = i + 5
+        return xs[i]
+    }
+    return 0
+}
+
+function if_below(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    if n < 8 {
+        return xs[n]
+    }
+    return 0
+}
+
+function if_or(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    if n < 8 or n == 11 {
+        return xs[n & 15]
+    }
+    return 0
+}
+
+function item_sum(n: u8) -> u8 raises OverflowError {
+    let xs: list[u8] = [n, n]
+    return u8(xs[0] + xs[1])
+}
+
+function field_sum(n: u8) -> u8 raises OverflowError {
+    let both = Both(low=n, high=n)
+    return u8(both.low + both.high)
+}
+
+function top_var(n: int) -> u8 raises OverflowError {
+    return u8(n + limit)
+}
+
+function call_twice(n: u8) -> u16 raises OverflowError {
+    return u16(twice(n) * twice(n))
+}
+
+function float_in(x: float) -> u8 raises OverflowError {
+    return u8(int(x) & 1023)
+}
+
+function wrap_then(a: int) -> u8 raises OverflowError {
+    return u8(u16.wrap(a))
+}
+
+function not_u32(a: u32) -> u8 raises OverflowError {
+    return u8(~a & 4095)
+}
+
+function xor(a: u8, b: u16) -> u8 raises OverflowError {
+    return u8(a ^ b)
+}
+
+function or_(a: u8, b: int) -> u8 raises OverflowError {
+    return u8(a | b)
+}
+
+function sub8(a: u8, b: u8) -> u8 raises OverflowError {
+    return u8(a - b)
+}
+
+function neg8(a: u8) -> u8 raises OverflowError {
+    return u8(0 - a)
+}
+
+function mul_i32(a: i32, b: i32) -> i32 raises OverflowError {
+    return i32(a * b)
+}
+
+function div_neg(a: i8) -> i8 raises OverflowError {
+    return i8(a // (0 - 1))
+}
+
+function wrap_mul(a: u32, b: u32) -> u32 raises OverflowError {
+    return u32.wrap(a * b)
+}
+
+function wrap_shift(a: u32) -> u32 raises OverflowError {
+    return u32.wrap(a << 40)
+}
+
+function wrap_mul3(a: u32) -> u32 raises OverflowError {
+    return u32.wrap(a * 3 * a)
+}
+
+function wrap_index(a: u32) -> u32 raises IndexError {
+    let xs: list[u32, 4] = [1, 2, 3, 4]
+    return u32.wrap(xs[a & 7] + a)
+}
+
+function wrap_div(a: u32, b: u32) -> u32 raises ZeroDivisionError {
+    return u32.wrap(a // (b & 3))
+}
+
+function slice_end(n: int) -> int raises IndexError {
+    let xs: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    return len(xs.slice(n & 7, (n & 7) + 4))
+}
+
+try {
+    print(f"mul32 good {mul32(3, 4)}")
+    print(f"mul32 bad {mul32(4000000000, 4000000000)}")
+} except OverflowError as error {
+    print(f"mul32: {error}")
+}
+try {
+    print(f"mul16x5 good {mul16x5(3)}")
+    print(f"mul16x5 bad {mul16x5(65535)}")
+} except OverflowError as error {
+    print(f"mul16x5: {error}")
+}
+try {
+    print(f"shift_up good {shift_up(1, 3)}")
+    print(f"shift_up bad {shift_up(4000000000, 40)}")
+} except OverflowError as error {
+    print(f"shift_up: {error}")
+}
+try {
+    print(f"shift_name good {shift_name(3)}")
+    print(f"shift_name bad {shift_name(70)}")
+} except ValueError as error {
+    print(f"shift_name: {error}")
+}
+try {
+    print(f"sum8 good {sum8(1, 2)}")
+    print(f"sum8 bad {sum8(200, 100)}")
+} except OverflowError as error {
+    print(f"sum8: {error}")
+}
+try {
+    print(f"mask9 good {mask9(3)}")
+    print(f"mask9 bad {mask9(300)}")
+} except OverflowError as error {
+    print(f"mask9: {error}")
+}
+try {
+    print(f"mask_neg good {mask_neg(3)}")
+    print(f"mask_neg bad {mask_neg(300)}")
+} except OverflowError as error {
+    print(f"mask_neg: {error}")
+}
+try {
+    print(f"shr23 good {shr23(5)}")
+    print(f"shr23 bad {shr23(4000000000)}")
+} except OverflowError as error {
+    print(f"shr23: {error}")
+}
+try {
+    print(f"shr_neg good {shr_neg(5)}")
+    print(f"shr_neg bad {shr_neg(0 - 5)}")
+} except OverflowError as error {
+    print(f"shr_neg: {error}")
+}
+try {
+    print(f"mod_neg good {mod_neg(8)}")
+    print(f"mod_neg bad {mod_neg(5)}")
+} except OverflowError as error {
+    print(f"mod_neg: {error}")
+}
+try {
+    print(f"mod_var good {mod_var(5, 8)}")
+    print(f"mod_var bad {mod_var(300, 1000)}")
+} except OverflowError as error {
+    print(f"mod_var: {error}")
+}
+try {
+    print(f"mod_zero good {mod_zero(5, 8)}")
+    print(f"mod_zero bad {mod_zero(5, 0)}")
+} except ZeroDivisionError as error {
+    print(f"mod_zero: {error}")
+}
+try {
+    print(f"div_zero good {div_zero(5, 8)}")
+    print(f"div_zero bad {div_zero(5, 0)}")
+} except ZeroDivisionError as error {
+    print(f"div_zero: {error}")
+}
+try {
+    print(f"i8_mask good {i8_mask(3)}")
+    print(f"i8_mask bad {i8_mask(200)}")
+} except OverflowError as error {
+    print(f"i8_mask: {error}")
+}
+try {
+    print(f"i16_sum good {i16_sum(3, 4)}")
+    print(f"i16_sum bad {i16_sum(30000, -30000)}")
+} except OverflowError as error {
+    print(f"i16_sum: {error}")
+}
+try {
+    print(f"wrap_sum good {wrap_sum(3, 4)}")
+    print(f"wrap_sum bad {wrap_sum(4000000000, 4000000000)}")
+} except OverflowError as error {
+    print(f"wrap_sum: {error}")
+}
+try {
+    print(f"u8_chain good {u8_chain(0)}")
+    print(f"u8_chain bad {u8_chain(255)}")
+} except OverflowError as error {
+    print(f"u8_chain: {error}")
+}
+try {
+    print(f"u64_add good {u64_add(5)}")
+    print(f"u64_add bad {u64_add(18446744073709551615)}")
+} except OverflowError as error {
+    print(f"u64_add: {error}")
+}
+try {
+    print(f"u64_mul good {u64_mul(5, 6)}")
+    print(f"u64_mul bad {u64_mul(4294967296, 4294967296)}")
+} except OverflowError as error {
+    print(f"u64_mul: {error}")
+}
+try {
+    print(f"u64_to_int good {u64_to_int(5)}")
+    print(f"u64_to_int bad {u64_to_int(18446744073709551615)}")
+} except OverflowError as error {
+    print(f"u64_to_int: {error}")
+}
+try {
+    print(f"neg_min good {neg_min(5)}")
+    print(f"neg_min bad {neg_min(9223372036854775807)}")
+} except OverflowError as error {
+    print(f"neg_min: {error}")
+}
+try {
+    print(f"fixed_mask good {fixed_mask(3)}")
+    print(f"fixed_mask bad {fixed_mask(9)}")
+} except IndexError as error {
+    print(f"fixed_mask: {error}")
+}
+try {
+    print(f"fixed_mod good {fixed_mod(3)}")
+    print(f"fixed_mod bad {fixed_mod(8)}")
+} except IndexError as error {
+    print(f"fixed_mod: {error}")
+}
+try {
+    print(f"fixed_modneg good {fixed_modneg(8)}")
+    print(f"fixed_modneg bad {fixed_modneg(5)}")
+} except IndexError as error {
+    print(f"fixed_modneg: {error}")
+}
+try {
+    print(f"fixed_u8 good {fixed_u8(3)}")
+    print(f"fixed_u8 bad {fixed_u8(8)}")
+} except IndexError as error {
+    print(f"fixed_u8: {error}")
+}
+try {
+    print(f"fixed_shr good {fixed_shr(3)}")
+    print(f"fixed_shr bad {fixed_shr(128)}")
+} except IndexError as error {
+    print(f"fixed_shr: {error}")
+}
+try {
+    print(f"table_at good {table_at(3)}")
+    print(f"table_at bad {table_at(16)}")
+} except IndexError as error {
+    print(f"table_at: {error}")
+}
+try {
+    print(f"table_u8 good {table_u8(3)}")
+    print(f"table_u8 bad {table_u8(128)}")
+} except IndexError as error {
+    print(f"table_u8: {error}")
+}
+try {
+    print(f"for_plus good {for_plus(7)}")
+    print(f"for_plus bad {for_plus(8)}")
+} except IndexError as error {
+    print(f"for_plus: {error}")
+}
+try {
+    print(f"for_past good {for_past(8)}")
+    print(f"for_past bad {for_past(9)}")
+} except IndexError as error {
+    print(f"for_past: {error}")
+}
+try {
+    print(f"for_below good {for_below(0)}")
+    print(f"for_below bad {for_below(0 - 1)}")
+} except IndexError as error {
+    print(f"for_below: {error}")
+}
+try {
+    print(f"for_nine good {for_nine(9)}")
+    print(f"for_nine bad {for_nine(8)}")
+} except IndexError as error {
+    print(f"for_nine: {error}")
+}
+try {
+    print(f"for_table good {for_table(17)}")
+    print(f"for_table bad {for_table(16)}")
+} except IndexError as error {
+    print(f"for_table: {error}")
+}
+try {
+    print(f"for_len_pop good {for_len_pop(99)}")
+    print(f"for_len_pop bad {for_len_pop(2)}")
+} except IndexError as error {
+    print(f"for_len_pop: {error}")
+}
+try {
+    print(f"for_len_other good {for_len_other(0)}")
+    print(f"for_len_other bad {for_len_other(1)}")
+} except IndexError as error {
+    print(f"for_len_other: {error}")
+}
+try {
+    print(f"for_var_bound good {for_var_bound(0)}")
+    print(f"for_var_bound bad {for_var_bound(1)}")
+} except IndexError as error {
+    print(f"for_var_bound: {error}")
+}
+try {
+    print(f"for_sum8 good {for_sum8(255)}")
+    print(f"for_sum8 bad {for_sum8(256)}")
+} except OverflowError as error {
+    print(f"for_sum8: {error}")
+}
+try {
+    print(f"for_plus8 good {for_plus8(255)}")
+    print(f"for_plus8 bad {for_plus8(256)}")
+} except OverflowError as error {
+    print(f"for_plus8: {error}")
+}
+try {
+    print(f"for_mul good {for_mul(1)}")
+    print(f"for_mul bad {for_mul(1000)}")
+} except OverflowError as error {
+    print(f"for_mul: {error}")
+}
+try {
+    print(f"while_at good {while_at(7)}")
+    print(f"while_at bad {while_at(8)}")
+} except IndexError as error {
+    print(f"while_at: {error}")
+}
+try {
+    print(f"if_then_moved good {if_then_moved(1)}")
+    print(f"if_then_moved bad {if_then_moved(4)}")
+} except IndexError as error {
+    print(f"if_then_moved: {error}")
+}
+try {
+    print(f"if_below good {if_below(1)}")
+    print(f"if_below bad {if_below(0 - 3)}")
+} except IndexError as error {
+    print(f"if_below: {error}")
+}
+try {
+    print(f"if_or good {if_or(1)}")
+    print(f"if_or bad {if_or(11)}")
+} except IndexError as error {
+    print(f"if_or: {error}")
+}
+try {
+    print(f"item_sum good {item_sum(100)}")
+    print(f"item_sum bad {item_sum(200)}")
+} except OverflowError as error {
+    print(f"item_sum: {error}")
+}
+try {
+    print(f"field_sum good {field_sum(100)}")
+    print(f"field_sum bad {field_sum(200)}")
+} except OverflowError as error {
+    print(f"field_sum: {error}")
+}
+try {
+    print(f"top_var good {top_var(5)}")
+    print(f"top_var bad {top_var(6)}")
+} except OverflowError as error {
+    print(f"top_var: {error}")
+}
+try {
+    print(f"call_twice good {call_twice(100)}")
+    print(f"call_twice bad {call_twice(200)}")
+} except OverflowError as error {
+    print(f"call_twice: {error}")
+}
+try {
+    print(f"float_in good {float_in(5.0)}")
+    print(f"float_in bad {float_in(300.7)}")
+} except OverflowError as error {
+    print(f"float_in: {error}")
+}
+try {
+    print(f"wrap_then good {wrap_then(65536 + 7)}")
+    print(f"wrap_then bad {wrap_then(65536 + 300)}")
+} except OverflowError as error {
+    print(f"wrap_then: {error}")
+}
+try {
+    print(f"not_u32 good {not_u32(4294967295)}")
+    print(f"not_u32 bad {not_u32(0)}")
+} except OverflowError as error {
+    print(f"not_u32: {error}")
+}
+try {
+    print(f"xor good {xor(3, 5)}")
+    print(f"xor bad {xor(3, 4096)}")
+} except OverflowError as error {
+    print(f"xor: {error}")
+}
+try {
+    print(f"or_ good {or_(3, 5)}")
+    print(f"or_ bad {or_(3, 4096)}")
+} except OverflowError as error {
+    print(f"or_: {error}")
+}
+try {
+    print(f"sub8 good {sub8(5, 3)}")
+    print(f"sub8 bad {sub8(3, 5)}")
+} except OverflowError as error {
+    print(f"sub8: {error}")
+}
+try {
+    print(f"neg8 good {neg8(0)}")
+    print(f"neg8 bad {neg8(3)}")
+} except OverflowError as error {
+    print(f"neg8: {error}")
+}
+try {
+    print(f"mul_i32 good {mul_i32(5, 3)}")
+    print(f"mul_i32 bad {mul_i32(-65536, -32768)}")
+} except OverflowError as error {
+    print(f"mul_i32: {error}")
+}
+try {
+    print(f"div_neg good {div_neg(5)}")
+    print(f"div_neg bad {div_neg(-128)}")
+} except OverflowError as error {
+    print(f"div_neg: {error}")
+}
+try {
+    print(f"wrap_mul good {wrap_mul(65536, 65537)}")
+    print(f"wrap_mul bad {wrap_mul(4000000000, 4000000000)}")
+} except OverflowError as error {
+    print(f"wrap_mul: {error}")
+}
+try {
+    print(f"wrap_shift good {wrap_shift(5)}")
+    print(f"wrap_shift bad {wrap_shift(4000000000)}")
+} except OverflowError as error {
+    print(f"wrap_shift: {error}")
+}
+try {
+    print(f"wrap_mul3 good {wrap_mul3(65536)}")
+    print(f"wrap_mul3 bad {wrap_mul3(4000000000)}")
+} except OverflowError as error {
+    print(f"wrap_mul3: {error}")
+}
+try {
+    print(f"wrap_index good {wrap_index(2)}")
+    print(f"wrap_index bad {wrap_index(5)}")
+} except IndexError as error {
+    print(f"wrap_index: {error}")
+}
+try {
+    print(f"wrap_div good {wrap_div(9, 2)}")
+    print(f"wrap_div bad {wrap_div(9, 4)}")
+} except ZeroDivisionError as error {
+    print(f"wrap_div: {error}")
+}
+try {
+    print(f"slice_end good {slice_end(2)}")
+    print(f"slice_end bad {slice_end(6)}")
+} except IndexError as error {
+    print(f"slice_end: {error}")
+}

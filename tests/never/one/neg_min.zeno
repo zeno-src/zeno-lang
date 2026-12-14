@@ -1,0 +1,20 @@
+const nine = 9
+const steps: table[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+var limit = 5
+limit = limit * 50
+
+class Both {
+    low: u8 = 0
+    high: u8 = 0
+}
+
+function twice(n: u8) -> int {
+    return n * 2
+}
+
+function neg_min(a: int) -> int {
+    return 0 - a - 2
+}
+
+print(neg_min(5))
+print(neg_min(9223372036854775807))

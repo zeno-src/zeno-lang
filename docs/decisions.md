@@ -28041,8 +28041,11 @@ same, after, in microseconds for 4,096 bytes:
 | 0.45, and 32 bits inside `.wrap( )` (106.4) | 11,146 | 2,893 | 18,848 |
 | 0.44 and 0.45, minimal | 12,062 | 3,548 | 15,388 |
 
-A checked SHA-256 is now quicker than the minimal build, which has no
-checks but works in 64 bits; what is left between it and C is the
+A checked build is now quicker than the minimal one because minimal
+is built for size (`-Os`) and checked for speed (`-O2`): the same
+minimal C at `-O2` takes 11,383 us for the SHA-256 and 2,876 for the
+CRC-32, in 1,416 bytes more flash (`--minimal --fast` is there for
+speed). What is left between a checked SHA-256 and C is the
 representation: the eight words and every name are 64-bit ints, two
 registers each on a 32-bit chip (a row since 95). The CRC-32's
 checks left are of each byte's index into a `list[u8]` whose length
@@ -28082,6 +28085,14 @@ be able to fire there is kept for good.
   `u8.wrap( )` of one: the number;
 - `xs[i]` of a list of a fixed length or a table, at one of its
   positions, read or given a value: C's own `[ ]`.
+
+In C a side made of written numbers only is made an `int64_t` before
+C's own operator takes it: C reads `65536` as an `int` of 32 bits, so
+`65536 * 65536 + (k & 1)` left unchecked gave 1, and a `>>` of a
+written number by a count of 32 to 63 would shift an `int` by more than
+its bits, which C leaves undefined (found in the review; LLVM was
+right). `--fast`, which has had C's own operators
+since 23.6, had the same old slip, mended with it.
 
 A check that could fire is there, with its message and its place. Not
 left out yet (rows): `x += k`, which is checked as a statement; `//`
@@ -28148,6 +28159,10 @@ was.
   less, as an argument that cannot fail is no longer worked out first
   (C's order of arguments, 105.6).
 - `tools/same.py --never` against 0.44: 8,385 builds, all the same.
+- `cargo test`: the review's programs and the 62 checks in
+  `tests/never`, each in C and LLVM, ordinary and firmware, against the
+  interpreter, with and without traps, and C built with gcc's warnings
+  of an `int` that overflows or a shift by too much as errors.
 - Flash of every example on both QEMU boards: 109 builds, 68 the same,
   36 smaller (`modbus_tcp` by 3,392 bytes, `page` by 3,224, `scpi` by
   2,656, `image` by 2,352), 5 larger by 8 to 64 bytes where gcc now puts
@@ -28161,5 +28176,4 @@ was.
   (`for i in range(len(xs))`).
 - A u32 kept in 32 bits in C and LLVM (the representation: the rest
   between a checked SHA-256 and C).
-- `--minimal` on 32 bits inside `.wrap( )`.
 - The trap word as a run of the gate of its own.

@@ -1,0 +1,77 @@
+function count(text: str) -> int {
+    var n = 0
+    for letter in text {
+        n += 1
+    }
+    return n
+}
+
+function small[T](x: T, n: u8) -> u8 raises OverflowError {
+    let kept = x
+    return u8(n + n)
+}
+
+function sum_of[T](xs: list[T], shift: int) -> int raises OverflowError {
+    var sum = 0
+    for x in xs {
+        sum = sum + (x << shift)
+    }
+    return sum
+}
+
+function last_of[T](xs: list[T], at: T) -> T raises IndexError {
+    return xs[at]
+}
+
+class Ring {
+    items: list[int, 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    mask: u8 = 7
+
+    function at(self, i: int) -> int raises IndexError {
+        return self.items[i & self.mask]
+    }
+
+    function sum(self, n: int) -> int raises IndexError {
+        var total = 0
+        for i in range(0, 8) {
+            if i < n {
+                total += self.items[i] + self.items[i + n]
+            }
+        }
+        return total
+    }
+}
+
+function show(which: int, a: int) {
+    try {
+        if which == 0 { print(small("text", u8(a & 255)), small(1.5, u8(a & 127))) }
+        if which == 1 {
+            let bytes: list[u8] = [255, 255, u8(a & 255)]
+            let ints: list[int] = [9223372036854775807, a]
+            print(sum_of(bytes, 20))
+            print(sum_of(ints, a & 1))
+        }
+        if which == 2 {
+            let bytes: list[u8] = [3, 2, 1, 0]
+            print(last_of(bytes, u8(a & 7)))
+        }
+        if which == 3 {
+            let ring = Ring()
+            print(ring.at(a), ring.sum(a & 3))
+            ring.mask = 15
+            print(ring.at(a))
+            print(ring.sum(a & 7))
+        }
+    } except OverflowError as error {
+        print(f"{which}: {error}")
+    } except IndexError as error {
+        print(f"{which}: {error}")
+    }
+}
+
+let k = count("")
+for which in range(0, 4) {
+    for a in [0, 1, 3, 4, 5, 127, 128, 255, 12] {
+        show(which, a + k)
+    }
+}

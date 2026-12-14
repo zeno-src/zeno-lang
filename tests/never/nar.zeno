@@ -1,0 +1,82 @@
+function count(text: str) -> int {
+    var n = 0
+    for letter in text {
+        n += 1
+    }
+    return n
+}
+
+function s1(a: u32, d: u8) -> u32 {
+    return u32.wrap(a >> (d & 63))
+}
+
+function s2(a: u32, b: u32) -> u32 {
+    return u32.wrap((a >> 32) + b)
+}
+
+function s3(a: u32, b: u32) -> u32 {
+    return u32.wrap((a >> 33) ^ (b >> 63) ^ (a >> 31))
+}
+
+function s4(a: u32, d: u8) -> u32 {
+    return u32.wrap((u32.wrap(a + a) >> (d & 63)) + 1)
+}
+
+function s5(a: u32, d: u8) -> u16 {
+    return u16.wrap((a >> (d & 63)) + (a >> 40))
+}
+
+function s6(a: u32, n: int) -> u32 {
+    return u32.wrap((n >> 4) + a)
+}
+
+function s7(a: u32, n: int) -> u32 {
+    return u32.wrap(((n & a) ^ (n | a) ^ ~n) + (a & n))
+}
+
+function s8(a: u32, s: i32) -> u32 {
+    return u32.wrap((s >> 3) + (s * 5) + a - s)
+}
+
+function s9(a: u32, s: i32) -> i32 {
+    return i32.wrap((a >> 1) + s + (a << 3))
+}
+
+function s10(a: u32, s: i16) -> i8 {
+    return i8.wrap(a * 3 + s)
+}
+
+function s11(a: u32, d: u8) -> u32 {
+    return u32.wrap(a << (d & 31))
+}
+
+function s12(a: u32, b: u32) -> u32 {
+    return u32.wrap(-a + -b - (-a * 3))
+}
+
+function s13(a: u32, b: u32) -> u32 {
+    return u32.wrap(u8.wrap(a) + i8.wrap(b) + u16.wrap(a + b) + i16.wrap(a - b))
+}
+
+function s14(a: u32, e: i8) -> u32 {
+    return u32.wrap((e >> 2) + (a >> 2) + (e << 3))
+}
+
+let k = count("")
+let marks: list[u32] = [0, 1, 2147483648, 4294967295, 305419896, 65535, 65536]
+var line = ""
+for a in marks {
+    for d in [0, 1, 31, 32, 33, 63] {
+        let dd = u8(d + k)
+        print(a, d, s1(a, dd), s2(a, a), s3(a, a), s4(a, dd), s5(a, dd), s11(a, dd))
+    }
+    for n in [0, -1, 5, -9223372036854775807, 9223372036854775807, 4294967296, -4294967297] {
+        print(a, n, s6(a, n + k), s7(a, n + k))
+    }
+    for s in [0, -1, 7, -2147483648, 2147483647] {
+        let ss = i32(s + k)
+        let s16 = i16.wrap(s + k)
+        let s8v = i8.wrap((s >> 3) + k)
+        print(a, s, s8(a, ss), s9(a, ss), s10(a, s16), s12(a, u32.wrap(s)), s13(a, u32.wrap(s)), s14(a, s8v))
+    }
+}

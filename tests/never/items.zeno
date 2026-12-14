@@ -1,0 +1,106 @@
+const small: table[u8] = [255, 254, 253, 252]
+const mid: table[u16] = [65535, 65534, 65533, 65532]
+const low: table[i8] = [-128, 127, -1, 5]
+
+packed class Word high first {
+    top: u16
+    bottom: u16
+}
+
+class Plain {
+    a: u8 = 255
+    b: u16 = 65535
+    c: i16 = -32768
+    d: u32 = 4294967295
+    e: i32 = -2147483648
+}
+
+function count(text: str) -> int {
+    var n = 0
+    for letter in text {
+        n += 1
+    }
+    return n
+}
+
+function of_list(xs: list[u8], ys: list[u16], zs: list[i16], k: int) -> int {
+    let p = xs[k] * xs[k + 1] * xs[k] * xs[k + 1]
+    let q = ys[k] * ys[k + 1]
+    let r = (xs[k] << 24) | (xs[k + 1] << 16)
+    let s = (ys[k] << 16) + (ys[k] << 20)
+    let t = zs[k] * zs[k] * zs[k] - zs[k + 1] * 70000
+    let u = xs[k] + ys[k] * 65536
+    print(p, q, r, s, t, u)
+    return p + q
+}
+
+function of_fixed(xs: list[u8, 4], ys: list[u16, 4], zs: list[i32, 4], k: int) -> int {
+    var sum = 0
+    for i in range(0, 3) {
+        let p = xs[i] * xs[i + 1] * xs[i] * xs[i + 1]
+        let q = ys[i] * ys[i + 1]
+        let r = (xs[i] << 24) | (xs[i + 1] << 16)
+        let t = zs[i] * zs[i + 1] - zs[i] * 3
+        let w = zs[i] - zs[i + 1] + (zs[i] << 8)
+        print(i, p, q, r, t, w)
+        sum = sum + (p & 255) + i * 3000000 * 1000
+    }
+    return sum
+}
+
+function of_table(k: int) -> int {
+    var sum = 0
+    for i in range(0, 3) {
+        let p = small[i] * small[i + 1] * small[i] * small[i + 1]
+        let q = mid[i] * mid[i + 1]
+        let r = (small[i] << 24) | (mid[i + 1] << 16)
+        let t = low[i] * low[i + 1] * 70000 * 70000
+        print(i, p, q, r, t)
+        sum = sum + (q & 255)
+    }
+    for at, x in small {
+        let v = x * x * x * x + at * 2147483647
+        let w = (x << 24) + (at << 30)
+        print(at, v, w)
+    }
+    return sum
+}
+
+function of_fields(word: Word, plain: Plain) -> int {
+    let p = word.top * word.bottom
+    let q = (word.top << 16) | word.bottom
+    let r = plain.a * plain.b * plain.b
+    let s = plain.c * plain.c * plain.c
+    let t = plain.d * plain.a + plain.e * plain.b
+    let u = plain.e - plain.d - plain.d
+    let v = (plain.a << 24) + (plain.b << 16) + (plain.b << 17)
+    print(p, q, r, s, t, u, v)
+    return p
+}
+
+function sized(a: u8, b: u16, c: i16, d: i32, e: i8) -> int {
+    let p = a * a * a * a
+    let q = b * b
+    let r = (a << 24) + (b << 16)
+    let s = c * c * c
+    let t = d - 1 - e * 100
+    let u = d * 2 + c * 65536
+    let w = -d
+    let x = e << 30
+    let y = u8(a & 255) * u16(b & 65535) * 5
+    print(p, q, r, s, t, u, w, x, y)
+    return p
+}
+
+let k = count("")
+let xs: list[u8] = [255, 255, 254]
+let ys: list[u16] = [65535, 65535, 3]
+let zs: list[i16] = [-32768, 32767, 3]
+print(of_list(xs, ys, zs, k))
+let fx: list[u8, 4] = [255, 255, 254, 253]
+let fy: list[u16, 4] = [65535, 65535, 65534, 3]
+let fz: list[i32, 4] = [-2147483648, 2147483647, -2147483648, 7]
+print(of_fixed(fx, fy, fz, k))
+print(of_table(k))
+print(of_fields(Word(top=65535, bottom=65535), Plain()))
+print(sized(255, 65535, -32768, -2147483648, -128))
