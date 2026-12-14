@@ -123,7 +123,9 @@ A part imports the built-in part of its own module, a module that
 comes with Zeno and has no part in Zeno (`tasks` imports `time`), or
 a part that is all written in Zeno and listed before it in
 `library.rs`: `keep` imports `hash`. A program that imports `keep`
-gets the functions of `hash` that `keep` reaches, and no more.
+gets the functions of `hash` that `keep` reaches, and no more. A part
+never reaches a file of the program: a program's own `hash.zeno` is
+not the `hash` of `keep`.
 
 ## Only what you use
 

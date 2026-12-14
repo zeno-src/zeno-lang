@@ -307,7 +307,9 @@ impl Loader<'_> {
                 continue;
             };
             let module = module.join(".");
-            if builtins::comes_with_zeno(&module) && !self.own_module(package, &module) {
+            // A part never reaches a file of the program: its `import
+            // hash` is the `hash` that comes with Zeno.
+            if builtins::comes_with_zeno(&module) && (is_part || !self.own_module(package, &module)) {
                 // A module that comes with Zeno may have a part that is
                 // written in Zeno. It is wanted if this file spells one
                 // of the names of that part. A part imports the built-in
@@ -523,28 +525,36 @@ impl Loader<'_> {
         // one adds it to what is wanted, and the other is listed before
         // it. In the joined program they come in the list's order.
         for part in library::PARTS.iter().rev() {
-            let Some((_, first)) = wanted.iter().find(|(_, import)| import.module == part.module) else { continue };
-            let first = first.clone();
+            let Some((asker, first)) = wanted.iter().find(|(_, import)| import.module == part.module) else { continue };
+            // A part another part asks for is asked for by the line of
+            // the program that asked for that one.
+            let user = self.parts.get(asker).map(|&span| (span, library::PARTS.iter().find(|part| self.numbers.get(part.module) == Some(asker))));
+            let span = user.map_or(first.span, |(span, _)| span);
             if self.files.len() >= MOST_FILES {
-                self.errors.push(Error::new(format!("a program can have {MOST_FILES} files, and this would be one more"), first.span));
+                self.errors.push(Error::new(format!("a program can have {MOST_FILES} files, and this would be one more"), span));
                 continue;
             }
             if let Some(&own) = self.numbers.get(part.module) {
                 // The program has a file of this name (`own_module`), and a
                 // package of it asks for the one that comes with Zeno. Both
                 // would be the module `order` of one program (decision 90.4).
+                // So it is when a part that this line asks for uses it.
                 let (module, own) = (part.module, &self.files[own].path);
+                let who = match user {
+                    Some((_, Some(asking))) => format!("which `{}` uses", asking.module),
+                    _ => "which this line of a package imports".to_string(),
+                };
                 self.errors.push(Error::new(
                     format!(
                         "two modules would both be `{module}` of this program: the file `{own}`, and the `{module}` \
-                         that comes with Zeno, which this line of a package imports. Give `{own}` another name"
+                         that comes with Zeno, {who}. Give `{own}` another name"
                     ),
-                    first.span,
+                    span,
                 ));
                 continue;
             }
             let number = self.files.len();
-            self.parts.insert(number, first.span);
+            self.parts.insert(number, span);
             self.numbers.insert(part.module.to_string(), number);
             self.file(part.module.to_string(), 0, part.path.to_string(), part.source.to_string());
             wanted.append(&mut self.wanted);
@@ -2099,6 +2109,40 @@ mod tests {
         // the numbers they would have without it.
         assert_eq!(loaded.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["test.zeno", "library/math.zeno"]);
         assert!(joined.modules[0].strict);
+    }
+
+    #[test]
+    fn a_part_may_import_a_part_and_never_a_file_of_the_program() {
+        let functions = |source: &str| -> Vec<String> {
+            let joined = load(source).program.expect("the program is joined");
+            let mut names = Vec::new();
+            for statement in &joined.statements {
+                if let crate::ast::StmtKind::Function(function) = &statement.kind {
+                    names.push(function.name.clone());
+                }
+            }
+            names
+        };
+        // `keep` imports `hash`, which comes first, and of it only what
+        // `keep` reaches: no SHA-256.
+        let program = "import keep\nfrom board import storage\nlet m = storage(keep.room(2))\nprint(keep.save(m, [1, 2]))\n";
+        let names = functions(program);
+        assert_eq!(names[0], "hash.crc32", "{names:?}");
+        assert!(names.contains(&"keep.save".to_string()) && !names.iter().any(|name| name.contains("sha256")), "{names:?}");
+        // A file of the program called `hash` is not the `hash` of
+        // `keep`: the program does not import it, and keep's is Zeno's.
+        let own = "==> hash.zeno\nfunction crc32(bytes: list[u8], so_far: u32 = 0) -> u32 { return 7 }\n";
+        assert_eq!(functions(&format!("{program}{own}"))[0], "hash.crc32");
+        assert_eq!(load(&format!("{program}{own}")).files.len(), 3);
+        // A program that imports its own `hash` and `keep` would have two
+        // modules of one name: the line that asked for `keep` is told.
+        let (message, file, line) = mistake(&format!("import hash\n{program}print(hash.crc32([]))\n{own}"));
+        assert_eq!(
+            message,
+            "two modules would both be `hash` of this program: the file `hash.zeno`, and the `hash` that comes with Zeno, \
+             which `keep` uses. Give `hash.zeno` another name"
+        );
+        assert_eq!((file, line), (0, 2));
     }
 
     #[test]

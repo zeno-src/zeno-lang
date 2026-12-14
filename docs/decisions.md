@@ -28565,6 +28565,16 @@ before it. What the program reaches is followed through both, so a
 program that uses `keep` gets `hash.crc32` and none of SHA-256.
 `the_parts_are_what_library_rs_says_they_are` holds the list to it.
 
+A part never reaches a file of the program. A program may have a
+`hash.zeno` of its own (`hash` came later, 68.8): the `hash` of `keep`
+is still the one that comes with Zeno, and the program's file is not
+read unless the program imports it. A program that imports both its
+own `hash` and `keep` would have two modules of one name, and is told
+so at the line that imports `keep`: "two modules would both be `hash`
+of this program: the file `hash.zeno`, and the `hash` that comes with
+Zeno, which `keep` uses. Give `hash.zeno` another name". No program
+that ran before imports `keep`.
+
 ### 109.4 The clock chip
 
 `examples/clock_chip/ds1338.zeno` reads the DS1338 by its data sheet:
