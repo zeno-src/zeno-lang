@@ -13238,8 +13238,11 @@ impl Checker {
                     && self.types.roots_of_f32.contains(&(arguments[0].span.file(), arguments[0].span.line, arguments[0].span.col))
                 {
                     // The root of an f32 is never too big for one (104.3).
+                    // Earlier versions asked for `raises OverflowError`
+                    // here: a firmware function that says it still builds.
                     let at = arguments[0].span;
                     self.types.f32_roots.insert((at.file(), at.line, at.col));
+                    self.cut_ints += 1;
                 } else if matches!(first, Ty::Float) || first.is_loose() {
                     // A float too big for 32 bits.
                     self.can_raise("OverflowError", span);
@@ -21804,8 +21807,9 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         // versions asked, still builds, through the check after the
         // rewrite too. A number written alone stays "nothing raises".
         let sum = "const HALF = 0.5\nfunction e() -> f32 raises OverflowError {\n    return f32(HALF + 0.25)\n}\nprint(e())\n";
+        let root = "import math\nfunction r(x: f32) -> f32 raises OverflowError {\n    return f32(math.sqrt(x))\n}\nprint(r(4.0))\n";
         let named = "const KIND = 7\nfunction k() -> u64 raises OverflowError {\n    return u64(KIND)\n}\nprint(k())\n";
-        for source in [sum, named] {
+        for source in [sum, named, root] {
             let program = parser::parse(lexer::lex(source).unwrap()).unwrap();
             let rules = super::Rules { strict: true, one_owner: false, firmware: true };
             let (_, errors, _) = super::checked(program, rules);

@@ -28455,7 +28455,8 @@ fixed length, as it does inside a table (107.3). It does now.
   worked out (104.4), so a firmware function that says it for them is
   not refused as "nothing in it raises one itself": it built for a
   board before, and builds now, as an `int( )` of a u64 cut below the
-  largest int does (72.1). The number stays the number: nothing is
+  largest int does (72.1). So does `f32( )` of the root of an f32
+  (104.3), which stays `sqrtf`. The number stays the number: nothing is
   checked or raised as it runs. Only `f32( )`, `u64( )` of a number
   written alone stays "nothing raises", as on main. The check after the
   rewrite, which meets a written number there, is told where they were.

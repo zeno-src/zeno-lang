@@ -2732,9 +2732,10 @@ mod tests {
                      try {\n    print(h(3.0), k())\n    print(w(), m())\n} except OverflowError as error {\n    print(\"caught\", error)\n}\n";
         let sum = "const HALF = 0.5\nfunction e() -> f32 raises OverflowError {\n    return f32(HALF + 0.25)\n}\n\
                    try {\n    print(e())\n} except OverflowError as error {\n    print(\"caught\")\n}\n";
-        let root = folder("raises", &[("named.zeno", named), ("sum.zeno", sum)]);
+        let root_of = "import math\nfunction r(x: f32) -> f32 raises OverflowError {\n    return f32(math.sqrt(x))\n}\nprint(r(4.0))\n";
+        let root = folder("raises", &[("named.zeno", named), ("sum.zeno", sum), ("root.zeno", root_of)]);
         let at = |name: &str| root.join(name).to_string_lossy().into_owned();
-        for name in ["named.zeno", "sum.zeno"] {
+        for name in ["named.zeno", "sum.zeno", "root.zeno"] {
             for kind in [emit_c::Build::Firmware, emit_c::Build::NoCollector] {
                 assert!(check_built(&at(name), kind).is_some(), "{name}");
             }
