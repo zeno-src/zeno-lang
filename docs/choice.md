@@ -66,7 +66,18 @@ made here or both somewhere already: the second is made here and `xs`
 is somewhere already. Write `xs.copy()` to make it here too
 ```
 
-Text is taken either way.
+`none` owns nothing, so it goes with either: `return if c { made(3) }
+else { none }` is taken. A list written out and a list a call gives are
+both made there, and are of one type, as in `len(if c { [1, 2] } else {
+made(0) })`. Text is taken either way.
+
+The test is over before either brace runs, so a name the test looks at
+may be given away in a brace: `return if ok(b) { b } else { none }`,
+`let zs = if len(xs) > 1 { xs } else { ys }`, and one brace may give
+away what the other gives away or looks at. What the statement does
+with the name before the choice, or after it, still counts:
+`two(len(xs), if c { xs } else { ys })` is refused, as `two(len(xs),
+xs)` is.
 
 ## Builds
 
@@ -81,10 +92,13 @@ calls `a`, then works out `c`, then calls one of `b` and `d`.
 ## Named numbers
 
 With the same part, a name at the top of a file that the checker knows
-for a number (a `const`, or a `let` that is not a `var`, worked out
-before the program runs) is that number where a sized number or an
-`f32` is wanted, alone or in a sum: `let mark: u16 = MARK + 1`, `[SMALL,
-2]` for a `list[u8]`, `let half: f32 = HALF`. It fits or it is refused
+for a number (a `const`, or a `let` that is not a `var`, with no type
+written and worked out before the program runs) is that number where a
+sized number, a `u64` or an `f32` is wanted, alone or in a sum: `let
+mark: u16 = MARK + 1`, `[SMALL, 2]` for a `list[u8]`, `let half: f32 =
+HALF`, `gain * HALF` with `gain` an f32, `f32(HALF)` and `u64(KIND)`
+(which then cannot fail, when the number fits). A name given a type, as `const MARK: int = 5`,
+is of that type, as every name is. It fits or it is refused
 with the line a written number gets, which names it:
 
 ```text

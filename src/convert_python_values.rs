@@ -527,7 +527,12 @@ impl Writer<'_> {
                         joined => joined,
                     },
                 };
-                Ok(Val { text: format!("if {} {{ {} }} else {{ {} }}", test.text, first.text, second.text), ty, prec: 0 })
+                // `a if c else b if d else e` is a chain: `else if`.
+                let rest = match &otherwise.kind {
+                    E::IfElse { .. } => second.text,
+                    _ => format!("{{ {} }}", second.text),
+                };
+                Ok(Val { text: format!("if {} {{ {} }} else {}", test.text, first.text, rest), ty, prec: 0 })
             }
             E::ListOf { item, name, items, condition } => self.list_of(item, name, items, condition.as_deref(), line),
         }

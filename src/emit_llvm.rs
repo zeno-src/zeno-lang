@@ -6830,11 +6830,15 @@ impl Emitter<'_> {
         self.jump_if(&test, &first, &second);
         let mut ways = Vec::new();
         let (mut made, mut fixed) = (true, true);
+        // `none` owns nothing: it goes with either kind of value (108.1).
+        let nones = [yes, no].iter().filter(|side| matches!(side.kind, ExprKind::None)).count();
         for (label, value) in [(&first, yes), (&second, no)] {
             self.place(label);
             let val = self.value(value)?;
             let val = self.coerce(val, &kind, value.span)?;
-            made &= val.made;
+            if nones != 1 || !matches!(value.kind, ExprKind::None) {
+                made &= val.made;
+            }
             fixed &= val.fixed;
             if !self.code.ended {
                 ways.push(format!("[ {}, %{} ]", val.code, self.code.block));

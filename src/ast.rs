@@ -165,14 +165,20 @@ impl Program {
     /// one and every engine take as they take a written number. A sum
     /// starts where its left side does, so the outermost, met first, is
     /// the one.
-    pub fn with_named_numbers(mut self, mut numbers: HashMap<(usize, usize), crate::checker::Named>) -> Program {
+    pub fn with_named_numbers(mut self, mut numbers: HashMap<(usize, usize), (crate::checker::Named, String)>) -> Program {
         let mut visit = |node: Node| {
             let Node::Expr(expr) = node else { return };
             if !matches!(expr.kind, ExprKind::Name(_) | ExprKind::Binary { .. } | ExprKind::Unary { .. }) {
                 return;
             }
             let span = expr.span;
-            let Some(number) = numbers.remove(&(span.line, span.col)) else { return };
+            // `HALF + x` starts where `HALF` does: the text says which.
+            let Some((_, text)) = numbers.get(&(span.line, span.col)) else { return };
+            let printed = crate::printer::expr(expr);
+            if printed != *text && printed != format!("({text})") {
+                return;
+            }
+            let Some((number, _)) = numbers.remove(&(span.line, span.col)) else { return };
             expr.kind = match number {
                 crate::checker::Named::Whole(n) if n < 0 => ExprKind::Unary {
                     op: UnaryOp::Neg,

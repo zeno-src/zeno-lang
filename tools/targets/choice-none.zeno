@@ -1,0 +1,55 @@
+# With one owner: `none` against a made value, a list written out
+# against a call's list, and a name looked at in the test given away in
+# a brace.
+class Box {
+    items: list[int]
+}
+
+function made(n: int) -> list[int] {
+    return [n, n + 1]
+}
+
+function ok(b: Box) -> bool {
+    return len(b.items) > 0
+}
+
+function opt(c: bool) -> list[int] or none {
+    return if c { made(3) } else { none }
+}
+
+function opt2(c: bool) -> list[int] or none {
+    return if c { none } else { made(4) }
+}
+
+function pick(b: take Box) -> Box or none {
+    return if ok(b) { b } else { none }
+}
+
+function either(b: take Box, d: take Box) -> Box {
+    return if ok(b) { b } else { d }
+}
+
+function main() {
+    for i in range(4) {
+        let c = i % 2 == 0
+        let b: Box or none = if c { Box(items=made(i)) } else { none }
+        print(opt(c), opt2(c), b is none)
+        var keep: list[int] or none = if c { none } else { [i] }
+        print(keep)
+        print(len(if c { [1, 2, 3] } else { made(i) }), sum(if c { made(i) } else { [5] }))
+        print((if c { [7] } else { made(i) }).slice(0), f"{if c { [1] } else { made(i) }}")
+        for x in (if c { [1, 2] } else { made(i) }) {
+            print(x)
+        }
+        print(pick(Box(items=made(i))) is none, pick(Box(items=[])) is none)
+        print(either(Box(items=if c { [] } else { made(i) }), Box(items=[i])).items)
+        let xs = made(i)
+        let ys = [i]
+        let zs = if len(xs) > 1 and c { xs } else { ys }
+        let ws = made(9)
+        let vs = if c { ws } else { ws }
+        print(zs, vs)
+    }
+}
+
+main()

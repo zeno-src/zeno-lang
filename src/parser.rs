@@ -154,6 +154,9 @@ impl Parser {
         if self.check(kind.clone()) {
             self.advance();
             Ok(())
+        } else if self.check(TokenKind::If) && matches!(kind, TokenKind::RParen | TokenKind::RBracket | TokenKind::Comma) {
+            // `(a if c else b)`, `[a if c else b]` (108.1).
+            self.error("Zeno writes a value chosen by a test with the test first: `if c { a } else { b }`")
         } else {
             self.unexpected(&kind.describe())
         }
@@ -3041,8 +3044,11 @@ mod tests {
         assert_eq!(error("let x = if c { } else { 3 }"), "a brace of a value chosen by `if` holds one value, and this one is empty");
         assert_eq!(
             lexer::lex("let x = c ? 1 : 2").unwrap_err()[0].message,
-            "Zeno has no `c ? a : b`: a value chosen by a test is written `if c { a } else { b }`"
+            "Zeno has no `?`. A value chosen by a test is written `if c { a } else { b }`, and a value that may be `none` is asked with `x is none`"
         );
+        assert_eq!(lexer::lex("let x = a ?? b").unwrap_err().len(), 1);
+        assert_eq!(error("print(1 if c else 2)"), "Zeno writes a value chosen by a test with the test first: `if c { a } else { b }`");
+        assert_eq!(error("let xs = [1 if c else 2]"), "Zeno writes a value chosen by a test with the test first: `if c { a } else { b }`");
         assert_eq!(error("let x = 1 if c else 2"), "Zeno writes a value chosen by a test with the test first: `if c { a } else { b }`");
     }
 }

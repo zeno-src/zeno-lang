@@ -1613,6 +1613,16 @@ print(1 < 2 < 3, 1 < 2 < 2, 3 < 2 < yes("never"), 1 <= 1 == 1)
     }
 
     #[test]
+    fn a_named_number_is_written_where_it_stands_and_not_over_its_sum() {
+        // `HALF + x` starts where `HALF` does (108.2).
+        let path = "tests/choice/beside.zeno";
+        let source = std::fs::read_to_string(path).expect("the program can be read");
+        let ran = ending_checked(path, &source);
+        assert!(ran.result.is_ok(), "{:?}", ran.result);
+        assert_eq!(ran.output, "1.0 21 0.5 7 2.5 10\n5\n");
+    }
+
+    #[test]
     fn a_resource_is_released_on_the_way_out_and_the_way_out_goes_on() {
         // `continue` and `break` from blocks inside the loops, a closure
         // sharing a variable with the loop, `return` inside a `try`, a

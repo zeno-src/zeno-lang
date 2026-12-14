@@ -317,8 +317,15 @@ impl Reader<'_> {
             // may keep it (108.1).
             ExprKind::Choice { test, yes, no } => {
                 self.look(test);
-                self.kept(yes, "may choose");
-                self.kept(no, "may choose");
+                for value in [yes, no] {
+                    match self.is_param(value) {
+                        true => self.report(
+                            format!("it writes `{}` as a value chosen by `if`, which may keep it", self.param),
+                            value.span,
+                        ),
+                        false => self.expr(value),
+                    }
+                }
             }
             // Each item of the list it makes is the element: the list
             // made of the list keeps it.

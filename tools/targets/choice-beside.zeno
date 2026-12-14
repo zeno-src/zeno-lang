@@ -1,0 +1,23 @@
+# A named number beside an f32 or a u64, in `f32( )` and `u64( )`; a
+# name given a type stays of that type.
+let HALF = 0.5
+let KIND = 7
+const MARK: int = 5
+
+function a() -> f32 {
+    return f32(HALF)
+}
+
+function b() -> u64 {
+    return u64(KIND)
+}
+
+function main() {
+    var x: f32 = 2.0
+    var n: u64 = 3
+    print(x * HALF, n * KIND, a(), b(), HALF + x, KIND + n)
+    let m: u8 = u8(MARK)
+    print(m)
+}
+
+main()

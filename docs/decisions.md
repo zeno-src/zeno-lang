@@ -28427,10 +28427,48 @@ With no collector a `list[u8, 4]` given to a generic function's
 only looked at"): the binding of `T` did not look inside a list of a
 fixed length, as it does inside a table (107.3). It does now.
 
-### 108.5 Rows kept
+### 108.5 Mended at the review
+
+- With one owner, `none` goes with either kind of value: it owns
+  nothing. A value made in one brace against `none` is made (C and LLVM
+  free it as a made value, and `none` frees nothing); a name against
+  `none` is a look or a value given away, as before.
+- With one owner, a list written out against a list a call gave, where
+  the place wants no type, is of the call's type (`owned list[int]`):
+  both are made there. Before, the two were refused as two types.
+- A named number is a name with no type written (108.2 said so; a
+  `const MARK: int = 5` was taken as the number). A name given a type
+  is of that type.
+- A named number beside an f32 or a u64 in a sum is that number written
+  out, as a written `0.5` is (41.4, 42.3), and `f32(HALF)`, `u64(KIND)`
+  are the number in the call when it fits, which cannot fail, so they no
+  longer ask for `raises OverflowError`. One that does not fit raises as
+  the program runs, as it did: a program that catches it means the same. The checker notes where each such name is
+  with its text: `HALF + x` begins where `HALF` does, and the text says
+  which of the two is the number.
+- With one owner, the test is over before either brace runs: what it
+  looked at is not "used on the same line" by a brace that gives it
+  away (`return if ok(b) { b } else { none }`), and what one brace looks
+  at is not used by the other (`if c { xs } else { xs }` is taken). What
+  the statement used before the choice still counts, and what both
+  braces looked at counts for the rest of the statement.
+- Small: the Python converter writes a chain as `else if`; the reason a
+  list of a fixed length cannot go to a function that writes its
+  parameter as a value chosen says "it writes `data` as a value chosen
+  by `if`, which may keep it"; the line for `?` is for every `?`
+  (`a ?? b` and `a?.b` too, one line each); `a if c else b` where `)`,
+  `]` or `,` should come gets the line of a test written after the
+  value.
+
+### 108.6 Rows kept
 
 - `match` as a value.
 - `wait` inside a value chosen by `if` (refused today as a second value).
 - With one owner, a choice of a value made here and a name (refused).
+- A packed class's field default by a named number.
+- The Python converter keeps a choice inside an f-string.
+- A `list[u8]` against a written `[1]` where no type is wanted is a
+  `list[int]` in `zeno run` and refused by a build ("a list of bytes
+  where another list is wanted").
 - The JavaScript converter keeps a template literal with a ternary
   inside it, as it keeps one with other code.

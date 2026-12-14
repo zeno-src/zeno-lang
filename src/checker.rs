@@ -368,7 +368,9 @@ pub struct Types {
     pub f32_sums: HashMap<(usize, usize), f64>,
     /// A named number where a sized number or an f32 is wanted, by where
     /// it begins: the number, which `checked` writes in its place (108.2).
-    pub numbers_named: HashMap<(usize, usize), Named>,
+    /// Where a name is the number it names, with the name's text: a sum
+    /// starts where its left side does, and the text tells them apart.
+    pub numbers_named: HashMap<(usize, usize), (Named, String)>,
     /// Each call of `spi(...)`, by its file, line and column: it is made
     /// a call of three plain arguments, the mode by name put third, 0
     /// where it was left out (82.1). The index of the named argument, and
@@ -3430,6 +3432,9 @@ struct Checker {
     /// may name one (104.4). Only sums look here; a table or a bound does
     /// not.
     let_numbers: HashMap<usize, crate::value::Value>,
+    /// The `let`s and `const`s of the top of a file whose type is
+    /// written: each is of that type, and never a named number (108.2).
+    typed_numbers: HashSet<usize>,
     /// Each sum of numbers known as the program is built, such as
     /// `1.0 / 32767.0`, by its place: where an f32 is wanted it is one
     /// written number, the double sum rounded once (decision 104.4).
@@ -3641,6 +3646,7 @@ impl Checker {
             consts: std::collections::HashSet::new(),
             const_numbers: HashMap::new(),
             let_numbers: HashMap::new(),
+            typed_numbers: HashSet::new(),
             sums: HashMap::new(),
             named: HashMap::new(),
             typed: HashMap::new(),
@@ -4320,7 +4326,7 @@ impl Checker {
             match written.as_ref().and_then(|written| written_fits(written, wanted)) {
                 Some(Err(message)) => return self.error(format!("`{text}` is {number}: {message}"), span),
                 Some(Ok(())) => {
-                    self.types.numbers_named.insert((span.line, span.col), *number);
+                    self.types.numbers_named.insert((span.line, span.col), (*number, text.clone()));
                 }
                 None => {}
             }
@@ -6176,6 +6182,9 @@ impl Checker {
                 }
                 if env.top && !*mutable && self.errors.len() == mistakes {
                     self.number_named(name, value, statement, env);
+                    if let (Some(_), Some(variable)) = (ty, env.get_here(name)) {
+                        self.typed_numbers.insert(variable.id);
+                    }
                 }
                 false
             }
@@ -6212,6 +6221,9 @@ impl Checker {
                 }
                 if let Some(variable) = env.get_here(name) {
                     self.consts.insert(variable.id);
+                    if ty.is_some() {
+                        self.typed_numbers.insert(variable.id);
+                    }
                     match variable.ty.clone() {
                         Ty::Table(item) if env.top && self.errors.len() == mistakes => {
                             self.table_items(name, &item, value, env, statement)
@@ -9046,18 +9058,27 @@ impl Checker {
         let place = expr as *const Expr as usize;
         let wanted = self.expected_choice.take().filter(|(at, _)| *at == place).map(|(_, wanted)| wanted);
         let taken = self.receiving.contains(&place);
+        // The test is over before either brace runs: what it looked at
+        // may be given away in a brace, and what one brace looks at is
+        // not used by the other. What the statement used before the
+        // choice still counts, and what both braces looked at counts
+        // for the rest of it.
+        let looked_before = self.owned.looking.len();
         self.condition(test, env);
         let (when_true, when_false) = self.narrowings(test, env);
+        self.owned.looking.truncate(looked_before);
 
         let before = self.owned.moved.clone();
         let yes_scope = Scope::child(env);
         narrow_all(&yes_scope, &when_true);
         let yes_type = self.chosen(yes, wanted.as_ref(), taken, &yes_scope);
         let yes_moved = std::mem::replace(&mut self.owned.moved, before);
+        let yes_looked = self.owned.looking.split_off(looked_before.min(self.owned.looking.len()));
         let no_scope = Scope::child(env);
         narrow_all(&no_scope, &when_false);
         let no_type = self.chosen(no, wanted.as_ref(), taken, &no_scope);
         self.owned.moved.extend(yes_moved);
+        self.owned.looking.extend(yes_looked);
 
         if matches!(yes_type, Ty::Invalid) || matches!(no_type, Ty::Invalid) {
             return Ty::Invalid;
@@ -9074,7 +9095,13 @@ impl Checker {
             // A call or a sum that gives a new value nobody has yet.
             _ => checker.types.made.contains(&(value as *const Expr as usize)) || ty.is_owned(),
         };
-        let (yes_made, no_made) = (made(self, yes, &yes_type), made(self, no, &no_type));
+        let (mut yes_made, mut no_made) = (made(self, yes, &yes_type), made(self, no, &no_type));
+        // `none` owns nothing, so it goes with either.
+        match (matches!(yes.kind, ExprKind::None), matches!(no.kind, ExprKind::None)) {
+            (true, false) => yes_made = no_made,
+            (false, true) => no_made = yes_made,
+            _ => {}
+        }
         let owns = |ty: &Ty| is_shared(&ty.clone().looked_at()) || ty.is_owned();
         if self.one_owner && yes_made != no_made && (owns(&yes_type) || owns(&no_type)) {
             let (somewhere, made_here) = if yes_made { (no, "first") } else { (yes, "second") };
@@ -9124,6 +9151,13 @@ impl Checker {
                 }
             }
         }
+        // Both made here: a list written out and a list a call gave are
+        // both new, and the choice is owned as the call's is.
+        let (yes_type, no_type) = match (yes_made && no_made, yes_type.is_owned(), no_type.is_owned()) {
+            (true, true, false) if same(&yes_type.clone().looked_at(), &no_type) => (yes_type.clone(), yes_type),
+            (true, false, true) if same(&no_type.clone().looked_at(), &yes_type) => (no_type.clone(), no_type),
+            _ => (yes_type, no_type),
+        };
         let joined = self.join(&yes_type, &no_type);
         // Two functions of one type, as two items of a list are.
         if joined.is_loose() {
@@ -10216,7 +10250,8 @@ impl Checker {
         if matches!(ty, Ty::Int | Ty::Float) && (matches!(expr.kind, ExprKind::Name(_)) || is_sum(expr)) {
             let mut names = Vec::new();
             names_in(expr, &mut names);
-            if !names.is_empty() {
+            let typed = |name: &String| env.get(name).is_some_and(|variable| self.typed_numbers.contains(&variable.id));
+            if !names.is_empty() && !names.iter().any(typed) {
                 let named = match self.work_out(expr, env) {
                     Ok(crate::value::Value::Int(n)) => Some(Named::Whole(n)),
                     Ok(crate::value::Value::Float(x)) if x.is_finite() => Some(Named::Real(x)),
@@ -10335,7 +10370,9 @@ impl Checker {
                 }
                 // Two lists that start out owned make a choice that does.
                 let fresh = |value: &Expr| self.types.fresh.contains(&(value as *const Expr as usize));
-                if fresh(yes) && fresh(no) {
+                // `none` owns nothing: it goes with either (108.1).
+                let none = |value: &Expr| matches!(value.kind, ExprKind::None);
+                if (fresh(yes) || none(yes)) && (fresh(no) || none(no)) && !(none(yes) && none(no)) {
                     self.types.fresh.insert(expr as *const Expr as usize);
                 }
                 ty
@@ -13153,6 +13190,14 @@ impl Checker {
                     }
                     let at = arguments[0].span;
                     self.types.f32_sums.insert((at.line, at.col), x);
+                } else if let Some((named, text)) = self.named.get(&arguments[0].place).cloned().filter(|(named, _)| {
+                    arguments[0].place != 0 && matches!(named, Named::Real(x) if f32_holds(*x).is_ok())
+                }) {
+                    // `f32(HALF)`: the number named, written out, which
+                    // fits (108.2). One that does not is left to raise, as
+                    // it did before.
+                    let at = arguments[0].span;
+                    self.types.numbers_named.insert((at.line, at.col), (named, text));
                 } else if arguments[0].called
                     && self.types.roots_of_f32.contains(&(arguments[0].span.file(), arguments[0].span.line, arguments[0].span.col))
                 {
@@ -13415,6 +13460,13 @@ impl Checker {
                     if *n > i64::MAX as i128 {
                         self.types.u64s.insert((at.line, at.col));
                     }
+                } else if let Some((named, text)) = self.named.get(&arguments[0].place).cloned().filter(|(named, _)| {
+                    arguments[0].place != 0 && name == "u64" && matches!(named, Named::Whole(n) if u64_holds(*n as i128).is_ok())
+                }) {
+                    // `u64(KIND)`: the number named, written out, which
+                    // fits (108.2). One that does not is left to raise.
+                    let at = arguments[0].span;
+                    self.types.numbers_named.insert((at.line, at.col), (named, text));
                 } else if name == "u64" && !matches!(first, Ty::U64) {
                     // A u8, a u16 or a u32 is never below 0.
                     let unsigned = matches!(arguments[0].ty.clone().looked_at(), Ty::Sized(width) if !width.signed);
@@ -15686,17 +15738,33 @@ impl Checker {
             Ty::List(item) | Ty::Fixed(item, _) if matches!(**item, Ty::F32 | Ty::U64) => Ty::list((**item).clone()),
             _ => return ty,
         };
-        let Some(written) = written(expr) else { return ty };
-        match written_fits(&written, &wanted) {
-            Some(Ok(())) => {}
-            Some(Err(message)) => return self.error(message, expr.span),
-            None => return ty,
+        // `gain * HALF`: a name the checker makes the number is that
+        // number written out (108.2).
+        let named = match written(expr) {
+            None => self.named.get(&(expr as *const Expr as usize)).cloned(),
+            Some(_) => None,
+        };
+        let written = written(expr).or_else(|| {
+            named.as_ref().map(|(number, _)| match number {
+                Named::Whole(n) => Written::Number(*n as i128, expr.span),
+                Named::Real(x) => Written::Real(*x, expr.span),
+            })
+        });
+        let Some(written) = written else { return ty };
+        match (written_fits(&written, &wanted), &named) {
+            (Some(Ok(())), _) => {}
+            (Some(Err(message)), Some((number, text))) => return self.error(format!("`{text}` is {number}: {message}"), expr.span),
+            (Some(Err(message)), None) => return self.error(message, expr.span),
+            (None, _) => return ty,
         }
         let mut reals = Vec::new();
         reals_into_f32(&written, &wanted, &mut reals);
         numbers_into_u64(&written, &wanted, &mut reals);
         if reals.is_empty() {
             return ty;
+        }
+        if let Some((number, text)) = &named {
+            self.types.numbers_named.insert((expr.span.line, expr.span.col), (*number, text.clone()));
         }
         if matches!(wanted, Ty::U64) || matches!(&wanted, Ty::List(item) if matches!(**item, Ty::U64)) {
             self.types.u64s.extend(reals.iter().map(|at| (at.line, at.col)));
@@ -22549,11 +22617,11 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         ok("let a: f32 = f32(3) / 2\nimport math\nprint(math.sqrt(a), float(a), int(a))");
         for (source, message) in [
             (
-                "let a: f32 = 0.5\nlet b = 1.5\nprint(a + b)",
+                "let a: f32 = 0.5\nvar b = 1.5\nprint(a + b)",
                 "`+` between f32 and float would have to choose between 32 bits and 64. Write `f32( )` around the float to work in 32, or `float( )` around the f32 to work in 64",
             ),
             (
-                "let a: f32 = 0.5\nlet b = 2.0\nprint(a < b)",
+                "let a: f32 = 0.5\nvar b = 2.0\nprint(a < b)",
                 "`<` between f32 and float would have to choose between 32 bits and 64. Write `f32( )` around the float to work in 32, or `float( )` around the f32 to work in 64",
             ),
             ("let a: f32 = 1e39", "1e39 does not fit in an f32, whose largest is about 3.4e38"),
@@ -22583,7 +22651,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         ok("let a = u8.max + i8.min + u16.max + i32.min + u32.max\nlet b: u64 = u64.max\nlet c: int = int.min\nprint(a, b, c, u64.wrap(-1), u64.wrap(b * 3))");
         for (source, message) in [
             (
-                "let a: u64 = 5\nlet b = -3\nprint(a + b)",
+                "let a: u64 = 5\nvar b = -3\nprint(a + b)",
                 "`+` between u64 and int would have to choose between a u64 and an int. Write `u64( )` around the int to work in u64s, or `int( )` around the u64",
             ),
             (
@@ -22849,6 +22917,16 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(errors(&format!("{names}let x: u64 = LOW\n")), ["`LOW` is -5: -5 does not fit in a u64 (0 to 18446744073709551615)"]);
         // A `var` is not a number the checker knows.
         assert_eq!(errors("var v = 3\nlet x: u8 = v\n").len(), 1);
+        // A name given a type is of that type.
+        assert_eq!(errors("const MARK: int = 5\nlet x: u8 = MARK\n").len(), 1);
+        assert_eq!(errors("let MARK: int = 5\nlet x: u8 = MARK\n").len(), 1);
+        assert_eq!(errors("const F: float = 0.5\nlet x: f32 = F\n").len(), 1);
+        // Beside an f32 or a u64 in a sum, and in `f32( )`, `u64( )`.
+        let beside = "let HALF = 0.5\nlet KIND = 7\nfunction a() -> f32 {\n    return f32(HALF)\n}\nfunction b() -> u64 {\n    return u64(KIND)\n}\nvar x: f32 = 2.0\nvar n: u64 = 3\nprint(x * HALF, n * KIND, a(), b())\n";
+        assert_eq!(errors(beside), Vec::<String>::new());
+        strict_ok(beside);
+        // One that does not fit raises as the program runs, as before.
+        assert_eq!(errors("let W = 1e300\nlet N = -3\nprint(f32(W), u64(N))\n"), Vec::<String>::new());
     }
 
     #[test]
@@ -22860,6 +22938,27 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             one_owner(&format!("{start}    let ys = if c {{ xs }} else {{ [3] }}\n    print(ys, zs)\n}}\nf(true)\n")),
             ["with one owner for each value, the two values chosen by `if` are both made here or both somewhere already: the second is made here and `xs` is somewhere already. Write `xs.copy()` to make it here too"]
         );
+        // `none` owns nothing, and goes with either.
+        let made = "function made(n: int) -> list[int] {\n    return [n]\n}\n";
+        one_owner_ok(&format!("{made}function g(c: bool) -> list[int] or none {{\n    return if c {{ made(3) }} else {{ none }}\n}}\nprint(g(true))\n"));
+        one_owner_ok(&format!("{start}    let ys: list[int] or none = if c {{ none }} else {{ xs }}\n    print(ys, zs)\n}}\nf(true)\n"));
+        // A list written out and a list a call gives are both made here.
+        one_owner_ok(&format!("{made}function g(c: bool) {{\n    print(len(if c {{ [1, 2] }} else {{ made(0) }}), if c {{ made(1) }} else {{ [5] }})\n}}\ng(true)\n"));
+        // The test is over before a brace runs; what the statement used
+        // before the choice still counts.
+        one_owner_ok(&format!("{start}    let ys = if len(xs) > 1 {{ xs }} else {{ zs }}\n    print(ys)\n}}\nf(true)\n"));
+        one_owner_ok(&format!("{start}    let ys = if c {{ xs }} else {{ xs }}\n    print(ys, zs)\n}}\nf(true)\n"));
+        assert_eq!(
+            one_owner(&format!("function two(n: int, xs: take list[int]) {{\n    print(n, xs)\n}}\n{start}    two(len(xs), if c {{ xs }} else {{ zs }})\n}}\nf(true)\n")),
+            ["`xs` is given away here, on a line that also uses it. Do the other thing on a line of its own first"]
+        );
+    }
+
+    #[test]
+    fn a_parameter_written_as_a_value_chosen_may_be_kept() {
+        let source = "var kept: list[list[u8]] = []\nfunction keep_it(data: list[u8], c: bool) {\n    kept.append(if c { data } else { [u8(1)] })\n}\nlet header: list[u8, 4] = [1, 2, 3, 4]\nkeep_it(header, true)\n";
+        let said = errors(source);
+        assert!(said[0].contains("it writes `data` as a value chosen by `if`, which may keep it (line 3)"), "{said:?}");
     }
 
     #[test]

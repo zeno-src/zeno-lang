@@ -42,6 +42,8 @@ print(count)
 limit = 3
 label = "big" if limit > 2 else "small"
 print(label)
+size = "big" if limit > 9 else "mid" if limit > 2 else "small"
+print(size)
 i = 0
 while i < 3:
     j = 0

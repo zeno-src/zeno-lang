@@ -8049,13 +8049,22 @@ impl Emitter<'_> {
         };
         let test = self.condition(test)?;
         let mark = self.lines.len();
+        let (yes_expr, no_expr) = (yes, no);
         let yes = self.value(yes)?;
         let yes = self.coerce(yes, &kind, span)?;
         let yes_lines = self.lines.split_off(mark);
         let no = self.value(no)?;
         let no = self.coerce(no, &kind, span)?;
         let no_lines = self.lines.split_off(mark);
-        let (made, fixed) = (yes.made && no.made, yes.fixed && no.fixed);
+        // `none` owns nothing, so it goes with a value made in the other
+        // brace as with one somewhere already (108.1).
+        let none = |side: &Expr| matches!(side.kind, ExprKind::None);
+        let made = match (none(yes_expr), none(no_expr)) {
+            (true, false) => no.made,
+            (false, true) => yes.made,
+            _ => yes.made && no.made,
+        };
+        let fixed = yes.fixed && no.fixed;
 
         if yes_lines.is_empty() && no_lines.is_empty() {
             let mut val = Val::from(format!("({} ? {} : {})", test.code, yes.code, no.code), kind, &[&test, &yes, &no]);

@@ -599,8 +599,11 @@ impl Lexer {
             }
             // `c ? a : b` (108.1).
             '?' => {
+                // `a ?? b`, `a?.b`: one mistake, one message.
+                let _ = self.eat('?') || self.eat('.');
                 return self.error(
-                    "Zeno has no `c ? a : b`: a value chosen by a test is written `if c { a } else { b }`",
+                    "Zeno has no `?`. A value chosen by a test is written `if c { a } else { b }`, \
+                     and a value that may be `none` is asked with `x is none`",
                     span,
                 );
             }
