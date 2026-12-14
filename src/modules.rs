@@ -521,10 +521,16 @@ impl Loader<'_> {
             return;
         }
         let mut order = Vec::new();
-        // From the last part to the first: a part that imports another
-        // one adds it to what is wanted, and the other is listed before
-        // it. In the joined program they come in the list's order.
-        for part in library::PARTS.iter().rev() {
+        // In the list's order, so that each part has the number it had
+        // before a part could import one. A part that imports another
+        // adds it to what is wanted, and the list is gone through again
+        // for it; in the joined program the parts come in the list's
+        // order, the one imported before the one that imports it.
+        let mut done: Vec<&str> = Vec::new();
+        while let Some(part) = library::PARTS.iter().find(|part| {
+            !done.contains(&part.module) && wanted.iter().any(|(_, import)| import.module == part.module)
+        }) {
+            done.push(part.module);
             let Some((asker, first)) = wanted.iter().find(|(_, import)| import.module == part.module) else { continue };
             // A part another part asks for is asked for by the line of
             // the program that asked for that one.
@@ -559,8 +565,10 @@ impl Loader<'_> {
             self.file(part.module.to_string(), 0, part.path.to_string(), part.source.to_string());
             wanted.append(&mut self.wanted);
             self.order.retain(|other| *other != number);
-            order.insert(0, number);
+            order.push((library::PARTS.iter().position(|other| other.module == part.module), number));
         }
+        order.sort();
+        let mut order: Vec<usize> = order.into_iter().map(|(_, number)| number).collect();
         order.append(&mut self.order);
         self.order = order;
         for (number, import) in wanted {
