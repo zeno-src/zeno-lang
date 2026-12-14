@@ -20362,6 +20362,33 @@ if volume is not none {
     }
 
     #[test]
+    fn numbers_written_out_are_64_bits_in_a_minimal_and_a_fast_build() {
+        // `--minimal` and `--fast` write C's own operators, and a side
+        // made of written numbers only was a C `int` there: `65536 * 65536`
+        // gave 0 until 0.45. tests/never/lit.zeno prints, up to its
+        // first error, what the interpreter prints; past it these builds,
+        // which have no checks, go on. gcc's warnings are errors here.
+        let warned = ["-Werror=overflow", "-Werror=shift-count-overflow", "-Werror=shift-count-negative", "-Werror=shift-overflow=2"];
+        let (_, source) = never_programs("").into_iter().find(|(name, _)| name == "lit").expect("tests/never/lit.zeno");
+        let (printed, error) = interpreted_with_error(&source);
+        assert!(!error.is_empty() && printed.lines().count() >= 7, "{printed}{error}");
+        let mut builds: Vec<(String, String, &str)> = MINIMAL_KINDS
+            .iter()
+            .flat_map(|(name, build, grows)| {
+                let c = compile_minimal(&source, *build, *grows);
+                [(format!("lit-{name}"), c.clone(), "-Os"), (format!("lit-{name}-fast"), c, "-O3")]
+            })
+            .collect();
+        builds.push(("lit-fast".to_string(), compile_fast(&source, false), "-O3"));
+        builds.push(("lit-fast-owned".to_string(), compile_fast(&source, true), "-O3"));
+        for (name, c, level) in builds {
+            let flags: Vec<&str> = [level].into_iter().chain(warned).collect();
+            let Some((compiled, errors, _)) = build_and_run(&name, &c, &flags) else { return };
+            assert!(compiled.starts_with(&printed), "{name}:\n{compiled}{errors}\nand not, to begin with:\n{printed}");
+        }
+    }
+
+    #[test]
     fn each_check_that_must_fire_stops_the_program_where_it_should() {
         // tests/never/one: each program stops at a check a build could
         // take for one that cannot fire, with the interpreter's message
