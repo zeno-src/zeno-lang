@@ -366,6 +366,11 @@ pub struct Types {
     /// `f32( )`, by its line and column, with its value: it is rewritten
     /// into `f32(<the value>)` before the second check (decision 104.4).
     pub f32_sums: HashMap<(usize, usize), f64>,
+    /// Where an `f32( )` or a `u64( )` is of a sum worked out or of a
+    /// named number, which earlier versions asked `raises OverflowError`
+    /// for: the check after the rewrite, which meets a written number
+    /// there, still counts them so (108.5).
+    pub asked_raises: HashSet<(usize, usize)>,
     /// A named number where a sized number or an f32 is wanted, by where
     /// it begins: the number, which `checked` writes in its place (108.2).
     /// Where a name is the number it names, with the name's text: a sum
@@ -1018,7 +1023,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
         return (program, errors, types);
     }
     let Types {
-        fits, cut_to_fit, numbered, numbered_enums, cases, cases_enums, f32s, f32_sums, numbers_named, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
+        fits, cut_to_fit, numbered, numbered_enums, cases, cases_enums, f32s, f32_sums, numbers_named, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, asked_raises, ..
     } =
         types;
     let program = program
@@ -1031,8 +1036,16 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
         .with_f32s(f32s, f32_sums, widened)
         .with_readers(&readers)
         .with_resources(resource_lets, resource_params, gives);
+    ASKED_RAISES.with(|asked| *asked.borrow_mut() = asked_raises);
     let (errors, types) = check_by(&program, rules);
+    ASKED_RAISES.with(|asked| asked.borrow_mut().clear());
     (program, errors, types)
+}
+
+thread_local! {
+    /// `Types::asked_raises` of the check before the rewrite, for the
+    /// check after it.
+    static ASKED_RAISES: RefCell<HashSet<(usize, usize)>> = RefCell::new(HashSet::new());
 }
 
 /// `check_with_types`, by the rules given.
@@ -3499,7 +3512,11 @@ struct Checker {
     /// How many `int( )` of a u64 cut below `int.max` were read: they
     /// raise nothing, and still count as an OverflowError for the rule
     /// on a `raises` that nothing in a firmware function raises (72.1).
+    /// So do `f32( )` of a sum worked out (104.4) and `f32( )`, `u64( )`
+    /// of a named number (108.5), which earlier versions asked it for.
     cut_ints: usize,
+    /// `Types::asked_raises` of the check before the rewrite.
+    asked_raises: HashSet<(usize, usize)>,
     /// The made functions and methods of packed classes: their first
     /// lines are what callers see, and their bodies are checked once
     /// they are in the tree (decision 72).
@@ -3671,6 +3688,7 @@ impl Checker {
             frames: vec![Frame { declared_return: None, returns: Vec::new(), loops: 0, unsafe_blocks: 0, takes_self: None, task: false, no_wait: Vec::new(), waited: HashSet::new(), used_from: 0 }],
             raised: vec![Vec::new()],
             cut_ints: 0,
+            asked_raises: ASKED_RAISES.with(|asked| asked.borrow().clone()),
             made: HashSet::new(),
             reads_only: HashSet::new(),
             length_checks: Vec::new(),
@@ -4008,6 +4026,15 @@ impl Checker {
                 ),
                 span,
             );
+        }
+    }
+
+    /// A written number in `f32( )` or `u64( )` that was a named number
+    /// or a sum before the rewrite: counted as earlier versions counted
+    /// it, for the rule on a `raises` that nothing raises (108.5).
+    fn asked_here(&mut self, at: Span) {
+        if self.asked_raises.contains(&(at.line, at.col)) {
+            self.cut_ints += 1;
         }
     }
 
@@ -13183,6 +13210,7 @@ impl Checker {
                     if let Err(message) = f32_holds(*x) {
                         return self.error(message, arguments[0].span);
                     }
+                    self.asked_here(arguments[0].span);
                 } else if let Some(&x) = self.sums.get(&arguments[0].place).filter(|_| arguments[0].place != 0) {
                     // `f32(1.0 / 32767.0)`: one written number (104.4).
                     if let Err(message) = f32_holds(x) {
@@ -13190,13 +13218,21 @@ impl Checker {
                     }
                     let at = arguments[0].span;
                     self.types.f32_sums.insert((at.line, at.col), x);
+                    // Earlier versions asked for `raises OverflowError`
+                    // here: a firmware function that says it still builds.
+                    self.cut_ints += 1;
+                    self.types.asked_raises.insert((at.line, at.col));
                 } else if let Some((named, text)) = self.named.get(&arguments[0].place).cloned().filter(|(named, _)| {
                     arguments[0].place != 0 && matches!(named, Named::Real(x) if f32_holds(*x).is_ok())
                 }) {
                     // `f32(HALF)`: the number named, written out, which
                     // fits (108.2). One that does not is left to raise, as
-                    // it did before.
+                    // it did before. Earlier versions asked for `raises
+                    // OverflowError` here: a firmware function that says
+                    // it still builds.
+                    self.cut_ints += 1;
                     let at = arguments[0].span;
+                    self.types.asked_raises.insert((at.line, at.col));
                     self.types.numbers_named.insert((at.line, at.col), (named, text));
                 } else if arguments[0].called
                     && self.types.roots_of_f32.contains(&(arguments[0].span.file(), arguments[0].span.line, arguments[0].span.col))
@@ -13454,6 +13490,7 @@ impl Checker {
                         if let Err(message) = u64_holds(*n) {
                             return self.error(message, arguments[0].span);
                         }
+                        self.asked_here(arguments[0].span);
                     }
                     // `u64(18446744073709551615)`: past the largest int,
                     // so it is written as a u64 straight away.
@@ -13465,7 +13502,10 @@ impl Checker {
                 }) {
                     // `u64(KIND)`: the number named, written out, which
                     // fits (108.2). One that does not is left to raise.
+                    // A firmware function that says `raises` still builds.
+                    self.cut_ints += 1;
                     let at = arguments[0].span;
+                    self.types.asked_raises.insert((at.line, at.col));
                     self.types.numbers_named.insert((at.line, at.col), (named, text));
                 } else if name == "u64" && !matches!(first, Ty::U64) {
                     // A u8, a u16 or a u32 is never below 0.
@@ -21754,6 +21794,25 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         let program = parser::parse(lexer::lex(source).expect("lexing failed")).expect("parsing failed");
         let rules = super::Rules { strict: true, one_owner: false, firmware: true };
         super::check_by(&program, rules).0.into_iter().map(|error| error.message).collect()
+    }
+
+    #[test]
+    fn a_firmware_function_may_say_what_earlier_versions_asked_of_a_named_number() {
+        // 108.5: `f32( )` and `u64( )` of a named number, and `f32( )` of
+        // a sum worked out (104.4), raise nothing now, and a firmware
+        // function that says `raises OverflowError` for them, as earlier
+        // versions asked, still builds, through the check after the
+        // rewrite too. A number written alone stays "nothing raises".
+        let sum = "const HALF = 0.5\nfunction e() -> f32 raises OverflowError {\n    return f32(HALF + 0.25)\n}\nprint(e())\n";
+        let named = "const KIND = 7\nfunction k() -> u64 raises OverflowError {\n    return u64(KIND)\n}\nprint(k())\n";
+        for source in [sum, named] {
+            let program = parser::parse(lexer::lex(source).unwrap()).unwrap();
+            let rules = super::Rules { strict: true, one_owner: false, firmware: true };
+            let (_, errors, _) = super::checked(program, rules);
+            assert!(errors.is_empty(), "{source}: {errors:?}");
+        }
+        let written = "function w() -> f32 raises OverflowError {\n    return f32(0.5)\n}\nprint(w())\n";
+        assert!(firmware_errors(written)[0].starts_with("`w` says `raises OverflowError`, but nothing in it raises one itself"));
     }
 
     const PARSE: &str = "function parse(text: str) -> int raises ValueError {\n    return int(text)\n}\n\

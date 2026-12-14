@@ -27756,7 +27756,10 @@ function no longer needs its `raises OverflowError` (one left there is
 still taken), and `f32(1.0e30 * 1.0e10)` is refused before the program
 runs, where it stopped with an `OverflowError` when it ran. A name
 alone (`let a: f32 = x`), and a sum with a `var` or a call in it, are a
-float as before.
+float as before. (Mended at 108.5: a firmware function that keeps its
+`raises OverflowError` for such an `f32( )` was refused as "nothing in
+it raises one itself" from 0.43.0 to 0.47.0's first build; it is taken
+again, as it was on main.)
 
 ### 104.5 A table at its items' size: a row
 
@@ -28443,9 +28446,19 @@ fixed length, as it does inside a table (107.3). It does now.
   out, as a written `0.5` is (41.4, 42.3), and `f32(HALF)`, `u64(KIND)`
   are the number in the call when it fits, which cannot fail, so they no
   longer ask for `raises OverflowError`. One that does not fit raises as
-  the program runs, as it did: a program that catches it means the same. The checker notes where each such name is
-  with its text: `HALF + x` begins where `HALF` does, and the text says
-  which of the two is the number.
+  the program runs, as it did: a program that catches it means the same.
+  The checker notes where each such name is with its text: `HALF + x`
+  begins where `HALF` does, and the text says which of the two is the
+  number.
+- Every version before asked `raises OverflowError` of `f32( )` and
+  `u64( )` of a named number, and main asked it of `f32( )` of a sum
+  worked out (104.4), so a firmware function that says it for them is
+  not refused as "nothing in it raises one itself": it built for a
+  board before, and builds now, as an `int( )` of a u64 cut below the
+  largest int does (72.1). The number stays the number: nothing is
+  checked or raised as it runs. Only `f32( )`, `u64( )` of a number
+  written alone stays "nothing raises", as on main. The check after the
+  rewrite, which meets a written number there, is told where they were.
 - With one owner, the test is over before either brace runs: what it
   looked at is not "used on the same line" by a brace that gives it
   away (`return if ok(b) { b } else { none }`), and what one brace looks
