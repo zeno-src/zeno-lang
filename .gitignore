@@ -9,6 +9,8 @@
 *.bin
 # The file of bytes a table of the targets is made from (decision 98.2).
 !tools/targets/edge-table-file/limit.bin
+# The image examples/image checks, which tools/image.py writes (decision 105.5).
+!examples/image/image.bin
 
 # Editors and OS
 .vscode/
