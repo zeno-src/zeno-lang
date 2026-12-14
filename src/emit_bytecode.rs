@@ -1323,6 +1323,19 @@ impl Compiler {
             }
 
             // `and` and `or` only work out their right side when they have to.
+            // Only the value the test chooses is worked out (108.1).
+            ExprKind::Choice { test, yes, no } => {
+                self.expr(test);
+                let to_no = self.emit(Op::JumpIfFalse(0), test.span);
+                // Only one of the two values is ever on the stack.
+                let height = self.f().height;
+                self.expr(yes);
+                let to_end = self.emit(Op::Jump(0), span);
+                self.f().height = height;
+                self.patch(to_no);
+                self.expr(no);
+                self.patch(to_end);
+            }
             ExprKind::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right } => {
                 self.expr(left);
                 let decided = match op {
@@ -1582,6 +1595,11 @@ impl Names {
                     self.expr(key);
                     self.expr(value);
                 }
+            }
+            ExprKind::Choice { test, yes, no } => {
+                self.expr(test);
+                self.expr(yes);
+                self.expr(no);
             }
             ExprKind::ListComp { element, iterable, condition, .. } => {
                 self.expr(iterable);

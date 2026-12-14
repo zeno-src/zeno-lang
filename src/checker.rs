@@ -284,6 +284,9 @@ pub struct Types {
     /// Each place a variable is read after a check such as `is not none`
     /// has narrowed it, with the narrower type it has there.
     narrowed: HashMap<usize, Kind>,
+    /// Each value chosen by `if`, with the kind both its values are
+    /// made (108.1).
+    chosen: HashMap<usize, Kind>,
     /// Each place a variable is read in order to give its owned value
     /// away. The variable holds nothing afterwards.
     moves: HashSet<usize>,
@@ -363,6 +366,9 @@ pub struct Types {
     /// `f32( )`, by its line and column, with its value: it is rewritten
     /// into `f32(<the value>)` before the second check (decision 104.4).
     pub f32_sums: HashMap<(usize, usize), f64>,
+    /// A named number where a sized number or an f32 is wanted, by where
+    /// it begins: the number, which `checked` writes in its place (108.2).
+    pub numbers_named: HashMap<(usize, usize), Named>,
     /// Each call of `spi(...)`, by its file, line and column: it is made
     /// a call of three plain arguments, the mode by name put third, 0
     /// where it was left out (82.1). The index of the named argument, and
@@ -796,6 +802,11 @@ impl Types {
     pub fn narrowed(&self, expr: &ast::Expr) -> Option<&Kind> {
         self.narrowed.get(&(expr as *const ast::Expr as usize))
     }
+
+    /// The kind both values of a value chosen by `if` are made (108.1).
+    pub fn chosen(&self, expr: &ast::Expr) -> Option<&Kind> {
+        self.chosen.get(&(expr as *const ast::Expr as usize))
+    }
 }
 
 fn kind(ty: &Ty) -> Kind {
@@ -993,6 +1004,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             && types.cases.is_empty()
             && types.f32s.is_empty()
             && types.f32_sums.is_empty()
+            && types.numbers_named.is_empty()
             && types.widened.is_empty()
             && types.u64s.is_empty()
             && types.wrapping.is_empty()
@@ -1004,10 +1016,11 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
         return (program, errors, types);
     }
     let Types {
-        fits, cut_to_fit, numbered, numbered_enums, cases, cases_enums, f32s, f32_sums, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
+        fits, cut_to_fit, numbered, numbered_enums, cases, cases_enums, f32s, f32_sums, numbers_named, widened, u64s, wrapping, limits, resource_lets, resource_params, gives, readers, ..
     } =
         types;
     let program = program
+        .with_named_numbers(numbers_named)
         .with_u64s(u64s, wrapping, limits)
         .with_fits(&fits)
         .with_cut_to_fit(cut_to_fit)
@@ -2353,6 +2366,33 @@ fn written(expr: &Expr) -> Option<Written> {
 /// Does what is written fit where a `to` is wanted? `None` if `to` asks
 /// for no sized number here, and the ordinary rules decide. Otherwise
 /// yes, or the message for the first number that is too big.
+/// A number the checker knows by its name (108.2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Named {
+    Whole(i64),
+    Real(f64),
+}
+
+impl std::fmt::Display for Named {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Named::Whole(n) => write!(f, "{n}"),
+            Named::Real(x) => write!(f, "{x:?}"),
+        }
+    }
+}
+
+/// Is `to` a type a written number is held to: a sized number, a u64 or
+/// an f32, as it is or as `or none`?
+fn wants_a_number(to: &Ty) -> bool {
+    match to {
+        Ty::Sized(_) | Ty::U64 | Ty::F32 => true,
+        Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => wants_a_number(inner),
+        Ty::Alias(_) => wants_a_number(&to.clone().looked_at()),
+        _ => false,
+    }
+}
+
 fn written_fits(written: &Written, to: &Ty) -> Option<Result<(), String>> {
     match (written, to) {
         (Written::Number(n, _), Ty::Sized(width)) => {
@@ -2524,6 +2564,7 @@ fn call_in(place: &Expr) -> Option<&Expr> {
             call_in(left).or_else(|| call_in(right))
         }
         ExprKind::Compare { first, rest } => call_in(first).or_else(|| rest.iter().find_map(|(_, operand)| call_in(operand))),
+        ExprKind::Choice { test, yes, no } => call_in(test).or_else(|| call_in(yes)).or_else(|| call_in(no)),
         ExprKind::List(items) | ExprKind::Several(items) => items.iter().find_map(call_in),
         ExprKind::FormatStr(parts) => parts.iter().find_map(|part| match part {
             FormatPart::Value { value, .. } => call_in(value),
@@ -2626,6 +2667,11 @@ fn names_in(expr: &Expr, names: &mut Vec<String>) {
             }
         }
         ExprKind::Unary { operand, .. } => names_in(operand, names),
+        ExprKind::Choice { test, yes, no } => {
+            names_in(test, names);
+            names_in(yes, names);
+            names_in(no, names);
+        }
         ExprKind::Binary { left, right, .. } => {
             names_in(left, names);
             names_in(right, names);
@@ -3388,6 +3434,9 @@ struct Checker {
     /// `1.0 / 32767.0`, by its place: where an f32 is wanted it is one
     /// written number, the double sum rounded once (decision 104.4).
     sums: HashMap<usize, f64>,
+    /// A name the checker makes the number (104.1), or a sum of such,
+    /// by place: its value and how it is written (108.2).
+    named: HashMap<usize, (Named, String)>,
     /// While the body of a `for` over a list is checked: the type of each
     /// expression in it, by its address, for `in_place_here` (105.2).
     typed: HashMap<usize, Ty>,
@@ -3499,6 +3548,8 @@ struct Checker {
     /// about the items than they say themselves: the list, and what each
     /// item is kept as. `[Circle(1.0), Square(2.0)]` for a `list[Shape]`.
     expected_items: Option<(usize, Ty)>,
+    /// What the place a value chosen by `if` goes to wants (108.1).
+    expected_choice: Option<(usize, Ty)>,
     /// The lists written out that were told what their items are, each
     /// item checked where it is written.
     told_lists: HashSet<usize>,
@@ -3591,6 +3642,7 @@ impl Checker {
             const_numbers: HashMap::new(),
             let_numbers: HashMap::new(),
             sums: HashMap::new(),
+            named: HashMap::new(),
             typed: HashMap::new(),
             ranges: HashMap::new(),
             doubted: HashSet::new(),
@@ -3629,6 +3681,7 @@ impl Checker {
             pending: Vec::new(),
             expected: None,
             expected_items: None,
+            expected_choice: None,
             told_lists: HashSet::new(),
             bounds: HashMap::new(),
             copy_notes: Vec::new(),
@@ -4249,6 +4302,27 @@ impl Checker {
                     self.types.cut_to_fit.insert(right, width);
                     return Ty::Sized(width);
                 }
+            }
+        }
+        // `let mark: u16 = MARK`: a name the checker makes the number is
+        // that number where a sized number or an f32 is wanted (108.2).
+        let named = match (&written, wants_a_number(wanted), given.clone().looked_at()) {
+            (None, true, Ty::Int | Ty::Float) => self.named.get(&place).cloned(),
+            _ => None,
+        };
+        let written = written.or_else(|| {
+            named.as_ref().map(|(number, _)| match number {
+                Named::Whole(n) => Written::Number(*n as i128, span),
+                Named::Real(x) => Written::Real(*x, span),
+            })
+        });
+        if let Some((number, text)) = &named {
+            match written.as_ref().and_then(|written| written_fits(written, wanted)) {
+                Some(Err(message)) => return self.error(format!("`{text}` is {number}: {message}"), span),
+                Some(Ok(())) => {
+                    self.types.numbers_named.insert((span.line, span.col), *number);
+                }
+                None => {}
             }
         }
         let Some(written) = written else {
@@ -6032,6 +6106,7 @@ impl Checker {
                 all(&mut [&**left, &**right].into_iter())
             }
             ExprKind::Compare { first, rest } => all(&mut std::iter::once(&**first).chain(rest.iter().map(|(_, operand)| operand))),
+            ExprKind::Choice { test, yes, no } => all(&mut [&**test, &**yes, &**no].into_iter()),
             ExprKind::List(items) => all(&mut items.iter()),
             ExprKind::Dict(pairs) => all(&mut pairs.iter().flat_map(|(key, item)| [key, item])),
             ExprKind::FormatStr(parts) => all(&mut parts.iter().filter_map(|part| match part {
@@ -6941,6 +7016,11 @@ impl Checker {
                 found.map(Range::neg)
             }
             ExprKind::Unary { op: UnaryOp::BitNot, operand } => of(self, operand).map(Range::not),
+            // Either value, so both ranges joined (108.1).
+            ExprKind::Choice { yes, no, .. } => match (of(self, yes), of(self, no)) {
+                (Some(a), Some(b)) => Some(Range::new(a.low.min(b.low), a.high.max(b.high))),
+                _ => None,
+            },
             ExprKind::Binary { op, left, right } => match (of(self, left), of(self, right)) {
                 (Some(a), Some(b)) => {
                     let found = match op {
@@ -8956,6 +9036,146 @@ impl Checker {
         }
     }
 
+    /// `if c { a } else { b }` where a value is written (108.1). The
+    /// test is worked out, then only the value chosen. A test for `none`
+    /// holds inside its brace as it does in the statement. The two values
+    /// are of one type by the rule two items of a list written out follow;
+    /// where the place wants a type, each is held to it where it is
+    /// written. A value given away in one brace is given away after.
+    fn choice(&mut self, expr: &Expr, test: &Expr, yes: &Expr, no: &Expr, env: &Env) -> Ty {
+        let place = expr as *const Expr as usize;
+        let wanted = self.expected_choice.take().filter(|(at, _)| *at == place).map(|(_, wanted)| wanted);
+        let taken = self.receiving.contains(&place);
+        self.condition(test, env);
+        let (when_true, when_false) = self.narrowings(test, env);
+
+        let before = self.owned.moved.clone();
+        let yes_scope = Scope::child(env);
+        narrow_all(&yes_scope, &when_true);
+        let yes_type = self.chosen(yes, wanted.as_ref(), taken, &yes_scope);
+        let yes_moved = std::mem::replace(&mut self.owned.moved, before);
+        let no_scope = Scope::child(env);
+        narrow_all(&no_scope, &when_false);
+        let no_type = self.chosen(no, wanted.as_ref(), taken, &no_scope);
+        self.owned.moved.extend(yes_moved);
+
+        if matches!(yes_type, Ty::Invalid) || matches!(no_type, Ty::Invalid) {
+            return Ty::Invalid;
+        }
+        // With one owner for each value, the choice is made here when
+        // both values are, and a look or a value given away when both
+        // are names of what is somewhere already. One of each would leave
+        // the statement not knowing whether it owns what it was given.
+        let made = |checker: &Self, value: &Expr, ty: &Ty| match &value.kind {
+            ExprKind::List(_) | ExprKind::ListComp { .. } | ExprKind::Dict(_) => true,
+            ExprKind::Name(_) | ExprKind::Give(_) | ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Choice { .. } => {
+                checker.types.made.contains(&(value as *const Expr as usize))
+            }
+            // A call or a sum that gives a new value nobody has yet.
+            _ => checker.types.made.contains(&(value as *const Expr as usize)) || ty.is_owned(),
+        };
+        let (yes_made, no_made) = (made(self, yes, &yes_type), made(self, no, &no_type));
+        let owns = |ty: &Ty| is_shared(&ty.clone().looked_at()) || ty.is_owned();
+        if self.one_owner && yes_made != no_made && (owns(&yes_type) || owns(&no_type)) {
+            let (somewhere, made_here) = if yes_made { (no, "first") } else { (yes, "second") };
+            let named = match &somewhere.kind {
+                ExprKind::Name(name) => format!("`{name}`"),
+                _ => "the other".to_string(),
+            };
+            let copy = match &somewhere.kind {
+                ExprKind::Name(name) => format!("`{name}.copy()`"),
+                _ => "a copy".to_string(),
+            };
+            return self.error(
+                format!(
+                    "with one owner for each value, the two values chosen by `if` are both made here or both \
+                     somewhere already: the {made_here} is made here and {named} is somewhere already. \
+                     Write {copy} to make it here too"
+                ),
+                somewhere.span,
+            );
+        }
+        if yes_made && no_made {
+            self.types.made.insert(place);
+        }
+
+        if let Some(wanted) = wanted {
+            // Two functions held to the function type the place wants
+            // are of that type.
+            let joined = self.join(&yes_type, &no_type);
+            // (Each was held to it already, so either stands for both.)
+            return match joined.clone().looked_at().is_loose() && !wanted.is_loose() {
+                true => yes_type,
+                false => joined,
+            };
+        }
+        // `if big { n } else { 0 }` with `n` a u64: a whole number written
+        // out beside it is a u64 too, as in a list (42.3).
+        for (one, other, value) in [(&yes_type, &no_type, no), (&no_type, &yes_type, yes)] {
+            if matches!(one.widened(), Ty::U64) && !matches!(other.widened(), Ty::U64) {
+                if let Some(Written::Number(n, at)) = written(value) {
+                    return match u64_holds(n) {
+                        Ok(()) => {
+                            self.types.u64s.insert((at.line, at.col));
+                            one.clone()
+                        }
+                        Err(message) => self.error(message, value.span),
+                    };
+                }
+            }
+        }
+        let joined = self.join(&yes_type, &no_type);
+        // Two functions of one type, as two items of a list are.
+        if joined.is_loose() {
+            if let Some(callable) = self.one_function_type(&[yes_type.clone(), no_type.clone()]) {
+                return callable;
+            }
+        }
+        if matches!(joined, Ty::Dynamic) && !yes_type.has_dynamic() && !no_type.has_dynamic() && !same(&yes_type, &no_type) {
+            return self.error(
+                format!(
+                    "a value chosen by `if` is of one type whichever way the test goes, but this value is {} and the other is {}",
+                    article(&yes_type),
+                    article(&no_type)
+                ),
+                expr.span,
+            );
+        }
+        joined
+    }
+
+    /// One of the two values of a value chosen by `if`: taken where the
+    /// choice is taken, looked at where it is looked at, and held to what
+    /// the place wants when it wants a type.
+    fn chosen(&mut self, value: &Expr, wanted: Option<&Ty>, taken: bool, env: &Env) -> Ty {
+        let Some(wanted) = wanted else {
+            return match taken {
+                true => self.take(value, env),
+                false => self.expr(value, env),
+            };
+        };
+        let given = match taken {
+            true => self.kept(value, wanted, env),
+            false => {
+                self.expecting(value, wanted);
+                self.expr(value, env)
+            }
+        };
+        let given = self.adapted(written(value), value as *const Expr as usize, given, wanted, value.span);
+        // Where the choice is only looked at, an owned value made in one
+        // brace is looked at too, and the statement frees the choice.
+        let seen = match taken || !given.is_owned() {
+            true => given.clone(),
+            false => given.clone().looked_at(),
+        };
+        if matches!(given, Ty::Invalid) || fits(&seen, wanted) {
+            self.arrives(&seen, wanted, "a value chosen by `if`", value.span);
+            return given;
+        }
+        self.expect(&seen, wanted, "this value chosen by `if`", value.span);
+        Ty::Invalid
+    }
+
     /// The type of an expression that is only looked at.
     fn look(&mut self, expr: &Expr, env: &Env) -> Ty {
         let ty = self.expr(expr, env);
@@ -9991,6 +10211,27 @@ impl Checker {
                 }
             }
         }
+        // `MARK`, `MARK + 1`: a number the checker knows by its name,
+        // which is the number where a sized number or an f32 is wanted.
+        if matches!(ty, Ty::Int | Ty::Float) && (matches!(expr.kind, ExprKind::Name(_)) || is_sum(expr)) {
+            let mut names = Vec::new();
+            names_in(expr, &mut names);
+            if !names.is_empty() {
+                let named = match self.work_out(expr, env) {
+                    Ok(crate::value::Value::Int(n)) => Some(Named::Whole(n)),
+                    Ok(crate::value::Value::Float(x)) if x.is_finite() => Some(Named::Real(x)),
+                    _ => None,
+                };
+                if let Some(named) = named {
+                    let text = crate::printer::expr(expr);
+                    let text = match text.strip_prefix('(').and_then(|text| text.strip_suffix(')')) {
+                        Some(inner) if is_sum(expr) => inner.to_string(),
+                        _ => text,
+                    };
+                    self.named.insert(expr as *const Expr as usize, (named, text));
+                }
+            }
+        }
         match &expr.kind {
             ExprKind::List(items) => {
                 self.counted.insert(expr as *const Expr as usize, items.len() as i128);
@@ -10086,6 +10327,19 @@ impl Checker {
             ExprKind::Inline { language, text } => self.inline(language, text, env, span),
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::None => Ty::None,
+
+            ExprKind::Choice { test, yes, no } => {
+                let ty = self.choice(expr, test, yes, no, env);
+                if !matches!(ty, Ty::Invalid) {
+                    self.types.chosen.insert(expr as *const Expr as usize, kind(&ty));
+                }
+                // Two lists that start out owned make a choice that does.
+                let fresh = |value: &Expr| self.types.fresh.contains(&(value as *const Expr as usize));
+                if fresh(yes) && fresh(no) {
+                    self.types.fresh.insert(expr as *const Expr as usize);
+                }
+                ty
+            }
 
             ExprKind::FormatStr(parts) => {
                 for part in parts {
@@ -14215,6 +14469,11 @@ impl Checker {
         // `[1, 2]` where a `list[int or none]` is. The items do not say
         // that they are shapes, or that one may be `none` later, so the
         // list is told what it is a list of.
+        // `let x: u8 = if c { 1 } else { 200 }`: each value is held to
+        // what the place wants, where it is written (108.1).
+        if matches!(value.kind, ExprKind::Choice { .. }) && says_something {
+            self.expected_choice = Some((value as *const Expr as usize, wanted.clone()));
+        }
         if matches!(value.kind, ExprKind::List(_)) && says_something {
             let wanted_item = match wanted.clone().looked_at() {
                 Ty::List(item) | Ty::Fixed(item, _) => Some(*item),
@@ -14822,6 +15081,9 @@ impl Checker {
             // A table where a list is taken: the call is then held to the
             // rule that the function only reads it (107.1).
             | (Ty::List(pattern), Ty::Table(actual))
+            // A list of a fixed length where a list is taken: with no
+            // collector it is lent as it is (108.4).
+            | (Ty::List(pattern), Ty::Fixed(actual, _))
             | (Ty::Optional(pattern), Ty::Optional(actual))
             | (Ty::Owned(pattern), Ty::Owned(actual))
             | (Ty::Borrowed(pattern), Ty::Borrowed(actual)) => self.bind(pattern, actual, found),
@@ -16384,6 +16646,7 @@ impl InPlace<'_> {
             }),
             ExprKind::Unary { operand, .. } => go(operand),
             ExprKind::Binary { left, right, .. } => go(left) && go(right),
+            ExprKind::Choice { test, yes, no } => go(test) && go(yes) && go(no),
             ExprKind::Compare { first, rest } => go(first) && rest.iter().all(|(_, e)| go(e)),
             ExprKind::Field { object, .. } => go(object),
             ExprKind::Index { object, index } => go(object) && go(index),
@@ -16993,7 +17256,7 @@ try {
     /// refused at the item, once.
     #[test]
     fn a_list_written_for_a_builtin_is_a_list_of_its_kind() {
-        let start = "from board import i2c, spi, serial, storage\nimport files\nfunction digits(n: int) -> u8 {\n    return u8(n % 10)\n}\nlet b: u8 = 7\nlet x = 5\nlet bus = i2c(0, 100 kHz)\nlet s = spi(0, 1 MHz)\nlet port = serial(0, 9600 baud)\nlet memory = storage(8)\nvar out: list[u8] = []\n";
+        let start = "from board import i2c, spi, serial, storage\nimport files\nfunction digits(n: int) -> u8 {\n    return u8(n % 10)\n}\nlet b: u8 = 7\nvar x = 5\nlet bus = i2c(0, 100 kHz)\nlet s = spi(0, 1 MHz)\nlet port = serial(0, 9600 baud)\nlet memory = storage(8)\nvar out: list[u8] = []\n";
         for call in [
             "bus.write(0x68, [0, digits(3)])",
             "print(bus.write_read(0x68, [b, 1], 2))",
@@ -17515,7 +17778,7 @@ try {
     fn text_has_bytes_and_bytes_make_text() {
         ok("let b: list[u8] = \"é\".bytes()\nconst t: table[u8] = [65]\nlet x: u8 = 66\nlet s: str or none = str.from_bytes(t)\nlet u = str.from_bytes([x, 67])\nif u is not none {\n    print(u.upper())\n}\nprint(b, s)\n");
         assert!(error("let u: str = str.from_bytes([65])\n").starts_with("`u` should be str, but this is str or none"));
-        assert_eq!(error("let x = 300\nprint(str.from_bytes([x]))\n"), "this is a list of u8 here, but this item is int");
+        assert_eq!(error("var x = 300\nprint(str.from_bytes([x]))\n"), "this is a list of u8 here, but this item is int");
         assert!(error("print(str.from_bytes(\"A\"))\n").starts_with("the bytes given to `str.from_bytes` should be list[u8], but this is str"));
         assert!(error("print(\"A\".bytes(1))\n").contains("`bytes`"));
     }
@@ -18360,7 +18623,7 @@ try {
     #[test]
     fn an_int_does_not_become_sized_by_itself() {
         let hint = "Convert it with `u8(...)`, which checks that it fits";
-        assert_eq!(error("let n = 5\nlet a: u8 = n"), format!("`a` should be u8, but this is int. {hint}"));
+        assert_eq!(error("var n = 5\nlet a: u8 = n"), format!("`a` should be u8, but this is int. {hint}"));
         // The answer of an operator is an int, whatever went in.
         assert_eq!(error("var a: u8 = 1\na = a + 1"), format!("the new value should be u8, but this is int. {hint}"));
         assert_eq!(error("let a: u8 = 1\nlet b: u8 = ~a"), format!("`b` should be u8, but this is int. {hint}"));
@@ -18369,11 +18632,11 @@ try {
             "`b` should be u16, but this is u8. Convert it with `u16(...)`, which checks that it fits"
         );
         assert_eq!(
-            error("function f(n: u8) { print(n) }\nlet n = 5\nf(n)"),
+            error("function f(n: u8) { print(n) }\nvar n = 5\nf(n)"),
             format!("`n` of `f` should be u8, but this is int. {hint}")
         );
         assert_eq!(
-            error("let xs: list[u8] = [1]\nlet n = 5\nxs.append(n)"),
+            error("let xs: list[u8] = [1]\nvar n = 5\nxs.append(n)"),
             format!("an item added to this list should be u8, but this is int. {hint}")
         );
         assert_eq!(
@@ -22295,11 +22558,11 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             ),
             ("let a: f32 = 1e39", "1e39 does not fit in an f32, whose largest is about 3.4e38"),
             (
-                "let n = 3\nlet a: f32 = n",
+                "var n = 3\nlet a: f32 = n",
                 "`a` should be f32, but this is int. Write a number with a decimal point, as in `1.0`, and convert a value with `f32( )`",
             ),
             (
-                "let x = 1.5\nlet a: f32 = x",
+                "var x = 1.5\nlet a: f32 = x",
                 "`a` should be f32, but this is float. An f32 holds about 7 digits and a float about 16, so most floats are not one. Convert it with `f32( )`, which rounds it to the nearest f32",
             ),
             (
@@ -22330,7 +22593,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             ("let a: u64 = -1", "-1 does not fit in a u64 (0 to 18446744073709551615)"),
             ("let a: u64 = 5\nprint(-a)", "`-` does not work on a u64, which is never below 0. Make it an int first with `int( )`"),
             (
-                "let n = 3\nlet a: u64 = n",
+                "var n = 3\nlet a: u64 = n",
                 "`a` should be u64, but this is int. An int can be below 0, and a u64 never is. Convert it with `u64( )`, which checks that it fits",
             ),
             (
@@ -22552,5 +22815,55 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         let crate::ast::StmtKind::Scoped { body, .. } = &body.last().expect("statements").kind else { panic!("{shown}") };
         let crate::ast::StmtKind::Expr(crate::ast::Expr { kind: crate::ast::ExprKind::Call { args, .. }, .. }) = &body[0].kind else { panic!("{shown}") };
         assert_eq!(args[0].value.kind, crate::ast::ExprKind::Give("a".to_string()));
+    }
+
+    // ----- A value chosen by `if` (decision 108) -----
+
+    #[test]
+    fn the_two_values_chosen_by_if_are_of_one_type() {
+        assert_eq!(errors("let c = true\nlet x: int or none = if c { 1 } else { none }\nlet y = if c { 1 } else { none }\nprint(x, y)\n"), Vec::<String>::new());
+        assert_eq!(
+            errors("let c = true\nlet x = if c { 1 } else { \"a\" }\n"),
+            ["a value chosen by `if` is of one type whichever way the test goes, but this value is an `int` and the other is a `str`"]
+        );
+        assert_eq!(errors("let x = if 1 { 1 } else { 2 }\n"), ["a condition must be true or false, but this is int"]);
+        assert_eq!(errors("let c = true\nlet x: str = if c { 1 } else { \"a\" }\n"), ["this value chosen by `if` should be str, but this is int"]);
+        // A test for `none` holds inside its brace.
+        assert_eq!(errors("function f(x: int or none) -> int {\n    return if x is none { 0 } else { x + 1 }\n}\nprint(f(2))\n"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_value_chosen_by_if_is_held_to_the_type_the_place_wants() {
+        assert_eq!(errors("let c = true\nlet x: u8 = if c { 1 } else { 200 }\nlet y: f32 = if c { 0.5 } else { 1.5 }\nprint(x, y)\n"), Vec::<String>::new());
+        assert_eq!(errors("let c = true\nlet x: u8 = if c { 1 } else { 300 }\n"), ["300 does not fit in a u8 (0 to 255)"]);
+        assert_eq!(errors("let c = true\nlet x: u64 = if c { 18446744073709551615 } else { 0 }\nprint(x)\n"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_named_number_is_the_number_where_a_sized_number_is_wanted() {
+        let names = "const MARK = 0x7F00\nlet SMALL = 12\nconst HALF = 0.5\nconst BIG = 300\nconst LOW = -5\n";
+        let taken = "let a: u16 = MARK\nlet b: u16 = MARK + 1\nlet c: list[u8] = [SMALL, 2]\nlet d: f32 = HALF\nlet e: i8 = LOW\nprint(a, b, c, d, e)\n";
+        assert_eq!(errors(&format!("{names}{taken}")), Vec::<String>::new());
+        assert_eq!(errors(&format!("{names}let x: u8 = BIG\n")), ["`BIG` is 300: 300 does not fit in a u8 (0 to 255)"]);
+        assert_eq!(errors(&format!("{names}let x: u8 = BIG - 1\n")), ["`BIG - 1` is 299: 299 does not fit in a u8 (0 to 255)"]);
+        assert_eq!(errors(&format!("{names}let x: u64 = LOW\n")), ["`LOW` is -5: -5 does not fit in a u64 (0 to 18446744073709551615)"]);
+        // A `var` is not a number the checker knows.
+        assert_eq!(errors("var v = 3\nlet x: u8 = v\n").len(), 1);
+    }
+
+    #[test]
+    fn with_one_owner_the_two_values_chosen_are_both_made_or_both_somewhere() {
+        let start = "function f(c: bool) {\n    let xs = [1, 2]\n    let zs = [3]\n";
+        one_owner_ok(&format!("{start}    let ys = if c {{ xs }} else {{ zs }}\n    print(ys)\n}}\nf(true)\n"));
+        one_owner_ok(&format!("{start}    let ys = if c {{ [1] }} else {{ [2, 3] }}\n    print(ys, xs, zs)\n}}\nf(true)\n"));
+        assert_eq!(
+            one_owner(&format!("{start}    let ys = if c {{ xs }} else {{ [3] }}\n    print(ys, zs)\n}}\nf(true)\n")),
+            ["with one owner for each value, the two values chosen by `if` are both made here or both somewhere already: the second is made here and `xs` is somewhere already. Write `xs.copy()` to make it here too"]
+        );
+    }
+
+    #[test]
+    fn with_one_owner_a_list_of_a_fixed_length_goes_to_a_list_of_a_generic() {
+        one_owner_ok("function first[T](xs: list[T]) -> T {\n    return xs[0]\n}\nfunction main() {\n    let mac: list[u8, 4] = [9, 2, 3, 4]\n    print(first(mac))\n}\nmain()\n");
     }
 }

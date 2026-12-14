@@ -1931,6 +1931,11 @@ impl<'a> Renamer<'a> {
                 self.scopes.pop();
             }
             ExprKind::Unary { operand, .. } => self.expr(operand),
+            ExprKind::Choice { test, yes, no } => {
+                self.expr(test);
+                self.expr(yes);
+                self.expr(no);
+            }
             ExprKind::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);

@@ -138,7 +138,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | **A method with a type parameter of its own**, type arguments written at a call | Rust, Java, C++, Go | Left for later after item 11 (58.7): a function of the file that takes the object first does the same work, and the message says so. Types at a call stay unwritten (3.16b) |
 | ~~**Something that runs when a block ends**~~ | C++ destructors, Rust `Drop`, Go `defer`, Python `with`, Java `try` with resources | **Done** in 0.8.0 (59.1): `owned class X is Resource`, whose `release` the owner's end calls. Left: a resource in a field or a list |
 | **`finally`** | Python, Java, JavaScript | Leave. The item above does its work, and one way is the rule |
-| **A value chosen by a condition** in one line (`x if c else y`) | All but Go | Decide once. There is one way to write an `if` today, and it is a statement |
+| ~~**A value chosen by a condition** in one line (`x if c else y`)~~ | All but Go | **Done** in 0.47.0 (108): `if c { a } else { b }` where a value is written ([`choice.md`](choice.md)) |
 | **Operators for a class** (`a + b` for two vectors) | C++, Python, Rust | Build it late, as an interface the class says it is: `class Vector is Addable`. The README promises it for numerics |
 | **Unions** other than `or none` (1.13) | Python, TypeScript | Leave. An enum that carries data is the one way |
 | **Text over several lines, text that repeats (`"-" * 20`), an item counted from the end (`xs[-1]`)** | Python, mostly | Small. Text over several lines is worth having. The other two have a way already (`slice`, `len`) |

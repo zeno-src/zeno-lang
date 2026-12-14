@@ -510,7 +510,25 @@ impl Writer<'_> {
             E::Index(of, index) => self.index(of, index, line),
             E::Slice { of, from, to } => self.slice(of, from.as_deref(), to.as_deref(), line),
             E::Lambda(..) => keep(line, "a `lambda`, which is not translated yet"),
-            E::IfElse { .. } => keep(line, "an `if` in the middle of a line, in a place other than `name = a if c else b` and `return a if c else b`"),
+            // `a if c else b` is Zeno's `if c { a } else { b }`, the test
+            // first, written in place (108.3).
+            E::IfElse { then, condition, otherwise } => {
+                let test = self.truth(condition)?;
+                let first = self.expr(then)?;
+                let second = self.expr(otherwise)?;
+                let ty = match (&first.ty, &second.ty) {
+                    (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => {
+                        return keep(line, "`a if c else b` of a whole number and a float, which Python takes as one type and Zeno does not")
+                    }
+                    (a, b) => match join(a, b) {
+                        Ty::Dyn if a != &Ty::Dyn && b != &Ty::Dyn => {
+                            return keep(line, format!("`a if c else b` of {} and {}", described(a), described(b)))
+                        }
+                        joined => joined,
+                    },
+                };
+                Ok(Val { text: format!("if {} {{ {} }} else {{ {} }}", test.text, first.text, second.text), ty, prec: 0 })
+            }
             E::ListOf { item, name, items, condition } => self.list_of(item, name, items, condition.as_deref(), line),
         }
     }

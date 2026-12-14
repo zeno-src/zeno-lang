@@ -6,10 +6,10 @@ EEPROM. Settings go there, a count of hours run, the last fault.
 ```zeno
 from board import storage
 
-let memory = storage(7)
+let kept = storage(7)
 
-memory.write(0, [0xC2, 0x33, 0x40, 0x1F, 0x00, 0x01, 0xAB])
-print(memory.read(0, 2))   # [194, 51]
+kept.write(0, [0xC2, 0x33, 0x40, 0x1F, 0x00, 0x01, 0xAB])
+print(kept.read(0, 2))   # [194, 51]
 ```
 
 The reasons for each choice are in chapter 80 of
@@ -37,10 +37,10 @@ first `n` bytes. It gives a `Storage`.
 
 | Write | Does |
 |---|---|
-| `memory.read(at, count)` | `count` bytes from position `at`: a `list[u8]` |
-| `memory.write(at, bytes)` | writes a `list[u8]` from position `at` on |
-| `memory.erase()` | every byte of it is 255 again |
-| `memory.size` | how many bytes it was opened with |
+| `kept.read(at, count)` | `count` bytes from position `at`: a `list[u8]` |
+| `kept.write(at, bytes)` | writes a `list[u8]` from position `at` on |
+| `kept.erase()` | every byte of it is 255 again |
+| `kept.size` | how many bytes it was opened with |
 
 A read or a write that is not wholly inside is an `IndexError`, as an
 index outside a list is:

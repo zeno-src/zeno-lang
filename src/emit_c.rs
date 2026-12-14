@@ -6710,6 +6710,7 @@ impl Emitter<'_> {
             ExprKind::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right } => {
                 self.logic(*op, left, right, span)
             }
+            ExprKind::Choice { test, yes, no } => self.choose(expr, test, yes, no),
             // `x is none`, `x is not none`
             ExprKind::Binary { op: op @ (BinaryOp::Is | BinaryOp::IsNot), left, .. } => {
                 let val = self.expr(left)?;
@@ -8033,6 +8034,53 @@ impl Emitter<'_> {
         let mut val = Val::plain(result.code, Kind::Bool);
         val.pre_fails = true;
         val.pre_calls = true;
+        Ok(val)
+    }
+
+    /// `if c { a } else { b }` where a value is written (108.1): the
+    /// test, then only the value chosen. C's own `c ? a : b` when neither
+    /// value needs lines of its own; otherwise a temporary and an `if`,
+    /// with each value's lines inside its own branch, so that what the
+    /// value not chosen would make is never made.
+    fn choose(&mut self, expr: &Expr, test: &Expr, yes: &Expr, no: &Expr) -> Result<Val, Error> {
+        let span = expr.span;
+        let Some(kind) = self.types.chosen(expr).cloned().map(disowned) else {
+            return Err(cannot("this value chosen by `if`", span));
+        };
+        let test = self.condition(test)?;
+        let mark = self.lines.len();
+        let yes = self.value(yes)?;
+        let yes = self.coerce(yes, &kind, span)?;
+        let yes_lines = self.lines.split_off(mark);
+        let no = self.value(no)?;
+        let no = self.coerce(no, &kind, span)?;
+        let no_lines = self.lines.split_off(mark);
+        let (made, fixed) = (yes.made && no.made, yes.fixed && no.fixed);
+
+        if yes_lines.is_empty() && no_lines.is_empty() {
+            let mut val = Val::from(format!("({} ? {} : {})", test.code, yes.code, no.code), kind, &[&test, &yes, &no]);
+            val.made = made;
+            val.fixed = fixed;
+            return Ok(val);
+        }
+        let result = self.new_temp();
+        self.line(format!("{}{result};", c_type(&kind, span)?));
+        self.line(format!("if ({}) {{", bare(&test.code)));
+        self.lines.extend(yes_lines.into_iter().map(|(indent, line)| (indent + 1, line)));
+        self.indent += 1;
+        self.line(format!("{result} = {};", yes.code));
+        self.indent -= 1;
+        self.line("} else {");
+        self.lines.extend(no_lines.into_iter().map(|(indent, line)| (indent + 1, line)));
+        self.indent += 1;
+        self.line(format!("{result} = {};", no.code));
+        self.indent -= 1;
+        self.line("}");
+        let mut val = Val::plain(result, kind);
+        val.pre_fails = true;
+        val.pre_calls = true;
+        val.made = made;
+        val.fixed = fixed;
         Ok(val)
     }
 
@@ -11258,6 +11306,11 @@ fn declared_in_expr(expr: &Expr, names: &mut HashSet<String>) {
             each(first);
             rest.iter().for_each(|(_, expr)| each(expr));
         }
+        ExprKind::Choice { test, yes, no } => {
+            each(test);
+            each(yes);
+            each(no);
+        }
         ExprKind::FormatStr(parts) => {
             for part in parts {
                 if let FormatPart::Value { value, .. } = part {
@@ -11314,6 +11367,11 @@ fn names_in_expr(expr: &Expr, inside: bool, names: &mut HashSet<String>) {
         ExprKind::Compare { first, rest } => {
             each(first);
             rest.iter().for_each(|(_, expr)| each(expr));
+        }
+        ExprKind::Choice { test, yes, no } => {
+            each(test);
+            each(yes);
+            each(no);
         }
         ExprKind::FormatStr(parts) => {
             for part in parts {
@@ -20302,14 +20360,19 @@ if volume is not none {
     /// edges, numbers written out where C would read them as an `int`,
     /// and checks that must still fire; `one` holds one stop each.
     pub(crate) fn never_programs(folder: &str) -> Vec<(String, String)> {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/never").join(folder);
+        programs_of(&format!("never/{folder}"))
+    }
+
+    /// The programs of a folder of tests/, by name.
+    pub(crate) fn programs_of(folder: &str) -> Vec<(String, String)> {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(folder);
         let mut found: Vec<(String, String)> = std::fs::read_dir(&folder)
-            .expect("the folder tests/never")
+            .expect("a folder of tests/")
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
             .filter(|path| path.extension().is_some_and(|end| end == "zeno"))
             .map(|path| {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                (name, std::fs::read_to_string(&path).expect("a program of tests/never"))
+                (name, std::fs::read_to_string(&path).expect("a program of tests/"))
             })
             .collect();
         found.sort();
@@ -20339,6 +20402,17 @@ if volume is not none {
             Err(error) => format!("error: {}\n --> {}\n", error.message, crate::modules::testing::place(&program, error.span)),
         };
         (printed, error)
+    }
+
+    #[test]
+    fn a_value_chosen_by_if_does_what_the_interpreter_does() {
+        // Decision 108: every program of tests/choice, in C and LLVM, an
+        // ordinary build, `--firmware` and one with no collector, which
+        // frees all it made.
+        for (name, source) in programs_of("choice") {
+            same_as_interpreter(&format!("choice-{name}"), &source);
+            no_collector_as_interpreter(&format!("choice-{name}"), &source);
+        }
     }
 
     #[test]

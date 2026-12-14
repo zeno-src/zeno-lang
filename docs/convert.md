@@ -179,7 +179,7 @@ named `kept`, or `python_part`.
 | `@dataclass` | `class`; a field with a default is still given a value by `Point(1, 2)` |
 | `True`, `False`, `None` | `true`, `false`, `none` |
 | `if x:` | The question asked out: `x != 0`, `x != ""`, `len(x) > 0`, `x is not none` |
-| `x if c else y` | `if c { ... } else { ... }`, or `y` and then `x` if `c` where that changes nothing |
+| `x if c else y` | `if c { x } else { y }`, in place ([`choice.md`](choice.md)); kept when one is a whole number and the other a float |
 | `a and b` as a value, between bools | `a and b` |
 | f-strings, with `:<6`, `:6.2f`, `:x`, `:08b` | f-strings of Zeno, which take the same |
 | `xs[-1]` | `xs[len(xs) - 1]` |

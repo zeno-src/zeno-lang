@@ -28327,3 +28327,110 @@ trial on the board: written again for a table 2,646 us and a pool of
 - A part lent to a function that writes a function inside it naming
   the list but never keeps it.
 - A slice of a list lent where the list cannot change while it is read.
+
+## 108. A value chosen by a test
+
+Part AK, planned in `plan-choice.md` (2026-12-14), version 0.47.0.
+`docs/missing.md` held "a value chosen by a condition in one line" as
+a thing to decide once. The examples hold 105 places that set a `var`
+in both branches of an `if` only to use it once after; each converter
+wrote a ternary as two statements or kept it. No new word: the
+statement's own `if` and `else`, where a value is written.
+
+### 108.1 The rule
+
+`if` test `{` one value `}` `else` `{` one value `}`, taken wherever a
+value is written but at the start of a statement, where `if` stays the
+statement. `else` is always written: a value is a value whichever way
+the test goes. `else if` chains. The choice is read where a whole
+expression is (the level of `or`) and ends at its last `}`; anything
+after it but the end of what holds it, and an operator before it, get
+one line that says to put it in `( )`. A brace holds one value and no
+statement; an empty brace, two values, a statement and `elif` each get
+a line. `c ? a : b` and `a if c else b` each get a line that shows
+Zeno's way: `?` in the lexer, an `if` where a line should end in the
+parser.
+
+Why this way of the three the big languages have: `c ? a : b` is two
+signs with no word (principles 2 and 3); `a if c else b` puts the test
+in the middle, so it is read in one order and worked out in another,
+and a list made by a rule already ends in `if`; `if c { a } else { b }`
+is the statement everybody writes already, test first, worked out as
+read, in braces as all of Zeno.
+
+The test is worked out, then only the value chosen, as `and` and `or`
+leave their right side. The two values join by the rule of two items
+of a list written out: `none` and a `T` give `T or none`, a whole
+number written beside a `u64` is a `u64`, two functions of one type
+are of that type. Where the place says what it wants, each value is
+held to it on its own, where it is written: `let x: u8 = if c { 1 }
+else { 300 }` is refused at the `300`. A test for `none` holds inside
+its brace as inside the statement's. AI's ranges (106) take the two
+ranges joined, so a check that cannot fire stays left out.
+
+With one owner for each value (`--no-collector`, `--owned`) the choice
+is what its two values are: both made where they are written make a
+made value (the statement owns it, or whoever keeps it); both names of
+what is somewhere already make a look, or a value given away in its
+own brace, as the name would be (each brace gives away its own; after
+the choice both are given away, as after an `if`). One of each is
+refused in this part, with the line in `choice.md`: the statement would
+not know whether it owns what it was given. Text needs nothing.
+
+What is written before the choice in the same statement runs before
+its test: C's `?:` where neither value needs lines of its own,
+otherwise a temporary and an `if` with each value's lines inside its
+branch, and `pre_calls` set so that what came before is taken first,
+as for `and`; LLVM two blocks and a `phi`; the VM two jumps; the
+thirteen targets meet it through `lower.rs`, as an `if` that sets a
+temporary in front of the statement, the way they meet `and` with a
+right side that needs lines. (The plan's table of one expression per
+target was not needed: the order and the values are the same.) For
+lengths (36.4, 107) a parameter written as either value is kept, for
+the lend too.
+
+### 108.2 A named number where a sized number is wanted
+
+A name of the top of a file that 104.1 makes the number (a `const`, or
+a `let` that is not a `var`, worked out before the program runs), or a
+sum of such, is held as that number written out where a sized number,
+a `u64` or an `f32` is wanted: alone, in a sum, as either value of a
+choice, as an item of a list told what it holds. It fits or it is
+refused by the line a written number gets, which names it ("`BIG` is
+300: 300 does not fit in a u8 (0 to 255)"). The checker notes where,
+and `checked` writes the number in the name's place before the other
+rewrites, so every engine meets a written number. Only places refused
+before change: everywhere a type is wanted the checker said "should be
+u8, but this is int". Elsewhere the name is an `int` or a `float` as
+before (`var xs = [MARK]` is a `list[int]`).
+
+### 108.3 The converters
+
+`zeno convert` writes the choice in place: Python's `a if c else b`
+anywhere a value goes; C's and JavaScript's `c ? a : b` likewise, and
+Java's. What went: the "kept" lines for a ternary inside an expression
+(C, JavaScript, Python), Java's values worked out in front of the
+statement and its rule that kept a ternary whose part calls a method
+(65.12), and the two statements each converter wrote for a `return`,
+a first value and an assignment. A chain is written as `else if`.
+Stays kept: in C a ternary whose two values C types differently, or
+whose values need lines of their own (a call that changes a variable
+through a pointer); in Python one of a whole number and a float; in
+JavaScript two values with no one type. Java's `int` beside a
+`double` is a `double`, as Java makes it, both values written as
+doubles, as before.
+
+### 108.4 Mended with it: a fixed list to a generic's `list[T]`
+
+With no collector a `list[u8, 4]` given to a generic function's
+`list[T]` that only looks was refused ("should be a list[T] that is
+only looked at"): the binding of `T` did not look inside a list of a
+fixed length, as it does inside a table (107.3). It does now.
+
+### 108.5 Rows kept
+
+- `match` as a value.
+- `wait` inside a value chosen by `if` (refused today as a second value).
+- With one owner, a choice of a value made here and a name (refused).
+- The JavaScript converter keeps a template literal with a ternary
+  inside it, as it keeps one with other code.

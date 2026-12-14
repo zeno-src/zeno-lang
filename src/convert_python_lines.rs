@@ -14,12 +14,6 @@ pub(super) fn is_fixed(expr: &Expr) -> bool {
     }
 }
 
-fn mentions(expr: &Expr, name: &str) -> bool {
-    let mut found = false;
-    each_expr(expr, &mut |part| found |= matches!(&part.kind, E::Name(other) if other == name));
-    found
-}
-
 /// `d.items()`, `enumerate(xs)` and their like: the method or function,
 /// and what it is of.
 fn pairs_of(expr: &Expr) -> Option<(&str, &Expr)> {
@@ -355,16 +349,6 @@ impl Writer<'_> {
         }
     }
 
-    /// Whether working this out changes nothing and cannot fail: a
-    /// literal, a name, a field of an object.
-    fn calm(&mut self, expr: &Expr) -> bool {
-        match &expr.kind {
-            E::Name(_) => true,
-            E::Attr(of, _) => self.calm(of) && matches!(self.expr_type(of), Ty::Object(_)),
-            _ => is_fixed(expr),
-        }
-    }
-
     /// `name = value`, where the plan says whether the name is declared
     /// on this line.
     fn store(&mut self, stmt: &Stmt, name: &str, value: &Val, line: usize) -> Kept<()> {
@@ -390,56 +374,6 @@ impl Writer<'_> {
         let line = stmt.line;
         match &target.kind {
             E::Name(name) => {
-                if let E::IfElse { then, condition, otherwise } = &value.kind {
-                    if self.calm(otherwise) && !mentions(condition, name) && !mentions(then, name) {
-                        // `x = a if c else b`: `b` first, then `a` if `c`.
-                        // `b` is worked out whether or not `c` holds, so
-                        // it must be something that working out changes
-                        // nothing and cannot fail.
-                        let other = self.expr(otherwise)?;
-                        let test = self.truth(condition)?;
-                        let first = self.expr(then)?;
-                        self.store(stmt, name, &other, line)?;
-                        self.bind(name, &first.ty);
-                        let whole = self.whole_ty(name);
-                        let (text, _) = self.fitted(name, &first, &whole, line)?;
-                        self.put(format!("if {} {{", test.text));
-                        self.indent += 1;
-                        self.put(format!("{name} = {text}"));
-                        self.indent -= 1;
-                        self.put("}");
-                        return Ok(());
-                    }
-                    // Otherwise an `if` with an `else`, and before it the
-                    // variable with the first value of its type, if this
-                    // is the line that declares it.
-                    let test = self.truth(condition)?;
-                    let first = self.expr(then)?;
-                    let second = self.expr(otherwise)?;
-                    self.zeno_name(name, line)?;
-                    self.narrow.retain(|narrowed| narrowed != name);
-                    self.bind(name, &first.ty);
-                    self.bind(name, &second.ty);
-                    let whole = self.whole_ty(name);
-                    let (first, _) = self.fitted(name, &first, &whole, line)?;
-                    let (second, _) = self.fitted(name, &second, &whole, line)?;
-                    if self.plan_now().declare.contains_key(&(address(stmt), name.to_string())) && self.env.last {
-                        match (first_value(&whole), zeno_type(&whole)) {
-                            (Some(value), Some(ty)) => self.put(format!("var {name}: {ty} = {value}")),
-                            _ => return keep(line, format!("`{name}` gets its first value from `a if c else b`, and Zeno has no first value for {}", described(&whole))),
-                        }
-                    }
-                    self.put(format!("if {} {{", test.text));
-                    self.indent += 1;
-                    self.put(format!("{name} = {first}"));
-                    self.indent -= 1;
-                    self.put("} else {");
-                    self.indent += 1;
-                    self.put(format!("{name} = {second}"));
-                    self.indent -= 1;
-                    self.put("}");
-                    return Ok(());
-                }
                 let value = self.expr(value)?;
                 self.store(stmt, name, &value, line)
             }
@@ -765,19 +699,6 @@ impl Writer<'_> {
             return Ok(());
         };
         match &value.kind {
-            E::IfElse { then, condition, otherwise } => {
-                let test = self.truth(condition)?;
-                let first = self.expr(then)?;
-                let second = self.expr(otherwise)?;
-                self.returned(&first.ty);
-                self.returned(&second.ty);
-                self.put(format!("if {} {{", test.text));
-                self.indent += 1;
-                self.put(format!("return {}", first.text));
-                self.indent -= 1;
-                self.put("}");
-                self.put(format!("return {}", second.text));
-            }
             E::Tuple(values) => {
                 let mut texts = Vec::new();
                 let mut types = Vec::new();

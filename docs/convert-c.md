@@ -361,8 +361,11 @@ Things the converter keeps, most often:
   zero byte, and C's own text ends at the first one, so the text is
   written cut there, which is what C prints (`tools/convert/zero.c`).
 - A `switch` whose `case` falls into the next.
-- `goto`, the operator `,`, `? :` inside an expression, an assignment
-  used as a value.
+- `goto`, the operator `,`, an assignment used as a value.
+- `? :` whose two values C types differently (C makes them one type of
+  its own), or that holds a call that changes a variable through a
+  pointer. Any other is written in place as `if c { a } else { b }`
+  ([`choice.md`](choice.md)).
 - `main(int argc, char **argv)`. It is kept, and a few lines of C put
   at the end of the block give it the program's arguments: the Zeno
   passes the name of the file and then each word of

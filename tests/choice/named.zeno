@@ -1,0 +1,24 @@
+const MARK = 0x7F00
+let SMALL = 12
+const HALF = 0.5
+const LOW = -5
+const BIG = 18446744073709551
+let COUNT = 2 * 32
+
+function send(b: u8) -> int {
+    return int(b) + 1
+}
+
+let x: u16 = MARK
+let y: u16 = MARK + 1
+let z: u8 = SMALL
+let bytes: list[u8] = [SMALL, 2]
+let h: f32 = HALF
+let k: f32 = HALF * 2.0
+let low: i8 = LOW
+let big: u64 = BIG
+let c: u8 = COUNT
+let pick: u8 = if x > 0 { SMALL } else { 3 }
+var xs = [MARK]
+print(x, y, z, bytes, h, k, low, big, c, pick, xs, send(SMALL))
+print(MARK + SMALL)

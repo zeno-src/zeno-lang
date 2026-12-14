@@ -383,6 +383,16 @@ fn bits_of(v: &Val) -> u32 {
     }
 }
 
+/// Where the value of a `? :` goes (decision 108.3).
+enum Fit {
+    /// In the middle of an expression: both values of one type.
+    Same,
+    /// Into a variable or a place of this type.
+    Stored(CTy),
+    /// Given back by the function, which gives this type.
+    Returned(CTy),
+}
+
 /// The place a loop or a `switch` sets for `break` and `continue`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Breakable {
@@ -645,7 +655,7 @@ impl<'a> W<'a> {
             E::Binary(op, left, right) => self.binary(op, left, right, line),
             E::Assign(..) => keep(line, "an assignment used as a value"),
             E::Pre(inc, _) | E::Post(inc, _) => keep(line, format!("`{}` inside an expression", if *inc { "++" } else { "--" })),
-            E::Cond(..) => keep(line, "`? :` inside an expression, which Zeno writes as an `if`"),
+            E::Cond(test, yes, no) => self.choice(test, yes, no, Fit::Same, line),
             E::Call(name, args) => self.call(name, args, line),
             E::Index(base, index) => self.index(base, index, line),
             E::Member(base, field, arrow) => self.member(base, field, *arrow, line),
@@ -1596,6 +1606,52 @@ impl<'a> W<'a> {
 
     /// A value in a place where nothing can be written before or after
     /// it: a test of an `if`, of a loop.
+    /// `c ? a : b`, as Zeno's `if c { a } else { b }`, written in place
+    /// (decision 108.3). Each value is held to the type of the place it
+    /// goes, or, in the middle of an expression, both must be of one type
+    /// in C: C makes two of different types one type of its own, which
+    /// Zeno would not. A value that needs lines of its own before the
+    /// statement (a call that changes a variable through a pointer) would
+    /// be worked out whichever way the test goes, so it is kept.
+    fn choice(&mut self, test: &Expr, yes: &Expr, no: &Expr, fit: Fit, line: usize) -> Kept<Val> {
+        let (pre, post) = (self.pre.len(), self.post.len());
+        let test = self.cond(test)?;
+        let first = self.expr(yes)?;
+        let second = self.expr(no)?;
+        if self.pre.len() > pre || self.post.len() > post {
+            self.pre.clear();
+            self.post.clear();
+            return keep(line, "`? :` with a call that changes a variable through a pointer inside it");
+        }
+        // `a ? b : c ? d : e` is a chain: `else if`.
+        let chain = matches!(no.kind, E::Cond(..));
+        let text = |first: &str, second: &str| match chain && second.starts_with("if ") {
+            true => format!("if {} {{ {first} }} else {second}", test.code),
+            false => format!("if {} {{ {first} }} else {{ {second} }}", test.code),
+        };
+        match fit {
+            Fit::Stored(ty) => {
+                let first = self.store(first, &ty, line)?;
+                let second = self.store(second, &ty, line)?;
+                Ok(Val::new(text(&first, &second), 0, ty))
+            }
+            Fit::Returned(ty) => {
+                let first = self.returned(first, &ty, line)?;
+                let second = self.returned(second, &ty, line)?;
+                Ok(Val::new(text(&first, &second), 0, ty))
+            }
+            Fit::Same => {
+                if first.ty != second.ty || first.sized != second.sized || !first.exact || !second.exact {
+                    return keep(line, "`? :` whose two values C gives types of their own, which it makes one type");
+                }
+                let mut v = Val::new(text(&first.code, &second.code), 0, first.ty.clone());
+                v.sized = first.sized;
+                v.nonneg = first.nonneg && second.nonneg;
+                Ok(v)
+            }
+        }
+    }
+
     fn alone(&mut self, line: usize) -> Kept<()> {
         if !self.pre.is_empty() || !self.post.is_empty() {
             self.pre.clear();
@@ -1748,18 +1804,9 @@ impl<'a> W<'a> {
             return keep(line, "a `return` without the value the function gives");
         };
         if let E::Cond(test, yes, no) = &value.kind {
-            let test = self.cond(test)?;
-            self.alone(line)?;
             let ret = self.ret.clone();
-            let yes_v = self.expr(yes)?;
-            let yes = self.returned(yes_v, &ret, line)?;
-            let no_v = self.expr(no)?;
-            let no = self.returned(no_v, &ret, line)?;
-            self.alone(line)?;
-            self.line(format!("if {} {{", test.code));
-            self.line(format!("    return {yes}"));
-            self.line("}");
-            self.line(format!("return {no}"));
+            let v = self.choice(test, yes, no, Fit::Returned(ret), line)?;
+            self.line(format!("return {}", v.code));
             return Ok(());
         }
         let v = self.expr(value)?;
@@ -1840,20 +1887,12 @@ impl<'a> W<'a> {
             ty => {
                 let ty = ty.clone();
                 let zty = zeno_type(&ty, line)?;
-                if let Some(Expr { kind: E::Cond(test, yes, no), .. }) = &var.init {
-                    let test = self.cond(test)?;
-                    self.alone(line)?;
-                    let yes_v = self.expr(yes)?;
-                    let yes = self.store(yes_v, &ty, line)?;
-                    let no_v = self.expr(no)?;
-                    let no = self.store(no_v, &ty, line)?;
-                    self.alone(line)?;
-                    self.line(format!("var {zeno}: {zty} = {no}"));
-                    self.line(format!("if {} {{", test.code));
-                    self.line(format!("    {zeno} = {yes}"));
-                    self.line("}");
-                } else {
+                {
                     let (code, plain) = match &var.init {
+                        // Each value is held to the variable's type.
+                        Some(Expr { kind: E::Cond(test, yes, no), .. }) => {
+                            (self.choice(test, yes, no, Fit::Stored(ty.clone()), line)?.code, false)
+                        }
                         Some(value) => {
                             let v = self.expr(value)?;
                             let stored = self.store_val(v, &ty, line)?;
@@ -2015,18 +2054,8 @@ impl<'a> W<'a> {
         let (place, ty) = self.place(target, line)?;
         if op == "=" {
             if let E::Cond(test, yes, no) = &value.kind {
-                let test = self.cond(test)?;
-                self.alone(line)?;
-                let yes_v = self.expr(yes)?;
-                let yes = self.store(yes_v, &ty, line)?;
-                let no_v = self.expr(no)?;
-                let no = self.store(no_v, &ty, line)?;
-                self.alone(line)?;
-                self.line(format!("if {} {{", test.code));
-                self.line(format!("    {place} = {yes}"));
-                self.line("} else {");
-                self.line(format!("    {place} = {no}"));
-                self.line("}");
+                let v = self.choice(test, yes, no, Fit::Stored(ty.clone()), line)?;
+                self.line(format!("{place} = {}", v.code));
                 return Ok(());
             }
             let v = self.expr(value)?;

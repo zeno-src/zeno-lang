@@ -657,7 +657,7 @@ impl<'a> W<'a> {
             E::Binary(op, left, right) => self.binary(op, left, right, line),
             E::Assign(..) => keep(line, "an assignment used as a value"),
             E::Pre(inc, _) | E::Post(inc, _) => keep(line, format!("`{}` inside an expression", if *inc { "++" } else { "--" })),
-            E::Cond(test, yes, no) => self.hoisted(test, yes, no, line),
+            E::Cond(test, yes, no) => self.chosen(test, yes, no, None, line),
             E::Cast(ty, operand) => self.cast(ty, operand, line),
         }
     }
@@ -1016,47 +1016,30 @@ impl<'a> W<'a> {
         }
     }
 
-    /// `test ? yes : no` inside a value: worked out on the lines before,
-    /// when nothing else in the statement can come between.
-    fn hoisted(&mut self, test: &Expr, yes: &Expr, no: &Expr, line: usize) -> Kept<Val> {
-        if !self.hoist || !pure(test) || !pure(yes) || !pure(no) || !self.reads_locals(test) || !self.reads_locals(yes) || !self.reads_locals(no) {
-            return keep(line, "`? :` inside an expression, which Zeno writes as an `if`");
-        }
+    /// `test ? a : b`, as Zeno's `if test { a } else { b }`, written in
+    /// place (decision 108.3): only the value chosen is worked out, as in
+    /// Java. Each value is held to the type of the place it goes, or, in
+    /// the middle of an expression, to the type Java gives the two: an
+    /// `int` beside a `double` is a `double`, as Java makes it.
+    fn chosen(&mut self, test: &Expr, yes: &Expr, no: &Expr, to: Option<&JTy>, line: usize) -> Kept<Val> {
         let t = self.cond(test)?;
         let a = self.expr(yes)?;
         let b = self.expr(no)?;
-        let ty = match (&a.ty, &b.ty) {
-            (x, y) if x == y => x.clone(),
-            (JTy::Double, JTy::Int | JTy::Long | JTy::Char) | (JTy::Int | JTy::Long | JTy::Char, JTy::Double) => JTy::Double,
-            (JTy::Int, JTy::Long) | (JTy::Long, JTy::Int) => JTy::Long,
+        let ty = match (to, &a.ty, &b.ty) {
+            (Some(to), _, _) => to.clone(),
+            (None, x, y) if x == y => x.clone(),
+            (None, JTy::Double, JTy::Int | JTy::Long | JTy::Char) | (None, JTy::Int | JTy::Long | JTy::Char, JTy::Double) => JTy::Double,
+            (None, JTy::Int, JTy::Long) | (None, JTy::Long, JTy::Int) => JTy::Long,
             _ => return keep(line, "`? :` whose two values are of other types"),
         };
-        let zty = zeno_type(self.world, &ty, line)?;
         let a = self.store(a, &ty, line)?;
         let b = self.store(b, &ty, line)?;
-        let name = self.fresh("chosen");
-        self.pre.push(format!("var {name}: {zty} = {b}"));
-        self.pre.push(format!("if {} {{", t.code));
-        self.pre.push(format!("    {name} = {a}"));
-        self.pre.push("}".to_string());
-        Ok(Val::new(name, ATOM, ty))
-    }
-
-    /// Whether an expression reads only local variables, which nothing
-    /// else in a statement can change.
-    fn reads_locals(&self, e: &Expr) -> bool {
-        let mut ok = true;
-        walk_expr(e, &mut |found| {
-            if let E::Name(name) = &found.kind {
-                if self.lookup(name).is_none() {
-                    ok = false;
-                }
-            }
-            if matches!(found.kind, E::This | E::Field(..)) {
-                ok = false;
-            }
-        });
-        ok
+        // `a ? b : c ? d : e` is a chain: `else if`.
+        let text = match matches!(no.kind, E::Cond(..)) && b.starts_with("if ") {
+            true => format!("if {} {{ {a} }} else {b}", t.code),
+            false => format!("if {} {{ {a} }} else {{ {b} }}", t.code),
+        };
+        Ok(Val::new(text, 0, ty))
     }
 
     /// A value stored where `to` is said: in a variable, a field, an
@@ -1765,20 +1748,10 @@ impl<'a> W<'a> {
             return keep(line, "a `return` with a value in a method that gives none");
         }
         let ret = self.ret.clone();
-        if let E::Cond(test, yes, no) = &value.kind {
-            let test = self.cond(test)?;
-            let yes_v = self.expr(yes)?;
-            let yes = self.store(yes_v, &ret, line)?;
-            let no_v = self.expr(no)?;
-            let no = self.store(no_v, &ret, line)?;
-            self.flush_pre();
-            self.line(format!("if {} {{", test.code));
-            self.line(format!("    return {yes}"));
-            self.line("}");
-            self.line(format!("return {no}"));
-            return Ok(());
-        }
-        let v = self.expr(value)?;
+        let v = match &value.kind {
+            E::Cond(test, yes, no) => self.chosen(test, yes, no, Some(&ret), line)?,
+            _ => self.expr(value)?,
+        };
         let code = self.store(v, &ret, line)?;
         self.flush_pre();
         self.line(format!("return {code}"));
@@ -1828,33 +1801,10 @@ impl<'a> W<'a> {
             let annotate = !matches!(var.ty, JTy::Int | JTy::Long | JTy::Double | JTy::Bool | JTy::Str | JTy::Char);
             return self.declare_line(&var.name, &var.ty, var.boxed, value, annotate, line);
         };
-        if let E::Cond(test, yes, no) = &init.kind {
-            // `T x = test ? a : b;` is an `if`.
-            let ty = var.ty.clone();
-            if ty == JTy::Void {
-                return keep(line, "`var` given the value of `? :`");
-            }
-            let t = self.cond(test)?;
-            let a = self.expr(yes)?;
-            let a = self.store(a, &ty, line)?;
-            let b = self.expr(no)?;
-            let b = self.store(b, &ty, line)?;
-            let zeno = self.world.zeno_name(&var.name);
-            if self.zscopes.last().expect("a scope").contains_key(&zeno) {
-                return keep(line, format!("a second `{}` in one block of the Zeno", var.name));
-            }
-            let zty = zeno_type(self.world, &ty, line)?;
-            self.assigned.insert(var.name.clone());
-            self.declare_line(&var.name, &ty, var.boxed, b, true, line)?;
-            let _ = zty;
-            self.line(format!("if {} {{", t.code));
-            self.line(format!("    {zeno} = {a}"));
-            self.line("}");
-            return Ok(());
-        }
         let ty = if var.ty == JTy::Void { None } else { Some(var.ty.clone()) };
         let v = match (&init.kind, &ty) {
             (E::ArrayLit(None, items), Some(ty)) => self.array_literal(ty, items, line)?,
+            (E::Cond(test, yes, no), ty) => self.chosen(test, yes, no, ty.as_ref(), line)?,
             _ => self.expr(init)?,
         };
         let ty = match ty {
@@ -2087,25 +2037,12 @@ impl<'a> W<'a> {
         let place = self.place(target, line)?;
         let ty = place.ty.clone();
         if op == "=" {
-            if let E::Cond(test, yes, no) = &value.kind {
-                let t = self.cond(test)?;
-                let a = self.expr(yes)?;
-                let a = self.store(a, &ty, line)?;
-                let b = self.expr(no)?;
-                let b = self.store(b, &ty, line)?;
-                self.flush_pre();
-                self.line(format!("if {} {{", t.code));
-                self.line(format!("    {} = {a}", place.code));
-                self.line("} else {");
-                self.line(format!("    {} = {b}", place.code));
-                self.line("}");
-                return Ok(());
-            }
             if ty == JTy::Builder {
                 return keep(line, "a `StringBuilder` given another one, which it would share");
             }
             let v = match &value.kind {
                 E::ArrayLit(None, items) => self.array_literal(&ty, items, line)?,
+                E::Cond(test, yes, no) => self.chosen(test, yes, no, Some(&ty), line)?,
                 _ => self.expr(value)?,
             };
             let code = self.store(v, &ty, line)?;
@@ -2813,7 +2750,7 @@ impl<'a> W<'a> {
         };
         let v = match &init.kind {
             E::ArrayLit(None, items) => self.array_literal(&var.ty, items, line)?,
-            E::Cond(..) => return keep(line, "`? :` giving a variable of the program its value"),
+            E::Cond(test, yes, no) => self.chosen(test, yes, no, Some(&var.ty).filter(|ty| **ty != JTy::Void), line)?,
             _ => self.expr(init)?,
         };
         if var.ty == JTy::Builder {
@@ -2962,17 +2899,6 @@ fn simple(e: &Expr) -> bool {
         E::ArrayLit(_, items) => items.iter().all(simple),
         _ => false,
     }
-}
-
-/// Whether an expression has no call, no assignment and nothing made.
-fn pure(e: &Expr) -> bool {
-    let mut ok = true;
-    walk_expr(e, &mut |found| {
-        if matches!(found.kind, E::Call(..) | E::Assign(..) | E::Pre(..) | E::Post(..) | E::New(..) | E::NewArray(..)) {
-            ok = false;
-        }
-    });
-    ok
 }
 
 /// Every expression in a statement, and inside them.

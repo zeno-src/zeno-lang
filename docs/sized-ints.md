@@ -435,8 +435,14 @@ it does. It works in every place a value can go: a `let`, an
 assignment, an argument, a `return`, a default, an item appended to a
 list.
 
-A `const` is not a written number. `const START = 0xA5` is an `int`.
-Give it the size: `const START: u8 = 0xA5`.
+A `const` is an `int`: `const START = 0xA5` is one. Where a sized
+number is wanted it is the number it holds (from 0.47, decision 108.2),
+alone or in a sum, and so is a top-of-file `let` that is not `var`
+whose value is known: `let first: u8 = START`, `let next: u16 = MARK +
+1`, `[START, 0]` for a `list[u8]`. One too big is refused with its name:
+"`BIG` is 300: 300 does not fit in a u8 (0 to 255)". Elsewhere it stays
+an `int`; to make it a `u8` everywhere, give it the size: `const START:
+u8 = 0xA5`.
 
 **`u8` is two things with one name.** It is a type, and it is the
 built-in function that converts, `u8( )`.

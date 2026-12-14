@@ -277,12 +277,16 @@ A counter that is meant to go round says so:
 \end{itemize}
 
 \begin{zeno}[fails=yes]
-let reading = 5
+var reading = 5
 let level: u8 = reading
 \end{zeno}
 
 The first cannot lose anything, so asking for it would be noise. The
-second can, so it is written. A \verb|list[u8]| is not a
+second can, so it is written. A name at the top of a file whose
+number is known before the program runs, a \verb|const| or a
+\verb|let|, is that number written out: after \verb|let most = 200|,
+\verb|let level: u8 = most| is taken, and \verb|let most = 300| is
+refused there as 300 would be. (Decision 108.2.) A \verb|list[u8]| is not a
 \verb|list[int]|, because lists are shared: whoever held it as a
 \verb|list[int]| could append 300. Copy it,
 \verb|[int(b) for b in frame]|.

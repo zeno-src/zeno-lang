@@ -159,6 +159,33 @@ impl Program {
         self
     }
 
+    /// `let mark: u16 = MARK`: a name the checker makes the number, or a
+    /// sum of such, where a sized number or an f32 is wanted is that
+    /// number written out (decision 108.2), which the passes after this
+    /// one and every engine take as they take a written number. A sum
+    /// starts where its left side does, so the outermost, met first, is
+    /// the one.
+    pub fn with_named_numbers(mut self, mut numbers: HashMap<(usize, usize), crate::checker::Named>) -> Program {
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            if !matches!(expr.kind, ExprKind::Name(_) | ExprKind::Binary { .. } | ExprKind::Unary { .. }) {
+                return;
+            }
+            let span = expr.span;
+            let Some(number) = numbers.remove(&(span.line, span.col)) else { return };
+            expr.kind = match number {
+                crate::checker::Named::Whole(n) if n < 0 => ExprKind::Unary {
+                    op: UnaryOp::Neg,
+                    operand: Box::new(Expr { kind: ExprKind::Int(n.unsigned_abs()), span }),
+                },
+                crate::checker::Named::Whole(n) => ExprKind::Int(n as u64),
+                crate::checker::Named::Real(x) => ExprKind::Float(x),
+            };
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
     /// `let gain: f32 = 0.5` means `let gain: f32 = f32(0.5)`, and an f32
     /// that goes where a float is wanted is `float( )` of it (decision
     /// 41). The checker says where each such float and f32 begins, and
@@ -1681,6 +1708,11 @@ fn fresh_expr(expr: &mut Expr, visit: &mut dyn FnMut(Node)) {
             condition.iter_mut().for_each(|condition| fresh_expr(condition, visit));
         }
         ExprKind::Unary { operand, .. } => fresh_expr(operand, visit),
+        ExprKind::Choice { test, yes, no } => {
+            fresh_expr(test, visit);
+            fresh_expr(yes, visit);
+            fresh_expr(no, visit);
+        }
         ExprKind::Binary { left, right, .. } => {
             fresh_expr(left, visit);
             fresh_expr(right, visit);
@@ -1841,6 +1873,10 @@ pub enum ExprKind {
     },
     /// `-x`, `not ready`
     Unary { op: UnaryOp, operand: Box<Expr> },
+    /// `if test { yes } else { no }` where a value is written: only the
+    /// value the test chooses is worked out (decision 108). `else if`
+    /// is a choice as `no`.
+    Choice { test: Box<Expr>, yes: Box<Expr>, no: Box<Expr> },
     /// `a + b`, `x == y`, `p and q`
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr> },
     /// A chain of two or more comparisons: `0 <= i < len`.
@@ -2074,6 +2110,7 @@ fn expr_leaves(e: &Expr, root: &str, built_in: &dyn Fn(&str) -> bool) -> bool {
         }),
         ExprKind::Unary { operand, .. } => go(operand),
         ExprKind::Binary { left, right, .. } => go(left) && go(right),
+        ExprKind::Choice { test, yes, no } => go(test) && go(yes) && go(no),
         ExprKind::Compare { first, rest } => go(first) && rest.iter().all(|(_, e)| go(e)),
         ExprKind::Field { object, .. } => go(object),
         ExprKind::Index { object, index } => go(object) && go(index),

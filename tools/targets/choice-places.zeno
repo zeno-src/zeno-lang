@@ -1,0 +1,50 @@
+const LIMIT = if true { 3 } else { 4 }
+
+class Box {
+    size: int = if LIMIT > 2 { 10 } else { 20 }
+}
+
+function pick(n: int = if LIMIT == 3 { 7 } else { 8 }) -> int {
+    return n
+}
+
+function add(a: int, b: int) -> int {
+    return a + b
+}
+
+function mul(a: int, b: int) -> int {
+    return a * b
+}
+
+function noisy(tag: str, v: int) -> int {
+    print(f"run {tag}")
+    return v
+}
+
+function grade(n: int) -> str {
+    return if n > 90 { "a" } else if n > 80 { "b" } else if n > 70 { "c" } else if n > 60 { "d" } else { "e" }
+}
+
+var i = 0
+while (if i < 3 { true } else { false }) {
+    i += 1
+}
+print(i)
+print([if x % 2 == 0 { x } else { -x } for x in range(6)])
+print(Box().size, pick(), LIMIT)
+let f = if i == 3 { add } else { mul }
+print(f(4, 5))
+print(true and (if i > 1 { true } else { false }))
+print(false or (if i > 5 { true } else { false }))
+print(f"got {if i == 3 { 'three' } else { 'other' }}")
+print(if i > 0 { if i > 2 { "big" } else { "small" } } else { "none" })
+for n in [95, 85, 75, 65, 5] {
+    print(grade(n))
+}
+let k = noisy("first", 1) + (if noisy("test", 1) == 1 { noisy("yes", 2) } else { noisy("no", 3) })
+print(k)
+let m: int or none = if i > 10 { 5 } else { none }
+print(m)
+let b: u8 = if i > 1 { 200 } else { 7 }
+let g: f32 = if i > 1 { 1.5 } else { 2.5 }
+print(b, g)

@@ -245,6 +245,9 @@ impl Parser {
                 "`wait` is a statement of a task function, and gives nothing: write it on a line of its own",
                 self.tokens[self.pos - 1].span,
             ))
+        } else if self.check(TokenKind::If) {
+            // `a if c else b` (108.1).
+            self.error("Zeno writes a value chosen by a test with the test first: `if c { a } else { b }`")
         } else {
             self.unexpected("the end of the line")
         }
@@ -1452,7 +1455,73 @@ impl Parser {
     //   literals, names, ( ), [ ]
 
     fn expression(&mut self) -> Result<Expr, Error> {
-        self.or()
+        if !self.check(TokenKind::If) {
+            return self.or();
+        }
+        let choice = self.choice()?;
+        // It ends at its last `}`: what would go on from it is not read
+        // as part of the `else` value, nor the choice as part of it.
+        use TokenKind::*;
+        let goes_on = matches!(
+            self.peek(),
+            Dot | LParen | LBracket | Plus | Minus | Star | Slash | SlashSlash | Percent | StarStar | Amp | Pipe | Caret
+                | Shl | Shr | Eq | NotEq | Lt | LtEq | Gt | GtEq | And | Or | Not | Is | In
+        );
+        if goes_on {
+            return self.error(CHOICE_ENDS);
+        }
+        Ok(choice)
+    }
+
+    /// `if test { yes } else { no }` where a value is written (decision
+    /// 108.1). One value in each brace, and an `else`; `else if` chains.
+    fn choice(&mut self) -> Result<Expr, Error> {
+        let span = self.span();
+        self.advance(); // if
+        let test = self.expression()?;
+        let yes = self.chosen()?;
+        if matches!(self.peek(), TokenKind::Ident(word) if word == "elif") {
+            return self.error("Zeno spells `elif` as `else if`");
+        }
+        self.skip_newline_before(TokenKind::Else);
+        if !self.eat(TokenKind::Else) {
+            return self.error(
+                "a value chosen by `if` needs an `else`: what is it when the test is false? Write \
+                 `if c { a } else { b }`, or the statement `if c { ... }` on a line of its own",
+            );
+        }
+        let no = if self.check(TokenKind::If) { self.choice()? } else { self.chosen()? };
+        Ok(Expr { kind: ExprKind::Choice { test: Box::new(test), yes: Box::new(yes), no: Box::new(no) }, span })
+    }
+
+    /// The `{ value }` of a choice.
+    fn chosen(&mut self) -> Result<Expr, Error> {
+        self.expect(TokenKind::LBrace)?;
+        self.skip_newlines();
+        if self.check(TokenKind::RBrace) {
+            return self.error("a brace of a value chosen by `if` holds one value, and this one is empty");
+        }
+        let statement = matches!(
+            self.peek(),
+            TokenKind::Let | TokenKind::Var | TokenKind::Const | TokenKind::Return | TokenKind::For | TokenKind::While
+                | TokenKind::Break | TokenKind::Continue | TokenKind::Match | TokenKind::Try | TokenKind::Raise
+                | TokenKind::Assert | TokenKind::Class | TokenKind::Enum | TokenKind::Interface | TokenKind::Import
+                | TokenKind::From
+        );
+        if statement {
+            return self.error(
+                "a brace of a value chosen by `if` holds one value and no statement. For more, use the statement `if` and a `var`",
+            );
+        }
+        let value = self.expression()?;
+        self.skip_newlines();
+        if !self.check(TokenKind::RBrace) {
+            return self.error(
+                "a brace of a value chosen by `if` holds one value. For more, use the statement `if` and a `var`",
+            );
+        }
+        self.advance();
+        Ok(value)
     }
 
     fn binary(left: Expr, op: BinaryOp, right: Expr) -> Expr {
@@ -1750,6 +1819,8 @@ impl Parser {
                 self.advance();
                 ExprKind::None
             }
+            // `1 + if c { a } else { b }`: the choice stands alone (108.1).
+            TokenKind::If => return self.error(CHOICE_ENDS),
             // `let x = unsafe { p[0] }`: the block is a statement.
             TokenKind::Unsafe => {
                 return self.error(
@@ -1860,6 +1931,11 @@ impl Parser {
 /// The lexer hands over `Hello, {who}!` as one piece of text. Here each
 /// `{...}` is cut out and run through the lexer and parser on its own, as a
 /// tiny program holding one expression. `{{` and `}}` are literal braces.
+/// What is said where a value chosen by `if` would go on, or is met
+/// inside a sum (108.1).
+const CHOICE_ENDS: &str = "a value chosen by `if` stands alone and ends at its last `}`: to use it in a longer \
+                           expression, put it in `( )`, as in `(if c { a } else { b }) + 1`";
+
 fn format_parts(text: &str, span: Span) -> Result<Vec<FormatPart>, Error> {
     let fail = |message: &str| Err(Error::new(format!("in f-string: {message}"), span));
 
@@ -2932,5 +3008,41 @@ mod tests {
         assert_eq!(error("a, b += 1, 2"), "`+=` and the others change one place each. Write a line for each place");
         assert_eq!(error("a, b"), "several places are given values with one `=`, as in `low, high = high, low`");
         assert_eq!(error("a, f() = 1, 2"), "this cannot be given a value");
+    }
+
+    // ----- A value chosen by `if` (decision 108.1) -----
+
+    #[test]
+    fn a_value_chosen_by_if_is_read_where_a_whole_value_is() {
+        assert_eq!(expr("f(if c { 1 } else { 2 })"), "f((if c { 1 } else { 2 }))");
+        assert_eq!(expr("(if c { 1 } else if d { 2 } else { 3 }) + 1"), "((if c { 1 } else if d { 2 } else { 3 }) + 1)");
+        assert_eq!(expr("[if c { x } else { y } for x in xs if x > 0]"), "[(if c { x } else { y }) for x in xs if (x > 0)]");
+        assert_eq!(expr("f(if c {\n    1\n} else {\n    2\n})"), "f((if c { 1 } else { 2 }))");
+        // At the start of a line it is the statement it always was.
+        let program = parse_source("if c { 1 } else { 2 }\n").unwrap();
+        assert!(matches!(program.statements[0].kind, StmtKind::If { .. }));
+    }
+
+    #[test]
+    fn a_value_chosen_by_if_says_what_is_wrong_with_it() {
+        let ends = "a value chosen by `if` stands alone and ends at its last `}`: to use it in a longer expression, put it in `( )`, as in `(if c { a } else { b }) + 1`";
+        for source in ["let x = if c { 1 } else { 2 } + 1", "let x = 1 + if c { 1 } else { 2 }", "let x = if c { 1 } else { 2 }.y", "let x = not if c { a } else { b }"] {
+            assert_eq!(error(source), ends, "{source}");
+        }
+        assert_eq!(
+            error("let x = if c { 1 }"),
+            "a value chosen by `if` needs an `else`: what is it when the test is false? Write `if c { a } else { b }`, or the statement `if c { ... }` on a line of its own"
+        );
+        assert_eq!(error("let x = if c { 1 2 } else { 3 }"), "a brace of a value chosen by `if` holds one value. For more, use the statement `if` and a `var`");
+        assert_eq!(
+            error("let x = if c { let y = 1 } else { 3 }"),
+            "a brace of a value chosen by `if` holds one value and no statement. For more, use the statement `if` and a `var`"
+        );
+        assert_eq!(error("let x = if c { } else { 3 }"), "a brace of a value chosen by `if` holds one value, and this one is empty");
+        assert_eq!(
+            lexer::lex("let x = c ? 1 : 2").unwrap_err()[0].message,
+            "Zeno has no `c ? a : b`: a value chosen by a test is written `if c { a } else { b }`"
+        );
+        assert_eq!(error("let x = 1 if c else 2"), "Zeno writes a value chosen by a test with the test first: `if c { a } else { b }`");
     }
 }

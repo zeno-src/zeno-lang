@@ -473,8 +473,6 @@ fn has_break(stmts: &[Stmt]) -> bool {
 enum Ev {
     /// `name = value`.
     Bind,
-    /// The same, where the line of Zeno gives the name a value twice.
-    BindTwice,
     Aug,
     Read,
     /// The variable of a `for`, and the block it counts in.
@@ -630,9 +628,8 @@ impl Planner {
             S::Expr(expr) => self.reads(expr, path, anchors),
             S::Assign { target, value } => {
                 self.reads(value, path, anchors);
-                let twice = matches!(value.kind, E::IfElse { .. });
                 match &target.kind {
-                    E::Name(name) => self.event(name, if twice { Ev::BindTwice } else { Ev::Bind }, path, anchors, line),
+                    E::Name(name) => self.event(name, Ev::Bind, path, anchors, line),
                     E::Tuple(names) => {
                         for name in names {
                             match &name.kind {
@@ -882,11 +879,11 @@ fn plan(blocks: &[&[Stmt]], kills: &[HashMap<String, usize>], given: &[String], 
             continue;
         }
         match first.kind {
-            Ev::Bind | Ev::BindTwice => {}
+            Ev::Bind => {}
             _ => return keep(first.line, format!("`{name}` is used here before a line above gives it a value")),
         }
-        let binds = events.iter().filter(|event| matches!(event.kind, Ev::Bind | Ev::BindTwice)).count();
-        let var = binds > 1 || events.iter().any(|event| matches!(event.kind, Ev::Aug | Ev::BindTwice)) || changed_elsewhere.contains(&name);
+        let binds = events.iter().filter(|event| matches!(event.kind, Ev::Bind)).count();
+        let var = binds > 1 || events.iter().any(|event| matches!(event.kind, Ev::Aug)) || changed_elsewhere.contains(&name);
         let outside = read_elsewhere.contains(&name) || changed_elsewhere.contains(&name);
         let covers = events.iter().all(|event| event.path.starts_with(&first.path)) && !(outside && !first.path.is_empty());
         if covers {
@@ -1004,7 +1001,7 @@ fn check_after_kept_loop(planner: &Planner, starts: &[usize], kills: &[HashMap<S
     // one for certain: it is in the same block as that line or further
     // in, a `try` that is run whole or left counting as no block.
     let solid = |event: &Event| event.path.iter().copied().filter(|id| !planner.whole_or_gone.contains(id)).collect::<Vec<usize>>();
-    let given = |event: &Event| matches!(event.kind, Ev::Bind | Ev::BindTwice);
+    let given = |event: &Event| matches!(event.kind, Ev::Bind);
     let at = plain.iter().enumerate().find(|(at, event)| !given(event) && !plain[..*at].iter().any(|before| given(before) && solid(event).starts_with(&solid(before)))).map(|(_, event)| event.line);
     match at {
         Some(at) => keep(at, format!("`{name}` may still hold here the value that the piece at line {line} gave it, and that piece is kept as Python")),

@@ -1,0 +1,12 @@
+function first[T](xs: list[T]) -> T {
+    return xs[0]
+}
+
+function main() {
+    let mac: list[u8, 4] = [9, 2, 3, 4]
+    print(first(mac))
+    let ws: list[int, 2] = [5, 6]
+    print(first(ws) + 1)
+}
+
+main()

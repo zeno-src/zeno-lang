@@ -1,0 +1,34 @@
+class Box {
+    items: list[int]
+}
+
+function keep(c: bool) -> list[int] {
+    let xs = [1, 2]
+    let zs = [5]
+    let ys = if c { xs } else { zs }
+    return ys
+}
+
+function size(xs: list[int]) -> int {
+    return len(xs)
+}
+
+function fresh(n: int) -> list[int] {
+    return [n, n]
+}
+
+function main() {
+    print(keep(true), keep(false))
+    let a = [1, 2, 3]
+    let b = [4]
+    for c in [true, false] {
+        print(size(if c { a } else { b }))
+        print(size(if c { fresh(1) } else { fresh(2) }))
+        let box = Box(if c { [7] } else { [8, 9] })
+        print(box.items)
+        let words = if c { "a b".split() } else { ["z"] }
+        print(words)
+    }
+}
+
+main()

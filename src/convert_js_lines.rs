@@ -846,7 +846,7 @@ impl<'a> W<'a> {
             E::Update(..) => keep(line, "`++` or `--` inside a value"),
             E::Binary(op, a, b) => self.binary(op, a, b, line),
             E::Assign(..) => keep(line, "an assignment inside a value"),
-            E::Cond(..) => keep(line, "`? :` inside a value: Zeno writes it as an `if`, which a value cannot hold"),
+            E::Cond(test, yes, no) => self.chosen(test, yes, no, want, line),
             E::Call(callee, args) => self.call(callee, args, line),
             E::New(callee, args) => self.new_object(callee, args, want, line),
             E::Member(object, name) => self.member(object, name, line),
@@ -855,6 +855,35 @@ impl<'a> W<'a> {
             E::As(inner, _) | E::NonNull(inner) => self.expr_to(inner, want),
             E::Other(what, _) => keep(line, what.clone()),
         }
+    }
+
+    /// `test ? a : b`, as Zeno's `if test { a } else { b }`, written in
+    /// place (decision 108.3): only the value chosen is worked out, as in
+    /// JavaScript. The two are of one type, with what the place wants;
+    /// a whole number beside a float is a float, as every number of
+    /// JavaScript is. Two values that are not of one type are kept.
+    fn chosen(&mut self, test: &Expr, yes: &Expr, no: &Expr, want: &Ty, line: usize) -> Kept<Val> {
+        let t = self.cond(test)?;
+        let a = self.expr_to(yes, want)?;
+        let b = self.expr_to(no, want)?;
+        let joined = join(want, &a.ty)
+            .and_then(|ty| join(&ty, &b.ty))
+            .ok_or_else(|| Keep { line, why: format!("`? :` of {} and {}", described(&a.ty), described(&b.ty)) })?;
+        let ty = settled(&joined);
+        if has_unknown(&ty) {
+            return later(line, "the type of a `? :`");
+        }
+        if matches!(ty, Ty::Foreign | Ty::Void) {
+            return keep(line, format!("`? :` of {}", described(&ty)));
+        }
+        let a = self.store(a, &ty, line)?;
+        let b = self.store(b, &ty, line)?;
+        // `a ? b : c ? d : e` is a chain: `else if`.
+        let code = match matches!(no.kind, E::Cond(..)) && b.starts_with("if ") {
+            true => format!("if {} {{ {a} }} else {b}", t.code),
+            false => format!("if {} {{ {a} }} else {{ {b} }}", t.code),
+        };
+        Ok(val(code, ty, 0))
     }
 
     fn name(&mut self, name: &str, line: usize) -> Kept<Val> {
@@ -2180,38 +2209,6 @@ impl<'a> W<'a> {
         };
         let ann = decl.ann.as_ref().map(|ann| from_annotation(ann, &self.world.interfaces));
         let mutable = self.assigned.contains(name) || (self.func.is_empty() && self.scopes.len() == 1 && self.world.globals.get(name).is_some_and(|global| global.changed));
-        // `const x = c ? a : b`.
-        if let E::Cond(test, yes, no) = &init.kind {
-            let local = self.declare(name, line)?;
-            if let Some(ann) = &ann {
-                self.give(&local.key, ann, &format!("`{name}`"), line)?;
-            }
-            let ty = self.known_at(&local.key, line)?;
-            let test = self.cond(test)?;
-            let a = self.expr_to(yes, &ty)?;
-            let b = self.expr_to(no, &ty)?;
-            let joined = join(&join(&ty, &a.ty).unwrap_or(ty.clone()), &b.ty).ok_or_else(|| Keep { line, why: format!("`? :` of {} and {}", described(&a.ty), described(&b.ty)) })?;
-            self.give(&local.key, &joined, &format!("`{name}`"), line)?;
-            let ty = settled(&self.known_at(&local.key, line)?);
-            let start = match ty {
-                Ty::Int => "0",
-                Ty::Float => "0.0",
-                Ty::Bool => "false",
-                Ty::Str => "\"\"",
-                Ty::Unknown => return later(line, format!("the type of `{name}`")),
-                ref other => return keep(line, format!("`? :` of {}", described(other))),
-            };
-            let type_text = zeno_type(&ty).unwrap();
-            let a = self.store(a, &ty, line)?;
-            let b = self.store(b, &ty, line)?;
-            self.line(format!("var {}: {type_text} = {start}", local.zname));
-            self.line(format!("if {} {{", test.code));
-            self.line(format!("    {} = {a}", local.zname));
-            self.line("} else {");
-            self.line(format!("    {} = {b}", local.zname));
-            self.line("}");
-            return Ok(());
-        }
         // `const xs = new Array(n).fill(v)`.
         if let Some(code) = self.filled(init, line)? {
             let local = self.declare(name, line)?;
@@ -2301,15 +2298,6 @@ impl<'a> W<'a> {
             self.line("return");
             return Ok(());
         };
-        if let E::Cond(test, yes, no) = &value.kind {
-            let test = self.cond(test)?;
-            self.line(format!("if {} {{", test.code));
-            self.depth += 1;
-            self.return_stmt(Some(yes), line)?;
-            self.depth -= 1;
-            self.line("}");
-            return self.return_stmt(Some(no), line);
-        }
         let want = self.known_at(&key, line)?;
         let want = match &self.ret {
             Some(ret) => join(&want, ret).unwrap_or(want),
@@ -2427,32 +2415,6 @@ impl<'a> W<'a> {
         }
         let key = self.place_key(target);
         let place = self.place(target, line)?;
-        if matches!(&value.kind, E::Cond(..)) {
-            if op != "=" {
-                return keep(line, "`? :` inside a value");
-            }
-            let E::Cond(test, yes, no) = &value.kind else { unreachable!() };
-            let test = self.cond(test)?;
-            let a = self.expr_to(yes, &place.ty)?;
-            let b = self.expr_to(no, &place.ty)?;
-            for v in [&a, &b] {
-                if let Some((key, what)) = &key {
-                    self.give(key, &v.ty, what, line)?;
-                }
-            }
-            let ty = match &key {
-                Some((key, _)) => self.known_at(key, line)?,
-                None => place.ty.clone(),
-            };
-            let a = self.store(a, &ty, line)?;
-            let b = self.store(b, &ty, line)?;
-            self.line(format!("if {} {{", test.code));
-            self.line(format!("    {} = {a}", place.code));
-            self.line("} else {");
-            self.line(format!("    {} = {b}", place.code));
-            self.line("}");
-            return Ok(());
-        }
         let v = self.expr_to(value, &place.ty)?;
         if v.ty == Ty::Foreign {
             return keep(line, "a value of the JavaScript that is kept, put in a variable of Zeno");

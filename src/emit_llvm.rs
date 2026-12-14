@@ -6263,6 +6263,7 @@ impl Emitter<'_> {
             ExprKind::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right } => {
                 self.logic(*op, left, right)?
             }
+            ExprKind::Choice { test, yes, no } => self.choose(expr, test, yes, no)?,
             ExprKind::Binary { op: op @ (BinaryOp::Is | BinaryOp::IsNot), left, .. } => self.is_none(*op, left)?,
             ExprKind::Binary { op, left, right } => {
                 let left = self.expr(left)?;
@@ -6814,6 +6815,39 @@ impl Emitter<'_> {
         let settled = if is_and { "false" } else { "true" };
         let result = self.set(format!("phi i1 [ {settled}, %{from} ], [ {second}, %{after} ]"));
         Ok(Val::new(result, Kind::Bool))
+    }
+
+    /// `if c { a } else { b }` where a value is written (108.1): two
+    /// blocks and a `phi`, so only the value chosen is worked out.
+    fn choose(&mut self, expr: &Expr, test: &Expr, yes: &Expr, no: &Expr) -> Result<Val, Error> {
+        let span = expr.span;
+        let Some(kind) = self.types.chosen(expr).cloned().map(emit_c::disowned) else {
+            return Err(cannot("this value chosen by `if`", span));
+        };
+        let test = self.condition(test)?;
+        let n = self.number();
+        let (first, second, end) = (format!("yes{n}"), format!("no{n}"), format!("chosen{n}"));
+        self.jump_if(&test, &first, &second);
+        let mut ways = Vec::new();
+        let (mut made, mut fixed) = (true, true);
+        for (label, value) in [(&first, yes), (&second, no)] {
+            self.place(label);
+            let val = self.value(value)?;
+            let val = self.coerce(val, &kind, value.span)?;
+            made &= val.made;
+            fixed &= val.fixed;
+            if !self.code.ended {
+                ways.push(format!("[ {}, %{} ]", val.code, self.code.block));
+                self.jump(&end);
+            }
+        }
+        self.place(&end);
+        let ty = ir_type(&kind, span)?;
+        let code = self.set(format!("phi {ty} {}", ways.join(", ")));
+        let mut val = Val::new(code, kind);
+        val.made = made;
+        val.fixed = fixed;
+        Ok(val)
     }
 
     /// `a < b`, and `a < b < c`: each piece is worked out once, and only

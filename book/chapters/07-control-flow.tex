@@ -62,6 +62,44 @@ The condition must be a \verb|bool|. \verb|if count| for a number, or
 \verb|count != 0| or \verb|len(items) > 0|
 (\hyperref[ch-numbers]{Numbers and Operators}).
 
+\subsection{A value chosen by a test}
+
+Where a value is written, \verb|if| chooses one of two, with the same
+words and braces as the statement:
+
+\begin{zeno}
+function leap(year: int) -> bool {
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+function level(x: int, low: int, high: int) -> int {
+    return if x < low { low } else if x > high { high } else { x }
+}
+
+let days = if leap(2024) { 366 } else { 365 }
+print(days, if days > 365 { "leap" } else { "plain" })
+print(level(5, 0, 3), level(-2, 0, 3), level(2, 0, 3))
+\end{zeno}
+
+The test is worked out first, then only the value chosen: a function
+called in the other brace is not called. Each brace holds one value,
+and the \verb|else| is always there, because a value is a value
+whichever way the test goes. The two values are of one type; where the
+place says what it wants, each is held to it, so
+\verb|let x: u8 = if c { 1 } else { 200 }| is taken.
+
+At the start of a line \verb|if| is the statement. The value ends at its
+last \verb|}|: to go on with \verb|+| or a dot, put it in brackets,
+\verb|(if c { a } else { b }) + 1|.
+
+\begin{why}
+Of the three ways the big languages write it, \verb|c ? a : b| is two
+signs and no word, and \verb|a if c else b| is read in one order and
+worked out in another. \verb|if c { a } else { b }| is the statement
+everybody writes already, test first, worked out as it is read.
+(Decision 108.1.)
+\end{why}
+
 \section{while}
 
 \verb|while| runs its block again and again for as long as its

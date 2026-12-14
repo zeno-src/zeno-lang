@@ -1,0 +1,78 @@
+enum Light {
+    Red
+    Green
+}
+
+class Point {
+    x: int
+    y: int
+}
+
+function a() -> int {
+    print("a")
+    return 1
+}
+
+function b() -> int {
+    print("b")
+    return 2
+}
+
+function d() -> int {
+    print("d")
+    return 3
+}
+
+function f(one: int, two: int) -> int {
+    return one * 10 + two
+}
+
+function ok(c: bool) -> bool {
+    print("c")
+    return c
+}
+
+function made(n: int) -> list[int] {
+    return [n, n + 1]
+}
+
+function grade(n: int) -> str {
+    return if n > 90 { "A" } else if n > 80 { "B" } else if n > 70 { "C" } else if n > 60 { "D" } else { "F" }
+}
+
+function pick(c: bool, step: int = if true { 5 } else { 6 }) -> int {
+    return step
+}
+
+function size(xs: list[int]) -> int {
+    return len(xs)
+}
+
+print(f(a(), if ok(true) { b() } else { d() }))
+print(f(a(), if ok(false) { b() } else { d() }))
+for n in [95, 85, 75, 65, 5] {
+    print(grade(n))
+}
+let light = if grade(50) == "F" { Light.Red } else { Light.Green }
+print(light == Light.Red)
+let p = if light == Light.Green { Point(1, 2) } else { Point(3, 4) }
+print(p.x, p.y)
+let twice: function(int) -> int = if p.x > 2 { function(n: int) -> int { return n * 2 } } else { function(n: int) -> int { return n + 2 } }
+print(twice(10))
+print(pick(true))
+print(size(if p.y > 3 { made(1) } else { [9] }))
+let names = ["ann", "bo"]
+let others = ["cy"]
+let chosen = if p.x > 2 { names } else { others }
+print(chosen)
+let squares = [if x % 2 == 0 { x * x } else { 0 } for x in range(6)]
+print(squares)
+let nested = if p.x > 1 { if p.y > 10 { "big" } else { "mid" } } else { "small" }
+print(nested)
+var text = "x"
+text = if len(text) > 0 { text + "y" } else { "none" }
+print(text)
+let big: u64 = if p.x > 1 { 18446744073709551615 } else { 0 }
+print(big)
+let count: int or none = if p.x > 100 { 1 } else { none }
+print(count)

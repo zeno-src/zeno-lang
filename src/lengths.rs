@@ -313,6 +313,13 @@ impl Reader<'_> {
                 }
             }
             ExprKind::Unary { operand, .. } => self.look(operand),
+            // The list as either value goes where the choice goes, which
+            // may keep it (108.1).
+            ExprKind::Choice { test, yes, no } => {
+                self.look(test);
+                self.kept(yes, "may choose");
+                self.kept(no, "may choose");
+            }
             // Each item of the list it makes is the element: the list
             // made of the list keeps it.
             ExprKind::ListComp { element, iterable, condition, .. } => {

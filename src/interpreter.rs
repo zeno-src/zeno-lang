@@ -1204,6 +1204,15 @@ impl Interpreter {
                 ops::unary(*op, value, span)
             }
 
+            // Only the value the test chooses is worked out (108.1).
+            ExprKind::Choice { test, yes, no } => {
+                if self.condition(test, env)? {
+                    self.eval(yes, env)
+                } else {
+                    self.eval(no, env)
+                }
+            }
+
             // `and` and `or` only work out their right side when they have to.
             ExprKind::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right } => {
                 let left = self.logic_operand(*op, left, env)?;

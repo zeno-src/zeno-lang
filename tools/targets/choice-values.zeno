@@ -1,0 +1,46 @@
+function leap(year: int) -> bool {
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+function level(x: int, low: int, high: int) -> int {
+    return if x < low { low } else if x > high { high } else { x }
+}
+
+function say(word: str) -> str {
+    print(f"say {word}")
+    return word
+}
+
+function find(xs: list[int], k: int) -> int or none {
+    for x in xs {
+        if x == k {
+            return x
+        }
+    }
+    return none
+}
+
+let days = if leap(2024) { 366 } else { 365 }
+print(days)
+print(if leap(2023) { "leap" } else { "plain" })
+print(level(5, 0, 3), level(-2, 0, 3), level(2, 0, 3))
+let small: u8 = if days > 365 { 1 } else { 200 }
+print(small)
+let half: f32 = if days > 365 { 0.5 } else { 0.25 }
+print(half)
+let word = if days > 0 { say("yes") } else { say("no") }
+print(word)
+let found = find([1, 2, 3], 2)
+let n = if found is none { 0 } else { found + 10 }
+print(n)
+let maybe = if days > 400 { 7 } else { none }
+print(maybe)
+let xs = if days > 365 { [1, 2, 3] } else { [4] }
+print(len(xs), xs)
+print(f"{if days > 365 { 'long' } else { 'short' }} year")
+print((if days > 365 { 1 } else { 2 }) + 10)
+var count = 0
+for i in range(10) {
+    count += if i % 2 == 0 { i } else { 0 }
+}
+print(count)

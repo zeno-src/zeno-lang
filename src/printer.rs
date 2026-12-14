@@ -303,6 +303,17 @@ fn pattern(p: &Pattern) -> String {
 }
 
 /// One expression on one line, with brackets around every operator.
+/// `if c { a } else if d { b } else { e }`: a chain is written as one.
+fn choice(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Choice { test, yes, no } => match &no.kind {
+            ExprKind::Choice { .. } => format!("if {} {{ {} }} else {}", expr(test), expr(yes), choice(no)),
+            _ => format!("if {} {{ {} }} else {{ {} }}", expr(test), expr(yes), expr(no)),
+        },
+        _ => expr(e),
+    }
+}
+
 pub fn expr(e: &Expr) -> String {
     match &e.kind {
         ExprKind::Int(n) => n.to_string(),
@@ -341,6 +352,7 @@ pub fn expr(e: &Expr) -> String {
             }
             text + "]"
         }
+        ExprKind::Choice { .. } => format!("({})", choice(e)),
         ExprKind::Unary { op: UnaryOp::Neg, operand } => format!("(-{})", expr(operand)),
         ExprKind::Unary { op: UnaryOp::Not, operand } => format!("(not {})", expr(operand)),
         ExprKind::Unary { op: UnaryOp::BitNot, operand } => format!("(~{})", expr(operand)),

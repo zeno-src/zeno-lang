@@ -597,6 +597,13 @@ impl Lexer {
             ';' => {
                 return self.error("Zeno has no semicolons. A line break ends a statement", span);
             }
+            // `c ? a : b` (108.1).
+            '?' => {
+                return self.error(
+                    "Zeno has no `c ? a : b`: a value chosen by a test is written `if c { a } else { b }`",
+                    span,
+                );
+            }
             other => return self.error(format!("unexpected character `{other}`"), span),
         };
 

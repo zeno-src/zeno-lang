@@ -1,0 +1,27 @@
+function check(n: int) -> int raises ValueError {
+    if n < 0 {
+        raise ValueError(f"bad {n}")
+    }
+    return n * 2
+}
+
+function label(i: int) -> str {
+    return if i % 3 == 0 { f"fizz{i}" } else if i % 5 == 0 { "buzz" } else { str(i) }
+}
+
+function main() raises ValueError {
+    var total = 0
+    for i in range(10000) {
+        let word = label(i)
+        total += len(if i % 2 == 0 { word + "!" } else { word })
+    }
+    print(total)
+    print(if total > 0 { check(4) } else { check(-1) })
+    try {
+        print(if total < 0 { check(4) } else { check(-1) })
+    } except ValueError as e {
+        print(e.message)
+    }
+}
+
+main()

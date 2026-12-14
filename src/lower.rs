@@ -1504,6 +1504,25 @@ impl Lowerer {
                 let test = self.cond(expr, out)?;
                 Expr::FromCond(Box::new(test))
             }
+            // `if c { a } else { b }`: an `if` in front of the statement
+            // that gives a variable the value chosen, so only that value is
+            // worked out, after what is written before it (108.1).
+            ExprKind::Choice { test, yes, no } => {
+                let condition = self.cond(test, out)?;
+                let result = self.temp(VarKind::Value);
+                let then = self.in_block(|this, stmts| {
+                    let value = this.expr(yes, stmts)?;
+                    stmts.push(this.set(result, value));
+                    Ok(())
+                })?;
+                let otherwise = self.in_block(|this, stmts| {
+                    let value = this.expr(no, stmts)?;
+                    stmts.push(this.set(result, value));
+                    Ok(())
+                })?;
+                out.push(Stmt::If { condition, then, otherwise: Some(otherwise) });
+                self.read(result)
+            }
             ExprKind::Unary { op, operand } => {
                 let value = self.expr(operand, out)?;
                 let name = if *op == UnaryOp::Neg { "neg" } else { "bitnot" };
