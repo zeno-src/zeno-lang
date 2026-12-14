@@ -23099,7 +23099,7 @@ try {
                 "Keeping an item of a list of lists or of objects",
                 "let grid = [[1], [2]]\nlet row = grid[0]\nprint(row)\n",
                 "this item is an owned list[int], which has one owner: the list. `[ ]` only looks at it. Use it where it \
-                 is, pass it to a parameter that looks, or take it out with `pop()`",
+                 is, pass it to a parameter that looks, take it out with `pop()`, or take a copy: `grid[0].copy()`",
             ),
             (
                 "A function that is kept and uses a `var`",
