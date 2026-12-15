@@ -22,7 +22,7 @@
 //! everywhere, so one mistake does not set off a string of others.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1290,7 +1290,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     // interface was found to take out that the round did not know of
     // before it began. So a call read before the class that takes out is
     // held to the same guards as one read after it.
-    let checker = loop {
+    let mut checker = loop {
         let mut checker = Checker::new(strict, true, known.clone(), open.clone());
         checker.strict_files = strict_files.clone();
         checker.files_part = files_part;
@@ -1315,6 +1315,11 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         }
         taken.extend(std::mem::take(&mut checker.taking));
     };
+    // With one owner, the calls of functions that change what they were
+    // lent are judged now that every body has been read (114).
+    if one_owner {
+        checker.judge_lent();
+    }
     let mut errors = checker.errors;
     // A number past the largest int, written where no u64 is wanted.
     for (span, n) in &checker.big_numbers {
@@ -3478,6 +3483,10 @@ struct Checker {
     /// The declarations of the named functions whose bodies are being
     /// checked, the innermost last. See `Spot`.
     within: Vec<usize>,
+    /// With one owner: what each function does to what it was lent, and
+    /// each call that has to answer for it, judged when the pass is over
+    /// (decision 114). See `Lent`.
+    lent: Lent,
     strict: bool,
     /// For each file of the program, whether it begins with the line
     /// `strict`. See `strict_at`.
@@ -3876,6 +3885,7 @@ impl Checker {
             taken: HashMap::new(),
             taking: HashMap::new(),
             within: Vec::new(),
+            lent: Lent::default(),
         }
     }
 
@@ -7931,6 +7941,15 @@ impl Checker {
                         );
                     }
                 }
+                // A call through the interface is a call of every method
+                // behind it, for what each changes of what it was lent (114).
+                if self.one_owner {
+                    let behind = self.lent.behind.entry((interface.id.clone(), name.clone())).or_default();
+                    let method = Arc::as_ptr(&method.decl) as usize;
+                    if !behind.contains(&method) {
+                        behind.push(method);
+                    }
+                }
                 // A call through the interface is held to the guards of
                 // taking out from here on (58.21).
                 if got.takes_out {
@@ -8069,7 +8088,10 @@ impl Checker {
         let in_method = self.frame().takes_self.is_some();
         let owner = root(subject)
             .and_then(|name| env.get(name).map(|variable| (name, variable)))
-            .filter(|(name, variable)| (variable.ty.is_owned() || (in_method && *name == "self")) && variable.case.is_none())
+            .filter(|(name, variable)| {
+                (variable.ty.is_owned() || (in_method && *name == "self") || self.lent.params.contains_key(&variable.id))
+                    && variable.case.is_none()
+            })
             .map(|(_, variable)| variable.id);
         let mut all_exit = true;
         // What is given away after the `match` is what any case that gets
@@ -8814,6 +8836,14 @@ impl Checker {
                 ),
                 None => {
                     self.reached.entry(variable.id).or_insert(span.line_in_file());
+                    // A function that changes it by name is held to what
+                    // the line has looked at (114).
+                    if self.one_owner {
+                        self.lent.lets.insert(variable.id, name.to_string());
+                        if self.lent_key(env).is_some_and(|key| key != 0) {
+                            self.owned.looking.push(variable.id);
+                        }
+                    }
                     lent(&variable.ty)
                 }
             };
@@ -8930,6 +8960,29 @@ impl Checker {
                     ),
                     span,
                 );
+            } else if variable.top && !variable.mutable && self.one_owner && self.lent_key(env).is_some_and(|key| key != 0) {
+                // A `let` at the top of the file, which a named function
+                // reached by name. The function is noted, and each call
+                // of it answers for this (114).
+                let id = variable.id;
+                if let Some((_, who, until)) = self.walking(name, id) {
+                    self.error(format!("{who} Nothing can {does} {until}"), span);
+                    return None;
+                }
+                if self.owned.looking[..looked.min(self.owned.looking.len())].contains(&id) {
+                    self.error(
+                        format!(
+                            "this line has already looked at `{name}`, and the look might still be in use. \
+                             Do the other thing on a line of its own first"
+                        ),
+                        span,
+                    );
+                    return None;
+                }
+                let key = self.within();
+                let line = span.line_in_file();
+                self.lent.changes.entry(key).or_default().lets.entry(id).or_insert(Because { line, through: None });
+                return Some(id);
             } else if variable.top && !variable.mutable {
                 // A `let` at the top of the file, which every function
                 // may look at.
@@ -8950,7 +9003,25 @@ impl Checker {
         if method {
             self.frame().takes_self = Some(true);
         }
-        if !variable.ty.is_owned() && !method {
+        // A parameter of a named function that looks: the function is
+        // noted, and each call of it answers for this (114).
+        let parameter = match self.lent.params.get(&variable.id) {
+            Some(&(key, index)) if self.one_owner && !variable.ty.is_owned() && !method && self.lent_key(env) == Some(key) => {
+                Some((key, index))
+            }
+            _ => None,
+        };
+        if let Some((key, index)) = parameter {
+            // The parameter may be the very `let` that this function is
+            // looking into by its name.
+            if let Some(message) = self.two_ways_in(name, looked, does) {
+                self.error(message, span);
+                return None;
+            }
+            let line = span.line_in_file();
+            self.lent.changes.entry(key).or_default().params.entry(index).or_insert(Because { line, through: None });
+        }
+        if !variable.ty.is_owned() && !method && parameter.is_none() {
             let what = match &inside.kind {
                 ExprKind::Name(_) => format!("`{name}` only looks at it"),
                 _ => format!("what `{name}` holds is only looked at"),
@@ -8979,6 +9050,451 @@ impl Checker {
             return None;
         }
         Some(variable.id)
+    }
+
+    /// Which function the code being checked belongs to, for `Lent`: the
+    /// named function, or 0 for the top of the file. A function written
+    /// where a value goes has no key: it keeps the rules of 5.19, and
+    /// may change nothing it was lent.
+    fn lent_key(&self, env: &Env) -> Option<usize> {
+        if self.early.iter().rev().find(|early| early.body == env.function).is_some_and(|early| early.literal) {
+            return None;
+        }
+        Some(self.within())
+    }
+
+    /// A change through the parameter `name` while this function is
+    /// looking into a `let` at the top of the file by its name: the
+    /// parameter may be that very `let`. The message, if it is so.
+    fn two_ways_in(&self, name: &str, looked: usize, does: &str) -> Option<String> {
+        if let Some((id, line, looking)) = self.owned.walked.iter().find(|(id, _, _)| self.lent.lets.contains_key(id)) {
+            let top = &self.lent.lets[id];
+            let (what, until) = match looking {
+                Looking::Loop | Looking::DictLoop => (format!("that the `for` on line {line} is walking"), "until the loop is over"),
+                Looking::Case => (format!("a part of which the `match` on line {line} gave a name to"), "until the `case` is over"),
+            };
+            return Some(format!("`{name}` may be the very `{top}` {what}, so nothing can {does} through `{name}` {until}"));
+        }
+        let looks = &self.owned.looking[..looked.min(self.owned.looking.len())];
+        let top = looks.iter().find_map(|id| self.lent.lets.get(id))?;
+        Some(format!(
+            "this line has already looked at `{top}`, and `{name}` may be that very `{top}`. \
+             Do the other thing on a line of its own first"
+        ))
+    }
+
+    /// What `expr` is rooted at, for `Lent`, seen from the code `env` is
+    /// in: the variable its value is reached through, if that is one the
+    /// caller owns, a parameter of the caller, a `let` at the top of the
+    /// file reached by name, or a name of the function around a function
+    /// written where a value goes.
+    fn lent_root(&self, expr: &Expr, env: &Env) -> Option<LentRoot> {
+        let name = root(expr)?;
+        let variable = env.get(name)?;
+        if variable.case.is_some() {
+            return None;
+        }
+        let key = self.lent_key(env);
+        if variable.function != env.function {
+            return match key {
+                None => Some(LentRoot::Captured(name.clone())),
+                Some(_) if variable.top && !variable.mutable => Some(LentRoot::Let(variable.id, name.clone())),
+                Some(_) => None,
+            };
+        }
+        match self.lent.params.get(&variable.id) {
+            Some(&(function, index)) if Some(function) == key && !variable.ty.is_owned() => {
+                Some(LentRoot::Param(index, variable.id, name.clone()))
+            }
+            _ if variable.ty.is_owned() => Some(LentRoot::Owned(variable.id, name.clone())),
+            _ => None,
+        }
+    }
+
+    /// With one owner, a call of a function of the program's, or one that
+    /// nobody can read, is noted with what it is given and what the
+    /// caller was looking into, to be judged when the pass is over (114).
+    #[allow(clippy::too_many_arguments)]
+    fn note_lent_call(
+        &mut self,
+        callee_expr: &Expr,
+        callee: &Ty,
+        args: &[ast::Arg],
+        arguments: &[Argument],
+        looked: Vec<usize>,
+        walked: Vec<(usize, usize, Looking)>,
+        env: &Env,
+        span: Span,
+    ) {
+        let receiver = match &callee_expr.kind {
+            ExprKind::Field { object, .. } => Some(&**object),
+            _ => None,
+        };
+        // The function called, whose parameters the arguments go to, and
+        // the number of the first argument's parameter.
+        let (target, decl, first): (Callee, Option<Arc<ast::Function>>, usize) = match without_owner(callee) {
+            Ty::Function(function) if function.decl.task => {
+                // A task function's body runs from the loop of `tasks`.
+                self.lent.values.push((Arc::as_ptr(&function.decl) as usize, span));
+                return;
+            }
+            Ty::Function(function) => (Callee::Function(Arc::as_ptr(&function.decl) as usize), Some(function.decl.clone()), 0),
+            Ty::BoundMethod(function) => match function.self_type.clone().map(Ty::looked_at) {
+                Some(Ty::Instance(class)) if class.interface => {
+                    (Callee::Behind(class.id.clone(), function.decl.name.clone()), Some(function.decl.clone()), 1)
+                }
+                _ => (Callee::Function(Arc::as_ptr(&function.decl) as usize), Some(function.decl.clone()), 1),
+            },
+            Ty::Callable(_) => (Callee::Unknown, None, 0),
+            // A generic function: the copy that is called is known once
+            // the arguments have settled it.
+            Ty::Generic(generic) => match &generic.template {
+                Template::Function(decl) => (Callee::Copy(&*callee_expr as *const Expr as usize), Some(decl.clone()), 0),
+                _ => return,
+            },
+            // `map`, `filter`, `reduce` and `sort` call what they are
+            // given, with the items of the list: a named function is a
+            // call of it; anything else is a call nobody can read.
+            Ty::BuiltinMethod(_, name) if matches!(&*name as &str, "map" | "filter" | "reduce" | "sort") => {
+                let given = args.iter().find_map(|arg| match &arg.value.kind {
+                    ExprKind::Name(name) => match env.get(name).map(|variable| variable.ty) {
+                        Some(Ty::Function(function)) if !function.decl.name.is_empty() && !function.decl.task => Some(Some(function)),
+                        Some(ty) if matches!(without_owner(&ty), Ty::Function(_) | Ty::Callable(_)) => Some(None),
+                        _ => None,
+                    },
+                    ExprKind::Function(_) => Some(None),
+                    _ => None,
+                });
+                let mut given_roots = BTreeMap::new();
+                if let Some(root) = receiver.and_then(|receiver| self.lent_root(receiver, env)) {
+                    given_roots.insert(0, root);
+                }
+                let callee = match given {
+                    None => return,
+                    Some(Some(function)) => Callee::Function(Arc::as_ptr(&function.decl) as usize),
+                    Some(None) => Callee::Unknown,
+                };
+                let others = given_roots.values().cloned().map(|root| (0, root)).collect();
+                self.push_lent_call(callee, given_roots, others, looked, walked, env, span);
+                return;
+            }
+            // With the bench in use, a bus's or a port's method becomes a
+            // function of the bench after the check, and that may call
+            // what a test gave it (81.3, 86.2).
+            // Which methods those are is known once the call is read.
+            Ty::BuiltinMethod(..) if self.bench_bus || self.bench_spi || self.bench_serial => {
+                (Callee::Bench((span.file(), span.line, span.col)), None, 0)
+            }
+            _ => return,
+        };
+        let mut given = BTreeMap::new();
+        let mut others = Vec::new();
+        if first == 1 {
+            if let Some(root) = receiver.and_then(|receiver| self.lent_root(receiver, env)) {
+                given.insert(0, root.clone());
+                others.push((0, root));
+            }
+        }
+        for (position, arg) in args.iter().enumerate() {
+            let Some(root) = self.lent_root(&arg.value, env) else { continue };
+            let index = match (&arg.name, &decl) {
+                (Some(name), Some(decl)) => decl.params.iter().position(|param| param.name == *name),
+                (None, _) => Some(position + first),
+                (Some(_), None) => None,
+            };
+            let plain = arguments.get(position).is_some_and(|argument| plain_value(&argument.ty.clone().looked_at()));
+            if let Some(index) = index {
+                if !plain {
+                    given.insert(index, root.clone());
+                }
+                if !plain {
+                    others.push((index, root));
+                }
+            }
+        }
+        self.push_lent_call(target, given, others, looked, walked, env, span);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_lent_call(
+        &mut self,
+        callee: Callee,
+        given: BTreeMap<usize, LentRoot>,
+        others: Vec<(usize, LentRoot)>,
+        looked: Vec<usize>,
+        walked: Vec<(usize, usize, Looking)>,
+        env: &Env,
+        span: Span,
+    ) {
+        let caller = self.lent_key(env).unwrap_or(WRITTEN_HERE);
+        let lets = looked.iter().chain(walked.iter().map(|(id, _, _)| id)).filter(|id| self.lent.lets.contains_key(id)).copied().collect();
+        self.lent.calls.push(CallSeen { caller, callee, given, others, walked, looked, lets, span });
+    }
+
+    /// When the pass is over, with one owner: what each function changes
+    /// of what it was lent, through the calls it makes, and then each call
+    /// and each function used as a value, held to it (114).
+    fn judge_lent(&mut self) {
+        let lent = std::mem::take(&mut self.lent);
+        let name = |key: &usize| lent.names.get(key).cloned().unwrap_or_default();
+        // Who a call can reach. `None` is a call nobody can read.
+        let targets = |checker: &Checker, callee: &Callee| -> Option<Vec<usize>> {
+            match callee {
+                Callee::Function(key) => Some(vec![*key]),
+                Callee::Behind(interface, method) => {
+                    Some(lent.behind.get(&(interface.clone(), method.clone())).cloned().unwrap_or_default())
+                }
+                Callee::Unknown => None,
+                Callee::Bench(place) if checker.types.buses.contains_key(place) => None,
+                Callee::Bench(_) => Some(Vec::new()),
+                Callee::Copy(at) => match checker.called.get(at) {
+                    Some(Some((Ty::Function(copy), _))) => Some(vec![Arc::as_ptr(&copy.decl) as usize]),
+                    _ => None,
+                },
+            }
+        };
+        let resolved: Vec<Option<Vec<usize>>> = lent.calls.iter().map(|call| targets(self, &call.callee)).collect();
+        let values: Vec<usize> = lent.values.iter().map(|(key, _)| *key).collect();
+
+        // The changes, through every call, until nothing more is found.
+        let mut solved = lent.changes.clone();
+        let unknown_lets = |solved: &HashMap<usize, Changes>| -> BTreeMap<usize, Because> {
+            let mut lets = BTreeMap::new();
+            for key in &values {
+                if let Some(changes) = solved.get(key) {
+                    for (id, because) in &changes.lets {
+                        lets.entry(*id).or_insert_with(|| Because { line: because.line, through: Some((name(key), 0)) });
+                    }
+                }
+            }
+            lets
+        };
+        loop {
+            let mut grew = false;
+            let anything = unknown_lets(&solved);
+            for (call, targets) in lent.calls.iter().zip(&resolved) {
+                if call.caller == 0 || call.caller == WRITTEN_HERE {
+                    continue;
+                }
+                let at = call.span.line_in_file();
+                let mut found = Changes::default();
+                match targets {
+                    None => {
+                        found.lets = anything.clone();
+                        found.unknown = Some(at);
+                    }
+                    Some(targets) => {
+                        for target in targets {
+                            let Some(changes) = solved.get(target) else { continue };
+                            let through = Some((name(target), at));
+                            for (index, because) in &changes.params {
+                                match call.given.get(index) {
+                                    Some(LentRoot::Param(mine, _, _)) => {
+                                        found.params.entry(*mine).or_insert(Because { line: because.line, through: through.clone() });
+                                    }
+                                    Some(LentRoot::Let(id, _)) => {
+                                        found.lets.entry(*id).or_insert(Because { line: because.line, through: through.clone() });
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            for (id, because) in &changes.lets {
+                                found.lets.entry(*id).or_insert(Because { line: because.line, through: through.clone() });
+                            }
+                            if changes.unknown.is_some() && found.unknown.is_none() {
+                                found.unknown = Some(at);
+                            }
+                        }
+                    }
+                }
+                let mine = solved.entry(call.caller).or_default();
+                for (index, because) in found.params {
+                    if !mine.params.contains_key(&index) {
+                        mine.params.insert(index, because);
+                        grew = true;
+                    }
+                }
+                for (id, because) in found.lets {
+                    if !mine.lets.contains_key(&id) {
+                        mine.lets.insert(id, because);
+                        grew = true;
+                    }
+                }
+                if found.unknown.is_some() && mine.unknown.is_none() {
+                    mine.unknown = found.unknown;
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+
+        // Each call, held to what its callee changes.
+        let anything = unknown_lets(&solved);
+        let mut told = HashSet::new();
+        for (call, targets) in lent.calls.iter().zip(&resolved) {
+            let mut params: BTreeMap<usize, (String, Because)> = BTreeMap::new();
+            let mut lets: BTreeMap<usize, (String, Because)> = BTreeMap::new();
+            match targets {
+                None => {
+                    for (id, because) in &anything {
+                        lets.entry(*id).or_insert_with(|| ("the function called here".to_string(), because.clone()));
+                    }
+                }
+                Some(targets) => {
+                    for target in targets {
+                        let Some(changes) = solved.get(target) else { continue };
+                        for (index, because) in &changes.params {
+                            params.entry(*index).or_insert_with(|| (format!("`{}`", name(target)), because.clone()));
+                        }
+                        for (id, because) in &changes.lets {
+                            lets.entry(*id).or_insert_with(|| (format!("`{}`", name(target)), because.clone()));
+                        }
+                    }
+                }
+            }
+            if params.is_empty() && lets.is_empty() {
+                continue;
+            }
+            let message = self.judge_call(&lent, call, &params, &lets);
+            if let Some(message) = message {
+                if told.insert((call.span.line, call.span.col)) {
+                    self.error(message, call.span);
+                }
+            }
+        }
+
+        // A function used as a value cannot change what it is lent.
+        for (key, span) in &lent.values {
+            let Some(changes) = solved.get(key) else { continue };
+            let Some((index, because)) = changes.params.iter().next() else { continue };
+            let param = lent.param_names.get(key).and_then(|names| names.get(*index)).cloned().unwrap_or_default();
+            if told.insert((span.line, span.col)) {
+                self.error(
+                    format!(
+                        "`{}` changes what its parameter `{param}` owns ({}), so it cannot be given as a value: \
+                         whoever calls it could not answer for it",
+                        name(key),
+                        because.place()
+                    ),
+                    *span,
+                );
+            }
+        }
+    }
+
+    /// Why a call cannot be made where it is, if it cannot: what its
+    /// callee changes, by the callee's parameter or by `let`, against what
+    /// the caller is looking into (114).
+    fn judge_call(
+        &self,
+        lent: &Lent,
+        call: &CallSeen,
+        params: &BTreeMap<usize, (String, Because)>,
+        lets: &BTreeMap<usize, (String, Because)>,
+    ) -> Option<String> {
+        let line = |id: usize| -> Option<String> {
+            let (_, at, looking) = call.walked.iter().find(|(walked, _, _)| *walked == id)?;
+            Some(match looking {
+                Looking::Loop => format!("the `for` on line {at} is walking a list that `{{}}` owns. Nothing can call {{who}} until the loop is over"),
+                Looking::DictLoop => format!("the `for` on line {at} is walking a dict that `{{}}` owns. Nothing can call {{who}} until the loop is over"),
+                Looking::Case => format!("the `match` on line {at} gave a name to a part of what `{{}}` holds. Nothing can call {{who}} until the `case` is over"),
+            })
+        };
+        // What the caller is looking into that might be the root.
+        let looking_into = |id: usize, name: &str, who: &str| -> Option<String> {
+            if let Some(walking) = line(id) {
+                return Some(walking.replace("{}", name).replace("{who}", who));
+            }
+            if call.looked.contains(&id) {
+                return Some(format!("this line has already looked at `{name}`. Call {who} on a line of its own first"));
+            }
+            None
+        };
+        let other_root = |index: usize, id: usize| call.others.iter().any(|(at, root)| *at != index && root.id() == Some(id));
+        let params_looked = || {
+            call.walked.iter().map(|(id, _, _)| *id).chain(call.looked.iter().copied()).find(|id| lent.params.contains_key(id))
+        };
+        for (index, (who, because)) in params {
+            let Some(root) = call.given.get(index) else { continue };
+            let what = format!("{who} changes what `{}` owns ({})", root.name(), because.place());
+            if call.caller == WRITTEN_HERE {
+                return Some(format!("{what}, so a function written here cannot call it: whoever calls this one could not answer for it"));
+            }
+            let Some(id) = root.id() else {
+                return Some(format!(
+                    "{what}: `{}` belongs to the function around this one, which is only looked at from here",
+                    root.name()
+                ));
+            };
+            if let Some(why) = looking_into(id, root.name(), who) {
+                return Some(format!("{what}, and {why}"));
+            }
+            if other_root(*index, id) {
+                return Some(format!(
+                    "{what}, and another argument of this call looks into `{}`. Work it out on a line of its own first",
+                    root.name()
+                ));
+            }
+            // A parameter may be a `let` at the top of the file that the
+            // caller looks into by name, or that is given beside it.
+            if let LentRoot::Param(..) = root {
+                if let Some(top) = call.lets.iter().next().and_then(|id| lent.lets.get(id)) {
+                    return Some(format!(
+                        "{what}, and `{}` may be the very `{top}` that this function is looking into here. \
+                         Do the other thing on a line of its own first",
+                        root.name()
+                    ));
+                }
+                if let Some((_, top)) = call.others.iter().find(|(at, other)| at != index && matches!(other, LentRoot::Let(..))) {
+                    return Some(format!(
+                        "{what}, and `{}` may be the very `{}` given beside it. Work it out on a line of its own first",
+                        root.name(),
+                        top.name()
+                    ));
+                }
+            }
+            if let LentRoot::Let(..) = root {
+                if let Some((_, other)) = call.others.iter().find(|(at, other)| at != index && matches!(other, LentRoot::Param(..))) {
+                    return Some(format!(
+                        "{what}, and `{}` may be that very `{}`. Work it out on a line of its own first",
+                        other.name(),
+                        root.name()
+                    ));
+                }
+            }
+        }
+        for (id, (who, because)) in lets {
+            let top = lent.lets.get(id).cloned().unwrap_or_default();
+            // A call nobody can read may be any function used as a value.
+            let (verb, who) = match who.starts_with('`') {
+                true => ("changes", who.as_str()),
+                false => ("may change", "it"),
+            };
+            let what = format!("the function called here {verb} what `{top}` owns ({})", because.place());
+            let what = if verb == "changes" { format!("{who} changes what `{top}` owns ({})", because.place()) } else { what };
+            if call.caller == WRITTEN_HERE {
+                return Some(format!("{what}, so a function written here cannot call it: whoever calls this one could not answer for it"));
+            }
+            if let Some(why) = looking_into(*id, &top, who) {
+                return Some(format!("{what}, and {why}"));
+            }
+            if call.others.iter().any(|(_, root)| root.id() == Some(*id)) {
+                return Some(format!(
+                    "{what}, and this call is given something `{top}` owns. Work it out on a line of its own first"
+                ));
+            }
+            // A parameter the caller is looking into may be that `let`.
+            if let Some(param) = params_looked() {
+                let param = lent.variables.get(&param).cloned().unwrap_or_default();
+                return Some(format!(
+                    "{what}, and `{param}`, which this function is looking into here, may be that very `{top}`. \
+                     Do the other thing on a line of its own first"
+                ));
+            }
+        }
+        None
     }
 
     /// The named function whose body is being checked. See `Spot`.
@@ -10173,7 +10689,11 @@ impl Checker {
         let before = self.owned.walked.len();
         if let (true, Some(name)) = (item.is_look(), root(iterable)) {
             let in_method = name == "self" && self.frame().takes_self.is_some();
-            if let Some(variable) = env.get(name).filter(|variable| variable.ty.is_owned() || in_method) {
+            // A parameter's too: a function may change what that owns,
+            // with one owner (114).
+            if let Some(variable) =
+                env.get(name).filter(|variable| variable.ty.is_owned() || in_method || self.lent.params.contains_key(&variable.id))
+            {
                 let looking = match variable.ty.clone().looked_at() {
                     Ty::Dict(..) => Looking::DictLoop,
                     _ => Looking::Loop,
@@ -10698,6 +11218,19 @@ impl Checker {
             };
             self.declare(&scope, &param.name, ty, false, param.at.span().unwrap_or(span));
         }
+        // With one owner, a named function may change what a parameter
+        // owns, and each call answers for it (114).
+        if self.one_owner && !decl.name.is_empty() {
+            let key = Arc::as_ptr(decl) as usize;
+            for (index, param) in decl.params.iter().enumerate() {
+                if let Some(variable) = scope.get_here(&param.name) {
+                    self.lent.params.insert(variable.id, (key, index));
+                    self.lent.variables.insert(variable.id, param.name.clone());
+                }
+            }
+            self.lent.names.insert(key, decl.name.clone());
+            self.lent.param_names.insert(key, decl.params.iter().map(|param| param.name.clone()).collect());
+        }
 
         self.frames.push(Frame {
             declared_return: declared_return.clone(),
@@ -11100,7 +11633,17 @@ impl Checker {
                     if let (Ty::GenericCase(generic, _), Some(_)) = (&variable.ty, variable.case) {
                         return self.generic_bare_case(generic, name, expr, span);
                     }
-                    self.read(name, variable, env, span)
+                    let ty = self.read(name, variable, env, span);
+                    // A named function used as a value: whoever calls it
+                    // cannot answer for what it changes (114).
+                    if self.one_owner && self.lent.callee != expr as *const Expr as usize {
+                        if let Ty::Function(function) = without_owner(&ty) {
+                            if !function.decl.name.is_empty() {
+                                self.lent.values.push((Arc::as_ptr(&function.decl) as usize, span));
+                            }
+                        }
+                    }
+                    ty
                 }
                 None => match self.too_early(name, None, env, span) {
                     Some(mistake) => mistake,
@@ -11516,6 +12059,9 @@ impl Checker {
                 // The owner a method takes something out of, and how many
                 // looks the line had made by then.
                 let mut taker = None;
+                // What the line was looking into before the call (114).
+                let lent_looks = self.one_owner.then(|| (self.owned.looking.clone(), self.owned.walked.clone()));
+                let callee_expr: &Expr = callee;
                 // `bench.reset()` in a program with an I2C bus takes the
                 // bench's devices off too: it is made `bench.i2c_reset()`,
                 // so that a program with no bus has no devices (81.3).
@@ -11555,6 +12101,7 @@ impl Checker {
                     ExprKind::Field { .. } => Some(None),
                     _ => None,
                 };
+                let lent_callee = std::mem::replace(&mut self.lent.callee, callee_at);
                 let callee = match &callee.kind {
                     // `object.method(...)`: the call looks at the object.
                     ExprKind::Field { object: receiver, name, at } => {
@@ -11669,6 +12216,7 @@ impl Checker {
                     },
                     _ => self.expr(callee, env),
                 };
+                self.lent.callee = lent_callee;
                 // Calling a function that has an owner only looks at it.
                 // One that a call has just made, as in `make(2)("5")`, is
                 // the statement's, which frees it when it is over.
@@ -11855,6 +12403,9 @@ impl Checker {
                 // said about the call. One mistake gets one message.
                 if misplaced {
                     return Ty::Invalid;
+                }
+                if let Some((looked, walked)) = lent_looks {
+                    self.note_lent_call(callee_expr, &callee, args, &arguments, looked, walked, env, span);
                 }
                 if let Ty::Generic(generic) = &callee {
                     return self.call_generic(generic, arguments, &later, expr, wanted, span);
@@ -16859,6 +17410,135 @@ const I2C_METHODS: &[&str] = &["write", "read", "write_read", "answers"];
 const SPI_METHODS: &[&str] = &["transfer", "write", "read"];
 const REGISTER_METHODS: &[&str] = &["read", "write"];
 
+/// With one owner, what a function was lent may be changed by it where
+/// the call can answer for it (decision 114): a parameter's owned parts,
+/// or a `let` at the top of the file that the function reaches by name.
+/// The checker notes each such change and each call while it reads the
+/// bodies, and judges the calls when the pass is over, so that the order
+/// the functions are written in, and calls in a ring, change nothing.
+#[derive(Default)]
+struct Lent {
+    /// The parameters of each named function the pass has read: the
+    /// variable, and which function and which parameter it is. A method's
+    /// `self` is its parameter 0.
+    params: HashMap<usize, (usize, usize)>,
+    /// What each function changes itself, by its key (`Checker::lent_key`).
+    changes: HashMap<usize, Changes>,
+    /// Every call of a function of the program's, and every call nobody
+    /// can read, with what the caller was looking at when it was made.
+    calls: Vec<CallSeen>,
+    /// The named functions used as a value, and where.
+    values: Vec<(usize, Span)>,
+    /// The methods behind each function of an interface.
+    behind: HashMap<(DeclId, String), Vec<usize>>,
+    /// The names of the functions, for the messages.
+    names: HashMap<usize, String>,
+    /// The `let`s at the top of the file that a function has reached by
+    /// name, and their names.
+    lets: HashMap<usize, String>,
+    /// The callee of the call being read, so that its name is not taken
+    /// for a function used as a value.
+    callee: usize,
+    /// The names of the parameters, by function and by variable.
+    param_names: HashMap<usize, Vec<String>>,
+    variables: HashMap<usize, String>,
+}
+
+impl LentRoot {
+    fn id(&self) -> Option<usize> {
+        match self {
+            LentRoot::Owned(id, _) | LentRoot::Param(_, id, _) | LentRoot::Let(id, _) => Some(*id),
+            LentRoot::Captured(_) => None,
+        }
+    }
+    fn name(&self) -> &str {
+        match self {
+            LentRoot::Owned(_, name) | LentRoot::Param(_, _, name) | LentRoot::Let(_, name) | LentRoot::Captured(name) => name,
+        }
+    }
+}
+
+/// What one function changes of what it was lent, and the first line that
+/// does each.
+#[derive(Default, Clone)]
+struct Changes {
+    params: BTreeMap<usize, Because>,
+    lets: BTreeMap<usize, Because>,
+    /// It calls something nobody can read: the line of the first such call.
+    unknown: Option<usize>,
+}
+
+/// The key of a function written where a value goes, for `Lent`: it may
+/// call nothing that changes what it was lent, or a `let` by name.
+const WRITTEN_HERE: usize = usize::MAX;
+
+/// Why a function changes something: the line that does it, and, when a
+/// call does it, the function called there.
+#[derive(Clone, Debug, PartialEq)]
+struct Because {
+    line: usize,
+    through: Option<(String, usize)>,
+}
+
+impl Because {
+    /// "line 18", or "line 18, through `close` on line 40".
+    fn place(&self) -> String {
+        match &self.through {
+            None => format!("line {}", self.line),
+            Some((function, 0)) => format!("line {}, in `{function}`", self.line),
+            Some((function, at)) => format!("line {}, through `{function}` on line {at}", self.line),
+        }
+    }
+}
+
+/// What a call's argument, or the object of a method call, is rooted at.
+#[derive(Clone, Debug, PartialEq)]
+enum LentRoot {
+    /// A variable the caller owns (top-of-file code owns its `let`s).
+    Owned(usize, String),
+    /// A parameter of the caller: its number, and the variable.
+    Param(usize, usize, String),
+    /// A `let` at the top of the file, reached from a function by name.
+    Let(usize, String),
+    /// A name of the function around a written function.
+    Captured(String),
+}
+
+/// Who is called.
+#[derive(Clone)]
+enum Callee {
+    Function(usize),
+    /// A function of an interface: every method behind it.
+    Behind(DeclId, String),
+    /// A function in a variable, or one that a built-in is given.
+    Unknown,
+    /// A copy of a generic function, found by the callee in `called`.
+    Copy(usize),
+    /// A built-in's method, which is a call nobody can read if the bench
+    /// takes its place (`Types::buses`).
+    Bench((usize, usize, usize)),
+}
+
+/// A call, as the caller made it.
+struct CallSeen {
+    caller: usize,
+    callee: Callee,
+    /// The root of what each parameter of the callee is given, by its
+    /// number: for a method, 0 is the object.
+    given: BTreeMap<usize, LentRoot>,
+    /// The roots of every argument, and of the object, that is not a plain
+    /// value: none of them may be what the callee changes.
+    others: Vec<(usize, LentRoot)>,
+    /// What the caller was looking into when the call was made: the loops
+    /// and `case`s walking a variable, with their line and kind, and the
+    /// variables the line had looked at before the call.
+    walked: Vec<(usize, usize, Looking)>,
+    looked: Vec<usize>,
+    /// The variables among those that are `let`s at the top of the file.
+    lets: HashSet<usize>,
+    span: Span,
+}
+
 /// What is looking at a part of an owner's value, so that the part must
 /// stay where it is.
 #[derive(Clone, Copy, PartialEq)]
@@ -20214,9 +20894,9 @@ try {
     #[test]
     fn each_copy_of_a_generic_interface_is_held_to_taking_out_by_itself() {
         // `Slot`, a `Holder[list[int]]`, takes out; `Name`, a
-        // `Holder[str]`, does not. A call through a `Holder[str]` is for
-        // anybody, and one through a `Holder[list[int]]` for the owner
-        // only (58.6 with 58.21 and 58.22).
+        // `Holder[str]`, does not. A call through a `Holder[str]` changes
+        // nothing; one through a `Holder[list[int]]` changes what `h` was
+        // lent, and whoever calls `peek` answers for it (114).
         let holder = "owned interface Holder[T] {\n    function give(self) -> T or none\n}\n\
                       owned class Slot is Holder[list[int]] {\n    items: list[int] or none\n    \
                       function give(self) -> list[int] or none { return take self.items }\n}\n\
@@ -20225,11 +20905,10 @@ try {
         one_owner_ok(&format!(
             "{holder}function peek(h: Holder[str]) -> str or none {{ return h.give() }}\nprint(peek(Name(\"a\")))\n"
         ));
-        assert_eq!(
-            one_owner_error(&format!("{holder}function peek(h: Holder[list[int]]) -> list[int] or none {{ return h.give() }}\n")),
-            "only the owner can call `give`, which takes out or replaces something the object owns (`Slot` is a \
-             `Holder[list[int]]`, and its `give` does): somebody else may have been lent it. Here `h` only looks at it"
-        );
+        let peek = "function peek(h: Holder[list[int]]) -> list[int] or none { return h.give() }\n";
+        one_owner_ok(&format!("{holder}{peek}let s = Slot([1])\nprint(peek(s), s.items)\n"));
+        let walking = one_owner_error(&format!("{holder}{peek}let ss = [Slot([1])]\nfor s in ss {{\n    print(peek(ss[0]))\n}}\n"));
+        assert!(walking.starts_with("`peek` changes what `ss` owns (line 12), and the `for` on line 14"), "{walking}");
         // An `owned interface` copy takes only an `owned class`.
         assert_eq!(
             error("owned interface Holder[T] {\n    function give(self) -> T or none\n}\n\
@@ -21627,7 +22306,9 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(error("var xs = [1, 2]\nprint(xs.cut())\n"), "`cut` takes 1 to 2 arguments, but 0 were given");
         assert_eq!(error("let s = \"abc\"\nprint(s.cut(1))\n"), "str has no field or method `cut`");
         let owned = "class P {\n    x: int\n}\nlet ps = [P(x = 1), P(x = 2)]\nfunction f() {\n    let some = ps.cut(0, 1)\n    print(some[0].x)\n}\nf()\n";
-        assert!(one_owner_error(owned).starts_with("only the owner can take an item out of this list"), "{}", one_owner_error(owned));
+        one_owner_ok(owned);
+        let walking = one_owner_error(&owned.replace("f()\n", "for p in ps {\n    f()\n}\n"));
+        assert!(walking.starts_with("`f` changes what `ps` owns (line 6), and the `for` on line 9"), "{walking}");
         one_owner_ok("class P {\n    x: int\n}\nvar ps = [P(x = 1), P(x = 2)]\nlet some = ps.cut(0, 1)\nprint(some[0].x, len(ps))\n");
     }
 
@@ -21671,13 +22352,16 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         );
         // A field that holds one belongs to the object.
         ok("class Bag {\n items: list[int]\n spare: Point\n}\nlet b = Bag([1], Point(0, 0))\nb.items = [2]\nb.spare = Point(1, 1)\nprint(b)");
-        // A method may replace what its own object holds, and then only
-        // the owner of the object may call it.
+        // A method may replace what its own object holds, and a function
+        // may call it on what it was lent: whoever calls that function
+        // answers for it (114).
         ok("class Bag {\n items: list[int]\n function empty(self) { self.items = [] }\n}\nlet b = Bag([1])\nb.empty()\nprint(b)");
+        let bag = "class Bag {\n items: list[Point]\n function empty(self) { self.items = [] }\n}\nfunction f(b: Bag) { b.empty() }\n";
+        ok(&format!("{bag}let b = Bag([Point(1, 2)])\nf(b)\nprint(b)"));
         assert_eq!(
-            error("class Bag {\n items: list[int]\n function empty(self) { self.items = [] }\n}\nfunction f(b: Bag) { b.empty() }"),
-            "only the owner can call `empty`, which takes out or replaces something the object owns: somebody else may \
-             have been lent it. Here `b` only looks at it"
+            error(&format!("{bag}let b = Bag([Point(1, 2)])\nfor p in b.items {{\n f(b)\n}}")),
+            "`f` changes what `b` owns (line 14), and the `for` on line 16 is walking a list that `b` owns. \
+             Nothing can call `f` until the loop is over"
         );
         // What may be `none` has one owner too, when it is there.
         ok("var p: Point or none = none\np = Point(1, 2)\nif p is not none { print(look(p))\nprint(consume(p)) }");
@@ -22019,11 +22703,10 @@ function total(xs: owned list[int]) -> int { return len(xs) }
              If it is a parameter, write `take` in front of its type to take the value over, or take a copy: \
              `table.copy()`, or make it a table, which anybody may keep: `const table: table[int] = [...]`"
         );
-        assert_eq!(
-            one_owner_error(&format!("{TABLE}function last() -> Task {{ return tasks.pop() }}")),
-            "only the owner can take an item out of this list: somebody else may have been lent it. \
-             Here `tasks` belongs to the top of the file, and a function only looks at it"
-        );
+        // A function may take out of it too: the calls answer for it (114).
+        one_owner_ok(&format!("{TABLE}function last() -> Task {{ return tasks.pop() }}\nprint(last().id)"));
+        let walking = one_owner_error(&format!("{TABLE}function last() -> Task {{ return tasks.pop() }}\nfor t in tasks {{\n    print(last().id)\n}}"));
+        assert!(walking.starts_with("`last` changes what `tasks` owns (line 6), and the `for` on line 7"), "{walking}");
         // A `var` could be given a new value while a function looks.
         assert_eq!(
             one_owner_error("var table = [1, 2]\nfunction first() -> int { return table[0] }"),
@@ -22375,10 +23058,9 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             "the `for` on line 5 is walking a dict that `d` owns, and is still looking at its values. \
              Nothing can replace a value of this dict until the loop is over"
         );
-        assert_eq!(
-            bad("function f(e: dict[str, Frame]) -> Frame {\n return e.pop(\"a\")\n}"),
-            "only the owner can take a value out of this dict: somebody else may have been lent it. Here `e` only looks at it"
-        );
+        // A function may take a value out of the dict it was lent: whoever
+        // calls it answers for that (114).
+        good("function f(e: dict[str, Frame]) -> Frame {\n return e.pop(\"a\")\n}\nprint(f(d).id)");
         assert_eq!(
             bad("print(d[\"a\"].id, d.pop(\"a\").id)"),
             "this line has already looked at `d`, and the look might still be in use. Do the other thing on a line of its own first"
@@ -22663,17 +23345,16 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             "{task}let tasks = [Task(\"a\"), Task(\"b\")]\ntasks.insert(0, Task(\"c\"))\nlet first = tasks.pop(0)\n\
              print(first.name)\nprint(tasks.find(Task(\"b\")))\ntasks.reverse()\ntasks.clear()"
         ));
-        // `clear` frees every item, and `pop(0)` takes one out: neither
-        // is for a parameter that looks, or for a loop that is walking.
+        // `clear` frees every item, and `pop(0)` takes one out. A function
+        // may do either to a list it was lent, and whoever calls it answers
+        // for that (114); a loop that is walking the list may not.
+        let empty = "function empty(tasks: list[Task]) {\n tasks.clear()\n}\n";
+        one_owner_ok(&format!("{task}{empty}let ts = [Task(\"a\")]\nempty(ts)\nprint(len(ts))"));
+        one_owner_ok(&format!("{task}function first(tasks: list[Task]) -> Task {{\n return tasks.pop(0)\n}}\nprint(first([Task(\"a\")]).name)"));
         assert_eq!(
-            one_owner_error(&format!("{task}function empty(tasks: list[Task]) {{\n tasks.clear()\n}}")),
-            "only the owner can take an item out of this list: somebody else may have been lent it. \
-             Here `tasks` only looks at it"
-        );
-        assert_eq!(
-            one_owner_error(&format!("{task}function first(tasks: list[Task]) -> Task {{\n return tasks.pop(0)\n}}")),
-            "only the owner can take an item out of this list: somebody else may have been lent it. \
-             Here `tasks` only looks at it"
+            one_owner_error(&format!("{task}{empty}let ts = [Task(\"a\")]\nfor t in ts {{\n empty(ts)\n}}")),
+            "`empty` changes what `ts` owns (line 5), and the `for` on line 8 is walking a list that `ts` owns. \
+             Nothing can call `empty` until the loop is over"
         );
         assert_eq!(
             one_owner_error(&format!("{task}let tasks = [Task(\"a\")]\nfor task in tasks {{\n tasks.clear()\n}}")),
@@ -22697,17 +23378,20 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         let pile = "class Task {\n name: str\n}\ninterface Pile {\n function take_last(self) -> Task\n function size(self) -> int\n}\n";
         let stack = "class Stack is Pile {\n tasks: list[Task]\n function take_last(self) -> Task {\n  return self.tasks.pop()\n }\n \
                      function size(self) -> int {\n  return len(self.tasks)\n }\n}\n";
-        let only_the_owner = "only the owner can call `take_last`, which takes out or replaces something the object owns \
-                              (`Stack` is a `Pile`, and its `take_last` does): somebody else may have been lent it. \
-                              Here `pile` only looks at it";
         let drain = "function drain(pile: take Pile) {\n while pile.size() > 0 {\n  print(pile.take_last().name)\n }\n}\n\
                      drain(Stack([Task(\"a\"), Task(\"b\")]))\n";
         one_owner_ok(&format!("{pile}{stack}{drain}"));
+        // A function may call it on a `Pile` it was lent: whoever calls
+        // `look` answers for it (114), whether the class that takes out is
+        // read before the call or after it.
         let look = "function look(pile: Pile) -> str {\n return pile.take_last().name\n}\n";
-        assert_eq!(one_owner_error(&format!("{pile}{stack}{look}")), only_the_owner);
-        // A call read before the class that takes out is held to the
-        // same guards as one read after it.
-        assert_eq!(one_owner_error(&format!("{pile}{look}{stack}")), only_the_owner);
+        one_owner_ok(&format!("{pile}{stack}{look}"));
+        one_owner_ok(&format!("{pile}{look}{stack}"));
+        let walking = "let piles: list[Pile] = [Stack([Task(\"a\")])]\nfor one in piles {\n print(look(piles[0]))\n}\n";
+        for source in [format!("{pile}{stack}{look}{walking}"), format!("{pile}{look}{stack}{walking}")] {
+            let found = one_owner_error(&source);
+            assert!(found.starts_with("`look` changes what `piles` owns"), "{found}");
+        }
         // A function that only looks, through the same interface, is
         // for anybody, as before.
         one_owner_ok(&format!("{pile}{stack}function count(pile: Pile) -> int {{\n return pile.size()\n}}\n"));
@@ -22738,11 +23422,13 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         ));
         let rules = super::Rules { strict: true, one_owner: true, firmware: true };
         let found: Vec<String> = super::check_by(&loaded.program.unwrap(), rules).0.into_iter().map(|error| error.message).collect();
-        assert_eq!(found, vec![only_the_owner.replace("`Stack` is a `Pile`", "`piles.Stack` is a `piles.Pile`")]);
+        assert_eq!(found, Vec::<String>::new());
         // A copy of a generic class, made after the call.
         let boxed = "class Box[T] is Pile {\n tasks: list[Task]\n extra: T\n function take_last(self) -> Task {\n  return self.tasks.pop()\n }\n \
                      function size(self) -> int {\n  return 0\n }\n}\nlet b: Pile = Box([Task(\"a\")], 1)\n";
-        assert_eq!(one_owner_error(&format!("{pile}{look}{boxed}")), only_the_owner.replace("`Stack`", "`Box[int]`"));
+        one_owner_ok(&format!("{pile}{look}{boxed}print(look(b))\n"));
+        let found = one_owner_error(&format!("{pile}{look}{boxed}let bs: list[Pile] = [Box([Task(\"a\")], 1)]\nfor one in bs {{\n print(look(bs[0]))\n}}\n"));
+        assert!(found.starts_with("`look` changes what `bs` owns"), "{found}");
         // A class that calls through its own interface: `count` takes
         // nothing out, and a call of it on a loop's item is for anybody;
         // `strip` does, and one on a loop's item is not.
@@ -23096,6 +23782,38 @@ function total(xs: owned list[int]) -> int { return len(xs) }
                    let s: Shape = Square(2)\nlet f = s.area\nprint(f())\n");
     }
 
+    /// A function may change what it was lent, through a parameter or a
+    /// `let` at the top of the file, and each call of it is held, where it
+    /// is, to what the change would be held to there (114). The guards
+    /// look through every function the change passes on its way.
+    #[test]
+    fn a_function_may_change_what_it_was_lent_and_each_call_answers_for_it() {
+        const BOX: &str = "class Slot {\n    n: int\n}\nclass Box {\n    slots: list[Slot]\n    cur: Slot or none\n}\nfunction fill(p: Box) {\n    p.slots = [Slot(7), Slot(8)]\n}\n";
+        let refused = |rest: &str| one_owner(&format!("{BOX}{rest}"));
+        let built = |rest: &str| one_owner_ok(&format!("{BOX}{rest}"));
+        built("let b = Box([Slot(1)], none)\nfill(b)\nfor s in b.slots {\n    print(s.n)\n}\n");
+        built("function h(p: Box) {\n    fill(p)\n    for s in p.slots {\n        print(s.n)\n    }\n    p.cur = Slot(3)\n    let gone = p.slots.pop()\n    print(gone.n, len(p.slots))\n    p.cur = none\n}\nfunction work() {\n    let b = Box([Slot(1)], none)\n    h(b)\n    h(b)\n}\nwork()\n");
+        built("let top = Box([Slot(1)], none)\nfunction g(p: Box) {\n    for s in top.slots {\n        print(s.n)\n    }\n    p.slots = [Slot(9), Slot(10)]\n}\ng(top)\nprint(len(top.slots))\n");
+        built("let top = Box([Slot(1)], none)\nfunction f() {\n    top.slots = [Slot(7)]\n    top.cur = Slot(4)\n}\nfunction f2() {\n    f()\n    let s = top.slots.pop()\n    print(s.n)\n}\nf2()\nfor s in top.slots {\n    print(s.n)\n}\nf()\nprint(len(top.slots))\n");
+        built("function a(p: Box, n: int) {\n    if n > 0 {\n        b2(p, n - 1)\n    }\n}\nfunction b2(p: Box, n: int) {\n    a(p, n)\n    p.slots = [Slot(n)]\n}\nfunction work() {\n    let b = Box([Slot(1)], none)\n    a(b, 3)\n    for s in b.slots {\n        print(s.n)\n    }\n}\nwork()\n");
+        one_owner_ok("class Node {\n    n: int\n    kids: list[Node]\n}\nfunction walk(t: Node) -> int {\n    var sum = t.n\n    for k in t.kids {\n        sum += walk(k)\n    }\n    return sum\n}\nfunction prune(t: Node) {\n    for k in t.kids {\n        print(k.n)\n    }\n    t.kids = []\n}\nlet tree = Node(1, [Node(2, []), Node(3, [Node(4, [])])])\nprint(walk(tree))\nprune(tree)\nprint(walk(tree))\n");
+        built("class Shelf {\n    items: list[Slot]\n    function stock(self, p: Box) {\n        p.slots = [Slot(len(self.items))]\n        p.cur = Slot(5)\n    }\n}\nfunction work() {\n    let shelf = Shelf([Slot(1), Slot(2)])\n    let b = Box([], none)\n    shelf.stock(b)\n    print(b.slots[0].n)\n}\nwork()\n");
+        assert_eq!(refused("let b = Box([Slot(1)], none)\nfor s in b.slots {\n    fill(b)\n    print(s.n)\n}\n"), vec!["`fill` changes what `b` owns (line 9), and the `for` on line 12 is walking a list that `b` owns. Nothing can call `fill` until the loop is over"]);
+        assert_eq!(refused("function h(p: Box) {\n    for s in p.slots {\n        fill(p)\n        print(s.n)\n    }\n}\nlet b = Box([Slot(1)], none)\nh(b)\n"), vec!["`fill` changes what `p` owns (line 9), and the `for` on line 12 is walking a list that `p` owns. Nothing can call `fill` until the loop is over"]);
+        assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction g(p: Box) {\n    for s in top.slots {\n        p.slots = [Slot(7)]\n        print(s.n)\n    }\n}\ng(top)\n"), vec!["`p` may be the very `top` that the `for` on line 13 is walking, so nothing can replace what `slots` holds through `p` until the loop is over"]);
+        assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction g(p: Box) {\n    for s in top.slots {\n        fill(p)\n        print(s.n)\n    }\n}\ng(top)\n"), vec!["`fill` changes what `p` owns (line 9), and `p` may be the very `top` that this function is looking into here. Do the other thing on a line of its own first"]);
+        assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction g(p: Box) {\n    for s in p.slots {\n        top.slots = [Slot(7)]\n        print(s.n)\n    }\n}\ng(top)\n"), vec!["`g` changes what `top` owns (line 14), and this call is given something `top` owns. Work it out on a line of its own first"]);
+        assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction f() {\n    top.slots = [Slot(7)]\n}\nfor s in top.slots {\n    f()\n    print(s.n)\n}\n"), vec!["`f` changes what `top` owns (line 13), and the `for` on line 15 is walking a list that `top` owns. Nothing can call `f` until the loop is over"]);
+        assert_eq!(refused("function show(s: Slot, p: Box) {\n    fill(p)\n    print(s.n)\n}\nlet b = Box([Slot(1)], none)\nshow(b.slots[0], b)\n"), vec!["`show` changes what `b` owns (line 9, through `fill` on line 12), and another argument of this call looks into `b`. Work it out on a line of its own first"]);
+        assert_eq!(refused("let keep = fill\nlet b = Box([Slot(1)], none)\nkeep(b)\n"), vec!["`fill` changes what its parameter `p` owns (line 9), so it cannot be given as a value: whoever calls it could not answer for it"]);
+        assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction w() {\n    top.slots = [Slot(7)]\n}\nfunction h(go: function()) {\n    for s in top.slots {\n        go()\n        print(s.n)\n    }\n}\nh(w)\n"), vec!["the function called here may change what `top` owns (line 13, in `w`), and the `for` on line 16 is walking a list that `top` owns. Nothing can call it until the loop is over"]);
+        assert_eq!(refused("function a(p: Box, n: int) {\n    if n > 0 {\n        b2(p, n - 1)\n    }\n}\nfunction b2(p: Box, n: int) {\n    a(p, n)\n    p.slots = [Slot(n)]\n}\nlet b = Box([Slot(1)], none)\nfor s in b.slots {\n    a(b, 2)\n    print(s.n)\n}\n"), vec!["`a` changes what `b` owns (line 18, through `b2` on line 13), and the `for` on line 21 is walking a list that `b` owns. Nothing can call `a` until the loop is over"]);
+        assert_eq!(refused("function g(p: Box) {\n    match p.cur {\n        case none {\n        }\n        case s {\n            fill(p)\n            p.cur = none\n            print(s.n)\n        }\n    }\n}\nlet b = Box([Slot(1)], Slot(2))\ng(b)\n"), vec!["`fill` changes what `p` owns (line 9), and the `match` on line 12 gave a name to a part of what `p` holds. Nothing can call `fill` until the `case` is over", "the `match` on line 12 gave a name to a part of what `p` holds, and this `case` is still looking at it. Nothing can replace what `cur` holds until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction f() {\n    top.slots = [Slot(7)]\n}\nfunction run(xs: list[int]) {\n    let g = function(n: int) -> int {\n        f()\n        return n\n    }\n    print(xs.map(g))\n}\nrun([1])\n"), vec!["`f` changes what `top` owns (line 13), so a function written here cannot call it: whoever calls this one could not answer for it"]);
+        assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction f() {\n    top.slots = [Slot(7)]\n}\nfunction g(p: Box) {\n    for s in p.slots {\n        f()\n        print(s.n)\n    }\n}\ng(top)\n"), vec!["`f` changes what `top` owns (line 13), and `p`, which this function is looking into here, may be that very `top`. Do the other thing on a line of its own first", "`g` changes what `top` owns (line 13, through `f` on line 17), and this call is given something `top` owns. Work it out on a line of its own first"]);
+        assert_eq!(refused("function g(p: Box) {\n    for s in p.slots {\n        p.slots = [Slot(7)]\n        print(s.n)\n    }\n}\nlet b = Box([Slot(1)], none)\ng(b)\n"), vec!["the `for` on line 12 is walking a list that `p` owns, and is still looking at its items. Nothing can replace what `slots` holds until the loop is over"]);
+    }
+
     #[test]
     fn take_leaves_none_where_a_value_was() {
         // `take slot.task` is what the field holds, and leaves `none`
@@ -23132,10 +23850,8 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         );
         // With one owner, the guards of `pop()` hold.
         let inside = |body: &str| one_owner(&with(&format!("function f() {{\n{body}\n}}\nf()\n")));
-        assert_eq!(
-            one_owner(&with("function f(s: Slot) -> Task or none {\n    return take s.task\n}\n")),
-            vec!["only the owner can take out what is there: somebody else may have been lent it. Here `s` only looks at it"]
-        );
+        // A function may take out of what it was lent (114).
+        one_owner_ok(&with("function f(s: Slot) -> Task or none {\n    return take s.task\n}\nlet s = Slot(Task(1), 2)\nprint(f(s), s.task)\n"));
         one_owner_ok(&with("function f(s: take Slot) -> Task or none {\n    return take s.task\n}\nprint(f(Slot(Task(1), 2)))\n"));
         assert_eq!(
             inside("    let ts: list[Task or none] = [Task(1)]\n    for t in ts {\n        let x = take ts[0]\n    }"),
@@ -23154,11 +23870,8 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         let method = "class Holder {\n    task: Task or none\n    function hand_on(self) -> Task or none {\n\
                       return take self.task\n    }\n}\n";
         one_owner_ok(&with(&format!("{method}let h = Holder(Task(1))\nprint(h.hand_on(), h.task)\n")));
-        assert_eq!(
-            one_owner(&with(&format!("{method}function f(h: Holder) -> Task or none {{\n    return h.hand_on()\n}}\n"))),
-            vec!["only the owner can call `hand_on`, which takes out or replaces something the object owns: somebody \
-                  else may have been lent it. Here `h` only looks at it"]
-        );
+        // So may a function that was lent the object (114).
+        one_owner_ok(&with(&format!("{method}function f(h: Holder) -> Task or none {{\n    return h.hand_on()\n}}\nlet h = Holder(Task(1))\nprint(f(h), h.task)\n")));
         // Reading an owned field that may be `none` says to take it.
         assert_eq!(
             one_owner(&with("function f() -> Task or none {\n    let s = Slot(Task(1), 1)\n    let t = s.task\n    return t\n}\n")),

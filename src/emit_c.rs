@@ -23710,10 +23710,10 @@ try {
                  object, which a function written here can look at and change",
             ),
             (
-                "Replacing a list or an object that a parameter only looks at",
-                "class Box {\n    items: list[int]\n}\nfunction refill(b: Box) {\n    b.items = [7, 8]\n}\nlet b = Box([1])\nrefill(b)\nprint(b.items)\n",
-                "only the owner can replace what `items` holds: somebody else may have been lent it. Here `b` only looks at it. \
-                 `b.items.put(0, items)` gives its items new values where it is",
+                "Calling a function that changes what a loop is walking",
+                "class Box {\n    items: list[list[int]]\n}\nfunction refill(b: Box) {\n    b.items = [[7, 8]]\n}\nlet b = Box([[1]])\nfor row in b.items {\n    refill(b)\n}\n",
+                "`refill` changes what `b` owns (line 5), and the `for` on line 8 is walking a list that `b` owns. \
+                 Nothing can call `refill` until the loop is over",
             ),
             (
                 "Taking an item out of a list while a `for` walks it",
