@@ -230,7 +230,7 @@ KNOWN = [
     (NO_COLLECTOR, "A function that uses a `var` of the function around it", r"is a `var` of the function around this one"),
     (NO_COLLECTOR, "Keeping an item of a list of lists or of objects, which `[ ]` only looks at", r"which has one owner: the list\. `\[ \]` only looks at it"),
     (NO_COLLECTOR, "A function that is kept and uses a `var`", r"this function is kept, so it takes `\w+`, but `\w+` is a `var`"),
-    (NO_COLLECTOR, "Replacing a list or an object that a parameter only looks at", r"^only the owner can replace what `\w+` holds"),
+    (NO_COLLECTOR, "Calling a function that changes what a loop is walking", r"^(`[\w.]+`|the function called here) (may )?changes? what `\w+` owns"),
     (NO_COLLECTOR, "Taking an item out of a list while a `for` walks it", r"is walking a list that `\w+` owns"),
     (NO_COLLECTOR, "Returning or keeping what a parameter only looks at", r"is only looked at here: its owner still has it"),
     (NO_COLLECTOR, "`filter` on a list of lists or of objects", r"^`filter` would put the items it keeps in a second list"),
