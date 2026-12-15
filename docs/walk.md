@@ -16,7 +16,10 @@ changes; no word asks for it.
 ## What makes a loop copy its list
 
 The body is read at any depth, and so is every function of the
-program it calls, and every function those call:
+program it calls, and every function those call, each with the
+defaults of its parameters, which run at a call that leaves them out.
+A name is asked what it means where it is written: a `let` that takes
+the spelling of a parameter on a later line is another variable.
 
 | In the body, or in a function it calls | Why |
 |---|---|
@@ -24,6 +27,7 @@ program it calls, and every function those call:
 | a change to a list of the walked list's type: an item given a value, `append`, `pop`, `put`, `extend`, `cut`, `clear`, `sort`, ... | it may be the walked list under another name |
 | with no collector, anything that frees an owned value: a name or a field that holds a list or an object given another, a change to a list of owned items, a parameter with `take` | it may free the walked list, or what owns it |
 | a call that cannot be read: a function given as a value, a method of an interface that some class changes such a list in, `wait`, a task's run, an `inline` block, a member of a module of C | it may do any of the above |
+| making an object of a class of the program's | a constructor is not read yet: a resource's `release` runs when its owner ends, and no line names that call |
 | `copy()` of a value that holds a class with a `copy` of its own that does one of the above | `copy()` calls it |
 | with the [bench](bench.md) answering a bus or a port by a function of the program, a call of that bus or port | the function given runs |
 

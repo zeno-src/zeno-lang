@@ -12451,6 +12451,26 @@ pub(crate) mod tests {
         OWNER_WALKERS.iter().map(|name| (name.to_string(), collector || name.starts_with("z_z_"))).collect()
     }
 
+    /// With one owner: a name that is spelled as a `let` of the function's
+    /// but means a parameter, a top-of-file name or a case's name there.
+    pub(crate) const SPELLING_WALKS: &str = "class Hold {\n    data: list[int]\n    maybe: list[int] or none\n}\n\nenum Box {\n    Bag(items: list[int])\n    Empty\n}\n\nclass Holder {\n    box: Box\n}\n\nlet top = Hold([1, 2, 3], none)\n\nfunction z_later(xs: list[int], ys: list[int]) -> int {\n    var n = 0\n    for vv in xs {\n        if len(ys) < 9 {\n            ys.append(vv)\n        }\n        let ys = [1]\n        n += vv + len(ys)\n    }\n    return n\n}\n\nfunction z_inner(xs: list[int], ys: list[int]) -> int {\n    var n = 0\n    for vv in xs {\n        if len(ys) < 9 {\n            ys.append(vv)\n        }\n        if vv > 100 {\n            let ys = [1]\n            n += len(ys)\n        }\n        n += vv\n    }\n    return n\n}\n\nfunction z_top(h: Hold) -> int {\n    var n = 0\n    for vv in h.data {\n        if len(top.data) < 9 {\n            top.data.append(vv)\n        }\n        if vv > 100 {\n            let top = [1]\n            n += len(top)\n        }\n        n += vv\n    }\n    return n\n}\n\nfunction p_other_name(xs: list[int], ys: list[int]) -> int {\n    var n = 0\n    for vv in xs {\n        var mine: list[int] = []\n        mine.append(vv)\n        let zs = [1]\n        n += vv + len(mine) + len(zs) + len(ys)\n    }\n    return n\n}\n\nfunction leaf(h: Hold) {\n    match h.maybe {\n        case none { }\n        case xs {\n            if len(xs) < 9 {\n                xs.append(7)\n            }\n        }\n    }\n    if len(h.data) > 100 {\n        let xs = [1]\n        print(len(xs))\n    }\n}\n\nfunction quiet_leaf(h: Hold) {\n    match h.maybe {\n        case none { }\n        case seen {\n            print(len(seen))\n        }\n    }\n    var xs: list[int] = []\n    xs.append(7)\n}\n\nfunction z_case(h: Hold) -> int {\n    var n = 0\n    match h.maybe {\n        case none { }\n        case got {\n            for v in got {\n                leaf(h)\n                n += v\n            }\n        }\n    }\n    return n\n}\n\nfunction p_case(h: Hold) -> int {\n    var n = 0\n    match h.maybe {\n        case none { }\n        case got {\n            for v in got {\n                quiet_leaf(h)\n                n += v\n            }\n        }\n    }\n    return n\n}\n\nfunction bag_leaf(b: Holder) {\n    match b.box {\n        case Bag(items) {\n            if len(items) < 9 {\n                items.append(7)\n            }\n        }\n        case Empty { }\n    }\n    if true {\n        let items = [1]\n        print(len(items))\n    }\n}\n\nfunction z_bag(b: Holder) -> int {\n    var n = 0\n    match b.box {\n        case Bag(items) {\n            for v in items {\n                bag_leaf(b)\n                n += v\n            }\n        }\n        case Empty { }\n    }\n    return n\n}\n\nlet h = Hold([1, 2, 3], none)\nprint(z_later(h.data, h.data), len(h.data))\nlet g = Hold([1, 2, 3], none)\nprint(z_inner(g.data, g.data), len(g.data))\nprint(z_top(top), len(top.data))\nlet k = Hold([1, 2, 3], none)\nprint(p_other_name(k.data, k.data), len(k.data))\nlet m = Hold([], [1, 2, 3])\nprint(z_case(m))\nlet q = Hold([], [1, 2, 3])\nprint(p_case(q))\nprint(z_bag(Holder(Bag([1, 2, 3]))))\n";
+
+    /// The functions of `SPELLING_WALKS` with a loop.
+    pub(crate) const SPELLING_WALKERS: [&str; 7] =
+        ["z_z_later", "z_z_inner", "z_z_top", "z_p_other_name", "z_z_case", "z_p_case", "z_z_bag"];
+
+    /// A default value calls a function that changes the walked list.
+    pub(crate) const DEFAULT_WALKS: &str = "class Hold {\n    data: list[int]\n}\n\nlet top = Hold([1, 2, 3])\n\nfunction grow() -> int {\n    if len(top.data) < 9 {\n        top.data.append(5)\n    }\n    return 1\n}\n\nfunction twice(x: int) -> int {\n    return x * 2\n}\n\nfunction leaf(a: int = grow()) -> int {\n    return a\n}\n\nfunction mid(a: int) -> int {\n    return deep(a)\n}\n\nfunction deep(a: int, b: int = grow()) -> int {\n    return a + b\n}\n\nfunction quiet(a: int = twice(3)) -> int {\n    return a\n}\n\nclass Tool {\n    n: int\n\n    function use(self, a: int = grow()) -> int {\n        return a + self.n\n    }\n}\n\nfunction z_leaf(h: Hold) -> int {\n    var n = 0\n    for vv in h.data {\n        n += leaf() + vv\n    }\n    return n\n}\n\nfunction z_mid(h: Hold) -> int {\n    var n = 0\n    for vv in h.data {\n        n += mid(vv)\n    }\n    return n\n}\n\nfunction z_method(h: Hold, tool: Tool) -> int {\n    var n = 0\n    for vv in h.data {\n        n += tool.use() + vv\n    }\n    return n\n}\n\nfunction p_quiet(h: Hold) -> int {\n    var n = 0\n    for vv in h.data {\n        n += quiet() + vv\n    }\n    return n\n}\n\nfunction reset() {\n    top.data.clear()\n    top.data.extend([1, 2, 3])\n}\n\nprint(z_leaf(top), len(top.data))\nreset()\nprint(z_mid(top), len(top.data))\nreset()\nprint(z_method(top, Tool(1)), len(top.data))\nreset()\nprint(p_quiet(top), len(top.data))\n";
+
+    /// The functions of `DEFAULT_WALKS` with a loop.
+    pub(crate) const DEFAULT_WALKERS: [&str; 4] = ["z_z_leaf", "z_z_mid", "z_z_method", "z_p_quiet"];
+
+    /// What a program of `z_z_...` and `z_p_...` loops must give: the
+    /// first copy, the second walk in place where `places`.
+    pub(crate) fn named_wanted(walkers: &[&str], places: bool) -> Vec<(String, bool)> {
+        walkers.iter().map(|name| (name.to_string(), !(places && name.starts_with("z_p_")))).collect()
+    }
+
     /// The functions of `CODE_WALKS` with a loop.
     pub(crate) const CODE_WALKERS: [&str; 7] = ["z_mapped", "z_filtered", "z_reduced", "z_sorted", "z_method", "z_indexed", "z_keyed"];
 
@@ -12557,6 +12577,23 @@ pub(crate) mod tests {
             assert_eq!(copies_in(&c, "\nstatic ", &["z_z_bus"]), vec![("z_z_bus".to_string(), copies)], "{c}");
             no_collector_as_interpreter("bus walks", source);
         }
+    }
+
+    #[test]
+    fn whether_a_list_is_the_functions_own_is_asked_of_the_variable_not_the_spelling() {
+        let c = compile(SPELLING_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &SPELLING_WALKERS), named_wanted(&SPELLING_WALKERS, false), "{c}");
+        let c = compile_no_collector(SPELLING_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &SPELLING_WALKERS), named_wanted(&SPELLING_WALKERS, true), "{c}");
+        no_collector_as_interpreter("spelling walks", SPELLING_WALKS);
+    }
+
+    #[test]
+    fn a_default_that_changes_the_list_keeps_the_copy() {
+        for c in [compile(DEFAULT_WALKS).expect("it compiles"), compile_no_collector(DEFAULT_WALKS).expect("it compiles")] {
+            assert_eq!(copies_in(&c, "\nstatic ", &DEFAULT_WALKERS), named_wanted(&DEFAULT_WALKERS, true), "{c}");
+        }
+        no_collector_as_interpreter("default walks", DEFAULT_WALKS);
     }
 
     #[test]

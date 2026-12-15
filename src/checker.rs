@@ -2902,6 +2902,21 @@ struct Reached {
     places: Vec<Span>,
 }
 
+/// What a name means at a place in a body: its variable, and what kind
+/// of variable it is (115).
+#[derive(Clone, Copy)]
+struct Means {
+    id: usize,
+    function: usize,
+    top: bool,
+    mutable: bool,
+    owned: bool,
+    case: bool,
+    /// Declared by `let`, `var`, `const` or `let a, b`, and not as a
+    /// parameter, a loop's, a case's or an `except`'s name.
+    made: bool,
+}
+
 #[derive(Clone)]
 struct Variable {
     ty: Ty,
@@ -3629,6 +3644,10 @@ struct Checker {
     /// While the body of a `for` over a list is checked: the type of each
     /// expression in it, by its address, for `in_place_here` (105.2).
     typed: HashMap<usize, Ty>,
+    /// Beside `typed`: the variable each name means there (115).
+    means: HashMap<usize, Means>,
+    /// The variables declared by `let`, `var`, `const` or `let a, b`.
+    made_lets: HashSet<usize>,
     /// The range of each expression typed in the last round, by its
     /// place in the tree (decision 106).
     ranges: HashMap<usize, crate::ranges::Range>,
@@ -3839,6 +3858,8 @@ impl Checker {
             sums: HashMap::new(),
             named: HashMap::new(),
             typed: HashMap::new(),
+            means: HashMap::new(),
+            made_lets: HashSet::new(),
             ranges: HashMap::new(),
             doubted: HashSet::new(),
             let_ranges: HashMap::new(),
@@ -6393,6 +6414,7 @@ impl Checker {
             StmtKind::Let { name, ty, value, mutable } => {
                 let mistakes = self.errors.len();
                 self.declaration(name, ty, value, *mutable, env, statement);
+                self.made_here(env, name);
                 // `let handler = reader`: the name is that function (107.2).
                 if let (false, ExprKind::Name(written)) = (*mutable, &value.kind) {
                     let is_function = |variable: &Variable| match &variable.ty {
@@ -6424,6 +6446,9 @@ impl Checker {
             }
             StmtKind::Receive { declare, places, value } => {
                 self.receive(*declare, places, value, env, span);
+                if declare.is_some() {
+                    places.iter().filter_map(Place::declared).for_each(|name| self.made_here(env, name));
+                }
                 false
             }
             StmtKind::Const { name, ty, value } => {
@@ -6444,6 +6469,7 @@ impl Checker {
                 }
                 let said = self.errors.len();
                 self.declaration(name, ty, value, false, env, statement);
+                self.made_here(env, name);
                 // One mistake, one message: an item of a table that is only
                 // known as the program runs is not also of the wrong kind.
                 if let (true, Some(part)) = (table, not_constant) {
@@ -6486,6 +6512,7 @@ impl Checker {
                 false
             }
             StmtKind::Assign { target, op, value } => {
+                self.note_means(target, env);
                 let (wanted, holds, field) = self.assignment_target(target, env);
                 let given = match op {
                     // `x = v` keeps `v`. `x += v` only reads it.
@@ -6759,6 +6786,7 @@ impl Checker {
                     self.typing -= 1;
                     if self.typing == 0 {
                         self.typed.clear();
+                        self.means.clear();
                     }
                 }
                 self.leave_loop(entry, exits);
@@ -9184,8 +9212,17 @@ impl Checker {
         lets_in(&decl.body, &mut lets);
         let params: HashSet<String> = decl.params.iter().map(|param| param.name.clone()).collect();
         let reading = Reading { checker: self, lets, params, env: scope, effect: RefCell::new(Effect::default()) };
+        // A default is run at each call that leaves its argument out.
+        decl.params.iter().filter_map(|param| param.default.as_ref()).for_each(|default| reading.expr(default));
         reading.block(&decl.body);
         let mut effect = reading.effect.into_inner();
+        // A resource the function takes is released when it ends: its
+        // class's `release` runs there, and nothing writes that call.
+        for param in decl.params.iter().filter(|param| param.name != "self") {
+            if scope.get_here(&param.name).is_some_and(|variable| variable.ty.is_owned() && self.is_resource(&variable.ty.clone().looked_at())) {
+                effect.unknown = true;
+            }
+        }
         // With one owner a parameter that takes may be what a caller
         // walks, and the function frees it.
         if self.one_owner {
@@ -11023,13 +11060,41 @@ impl Checker {
     ///   name or field that holds a list, an object or a dict is given
     ///   another, and no list or dict of them is changed;
     /// - there is no function literal, `wait` or declaration.
+    /// A name declared here by `let`, `var`, `const` or `let a, b`: with
+    /// one owner what it holds is made here (115).
+    fn made_here(&mut self, env: &Env, name: &str) {
+        if let Some(variable) = env.get_here(name) {
+            self.made_lets.insert(variable.id);
+        }
+    }
+
+    /// Note which variable a name means at this node, while the types
+    /// of a body are noted: whether a list is a function's own is asked
+    /// of the variable, never of how it is spelled (115).
+    fn note_means(&mut self, expr: &Expr, env: &Env) {
+        if self.typing == 0 {
+            return;
+        }
+        let (ExprKind::Name(name) | ExprKind::Give(name)) = &expr.kind else { return };
+        if let Some(variable) = env.get(name) {
+            let means = Means {
+                id: variable.id,
+                function: variable.function,
+                top: variable.top,
+                mutable: variable.mutable,
+                owned: variable.ty.is_owned(),
+                case: variable.case.is_some(),
+                made: self.made_lets.contains(&variable.id),
+            };
+            self.means.insert(expr as *const Expr as usize, means);
+        }
+    }
+
     fn in_place_here(&self, root: &str, iterable: &Expr, walked: &Ty, body: &[Stmt], env: &Env) -> Option<(Kind, Effect)> {
         let walked = alias_kind(walked)?;
         let mut declared = HashSet::new();
         declared_in(body, &mut declared);
-        let mut lets = HashSet::new();
-        lets_in(body, &mut lets);
-        let walk = InPlace { checker: self, root, iterable, walked: walked.clone(), declared, lets, env, effect: RefCell::new(Effect::default()) };
+        let walk = InPlace { checker: self, root, iterable, walked: walked.clone(), declared, env, effect: RefCell::new(Effect::default()) };
         match body.iter().all(|stmt| walk.stmt(stmt)) {
             true => Some((walked, walk.effect.into_inner())),
             false => None,
@@ -11480,6 +11545,10 @@ impl Checker {
             literal: decl.name.is_empty(),
             captures: Vec::new(),
         });
+        // The types of its defaults and its body are kept while they are
+        // read, for its effect (115).
+        let named = !decl.name.is_empty();
+        self.typing += named as usize;
         for (param, slot) in decl.params.iter().zip(&params) {
             if let Some(default) = &param.default {
                 // A resource made by a default would be made at each call
@@ -11557,12 +11626,8 @@ impl Checker {
         self.worked_out.push(worked_out);
         // How many mistakes there were before the body was read.
         let mistakes = self.errors.len();
-        let named = !decl.name.is_empty();
         if named {
             self.within.push(Arc::as_ptr(decl) as usize);
-            // The types of its body are kept while it is read, for its
-            // effect (115).
-            self.typing += 1;
         }
         let exits = self.statements(&decl.body, &scope);
         if named {
@@ -11571,6 +11636,7 @@ impl Checker {
             self.typing -= 1;
             if self.typing == 0 {
                 self.typed.clear();
+                self.means.clear();
             }
         }
         // A body with a mistake in it may have a `raise` that was not
@@ -11742,6 +11808,7 @@ impl Checker {
         }
         if self.typing > 0 {
             self.typed.insert(expr as *const Expr as usize, ty.clone());
+            self.note_means(expr, env);
         }
         // Several values are not a value (decision 57, rule 3).
         if let (Ty::Several(types), false) = (&ty, several) {
@@ -18642,8 +18709,6 @@ struct InPlace<'a> {
     iterable: &'a Expr,
     walked: Kind,
     declared: HashSet<String>,
-    /// The names the body declares with `let`, `var` or `const`.
-    lets: HashSet<String>,
     env: &'a Env,
     /// The functions of the program's the body calls: the loop's answer
     /// waits on what each may do (115).
@@ -18818,38 +18883,28 @@ impl InPlace<'_> {
                 return true;
             }
         }
-        // (a): exactly one root each.
-        let (Some(walked), Some(other)) = (root(self.iterable), root(changed)) else { return false };
-        if walked == other {
-            return false;
-        }
-        // A list declared in the body is made there, and is the body's own.
-        if self.lets.contains(other) && !self.declared_look(other) {
-            return true;
-        }
-        let kind = |name: &str| -> Option<(usize, bool)> {
-            let variable = self.env.get(name)?;
-            if variable.case.is_some() {
+        // (a): exactly one root each, and what each root's name means
+        // there: the variable, never the spelling.
+        let (Some(walked), Some(other)) = (root_name(self.iterable), root_name(changed)) else { return false };
+        let means = |name: &Expr| self.checker.means.get(&(name as *const Expr as usize)).copied();
+        let (Some(walked), Some(other)) = (means(walked), means(other)) else { return false };
+        // A `let`, `var` or `const` of this function's: what it holds was
+        // made here. A parameter, or a `let` at the top of the file: a
+        // list made elsewhere. Anything else (a look, a parameter that
+        // takes, a top-of-file `var`) is not known.
+        let kind = |means: Means| -> Option<bool> {
+            if means.case {
                 return None;
             }
-            let param = self.checker.lent.params.contains_key(&variable.id);
-            let own = variable.function == self.env.function && !variable.top && variable.ty.is_owned() && !param;
-            let top_let = variable.top && !variable.mutable;
-            match own || param || top_let {
-                true => Some((variable.id, own)),
-                false => None,
-            }
+            let own = means.made && means.owned && !means.top && means.function == self.env.function;
+            let param = self.checker.lent.params.contains_key(&means.id);
+            let top_let = means.top && !means.mutable;
+            (own || param || top_let).then_some(own)
         };
         match (kind(walked), kind(other)) {
-            (Some((a, own_a)), Some((b, own_b))) => a != b && (own_a || own_b),
+            (Some(own_a), Some(own_b)) => walked.id != other.id && (own_a || own_b),
             _ => false,
         }
-    }
-
-    /// Is `name` declared in the body as a `for` or `except` name, which
-    /// looks?
-    fn declared_look(&self, name: &str) -> bool {
-        self.declared.contains(name) && !self.lets.contains(name)
     }
 
     /// Is a call of `callee` one that cannot reach the walked list?
@@ -19043,7 +19098,14 @@ impl Reading<'_> {
     /// a caller's (115, ruled 6).
     fn own(&self, expr: &Expr) -> bool {
         self.one_owner()
-            && matches!(root(expr), Some(name) if self.lets.contains(name) && !self.params.contains(name) && self.env.get(name).is_none_or(|variable| variable.function == self.env.function && !variable.top))
+            && root_name(expr).and_then(|name| self.means(name)).is_some_and(|means| {
+                means.made && means.owned && !means.top && !means.case && means.function == self.env.function
+            })
+    }
+
+    /// What the name at this node means: its variable (115).
+    fn means(&self, name: &Expr) -> Option<Means> {
+        self.checker.means.get(&(name as *const Expr as usize)).copied()
     }
 
     fn unknown(&self) {
@@ -19062,7 +19124,7 @@ impl Reading<'_> {
                 if declare.is_none() {
                     for place in places {
                         match place {
-                            ast::Place::Name { name, .. } => self.name_given(name),
+                            ast::Place::Name { name, .. } => self.name_given(name, None),
                             ast::Place::Drop => {}
                             ast::Place::Target(target) => self.target(target, None),
                         }
@@ -19110,11 +19172,17 @@ impl Reading<'_> {
 
     /// A name given another value: a top-of-file `var` that holds a list
     /// is a change of that list's kind; one of the function's own is not.
-    fn name_given(&self, name: &str) {
-        if self.lets.contains(name) || self.params.contains(name) {
-            return;
+    fn name_given(&self, name: &str, node: Option<&Expr>) {
+        // A variable from outside the function, by this spelling. The
+        // name given a value is that one unless what it means at its node
+        // is another (115); with no node, it is taken to be.
+        let outer = self.env.parent.as_ref().and_then(|outside| outside.get(name));
+        if let (Some(outer), Some(means)) = (&outer, node.and_then(|node| self.means(node))) {
+            if means.id != outer.id {
+                return;
+            }
         }
-        match self.env.get(name) {
+        match outer.or_else(|| self.env.get(name)) {
             Some(variable) if variable.function == self.env.function && !variable.top => {}
             Some(variable) => {
                 if let Ty::List(_) | Ty::Fixed(..) = variable.ty.clone().looked_at() {
@@ -19131,7 +19199,7 @@ impl Reading<'_> {
     /// `target = value`: what giving the place a value may do.
     fn target(&self, target: &Expr, value: Option<&Expr>) {
         match &target.kind {
-            ExprKind::Name(name) => self.name_given(name),
+            ExprKind::Name(name) => self.name_given(name, Some(target)),
             ExprKind::Field { object, .. } => {
                 self.expr(object);
                 let frees = match value.and_then(|value| self.ty(value)).or_else(|| self.ty(target)) {
@@ -19326,6 +19394,15 @@ impl Reading<'_> {
                 None => self.unknown(),
             }
         }
+    }
+}
+
+/// The name at the root of a chain of fields and items, as its node.
+fn root_name(expr: &Expr) -> Option<&Expr> {
+    match &expr.kind {
+        ExprKind::Name(_) | ExprKind::Give(_) => Some(expr),
+        ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root_name(object),
+        _ => None,
     }
 }
 

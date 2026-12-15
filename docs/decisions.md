@@ -29591,7 +29591,10 @@ roots of the two lists (each must have exactly one):
 - (a) one of them is a `let` or `var` of the function's own (not a
   parameter that takes), and the other is another variable: another
   of its own, a parameter, or a `let` at the top of the file. A look
-  (a name given what another holds) keeps the copy.
+  (a name given what another holds) keeps the copy. Each is the
+  variable the name means where it is written (115.2), so `ys.append(v)`
+  with `ys` a parameter stays a change of the parameter's list when a
+  later line declares `let ys = [1]`.
 - (b) the walked list is a field `a.f` and the changed one a field
   `b.g`, `f` and `g` two names: two fields never own one list.
 
@@ -29632,10 +29635,63 @@ copies or not in C and LLVM, with a collector and with one owner, and
 prints what `zeno run` prints with no block left. The planner's
 `bodies.zeno`: every loop walks in place but w16 with a collector.
 
-### 115.7 Rows kept
+### 115.7 The review: a name's spelling, a default
+
+The planner found three faults in the first build, each a loop that
+walked in place while its list grew. Two came from asking whether a
+name was the function's own by its spelling: `ys.append(vv)` on a
+parameter, with `let ys = [1]` on a later line or in an inner block
+(also a name at the top of the file so shadowed), and a case's name
+`xs` (or `Bag(items)`) appended to in a callee that declares `let xs`
+in another block, so the callee's change was left out of its effect.
+Now the pass notes, for each name it reads while the types of a body
+are kept, which variable it means and whether that variable was
+declared by `let`, `var`, `const` or `let a, b`; the walk's two roots,
+the effect's "its own" and a name given a value ask that. The third: a
+default value that calls a function changing the list,
+`function leaf(a: int = grow())` called as `leaf()` in the body,
+through a callee, and as a method's default, in every build. Now each
+default is read into its function's effect. A test in each emitter
+holds each shape and its twin (the second `let` under another name, a
+default that only works out a number), with a collector and with one
+owner, printing what `zeno run` prints.
+
+### 115.8 Program code that runs where no call of it is written
+
+For each, where the effect reads it:
+
+- a parameter's default: in the function's effect, with its body
+  (115.7);
+- `copy()`: a call of the `copy` of each class inside the value that
+  has its own (115.2);
+- the function given to `map`, `filter`, `reduce` or `sort`: a call of
+  it when it is a named function written there; any other code value is
+  not known (114.11);
+- a method of an interface: a call of the method of that name of every
+  class that is the interface (115.2);
+- a resource's `release`, run where its owner ends: a constructor is
+  not known, so a loop whose body makes a resource, or calls what does,
+  copies; a function that takes a resource is not known either, since
+  the resource ends with it;
+- the bench's function devices: with any of them in the program, a
+  method of a bus or a port is not known (115.3);
+- a task, which runs at `wait`: `wait` is not known, and neither is
+  what runs the tasks;
+- printing, `str( )`, `==` and `find` run no program code: they show
+  and compare by the type alone.
+
+What is not known copies, and stays so until it is read: a constructor
+(a resource's `release` is code no line names), and a `copy()` whose
+class's own `copy` makes an object (a constructor call there).
+
+### 115.9 Rows kept
 
 - A list given to a function that changes it through one parameter
   and not another: the answer is by kind.
 - The two widenings of (a) and (b) the planner put off.
 - A loop over a dict.
 - 115.4 with a collector.
+- A constructor in a callee; a quiet function given to the bench;
+  `out.append(v)` with an own `out` in `for v in row` inside
+  `for row in rows`; a `var` of the walked kind made in the body and
+  sorted there. Each copies where the build could spare it.

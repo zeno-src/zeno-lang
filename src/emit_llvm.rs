@@ -11677,6 +11677,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn whether_a_list_is_the_functions_own_is_asked_of_the_variable_not_the_spelling() {
+        use crate::emit_c::tests::{copies_in, named_wanted, SPELLING_WALKERS, SPELLING_WALKS};
+        let ir = compile(SPELLING_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &SPELLING_WALKERS), named_wanted(&SPELLING_WALKERS, false), "{ir}");
+        let ir = compile_no_collector(SPELLING_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &SPELLING_WALKERS), named_wanted(&SPELLING_WALKERS, true), "{ir}");
+        same_as_interpreter("spelling walks", SPELLING_WALKS);
+    }
+
+    #[test]
+    fn a_default_that_changes_the_list_keeps_the_copy() {
+        use crate::emit_c::tests::{copies_in, named_wanted, DEFAULT_WALKERS, DEFAULT_WALKS};
+        for ir in [compile(DEFAULT_WALKS).expect("it compiles"), compile_no_collector(DEFAULT_WALKS).expect("it compiles")] {
+            assert_eq!(copies_in(&ir, "\ndefine ", &DEFAULT_WALKERS), named_wanted(&DEFAULT_WALKERS, true), "{ir}");
+        }
+        same_as_interpreter("default walks", DEFAULT_WALKS);
+    }
+
+    #[test]
     fn a_function_given_as_a_value_keeps_the_copy() {
         use crate::emit_c::tests::{copies_in, CODE_WALKERS, CODE_WALKS};
         let all: Vec<(String, bool)> = CODE_WALKERS.iter().map(|name| (name.to_string(), true)).collect();
