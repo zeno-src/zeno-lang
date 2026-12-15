@@ -237,22 +237,48 @@ final class Z {
         [$v, $base] = $args;
         if ($base !== 2 && $base !== 10 && $base !== 16) self::raise_("ValueError", "the base of `int` is 2, 10 or 16, not " . $base, $line);
         if ($base === 10) return self::b_int([$v], $line);
+        $n = self::readInt($v, $base);
+        if ($n === null) self::raise_("ValueError", "cannot turn " . self::quoted($v) . " into an int in base " . $base, $line);
+        return $n;
+    }
+    // The int that text holds, as `int(text)` (base 10) and `int(text, base
+    // = 16)` read it, or null where they raise ValueError. A base other than
+    // 10 is built as a negative, which the smallest int is too.
+    static function readInt(string $v, int $base): ?int {
         $s = str_replace("_", "", self::strip($v));
+        if ($base === 10) {
+            if (preg_match('/^([+-]?)0*(\d+)$/D', $s, $m) !== 1) return null;
+            // Nineteen digits may or may not fit: PHP says, by giving a
+            // float for a number too big to be an int.
+            $n = strlen($m[2]) <= 19 ? (($m[1] === "-" ? "-" : "") . $m[2]) + 0 : 0.0;
+            if (is_int($n)) return $n;
+            if ($m[1] === "-" && $m[2] === "9223372036854775808") return PHP_INT_MIN;
+            return null;
+        }
         $negative = substr($s, 0, 1) === "-";
         if ($negative || substr($s, 0, 1) === "+") $s = substr($s, 1);
         if (strtolower(substr($s, 0, 2)) === ($base === 16 ? "0x" : "0b")) $s = substr($s, 2);
-        if (preg_match($base === 16 ? '/^[0-9a-fA-F]+$/D' : '/^[01]+$/D', $s) === 1) {
-            $n = 0;
-            $good = true;
-            foreach (str_split($s) as $c) {
-                $d = hexdec($c);
-                if ($n < intdiv(PHP_INT_MIN, $base) || $n * $base < PHP_INT_MIN + $d) { $good = false; break; }
-                $n = $n * $base - $d;
-            }
-            if ($good && $negative) return $n;
-            if ($good && $n !== PHP_INT_MIN) return -$n;
+        if (preg_match($base === 16 ? '/^[0-9a-fA-F]+$/D' : '/^[01]+$/D', $s) !== 1) return null;
+        $n = 0;
+        foreach (str_split($s) as $c) {
+            $d = hexdec($c);
+            if ($n < intdiv(PHP_INT_MIN, $base) || $n * $base < PHP_INT_MIN + $d) return null;
+            $n = $n * $base - $d;
         }
-        self::raise_("ValueError", "cannot turn " . self::quoted($v) . " into an int in base " . $base, $line);
+        if ($negative) return $n;
+        return $n !== PHP_INT_MIN ? -$n : null;
+    }
+    // `int.read(text, base = 16)` and `float.read(text)`, which the checker
+    // writes `int..read` and `float..read` (113): what `int( )` and
+    // `float( )` give, or none where they raise ValueError, and none for a
+    // base other than 2, 10 or 16.
+    static function b_int__read(array $args, int $line) {
+        $base = count($args) > 1 ? $args[1] : 10;
+        if ($base !== 2 && $base !== 10 && $base !== 16) return null;
+        return self::readInt($args[0], $base);
+    }
+    static function b_float__read(array $args, int $line) {
+        return self::parseFloatText(self::strip($args[0]));
     }
     // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
     // where `files.read` would say they are not text (84.3).
@@ -1901,15 +1927,9 @@ final class Z {
             return self::toInt($v < 0 ? ceil($v) : floor($v));
         }
         if (is_string($v)) {
-            $s = str_replace("_", "", self::strip($v));
-            if (preg_match('/^([+-]?)0*(\d+)$/D', $s, $m) === 1) {
-                // Nineteen digits may or may not fit: PHP says, by giving a
-                // float for a number too big to be an int.
-                $n = strlen($m[2]) <= 19 ? (($m[1] === "-" ? "-" : "") . $m[2]) + 0 : 0.0;
-                if (is_int($n)) return $n;
-                if ($m[1] === "-" && $m[2] === "9223372036854775808") return PHP_INT_MIN;
-            }
-            self::raise_("ValueError", "cannot turn " . self::quoted($v) . " into an int", $line);
+            $n = self::readInt($v, 10);
+            if ($n === null) self::raise_("ValueError", "cannot turn " . self::quoted($v) . " into an int", $line);
+            return $n;
         }
         self::wrongType("int", "a number or a str", $v, $line);
     }

@@ -1,0 +1,21 @@
+# `int.read(text)` and `float.read(text)`: a number from text, or none where `int( )` and `float( )` raise ValueError (decision 113).
+let texts = ["42", " -7 ", "1_000", "+5", "", "x", "-", "--1", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "0x1f", "0X1F", "-0b101", "1.5", "_", "0x", "f_f"]
+for t in texts {
+    print(t, int.read(t), int.read(t, base=16), int.read(t, base=2), int.read(t, base=10))
+}
+let floats = ["1.5", " -2.25 ", "1_000", "nan", "inf", "-inf", "1e3", "abc", "", "+0.5", ".5", "5.", "1e999", "-0", "1e-400"]
+for t in floats {
+    print(t, float.read(t))
+}
+var base = 2
+base += 5
+print(int.read("10", base=base), int.read("10", base=base + 9), int.read("10", base=base - 7))
+let n = int.read("12")
+if n is not none {
+    print(n + 1)
+}
+let x = float.read(" 2.5e1 ")
+if x is not none {
+    print(x * 2.0)
+}
+print(float.read("x") is none, int.read("ff", base=16) == 255)

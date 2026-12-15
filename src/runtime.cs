@@ -319,21 +319,44 @@ static class Z
         if (b != 2 && b != 10 && b != 16) throw raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + b.ToString(C), line);
         if (b == 10) return b_int(new object[] { args[0] }, line);
         string v = (string)args[0];
+        return readInt(v, b) ?? throw raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + b.ToString(C), line);
+    }
+
+    // The int that text holds, as `int(text)` (base 10) and `int(text, base
+    // = 16)` read it, or null where they raise ValueError. Built as a
+    // negative, which the smallest int is too.
+    static long? readInt(string v, long b)
+    {
         string s = strip(v).Replace("_", "");
         bool negative = s.StartsWith('-');
         if (negative || s.StartsWith('+')) s = s.Substring(1);
-        if (s.Length >= 2 && s.Substring(0, 2).ToLowerInvariant() == (b == 16 ? "0x" : "0b")) s = s.Substring(2);
-        bool good = s.Length > 0;
+        if (b != 10 && s.Length >= 2 && s.Substring(0, 2).ToLowerInvariant() == (b == 16 ? "0x" : "0b")) s = s.Substring(2);
+        if (s.Length == 0) return null;
         long n = 0;
         foreach (char c in s)
         {
             int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
-            if (d >= b || n < long.MinValue / b || n * b < long.MinValue + d) { good = false; break; }
+            if (d >= b || n < long.MinValue / b || n * b < long.MinValue + d) return null;
             n = n * b - d;
         }
-        if (good && negative) return n;
-        if (good && n != long.MinValue) return -n;
-        throw raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + b.ToString(C), line);
+        if (negative) return n;
+        return n != long.MinValue ? -n : null;
+    }
+
+    // `int.read(text, base = 16)` and `float.read(text)`, which the checker
+    // writes `int..read` and `float..read` (113): what `int( )` and
+    // `float( )` give, or none where they raise ValueError, and none for a
+    // base other than 2, 10 or 16.
+    public static object b_int__read(object[] args, int line)
+    {
+        long b = args.Length > 1 ? (args[1] is long given ? given : 0) : 10;
+        if (b != 2 && b != 10 && b != 16) return null;
+        return readInt((string)args[0], b);
+    }
+
+    public static object b_float__read(object[] args, int line)
+    {
+        return parseFloat(strip((string)args[0]));
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -2452,15 +2475,7 @@ static class Z
                 if (float.IsNaN(f) || float.IsInfinity(f)) throw raiseError("ValueError", "cannot turn " + showFloat(f) + " into an int", line);
                 return toInt((double)f);
             case string s:
-                {
-                    string t = strip(s).Replace("_", "");
-                    if (System.Text.RegularExpressions.Regex.IsMatch(t, "^[+-]?[0-9]+$") && !t.EndsWith('\n')
-                        && long.TryParse(t, System.Globalization.NumberStyles.AllowLeadingSign, C, out long v))
-                    {
-                        return v;
-                    }
-                    throw raiseError("ValueError", "cannot turn " + quoted(s) + " into an int", line);
-                }
+                return readInt(s, 10) ?? throw raiseError("ValueError", "cannot turn " + quoted(s) + " into an int", line);
         }
         throw wrongType("int", "a number or a str", args[0], line);
     }
@@ -3288,7 +3303,7 @@ static class Z
         var b = new System.Collections.Generic.Dictionary<string, BuiltinBody>
         {
             ["print"] = b_print, ["input"] = b_input, ["len"] = b_len, ["range"] = b_range, ["int"] = b_int,
-            ["float"] = b_float, ["f32"] = b_f32, ["u64"] = b_u64, ["u64..of"] = b_u64__of, ["str..from_bytes"] = b_str__from_bytes, ["int..base"] = b_int__base, ["u64..add"] = b_u64__add, ["u64..sub"] = b_u64__sub, ["u64..mul"] = b_u64__mul, ["u64..shl"] = b_u64__shl, ["str"] = b_str, ["abs"] = b_abs, ["min"] = b_min, ["max"] = b_max, ["sum"] = b_sum,
+            ["float"] = b_float, ["f32"] = b_f32, ["u64"] = b_u64, ["u64..of"] = b_u64__of, ["str..from_bytes"] = b_str__from_bytes, ["int..base"] = b_int__base, ["int..read"] = b_int__read, ["float..read"] = b_float__read, ["u64..add"] = b_u64__add, ["u64..sub"] = b_u64__sub, ["u64..mul"] = b_u64__mul, ["u64..shl"] = b_u64__shl, ["str"] = b_str, ["abs"] = b_abs, ["min"] = b_min, ["max"] = b_max, ["sum"] = b_sum,
             ["char"] = b_char, ["allocate"] = b_allocate, ["free"] = b_free,
             ["math.sqrt"] = b_math_sqrt, ["math.floor"] = b_math_floor, ["math.ceil"] = b_math_ceil,
             ["math.round"] = b_math_round, ["math.sin"] = b_math_sin, ["math.cos"] = b_math_cos, ["math.tan"] = b_math_tan,

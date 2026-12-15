@@ -2575,6 +2575,30 @@ int64_t toInt(double x) {
     return (int64_t)x;
 }
 
+// The int that text holds, as `int(text)` (base 10) and `int(text, base =
+// 16)` read it, and false where they raise ValueError. Built as a negative,
+// which the smallest int is too.
+static bool readInt(const string& text, int64_t base, int64_t& out) {
+    string t;
+    for (char c : strip(text))
+        if (c != '_') t += c;
+    bool negative = !t.empty() && t[0] == '-';
+    size_t i = (!t.empty() && (t[0] == '+' || t[0] == '-')) ? 1 : 0;
+    char mark = base == 16 ? 'x' : 'b';
+    if (base != 10 && t.size() >= i + 2 && t[i] == '0' && (t[i + 1] == mark || t[i + 1] == mark - 32)) i += 2;
+    if (i >= t.size()) return false;
+    int64_t n = 0;
+    for (size_t k = i; k < t.size(); k++) {
+        char c = t[k];
+        int64_t d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+        if (d >= base || n < INT64_MIN / base || n * base < INT64_MIN + d) return false;
+        n = n * base - d;
+    }
+    if (!negative && n == INT64_MIN) return false;
+    out = negative ? n : -n;
+    return true;
+}
+
 V b_int(const Args& args, int line) {
     arity("int", args, 1, 1, line);
     const V& v = args[0];
@@ -2588,18 +2612,8 @@ V b_int(const Args& args, int line) {
         return I(toInt(v.f));
     }
     if (v.is(K::STR)) {
-        string t;
-        for (char c : strip(str(v)))
-            if (c != '_') t += c;
-        size_t i = (!t.empty() && (t[0] == '+' || t[0] == '-')) ? 1 : 0;
-        bool ok = i < t.size();
-        for (size_t k = i; k < t.size(); k++)
-            if (!digit(t[k])) ok = false;
-        if (ok) {
-            errno = 0;
-            long long n = strtoll(t.c_str(), nullptr, 10);
-            if (errno == 0) return I(n);
-        }
+        int64_t n;
+        if (readInt(str(v), 10, n)) return I(n);
         raiseError("ValueError", "cannot turn " + quoted(str(v)) + " into an int", line);
     }
     wrongType("int", "a number or a str", v, line);
@@ -2614,24 +2628,28 @@ V b_int__base(const Args& args, int line) {
     int64_t base = args[1].i;
     if (base != 2 && base != 10 && base != 16) raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + num(base), line);
     if (base == 10) return b_int(Args{args[0]}, line);
-    string t;
-    for (char c : strip(str(args[0])))
-        if (c != '_') t += c;
-    bool negative = !t.empty() && t[0] == '-';
-    size_t i = (!t.empty() && (t[0] == '+' || t[0] == '-')) ? 1 : 0;
-    char mark = base == 16 ? 'x' : 'b';
-    if (t.size() >= i + 2 && t[i] == '0' && (t[i + 1] == mark || t[i + 1] == mark - 32)) i += 2;
-    bool good = i < t.size();
-    int64_t n = 0;
-    for (size_t k = i; k < t.size() && good; k++) {
-        char c = t[k];
-        int64_t d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
-        good = d < base && n >= INT64_MIN / base && n * base >= INT64_MIN + d;
-        if (good) n = n * base - d;
-    }
-    if (good && negative) return I(n);
-    if (good && n != INT64_MIN) return I(-n);
+    int64_t n;
+    if (readInt(str(args[0]), base, n)) return I(n);
     raiseError("ValueError", "cannot turn " + quoted(str(args[0])) + " into an int in base " + num(base), line);
+}
+
+// `int.read(text, base = 16)` and `float.read(text)`, which the checker
+// writes `int..read` and `float..read` (113): what `int( )` and `float( )`
+// give, or none where they raise ValueError, and none for a base other
+// than 2, 10 or 16.
+V b_int__read(const Args& args, int line) {
+    (void)line;
+    int64_t base = args.size() > 1 ? args[1].i : 10;
+    int64_t n;
+    if ((base == 2 || base == 10 || base == 16) && readInt(str(args[0]), base, n)) return I(n);
+    return V();
+}
+
+V b_float__read(const Args& args, int line) {
+    (void)line;
+    double x;
+    if (parseFloat(strip(str(args[0])), x)) return F(x);
+    return V();
 }
 
 V b_float(const Args& args, int line) {
@@ -3389,7 +3407,7 @@ const std::unordered_map<string, BuiltinBody>& builtins() {
     static const std::unordered_map<string, BuiltinBody> b = [] {
         std::unordered_map<string, BuiltinBody> b = {
             {"print", b_print}, {"input", b_input}, {"len", b_len}, {"range", b_range}, {"int", b_int},
-            {"float", b_float}, {"f32", b_f32}, {"u64", b_u64}, {"u64..of", b_u64__of}, {"str..from_bytes", b_str__from_bytes}, {"int..base", b_int__base}, {"u64..add", b_u64__add}, {"u64..sub", b_u64__sub}, {"u64..mul", b_u64__mul}, {"u64..shl", b_u64__shl}, {"str", b_str}, {"abs", b_abs}, {"min", b_min}, {"max", b_max}, {"sum", b_sum},
+            {"float", b_float}, {"f32", b_f32}, {"u64", b_u64}, {"u64..of", b_u64__of}, {"str..from_bytes", b_str__from_bytes}, {"int..base", b_int__base}, {"int..read", b_int__read}, {"float..read", b_float__read}, {"u64..add", b_u64__add}, {"u64..sub", b_u64__sub}, {"u64..mul", b_u64__mul}, {"u64..shl", b_u64__shl}, {"str", b_str}, {"abs", b_abs}, {"min", b_min}, {"max", b_max}, {"sum", b_sum},
             {"char", b_char}, {"allocate", b_allocate}, {"free", b_free},
             {"math.sqrt", b_math_sqrt}, {"math.floor", b_math_floor}, {"math.ceil", b_math_ceil},
             {"math.round", b_math_round}, {"math.sin", b_math_sin}, {"math.cos", b_math_cos}, {"math.tan", b_math_tan},

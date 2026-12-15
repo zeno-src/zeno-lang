@@ -1106,6 +1106,27 @@ const Z = (function () {
     return best;
   }
 
+  // The int that text holds, as `int(text)` (base 10) and `int(text, base =
+  // 16)` read it, or null where they raise ValueError.
+  function readInt(v, base, line) {
+    let s = strip(v).replace(/_/g, "");
+    if (base == 10) {
+      if (/^[+-]?\d+$/.test(s)) {
+        const b = BigInt(s);
+        if (b <= MAX && b >= MIN) return int(b, line);
+      }
+      return null;
+    }
+    const negative = s.startsWith("-");
+    if (s.startsWith("-") || s.startsWith("+")) s = s.slice(1);
+    const mark = base == 16 ? "0x" : "0b";
+    if (s.slice(0, 2).toLowerCase() === mark) s = s.slice(2);
+    if (base == 16 ? /^[0-9a-fA-F]+$/.test(s) : /^[01]+$/.test(s)) {
+      const b = negative ? -BigInt(mark + s) : BigInt(mark + s);
+      if (b <= MAX && b >= MIN) return int(b, line);
+    }
+    return null;
+  }
   function parseFloatText(s) {
     if (!/^[+-]?(\d+\.?\d*([eE][+-]?\d+)?|\.\d+([eE][+-]?\d+)?|inf|infinity|nan)$/i.test(s)) return null;
     const lower = s.toLowerCase().replace(/^\+/, "");
@@ -1825,12 +1846,9 @@ const Z = (function () {
         return Number.isSafeInteger(t) ? (t === 0 ? 0 : t) : int(BigInt(t), line);
       }
       if (typeof v === "string") {
-        const s = strip(v).replace(/_/g, "");
-        if (/^[+-]?\d+$/.test(s)) {
-          const b = BigInt(s);
-          if (b <= MAX && b >= MIN) return int(b, line);
-        }
-        raise("ValueError", "cannot turn " + quoted(v) + " into an int", line);
+        const n = readInt(v, 10, line);
+        if (n === null) raise("ValueError", "cannot turn " + quoted(v) + " into an int", line);
+        return n;
       }
       wrongType("int", "a number or a str", v, line);
     },
@@ -1881,16 +1899,22 @@ const Z = (function () {
       const v = args[0], base = args[1];
       if (base != 2 && base != 10 && base != 16) raise("ValueError", "the base of `int` is 2, 10 or 16, not " + String(base), line);
       if (base == 10) return BUILTINS.int([v], line);
-      let s = strip(v).replace(/_/g, "");
-      const negative = s.startsWith("-");
-      if (s.startsWith("-") || s.startsWith("+")) s = s.slice(1);
-      const mark = base == 16 ? "0x" : "0b";
-      if (s.slice(0, 2).toLowerCase() === mark) s = s.slice(2);
-      if (base == 16 ? /^[0-9a-fA-F]+$/.test(s) : /^[01]+$/.test(s)) {
-        const b = negative ? -BigInt(mark + s) : BigInt(mark + s);
-        if (b <= MAX && b >= MIN) return int(b, line);
-      }
-      raise("ValueError", "cannot turn " + quoted(v) + " into an int in base " + String(base), line);
+      const n = readInt(v, base, line);
+      if (n === null) raise("ValueError", "cannot turn " + quoted(v) + " into an int in base " + String(base), line);
+      return n;
+    },
+    // `int.read(text, base = 16)` and `float.read(text)`, which the checker
+    // writes `int..read` and `float..read` (113): what `int( )` and
+    // `float( )` give, or none where they raise ValueError, and none for a
+    // base other than 2, 10 or 16.
+    "int..read"(args, line) {
+      const base = args.length > 1 ? args[1] : 10;
+      if (base != 2 && base != 10 && base != 16) return null;
+      return readInt(args[0], Number(base), line);
+    },
+    "float..read"(args, line) {
+      const x = parseFloatText(strip(args[0]));
+      return x === null ? null : float(x);
     },
     "str..from_bytes"(args, line) {
       arity("str.from_bytes", args, 1, 1, line);

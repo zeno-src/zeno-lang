@@ -350,19 +350,37 @@ object Z {
         if (base != 2L && base != 10L && base != 16L) raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + base, line)
         if (base == 10L) return b_int(arrayOf(args[0]), line)
         val v = args[0] as String
+        return readInt(v, base) ?: raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base, line)
+    }
+
+    // The int that text holds, as `int(text)` (base 10) and `int(text, base
+    // = 16)` read it, or null where they raise ValueError.
+    fun readInt(v: String, base: Long): Long? {
         var s = strip(v).replace("_", "")
         val sign = if (s.startsWith("-") || s.startsWith("+")) s.substring(0, 1) else ""
         s = s.substring(sign.length)
-        if (s.length >= 2 && s.substring(0, 2).lowercase() == (if (base == 16L) "0x" else "0b")) s = s.substring(2)
-        val digits = s.isNotEmpty() && s.all { c -> c == '0' || c == '1' || (base == 16L && (c in '2'..'9' || c in 'a'..'f' || c in 'A'..'F')) }
-        if (digits) {
-            try {
-                return java.lang.Long.parseLong(if (sign == "-") "-" + s else s, base.toInt())
-            } catch (e: NumberFormatException) {
-                // Too big: as below.
-            }
+        if (base != 10L && s.length >= 2 && s.substring(0, 2).lowercase() == (if (base == 16L) "0x" else "0b")) s = s.substring(2)
+        val digits = s.isNotEmpty() && s.all { c -> c == '0' || c == '1' || (base >= 10L && c in '2'..'9') || (base == 16L && (c in 'a'..'f' || c in 'A'..'F')) }
+        if (!digits) return null
+        try {
+            return java.lang.Long.parseLong(if (sign == "-") "-" + s else s, base.toInt())
+        } catch (e: NumberFormatException) {
+            return null
         }
-        raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base, line)
+    }
+
+    // `int.read(text, base = 16)` and `float.read(text)`, which the checker
+    // writes `int..read` and `float..read` (113): what `int( )` and
+    // `float( )` give, or none where they raise ValueError, and none for a
+    // base other than 2, 10 or 16.
+    fun b_int__read(args: Array<Any?>, line: Int): Any? {
+        val base = if (args.size > 1) (args[1] as? Long ?: 0L) else 10L
+        if (base != 2L && base != 10L && base != 16L) return null
+        return readInt(args[0] as String, base)
+    }
+
+    fun b_float__read(args: Array<Any?>, line: Int): Any? {
+        return parseFloat(strip(args[0] as String))
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -2213,8 +2231,6 @@ object Z {
     // is, and what is not a number is 0, as in `zeno run`.
     fun toInt(x: Double): Long = if (x.isNaN()) 0L else x.toLong()
 
-    val WHOLE: java.util.regex.Pattern = java.util.regex.Pattern.compile("[+-]?[0-9]+")
-
     fun b_int(args: Array<Any?>, line: Int): Any? {
         arity("int", args, 1, 1, line)
         val v = args[0]
@@ -2229,15 +2245,7 @@ object Z {
             return toInt(x)
         }
         if (v is String) {
-            val t = (strip(v) as java.lang.String).replace("_", "")
-            if (WHOLE.matcher(t).matches()) {
-                try {
-                    return java.lang.Long.parseLong(if (t.startsWith("+")) t.substring(1) else t)
-                } catch (e: NumberFormatException) {
-                    // Too big: as below.
-                }
-            }
-            raiseError("ValueError", "cannot turn " + quoted(v) + " into an int", line)
+            return readInt(v, 10L) ?: raiseError("ValueError", "cannot turn " + quoted(v) + " into an int", line)
         }
         wrongType("int", "a number or a str", v, line)
     }
@@ -3008,6 +3016,8 @@ object Z {
         BUILTINS["u64..of"] = ::b_u64__of
         BUILTINS["str..from_bytes"] = ::b_str__from_bytes
         BUILTINS["int..base"] = ::b_int__base
+        BUILTINS["int..read"] = ::b_int__read
+        BUILTINS["float..read"] = ::b_float__read
         BUILTINS["u64..add"] = ::b_u64__add
         BUILTINS["u64..sub"] = ::b_u64__sub
         BUILTINS["u64..mul"] = ::b_u64__mul

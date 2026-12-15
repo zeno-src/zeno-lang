@@ -338,6 +338,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_pad", "declare ptr @zeno_pad(ptr, i32 signext, i8 signext, i1 zeroext)"),
     ("zeno_parse_int", "declare i64 @zeno_parse_int(ptr, i32 signext, i32 signext)"),
     ("zeno_parse_int_base", "declare i64 @zeno_parse_int_base(ptr, i64, i32 signext, i32 signext)"),
+    ("zeno_int_read_at", "declare zeroext i1 @zeno_int_read_at(ptr, i64, ptr)"),
+    ("zeno_float_read_at", "declare zeroext i1 @zeno_float_read_at(ptr, ptr)"),
     ("zeno_json_from", "declare void @zeno_json_from(i32 signext, i32 signext)"),
     ("zeno_json_scan", "declare i64 @zeno_json_scan(ptr, i32 signext, i32 signext)"),
     ("zeno_json_object", "declare i64 @zeno_json_object(ptr, i64, ptr, ptr, i32 signext, i32 signext)"),
@@ -9109,6 +9111,28 @@ impl Emitter<'_> {
                 } else {
                     Val::new(self.call("i64", "zeno_parse_int_base", format!("ptr {}, i64 {}, {}", text.code, base.code, at(span))), Kind::Int)
                 }
+            }
+            // `int.read(text)`, `int.read(text, base = 16)` and
+            // `float.read(text)`, as `checked` writes them (113): the
+            // runtime says whether it read a number, into a slot here.
+            ("int..read", [Val { kind: Kind::Str, .. }] | [Val { kind: Kind::Str, .. }, Val { kind: Kind::Int, .. }]) => {
+                self.code.built = !self.collector;
+                let base = vals.get(1).map_or("10".to_string(), |base| base.code.clone());
+                let n = self.number();
+                let at = self.slot(format!("%read.{n}"), "i64");
+                let read = self.call("i1", "zeno_int_read_at", format!("ptr {}, i64 {base}, ptr {at}", vals[0].code));
+                let value = self.set(format!("load i64, ptr {at}"));
+                let flagged = self.set(format!("insertvalue {{ i1, i64 }} undef, i1 {read}, 0"));
+                Val::new(self.set(format!("insertvalue {{ i1, i64 }} {flagged}, i64 {value}, 1")), Kind::Optional(Box::new(Kind::Int)))
+            }
+            ("float..read", [Val { kind: Kind::Str, .. }]) => {
+                self.code.built = !self.collector;
+                let n = self.number();
+                let at = self.slot(format!("%read.{n}"), "double");
+                let read = self.call("i1", "zeno_float_read_at", format!("ptr {}, ptr {at}", vals[0].code));
+                let value = self.set(format!("load double, ptr {at}"));
+                let flagged = self.set(format!("insertvalue {{ i1, double }} undef, i1 {read}, 0"));
+                Val::new(self.set(format!("insertvalue {{ i1, double }} {flagged}, double {value}, 1")), Kind::Optional(Box::new(Kind::Float)))
             }
             ("input", []) | ("input", [Val { kind: Kind::Str, .. }]) => {
                 let question = vals.first().map_or("null", |val| val.code.as_str());

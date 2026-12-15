@@ -466,24 +466,47 @@ class Z {
     if (base != 2 && base != 10 && base != 16) raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + base.toString(), line);
     if (base == 10) return b_int([args[0]], line);
     final v = args[0] as String;
+    final n = readInt(v, base);
+    if (n == null) raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base.toString(), line);
+    return n;
+  }
+
+  // The int that text holds, as `int(text)` (base 10) and `int(text, base =
+  // 16)` read it, or null where they raise ValueError. A base other than 10
+  // is built as a negative, which the smallest int is too.
+  static int? readInt(String v, int base) {
     var s = strip(v).replaceAll("_", "");
+    if (base == 10) {
+      if (!WHOLE.hasMatch(s)) return null;
+      return int.tryParse(s.startsWith("+") ? s.substring(1) : s, radix: 10);
+    }
     final negative = s.startsWith("-");
     if (negative || s.startsWith("+")) s = s.substring(1);
     if (s.length >= 2 && s.substring(0, 2).toLowerCase() == (base == 16 ? "0x" : "0b")) s = s.substring(2);
-    var good = s.isNotEmpty;
+    if (s.isEmpty) return null;
     var n = 0;
     const smallest = -9223372036854775807 - 1;
     for (final c in s.codeUnits) {
       final d = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : 99;
-      if (d >= base || n < smallest ~/ base || n * base < smallest + d) {
-        good = false;
-        break;
-      }
+      if (d >= base || n < smallest ~/ base || n * base < smallest + d) return null;
       n = n * base - d;
     }
-    if (good && negative) return n;
-    if (good && n != smallest) return -n;
-    raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base.toString(), line);
+    if (negative) return n;
+    return n != smallest ? -n : null;
+  }
+
+  // `int.read(text, base = 16)` and `float.read(text)`, which the checker
+  // writes `int..read` and `float..read` (113): what `int( )` and
+  // `float( )` give, or none where they raise ValueError, and none for a
+  // base other than 2, 10 or 16.
+  static Object? b_int__read(List<Object?> args, int line) {
+    final base = args.length > 1 ? (args[1] is int ? args[1] as int : 0) : 10;
+    if (base != 2 && base != 10 && base != 16) return null;
+    return readInt(args[0] as String, base);
+  }
+
+  static Object? b_float__read(List<Object?> args, int line) {
+    return parseFloat(strip(args[0] as String));
   }
 
   // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -2429,12 +2452,9 @@ class Z {
       return toInt(x);
     }
     if (v is String) {
-      final t = strip(v).replaceAll("_", "");
-      if (WHOLE.hasMatch(t)) {
-        final n = int.tryParse(t.startsWith("+") ? t.substring(1) : t, radix: 10);
-        if (n != null) return n;
-      }
-      raiseError("ValueError", "cannot turn " + quoted(v) + " into an int", line);
+      final n = readInt(v, 10);
+      if (n == null) raiseError("ValueError", "cannot turn " + quoted(v) + " into an int", line);
+      return n;
     }
     wrongType("int", "a number or a str", v, line);
   }
@@ -3241,6 +3261,8 @@ class Z {
     "u64..of": b_u64__of,
     "str..from_bytes": b_str__from_bytes,
     "int..base": b_int__base,
+    "int..read": b_int__read,
+    "float..read": b_float__read,
     "u64..add": b_u64__add,
     "u64..sub": b_u64__sub,
     "u64..mul": b_u64__mul,

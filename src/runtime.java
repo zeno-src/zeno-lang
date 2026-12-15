@@ -315,18 +315,38 @@ final class Z {
         if (base != 2 && base != 10 && base != 16) throw raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + base, line);
         if (base == 10) return b_int(new Object[] {args[0]}, line);
         String v = (String) args[0];
+        Long n = readInt(v, base);
+        if (n == null) throw raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base, line);
+        return n;
+    }
+
+    // The int that text holds, as `int(text)` (base 10) and `int(text, base
+    // = 16)` read it, or null where they raise ValueError.
+    static Long readInt(String v, long base) {
         String s = strip(v).replace("_", "");
         String sign = s.startsWith("-") || s.startsWith("+") ? s.substring(0, 1) : "";
         s = s.substring(sign.length());
-        if (s.length() >= 2 && s.substring(0, 2).toLowerCase().equals(base == 16 ? "0x" : "0b")) s = s.substring(2);
-        if (s.matches(base == 16 ? "[0-9a-fA-F]+" : "[01]+")) {
-            try {
-                return Long.parseLong(sign.equals("-") ? "-" + s : s, (int) base);
-            } catch (NumberFormatException e) {
-                // Too big: as below.
-            }
+        if (base != 10 && s.length() >= 2 && s.substring(0, 2).toLowerCase().equals(base == 16 ? "0x" : "0b")) s = s.substring(2);
+        if (!s.matches(base == 16 ? "[0-9a-fA-F]+" : base == 10 ? "[0-9]+" : "[01]+")) return null;
+        try {
+            return Long.parseLong(sign.equals("-") ? "-" + s : s, (int) base);
+        } catch (NumberFormatException e) {
+            return null;
         }
-        throw raiseError("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base, line);
+    }
+
+    // `int.read(text, base = 16)` and `float.read(text)`, which the checker
+    // writes `int..read` and `float..read` (113): what `int( )` and
+    // `float( )` give, or none where they raise ValueError, and none for a
+    // base other than 2, 10 or 16.
+    static Object b_int__read(Object[] args, int line) {
+        long base = args.length > 1 ? (args[1] instanceof Long given ? given : 0) : 10;
+        if (base != 2 && base != 10 && base != 16) return null;
+        return readInt((String) args[0], base);
+    }
+
+    static Object b_float__read(Object[] args, int line) {
+        return parseFloat(strip((String) args[0]));
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -2180,15 +2200,9 @@ final class Z {
             return toInt(x);
         }
         if (v instanceof String s) {
-            String t = strip(s).replace("_", "");
-            if (t.matches("[+-]?[0-9]+")) {
-                try {
-                    return Long.parseLong(t.startsWith("+") ? t.substring(1) : t);
-                } catch (NumberFormatException e) {
-                    // Too big: as below.
-                }
-            }
-            throw raiseError("ValueError", "cannot turn " + quoted(s) + " into an int", line);
+            Long n = readInt(s, 10);
+            if (n == null) throw raiseError("ValueError", "cannot turn " + quoted(s) + " into an int", line);
+            return n;
         }
         throw wrongType("int", "a number or a str", v, line);
     }
@@ -2975,6 +2989,8 @@ final class Z {
         BUILTINS.put("u64..of", Z::b_u64__of);
         BUILTINS.put("str..from_bytes", Z::b_str__from_bytes);
         BUILTINS.put("int..base", Z::b_int__base);
+        BUILTINS.put("int..read", Z::b_int__read);
+        BUILTINS.put("float..read", Z::b_float__read);
         BUILTINS.put("u64..add", Z::b_u64__add);
         BUILTINS.put("u64..sub", Z::b_u64__sub);
         BUILTINS.put("u64..mul", Z::b_u64__mul);

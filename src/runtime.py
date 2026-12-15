@@ -2102,13 +2102,31 @@ def _b_int(args, line):
         n = int(v)
         return max(MIN, min(MAX, n))
     if t is str:
-        s = _strip(v).replace("_", "")
-        if _re.match(r"^[+-]?[0-9]+$", s, _re.ASCII):
-            n = int(s)
-            if MIN <= n <= MAX:
-                return n
-        _raise("ValueError", "cannot turn " + quoted(v) + " into an int", line)
+        n = _read_int(v, 10)
+        if n is None:
+            _raise("ValueError", "cannot turn " + quoted(v) + " into an int", line)
+        return n
     _wrong_type("int", "a number or a str", v, line)
+
+
+def _read_int(v, base):
+    # The int that `int(text)` (base 10) or `int(text, base = 16)` reads
+    # from text, or None where it raises a ValueError (113).
+    s = _strip(v).replace("_", "")
+    if base == 10:
+        if not _re.match(r"^[+-]?[0-9]+$", s, _re.ASCII):
+            return None
+        n = int(s)
+    else:
+        negative = s.startswith("-")
+        if s[:1] in ("-", "+"):
+            s = s[1:]
+        if s[:2].lower() == ("0x" if base == 16 else "0b"):
+            s = s[2:]
+        if not _re.match(r"^[0-9a-fA-F]+$" if base == 16 else r"^[01]+$", s, _re.ASCII):
+            return None
+        n = -int(s, base) if negative else int(s, base)
+    return n if MIN <= n <= MAX else None
 
 
 def _b_float(args, line):
@@ -2169,17 +2187,27 @@ def _b_int_base(args, line):
         _raise("ValueError", "the base of `int` is 2, 10 or 16, not " + str(base), line)
     if base == 10:
         return _b_int([v], line)
-    s = _strip(v).replace("_", "")
-    negative = s.startswith("-")
-    if s[:1] in ("-", "+"):
-        s = s[1:]
-    if s[:2].lower() == ("0x" if base == 16 else "0b"):
-        s = s[2:]
-    if _re.match(r"^[0-9a-fA-F]+$" if base == 16 else r"^[01]+$", s, _re.ASCII):
-        n = -int(s, base) if negative else int(s, base)
-        if MIN <= n <= MAX:
-            return n
-    _raise("ValueError", "cannot turn " + quoted(v) + " into an int in base " + str(base), line)
+    n = _read_int(v, base)
+    if n is None:
+        _raise("ValueError", "cannot turn " + quoted(v) + " into an int in base " + str(base), line)
+    return n
+
+
+def _b_int_read(args, line):
+    # `int.read(text)` and `int.read(text, base = 16)`, which the checker
+    # writes `int..read` (113): the int, or None where `int( )` raises a
+    # ValueError, and for a base worked out that is not 2, 10 or 16.
+    _arity("int.read", args, 1, 2, line)
+    base = args[1] if len(args) > 1 else 10
+    if base not in (2, 10, 16):
+        return None
+    return _read_int(args[0], base)
+
+
+def _b_float_read(args, line):
+    # `float.read(text)`, which the checker writes `float..read` (113).
+    _arity("float.read", args, 1, 1, line)
+    return _parse_float(_strip(args[0]))
 
 
 def _b_str_from_bytes(args, line):
@@ -2838,6 +2866,8 @@ BUILTINS = {
     "u64": _b_u64,
     "u64..of": _b_u64_bits,
     "str..from_bytes": _b_str_from_bytes,
+    "int..read": _b_int_read,
+    "float..read": _b_float_read,
     "int..base": _b_int_base,
     "u64..add": _u64_wrapping("+"),
     "u64..sub": _u64_wrapping("-"),

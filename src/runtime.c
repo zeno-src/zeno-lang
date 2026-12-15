@@ -8911,6 +8911,39 @@ static void *zeno_box_bool(zeno_opt_bool value) {
 static zeno_opt_bool zeno_unbox_bool(const void *box) {
     return box == NULL ? (zeno_opt_bool){false, false} : (zeno_opt_bool){true, *(const bool *)box};
 }
+#ifdef ZENO_FLOAT_READ
+
+/* `float.read(text)` (113): what `float(text)` gives, or `none`. */
+static bool zeno_float_read_at(const char *text, double *result) {
+    return zeno_read_float(text, result);
+}
+
+static zeno_opt_float zeno_float_read(const char *text) {
+    double x = 0;
+    bool read = zeno_float_read_at(text, &x);
+    return (zeno_opt_float){read, x};
+}
+#endif /* ZENO_FLOAT_READ */
+#ifdef ZENO_INT_READ
+
+/* `int.read(text)` and `int.read(text, base = 16)` (113): the number, or
+ * `false` where `int( )` would raise a ValueError, and for a base worked
+ * out as the program runs that is not 2, 10 or 16. Base 10 is what
+ * `int(text)` reads; the others are read as `int(text, base = 16)` reads
+ * them, by the piece ZENO_INT_BASE, which a program that reads an int this
+ * way has too. */
+static bool zeno_int_read_at(const char *text, int64_t base, int64_t *result) {
+    if (base == 10) return zeno_read_int(text, result);
+    if (base != 2 && base != 16) return false;
+    return zeno_read_int_base(text, base, result);
+}
+
+static zeno_opt_int zeno_int_read(const char *text, int64_t base) {
+    int64_t n = 0;
+    bool read = zeno_int_read_at(text, base, &n);
+    return (zeno_opt_int){read, n};
+}
+#endif /* ZENO_INT_READ */
 
 /* -------------------------------------------------------------------- Dicts
  *

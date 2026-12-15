@@ -55,6 +55,8 @@ pub fn all() -> Vec<(&'static str, Value)> {
         Builtin { name: "u64..of", call: u64_bits },
         Builtin { name: "str..from_bytes", call: str_from_bytes },
         Builtin { name: "int..base", call: int_base },
+        Builtin { name: "int..read", call: int_read },
+        Builtin { name: "float..read", call: float_read },
         Builtin { name: "json..fit", call: json_fit },
         Builtin { name: "json..scan", call: json_scan },
         Builtin { name: "json..object", call: json_object },
@@ -547,6 +549,34 @@ fn int_base(machine: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
         Some(n) => Ok(Value::Int(n)),
         None => raise("ValueError", format!("cannot turn {} into an int in base {base}", crate::value::quoted(text)), span),
     }
+}
+
+/// `int.read(text)` and `int.read(text, base = 16)`, which the checker
+/// names `int..read` (113): the int `int(text)` or `int(text, base = 16)`
+/// gives, or `none` where that raises a ValueError. A base worked out as
+/// the program runs that is not 2, 10 or 16 reads nothing: `none`.
+fn int_read(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("int.read", &args, 1, 2, span)?;
+    let base = match args.get(1) {
+        None | Some(Value::Int(10)) => 10,
+        Some(Value::Int(base @ (2 | 16))) => *base as u32,
+        Some(Value::Int(_)) => return Ok(Value::None),
+        Some(other) => return wrong_type("int.read", "a base that is an int", other, span),
+    };
+    let Value::Str(text) = &args[0] else { return wrong_type("int.read", "a str", &args[0], span) };
+    let read = match base {
+        10 => strip(text).replace('_', "").parse().ok(),
+        base => read_int_base(text, base),
+    };
+    Ok(read.map_or(Value::None, Value::Int))
+}
+
+/// `float.read(text)`, which the checker names `float..read` (113): the
+/// float `float(text)` gives, or `none` where that raises a ValueError.
+fn float_read(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("float.read", &args, 1, 1, span)?;
+    let Value::Str(text) = &args[0] else { return wrong_type("float.read", "a str", &args[0], span) };
+    Ok(strip(text).parse().map_or(Value::None, Value::Float))
 }
 
 /// A whole number in base 2 or 16, as `int(text)` reads one in base 10:

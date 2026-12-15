@@ -134,6 +134,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_STR_BYTES", "zeno_str_bytes"),
     ("ZENO_STR_FROM_BYTES", "zeno_str_from_bytes"),
     ("ZENO_INT_BASE", "zeno_parse_int_base"),
+    ("ZENO_INT_READ", "zeno_int_read_at"),
+    ("ZENO_FLOAT_READ", "zeno_float_read_at"),
     ("ZENO_MEMORY_READINGS", "zeno_memory_reading"),
     ("ZENO_STACK_PIECE", "zeno_stack_reading"),
     ("ZENO_JSON_READ", "zeno_json_scan"),
@@ -247,6 +249,8 @@ pub fn pieces_in_ir(ir: &str) -> Vec<&'static str> {
 /// `bench.watchdog_bites()` needs the watchdog's, in a program that
 /// starts none (decision 88.3).
 const PIECES_ALSO: &[(&str, &str)] = &[
+    // `int.read` with a base reads it as `int(text, base = 16)` does.
+    ("ZENO_INT_BASE", "zeno_int_read_at"),
     ("ZENO_WATCHDOG_PIECE", "zeno_bench_watchdog_bites"),
     ("ZENO_NEVER", "zeno_never_add"),
     ("ZENO_NEVER", "zeno_never_sub"),
@@ -10935,6 +10939,23 @@ impl Emitter<'_> {
                     return self.checked_call(call, Kind::Int, &["ValueError".to_string()], span);
                 }
                 Val::from(call, Kind::Int, &parts).failing()
+            }
+            // `int.read(text)`, `int.read(text, base = 16)` and
+            // `float.read(text)`, as `checked` writes them (113): the
+            // number, or `none`. They raise nothing.
+            "int..read" if matches!(vals.as_slice(), [Val { kind: Kind::Str, .. }] | [Val { kind: Kind::Str, .. }, Val { kind: Kind::Int, .. }]) => {
+                self.uses_piece("ZENO_INT_READ");
+                self.uses_piece("ZENO_INT_BASE");
+                self.built = !self.collector;
+                let base = vals.get(1).map_or("10", |base| base.code.as_str());
+                let call = format!("zeno_int_read({}, {base})", vals[0].code);
+                return Ok(self.called(call, &vals, Kind::Optional(Box::new(Kind::Int))));
+            }
+            "float..read" if matches!(vals.as_slice(), [Val { kind: Kind::Str, .. }]) => {
+                self.uses_piece("ZENO_FLOAT_READ");
+                self.built = !self.collector;
+                let call = format!("zeno_float_read({})", vals[0].code);
+                return Ok(self.called(call, &vals, Kind::Optional(Box::new(Kind::Float))));
             }
             // `input()`, `input("Name: ")`: the runtime reads a line, and
             // gives NULL, which is `none`, when there are no more.
@@ -22421,6 +22442,29 @@ print(m)
         // A program that gives no base has no piece for one.
         let c = compile("print(int(\"42\"))\n").expect("compiles");
         assert!(!c.contains("zeno_read_int_base") && !c.contains("ZENO_INT_BASE"), "a piece of its own");
+    }
+
+    #[test]
+    fn a_number_read_or_none_is_the_same_in_every_build() {
+        // `int.read` and `float.read` (113): none where `int( )` and
+        // `float( )` raise ValueError, and none for a base worked out that
+        // is not 2, 10 or 16.
+        let source = include_str!("../tools/targets/edge-read.zeno");
+        let printed = interpreted(source);
+        for line in ["f_f none 255 none none\n", "-0b101 none -45313 -5 none\n", "9223372036854775808 none none none none\n", "none 16 none\n13\n50.0\ntrue true\n"] {
+            assert!(printed.contains(line), "{line}{printed}");
+        }
+        same_as_interpreter("read", source);
+        no_collector_as_interpreter("read", source);
+        for (name, build, grows) in MINIMAL_KINDS {
+            let c = compile_minimal(source, build, grows);
+            let Some((minimal, errors, finished)) = build_and_run(&format!("{name}-read"), &c, &["-Os"]) else { return };
+            assert!(finished, "{name}: {errors}");
+            assert_eq!(minimal, printed, "{name}");
+        }
+        // A program that reads no number this way has no piece for it.
+        let c = compile("print(int(\"42\"), float(\"2.5\"))\n").expect("compiles");
+        assert!(!c.contains("zeno_int_read") && !c.contains("zeno_float_read") && !c.contains("ZENO_INT_READ"), "a piece of its own");
     }
 
     #[test]

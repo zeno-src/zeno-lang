@@ -2113,12 +2113,9 @@ module Z
         return to_int(v.truncate.to_f)
       end
       if v.is_a?(String)
-        m = /\A([+-]?)0*(\d+)\z/.match(strip(v).delete("_"))
-        if m
-          n = m[1] == "-" ? -m[2].to_i : m[2].to_i
-          return n if n <= MAX_INT && n >= MIN_INT
-        end
-        raise_("ValueError", "cannot turn " + quoted(v) + " into an int", line)
+        n = read_int(v, 10)
+        raise_("ValueError", "cannot turn " + quoted(v) + " into an int", line) if n.nil?
+        return n
       end
       wrong_type("int", "a number or a str", v, line)
     end
@@ -2172,15 +2169,41 @@ module Z
       v, base = args
       raise_("ValueError", "the base of `int` is 2, 10 or 16, not " + base.to_s, line) unless [2, 10, 16].include?(base)
       return b_int([v], line) if base == 10
+      n = read_int(v, base)
+      raise_("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base.to_s, line) if n.nil?
+      n
+    end
+
+    # The int that text holds, as `int(text)` (base 10) and `int(text, base =
+    # 16)` read it, or nil where they raise ValueError.
+    def read_int(v, base)
       s = strip(v).delete("_")
+      if base == 10
+        m = /\A([+-]?)0*(\d+)\z/.match(s)
+        return nil unless m
+        n = m[1] == "-" ? -m[2].to_i : m[2].to_i
+        return n <= MAX_INT && n >= MIN_INT ? n : nil
+      end
       negative = s.start_with?("-")
       s = s[1..] if negative || s.start_with?("+")
       s = s[2..] if s[0, 2].downcase == (base == 16 ? "0x" : "0b")
-      if (base == 16 ? /\A\h+\z/ : /\A[01]+\z/).match?(s)
-        n = negative ? -s.to_i(base) : s.to_i(base)
-        return n if n <= MAX_INT && n >= MIN_INT
-      end
-      raise_("ValueError", "cannot turn " + quoted(v) + " into an int in base " + base.to_s, line)
+      return nil unless (base == 16 ? /\A\h+\z/ : /\A[01]+\z/).match?(s)
+      n = negative ? -s.to_i(base) : s.to_i(base)
+      n <= MAX_INT && n >= MIN_INT ? n : nil
+    end
+
+    # `int.read(text, base = 16)` and `float.read(text)`, which the checker
+    # writes `int..read` and `float..read` (113): what `int( )` and
+    # `float( )` give, or none where they raise ValueError, and none for a
+    # base other than 2, 10 or 16.
+    def b_int__read(args, line)
+      base = args.length > 1 ? args[1] : 10
+      return nil unless [2, 10, 16].include?(base)
+      read_int(args[0], base)
+    end
+
+    def b_float__read(args, line)
+      parse_float(strip(args[0]))
     end
 
     # `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).

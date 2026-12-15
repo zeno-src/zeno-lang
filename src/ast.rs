@@ -788,17 +788,23 @@ impl Program {
     /// `int(text, base = 16)` becomes `int..base(text, 16)` (decision
     /// 92.6): the calls the checker noted, by their file, line and column.
     /// `int..base` is a name only `checked` writes.
-    pub fn with_int_bases(mut self, mut calls: HashSet<(usize, usize, usize)>) -> Program {
-        if calls.is_empty() {
+    ///
+    /// So does `int.read(text, base = 16)` become `int..read(text, 16)`, and
+    /// `int.read(text)` `int..read(text)` (113): the calls in `reads`.
+    pub fn with_int_bases(mut self, mut calls: HashSet<(usize, usize, usize)>, mut reads: HashSet<(usize, usize, usize)>) -> Program {
+        if calls.is_empty() && reads.is_empty() {
             return self;
         }
         let mut visit = |node: Node| {
             let Node::Expr(expr) = node else { return };
             let ExprKind::Call { callee, args } = &mut expr.kind else { return };
-            if !calls.remove(&(expr.span.file(), expr.span.line, expr.span.col)) {
-                return;
-            }
-            callee.kind = ExprKind::Name("int..base".to_string());
+            let key = (expr.span.file(), expr.span.line, expr.span.col);
+            let name = match (calls.remove(&key), reads.remove(&key)) {
+                (true, _) => "int..base",
+                (_, true) => "int..read",
+                _ => return,
+            };
+            callee.kind = ExprKind::Name(name.to_string());
             for arg in args.iter_mut() {
                 arg.name = None;
                 arg.at = At::default();

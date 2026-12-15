@@ -307,29 +307,66 @@ func Zb_int__base(args []ZV, line int) ZV {
 		return Zb_int(args[:1], line)
 	}
 	v, _ := args[0].(string)
+	if n, ok := zReadInt(v, base); ok {
+		return n
+	}
+	zRaise("ValueError", "cannot turn "+zQuoted(v)+" into an int in base "+strconv.FormatInt(base, 10), line)
+	return nil
+}
+
+// The int that text holds, as `int(text)` (base 10) and `int(text, base =
+// 16)` read it, and false where they raise ValueError.
+func zReadInt(v string, base int64) (int64, bool) {
 	s := strings.ReplaceAll(zStrip(v), "_", "")
 	sign := ""
 	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") {
 		sign, s = s[:1], s[1:]
 	}
-	mark := "0b"
-	if base == 16 {
-		mark = "0x"
-	}
-	if len(s) >= 2 && strings.ToLower(s[:2]) == mark {
-		s = s[2:]
+	if base != 10 {
+		mark := "0b"
+		if base == 16 {
+			mark = "0x"
+		}
+		if len(s) >= 2 && strings.ToLower(s[:2]) == mark {
+			s = s[2:]
+		}
 	}
 	ok := s != ""
 	for i := 0; ok && i < len(s); i++ {
 		c := s[i]
-		ok = c == '0' || c == '1' || base == 16 && (c >= '2' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')
+		ok = c >= '0' && c <= '1' || base >= 10 && c >= '2' && c <= '9' || base == 16 && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')
 	}
-	if ok {
-		if n, err := strconv.ParseInt(sign+s, int(base), 64); err == nil {
-			return n
-		}
+	if !ok {
+		return 0, false
 	}
-	zRaise("ValueError", "cannot turn "+zQuoted(v)+" into an int in base "+strconv.FormatInt(base, 10), line)
+	n, err := strconv.ParseInt(sign+s, int(base), 64)
+	return n, err == nil
+}
+
+// `int.read(text, base = 16)` and `float.read(text)`, which the checker
+// writes `int..read` and `float..read` (113): what `int( )` and `float( )`
+// give, or none where they raise ValueError, and none for a base other
+// than 2, 10 or 16.
+func Zb_int__read(args []ZV, line int) ZV {
+	base := int64(10)
+	if len(args) > 1 {
+		base, _ = args[1].(int64)
+	}
+	if base != 2 && base != 10 && base != 16 {
+		return nil
+	}
+	v, _ := args[0].(string)
+	if n, ok := zReadInt(v, base); ok {
+		return n
+	}
+	return nil
+}
+
+func Zb_float__read(args []ZV, line int) ZV {
+	v, _ := args[0].(string)
+	if x, ok := zParseFloat(zStrip(v)); ok {
+		return x
+	}
 	return nil
 }
 
@@ -3202,16 +3239,8 @@ func Zb_int(args []ZV, line int) ZV {
 		}
 		return zToInt(x)
 	case string:
-		s := strings.ReplaceAll(zStrip(v), "_", "")
-		digits := strings.TrimLeft(s, "+-")
-		ok := len(s)-len(digits) <= 1 && digits != ""
-		for i := 0; ok && i < len(digits); i++ {
-			ok = digits[i] >= '0' && digits[i] <= '9'
-		}
-		if ok {
-			if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-				return n
-			}
+		if n, ok := zReadInt(v, 10); ok {
+			return n
 		}
 		zRaise("ValueError", "cannot turn "+zQuoted(v)+" into an int", line)
 	}
@@ -4184,7 +4213,7 @@ var zBuiltins map[string]func([]ZV, int) ZV
 func init() {
 	zBuiltins = map[string]func([]ZV, int) ZV{
 		"print": Zb_print, "input": Zb_input, "len": Zb_len, "range": Zb_range, "int": Zb_int,
-		"float": Zb_float, "f32": Zb_f32, "u64": Zb_u64, "u64..of": Zb_u64__of, "str..from_bytes": Zb_str__from_bytes, "int..base": Zb_int__base, "u64..add": Zb_u64__add, "u64..sub": Zb_u64__sub, "u64..mul": Zb_u64__mul, "u64..shl": Zb_u64__shl, "str": Zb_str, "abs": Zb_abs, "min": Zb_min, "max": Zb_max, "sum": Zb_sum,
+		"float": Zb_float, "f32": Zb_f32, "u64": Zb_u64, "u64..of": Zb_u64__of, "str..from_bytes": Zb_str__from_bytes, "int..base": Zb_int__base, "int..read": Zb_int__read, "float..read": Zb_float__read, "u64..add": Zb_u64__add, "u64..sub": Zb_u64__sub, "u64..mul": Zb_u64__mul, "u64..shl": Zb_u64__shl, "str": Zb_str, "abs": Zb_abs, "min": Zb_min, "max": Zb_max, "sum": Zb_sum,
 		"char": Zb_char, "allocate": Zb_allocate, "free": Zb_free,
 		"math.sqrt": Zb_math_sqrt, "math.floor": Zb_math_floor, "math.ceil": Zb_math_ceil,
 		"math.round": Zb_math_round, "math.sin": Zb_math_sin, "math.cos": Zb_math_cos,

@@ -403,6 +403,10 @@ pub struct Types {
     /// Each `int(text, base = b)`, by the file, line and column of the
     /// call: it becomes `int..base(text, b)` (92.6).
     pub int_bases: HashSet<(usize, usize, usize)>,
+    /// Each `int.read(text)` and `int.read(text, base = b)`, by the file,
+    /// line and column of the call: it becomes `int..read(text)` or
+    /// `int..read(text, b)` (113).
+    pub int_reads: HashSet<(usize, usize, usize)>,
     /// Each `json.parse(text, Class)`, by the file, line and column of the
     /// call, with what it reads: it becomes `json..fit(...)`, and the
     /// readers are added (decision 97).
@@ -1124,6 +1128,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.packed_at.is_empty()
             || !types.copies.is_empty()
             || !types.int_bases.is_empty()
+            || !types.int_reads.is_empty()
             || !types.json_fits.is_empty()
             || !types.object_copies.is_empty())
     {
@@ -1133,7 +1138,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
                     .with_packed_at(types.packed_at)
                     .with_copies(types.copies)
                     .with_object_copies(types.object_copies, types.copy_pieces, types.copy_names)
-                    .with_int_bases(types.int_bases)
+                    .with_int_bases(types.int_bases, types.int_reads)
                     .with_json_fits(types.json_fits)
                     .with_extends(types.extends)
                     // The modes before the buses: a bus call made the
@@ -3037,6 +3042,9 @@ fn globals() -> Env {
     // And for `str.from_bytes` (84.3).
     env.declare("str..from_bytes", Ty::Builtin("str..from_bytes"), false);
     env.declare("int..base", Ty::Builtin("int..base"), false);
+    // And for `int.read` and `float.read` (113).
+    env.declare("int..read", Ty::Builtin("int..read"), false);
+    env.declare("float..read", Ty::Builtin("float..read"), false);
     // And for `json.parse(text, Class)` and its readers (decision 97).
     for name in crate::json_fit::BUILT_INS {
         env.declare(name, Ty::Builtin(name), false);
@@ -4028,6 +4036,12 @@ impl Checker {
                 }
                 if *of == "str" {
                     noted.push(("from_bytes".to_string(), Ty::Builtin("str..from_bytes"), ItemKind::Function));
+                }
+                if *of == "int" {
+                    noted.push(("read".to_string(), Ty::Builtin("int.read"), ItemKind::Function));
+                }
+                if *of == "float" {
+                    noted.push(("read".to_string(), Ty::Builtin("float..read"), ItemKind::Function));
                 }
                 noted
             }
@@ -12327,6 +12341,23 @@ impl Checker {
                 self.types.limits.insert((span.line, span.col), callee);
                 Ty::Builtin("str..from_bytes")
             }
+            // `int.read(text)`: the number the text is, or `none` where
+            // `int(text)` raises (113). `checked` makes the call
+            // `int..read`, with the base, if it is given, by position.
+            // Where it is not called but kept as a value, it is
+            // `int..read`, as `str.from_bytes` is `str..from_bytes`.
+            Ty::Builtin("int") if name == "read" => {
+                let callee = Expr { kind: ExprKind::Name("int..read".to_string()), span };
+                self.types.limits.insert((span.line, span.col), callee);
+                Ty::Builtin("int.read")
+            }
+            // `float.read(text)`, the same for a float. It becomes
+            // `float..read`, as `str.from_bytes` does.
+            Ty::Builtin("float") if name == "read" => {
+                let callee = Expr { kind: ExprKind::Name("float..read".to_string()), span };
+                self.types.limits.insert((span.line, span.col), callee);
+                Ty::Builtin("float..read")
+            }
             // `u8.wrap`: the conversion that keeps the low bits.
             Ty::Builtin(sized) if name == "wrap" && ints::width(sized).is_some() => {
                 ints::width(sized).map_or(Ty::Invalid, |width| Ty::Builtin(width.wrap))
@@ -12688,8 +12719,11 @@ impl Checker {
             Ty::Builtin(name) => {
                 // `spi` takes its mode by name: the one built-in that
                 // takes a name, and only in the checker (82.1).
-                // And `int` its base (92.6).
-                if *name != "spi" && *name != "int" {
+                // And `int` its base (92.6), and `int.read` (113).
+                if *name == "float..read" && arguments.iter().any(|a| a.name.is_some()) {
+                    return self.error("`float.read` takes the text alone, as in `float.read(text)`", span);
+                }
+                if !matches!(*name, "spi" | "int" | "int.read") {
                     self.no_named(name, &arguments, span);
                 }
                 self.builtin(name, &arguments, span)
@@ -13126,6 +13160,50 @@ impl Checker {
         Ty::Int
     }
 
+    /// `int.read(text)` or `int.read(text, base = 16)` (113): as `int`
+    /// reads text, with a base as `int(text, base = 16)` takes one, and it
+    /// raises nothing. `record` is for the call as it is written, which
+    /// `checked` makes `int..read` with the base by position.
+    fn int_read(&mut self, arguments: &[Argument], span: Span, record: bool) -> Ty {
+        let maybe = Ty::Optional(Box::new(Ty::Int));
+        if let Some(other) = arguments.iter().find_map(|argument| argument.name.as_ref().filter(|name| *name != "base")) {
+            self.error(
+                format!("`int.read` does not take a named argument `{other}`. Its one named argument is `base`, as in `int.read(text, base = 16)`"),
+                span,
+            );
+            return maybe;
+        }
+        if !self.arity("int.read", arguments, 1, 2, span) {
+            return maybe;
+        }
+        if arguments[0].name.is_some() {
+            self.error("`int.read` takes the text and then `base`, as in `int.read(text, base = 16)`", span);
+            return maybe;
+        }
+        if record && arguments.len() == 2 && arguments[1].name.is_none() {
+            self.error("`int.read` takes its base by name, as in `int.read(text, base = 16)`", arguments[1].span);
+            return maybe;
+        }
+        let given = arguments[0].ty.widened();
+        if !matches!(given, Ty::Str | Ty::Dynamic | Ty::Invalid) {
+            self.error(format!("`int.read` reads a number from text, but this is {given}"), arguments[0].span);
+            return maybe;
+        }
+        if let Some(base) = arguments.get(1) {
+            self.expect(&base.ty, &Ty::Int, "the base of `int.read`", base.span);
+            if let Some(Written::Number(n, _)) = &base.written {
+                if !matches!(n, 2 | 10 | 16) {
+                    self.error(format!("the base of `int.read` is 2, 10 or 16, not {n}"), base.span);
+                    return maybe;
+                }
+            }
+        }
+        if record {
+            self.types.int_reads.insert((span.file(), span.line, span.col));
+        }
+        maybe
+    }
+
     /// Check the arguments of a call against the slots they are for. This
     /// follows the interpreter's `bind`, with types added.
     fn arguments(&mut self, what: &str, slots: &[Slot], arguments: &[Argument], span: Span) {
@@ -13510,6 +13588,18 @@ impl Checker {
             // `int(text, base = 16)` (92.6), and what `checked` makes of it.
             "int" if arguments.iter().any(|argument| argument.name.is_some()) => self.int_base(arguments, span, true),
             "int..base" => self.int_base(arguments, span, false),
+            // `int.read(text, base = 16)` and `float.read(text)` (113).
+            "int.read" => self.int_read(arguments, span, true),
+            "int..read" => self.int_read(arguments, span, false),
+            "float..read" => {
+                if self.arity("float.read", arguments, 1, 1, span) {
+                    let given = arguments[0].ty.widened();
+                    if !matches!(given, Ty::Str | Ty::Dynamic | Ty::Invalid) {
+                        self.error(format!("`float.read` reads a number from text, but this is {given}"), arguments[0].span);
+                    }
+                }
+                Ty::Optional(Box::new(Ty::Float))
+            }
             "int" if arguments.len() == 2 => {
                 self.error("`int` takes its base by name, as in `int(text, base = 16)`", arguments[1].span)
             }
@@ -18432,6 +18522,27 @@ try {
         );
         assert_eq!(error("print(int(2.5, base = 16))\n"), "`int` reads a number in a base from text, but this is float");
         assert_eq!(error("print(int(\"1\", base = \"16\"))\n"), "the base of `int` should be int, but this is str");
+    }
+
+    /// `int.read(text, base = 16)` and `float.read(text)` (113): the base
+    /// by name, one of three when it is written out, text to read, and
+    /// `read` stays a name a program may use.
+    #[test]
+    fn int_read_takes_its_base_by_name() {
+        ok("let b = 16\nlet n = int.read(\"ff\", base = b)\nlet m: int or none = int.read(\" 1_0 \")\nlet x: float or none = float.read(\"2.5\")\n\
+            function read(t: str) -> int {\n    return len(t)\n}\nprint(n, m, x, read(\"ab\"))\n");
+        assert_eq!(error("print(int.read(\"ff\", 16))\n"), "`int.read` takes its base by name, as in `int.read(text, base = 16)`");
+        assert_eq!(error("print(int.read(\"ff\", base = 8))\n"), "the base of `int.read` is 2, 10 or 16, not 8");
+        assert_eq!(
+            error("print(int.read(\"ff\", radix = 16))\n"),
+            "`int.read` does not take a named argument `radix`. Its one named argument is `base`, as in `int.read(text, base = 16)`"
+        );
+        assert_eq!(error("print(int.read(2.5))\n"), "`int.read` reads a number from text, but this is float");
+        assert_eq!(error("print(int.read(\"1\", base = \"16\"))\n"), "the base of `int.read` should be int, but this is str");
+        assert_eq!(error("print(int.read())\n"), "`int.read` takes 1 to 2 arguments, but 0 were given");
+        assert_eq!(errors("print(float.read(\"1\", base = 2))\n"), ["`float.read` takes the text alone, as in `float.read(text)`"]);
+        assert_eq!(error("print(float.read(2))\n"), "`float.read` reads a number from text, but this is int");
+        assert_eq!(error("let n: int = int.read(\"3\")\n"), "`n` should be int, but this is int or none. Check it with `is not none` first");
     }
 
     #[test]

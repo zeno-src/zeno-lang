@@ -942,6 +942,9 @@ test "a list of lists written out" {
                                      assert xs.pop() == 2147483647 and xs == [-2147483648]\n}\n".to_string(),
                 "ZENO_SMALL_F32" => "test \"at four bytes\" {\n    var xs: list[f32] = [1.5, -0.25]\n    xs.append(f32(2.0))\n    \
                                      assert xs == [1.5, -0.25, 2.0] and str(xs) == \"[1.5, -0.25, 2.0]\"\n}\n".to_string(),
+                "ZENO_INT_READ" => "test \"read\" {\n    assert int.read(\" 42 \") == 42 and int.read(\"4x\") is none\n    \
+                                    assert int.read(\"ff\", base = 16) == 255 and int.read(\"2\", base = 2) is none\n}\n".to_string(),
+                "ZENO_FLOAT_READ" => "test \"read\" {\n    assert float.read(\"2.5\") == 2.5 and float.read(\"\") is none\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

@@ -402,19 +402,48 @@ mod z {
             return b_int(vec![args[0].clone()], line);
         }
         let V::Str(text) = &args[0] else { return wrong_type("int", "a str", &args[0], line) };
+        match read_int(text, base) {
+            Some(n) => Ok(V::Int(n)),
+            None => raise_error("ValueError", format!("cannot turn {} into an int in base {base}", quoted(text)), line),
+        }
+    }
+
+    /// The int that text holds, as `int(text)` (base 10) and `int(text,
+    /// base = 16)` read it, or none where they raise ValueError.
+    fn read_int(text: &str, base: u32) -> Option<i64> {
         let digits = strip(text).replace('_', "");
+        if base == 10 {
+            return digits.parse().ok();
+        }
         let (sign, rest) = match digits.strip_prefix('-') {
             Some(rest) => ("-", rest),
             None => ("", digits.strip_prefix('+').unwrap_or(&digits)),
         };
         let prefix = if base == 16 { ["0x", "0X"] } else { ["0b", "0B"] };
         let rest = prefix.iter().find_map(|prefix| rest.strip_prefix(prefix)).unwrap_or(rest);
-        if !rest.is_empty() && rest.chars().all(|c| c.is_digit(base)) {
-            if let Ok(n) = i64::from_str_radix(&format!("{sign}{rest}"), base) {
-                return Ok(V::Int(n));
-            }
+        if rest.is_empty() || !rest.chars().all(|c| c.is_digit(base)) {
+            return None;
         }
-        raise_error("ValueError", format!("cannot turn {} into an int in base {base}", quoted(text)), line)
+        i64::from_str_radix(&format!("{sign}{rest}"), base).ok()
+    }
+
+    /// `int.read(text, base = 16)` and `float.read(text)`, which the
+    /// checker writes `int..read` and `float..read` (113): what `int( )`
+    /// and `float( )` give, or none where they raise ValueError, and none
+    /// for a base other than 2, 10 or 16.
+    pub fn b_int__read(args: Vec<V>, _line: usize) -> R {
+        let base = match args.get(1) {
+            None => 10,
+            Some(V::Int(base @ (2 | 10 | 16))) => *base as u32,
+            Some(_) => return Ok(V::None),
+        };
+        let V::Str(text) = &args[0] else { return Ok(V::None) };
+        Ok(read_int(text, base).map_or(V::None, V::Int))
+    }
+
+    pub fn b_float__read(args: Vec<V>, _line: usize) -> R {
+        let V::Str(text) = &args[0] else { return Ok(V::None) };
+        Ok(strip(text).parse().map_or(V::None, V::Float))
     }
 
     /// `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
@@ -2699,9 +2728,9 @@ mod z {
             V::Float(x) => raise_error("ValueError", format!("cannot turn {x} into an int"), line),
             V::F32(x) if x.is_finite() => Ok(V::Int(x.trunc() as i64)),
             V::F32(x) => raise_error("ValueError", format!("cannot turn {x} into an int"), line),
-            V::Str(t) => match strip(t).replace('_', "").parse() {
-                Ok(n) => Ok(V::Int(n)),
-                Err(_) => raise_error("ValueError", format!("cannot turn {} into an int", quoted(t)), line),
+            V::Str(t) => match read_int(t, 10) {
+                Some(n) => Ok(V::Int(n)),
+                None => raise_error("ValueError", format!("cannot turn {} into an int", quoted(t)), line),
             },
             other => wrong_type("int", "a number or a str", other, line),
         }
@@ -3646,6 +3675,8 @@ mod z {
             "u64..of" => b_u64__of,
             "str..from_bytes" => b_str__from_bytes,
             "int..base" => b_int__base,
+            "int..read" => b_int__read,
+            "float..read" => b_float__read,
             "u64..add" => b_u64__add,
             "u64..sub" => b_u64__sub,
             "u64..mul" => b_u64__mul,

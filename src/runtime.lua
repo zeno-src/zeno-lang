@@ -1451,6 +1451,35 @@ local function pick(name, args, line, smaller)
 end
 
 -- The float a text spells, or nil.
+-- The int that text holds, as `int(text)` (base 10) and `int(text, base =
+-- 16)` read it, or nil where they raise ValueError. A base other than 10 is
+-- built as a negative, which the smallest int is too.
+local function read_int(v, base)
+  local s = strip(v):gsub("_", "")
+  if base == 10 then
+    local sign, digits = s:match("^([+-]?)0*(%d+)$")
+    if not digits then return nil end
+    -- Nineteen digits may or may not fit: Lua says, by giving a float
+    -- for a number too big to be an int.
+    local n = #digits <= 19 and tonumber(digits) or nil
+    if mtype(n) == "integer" then return sign == "-" and -n or n end
+    if sign == "-" and digits == "9223372036854775808" then return MININT end
+    return nil
+  end
+  local negative = s:sub(1, 1) == "-"
+  if negative or s:sub(1, 1) == "+" then s = s:sub(2) end
+  if s:sub(1, 2):lower() == (base == 16 and "0x" or "0b") then s = s:sub(3) end
+  if not s:match(base == 16 and "^%x+$" or "^[01]+$") then return nil end
+  local n = 0
+  for i = 1, #s do
+    local d = tonumber(s:sub(i, i), 16)
+    if n < MININT // base or n * base < MININT + d then return nil end
+    n = n * base - d
+  end
+  if negative then return n end
+  if n ~= MININT then return -n end
+  return nil
+end
 local function parse_float(s)
   local body = s:gsub("^[+-]", "")
   local lower = body:lower()
@@ -2160,16 +2189,9 @@ function Z.b_int(args, line)
     return to_int(v < 0 and ceil(v) or floor(v))
   end
   if type(v) == "string" then
-    local s = strip(v):gsub("_", "")
-    local sign, digits = s:match("^([+-]?)0*(%d+)$")
-    if digits then
-      -- Nineteen digits may or may not fit: Lua says, by giving a float
-      -- for a number too big to be an int.
-      local n = #digits <= 19 and tonumber(digits) or nil
-      if mtype(n) == "integer" then return sign == "-" and -n or n end
-      if sign == "-" and digits == "9223372036854775808" then return MININT end
-    end
-    raise_("ValueError", "cannot turn " .. quoted(v) .. " into an int", line)
+    local n = read_int(v, 10)
+    if n == nil then raise_("ValueError", "cannot turn " .. quoted(v) .. " into an int", line) end
+    return n
   end
   wrong_type("int", "a number or a str", v, line)
 end
@@ -2224,21 +2246,25 @@ function Z.b_int__base(args, line)
     raise_("ValueError", "the base of `int` is 2, 10 or 16, not " .. tostring(base), line)
   end
   if base == 10 then return Z.b_int({v}, line) end
-  local s = strip(v):gsub("_", "")
-  local negative = s:sub(1, 1) == "-"
-  if negative or s:sub(1, 1) == "+" then s = s:sub(2) end
-  if s:sub(1, 2):lower() == (base == 16 and "0x" or "0b") then s = s:sub(3) end
-  if s:match(base == 16 and "^%x+$" or "^[01]+$") then
-    local n, good = 0, true
-    for i = 1, #s do
-      local d = tonumber(s:sub(i, i), 16)
-      if n < MININT // base or n * base < MININT + d then good = false break end
-      n = n * base - d
-    end
-    if good and negative then return n end
-    if good and n ~= MININT then return -n end
-  end
-  raise_("ValueError", "cannot turn " .. quoted(v) .. " into an int in base " .. tostring(base), line)
+  local n = read_int(v, base)
+  if n == nil then raise_("ValueError", "cannot turn " .. quoted(v) .. " into an int in base " .. tostring(base), line) end
+  return n
+end
+-- `int.read(text, base = 16)` and `float.read(text)`, which the checker
+-- writes `int..read` and `float..read` (113): what `int( )` and
+-- `float( )` give, or none where they raise ValueError, and none for a
+-- base other than 2, 10 or 16.
+function Z.b_int__read(args, line)
+  local base = args[2] or 10
+  if base ~= 2 and base ~= 10 and base ~= 16 then return NONE end
+  local n = read_int(args[1], base)
+  if n == nil then return NONE end
+  return n
+end
+function Z.b_float__read(args, line)
+  local x = parse_float(strip(args[1]))
+  if x == nil then return NONE end
+  return x
 end
 
 -- `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
