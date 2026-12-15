@@ -9251,13 +9251,32 @@ impl Checker {
         // The matched value is over before a case runs, as the choice's
         // test is: what it looked at may be given away in a case. A name
         // a pattern gave still holds its owner where it is (`walked`).
+        // But where a case's value is such a name (or holds one, in a
+        // choice or another `match`), the value of the `match` may be a
+        // look into the matched value, and the matched value counts as
+        // looked at for the rest of the statement again.
+        let walks_before = self.owned.walked.len();
+        let mut subject_looks: Option<Vec<usize>> = None;
+        let mut looks_into = false;
         self.match_arms(subject, &patterns, env, expr.span, &mut |checker, index, scope| {
+            let from = looked_before.min(checker.owned.looking.len());
+            subject_looks.get_or_insert_with(|| checker.owned.looking[from..].to_vec());
             checker.owned.looking.truncate(looked_before);
-            let ty = checker.chosen(&arms[index].value, wanted.as_ref(), taken, scope, "match");
+            let value = &arms[index].value;
+            let ty = checker.chosen(value, wanted.as_ref(), taken, scope, "match");
+            let pattern_looks = checker.owned.walked.len() > walks_before;
+            let made = checker.types.made.contains(&(value as *const Expr as usize));
+            let owns = is_shared(&ty.clone().looked_at()) || ty.is_owned();
+            if pattern_looks && !taken && !made && owns {
+                looks_into = true;
+            }
             looked.extend(checker.owned.looking.split_off(looked_before.min(checker.owned.looking.len())));
             types.push(ty);
             false
         });
+        if looks_into {
+            self.owned.looking.extend(subject_looks.unwrap_or_default());
+        }
         self.owned.looking.extend(looked);
         if types.len() != arms.len() {
             return Ty::Invalid;
@@ -23836,6 +23855,21 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             one_owner(&format!("{start}{mk}function f(c: take Light) -> Light {{\n    let w = match c {{\n        case Off {{ c }}\n        case _ {{ mk(2) }}\n    }}\n    return w\n}}\nprint(f(Off))\n")),
             ["with one owner for each value, the values chosen by `match` are all made here or all somewhere already: one is made here and `c` is somewhere already. Write `c.copy()` to make it here too"]
         );
+        // But where a case's value is a pattern's name, the `match` may be
+        // a look into the matched value, which then counts as looked at
+        // for the rest of the statement: it is not given away after it.
+        let eat = "function eat(a: list[int], b: take Light) -> int {\n    return len(a)\n}\n";
+        for value in ["pins", "if len(pins) > 1 { pins } else { ys }", "match len(pins) {\n            case 2 { pins }\n            case _ { ys }\n        }"] {
+            assert_eq!(
+                one_owner(&format!("{start}{eat}let ys = [1]\nvar c = Blink([3, 3])\nprint(eat(match c {{\n    case Blink(pins) {{ {value} }}\n    case _ {{ ys }}\n}}, c))\n")),
+                ["`c` is given away here, on a line that also uses it. Do the other thing on a line of its own first"],
+                "{value}"
+            );
+        }
+        // A copy, or a value that owns nothing, is no look.
+        let count = "function count(a: int, b: take Light) -> int {\n    return a\n}\n";
+        one_owner_ok(&format!("{start}{eat}var c = Blink([3, 3])\nprint(eat(match c {{\n    case Blink(pins) {{ pins.copy() }}\n    case _ {{ [7] }}\n}}, c))\n"));
+        one_owner_ok(&format!("{start}{count}var c = Blink([3, 3])\nprint(count(match c {{\n    case Blink(pins) {{ len(pins) }}\n    case _ {{ 0 }}\n}}, c))\n"));
         // While a pattern's look is alive the owner stays where it is.
         assert_eq!(
             one_owner(&format!("{start}{mk}function f(c: take Light, d: take Light) -> Light {{\n    let w = match c {{\n        case Blink(pins) {{ c }}\n        case _ {{ d }}\n    }}\n    return w\n}}\nprint(f(Off, mk(2)))\n")).len(),

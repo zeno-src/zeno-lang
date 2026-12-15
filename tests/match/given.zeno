@@ -49,3 +49,37 @@ for round in range(1000) {
         print(len(a), len(b), p.n, size(q), size(r))
     }
 }
+
+# Where no case's value is a look into the matched value (a copy, a
+# number), the matched name may be given away after the `match` on the
+# same line.
+function drop(b: take Light) {
+}
+
+function eat(a: list[int], b: take Light) -> int {
+    drop(b)
+    var junk = [9, 9]
+    junk.append(9)
+    return len(a) * 1000 + len(junk)
+}
+
+function count(a: int, b: take Light) -> int {
+    drop(b)
+    return a
+}
+
+for round in range(1000) {
+    var c = Blink([3, 3])
+    let first = eat(match c {
+        case Blink(pins) { pins.copy() }
+        case _ { [7] }
+    }, c)
+    var d = Blink([4, 4, 4])
+    let second = count(match d {
+        case Blink(pins) { len(pins) }
+        case _ { 0 }
+    }, d)
+    if round == 0 {
+        print(first, second)
+    }
+}

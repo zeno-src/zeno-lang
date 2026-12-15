@@ -28855,7 +28855,12 @@ The matched value is over before a case runs, as the choice's test
 (108.4): what working it out looked at may be given away or taken from
 in a case's value, and so may the matched name, where no pattern's
 look into it is alive (a name a pattern gave keeps the owner where it
-is, as in the statement). A name in a case of several patterns is said
+is, as in the statement). Where a case's value is a pattern's name of a
+type with an owner (at any depth: in a choice, in another `match`), the
+value of the `match` may be a look into the matched value, so after the
+`match` the matched value counts as looked at for the rest of the
+statement again: `eat(match c { case Blink(pins) { pins } ... }, c)`
+would give `c` away while `eat` looks into it. A name in a case of several patterns is said
 once, and the case then counts for every value, so that no case is
 said to be left out for it.
 
