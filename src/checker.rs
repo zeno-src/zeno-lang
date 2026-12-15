@@ -20992,7 +20992,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             owned_error("let p = make()\nmatch p { case other { print(send(other)) } }"),
             "`other` is a look at the value that the `match` is looking at, or at a part of it. \
              Its owner still has it, so it cannot be kept, returned or given away. \
-             Use it here, or pass it to a parameter that looks"
+             Use it here, or pass it to a parameter that looks, or take a copy: `other.copy()`"
         );
         // While the name is in use the owner keeps the value where it is.
         let looking = "the `match` on line 11 gave a name to a part of what `p` holds, and this `case` is still looking at it.";
@@ -21455,7 +21455,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             error("let s = pick(0)\nmatch s {\n case Path(points) { let mine = points }\n case _ { }\n}"),
             "`points` is a look at the value that the `match` is looking at, or at a part of it. \
              Its owner still has it, so it cannot be kept, returned or given away. \
-             Use it here, or pass it to a parameter that looks"
+             Use it here, or pass it to a parameter that looks, or take a copy: `points.copy()`"
         );
         assert_eq!(
             error("var s = pick(0)\nmatch s {\n case Path(points) { s = Dot }\n case _ { }\n}"),
