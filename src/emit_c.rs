@@ -19325,6 +19325,7 @@ if volume is not none {
         no_collector_as_interpreter("library", include_str!("../tools/targets/library.zeno"));
         // `order`: a heap and a search in a list in order.
         no_collector_as_interpreter("library-order", include_str!("../tools/targets/library-order.zeno"));
+        no_collector_as_interpreter("library-sets", include_str!("../tools/targets/library-sets.zeno"));
         // A mistake inside the library stops the program in every
         // build with the same words, and names the library's file.
         same_as_interpreter(
