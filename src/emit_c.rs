@@ -8101,7 +8101,15 @@ impl Emitter<'_> {
                     self.line(format!("{c_type}{c_name} = {code};"));
                 }
                 let value = self.value(&arm.value)?;
-                let value = self.coerce(value, &kind, span)?;
+                let mut value = self.coerce(value, &kind, span)?;
+                // A text a pattern named is the matched value's own kept
+                // text, which the statement may give away after the
+                // `match`: the statement gets its own copy (111.4).
+                if is_text(&value.kind) {
+                    let made = value.made;
+                    value = self.lend(value);
+                    value.made = made;
+                }
                 self.line(format!("{result} = {};", value.code));
                 // `none` owns nothing, so it goes with any (108.1).
                 if !matches!(arm.value.kind, ExprKind::None) {

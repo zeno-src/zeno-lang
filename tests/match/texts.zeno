@@ -1,0 +1,55 @@
+# A text a pattern named, chosen by a value match and given to a function
+# with the matched value after it: the statement has its own copy, so
+# the text outlives the matched value given away (111.4). Joined while
+# the program runs, so that it is kept in the pool.
+enum Cmd {
+    Stop
+    Say(text: str)
+    Maybe(text: str or none)
+}
+
+function drop(b: take Cmd) {
+}
+
+function look2(a: str, b: take Cmd) -> str {
+    drop(b)
+    let more = "ww" + "vv".upper().lower()
+    return a + more
+}
+
+function look3(a: str or none, b: take Cmd) -> str {
+    drop(b)
+    let more = "xx" + "yy".upper().lower()
+    return if a is none { more } else { a + more }
+}
+
+for round in range(300) {
+    var c = Say("hel" + "lo".upper().lower())
+    let one = look2(match c {
+        case Say(text) { text }
+        case _ { "none" }
+    }, c)
+    var d = Maybe("wor" + "ld".upper().lower())
+    let two = look3(match d {
+        case Maybe(text) { text }
+        case _ { none }
+    }, d)
+    var e = Say("ab" + "c".upper().lower())
+    let k = round % 2 == 0
+    let three = look2(match e {
+        case Say(text) { if k { text } else { "odd" } }
+        case Stop { "stop" }
+        case _ { "?" }
+    }, e)
+    var f = Say("de" + "f".upper().lower())
+    let four = look2(match f {
+        case Stop, Maybe(_) { "x" }
+        case Say(text) { match len(text) {
+            case 3 { text }
+            case _ { "long" }
+        } }
+    }, f)
+    if round < 2 {
+        print(one, two, three, four)
+    }
+}

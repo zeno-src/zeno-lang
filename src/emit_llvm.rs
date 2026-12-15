@@ -6855,7 +6855,15 @@ impl Emitter<'_> {
             let given = (|| -> Result<bool, Error> {
                 let tested = self.pattern(&arm.pattern, &subject, &next, span)?;
                 let val = self.value(&arm.value)?;
-                let val = self.coerce(val, &kind, arm.value.span)?;
+                let mut val = self.coerce(val, &kind, arm.value.span)?;
+                // A text a pattern named is the matched value's own kept
+                // text, which the statement may give away after the
+                // `match`: the statement gets its own copy (111.4).
+                if emit_c::is_text(&val.kind) && !self.collector {
+                    let made = val.made;
+                    val = self.lend(val);
+                    val.made = made;
+                }
                 // `none` owns nothing, so it goes with any (108.1).
                 if !matches!(arm.value.kind, ExprKind::None) {
                     made &= val.made;

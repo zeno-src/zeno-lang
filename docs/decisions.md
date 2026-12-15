@@ -28878,6 +28878,10 @@ where no case fits. The thirteen targets get it through lower.rs, as
 the statement in front of the statement that holds it, setting a name.
 Task functions rename a pattern's names as they do the statement's.
 A case of several patterns is one test with `or` in every engine.
+With no collector, a case's value that is a text is lent to the
+statement (a copy in the text room, as a field's text is): a text a
+pattern named is the matched value's own kept text, and the statement
+may give the matched value away after the `match`.
 
 ### 111.6 Not in an f-string
 
