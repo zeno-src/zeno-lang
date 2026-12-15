@@ -156,6 +156,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_NEVER", "zeno_never_fired"),
     ("ZENO_NEVER", "zeno_never_list_at"),
     ("ZENO_NEVER", "zeno_never_bytes_at"),
+    ("ZENO_SMALL", "zeno_small_new"),
 ];
 
 /// `code` as a whole number of 64 bits, for the left side of one of C's
@@ -207,7 +208,13 @@ pub fn with_pieces(runtime: &str, used: &[&str]) -> String {
 /// The pieces of `PIECES` that a program of LLVM IR uses: those whose
 /// function it declares.
 pub fn pieces_in_ir(ir: &str) -> Vec<&'static str> {
-    PIECES.iter().chain(PIECES_ALSO).filter(|(_, function)| ir.contains(&format!("@{function}("))).map(|(name, _)| *name).collect()
+    let mut pieces: Vec<&'static str> =
+        PIECES.iter().chain(PIECES_ALSO).filter(|(_, function)| ir.contains(&format!("@{function}("))).map(|(name, _)| *name).collect();
+    // The functions stamped for each sized number (decision 113).
+    if ir.contains("@zeno_small_") && !pieces.contains(&"ZENO_SMALL") {
+        pieces.push("ZENO_SMALL");
+    }
+    pieces
 }
 
 /// A piece that a program may also use by another of its functions:
@@ -371,7 +378,7 @@ fn runtime_of(firmware: bool, collector: bool, grows: bool, minimal: bool) -> St
     let mut text = String::new();
     // One entry for each marked part the line is inside: is it being kept?
     let mut keeping: Vec<bool> = Vec::new();
-    for line in RUNTIME.lines() {
+    for line in stamped_runtime().lines() {
         match line.trim() {
             "#ifdef ZENO_FIRMWARE" => keeping.push(firmware),
             "#ifndef ZENO_FIRMWARE" => keeping.push(!firmware),
@@ -402,6 +409,48 @@ fn runtime_of(firmware: bool, collector: bool, grows: bool, minimal: bool) -> St
         }
     }
     text
+}
+
+/// The sized numbers whose lists keep each item at its own size, other
+/// than `u8`, which has functions of its own (decision 113): the name in
+/// a runtime function's (`zeno_small_at_i16`), the C type of an item, the
+/// type it is read as and passed through `...` as, how it sits in a slot
+/// of a list of slots, and the type of its `sum`.
+pub const SMALL_TYPES: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
+    ("i8", "int8_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
+    ("u16", "uint16_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
+    ("i16", "int16_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
+    ("u32", "uint32_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
+    ("i32", "int32_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
+    ("f32", "float", "float", "double", "((zeno_slot){.f = (double)(x)})", "((float)(s).f)", "float"),
+];
+
+/// runtime.c with the functions between `ZENO_SMALL_TYPE begins` and
+/// `ZENO_SMALL_TYPE ends` written once for each of `SMALL_TYPES`. They are
+/// written out, and not made by a C macro, so that each is a line of its
+/// own that LLVM's runtime can find and call, and a reader can read.
+fn stamped_runtime() -> &'static str {
+    static STAMPED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    STAMPED.get_or_init(|| {
+        let begins = RUNTIME.find("/* ZENO_SMALL_TYPE begins.").expect("runtime.c has the functions to stamp");
+        let body = begins + RUNTIME[begins..].find("*/\n").expect("the comment ends") + 3;
+        let ends = RUNTIME.find("/* ZENO_SMALL_TYPE ends. */\n").expect("and where they end");
+        let template = &RUNTIME[body..ends];
+        let mut text = RUNTIME[..body].to_string();
+        for (name, c_type, value, passed, slot, read, sum) in SMALL_TYPES {
+            text += &format!("\n#define ZENO_SLOT_{name}(x) {slot}\n#define ZENO_READ_{name}(s) {read}\n");
+            text += &template
+                .replace("ZENO_T_TYPE", c_type)
+                .replace("ZENO_T_VALUE", value)
+                .replace("ZENO_T_PASSED", passed)
+                .replace("ZENO_T_SUM", sum)
+                .replace("ZENO_T_SLOT(", &format!("ZENO_SLOT_{name}("))
+                .replace("ZENO_T_READ(", &format!("ZENO_READ_{name}("))
+                .replace("_ZENO_T(", &format!("_{name}("));
+        }
+        text += &RUNTIME[ends + "/* ZENO_SMALL_TYPE ends. */\n".len()..];
+        text
+    })
 }
 
 /// What the C compiler is asked to link beside the C library.
@@ -12893,6 +12942,42 @@ print([1, 2], ["a": 1], f"{[n, low]} {name}")
             assert!(!finished, "{name}");
             assert_eq!(printed, "5\n", "{name}");
             assert_eq!(errors, "error: uncaught ValueError: cannot turn \"ten\" into an int\n", "{name}");
+        }
+    }
+
+    #[test]
+    fn the_functions_for_lists_of_sized_numbers_are_c_in_every_kind_of_build() {
+        // Decision 113: the piece of the runtime with the functions
+        // stamped for each sized number, with the traps and without, in
+        // each kind of build and its minimal one, given to the C compiler
+        // with its warnings as errors, and run.
+        let main = "int main(void) {\n\
+            \x20   zeno_list *a = zeno_small_of_i16(3, (int64_t)-2, (int64_t)300, (int64_t)-32768);\n\
+            \x20   zeno_small_append_i16(a, 7);\n\
+            \x20   zeno_list *b = zeno_small_concat_i16(a, zeno_small_repeated_i16(a, 2, 1, 1));\n\
+            \x20   zeno_small_sort_i16(b, 0);\n\
+            \x20   zeno_list *f = zeno_small_of_f32(2, 1.5, -0.0);\n\
+            \x20   zeno_small_insert_f32(f, 0, 3.25f, 1, 1);\n\
+            \x20   zeno_list *u = zeno_small_of_u32(1, (int64_t)4294967295);\n\
+            \x20   int64_t got = *zeno_small_at_i16(b, 0, 1, 1) + zeno_small_pop_i16(b, 1, 1) + zeno_small_sum_i16(a)\n\
+            \x20       + (int64_t)zeno_small_best_f32(f, false, \"max\", 1, 1) + (*zeno_small_at_u32(u, 0, 1, 1) == 4294967295u)\n\
+            \x20       + zeno_small_find_i8(zeno_small_of_i8(2, (int64_t)-1, (int64_t)5), 5) + zeno_small_eq_u16(a, a);\n\
+            \x20   return got == -32768 + 300 + (-2 + 300 - 32768 + 7) + 3 + 1 + 1 + 1 ? 0 : 1;\n\
+            }\n";
+        for (name, firmware, collector, grows) in
+            [("collector", false, true, false), ("firmware", true, true, false), ("pool", true, false, false), ("owned", true, false, true)]
+        {
+            for minimal in [false, true] {
+                let runtime = runtime_of(firmware, collector, grows, minimal);
+                let runtime = if minimal { crate::minimal::runtime(&runtime, false) } else { runtime };
+                let runtime = with_pieces(&runtime, if minimal { &["ZENO_SMALL"] } else { &["ZENO_SMALL", "ZENO_NEVER"] });
+                let main = if minimal { main.replace(", 1, 1)", ")").replace(", 1, 1, 1)", ", 1)") } else { main.to_string() };
+                let roots = "static void zeno_roots(void) {}\n";
+                let c = format!("{runtime}\n{}{main}", if collector { roots } else { "" });
+                let flags = ["-Wall", "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-const-variable", "-Werror"];
+                let Some((_, errors, finished)) = build_and_run(&format!("small-runtime-{name}-{minimal}"), &c, &flags) else { return };
+                assert!(finished, "{name}, minimal {minimal}: {errors}");
+            }
         }
     }
 

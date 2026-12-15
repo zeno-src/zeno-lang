@@ -5423,6 +5423,433 @@ static int64_t zeno_bytes_best(zeno_list *list, bool smallest, const char *name,
     return best;
 }
 
+#ifdef ZENO_SMALL
+
+/* ------------------------------------------- Lists of other sized numbers
+ *
+ * A `list[i16]`, and a list of any sized number but `u8` (which has the
+ * functions above) and `u64`: a zeno_list whose `items` are the numbers
+ * at their own size, two bytes an item for i16 and u16, four for i32, u32
+ * and f32, one for i8 (decision 113). `len` and `room` count items. The
+ * compiler knows the type and calls the functions stamped for it below;
+ * those that only move items call these, which are told the item's size. */
+
+static zeno_list *zeno_small_new(int64_t room, size_t size) {
+    zeno_list *list = (zeno_list *)zeno_alloc(sizeof(zeno_list));
+    list->len = 0;
+    list->room = room;
+    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows((size_t)room * size) : NULL;
+    return list;
+}
+
+ZENO_NOINLINE static void zeno_small_grow(zeno_list *list, size_t size) {
+    int64_t room = list->room < 8 ? 8 : list->room * 2;
+    list->items = (zeno_slot *)zeno_rows_grow((char *)list->items, (size_t)list->len * size, (size_t)room * size);
+    list->room = room;
+}
+
+static zeno_list *zeno_small_copy(zeno_list *list, size_t size) {
+    zeno_list *copy = zeno_small_new(list->len, size);
+    if (list->len > 0) memcpy(copy->items, list->items, (size_t)list->len * size);
+    copy->len = list->len;
+    return copy;
+}
+
+static zeno_list *zeno_small_concat(zeno_list *a, zeno_list *b, size_t size) {
+    zeno_list *joined = zeno_small_new(a->len + b->len, size);
+    if (a->len > 0) memcpy(joined->items, a->items, (size_t)a->len * size);
+    if (b->len > 0) memcpy((char *)joined->items + (size_t)a->len * size, b->items, (size_t)b->len * size);
+    joined->len = a->len + b->len;
+    return joined;
+}
+
+/* `[i16.wrap(0)] * 512`: as for bytes, the items copied once, then what
+ * is copied copied again, doubling. */
+static zeno_list *zeno_small_repeated(zeno_list *list, int64_t times, size_t size, int line, int col) {
+    zeno_repeat_check(times, line, col);
+    int64_t len = times > 0 ? list->len * times : 0;
+    zeno_list *repeated = zeno_small_new(len, size);
+    if (len > 0) {
+        memcpy(repeated->items, list->items, (size_t)list->len * size);
+        for (int64_t done = list->len; done < len;) {
+            int64_t more = done < len - done ? done : len - done;
+            memcpy((char *)repeated->items + (size_t)done * size, repeated->items, (size_t)more * size);
+            done += more;
+        }
+    }
+    repeated->len = len;
+    return repeated;
+}
+
+static void zeno_small_check(zeno_list *list, int64_t i, int line, int col) {
+#ifndef ZENO_UNCHECKED
+    if (i < 0 || i >= list->len) {
+        zeno_fail("IndexError",
+                  zeno_join(4, "index ", zeno_str_int(i), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else
+    (void)list;
+    (void)i;
+    (void)line;
+    (void)col;
+#endif
+}
+
+static void zeno_small_pop_check(zeno_list *list, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (list->len == 0) zeno_fail("IndexError", "cannot pop from an empty list", line, col);
+#else /* ZENO_MINIMAL */
+    (void)list;
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+}
+
+/* The item at `at` taken out: the ones after it move down. */
+static void zeno_small_close(zeno_list *list, int64_t at, size_t size) {
+    char *items = (char *)list->items;
+    memmove(items + (size_t)at * size, items + (size_t)(at + 1) * size, (size_t)(list->len - at - 1) * size);
+    list->len--;
+}
+
+/* Room for an item at `at`: the ones from it move up, and the list is one
+ * longer. What is at `at` is the caller's to write. */
+static void zeno_small_open(zeno_list *list, int64_t at, size_t size, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (at < 0 || at > list->len) {
+        zeno_fail("IndexError",
+                  zeno_join(4, "cannot insert at ", zeno_str_int(at), " in a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    if (list->len == list->room) zeno_small_grow(list, size);
+    char *items = (char *)list->items;
+    memmove(items + (size_t)(at + 1) * size, items + (size_t)at * size, (size_t)(list->len - at) * size);
+    list->len++;
+}
+
+static zeno_list *zeno_small_slice(zeno_list *list, int64_t from, int64_t to, bool to_end, size_t size, int line,
+                                   int col) {
+    zeno_slice_ends(from, &to, to_end, list->len, "list", line, col);
+    zeno_list *slice = zeno_small_new(to - from, size);
+    if (to > from) memcpy(slice->items, (char *)list->items + (size_t)from * size, (size_t)(to - from) * size);
+    slice->len = to - from;
+    return slice;
+}
+
+/* `xs.put(at, ys)`, as zeno_list_put does it. */
+static void zeno_small_put(zeno_list *list, int64_t at, const zeno_list *given, size_t size, int line, int col) {
+#ifndef ZENO_MINIMAL
+    if (at < 0 || at > list->len || given->len > list->len - at) {
+        int64_t to = at > 0 && given->len > INT64_MAX - at ? INT64_MAX : at + given->len;
+        zeno_fail("IndexError",
+                  zeno_join(6, "put ", zeno_str_int(at), " to ", zeno_str_int(to), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    if (given->len == 0) return;
+    char *to = (char *)list->items + (size_t)at * size;
+    size_t count = (size_t)given->len * size;
+    uintptr_t start = (uintptr_t)to, from = (uintptr_t)given->items;
+    if (from < start + count && start < from + count) {
+        memmove(to, given->items, count);
+    } else {
+        memcpy(to, given->items, count);
+    }
+}
+
+/* `xs.extend(ys)`, as zeno_bytes_extend does it, `size` bytes an item. */
+static void zeno_small_extend(zeno_list *list, const zeno_list *given, int64_t from, int64_t count, size_t size) {
+    uintptr_t items = (uintptr_t)((const char *)given->items + (size_t)from * size);
+    uintptr_t at = items - (uintptr_t)list->items;
+    bool own = items >= (uintptr_t)list->items && at < (uintptr_t)list->room * size;
+    while (list->room < list->len + count) zeno_small_grow(list, size);
+    memcpy((char *)list->items + (size_t)list->len * size, own ? (const char *)list->items + at : (const char *)items,
+           (size_t)count * size);
+    list->len += count;
+}
+
+/* A part of a list lent where it is (decision 100.4). */
+static zeno_list *zeno_small_lend(zeno_list *part, zeno_list *list, int64_t from, int64_t to, bool to_end, size_t size,
+                                  int line, int col) {
+    zeno_slice_ends(from, &to, to_end, list->len, "list", line, col);
+    part->len = to - from;
+    part->room = to - from;
+    part->items = to > from ? (zeno_slot *)((char *)list->items + (size_t)from * size) : list->items;
+    return part;
+}
+
+/* `xs.cut(from, to)`, as zeno_bytes_cut does it. */
+static zeno_list *zeno_small_cut(zeno_list *list, int64_t from, int64_t to, bool to_end, size_t size, int line, int col) {
+    if (to_end) to = list->len;
+#ifndef ZENO_MINIMAL
+    if (from < 0 || to < from || to > list->len) {
+        zeno_fail("IndexError",
+                  zeno_join(6, "cut ", zeno_str_int(from), " to ", zeno_str_int(to), " is out of range for a list of length ",
+                            zeno_str_int(list->len)),
+                  line, col);
+    }
+#else /* ZENO_MINIMAL */
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    int64_t count = to - from;
+    zeno_list *cut = zeno_small_new(count, size);
+    if (count > 0) {
+        char *items = (char *)list->items;
+        memcpy(cut->items, items + (size_t)from * size, (size_t)count * size);
+        memmove(items + (size_t)from * size, items + (size_t)to * size, (size_t)(list->len - to) * size);
+    }
+    cut->len = count;
+    list->len -= count;
+    return cut;
+}
+
+/* ZENO_SMALL_TYPE begins. What follows, to where it ends, is written
+ * once for each type: emit_c.rs puts in the name (`i16`), the C type
+ * (`int16_t`), the type an item is read as (`int64_t`, `float` for an
+ * f32), how it is held in a slot of a list of slots, and the ends of the
+ * type. Each item goes to a function and comes back as a value of the
+ * type it is read as; the checker has seen that it fits. */
+
+static zeno_list *zeno_small_new_ZENO_T(int64_t room) {
+    return zeno_small_new(room, sizeof(ZENO_T_TYPE));
+}
+
+static void zeno_small_append_ZENO_T(zeno_list *list, ZENO_T_VALUE item) {
+    if (list->len == list->room) zeno_small_grow(list, sizeof(ZENO_T_TYPE));
+    ((ZENO_T_TYPE *)list->items)[list->len++] = (ZENO_T_TYPE)item;
+}
+
+/* `[1, 2, 3]` where this list is wanted: each item through `...` as an
+ * int64_t, or a double for an f32. */
+static zeno_list *zeno_small_of_ZENO_T(int count, ...) {
+    zeno_list *list = zeno_small_new(count, sizeof(ZENO_T_TYPE));
+    va_list items;
+    va_start(items, count);
+    for (int i = 0; i < count; i++) ((ZENO_T_TYPE *)list->items)[i] = (ZENO_T_TYPE)va_arg(items, ZENO_T_PASSED);
+    va_end(items);
+    list->len = count;
+    return list;
+}
+
+/* A long list written out: its numbers, copied once. */
+static zeno_list *zeno_small_from_ZENO_T(const ZENO_T_TYPE *data, int64_t count) {
+    zeno_list *list = zeno_small_new(count, sizeof(ZENO_T_TYPE));
+    if (count > 0) memcpy(list->items, data, (size_t)count * sizeof(ZENO_T_TYPE));
+    list->len = count;
+    return list;
+}
+
+static zeno_list *zeno_small_copy_ZENO_T(zeno_list *list) {
+    return zeno_small_copy(list, sizeof(ZENO_T_TYPE));
+}
+
+static zeno_list *zeno_small_concat_ZENO_T(zeno_list *a, zeno_list *b) {
+    return zeno_small_concat(a, b, sizeof(ZENO_T_TYPE));
+}
+
+/* This list and a list of slots, in either order, make a list of slots:
+ * `samples + [100000]` (as bytes and ints do, 36.2). */
+static zeno_list *zeno_small_concat_mixed_ZENO_T(zeno_list *a, bool a_small, zeno_list *b, bool b_small) {
+    zeno_list *joined = zeno_list_new(a->len + b->len);
+    for (int64_t i = 0; i < a->len; i++) {
+        zeno_list_append(joined, a_small ? ZENO_T_SLOT(((ZENO_T_TYPE *)a->items)[i]) : a->items[i]);
+    }
+    for (int64_t i = 0; i < b->len; i++) {
+        zeno_list_append(joined, b_small ? ZENO_T_SLOT(((ZENO_T_TYPE *)b->items)[i]) : b->items[i]);
+    }
+    return joined;
+}
+
+static zeno_list *zeno_small_repeated_ZENO_T(zeno_list *list, int64_t times, int line, int col) {
+    return zeno_small_repeated(list, times, sizeof(ZENO_T_TYPE), line, col);
+}
+
+static ZENO_T_TYPE *zeno_small_at_ZENO_T(zeno_list *list, int64_t i, int line, int col) {
+    zeno_small_check(list, i, line, col);
+    return &((ZENO_T_TYPE *)list->items)[i];
+}
+#ifdef ZENO_NEVER
+
+static ZENO_T_TYPE *zeno_never_small_at_ZENO_T(zeno_list *list, int64_t i, int line, int col) {
+    if (i < 0 || i >= list->len) zeno_never_fired(line, col);
+    return &((ZENO_T_TYPE *)list->items)[i];
+}
+#endif /* ZENO_NEVER */
+
+static ZENO_T_VALUE zeno_small_pop_ZENO_T(zeno_list *list, int line, int col) {
+    zeno_small_pop_check(list, line, col);
+    return ((ZENO_T_TYPE *)list->items)[--list->len];
+}
+
+static ZENO_T_VALUE zeno_small_pop_at_ZENO_T(zeno_list *list, int64_t at, int line, int col) {
+    ZENO_T_VALUE item = *zeno_small_at_ZENO_T(list, at, line, col);
+    zeno_small_close(list, at, sizeof(ZENO_T_TYPE));
+    return item;
+}
+
+static void zeno_small_insert_ZENO_T(zeno_list *list, int64_t at, ZENO_T_VALUE item, int line, int col) {
+    zeno_small_open(list, at, sizeof(ZENO_T_TYPE), line, col);
+    ((ZENO_T_TYPE *)list->items)[at] = (ZENO_T_TYPE)item;
+}
+
+/* Shown as a list of slots of the same numbers is: `show` is what shows
+ * one such slot. */
+static const char *zeno_small_str_ZENO_T(zeno_list *list, const char *(*show)(zeno_slot)) {
+#ifdef ZENO_NO_COLLECTOR
+    size_t start = zeno_text_top;
+#endif /* ZENO_NO_COLLECTOR */
+    const char *text = "[";
+    for (int64_t i = 0; i < list->len; i++) {
+        text = zeno_join(3, text, i > 0 ? ", " : "", show(ZENO_T_SLOT(((ZENO_T_TYPE *)list->items)[i])));
+#ifdef ZENO_NO_COLLECTOR
+        text = zeno_text_settle(start, text);
+#endif /* ZENO_NO_COLLECTOR */
+    }
+    text = zeno_join(2, text, "]");
+#ifdef ZENO_NO_COLLECTOR
+    text = zeno_text_settle(start, text);
+#endif /* ZENO_NO_COLLECTOR */
+    return text;
+}
+
+/* Item by item with `==`, so that an f32's -0.0 equals 0.0 and a NaN
+ * equals nothing, as in a list of slots. */
+static bool zeno_small_eq_ZENO_T(zeno_list *a, zeno_list *b) {
+    if (a->len != b->len) return false;
+    for (int64_t i = 0; i < a->len; i++) {
+        if (((ZENO_T_TYPE *)a->items)[i] != ((ZENO_T_TYPE *)b->items)[i]) return false;
+    }
+    return true;
+}
+
+/* This list and a list of slots of the same numbers: `samples == [1, 2]`. */
+static bool zeno_small_eq_slots_ZENO_T(zeno_list *small, zeno_list *slots) {
+    if (small == NULL || slots == NULL || small->len != slots->len) return false;
+    for (int64_t i = 0; i < small->len; i++) {
+        if (((ZENO_T_TYPE *)small->items)[i] != ZENO_T_READ(slots->items[i])) return false;
+    }
+    return true;
+}
+
+static int64_t zeno_small_find_ZENO_T(zeno_list *list, ZENO_T_VALUE item) {
+    for (int64_t i = 0; i < list->len; i++) {
+        if (((ZENO_T_TYPE *)list->items)[i] == item) return i;
+    }
+    return -1;
+}
+
+static bool zeno_small_contains_ZENO_T(zeno_list *list, ZENO_T_VALUE item) {
+    return zeno_small_find_ZENO_T(list, item) >= 0;
+}
+
+static void zeno_small_reverse_ZENO_T(zeno_list *list) {
+    ZENO_T_TYPE *items = (ZENO_T_TYPE *)list->items;
+    for (int64_t i = 0, j = list->len - 1; i < j; i++, j--) {
+        ZENO_T_TYPE item = items[i];
+        items[i] = items[j];
+        items[j] = item;
+    }
+}
+
+static void zeno_small_clear_ZENO_T(zeno_list *list) {
+    list->len = 0;
+}
+
+/* Smallest first: the heapsort of a list of slots, `kind` as for one,
+ * the items compared as their slots are. */
+static void zeno_small_sift_ZENO_T(ZENO_T_TYPE *items, int64_t root, int64_t end, int kind) {
+    for (;;) {
+        int64_t child = 2 * root + 1;
+        if (child >= end) return;
+        if (child + 1 < end && zeno_before(ZENO_T_SLOT(items[child]), ZENO_T_SLOT(items[child + 1]), kind)) child++;
+        if (!zeno_before(ZENO_T_SLOT(items[root]), ZENO_T_SLOT(items[child]), kind)) return;
+        ZENO_T_TYPE item = items[root];
+        items[root] = items[child];
+        items[child] = item;
+        root = child;
+    }
+}
+
+static void zeno_small_sort_ZENO_T(zeno_list *list, int kind) {
+    ZENO_T_TYPE *items = (ZENO_T_TYPE *)list->items;
+    for (int64_t root = list->len / 2 - 1; root >= 0; root--) zeno_small_sift_ZENO_T(items, root, list->len, kind);
+    for (int64_t end = list->len - 1; end > 0; end--) {
+        ZENO_T_TYPE item = items[0];
+        items[0] = items[end];
+        items[end] = item;
+        zeno_small_sift_ZENO_T(items, 0, end, kind);
+    }
+}
+
+/* `samples.sort(key)`: through a list of slots, as for bytes. */
+static void zeno_small_sort_by_ZENO_T(zeno_list *list, zeno_list *keys, int kind, int line, int col) {
+    zeno_list *slots = zeno_list_new(list->len);
+    for (int64_t i = 0; i < list->len; i++) slots->items[i] = ZENO_T_SLOT(((ZENO_T_TYPE *)list->items)[i]);
+    slots->len = list->len;
+    zeno_list_sort_by(slots, keys, kind, line, col);
+    for (int64_t i = 0; i < list->len; i++) ((ZENO_T_TYPE *)list->items)[i] = (ZENO_T_TYPE)ZENO_T_READ(slots->items[i]);
+    zeno_list_drop(slots);
+}
+
+static zeno_list *zeno_small_slice_ZENO_T(zeno_list *list, int64_t from, int64_t to, bool to_end, int line, int col) {
+    return zeno_small_slice(list, from, to, to_end, sizeof(ZENO_T_TYPE), line, col);
+}
+
+static void zeno_small_put_ZENO_T(zeno_list *list, int64_t at, const zeno_list *given, int line, int col) {
+    zeno_small_put(list, at, given, sizeof(ZENO_T_TYPE), line, col);
+}
+
+static void zeno_small_extend_ZENO_T(zeno_list *list, const zeno_list *given, int64_t from, int64_t count) {
+    zeno_small_extend(list, given, from, count, sizeof(ZENO_T_TYPE));
+}
+
+static zeno_list *zeno_small_lend_ZENO_T(zeno_list *part, zeno_list *list, int64_t from, int64_t to, bool to_end, int line,
+                                         int col) {
+    return zeno_small_lend(part, list, from, to, to_end, sizeof(ZENO_T_TYPE), line, col);
+}
+
+static zeno_list *zeno_small_cut_ZENO_T(zeno_list *list, int64_t from, int64_t to, bool to_end, int line, int col) {
+    return zeno_small_cut(list, from, to, to_end, sizeof(ZENO_T_TYPE), line, col);
+}
+
+/* `sum`: in an int, which no list of these can overflow (it would need
+ * 2^32 items); an f32's added in 32 bits, one at a time (41.2). */
+static ZENO_T_SUM zeno_small_sum_ZENO_T(zeno_list *list) {
+    ZENO_T_SUM total = 0;
+    for (int64_t i = 0; i < list->len; i++) total = (ZENO_T_SUM)(total + ((ZENO_T_TYPE *)list->items)[i]);
+    return total;
+}
+
+static ZENO_T_VALUE zeno_small_best_ZENO_T(zeno_list *list, bool smallest, const char *name, int line, int col) {
+#ifndef ZENO_MINIMAL
+    zeno_list_not_empty(list, name, line, col);
+#else /* ZENO_MINIMAL */
+    (void)name;
+    (void)line;
+    (void)col;
+#endif /* ZENO_MINIMAL */
+    ZENO_T_VALUE best = ((ZENO_T_TYPE *)list->items)[0];
+    for (int64_t i = 1; i < list->len; i++) {
+        ZENO_T_VALUE item = ((ZENO_T_TYPE *)list->items)[i];
+        if (smallest ? item < best : item > best) best = item;
+    }
+    return best;
+}
+/* ZENO_SMALL_TYPE ends. */
+#endif /* ZENO_SMALL */
+
 /* ------------------------------------------------------------ Serial ports
  *
  * `serial(1, 115200 baud)`, `port.write(text)`, `port.write_bytes(bytes)`
