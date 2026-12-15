@@ -28833,7 +28833,9 @@ there, as after `case none`; inside that case nothing is known.
 
 `case true` and `case false` handle every value of a `bool`, and with
 `case none` every value of a `bool or none`; such a `match` asked for a
-`case _` before. A C build writes the last of them as a plain `else`.
+`case _` before. One left out is said by name, as an enum's case is
+("does not handle `false`"). A C build writes the last of them as a
+plain `else`.
 A `match` that has them all and a `case _` is as it was.
 
 ### 111.4 With one owner
@@ -28848,6 +28850,14 @@ is a look; where a look may not go, the message that is there says so,
 and it now ends with ", or take a copy: `pins.copy()`" when the type
 can be copied, for the statement too (one message). A matched value
 made in the `match` lives to the end of the statement.
+
+The matched value is over before a case runs, as the choice's test
+(108.4): what working it out looked at may be given away or taken from
+in a case's value, and so may the matched name, where no pattern's
+look into it is alive (a name a pattern gave keeps the owner where it
+is, as in the statement). A name in a case of several patterns is said
+once, and the case then counts for every value, so that no case is
+said to be left out for it.
 
 ### 111.5 Builds
 

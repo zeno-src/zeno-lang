@@ -8057,10 +8057,24 @@ impl Checker {
                 // gap is not reported again as a missing `return`.
                 true
             }
-            // `case true` and `case false` (111).
-            Ty::Bool if bools == [true, true] => {
+            // `case true` and `case false` (111): what is left out is
+            // said by name.
+            Ty::Bool => {
+                let mut missing = Vec::new();
                 if none_left {
-                    self.error("this `match` does not handle `none`. Add a `case` for it, or a final `case _`", span);
+                    missing.push("`none`");
+                }
+                if !bools[1] {
+                    missing.push("`true`");
+                }
+                if !bools[0] {
+                    missing.push("`false`");
+                }
+                if !missing.is_empty() {
+                    self.error(
+                        format!("this `match` does not handle {}. Add a `case` for it, or a final `case _`", missing.join(", ")),
+                        span,
+                    );
                 }
                 true
             }
@@ -8104,13 +8118,15 @@ impl Checker {
                         ),
                         place.unwrap_or(span),
                     );
-                    // Said once: the names are not said again where used.
+                    // Said once: the names are not said again where used,
+                    // and the case counts as every value, so that no case
+                    // is said to be left out for it.
                     let mut names = Vec::new();
                     patterns.iter().for_each(|pattern| all_named(pattern, scope, &mut names));
                     for name in names {
                         scope.declare(&name, Ty::Invalid, false);
                     }
-                    return Covers::Some;
+                    return Covers::Everything;
                 }
                 Covers::Several(patterns.iter().map(|pattern| self.pattern(pattern, subject, look, looks, scope, span)).collect())
             }
@@ -9232,7 +9248,11 @@ impl Checker {
         let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
         let mut types = Vec::new();
         let mut looked = Vec::new();
+        // The matched value is over before a case runs, as the choice's
+        // test is: what it looked at may be given away in a case. A name
+        // a pattern gave still holds its owner where it is (`walked`).
         self.match_arms(subject, &patterns, env, expr.span, &mut |checker, index, scope| {
+            checker.owned.looking.truncate(looked_before);
             let ty = checker.chosen(&arms[index].value, wanted.as_ref(), taken, scope, "match");
             looked.extend(checker.owned.looking.split_off(looked_before.min(checker.owned.looking.len())));
             types.push(ty);
@@ -23741,6 +23761,11 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             errors(&format!("{start}match e {{\n    case B(code), C(code) {{ print(code) }}\n    case _ {{ }}\n}}\n")),
             ["a case of several patterns gives no names, since which of them was taken is not known: write `_` in place of `code`, or give that pattern a case of its own"]
         );
+        // The names line alone: no case is said to be left out for it.
+        assert_eq!(
+            errors(&format!("{start}print(match e {{\n    case A, other {{ 1 }}\n}})\n")),
+            ["a case of several patterns gives no names, since which of them was taken is not known: write `_` in place of `other`, or give that pattern a case of its own"]
+        );
         // Each counts toward every case.
         assert_eq!(errors(&format!("{start}match e {{\n    case A, B(_) {{ print(1) }}\n    case C(_) {{ print(2) }}\n}}\n")), Vec::<String>::new());
         assert_eq!(errors("let x = 3\nmatch x {\n    case 1, \"a\" { print(1) }\n    case _ { }\n}\n"), ["this case is str, which can never match int"]);
@@ -23759,7 +23784,11 @@ function total(xs: owned list[int]) -> int { return len(xs) }
     fn true_and_false_are_every_value_of_a_bool() {
         assert_eq!(errors("let b = true\nmatch b {\n    case true { print(1) }\n    case false { print(0) }\n}\n"), Vec::<String>::new());
         assert_eq!(errors("let b = true\nprint(match b {\n    case true, false { 1 }\n})\n"), Vec::<String>::new());
-        assert_eq!(errors("let b = true\nmatch b {\n    case true { print(1) }\n}\n"), ["this `match` needs a final `case _` to handle every other value"]);
+        assert_eq!(errors("let b = true\nmatch b {\n    case true { print(1) }\n}\n"), ["this `match` does not handle `false`. Add a `case` for it, or a final `case _`"]);
+        assert_eq!(
+            errors("let b: bool or none = true\nprint(match b {\n    case false { 0 }\n})\n"),
+            ["this `match` does not handle `none`, `true`. Add a `case` for it, or a final `case _`"]
+        );
         assert_eq!(
             errors("let b: bool or none = true\nmatch b {\n    case true { print(1) }\n    case false { print(0) }\n}\n"),
             ["this `match` does not handle `none`. Add a `case` for it, or a final `case _`"]
@@ -23791,6 +23820,26 @@ function total(xs: owned list[int]) -> int { return len(xs) }
                 "{start}function f(l: Light) -> int {{\n    return len(match l {{\n        case Blink(pins) {{ pins }}\n        case Off {{ [] }}\n    }})\n}}\nprint(f(Off))\n"
             )),
             ["with one owner for each value, the values chosen by `match` are all made here or all somewhere already: one is made here and `pins` is somewhere already. Write `pins.copy()` to make it here too"]
+        );
+        // The matched value is over before a case runs, as the choice's
+        // test: what it looked at may be given away, or taken from, in a
+        // case, and so may the matched name where no pattern's look is
+        // alive.
+        let lists = "function f(xs: take list[int], ys: take list[int]) -> list[int] {\n";
+        one_owner_ok(&format!("{lists}    let zs = match len(xs) {{\n        case 2 {{ xs }}\n        case _ {{ ys }}\n    }}\n    return zs\n}}\nprint(f([1, 2], [3]))\n"));
+        let points = "class P {\n    n: int\n    xs: list[int]\n}\nfunction f() -> P {\n    var ps = [P(2, [1]), P(3, [2])]\n";
+        one_owner_ok(&format!("{points}    let r = match ps[0].n {{\n        case 2 {{ ps.pop() }}\n        case _ {{ P(9, [9]) }}\n    }}\n    return r\n}}\nprint(f().n)\n"));
+        let mk = "function mk(n: int) -> Light {\n    return Blink([n])\n}\n";
+        one_owner_ok(&format!("{start}{mk}function f(c: take Light, d: take Light) -> Light {{\n    let w = match c {{\n        case Off {{ c }}\n        case _ {{ d }}\n    }}\n    return w\n}}\nprint(f(Off, mk(2)))\n"));
+        // A name and a value made here are one of each, as for the choice.
+        assert_eq!(
+            one_owner(&format!("{start}{mk}function f(c: take Light) -> Light {{\n    let w = match c {{\n        case Off {{ c }}\n        case _ {{ mk(2) }}\n    }}\n    return w\n}}\nprint(f(Off))\n")),
+            ["with one owner for each value, the values chosen by `match` are all made here or all somewhere already: one is made here and `c` is somewhere already. Write `c.copy()` to make it here too"]
+        );
+        // While a pattern's look is alive the owner stays where it is.
+        assert_eq!(
+            one_owner(&format!("{start}{mk}function f(c: take Light, d: take Light) -> Light {{\n    let w = match c {{\n        case Blink(pins) {{ c }}\n        case _ {{ d }}\n    }}\n    return w\n}}\nprint(f(Off, mk(2)))\n")).len(),
+            1
         );
     }
 

@@ -55,7 +55,8 @@ holds ([`enums-and-none.md`](enums-and-none.md), "`match` looks").
 The checker asks that every value the matched value may be has a case:
 
 - an enum: each of its cases, or a final `case _`;
-- a `bool`: `case true` and `case false`, or `case _`;
+- a `bool`: `case true` and `case false`, or `case _`; the one left out
+  is said by name;
 - `T or none`: a `case none` and the rest of `T`;
 - a number or a text: a final `case _` (or a name), as there are too
   many values to write.
@@ -165,6 +166,13 @@ a copy: `pins.copy()`
 ```
 
 `none`, numbers and text go with either.
+
+The matched value is over before a case runs, as the test of a choice
+by `if` is: what working it out looked at may be given away, or taken
+from, in a case (`match len(xs) { case 2 { xs } ... }`, `match ps[0].n
+{ case 2 { ps.pop() } ... }`), and so may the matched name itself, in a
+case whose pattern gave no look into it. While a name a pattern gave
+looks into the value, its owner stays as it is, as in the statement.
 
 ## Builds
 
