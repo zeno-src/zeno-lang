@@ -1,0 +1,3 @@
+# A reference wave from a table in flash, mixed into buffers of samples,
+# each at two bytes a sample.
+package wave

@@ -166,6 +166,18 @@ catch (\hyperref[ch-errors]{Errors}):
 print(int("forty"))
 \end{zeno}
 
+A program that only wants to know asks for the number or
+\verb|none| (\hyperref[ch-none]{None}): \verb|int.read(text)| and
+\verb|float.read(text)| give what \verb|int( )| and \verb|float( )|
+give, and \verb|none| where they would raise, and raise nothing.
+\verb|int.read(text, base = 16)| reads hexadecimal, and
+\verb|base = 2| binary:
+
+\begin{zeno}
+print(int.read("42"), int.read("forty"), int.read("ff", base = 16))
+print(float.read("2.5"), float.read(""))
+\end{zeno}
+
 \section{Comparing}
 
 \begin{center}

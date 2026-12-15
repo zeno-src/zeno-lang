@@ -157,7 +157,10 @@ RMS and harmonics, with a cycle of the sums in whole numbers below
 image (examples/image/) its sums as `zeno run` does, which find a bit
 turned over and a piece missing, with the CRC-32 of 4,096 bytes below
 4,000 us and their SHA-256 below 15,000 us (with `ZENO_NEVER=trap`,
-whose checks are all there as traps, 6,000 and 60,000). A loop over a list of
+whose checks are all there as traps, 6,000 and 60,000). The wave
+(examples/wave/) prints its sums as `zeno run` does, its two buffers of
+512 i16 take below 2,304 bytes of the pool, and its table of 256 i16 is
+512 bytes of flash. A loop over a list of
 12,000 bytes walks it where it lies, in a pool of 32,768. These run
 under QEMU's `-icount shift=N,sleep=off`, where the clock is the count
 of instructions run: what they measure is the same on every computer.
@@ -1405,6 +1408,47 @@ def rms_check(scratch):
         return f"a cycle of the sums in whole numbers took {whole} us, and not below 1,000:\n" + printed
     if single <= 2 * whole:
         return f"a cycle in f32 took {single} us, and not more than twice the {whole} us of whole numbers:\n" + printed
+    return None
+
+
+WAVE = targets.REPO / "examples" / "wave"
+
+# What examples/wave prints (decision 113), the same as `zeno run`, before
+# the line that says how much of the memory pool its buffers took.
+WAVE_SAID = """gain 128: taken
+gain 96: taken
+gain 300: not taken
+gain loud: not taken
+table: peak 32767, energy 134209356
+mixed: peak 19290, energy 54522416, [0, 1701, 3362, 4940]
+"""
+
+
+def wave_check(scratch):
+    """examples/wave on lm3s6965evb: None, or what is wrong. Held: it
+    prints what `zeno run` prints; its two buffers of 512 i16 take below
+    2,304 bytes of the pool, two bytes a sample and a little for each list
+    (a list of int takes 8 bytes an item, 8,192 for one buffer); and its
+    table of 256 i16 is 512 bytes of flash, data of its own in the
+    program."""
+    program = targets.Program("examples/wave", WAVE, "main.zeno")
+    binary, said = built(program, scratch / "wave", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)],
+                         capture_output=True, text=True, timeout=300)
+    printed = ran.stdout
+    if ran.returncode != 0 or not printed.startswith(WAVE_SAID):
+        return f"it ended with {ran.returncode} and printed\n{printed}--- and not, to begin with\n{WAVE_SAID}"
+    taken = re.fullmatch(r"pool: (\d+) bytes taken\n", printed[len(WAVE_SAID):])
+    if taken is None:
+        return "it printed something else after its sums:\n" + printed
+    if int(taken[1]) >= 2304:
+        return f"its two buffers of 512 i16 took {taken[1]} bytes of the pool, and not below 2,304"
+    symbols = subprocess.run(["arm-none-eabi-nm", "-S", str(binary)], capture_output=True, text=True).stdout
+    tables = [line.split() for line in symbols.splitlines() if re.search(r" zeno_data_\d+$", line)]
+    if [int(size, 16) for _, size, _, _ in tables] != [512]:
+        return "its one table of 256 i16 should be data of 512 bytes; the program's data are:\n" + "\n".join(map(" ".join, tables))
     return None
 
 
@@ -2962,6 +3006,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the meter's sums of examples/rms\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/wave"):
+        why = wave_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the wave: examples/wave prints its sums as `zeno run` does, its buffers of 512 i16 take below 2,304 bytes "
+                  "of the pool, and its table of 256 i16 is 512 bytes of flash")
+        else:
+            failed_any = True
+            print("\n  FAILED the wave of examples/wave\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/image"):
         why = image_check(scratch)
         if why is None:

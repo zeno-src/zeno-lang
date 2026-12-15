@@ -29077,3 +29077,182 @@ LM3S6965 board on QEMU by hand.
 - A difference of two `time.now()` in an f-string on the board prints
   `2.303000000000001 ms`.
 - The rows of 111.11 not done here.
+
+## 113. Sized numbers at their size in lists and tables; a number from text or none
+
+Part AP, planned in `plan-sized.md` (2026-12-15), version 0.52.0. From
+a trial program on 0.51.0: a reference wave of 256 `i16` in a table,
+mixed into a buffer of 512 samples. Nothing in the language was in the
+way; the memory was. A `table[i16]` of 1,024 items was 8,208 bytes of
+flash and a `list[i16]` of 1,024 took 8,304 bytes of the pool, where a
+`list[u8]` of 1,024 took 1,136 (104.5). And a console that reads a
+gain from a line asked `raises ValueError` of its function, or a `try`
+round each `int(text)`, only to learn whether the text was a number.
+
+### 113.1 Each width a kind of its own in the compilers
+
+The checker's `kind()` gives `Kind::Small(Small)` for a list, a fixed
+list or a table of `i8`, `u16`, `i16`, `u32`, `i32` or `f32`, where it
+gave `Kind::Int` (an `f32`, `Kind::F32`). `Kind::Byte` stays the `u8`
+of 36.2, and is not folded into `Small`: every place that means bytes
+(`hash`, storage, the buses, `from_bytes`, `set_bytes`, files, JSON's
+bytes, a packed class's list) takes `Kind::Byte` alone, and a
+`list[u8]` program's C stays as it was to the byte. A list of `int`,
+`float`, `bool` or `u64` stays a list of 8-byte slots.
+
+The width is in the compiler and not in the list: `zeno_list {len,
+room, items}` is the same struct, and `items` points at numbers of the
+item's size. A width in the list's header would cost a load and a
+branch at each index, for a type the compiler always knows. A generic
+is copied for each type before the emitters, so its list has a width
+too.
+
+### 113.2 One family in the runtime, a piece for each width
+
+The functions that only move items (new, grow, copy, concat, repeated,
+slice, put, extend, lend, cut, insert's room, pop's close) are written
+once in the piece `ZENO_SMALL` and take the item's size. The ones that
+must know the C type (append, at, pop, insert, of, from, str, eq, find,
+contains, reverse, clear, sort, sort by a key, sum, best) are written
+once in runtime.c between two comments and stamped by `emit_c.rs` for
+each width (`zeno_small_at_i16`), each width a piece of its own
+(`ZENO_SMALL_I16`) beside `ZENO_SMALL`. They are written out, and not
+made by a C macro, so that LLVM's runtime can find each by its name and
+a reader can read it. A program has the pieces of the widths it uses
+and no other: a program with no list of these is the same as before.
+Measured on the LM3S6965 board, from the same source, 0.51.0 against
+0.52.0: `hello` 1,084 bytes of flash and 1,084; a program with a list
+and a table of `int` 6,996 and 6,996; `t_u8` (a `table[u8]`) 3,552
+and 3,552, each image the same to the byte. `examples/charger` is 84
+bytes smaller (19,584 to 19,500): its journal's CRC-32 reads the 16
+steps of a `table[u32]` in `library/hash.zeno`, now 64 bytes of flash
+and not 128.
+
+### 113.3 An item is read through its width
+
+Every place that takes an item out of such a list reads it as the
+number it is: an `i8`, `i16` or `i32` with its sign, a `u16` or `u32`
+without, an `f32` as the `float` it is (a `double` once read, exact).
+So an `f32`'s `-0.0`, its infinities, NaN and its edges (3.4028235e38,
+the least above 0) come back as they went in. An item is stored with
+the C cast of its type, which loses nothing: the checker has seen that
+it fits.
+
+Where a list of one kind meets a list of another, the item is read
+through a small function that is told how each list keeps its items
+(`zeno_small_slot`, a code from 0 to 8): `+` of a `list[i16]` and a
+`list[int]` or a written list is a new list of slots, `==` compares the
+numbers, as `list[u8]` and `list[int]` did (36.2). `str`, f-strings
+and `json.write` show the numbers as before. A list handed to a C
+library by `import c` is copied in and back through the same codes, as
+every list but a `list[u8]` already was.
+
+### 113.4 Tables and long lists in rows of their size
+
+`data_row` writes a row of `int8_t`, `int16_t`, `uint16_t`, `int32_t`,
+`uint32_t` or `float` for a table and for a long list written out
+(83.1), where it wrote `zeno_slot`s; `INT32_MIN` is written so, as C
+reads `-2147483648` as a negation of a number too big for an `int`. A
+row of `f32` that holds an infinity or a NaN, which C has no constant
+for that every compiler reads (`INFINITY` is not one in every C
+library), is a row of `union { uint32_t i; float f; }` with each item
+by its bits. In LLVM a `u16` or `u32` is written as the signed number
+of its bits, and an `f32` as the `double` it is exactly, in hex, as
+LLVM wants one, an infinity and a NaN too.
+
+A table is still lent where it lies to a parameter that only reads a
+list (83.6, 107.1): `peak(wave.SINE)` with `SINE: table[i16]` reads 512 bytes of
+flash.
+
+### 113.5 With no checks
+
+`--minimal` and `--fast` keep no check that a number fits. `i16(40000)`
+in a minimal build goes on as 40000, as `u8(300)` does (30.2); put in a
+`list[i16]` it keeps its low bits there, -25536, as a `u8` put in a
+`list[u8]` already did, and as a field of a class of that size does.
+On 0.51.0 the list held 40000. `--fast` keeps this check: an
+`OverflowError` in both. [`minimal.md`](minimal.md) says so.
+
+### 113.6 `int.read` and `float.read`
+
+`int.read(text)` gives what `int(text)` gives, and `none` where it
+raises a `ValueError`; `int.read(text, base = 16)` the same for
+`int(text, base = 16)` (92.6); `float.read(text)` the same for
+`float(text)`. They raise nothing, so they ask no `raises` of their
+caller in any build. A name after `int.` and `float.`, as `u8.wrap` is,
+and not a new word: `read` stays a name a program may use, and a
+program's own `read` function is not touched.
+
+The checker rewrites a call into `int..read` and `float..read`, with
+the base by position, as it does `int..base`: names no program can
+write. The base is checked as `int`'s: by name, and 2, 10 or 16 when it
+is written out; one that comes as the program runs and is none of them
+gives `none`, where `int( )` raises (it reads as "this text is not a
+number in that base"). `float.read` takes the text alone: a named
+argument is one message that says so. Kept as a value (`let f =
+int.read`) it is the built-in itself, which `zeno run` calls and a
+build refuses as it refuses `str.from_bytes` kept so (84.3).
+
+Each of the 16 runtimes has it, beside its `int( )` and `float( )`,
+whose reading of text is now one helper that gives a number or nothing,
+used by both: the interpreter and the VM in `builtins.rs`; runtime.c in
+two pieces, `ZENO_INT_READ` (with `ZENO_INT_BASE`, which reads a base)
+and `ZENO_FLOAT_READ`, which LLVM calls too; and the 13 targets'
+runtimes. `tools/targets/edge-read.zeno` holds them to `zeno run`.
+
+### 113.7 The wave
+
+`examples/wave` keeps one cycle of a sine as a `table[i16]` of 256
+samples, fills two buffers of 512 `i16` from it, mixes them, prints
+the peak and energy of each, reads its gains with `int.read`, and on
+a board prints how much of the pool it took. `tools/board.py` holds it
+on QEMU's LM3S6965 board to what `zeno run` prints, its pool below
+2,304 bytes (2,248) and its table one row of 512 bytes.
+
+### 113.8 Before and after
+
+On the LM3S6965 board with no collector, 0.51.0 against 0.52.0, the
+programs of the trial (`zeno-plan/sized/today/`):
+
+| Program | Flash before | Flash after | Pool before | Pool after |
+|---|---|---|---|---|
+| a `table[i16]` of 1,024 summed (`t_i16`) | 10,720 | 4,576 | | |
+| a `table[u8]` of 1,024 summed (`t_u8`) | 3,552 | 3,552 | | |
+| a `list[u8]` of 1,024 (`r_u8`) | 2,792 | 2,792 | 1,136 | 1,136 |
+| a `list[i16]` of 1,024 (`r_i16`) | 2,928 | 2,764 | 8,304 | 2,160 |
+| a `list[u16]` of 1,024 (`r_u16`) | 2,928 | 2,764 | 8,304 | 2,160 |
+| a `list[u32]` of 1,024 (`r_u32`) | 2,928 | 2,764 | 8,304 | 4,208 |
+| a `list[f32]` of 1,024 (`r_f32`) | 2,928 | 2,932 | 8,304 | 4,208 |
+| a `list[int]` of 1,024 (`r_int`) | 2,928 | 2,928 | 8,304 | 8,304 |
+| the trial's wave (`wave`) | 6,984 | 5,192 | 4,248 | 1,136 |
+
+The pool's numbers are what each program printed of
+`memory.pool_taken()`, the list's items with its few bytes and the
+pool's block around them.
+
+### 113.9 How it was tried
+
+Programs of every operation on every width (append, insert, pop, at,
+set, extend, put, cut, slice, copy, reverse, sort, sort by a key, find,
+`in`, sum, min, max, `+` and `==` with lists of other kinds, repeat, a
+comprehension, map, filter, reduce, f-strings, JSON, a list of lists, a
+dict's value, a field, a fixed list, a generic, a task, a table, a long
+list, an `f32`'s edges) against `zeno run` in C, `--owned --memory`,
+LLVM, `--llvm --owned --memory`, `--no-collector --memory` (0 blocks
+left), `--llvm --no-collector --memory`, `--firmware`, `--minimal`,
+`--fast` and `--release`, and with `ZENO_NEVER=trap`; two of them are
+`tools/targets/edge-sized.zeno` and `edge-sized-places.zeno`, which
+`cargo test` runs in C, firmware, no collector, minimal and LLVM and
+`tools/targets.py` in the 15 languages. `import c` with a `list[i16]`,
+a `list[f32]` and a `list[u32]` handed to C and written there, in every
+C build. The trial's programs on the board.
+
+### 113.10 Rows kept
+
+- A list of `bool` at one byte an item.
+- `list[i16, N]` in a packed class, with its order of bytes.
+- A `list[i16]` handed to a C function where it is, with no copy.
+- A dict's values of a sized number at their size.
+- `u16.read` and the other sized numbers' own.
+- A list that holds a NaN compared with itself: `false` in `zeno run`,
+  the VM, C and LLVM, `true` in the 13 targets, since before 0.52.

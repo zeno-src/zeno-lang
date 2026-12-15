@@ -1,0 +1,52 @@
+# A reference wave kept in flash, and buffers of samples it is mixed into,
+# each at two bytes a sample (docs/wave.md).
+
+# One cycle of a sine in 256 steps at full scale: 32767 * sin(2 pi n / 256).
+const SINE: table[i16] = [0, 804, 1608, 2410, 3212, 4011, 4808, 5602, 6393, 7179, 7962, 8739, 9512, 10278, 11039, 11793, 12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530, 18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594, 23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790, 27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956, 30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971, 32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757, 32767, 32757, 32728, 32678, 32609, 32521, 32412, 32285, 32137, 31971, 31785, 31580, 31356, 31113, 30852, 30571, 30273, 29956, 29621, 29268, 28898, 28510, 28105, 27683, 27245, 26790, 26319, 25832, 25329, 24811, 24279, 23731, 23170, 22594, 22005, 21403, 20787, 20159, 19519, 18868, 18204, 17530, 16846, 16151, 15446, 14732, 14010, 13279, 12539, 11793, 11039, 10278, 9512, 8739, 7962, 7179, 6393, 5602, 4808, 4011, 3212, 2410, 1608, 804, 0, -804, -1608, -2410, -3212, -4011, -4808, -5602, -6393, -7179, -7962, -8739, -9512, -10278, -11039, -11793, -12539, -13279, -14010, -14732, -15446, -16151, -16846, -17530, -18204, -18868, -19519, -20159, -20787, -21403, -22005, -22594, -23170, -23731, -24279, -24811, -25329, -25832, -26319, -26790, -27245, -27683, -28105, -28510, -28898, -29268, -29621, -29956, -30273, -30571, -30852, -31113, -31356, -31580, -31785, -31971, -32137, -32285, -32412, -32521, -32609, -32678, -32728, -32757, -32767, -32757, -32728, -32678, -32609, -32521, -32412, -32285, -32137, -31971, -31785, -31580, -31356, -31113, -30852, -30571, -30273, -29956, -29621, -29268, -28898, -28510, -28105, -27683, -27245, -26790, -26319, -25832, -25329, -24811, -24279, -23731, -23170, -22594, -22005, -21403, -20787, -20159, -19519, -18868, -18204, -17530, -16846, -16151, -15446, -14732, -14010, -13279, -12539, -11793, -11039, -10278, -9512, -8739, -7962, -7179, -6393, -5602, -4808, -4011, -3212, -2410, -1608, -804]
+
+# Fills `buffer` with the wave, `step` steps of the table a sample, scaled
+# by `gain` / 256.
+function fill(buffer: list[i16], step: int, gain: int) {
+    var phase = 0
+    for n in range(len(buffer)) {
+        buffer[n] = i16.wrap(int(SINE[phase % 256]) * gain // 256)
+        phase += step
+    }
+}
+
+# Adds `other` into `buffer` sample by sample, held at the ends of an i16
+# where a sum would go past them.
+function mix(buffer: list[i16], other: list[i16]) {
+    for n in range(min(len(buffer), len(other))) {
+        let sum = int(buffer[n]) + int(other[n])
+        buffer[n] = i16.wrap(max(-32768, min(32767, sum)))
+    }
+}
+
+# The largest size of a sample, either side of 0.
+function peak(samples: list[i16]) -> int {
+    var most = 0
+    for sample in samples {
+        most = max(most, abs(int(sample)))
+    }
+    return most
+}
+
+# The sum of the samples' squares, each divided by 1,024.
+function energy(samples: list[i16]) -> int {
+    var sum = 0
+    for sample in samples {
+        sum += int(sample) * int(sample) // 1024
+    }
+    return sum
+}
+
+# A gain given as text, as a console gives it: a whole number from 0 to
+# 256, or none for anything else.
+function gain_from(text: str) -> int or none {
+    let n = int.read(text)
+    if n is none or n < 0 or n > 256 {
+        return none
+    }
+    return n
+}

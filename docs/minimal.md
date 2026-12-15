@@ -127,7 +127,7 @@ stops and says what went wrong and where; this one does not.
 | `n // 0`, `n % 0` | `ZeroDivisionError` | what the processor does: on a computer the system stops the program |
 | `x / 0.0` | `ZeroDivisionError` | infinity, or NaN |
 | `math.sqrt(-1.0)`, `math.log(0.0)`, `math.asin(2.0)` | `ValueError` | NaN or infinity |
-| `u8(300)` | `ValueError` | 300 goes on as it is |
+| `u8(300)` | `ValueError` | 300 goes on as it is; put in a list or a field of a sized number, it keeps its low bits there (`i16(40000)` in a `list[i16]` is -25536) |
 | `n << 70`, `n << -1` | `ValueError` | no defined result |
 | `xs.pop()` or `min(xs)` of an empty list, a slice from past the end | an error | no defined result |
 | `int(x)` of infinity or NaN | `ValueError` | the biggest int, the smallest, or 0 |

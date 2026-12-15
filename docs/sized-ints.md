@@ -606,11 +606,40 @@ goes through one of them:
 The `trunc` on the way in cannot lose anything: the checker made sure
 the number is in range before it got there.
 
+## Lists of sized numbers
+
+The other place there are many of a number is a list. Since decision
+36.2 a `list[u8]` takes one byte an item in C and LLVM. From 0.52
+(decision 113) a list of any sized number but `u64` takes that
+number's size an item, and so does a table, a fixed list and a long
+list written out:
+
+| Items | Bytes an item | 1,024 items in the pool |
+|---|---|---|
+| `u8`, `i8` | 1 | 1,136 |
+| `u16`, `i16` | 2 | 2,160 |
+| `u32`, `i32`, `f32` | 4 | 4,208 |
+| `int`, `float`, `bool`, `u64` | 8 | 8,304 |
+
+(The pool's numbers are those of `--no-collector` on the LM3S6965
+board: the items, the list's own few bytes, and the pool's block
+around them.)
+
+Nothing else changes. An item is read back as the number it was, an
+`i16` with its sign, an `f32`'s `-0.0`, infinities and NaN as they were,
+and it is an ordinary int (or float) again once read. A list of `i16`
+and a list of `int` can still be joined with `+` and compared with
+`==`; the result of `+` is a list of `int`. A list of sized numbers is
+given to a function that takes it, kept in a field, sorted, cut and
+written as JSON as before. In `zeno run`, the VM and the 13 targets a
+list is a list, as before.
+
+Each size has its own functions in the C runtime, and a program has
+only those of the sizes it uses: a program with no list of a sized
+number other than `u8` is the same, byte for byte, as before.
+
 ## What it does not do yet
 
-- **Only a `list[u8]` is packed.** Since decision 36.2 a `list[u8]`
-  takes one byte an item in C and LLVM. A list of `i8`, `u16`, `i16`,
-  `u32` or `i32` still takes eight bytes an item.
 - **No `u64`.** Half its values do not fit in an `int`, and then "the
   sum is an int" stops being true (decision 2.8d).
 - **A `u8` does not go where a `u16` is wanted** without `u16( )`,

@@ -1,0 +1,39 @@
+# The wave's table, its buffers and the gain read from text.
+import math
+import wave
+
+test "the table is one cycle of a sine at full scale" {
+    assert len(wave.SINE) == 256
+    for n in range(256) {
+        let exact = 32767.0 * math.sin(2.0 * math.pi * float(n) / 256.0)
+        assert abs(float(wave.SINE[n]) - exact) <= 0.5, f"step {n} is {wave.SINE[n]}"
+    }
+    assert wave.peak(wave.SINE) == 32767
+}
+
+test "a buffer filled at a gain of 128 is half the table" {
+    var buffer: list[i16] = [0] * 8
+    wave.fill(buffer, 32, 128)
+    assert buffer == [0, 11585, 16383, 11585, 0, -11585, -16384, -11585]
+}
+
+test "a mix is held at the ends of an i16" {
+    var buffer: list[i16] = [32000, -32000, 5]
+    let other: list[i16] = [1000, -1000, -10]
+    wave.mix(buffer, other)
+    assert buffer == [32767, -32768, -5]
+    # A shorter one is mixed into the start alone.
+    wave.mix(buffer, [1])
+    assert buffer == [32767, -32768, -5]
+}
+
+test "the energy is the squares over 1024" {
+    let samples: list[i16] = [1024, -1024, 32]
+    assert wave.energy(samples) == 2049
+}
+
+test "a gain is a whole number from 0 to 256" {
+    assert wave.gain_from("0") == 0 and wave.gain_from(" 256 ") == 256
+    assert wave.gain_from("257") is none and wave.gain_from("-1") is none
+    assert wave.gain_from("1.5") is none and wave.gain_from("") is none
+}

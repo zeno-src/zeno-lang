@@ -32,7 +32,8 @@ typed in all need it.
   `ValueError`: ``the base of `int` is 2, 10 or 16, not 8``.
 
 `int(text)` with no base does what it always did: `int("0x1F")` still
-raises. `base` is not a word of the language: a program may still have a
+raises. `int.read(text, base = 16)` gives the number or `none` and
+raises nothing ([`read.md`](read.md)). `base` is not a word of the language: a program may still have a
 variable called `base`.
 
 ## In every build

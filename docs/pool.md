@@ -273,6 +273,12 @@ the report from its worst input, and some room on top. A program can also
 read it while it runs, on a board too, with `import memory`
 ([`memory-readings.md`](memory-readings.md), new in 0.38).
 
+What a list asks of the pool is its items at their size. A list of
+1,024 `int` takes 8,304 bytes of it, a `list[i16]` of 1,024 takes
+2,160 and a `list[u8]` 1,136, since 0.52
+([`sized-ints.md`](sized-ints.md#lists-of-sized-numbers)): a buffer of
+samples is often best a list of the sized number it holds.
+
 Through LLVM it is the same option, and the same flag on the runtime
 file:
 

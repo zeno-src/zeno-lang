@@ -1,0 +1,31 @@
+# A reference wave from a table, mixed into buffers of samples (docs/wave.md).
+#
+#     zeno run examples/wave/main.zeno
+#     zeno test examples/wave
+#     zeno build --board boards/lm3s6965evb examples/wave/main.zeno
+#
+# The table of 256 samples is 512 bytes of flash, and each buffer of 512
+# samples is 1,024 bytes of memory: two bytes a sample. On a board it says
+# how much of the memory pool the two buffers took.
+import memory
+import wave
+
+var low: list[i16] = [0] * 512
+var high: list[i16] = [0] * 512
+for text in ["128", "96", "300", "loud"] {
+    let gain = wave.gain_from(text)
+    if gain is none {
+        print(f"gain {text}: not taken")
+    } else {
+        print(f"gain {text}: taken")
+        wave.fill(low, 1, gain)
+    }
+}
+wave.fill(high, 7, 64)
+wave.mix(low, high)
+print(f"table: peak {wave.peak(wave.SINE)}, energy {wave.energy(wave.SINE)}")
+print(f"mixed: peak {wave.peak(low)}, energy {wave.energy(low)}, {low.slice(0, 4)}")
+let taken = memory.pool_taken()
+if taken is not none {
+    print(f"pool: {taken} bytes taken")
+}

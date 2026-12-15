@@ -223,10 +223,11 @@ data (`static const`): on a board, that is flash. It takes no memory
 that can change, no code at start and nothing on the stack, and
 `--memory` does not count it: it is not a block.
 
-A `table[u8]` takes one byte an item. A table of any other kind takes
-8 bytes an item, a `table[u16]` too: the items are kept as every list
-keeps them. Two bytes an item for a `table[u16]` is listed in
-[`missing.md`](missing.md); decision 104.5 says what it needs.
+A table of a sized number takes that number's size an item: one byte
+for `u8` and `i8`, two for `u16` and `i16`, four for `u32`, `i32` and
+`f32` (from 0.52). A table of 256 `i16` is 512 bytes of flash. A table
+of `int`, `float`, `bool` or `u64` takes 8 bytes an item, as every list
+of them does ([`sized-ints.md`](sized-ints.md#lists-of-sized-numbers)).
 
 A `const` that is a number is that number in a C or LLVM build, and
 no variable (from 0.43): `wave[at % samples]` with `const samples = 64`

@@ -294,8 +294,11 @@ refused there as 300 would be. (Decision 108.2.) A \verb|list[u8]| is not a
 A compiled program stores a \verb|list[u8]| one byte to an item, as C
 stores \verb|uint8_t buf[64]|: a megabyte read from a file is a
 megabyte in memory. Nothing has to be asked for, and nothing in the
-program changes. Lists of the other sized types still take eight bytes
-an item. (Decision 36.2.)
+program changes. (Decision 36.2.) So does a list, a table or a fixed
+list of any other sized type but \verb|u64|, from 0.52: two bytes an
+item for \verb|i16| and \verb|u16|, four for \verb|i32|, \verb|u32|
+and \verb|f32|, one for \verb|i8|, where an \verb|int| takes eight.
+A table of 256 \verb|i16| is 512 bytes of flash. (Decision 113.)
 
 A \verb|u64| is the one sized type whose sums are not \verb|int|s,
 because half of its values would not fit in one. It has a section of
