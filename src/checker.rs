@@ -6708,7 +6708,7 @@ impl Checker {
                         (Some(first), item)
                     }
                 };
-                let walks = self.walk(iterable, &item, env);
+                let walks = self.walk(iterable, &iterable_type, &item, env);
                 let scope = Scope::child(env);
                 forget_assigned(body, &scope);
                 match (first, second) {
@@ -8981,7 +8981,7 @@ impl Checker {
                 }
                 let key = self.within();
                 let line = span.line_in_file();
-                self.lent.changes.entry(key).or_default().lets.entry(id).or_insert(Because { line, through: None });
+                self.lent.changes.entry(key).or_default().lets.entry(id).or_insert(Because { line, through: None, maybe: false });
                 return Some(id);
             } else if variable.top && !variable.mutable {
                 // A `let` at the top of the file, which every function
@@ -9019,7 +9019,7 @@ impl Checker {
                 return None;
             }
             let line = span.line_in_file();
-            self.lent.changes.entry(key).or_default().params.entry(index).or_insert(Because { line, through: None });
+            self.lent.changes.entry(key).or_default().params.entry(index).or_insert(Because { line, through: None, maybe: false });
         }
         if !variable.ty.is_owned() && !method && parameter.is_none() {
             let what = match &inside.kind {
@@ -9107,7 +9107,11 @@ impl Checker {
                 Some(LentRoot::Param(index, variable.id, name.clone()))
             }
             _ if variable.ty.is_owned() => Some(LentRoot::Owned(variable.id, name.clone())),
-            _ => None,
+            // Any other name only looks at what it reaches: a `for`'s,
+            // a comprehension's or a `case`'s name, a written function's
+            // parameter. A function that changes what it is given cannot
+            // be given it (114).
+            _ => Some(LentRoot::Look(variable.id, name.clone(), self.lent.loops.get(&variable.id).cloned())),
         }
     }
 
@@ -9263,7 +9267,7 @@ impl Checker {
             for key in &values {
                 if let Some(changes) = solved.get(key) {
                     for (id, because) in &changes.lets {
-                        lets.entry(*id).or_insert_with(|| Because { line: because.line, through: Some((name(key), 0)) });
+                        lets.entry(*id).or_insert_with(|| Because { line: because.line, through: Some((name(key), 0)), maybe: true });
                     }
                 }
             }
@@ -9290,16 +9294,16 @@ impl Checker {
                             for (index, because) in &changes.params {
                                 match call.given.get(index) {
                                     Some(LentRoot::Param(mine, _, _)) => {
-                                        found.params.entry(*mine).or_insert(Because { line: because.line, through: through.clone() });
+                                        found.params.entry(*mine).or_insert(Because { line: because.line, through: through.clone(), maybe: because.maybe });
                                     }
                                     Some(LentRoot::Let(id, _)) => {
-                                        found.lets.entry(*id).or_insert(Because { line: because.line, through: through.clone() });
+                                        found.lets.entry(*id).or_insert(Because { line: because.line, through: through.clone(), maybe: because.maybe });
                                     }
                                     _ => {}
                                 }
                             }
                             for (id, because) in &changes.lets {
-                                found.lets.entry(*id).or_insert(Because { line: because.line, through: through.clone() });
+                                found.lets.entry(*id).or_insert(Because { line: because.line, through: through.clone(), maybe: because.maybe });
                             }
                             if changes.unknown.is_some() && found.unknown.is_none() {
                                 found.unknown = Some(at);
@@ -9422,6 +9426,22 @@ impl Checker {
             if call.caller == WRITTEN_HERE {
                 return Some(format!("{what}, so a function written here cannot call it: whoever calls this one could not answer for it"));
             }
+            // A name that only looks cannot be given to it: only the
+            // owner of what it looks at could answer for the change.
+            if let LentRoot::Look(_, name, list) = root {
+                let mut message = format!(
+                    "only the owner can call {who}, which changes what it is given ({}): somebody else may have been \
+                     lent it. Here `{name}` only looks at it",
+                    because.place()
+                );
+                if let Some(list) = list {
+                    message.push_str(&format!(
+                        ". Walk the positions instead, and give the item where it is: `for i in range(len({list}))`, \
+                         then `{list}[i]`"
+                    ));
+                }
+                return Some(message);
+            }
             let Some(id) = root.id() else {
                 return Some(format!(
                     "{what}: `{}` belongs to the function around this one, which is only looked at from here",
@@ -9468,12 +9488,13 @@ impl Checker {
         for (id, (who, because)) in lets {
             let top = lent.lets.get(id).cloned().unwrap_or_default();
             // A call nobody can read may be any function used as a value.
-            let (verb, who) = match who.starts_with('`') {
-                true => ("changes", who.as_str()),
-                false => ("may change", "it"),
+            let what = match (who.starts_with('`'), because.maybe) {
+                (true, false) => format!("{who} changes what `{top}` owns ({})", because.place()),
+                // It calls a function nobody can read.
+                (true, true) => format!("{who} may change what `{top}` owns ({})", because.place()),
+                (false, _) => format!("the function called here may change what `{top}` owns ({})", because.place()),
             };
-            let what = format!("the function called here {verb} what `{top}` owns ({})", because.place());
-            let what = if verb == "changes" { format!("{who} changes what `{top}` owns ({})", because.place()) } else { what };
+            let who = if who.starts_with('`') { who.as_str() } else { "it" };
             if call.caller == WRITTEN_HERE {
                 return Some(format!("{what}, so a function written here cannot call it: whoever calls this one could not answer for it"));
             }
@@ -10685,8 +10706,14 @@ impl Checker {
     /// list is reached through must leave the items where they are until
     /// the loop is over: this notes it. Returns what to hand
     /// `walked.truncate` when the loop is.
-    fn walk(&mut self, iterable: &Expr, item: &Ty, env: &Env) -> usize {
+    fn walk(&mut self, iterable: &Expr, iterable_type: &Ty, item: &Ty, env: &Env) -> usize {
         let before = self.owned.walked.len();
+        // The list a `for` name walks, for a message that says how to
+        // give one of its items to a function that changes it (114).
+        self.lent.walking = match (item.is_look(), iterable_type.clone().looked_at()) {
+            (true, Ty::List(_)) => Some(crate::printer::expr(iterable)),
+            _ => None,
+        };
         if let (true, Some(name)) = (item.is_look(), root(iterable)) {
             let in_method = name == "self" && self.frame().takes_self.is_some();
             // A parameter's too: a function may change what that owns,
@@ -10694,7 +10721,8 @@ impl Checker {
             if let Some(variable) =
                 env.get(name).filter(|variable| variable.ty.is_owned() || in_method || self.lent.params.contains_key(&variable.id))
             {
-                let looking = match variable.ty.clone().looked_at() {
+                // What is walked, which may be a field of the root.
+                let looking = match iterable_type.clone().looked_at() {
                     Ty::Dict(..) => Looking::DictLoop,
                     _ => Looking::Loop,
                 };
@@ -10741,8 +10769,12 @@ impl Checker {
         self.task_declares(variable, &item, span);
         scope.declare(variable, item, false);
         self.placed(scope, variable, span);
+        let walking = self.lent.walking.take();
         if let (true, Some(variable)) = (looks, scope.get_here(variable)) {
             self.owned.items.insert(variable.id);
+            if let Some(list) = walking {
+                self.lent.loops.insert(variable.id, list);
+            }
         }
     }
 
@@ -11811,7 +11843,7 @@ impl Checker {
             ExprKind::ListComp { element, variable, iterable, condition } => {
                 let iterable_type = self.look(iterable, env);
                 let item = self.item_type(&iterable_type, iterable.span);
-                let walks = self.walk(iterable, &item, env);
+                let walks = self.walk(iterable, &iterable_type, &item, env);
                 let scope = Scope::child(env);
                 self.loop_variable(&scope, variable, item, span);
                 // The element is worked out once for every item: a loop.
@@ -17442,18 +17474,27 @@ struct Lent {
     /// The names of the parameters, by function and by variable.
     param_names: HashMap<usize, Vec<String>>,
     variables: HashMap<usize, String>,
+    /// The list each `for` name over a list walks, as written: its
+    /// variable, and the text. `walking` holds the text from the walk
+    /// until the name is declared.
+    loops: HashMap<usize, String>,
+    walking: Option<String>,
 }
 
 impl LentRoot {
     fn id(&self) -> Option<usize> {
         match self {
-            LentRoot::Owned(id, _) | LentRoot::Param(_, id, _) | LentRoot::Let(id, _) => Some(*id),
+            LentRoot::Owned(id, _) | LentRoot::Param(_, id, _) | LentRoot::Let(id, _) | LentRoot::Look(id, _, _) => Some(*id),
             LentRoot::Captured(_) => None,
         }
     }
     fn name(&self) -> &str {
         match self {
-            LentRoot::Owned(_, name) | LentRoot::Param(_, _, name) | LentRoot::Let(_, name) | LentRoot::Captured(name) => name,
+            LentRoot::Owned(_, name)
+            | LentRoot::Param(_, _, name)
+            | LentRoot::Let(_, name)
+            | LentRoot::Captured(name)
+            | LentRoot::Look(_, name, _) => name,
         }
     }
 }
@@ -17478,6 +17519,8 @@ const WRITTEN_HERE: usize = usize::MAX;
 struct Because {
     line: usize,
     through: Option<(String, usize)>,
+    /// Through a call nobody can read: the change may happen.
+    maybe: bool,
 }
 
 impl Because {
@@ -17502,6 +17545,10 @@ enum LentRoot {
     Let(usize, String),
     /// A name of the function around a written function.
     Captured(String),
+    /// A name that only looks: a `for`'s, a comprehension's or a `case`'s
+    /// name, a written function's parameter, a `let` that looks. With the
+    /// list a `for` over a list walks, for the message.
+    Look(usize, String, Option<String>),
 }
 
 /// Who is called.
@@ -23812,6 +23859,18 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction f() {\n    top.slots = [Slot(7)]\n}\nfunction run(xs: list[int]) {\n    let g = function(n: int) -> int {\n        f()\n        return n\n    }\n    print(xs.map(g))\n}\nrun([1])\n"), vec!["`f` changes what `top` owns (line 13), so a function written here cannot call it: whoever calls this one could not answer for it"]);
         assert_eq!(refused("let top = Box([Slot(1)], none)\nfunction f() {\n    top.slots = [Slot(7)]\n}\nfunction g(p: Box) {\n    for s in p.slots {\n        f()\n        print(s.n)\n    }\n}\ng(top)\n"), vec!["`f` changes what `top` owns (line 13), and `p`, which this function is looking into here, may be that very `top`. Do the other thing on a line of its own first", "`g` changes what `top` owns (line 13, through `f` on line 17), and this call is given something `top` owns. Work it out on a line of its own first"]);
         assert_eq!(refused("function g(p: Box) {\n    for s in p.slots {\n        p.slots = [Slot(7)]\n        print(s.n)\n    }\n}\nlet b = Box([Slot(1)], none)\ng(b)\n"), vec!["the `for` on line 12 is walking a list that `p` owns, and is still looking at its items. Nothing can replace what `slots` holds until the loop is over"]);
+        // A name that only looks cannot be given to a function that changes
+        // what it is given: a `for`'s, a `case`'s or a comprehension's name,
+        // a written function's parameter. Walking the positions can (g30).
+        const LOOKS: &str = "class Slot {\n    n: int\n}\nclass Box {\n    slots: list[Slot]\n}\nfunction ch(b: Box) -> int {\n    b.slots = [Slot(9)]\n    return 1\n}\nfunction w_slot(s: Slot) -> int {\n    return s.n\n}\nfunction hold(s: Slot, b: Box) {\n    ch(b)\n    print(s.n)\n}\nfunction seen(s: Slot, n: int) -> int {\n    return s.n + n\n}\n";
+        assert_eq!(one_owner(&(LOOKS.to_string() + "let boxes = [Box([Slot(1), Slot(2)])]\nfor b in boxes {\n    for s in b.slots {\n        ch(b)\n        print(w_slot(s))\n    }\n}\n")), vec!["only the owner can call `ch`, which changes what it is given (line 8): somebody else may have been lent it. Here `b` only looks at it. Walk the positions instead, and give the item where it is: `for i in range(len(boxes))`, then `boxes[i]`"]);
+        assert_eq!(one_owner(&(LOOKS.to_string() + "function f(boxes: list[Box]) {\n    for b in boxes {\n        for s in b.slots {\n            ch(b)\n            print(w_slot(s))\n        }\n    }\n}\nf([Box([Slot(1), Slot(2)])])\n")), vec!["only the owner can call `ch`, which changes what it is given (line 8): somebody else may have been lent it. Here `b` only looks at it. Walk the positions instead, and give the item where it is: `for i in range(len(boxes))`, then `boxes[i]`"]);
+        assert_eq!(one_owner(&(LOOKS.to_string() + "let boxes = [Box([Slot(1), Slot(2)])]\nfor b in boxes {\n    hold(b.slots[1], b)\n}\n")), vec!["only the owner can call `hold`, which changes what it is given (line 8, through `ch` on line 15): somebody else may have been lent it. Here `b` only looks at it. Walk the positions instead, and give the item where it is: `for i in range(len(boxes))`, then `boxes[i]`"]);
+        assert_eq!(one_owner(&(LOOKS.to_string() + "let racks: dict[str, Box] = [\"a\": Box([Slot(1)])]\nfor key, b in racks {\n    for s in b.slots {\n        ch(b)\n        print(s.n)\n    }\n}\n")), vec!["only the owner can call `ch`, which changes what it is given (line 8): somebody else may have been lent it. Here `b` only looks at it"]);
+        assert_eq!(one_owner(&(LOOKS.to_string() + "enum Holder {\n    One(b: Box)\n    Empty\n}\nlet h = Holder.One(Box([Slot(1)]))\nmatch h {\n    case One(b) {\n        for s in b.slots {\n            ch(b)\n            print(s.n)\n        }\n    }\n    case Empty {\n    }\n}\n")), vec!["only the owner can call `ch`, which changes what it is given (line 8): somebody else may have been lent it. Here `b` only looks at it"]);
+        assert_eq!(one_owner(&(LOOKS.to_string() + "let boxes = [Box([Slot(1), Slot(2)])]\nprint([seen(b.slots[1], ch(b)) for b in boxes])\n")), vec!["only the owner can call `ch`, which changes what it is given (line 8): somebody else may have been lent it. Here `b` only looks at it. Walk the positions instead, and give the item where it is: `for i in range(len(boxes))`, then `boxes[i]`"]);
+        assert_eq!(one_owner(&(LOOKS.to_string() + "let boxes = [Box([Slot(1), Slot(2)])]\nfor s in boxes[0].slots {\n    print(boxes.map(function(b: Box) -> int { return ch(b) }))\n    print(s.n)\n}\n")), vec!["`ch` changes what `b` owns (line 8), so a function written here cannot call it: whoever calls this one could not answer for it"]);
+        one_owner_ok(&(LOOKS.to_string() + "let boxes = [Box([Slot(1), Slot(2)])]\nfor i in range(len(boxes)) {\n    ch(boxes[i])\n}\nprint(boxes[0].slots[0].n)\n"));
     }
 
     #[test]

@@ -190,8 +190,13 @@ class Queue {
 `queue.next()` is held to these rules exactly as `queue.tasks.pop()`
 would be, and so is a function that calls it ([`audit.md`](audit.md)).
 
-Three things are still refused, because no call could answer for them:
+Four things are still refused, because no call could answer for them:
 
+- **A name that only looks, given to such a function**: a `for`'s
+  name, a comprehension's, a `case`'s, a written function's parameter.
+  `for b in boxes { ch(b) }` is refused, since only the owner of `boxes`
+  can answer for what `ch` frees; `for i in range(len(boxes)) {
+  ch(boxes[i]) }` builds.
 - **A function that changes what its parameter owns, given as a value**
   (`let keep = last`): whoever calls the value could not say what it
   was lent.

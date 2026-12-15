@@ -29360,6 +29360,19 @@ types.
 
 ### 114.5 What stays refused
 
+- **A name that only looks, given to a function that changes what it
+  is given**: a `for`'s name (`for b`, `for i, b`, a dict's `key,
+  value`), a comprehension's, a `case`'s, a written function's
+  parameter, a `let` that looks. The function would free what the name
+  looks at, and the loop or the `case` around it is still looking: the
+  owner of it is somewhere else, and only the owner can answer for the
+  change. The judge names the roots that are safe (a value the caller
+  owns, its own `let` or `var` or `take` parameter, a value made in the
+  call, `self`, its own parameter, a `let` at the top of the file by
+  name) and refuses every other, in the words a change written out there
+  has: "Here `b` only looks at it". For a `for` over a list the message
+  gives the way out: `for i in range(len(boxes))`, then `ch(boxes[i])`,
+  where no walk is alive.
 - **A function that changes what its parameter owns, used as a value**
   (`let keep = fill`, a task's function): whoever calls the value could
   not say what it was lent. A function that changes only `let`s at the
@@ -29403,7 +29416,10 @@ a call in a loop walking what it changes, through a parameter, through
 a `let` by name, through a function that calls it (a recursion of two
 functions), in a `case`, with a second argument looking in, as a value,
 from a written function, through a function value, the two ways in,
-and an old walk and prune of a tree. Each taken one prints in C, with
+and an old walk and prune of a tree; and seven calls given a name that
+only looks (a `for`'s over a list and over a dict, a comprehension's, a
+`case`'s, a written function's parameter), with the walk by position
+that builds. Each taken one prints in C, with
 no collector and `--memory` (no block left), `--owned` and LLVM what
 `zeno run` prints. The nine tests that said a lent value could not be
 changed now say that it can, and where a call is still refused.
@@ -29411,6 +29427,8 @@ changed now say that it can, and where a call is still refused.
 ### 114.10 Rows kept
 
 - A function that changes what its parameter owns, used as a value.
+- A loop's own item given to a function that changes it, when the loop
+  is not walking anything that item holds.
 - A top-of-file `var` reached from a function, with no collector.
 - A `let` that looks (`let job = state.current`).
 - A call that changes a value after a look on the same line whose
