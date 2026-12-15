@@ -1,0 +1,36 @@
+# The list of jobs, step by step.
+import worklist
+
+test "a job is taken out, worked through and done" {
+    let work = worklist.empty()
+    worklist.add(work, "charge", [1, 2])
+    assert worklist.step(work) == 1
+    assert len(work.waiting) == 0 and work.current is not none
+    assert worklist.step(work) == 2
+    assert work.current is none and work.done == ["charge"]
+    assert worklist.step(work) == -1 and worklist.idle(work)
+}
+
+test "a job whose step fails goes back to the end, twice at most" {
+    let work = worklist.empty()
+    worklist.add(work, "test", [-5])
+    worklist.add(work, "rest", [0])
+    assert worklist.step(work) == -5
+    assert len(work.waiting) == 2 and work.waiting[1].tries == 1
+    assert worklist.step(work) == 0
+    assert worklist.step(work) == -5
+    assert worklist.step(work) == -5
+    assert work.failed == ["test"] and work.done == ["rest"]
+    assert worklist.idle(work)
+}
+
+test "a job that ends is not looked at again" {
+    let work = worklist.empty()
+    worklist.add(work, "one", [7])
+    worklist.add(work, "two", [8])
+    # Each call on a line of its own: a call that changes `work` may not
+    # come after a look at it on the same line.
+    assert worklist.step(work) == 7
+    assert worklist.step(work) == 8
+    assert work.done == ["one", "two"]
+}

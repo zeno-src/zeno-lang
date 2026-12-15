@@ -409,7 +409,9 @@ breaking any program that works now.
   been lent the old value at that moment. Only the owner of the object
   may write `packet.data = [...]`. A method may do it for its own object
   (`self.data = [...]`), and then only the owner of the object may call
-  that method ([`audit.md`](audit.md)).
+  that method ([`audit.md`](audit.md)). With no collector a function may
+  do it to what it was lent, and each call is held where it is to what
+  the change would be held to there ([`one-owner.md`](one-owner.md)).
 - **A shared list becoming an owned one.** Only a list that was just
   made can start life owned: one written out (`[1, 2]`), a
   comprehension, or what `split`, `map`, `filter` or `+` gives. Only

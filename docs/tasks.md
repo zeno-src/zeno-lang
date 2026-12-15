@@ -53,6 +53,13 @@ that put and the task that gets both reach it there. A task that
 polls a queue takes its items up to one period late; that is the price
 of this form.
 
+A task's function may change what a `let` at the top of the file holds,
+itself or through the functions it calls: take a job out of a list,
+finish it, put one back ([`examples/worklist/`](../examples/worklist/),
+[`worklist.md`](worklist.md)). With no collector each call of such a
+function is held where it is written, as the change would be there: not
+inside a loop that walks that `let` ([`one-owner.md`](one-owner.md)).
+
 ## A task that waits: `task function` (0.12.0)
 
 A job that is a sequence in time (on, wait, off, wait; or read, wait

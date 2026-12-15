@@ -29256,3 +29256,166 @@ C build. The trial's programs on the board.
 - `u16.read` and the other sized numbers' own.
 - A list that holds a NaN compared with itself: `false` in `zeno run`,
   the VM, C and LLVM, `true` in the 13 targets, since before 0.52.
+
+### 113.11 A number below 0 written out is that number in Rust
+
+`zeno build --target rust` wrote each `-804` of a list written out as
+the runtime's `neg` of 804, with a `?` after it, as it writes every
+step that can fail. A `vec![...]` of 256 items, half of them below 0,
+took rustc minutes to build (each `?` must drop every item made before
+it), and `tools/targets.py` stopped examples/wave there. A list of more
+than 1,000 numbers already went as text. Now the negation of a whole
+number written out, above 0, is written as the number itself
+(`V::Int(-804)`): the runtime's `neg` fails only on the least `int`,
+which no number written out above 0 is. What the program prints does
+not change; nothing else does in any other target.
+
+## 114. A function changes what it was lent
+
+Part AQ, planned in `plan-give.md` (2026-12-15), version 0.53.0. With
+no collector a function that was lent a list or an object, as a
+parameter or as a `let` at the top of the file that it names, could
+set its numbers and texts, append to its lists, and change a list of
+numbers where it was, and nothing else: only the owner gave an owned
+field a new value or took an item out (5.15e), and a method that did so
+for its own object could be called by the owner alone (5.19k). Firmware
+keeps its state in a `let` at the top of the file and does its work in
+functions and tasks, so the plainest such program, a list of jobs
+worked through by `tasks.every` (take the next job, finish it, put one
+back), could not be built for a board. It ran in `zeno run`, and a
+`zeno build --no-collector` refused it three times. No word is added
+and no flag: a program that was refused is taken, and nothing that
+built changes.
+
+### 114.1 The call answers for the function
+
+A function may now do to what it was lent what the owner may do:
+`p.slots = [...]`, `p.cur = none`, `p.xs.pop()`, `pop(i)`, `clear()`,
+`cut`, `p.xs[i] = Obj(..)`, a dict's value replaced or taken out,
+`take p.f`, a call of a method that takes from its `self`, and a call
+of a function that does any of these. What counts is exactly what
+`takes_out_then` held to the owner's rule before: an append, a number
+or a text, a list of numbers changed where it is stay as they were,
+and need no note. Each call of such a function is then held, where it
+is written, to what the change would be held to there: not inside a
+`for` or a `case` that is walking what the argument is part of, not on
+a line that has already looked at it, and not with another argument
+(or the object a method is called on) rooted at the same name. A
+caller that passes on its own parameter is noted in turn, and its
+callers answer for it.
+
+The rule is 5.19k's, carried through the call: a method that takes out
+what its object owns has been held this way since 0.8, and `taken_through`
+already found it through other methods and through an interface.
+
+### 114.2 Noted during the pass, solved after it
+
+The checker reads a function once, in order, and may meet a call
+before the function it calls (a call of itself, two functions that call
+each other, a function further down). So it does not judge a call when
+it meets it. During its pass it notes, for each function: the
+parameters it changes itself and the `let`s at the top of the file it
+changes by name, each with its line; and for each call, the function
+called, which of its arguments is rooted at which of the caller's own
+values, parameters or `let`s, and the looks alive there (the loops and
+`case`s walking, the names looked at earlier on the line). After the
+last round of the pass a fixed point over the calls works out what each
+function changes through the functions it calls, and then each call
+and each function used as a value is judged. A function is never taken
+to change everything until it is known not to: an old recursive walk
+of a tree that only looks stays taken.
+
+The message names the line of the change, and the function it is in
+when that is not the one called: "`a` changes what `b` owns (line 18,
+through `b2` on line 13), and the `for` on line 21 is walking a list
+that `b` owns. Nothing can call `a` until the loop is over."
+
+### 114.3 Two ways in to one object
+
+A function may be lent, as a parameter, the very `let` at the top of
+the file that it also names. In `function g(p: Box) { for s in
+top.slots { fill(p) } }`, `g(top)` would free `top.slots` under the
+loop. So while a loop, a `case` or the line is looking into any `let`
+at the top of the file, a change through a parameter, written there or
+made by a call, is refused; and a call that changes a `let` at the top
+of the file while the function looks into a parameter is refused for
+the same reason the other way round. A call that changes a parameter
+may not be given another argument rooted at a `let` at the top of the
+file that it changes either.
+
+### 114.4 Calls nobody can read
+
+A call of a function value (a parameter of a function type, a kept
+function) cannot be read: the checker does not know which function it
+is. It counts as changing every `let` at the top of the file that any
+function used as a value changes, itself worked out in the same fixed
+point. So does `map`, `filter`, `reduce` or `sort` given anything but a
+function by its name (given a name, it is a call of that function), and,
+with `import bench`, a call of a bus or a port that the bench answers
+with a function of the program (`bench.serial_function`): the runtime
+calls it from inside the built-in. A call through an interface counts
+as a call of every class's method behind it, as `taken_through` does
+for `self`, and a call of a generic as a call of the copy made for its
+types.
+
+### 114.5 What stays refused
+
+- **A function that changes what its parameter owns, used as a value**
+  (`let keep = fill`, a task's function): whoever calls the value could
+  not say what it was lent. A function that changes only `let`s at the
+  top of the file may be a value, as a task's function is.
+- **A function written where a value goes that calls one that changes
+  anything** it was not given: whoever calls it could not answer for it.
+  Such functions keep the rules they had.
+- **A name of the function around a written function**, a top-of-file
+  `var`, a `take` parameter: as before.
+
+### 114.6 C and LLVM
+
+Nothing new: a change through a parameter is the same C as the owner's,
+the old value freed where it is replaced. 105.2 (a loop walks its list
+where it lies when nothing in its body can change it) asks whether the
+body can change the list at all, and not whose it is, so a loop over a
+list a function was lent walks a copy as soon as its body calls a
+function of the program.
+
+### 114.7 With a collector nothing changes
+
+With a collector a list or an object is shared, and none of this was
+ever asked. An `owned` value with a collector keeps the owner's rule of
+5.19k: the solve is made only where every value has one owner.
+
+### 114.8 The example
+
+`examples/worklist/` keeps a charger's jobs in a `let` at the top of the
+file and works through them from a task, through the functions of a
+module that were lent the list: take the next job out, finish it, put
+it back at the end when a step failed. It prints the same in `zeno
+run`, the VM, C and LLVM with and without a collector, `--minimal`,
+`--firmware`, and on QEMU's LM3S6965 board, where `tools/board.py`
+holds it; its tests pass with no collector and `--memory`, with no block
+left.
+
+### 114.9 How it was tried
+
+Fourteen refused shapes and seven taken ones are a test of the checker:
+a call in a loop walking what it changes, through a parameter, through
+a `let` by name, through a function that calls it (a recursion of two
+functions), in a `case`, with a second argument looking in, as a value,
+from a written function, through a function value, the two ways in,
+and an old walk and prune of a tree. Each taken one prints in C, with
+no collector and `--memory` (no block left), `--owned` and LLVM what
+`zeno run` prints. The nine tests that said a lent value could not be
+changed now say that it can, and where a call is still refused.
+
+### 114.10 Rows kept
+
+- A function that changes what its parameter owns, used as a value.
+- A top-of-file `var` reached from a function, with no collector.
+- A `let` that looks (`let job = state.current`).
+- A call that changes a value after a look on the same line whose
+  value was a number (`step(w) == 7 and step(w) == 8`): the look is
+  over, but the rule does not tell.
+- A `for` over a lent list of plain numbers walks a copy whenever its
+  body calls a function of the program; the same solve, with "changes a
+  list of this type", would let it walk the list where it lies.

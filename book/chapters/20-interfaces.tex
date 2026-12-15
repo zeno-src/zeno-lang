@@ -363,12 +363,13 @@ drain(Stack([Task("wash"), Task("dry")]))
 \end{zeno}
 
 A call through the interface is then held to the same rule as a call
-on the object: only the owner may make it. \verb|drain| takes the
-pile, so it is the owner. A function that was only lent the pile may
-not take anything out of it, since whoever lent it may still be using
-what is inside:
+on the object. \verb|drain| takes the pile, so it is the owner. A
+function that was only lent the pile may take out of it too, and then
+whoever calls that function answers for it: the call is held where it
+is written, as \verb|take_last| would be there. Not inside a loop that
+is still looking at the piles, for one:
 
-\begin{zeno}[file=pile.zeno, dir=owners, lines=28-30, cmd=zeno build --no-collector {file}, fails=yes]
+\begin{zeno}[file=pile.zeno, dir=owners, lines=28-36, cmd=zeno build --no-collector {file}, fails=yes]
 class Task {
     name: str
 }
@@ -401,14 +402,19 @@ function peek(pile: Pile) -> str {
 }
 
 drain(Stack([Task("wash"), Task("dry")]))
+let piles: list[Pile] = [Stack([Task("iron")])]
+for one in piles {
+    print(peek(piles[0]))
+}
 \end{zeno}
 
 Nothing is written on the interface's function to say so. It takes out
 if the function of any class that is the interface does, and the
 checker reads the whole program to find out. So one class that takes
-out makes every call of \verb|take_last| through a \verb|Pile| a call
-for the owner, even for a pile whose class takes nothing: the caller
-cannot know which class it has. (Decision 58.21.)
+out makes every call of \verb|take_last| through a \verb|Pile|, and
+of \verb|peek|, a call that takes out, even for a pile whose class
+takes nothing: the caller cannot know which class it has. (Decisions
+58.21 and 114.)
 
 \paragraph{An owned interface} is to an interface what an
 \verb|owned class| is to a class: each object that is one has one

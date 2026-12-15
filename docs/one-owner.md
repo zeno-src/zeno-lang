@@ -152,19 +152,33 @@ anyone were still looking at that item, they would be looking at freed
 memory. Three small rules make sure nobody is. Each can be checked by
 reading one function, with no lifetimes to write.
 
-**1. Only the owner.** A parameter that looks cannot pop.
+**1. The owner, or a function it lent the list to.** A function may
+take an item out of a list it was given, or of a `let` at the top of the
+file, and give a field it can reach a new value:
 
 ```zeno
 function last(tasks: list[Task]) -> Task { return tasks.pop() }
 ```
 
+Whoever calls it answers for that. `last(tasks)` is held to rules 2
+and 3 where the call is written, exactly as `tasks.pop()` would be
+there. The checker notes what each function changes, through its
+parameters and through the `let`s at the top of the file, follows every
+call a function makes, a call of itself too, and then looks at each call
+of the program. A call inside a loop that walks `tasks` is refused, and
+the message says where the change is:
+
 ```
-error: only the owner can take an item out of this list: somebody else
-may have been lent it. Here `tasks` only looks at it
+error: `last` changes what `tasks` owns (line 4), and the `for` on line 6
+is walking a list that `tasks` owns. Nothing can call `last` until the
+loop is over
 ```
 
-A method is the exception, for what its own object holds. A queue has
-to be able to hand out its own items:
+When the change is in a function that `last` calls, the message names
+both lines: "(line 18, through `close` on line 40)".
+
+A method is the same, for what its own object holds. A queue hands out
+its own items:
 
 ```zeno
 class Queue {
@@ -173,11 +187,27 @@ class Queue {
 }
 ```
 
-The rule does not go away. It moves to whoever calls the method:
-`queue.next()` is held to these three rules exactly as
-`queue.tasks.pop()` would be, so only the owner of the queue may call
-it, and not inside a loop that walks the queue
-([`audit.md`](audit.md)).
+`queue.next()` is held to these rules exactly as `queue.tasks.pop()`
+would be, and so is a function that calls it ([`audit.md`](audit.md)).
+
+Three things are still refused, because no call could answer for them:
+
+- **A function that changes what its parameter owns, given as a value**
+  (`let keep = last`): whoever calls the value could not say what it
+  was lent.
+- **A function written where a value goes that calls one that changes a
+  `let` at the top of the file**: whoever calls it could not answer for
+  that either.
+- **A parameter that may be the very `let` the function is looking
+  into.** In `function g(p: Box) { for s in top.slots { fill(p) } }`,
+  `g(top)` would free `top.slots` under the loop, so the call `fill(p)`
+  is refused there, and so is a call `g(top)` of a function that changes
+  `top` while it walks `p`.
+
+A function given as a value that changes a `let` at the top of the file
+(as a task's function does) may be called anywhere nothing is looking
+into that `let`. Where something is, a call of a function value is
+refused, because the checker cannot tell which function it is.
 
 **2. Not while a loop is walking the list.** The loop is looking at an
 item on every trip.

@@ -160,7 +160,9 @@ turned over and a piece missing, with the CRC-32 of 4,096 bytes below
 whose checks are all there as traps, 6,000 and 60,000). The wave
 (examples/wave/) prints its sums as `zeno run` does, its two buffers of
 512 i16 take below 2,304 bytes of the pool, and its table of 256 i16 is
-512 bytes of flash. A loop over a list of
+512 bytes of flash. The work list (examples/worklist/) prints what `zeno
+run` prints, its task working through jobs by functions that were lent
+them. A loop over a list of
 12,000 bytes walks it where it lies, in a pool of 32,768. These run
 under QEMU's `-icount shift=N,sleep=off`, where the clock is the count
 of instructions run: what they measure is the same on every computer.
@@ -1449,6 +1451,31 @@ def wave_check(scratch):
     tables = [line.split() for line in symbols.splitlines() if re.search(r" zeno_data_\d+$", line)]
     if [int(size, 16) for _, size, _, _ in tables] != [512]:
         return "its one table of 256 i16 should be data of 512 bytes; the program's data are:\n" + "\n".join(map(" ".join, tables))
+    return None
+
+
+WORKLIST = targets.REPO / "examples" / "worklist"
+
+# What examples/worklist prints (decision 114), the same as `zeno run`.
+WORKLIST_SAID = """a step failed: -7
+a step failed: -7
+a step failed: -7
+9 steps; done ["charge", "rest", "top up"]; failed ["cell test"]
+"""
+
+
+def worklist_check(scratch):
+    """examples/worklist on lm3s6965evb: None, or what is wrong. Held: it
+    prints what `zeno run` prints, its task working through a list of jobs
+    at the top of the file by functions that were lent it."""
+    program = targets.Program("examples/worklist", WORKLIST, "main.zeno")
+    binary, said = built(program, scratch / "worklist", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    ran = subprocess.run(["qemu-system-arm", "-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel", str(binary)],
+                         capture_output=True, text=True, timeout=300)
+    if ran.returncode != 0 or ran.stdout != WORKLIST_SAID:
+        return f"it ended with {ran.returncode} and printed\n{ran.stdout}--- and not\n{WORKLIST_SAID}"
     return None
 
 
@@ -3014,6 +3041,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the wave of examples/wave\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/worklist"):
+        why = worklist_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the work list: examples/worklist prints what `zeno run` prints, its task working through "
+                  "a list of jobs by functions that were lent it")
+        else:
+            failed_any = True
+            print("\n  FAILED the work list of examples/worklist\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/image"):
         why = image_check(scratch)
         if why is None:

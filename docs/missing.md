@@ -176,7 +176,7 @@ class Range[T is Ordered] {
 | ~~A library written in Zeno~~ (6.10) | **Done** (chapter 33). A module that comes with Zeno may have a part that is a `.zeno` file kept inside the `zeno` program, joined in only when a program names something from it |
 | ~~`hypot`, `sinh`, `cosh`, `tanh`, `gcd`, `clamp`~~ (6.21) | **Done**, as the first functions written in Zeno |
 | ~~Random numbers~~ (6.21) | **Done**: the module `random`. What is left is a seed from the machine, which waits for the time of day |
-| **The methods of text and lists in Zeno** (6.10) | Leave. They are called as `xs.insert(...)` and take items out of a list they were lent, which a function written in Zeno may not |
+| **The methods of text and lists in Zeno** (6.10) | Leave. They are called as `xs.insert(...)` and take items out of a list they were lent, which a function written in Zeno may do since 0.53 only with no collector (chapter 114) |
 | ~~`program.exit(code)` and the environment~~ (6.19) | **Done** (chapter 34): `program.exit` and `program.environment`, in every engine and target |
 | ~~Writing to the error stream~~ | **Done**: `program.warn(text)` (34.3) |
 | ~~**A file read in pieces**~~ (6.12, 6.20) | **Done** in 0.8.0 (59.6): `files.read_from`, `files.write_to`, `files.append_to`, closed when the owner ends ([`files-in-pieces.md`](files-in-pieces.md)) |
@@ -234,6 +234,7 @@ is the table in [`compiler.md`](compiler.md).
 | ~~A few moves of an owned value (5.8i, 5.15e, 5.17d), and `raise e` (5.9d)~~ | **Done**, or kept by design: a function that is kept takes what it uses (5.17d, [`kept-functions.md`](kept-functions.md)); `take slot.task` moves out of a field (5.8i, [`take.md`](take.md)); `raise e` builds. Taking an item out of a list while a `for` walks it stays refused by design (5.15e): the loop is still looking at the items |
 | ~~The pool's size on the compiler's line (5.9j); spare blocks not filled with a pattern (5.9k)~~ | **Done** in 0.8.0: `zeno build --pool 4096`, and with `--memory` a block given back is checked ([`pool-size.md`](pool-size.md)) |
 | ~~A function of an interface with a default; an owned class as an interface (10.5, 10.10)~~ | **Done** in 0.8.0: a plain value that each class writes the same, a function that takes out standing for one of an interface, and `owned interface` ([`interfaces.md`](interfaces.md), 58.20 to 58.22) |
+| ~~A function that takes an item out of a list it was lent, or gives a field of it a new value, with no collector (5.19k)~~ | **Done** in 0.53 (chapter 114): through a parameter or a `let` at the top of the file; each call is held where it is to what the change would be held to there ([`one-owner.md`](one-owner.md#only-the-owner-takes-an-item-out), [`worklist.md`](worklist.md)). Left: such a function given as a value, when it changes what its parameter owns |
 | A function of an interface with a type of its own (10.5) | With generic interfaces |
 | A board's built-in as a value (`let open = spi`, then `open(0, 1 MHz)`) in every build but `zeno run` | Leave until a program asks: the bus is opened by name in every example, and the message says `zeno run` takes it |
 

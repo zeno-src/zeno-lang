@@ -1,0 +1,83 @@
+# A list of jobs, worked through one step at a time. Each function here is
+# lent the `Work` it changes: it takes a job out of the waiting list, ends
+# the one being done, or puts it back. Whoever calls one answers for what
+# it changes (docs/worklist.md).
+
+class Job {
+    name: str
+    steps: list[int]
+    at: int
+    tries: int
+}
+
+class Work {
+    current: Job or none
+    waiting: list[Job]
+    done: list[str]
+    failed: list[str]
+}
+
+# A list with nothing to do.
+function empty() -> Work {
+    return Work(none, [], [], [])
+}
+
+# A job at the end of the waiting list.
+function add(work: Work, name: str, steps: take list[int]) {
+    work.waiting.append(Job(name, steps, 0, 0))
+}
+
+# Whether nothing is being done and nothing waits.
+function idle(work: Work) -> bool {
+    return work.current is none and len(work.waiting) == 0
+}
+
+# The first waiting job becomes the one being done.
+function take_next(work: Work) {
+    if work.current is none and len(work.waiting) > 0 {
+        let job = work.waiting.pop(0)
+        work.current = job
+    }
+}
+
+# The job being done ends: it is done, or, when a step failed, it goes to
+# the end of the waiting list to be tried again, twice at most.
+function finish(work: Work, ok: bool) {
+    let job = take work.current
+    if job is none {
+        return
+    }
+    if ok {
+        work.done.append(job.name)
+    } else if job.tries < 2 {
+        job.tries += 1
+        job.at = 0
+        work.waiting.append(job)
+    } else {
+        work.failed.append(job.name)
+    }
+}
+
+# One step of the job being done, taking the next one first when there is
+# none: what the step was, or -1 when nothing is waiting. A step below 0
+# fails the job.
+function step(work: Work) -> int {
+    take_next(work)
+    var value = -1
+    var ended = false
+    var ok = true
+    match work.current {
+        case none {
+        }
+        case job {
+            value = job.steps[job.at]
+            job.at += 1
+            ok = value >= 0
+            ended = not ok or job.at >= len(job.steps)
+        }
+    }
+    if ended {
+        finish(work, ok)
+    }
+    return value
+}

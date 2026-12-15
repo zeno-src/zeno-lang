@@ -1,0 +1,34 @@
+# A charger's list of jobs, worked through by a task (docs/worklist.md).
+#
+#     zeno run examples/worklist/main.zeno
+#     zeno test examples/worklist
+#     zeno build --board boards/lm3s6965evb examples/worklist/main.zeno
+#
+# The list is a `let` at the top of the file. The task's function reaches
+# it there, and the functions of worklist.zeno are lent it: each changes
+# what it holds, and nothing is looking into it when they are called.
+import tasks
+import worklist
+
+let charger = worklist.empty()
+var steps = 0
+
+function tick() {
+    let value = worklist.step(charger)
+    if value >= 0 {
+        steps += 1
+    } else if value < -1 {
+        print(f"a step failed: {value}")
+    }
+    if worklist.idle(charger) {
+        tasks.stop()
+    }
+}
+
+worklist.add(charger, "charge", [10, 20, 30])
+worklist.add(charger, "cell test", [5, -7, 5])
+worklist.add(charger, "rest", [0])
+worklist.add(charger, "top up", [40, 50])
+tasks.every(1 ms, tick)
+tasks.run()
+print(f"{steps} steps; done {charger.done}; failed {charger.failed}")

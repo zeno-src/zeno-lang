@@ -1,0 +1,3 @@
+# A list of jobs a charger works through, one step at a time, each job
+# taken out of the list, finished, and put back when a step failed.
+package worklist
