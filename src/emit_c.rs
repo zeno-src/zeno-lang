@@ -12404,6 +12404,14 @@ pub(crate) mod tests {
     /// change it (105.2): one function for each rule, both ways.
     pub(crate) const WALKS: &str = "class Counter {\n    n: int = 0\n\n    function bump(self) {\n        self.n += 1\n    }\n}\n\nfunction helper(x: int) -> int {\n    return x + 1\n}\n\nfunction reads(data: list[u8]) -> int {\n    var total = 0\n    for b in data {\n        total += len(data) + int(data[0]) + b\n    }\n    return total\n}\n\nfunction renames(data: list[u8]) -> int {\n    var list = data.slice(0, len(data))\n    var total = 0\n    for b in list {\n        list = [9]\n        total += b\n    }\n    return total\n}\n\nfunction calls(data: list[u8]) -> int {\n    var total = 0\n    for b in data {\n        total += helper(b)\n    }\n    return total\n}\n\nfunction methods(data: list[u8], c: Counter) -> int {\n    for b in data {\n        c.bump()\n    }\n    return c.n\n}\n\nfunction other(data: list[u8]) -> int {\n    var out: list[int] = []\n    var marks: list[bool] = [false, false]\n    for b in data {\n        out.append(b)\n        marks[0] = true\n    }\n    return len(out)\n}\n\nfunction same(data: list[u8]) -> int {\n    var out: list[u8] = []\n    for b in data {\n        out.append(b)\n    }\n    return len(out)\n}\n\nfunction same_item(data: list[u8], into: list[u8]) -> int {\n    for b in data {\n        into[0] = b\n    }\n    return into[0]\n}\n\nfunction gives(data: list[u8]) -> int {\n    var keep: list[int] = []\n    for b in data {\n        keep = [int(b)]\n    }\n    return len(keep)\n}\n\nfunction owned_items(data: list[u8]) -> int {\n    var rows: list[list[int]] = []\n    for b in data {\n        rows.append([int(b)])\n    }\n    return len(rows)\n}\n\nfunction literal(data: list[u8]) -> int {\n    var total = 0\n    for b in data {\n        let twice = function(x: int) -> int { return x * 2 }\n        total += twice(b)\n    }\n    return total\n}\n\nfunction generic[T](xs: list[T], ys: list[T]) -> int {\n    for x in xs {\n        ys.append(x)\n    }\n    return len(ys)\n}\n\nlet d: list[u8] = [1, 2, 3]\nvar more: list[u8] = [7]\nprint(reads(d), renames(d), calls(d), methods(d, Counter()), other(d), same(d), same_item(d, more), gives(d), owned_items(d), literal(d), generic(d, more))\n";
 
+    /// A function given as a value (to `map`, `filter`, `reduce`, `sort`)
+    /// runs code the body test does not read: each loop keeps its copy,
+    /// although the function changes the walked list only by its name.
+    pub(crate) const CODE_WALKS: &str = "let d = [1, 2, 3]\n\nclass Grower {\n    by: int\n\n    function grow(self, x: int) -> int {\n        if len(d) < 12 {\n            d.append(x + self.by)\n        }\n        return x\n    }\n}\n\nfunction grow(x: int) -> int {\n    if len(d) < 12 {\n        d.append(x + 10)\n    }\n    return x\n}\n\nfunction keep(x: int) -> bool {\n    return grow(x) > 0\n}\n\nfunction add(total: int, x: int) -> int {\n    return total + grow(x)\n}\n\nfunction by_length(s: str) -> int {\n    return grow(len(s))\n}\n\nfunction mapped() -> int {\n    var total = 0\n    for x in d {\n        total += len([x].map(grow))\n    }\n    return total\n}\n\nfunction filtered() -> int {\n    var total = 0\n    for x in d {\n        total += len([x].filter(keep))\n    }\n    return total\n}\n\nfunction reduced() -> int {\n    var total = 0\n    for x in d {\n        total += [x].reduce(add, 0)\n    }\n    return total\n}\n\nfunction sorted() -> int {\n    var total = 0\n    for x in d {\n        var words = [\"ab\", \"c\"]\n        words.sort(by_length)\n        total += x\n    }\n    return total\n}\n\nfunction method(g: Grower) -> int {\n    var total = 0\n    for x in d {\n        total += len([x].map(g.grow))\n    }\n    return total\n}\n\nfunction reset() {\n    d.clear()\n    d.extend([1, 2, 3])\n}\n\nprint(mapped(), len(d))\nreset()\nprint(filtered(), len(d))\nreset()\nprint(reduced(), len(d))\nreset()\nprint(sorted(), len(d))\nreset()\nprint(method(Grower(20)), len(d))\n";
+
+    /// The functions of `CODE_WALKS` with a loop.
+    pub(crate) const CODE_WALKERS: [&str; 5] = ["z_mapped", "z_filtered", "z_reduced", "z_sorted", "z_method"];
+
     /// For each function of `WALKS` with a loop: whether it copies the
     /// list it walks, in this C or LLVM text.
     pub(crate) fn copies_of(text: &str, opens: &str) -> Vec<(String, bool)> {
@@ -12411,13 +12419,19 @@ pub(crate) mod tests {
             "z_reads", "z_renames", "z_calls", "z_methods", "z_other", "z_same", "z_same_item", "z_gives", "z_owned_items", "z_literal",
             "z_generic_u8",
         ];
+        copies_in(text, opens, &WALKERS)
+    }
+
+    /// For each of `walkers` with a loop: whether it copies the list it
+    /// walks, in this C or LLVM text.
+    pub(crate) fn copies_in(text: &str, opens: &str, walkers: &[&str]) -> Vec<(String, bool)> {
         let mut found: Vec<(String, bool)> = Vec::new();
         for piece in text.split(opens).skip(1) {
             let first = piece.lines().next().unwrap_or("");
             let Some(open) = first.find('(') else { continue };
             // LLVM writes a generic copy as `@"z_generic[u8]"`, C as `z_generic_u8`.
             let name = first[..open].rsplit([' ', '@', '*']).next().unwrap_or("").replace('"', "").replace('[', "_").replace(']', "");
-            if !first.trim_end().ends_with('{') || !WALKERS.contains(&name.as_str()) || found.iter().any(|(seen, _)| *seen == name) {
+            if !first.trim_end().ends_with('{') || !walkers.contains(&name.as_str()) || found.iter().any(|(seen, _)| *seen == name) {
                 continue;
             }
             let body = piece.split("\n}\n").next().unwrap_or("");
@@ -12454,6 +12468,16 @@ pub(crate) mod tests {
         let c = compile_no_collector(WALKS).expect("it compiles");
         assert_eq!(copies_of(&c, "\nstatic "), walks_wanted(false), "{c}");
         same_as_interpreter("walks", WALKS);
+    }
+
+    #[test]
+    fn a_function_given_as_a_value_keeps_the_copy() {
+        let all: Vec<(String, bool)> = CODE_WALKERS.iter().map(|name| (name.to_string(), true)).collect();
+        let c = compile(CODE_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &CODE_WALKERS), all, "{c}");
+        let c = compile_no_collector(CODE_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &CODE_WALKERS), all, "{c}");
+        same_as_interpreter("code walks", CODE_WALKS);
     }
 
     #[test]

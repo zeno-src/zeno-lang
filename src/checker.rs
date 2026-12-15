@@ -18484,8 +18484,11 @@ impl InPlace<'_> {
         let go = |e: &Expr| self.expr(e);
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None => true,
-            // Reading the walked list, or anything, changes nothing.
-            ExprKind::Name(_) => true,
+            // Reading the walked list, or anything, changes nothing. But a
+            // function given as a value (to `map`, `filter`, `reduce`,
+            // `sort` or a function of the program's) may be called, and
+            // what it does is not read here: it keeps the copy.
+            ExprKind::Name(_) => !self.ty(e).is_some_and(runs_code),
             ExprKind::Unit { value, .. } => go(value),
             ExprKind::FormatStr(parts) => parts.iter().all(|part| match part {
                 FormatPart::Text(_) => true,
@@ -18495,7 +18498,7 @@ impl InPlace<'_> {
             ExprKind::Binary { left, right, .. } => go(left) && go(right),
             ExprKind::Choice { test, yes, no } => go(test) && go(yes) && go(no),
             ExprKind::Compare { first, rest } => go(first) && rest.iter().all(|(_, e)| go(e)),
-            ExprKind::Field { object, .. } => go(object),
+            ExprKind::Field { object, .. } => go(object) && !self.ty(e).is_some_and(runs_code),
             ExprKind::Index { object, index } => go(object) && go(index),
             ExprKind::List(items) => items.iter().all(go),
             ExprKind::Dict(entries) => entries.iter().all(|(key, value)| go(key) && go(value)),
@@ -18546,6 +18549,15 @@ impl InPlace<'_> {
             _ => false,
         }
     }
+}
+
+/// A value that is code: calling it runs what the body test of a loop
+/// cannot read (105.2).
+fn runs_code(ty: &Ty) -> bool {
+    matches!(
+        ty.clone().looked_at(),
+        Ty::Function(_) | Ty::BoundMethod(_) | Ty::Callable(_) | Ty::Generic(_) | Ty::Builtin(_) | Ty::BuiltinMethod(..)
+    )
 }
 
 fn root(expr: &Expr) -> Option<&String> {

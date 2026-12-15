@@ -27930,7 +27930,9 @@ loop walks the list where it lies unless the body holds, at any depth:
   `int`, `min`, `u32( )`, `u32.wrap( )`, the names the checker makes
   with `..`, `math.*`, ...) and the methods of numbers, text, lists and
   dicts. A function or a method of the program's could reach the list
-  through a top-of-file name, a field or an argument;
+  through a top-of-file name, a field or an argument. A method of a list
+  that is given a function (`map`, `filter`, `reduce`, `sort`) runs it,
+  so a function given as a value is such a call too (mended in 114.11);
 - **a change to a list of the same type**: an item given a value, or a
   method that changes a list (`append`, `pop`, `put`, `extend`, `cut`,
   `clear`, `sort`, ...), on a list whose items could be the walked
@@ -29482,7 +29484,20 @@ no collector and `--memory` (no block left), `--owned` and LLVM what
 `zeno run` prints. The nine tests that said a lent value could not be
 changed now say that it can, and where a call is still refused.
 
-### 114.11 Rows kept
+### 114.11 A function given to `map` is a call
+
+105.2 read `[x].map(grow)` as a method of a list and a name, and let
+the loop walk its list where it lies. But `map`, `filter`, `reduce` and
+`sort` call the function they are given, and `grow` may change the
+walked list by its name: `zeno run` walked three items, the C and LLVM
+builds walked the list as it grew. Now a name or a field whose value is
+code (a function, a method of an object, a function value) keeps the
+copy wherever it stands in the body, as a written function always did.
+0.42 to 0.52 had this; nothing released has it. A test in each emitter
+holds the four methods and a method value, with a collector and with
+none.
+
+### 114.12 Rows kept
 
 - A function that changes what its parameter owns, used as a value.
 - A loop's own item given to a function that changes it, when the loop

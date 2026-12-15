@@ -11657,6 +11657,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_function_given_as_a_value_keeps_the_copy() {
+        use crate::emit_c::tests::{copies_in, CODE_WALKERS, CODE_WALKS};
+        let all: Vec<(String, bool)> = CODE_WALKERS.iter().map(|name| (name.to_string(), true)).collect();
+        let ir = compile(CODE_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &CODE_WALKERS), all, "{ir}");
+        let ir = compile_no_collector(CODE_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &CODE_WALKERS), all, "{ir}");
+        same_as_interpreter("code walks", CODE_WALKS);
+    }
+
+    #[test]
     fn a_named_number_matches() {
         same_as_interpreter("named", "const samples = 64\nlet offset = -3\nconst big = 1 << 40\nlet gain: f32 = 0.25\nlet on = true\nconst tiny: u8 = 7\n\
              let u: u64 = 4000000000\nlet neg = -9223372036854775807 - 1\nlet third = 1.0 / 3.0\n\
