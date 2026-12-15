@@ -1,0 +1,3 @@
+# A frame of bytes on a serial line (SLIP), with its CRC-16, escaped
+# and taken back byte by byte.
+package slip

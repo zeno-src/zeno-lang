@@ -374,8 +374,8 @@ to be garbage, and both now free it at once:
 - **A list that grows.** `append` on a full list moves the items to a place
   twice the size. Only the list ever pointed at the old place.
 - **The copy a `for` loop walks.** `for x in items` walks a copy of the
-  list, so that the body can change `items` without confusing the loop
-  (decision 3.10a). Nothing else ever sees that copy, so it is freed after
+  list when the body can change `items`, so that the change does not
+  confuse the loop (decision 3.10a; [`walk.md`](walk.md)). Nothing else ever sees that copy, so it is freed after
   the loop's `}`, and by a `return` or a failed call that leaves from
   inside the loop.
 

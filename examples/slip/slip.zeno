@@ -1,0 +1,109 @@
+# SLIP: a frame of bytes on a serial line. The frame goes between two
+# END bytes; an END or ESC inside it is sent as two bytes, ESC and a
+# byte of its own. Here the frame carries its CRC-16 (CCITT, begun at
+# 0xFFFF) in its last two bytes, high first.
+const END: u8 = 0xC0
+const ESC: u8 = 0xDB
+const ESC_END: u8 = 0xDC
+const ESC_ESC: u8 = 0xDD
+
+function crc16(frame: list[u8]) -> int {
+    var crc = 0xFFFF
+    for byte in frame {
+        crc = crc ^ (int(byte) << 8)
+        for bit in range(8) {
+            if crc & 0x8000 != 0 {
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            } else {
+                crc = (crc << 1) & 0xFFFF
+            }
+        }
+    }
+    return crc
+}
+
+# The bytes that stand for one byte of the frame on the line.
+function escape_of(byte: u8) -> list[u8] {
+    if byte == END {
+        return [ESC, ESC_END]
+    }
+    if byte == ESC {
+        return [ESC, ESC_ESC]
+    }
+    return [byte]
+}
+
+# How many bytes a byte of the frame takes on the line.
+function width(byte: u8) -> int {
+    if byte == END or byte == ESC {
+        return 2
+    }
+    return 1
+}
+
+# The frame as it goes on the line: END, the frame and its CRC escaped,
+# END. The line is made at its length first, so it never grows.
+function escaped(frame: list[u8]) -> list[u8] {
+    let sum = crc16(frame)
+    let tail: list[u8] = [u8(sum >> 8), u8(sum & 0xFF)]
+    var length = 2 + width(tail[0]) + width(tail[1])
+    for byte in frame {
+        length += width(byte)
+    }
+    var line: list[u8] = [END] * length
+    var at = 1
+    for byte in frame {
+        let bytes = escape_of(byte)
+        line.put(at, bytes)
+        at += len(bytes)
+    }
+    for byte in tail {
+        let bytes = escape_of(byte)
+        line.put(at, bytes)
+        at += len(bytes)
+    }
+    return line
+}
+
+# The frame that came on the line, as a receiver takes it byte by byte,
+# or none: an ESC before anything but ESC_END or ESC_ESC, a frame too
+# short for its CRC, a CRC that is not the frame's. The frame is made at
+# its length first: every byte but END and ESC stands for one of it.
+function received(line: list[u8]) -> list[u8] or none {
+    var length = 0
+    for byte in line {
+        if byte != END and byte != ESC {
+            length += 1
+        }
+    }
+    var frame: list[u8] = [0] * length
+    var at = 0
+    var escaping = false
+    for byte in line {
+        if escaping {
+            if byte == ESC_END {
+                frame[at] = END
+            } else if byte == ESC_ESC {
+                frame[at] = ESC
+            } else {
+                return none
+            }
+            at += 1
+            escaping = false
+        } else if byte == ESC {
+            escaping = true
+        } else if byte != END {
+            frame[at] = byte
+            at += 1
+        }
+    }
+    if escaping or length < 2 {
+        return none
+    }
+    let low = int(frame.pop())
+    let high = int(frame.pop())
+    if crc16(frame) != (high << 8) | low {
+        return none
+    }
+    return frame
+}

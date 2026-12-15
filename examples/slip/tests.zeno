@@ -1,0 +1,39 @@
+# The frame on the line and back.
+#
+#     zeno test .
+import slip
+
+test "the CRC-16 of the nine digits is the one the standard gives" {
+    assert slip.crc16("123456789".bytes()) == 0x29B1
+}
+
+test "END and ESC in the frame go on the line as two bytes each" {
+    let line = slip.escaped([0xC0, 0xDB, 0x01])
+    assert line.slice(0, 6) == [0xC0, 0xDB, 0xDC, 0xDB, 0xDD, 0x01]
+    assert line[len(line) - 1] == 0xC0
+    assert len(line) >= 9
+}
+
+test "a frame comes back as it went" {
+    let frame: list[u8] = [0xC0, 0, 0xDB, 0xDC, 0xDD, 255, 0xC0]
+    match slip.received(slip.escaped(frame)) {
+        case none {
+            assert false, "the frame came broken"
+        }
+        case back {
+            assert back == frame
+        }
+    }
+}
+
+test "a byte changed on the line is found" {
+    var line = slip.escaped([1, 2, 3, 4])
+    line[2] = 9
+    assert slip.received(line) is none
+}
+
+test "an ESC before another byte, and a frame too short, are refused" {
+    assert slip.received([0xC0, 0xDB, 0x01, 0xC0]) is none
+    assert slip.received([0xC0, 0x01, 0xC0]) is none
+    assert slip.received([]) is none
+}

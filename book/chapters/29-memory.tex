@@ -125,7 +125,8 @@ few bytes at a time, and never held more than one megabyte or so at
 once, because the collector ran when it was needed and gave the rest
 back. The last number counts blocks freed at a line the compiler could
 point to, without waiting for the collector: the old storage of a list
-that has just grown, and the copy that a \verb|for| loop walks.
+that has just grown, and the copy that a \verb|for| loop walks when
+its body could change the list.
 
 \section{When it runs}
 

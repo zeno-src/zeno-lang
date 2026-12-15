@@ -11657,6 +11657,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_call_lets_the_loop_walk_in_place_only_when_it_cannot_change_the_list() {
+        use crate::emit_c::tests::{copies_in, effect_walks_wanted, EFFECT_WALKERS, EFFECT_WALKS};
+        let ir = compile(EFFECT_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &EFFECT_WALKERS), effect_walks_wanted(true), "{ir}");
+        let ir = compile_no_collector(EFFECT_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &EFFECT_WALKERS), effect_walks_wanted(false), "{ir}");
+        same_as_interpreter("effect walks", EFFECT_WALKS);
+    }
+
+    #[test]
+    fn with_one_owner_a_list_of_its_own_is_never_the_walked_one() {
+        use crate::emit_c::tests::{copies_in, owner_walks_wanted, OWNER_WALKERS, OWNER_WALKS};
+        let ir = compile(OWNER_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &OWNER_WALKERS), owner_walks_wanted(true), "{ir}");
+        let ir = compile_no_collector(OWNER_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &OWNER_WALKERS), owner_walks_wanted(false), "{ir}");
+        same_as_interpreter("owner walks", OWNER_WALKS);
+    }
+
+    #[test]
     fn a_function_given_as_a_value_keeps_the_copy() {
         use crate::emit_c::tests::{copies_in, CODE_WALKERS, CODE_WALKS};
         let all: Vec<(String, bool)> = CODE_WALKERS.iter().map(|name| (name.to_string(), true)).collect();
@@ -12529,7 +12549,8 @@ end1:
         // docs/one-owner.md, in IR.
         let ir = compile_no_collector(
             "class Point {\n    x: int\n}\n\
-             function show(p: Point, n: int) {\n    print(p.x, n)\n}\n\
+             let spares: list[Point] = []\n\
+             function show(p: Point, n: int) {\n    print(p.x, n)\n    spares.append(Point(n))\n}\n\
              let points = [Point(1), Point(2)]\n\
              points[0] = Point(3)\n\
              for p in points {\n    show(p, len(points))\n}\n\
@@ -12551,24 +12572,26 @@ end1:
         // A new item frees the one whose place it takes.
         assert!(
             program.contains(
-                "  %t9 = call ptr @zeno_list_at(ptr %t7, i64 0, i32 8, i32 1)
-  %t10 = load ptr, ptr %t9
-  call void @zeno.drop.Point(ptr %t10)
-  store i64 %t8, ptr %t9
+                "  %t10 = call ptr @zeno_list_at(ptr %t8, i64 0, i32 10, i32 1)
+  %t11 = load ptr, ptr %t10
+  call void @zeno.drop.Point(ptr %t11)
+  store i64 %t9, ptr %t10
 "
             ),
             "{program}"
         );
         // The copy a loop walks is freed alone: its items are the list's.
-        // (`show` is the program's, and could reach the list: 105.2.)
-        assert!(program.contains("done1:\n  call void @zeno_list_drop(ptr %t12)\n"), "{program}");
+        // (`show` appends to a list of Points, which could be it: 115.)
+        assert!(program.contains("done1:\n  call void @zeno_list_drop(ptr %t13)\n"), "{program}");
         // The end of the program frees each list with its items.
         assert!(
             program.ends_with(
-                "  %t32 = load ptr, ptr @z_grid
-  call void @zeno_list_drop_2_Point(ptr %t32)
-  %t33 = load ptr, ptr @z_points
-  call void @zeno_list_drop_1_Point(ptr %t33)
+                "  %t33 = load ptr, ptr @z_grid
+  call void @zeno_list_drop_2_Point(ptr %t33)
+  %t34 = load ptr, ptr @z_points
+  call void @zeno_list_drop_1_Point(ptr %t34)
+  %t35 = load ptr, ptr @z_spares
+  call void @zeno_list_drop_1_Point(ptr %t35)
   ret void"
             ),
             "{program}"

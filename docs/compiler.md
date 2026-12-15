@@ -333,10 +333,12 @@ Showing a list and comparing two lists need to know how to show or compare
 one item. The runtime cannot know that, so the compiler writes a small
 function per kind of item (`zeno_item_repr_float`) and passes it in.
 
-A `for` loop over a list walks a copy of it. That matches `zeno run`, where
-the loop sees the list as it was when the loop began, even if the body adds
-to it. Only the loop ever points at the copy, so it is freed as soon as the
-loop ends.
+A `for` loop over a list walks a copy of it when the body can change the
+list. That matches `zeno run`, where the loop sees the list as it was when
+the loop began, even if the body adds to it. Only the loop ever points at
+the copy, so it is freed as soon as the loop ends. When nothing the body
+does, nor any function it calls, can change the list, the loop walks it
+where it lies ([`walk.md`](walk.md)).
 
 ## Values that may be none
 

@@ -1577,6 +1577,29 @@ def walked_check(scratch):
     return None
 
 
+SLIP = targets.REPO / "examples" / "slip"
+# What examples/slip prints: the same as `zeno run` prints. Its frame, its
+# line and the frame received each take a block of 8,192 bytes of the
+# pool of 32,768; a copy of the line, as the walk of a loop took before
+# 0.54, is a fourth and does not fit (115).
+SLIP_SAID = """a frame of 7000 bytes, crc16 3c3d
+on the line: 7059 bytes
+received 7000 bytes, the same: true
+"""
+
+
+def slip_check(scratch):
+    """examples/slip on lm3s6965evb: None, or what is wrong."""
+    program = targets.Program("examples/slip", SLIP, "main.zeno")
+    binary, said = built(program, scratch / "slip", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    status, printed, errors = on_board(binary, program)
+    if status != 0 or printed != SLIP_SAID:
+        return f"it ended with {status} and printed\n{printed}{errors}--- and not\n{SLIP_SAID}"
+    return None
+
+
 PANEL = targets.REPO / "examples" / "panel"
 # QEMU's five buttons of the board, by the keys it takes for them.
 PANEL_KEYS = {"up": "up", "down": "down", "left": "left", "right": "right", "select": "ctrl"}
@@ -3066,6 +3089,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the loop that walks its list where it lies\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/slip"):
+        why = slip_check(scratch)
+        if why is None:
+            print("lm3s6965evb, SLIP: examples/slip takes a frame of 7,000 bytes to the line and back in the pool of 32,768, "
+                  "each loop walking its list where it lies, and prints what `zeno run` prints")
+        else:
+            failed_any = True
+            print("\n  FAILED SLIP of examples/slip\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
         why = screen_check(scratch)
         if why is None:

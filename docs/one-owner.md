@@ -249,9 +249,13 @@ For the same reason the owner cannot be given a new value inside the
 loop (`tasks = []`), or be given away there: either would free the
 list, items and all, under the loop's feet.
 
-Appending is not on this list. A `for` loop walks a copy of the list
-(decision 3.10a), so `tasks.append(...)` inside the loop, or through a
-look, moves nothing the loop can see.
+Appending is not on this list. A `for` loop walks the list as it was
+when it began (decision 3.10a): when the body can change the list it
+walks a copy, so `tasks.append(...)` inside the loop, or through a
+look, moves nothing the loop can see. When the body cannot, it walks
+the list where it lies, and with one owner a list the function made
+itself, or another field of the same object, is known not to be the
+walked one ([`walk.md`](walk.md)).
 
 These rules refuse some programs that would be safe.
 `tasks.append(tasks.pop())` is one: write it on two lines. Rust accepts
@@ -452,10 +456,12 @@ collector it would be told to declare it with `var` (decision 79.1,
    that nobody else is looking. What would Zeno need: a new word, or a
    rule about who may be lent a scheduler while a method runs? Write the
    error message you would want to read first.
-6. `for task in scheduler.tasks` copies the list before walking it, so
-   that an `append` in the loop cannot disturb the walk. When the body
-   never appends, the copy is wasted. Find `open_list_loop` in
-   `emit_c.rs` and decide what the checker would have to tell it.
+6. `for task in scheduler.tasks` copies the list before walking it
+   when the body can append to it, so that the walk is not disturbed.
+   Since 0.54 the checker follows the functions the body calls to tell
+   (decision 115). Write a body that copies only because a function
+   three calls down appends to a list of tasks, and read
+   `Types::walks_in_place` in `checker.rs` to see why.
 7. Build `examples/tour.zeno` with `--no-collector` and read what it is
    refused for. Which one word, written in one place, makes it build?
    ([`enums-and-none.md`](enums-and-none.md) is the next page.)

@@ -305,9 +305,21 @@ list or a statement that overflows the text room: a firmware build
 does not try to carry on from it.
 
 It can happen at only a few kinds of line: one that makes a list or an
-object, appends to a list, walks a list with `for` (the loop walks a
-copy), or raises an error. Every other line of the program is certain
-not to need memory.
+object, appends to a list, walks a list with `for` that it copies, or
+raises an error. Every other line of the program is certain not to need
+memory.
+
+A loop copies its list only when its body, or a function it calls, can
+change the list: [`walk.md`](walk.md) has the table. The copy is a
+block as big as the list's own, so a list of 7,000 bytes walked by a
+copy needs two blocks of 8,192. Most loops of a firmware walk where
+the list lies, and need nothing:
+
+| The body | The loop |
+|---|---|
+| reads the list, works out numbers, calls functions that do so, appends to a list of another type | walks where it lies |
+| with no collector, appends to a list of its own (`out.append(byte)`) or to another field of the same object | walks where it lies |
+| changes a list of the walked list's type that may be it, frees an owned value, or calls what cannot be read | walks a copy |
 
 ## A block given back twice
 

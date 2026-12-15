@@ -12411,6 +12411,46 @@ pub(crate) mod tests {
     /// its name.
     pub(crate) const CODE_WALKS: &str = "let d = [1, 2, 3]\n\nclass Grower {\n    by: int\n\n    function grow(self, x: int) -> int {\n        if len(d) < 12 {\n            d.append(x + self.by)\n        }\n        return x\n    }\n}\n\nfunction grow(x: int) -> int {\n    if len(d) < 12 {\n        d.append(x + 10)\n    }\n    return x\n}\n\nfunction keep(x: int) -> bool {\n    return grow(x) > 0\n}\n\nfunction add(total: int, x: int) -> int {\n    return total + grow(x)\n}\n\nfunction by_length(s: str) -> int {\n    return grow(len(s))\n}\n\nlet table = [grow, keep_same]\nlet named: dict[str, function(int) -> int] = [\"g\": grow]\n\nfunction keep_same(x: int) -> int {\n    return x\n}\n\nfunction mapped() -> int {\n    var total = 0\n    for x in d {\n        total += len([x].map(grow))\n    }\n    return total\n}\n\nfunction filtered() -> int {\n    var total = 0\n    for x in d {\n        total += len([x].filter(keep))\n    }\n    return total\n}\n\nfunction reduced() -> int {\n    var total = 0\n    for x in d {\n        total += [x].reduce(add, 0)\n    }\n    return total\n}\n\nfunction sorted() -> int {\n    var total = 0\n    for x in d {\n        var words = [\"ab\", \"c\"]\n        words.sort(by_length)\n        total += x\n    }\n    return total\n}\n\nfunction method(g: Grower) -> int {\n    var total = 0\n    for x in d {\n        total += len([x].map(g.grow))\n    }\n    return total\n}\n\nfunction indexed() -> int {\n    var total = 0\n    for x in d {\n        total += len([x].map(table[0]))\n    }\n    return total\n}\n\nfunction keyed() -> int {\n    var total = 0\n    for x in d {\n        total += len([x].map(named[\"g\"]))\n    }\n    return total\n}\n\nfunction reset() {\n    d.clear()\n    d.extend([1, 2, 3])\n}\n\nprint(mapped(), len(d))\nreset()\nprint(filtered(), len(d))\nreset()\nprint(reduced(), len(d))\nreset()\nprint(sorted(), len(d))\nreset()\nprint(method(Grower(20)), len(d))\nreset()\nprint(indexed(), len(d))\nreset()\nprint(keyed(), len(d))\n";
 
+    /// A loop whose body calls program functions: each reason a call
+    /// keeps the copy, with a callee that really changes the walked list,
+    /// and each call that lets the loop walk the list where it lies.
+    pub(crate) const EFFECT_WALKS: &str = "import math\n\nlet d = [1, 2, 3]\nlet log: list[str] = []\n\ninterface Sink {\n    function put_in(self, x: int) -> int\n}\n\nclass Grows is Sink {\n    by: int\n\n    function put_in(self, x: int) -> int {\n        return grow(x + self.by)\n    }\n}\n\nclass Counts is Sink {\n    n: int\n\n    function put_in(self, x: int) -> int {\n        self.n += x\n        return self.n\n    }\n}\n\nclass Slot {\n    n: int\n\n    function copy(self) -> Slot {\n        grow(self.n)\n        return Slot(self.n)\n    }\n}\n\nclass Holder {\n    s: Slot\n}\n\nclass Plain {\n    n: int\n    tags: list[int]\n}\n\nclass Box {\n    xs: list[int]\n    ys: list[int]\n}\n\nfunction grow(x: int) -> int {\n    if len(d) < 12 {\n        d.append(x + 10)\n    }\n    return x\n}\n\nfunction twice(x: int) -> int {\n    return grow(x) + grow(x)\n}\n\nfunction down(n: int) -> int {\n    if n == 0 {\n        return grow(n)\n    }\n    return down(n - 1)\n}\n\nfunction push[T](xs: list[T], x: T) {\n    if len(xs) < 12 {\n        xs.append(x)\n    }\n}\n\nfunction eat(words: take list[str]) -> int {\n    return len(words)\n}\n\nfunction note(x: int) -> int {\n    log.append(\"seen\")\n    return x\n}\n\nfunction root(x: int) -> int {\n    return int(math.sqrt(float(x * x)))\n}\n\nfunction half(x: int) -> int {\n    return root(x) + 2\n}\n\nfunction z_direct() -> int {\n    var total = 0\n    for x in d {\n        total += grow(x)\n    }\n    return total\n}\n\nfunction z_deep() -> int {\n    var total = 0\n    for x in d {\n        total += twice(x)\n    }\n    return total\n}\n\nfunction z_round() -> int {\n    var total = 0\n    for x in d {\n        total += down(2) + x\n    }\n    return total\n}\n\nfunction z_behind(s: Sink) -> int {\n    var total = 0\n    for x in d {\n        total += s.put_in(x)\n    }\n    return total\n}\n\nfunction z_copied(h: Holder) -> int {\n    var total = 0\n    for x in d {\n        let c = h.copy()\n        total += c.s.n + x\n    }\n    return total\n}\n\nfunction z_generic() -> int {\n    var total = 0\n    for x in d {\n        push(d, x)\n        total += x\n    }\n    return total\n}\n\nfunction z_given(f: function(int) -> int) -> int {\n    var total = 0\n    for x in d {\n        total += f(x)\n    }\n    return total\n}\n\nfunction z_frees() -> int {\n    var total = 0\n    for x in d {\n        total += eat([\"a\", \"b\"]) + x\n    }\n    return total\n}\n\nfunction p_other_kind() -> int {\n    var total = 0\n    for x in d {\n        total += note(x)\n    }\n    return total\n}\n\nfunction p_deep() -> int {\n    var total = 0\n    for x in d {\n        total += half(x)\n    }\n    return total\n}\n\nfunction p_counts(c: Counts) -> int {\n    var total = 0\n    for x in d {\n        total += c.put_in(x)\n    }\n    return total\n}\n\nfunction p_plain_copy(p: Plain) -> int {\n    var total = 0\n    for x in d {\n        let c = p.copy()\n        total += c.n + len(c.tags) + x\n    }\n    return total\n}\n\nfunction p_match() -> int {\n    var total = 0\n    for x in d {\n        let size = match x {\n            case 1 { 10 }\n            case 2 { 20 }\n            case _ { 30 }\n        }\n        total += size\n    }\n    return total\n}\n\nfunction p_made() -> int {\n    var total = 0\n    for x in d {\n        let twice = [y * 2 for y in [x, x]]\n        total += len(twice) + twice[0]\n    }\n    return total\n}\n\nfunction p_field(b: Box) -> int {\n    for v in b.xs {\n        b.ys.append(v)\n    }\n    return len(b.ys)\n}\n\nfunction reset() {\n    d.clear()\n    d.extend([1, 2, 3])\n}\n\nprint(z_direct(), len(d))\nreset()\nprint(z_deep(), len(d))\nreset()\nprint(z_round(), len(d))\nreset()\nprint(z_behind(Grows(5)), len(d))\nreset()\nprint(z_copied(Holder(Slot(4))), len(d))\nreset()\nprint(z_generic(), len(d))\nreset()\nprint(z_given(grow), len(d))\nreset()\nprint(z_frees(), len(d))\nprint(p_other_kind(), len(log))\nprint(p_deep())\nprint(p_counts(Counts(0)))\nprint(p_plain_copy(Plain(4, [5])))\nprint(p_match())\nprint(p_made())\nprint(p_field(Box([1, 2, 3], [])))\n";
+
+    /// The functions of `EFFECT_WALKS` with a loop.
+    pub(crate) const EFFECT_WALKERS: [&str; 15] = [
+        "z_z_direct", "z_z_deep", "z_z_round", "z_z_behind", "z_z_copied", "z_z_generic", "z_z_given", "z_z_frees", "z_p_other_kind",
+        "z_p_deep", "z_p_counts", "z_p_plain_copy", "z_p_match", "z_p_made", "z_p_field",
+    ];
+
+    /// What `EFFECT_WALKS` must give, with a collector and with one owner.
+    pub(crate) fn effect_walks_wanted(collector: bool) -> Vec<(String, bool)> {
+        EFFECT_WALKERS
+            .iter()
+            .map(|name| {
+                let copies = match *name {
+                    // A function given with `take` may free a list with one owner.
+                    "z_z_frees" => !collector,
+                    // Another field of the same type cannot be the walked one with one owner.
+                    "z_p_field" => collector,
+                    _ => name.starts_with("z_z_"),
+                };
+                (name.to_string(), copies)
+            })
+            .collect()
+    }
+
+    /// With one owner: a list the body changes that cannot be the walked
+    /// one, and the lists that could be.
+    pub(crate) const OWNER_WALKS: &str = "class Box {\n    xs: list[int]\n    ys: list[int]\n}\n\nfunction make() -> list[list[int]] {\n    return [[1, 2, 3], [4]]\n}\n\nfunction z_nested() -> int {\n    let rows = make()\n    var total = 0\n    for row in rows {\n        for v in row {\n            if len(rows[0]) < 9 {\n                rows[0].append(v)\n            }\n            total += v\n        }\n    }\n    return total + len(rows[0])\n}\n\nfunction z_taken(xs: take list[int], ys: list[int]) -> int {\n    for v in xs {\n        ys.append(v)\n    }\n    return len(ys)\n}\n\nfunction z_same_field(a: Box, b: Box) -> int {\n    for v in a.xs {\n        if len(b.xs) < 9 {\n            b.xs.append(v)\n        }\n    }\n    return len(b.xs)\n}\n\nfunction p_own(xs: list[int]) -> int {\n    var out: list[int] = []\n    for v in xs {\n        out.append(v)\n    }\n    return len(out)\n}\n\nfunction p_walk_own(xs: list[int]) -> int {\n    var mine = [1, 2, 3]\n    for v in mine {\n        xs.append(v)\n    }\n    return len(xs)\n}\n\nfunction p_field(b: Box) -> int {\n    for v in b.xs {\n        b.ys.append(v)\n    }\n    return len(b.ys)\n}\n\nprint(z_nested())\nprint(z_taken([1, 2, 3], [4]))\nlet one = Box([1, 2, 3], [])\nprint(z_same_field(one, one))\nprint(z_same_field(Box([1], []), Box([2], [])))\nprint(p_own([1, 2, 3]))\nprint(p_walk_own([7]))\nprint(p_field(Box([1, 2, 3], [])))\n";
+
+    /// The functions of `OWNER_WALKS` with a loop.
+    pub(crate) const OWNER_WALKERS: [&str; 6] = ["z_z_nested", "z_z_taken", "z_z_same_field", "z_p_own", "z_p_walk_own", "z_p_field"];
+
+    /// What `OWNER_WALKS` must give: with a collector every loop copies.
+    pub(crate) fn owner_walks_wanted(collector: bool) -> Vec<(String, bool)> {
+        OWNER_WALKERS.iter().map(|name| (name.to_string(), collector || name.starts_with("z_z_"))).collect()
+    }
+
     /// The functions of `CODE_WALKS` with a loop.
     pub(crate) const CODE_WALKERS: [&str; 7] = ["z_mapped", "z_filtered", "z_reduced", "z_sorted", "z_method", "z_indexed", "z_keyed"];
 
@@ -12448,10 +12488,14 @@ pub(crate) mod tests {
         [
             ("z_reads", false),
             ("z_renames", true),
-            ("z_calls", true),
-            ("z_methods", true),
+            // A function that only works out a number, and a method that
+            // changes a number field, cannot change the list (115).
+            ("z_calls", false),
+            ("z_methods", false),
             ("z_other", false),
-            ("z_same", true),
+            // With one owner a list of the function's own is never the
+            // walked one (115).
+            ("z_same", collector),
             ("z_same_item", true),
             ("z_gives", !collector),
             ("z_owned_items", !collector),
@@ -12469,7 +12513,7 @@ pub(crate) mod tests {
         assert_eq!(copies_of(&c, "\nstatic "), walks_wanted(true), "{c}");
         let c = compile_no_collector(WALKS).expect("it compiles");
         assert_eq!(copies_of(&c, "\nstatic "), walks_wanted(false), "{c}");
-        same_as_interpreter("walks", WALKS);
+        no_collector_as_interpreter("walks", WALKS);
     }
 
     #[test]
@@ -12479,7 +12523,40 @@ pub(crate) mod tests {
         assert_eq!(copies_in(&c, "\nstatic ", &CODE_WALKERS), all, "{c}");
         let c = compile_no_collector(CODE_WALKS).expect("it compiles");
         assert_eq!(copies_in(&c, "\nstatic ", &CODE_WALKERS), all, "{c}");
-        same_as_interpreter("code walks", CODE_WALKS);
+        no_collector_as_interpreter("code walks", CODE_WALKS);
+    }
+
+    #[test]
+    fn a_call_lets_the_loop_walk_in_place_only_when_it_cannot_change_the_list() {
+        let c = compile(EFFECT_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &EFFECT_WALKERS), effect_walks_wanted(true), "{c}");
+        let c = compile_no_collector(EFFECT_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &EFFECT_WALKERS), effect_walks_wanted(false), "{c}");
+        no_collector_as_interpreter("effect walks", EFFECT_WALKS);
+    }
+
+    #[test]
+    fn with_one_owner_a_list_of_its_own_is_never_the_walked_one() {
+        let c = compile(OWNER_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &OWNER_WALKERS), owner_walks_wanted(true), "{c}");
+        let c = compile_no_collector(OWNER_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &OWNER_WALKERS), owner_walks_wanted(false), "{c}");
+        no_collector_as_interpreter("owner walks", OWNER_WALKS);
+    }
+
+    #[test]
+    fn a_bus_is_harmless_to_a_walk_unless_the_bench_answers_with_a_function() {
+        // On the bench a device may be a function of the program, which
+        // can change the walked list; without it the bus only sends.
+        let bench = "import bench\nfrom board import i2c\n\nlet d: list[u8] = [1, 2, 3]\n\nfunction respond(sent: list[u8], count: int) -> list[u8] or none {\n    if len(d) < 9 {\n        d.append(7)\n    }\n    if count == 0 {\n        return []\n    }\n    return [0x19, 0x80]\n}\n\nfunction z_bus(bus: I2C) -> int {\n    var total = 0\n    for x in d {\n        bus.write(0x48, [x])\n        total += int(x)\n    }\n    return total\n}\n\nbench.i2c_function(0, 0x48, respond)\nlet bus = i2c(0, 100 kHz)\nprint(z_bus(bus), len(d))\n";
+        let plain = "from board import i2c\n\nlet d: list[u8] = [1, 2, 3]\n\nfunction z_bus(bus: I2C) -> int {\n    var total = 0\n    for x in d {\n        bus.write(0x48, [x])\n        total += int(x)\n    }\n    return total\n}\n\nlet bus = i2c(0, 100 kHz)\nprint(z_bus(bus), len(d))\n";
+        for (source, copies) in [(bench, true), (plain, false)] {
+            let c = compile(source).expect("it compiles");
+            assert_eq!(copies_in(&c, "\nstatic ", &["z_z_bus"]), vec![("z_z_bus".to_string(), copies)], "{c}");
+            let c = compile_no_collector(source).expect("it compiles");
+            assert_eq!(copies_in(&c, "\nstatic ", &["z_z_bus"]), vec![("z_z_bus".to_string(), copies)], "{c}");
+            no_collector_as_interpreter("bus walks", source);
+        }
     }
 
     #[test]
@@ -23593,7 +23670,8 @@ print(total)
     fn the_c_for_a_list_that_owns_its_items() {
         let c = compile_no_collector(
             "class Point {\n    x: int\n}\n\
-             function show(p: Point, n: int) {\n    print(p.x, n)\n}\n\
+             let spares: list[Point] = []\n\
+             function show(p: Point, n: int) {\n    print(p.x, n)\n    spares.append(Point(n))\n}\n\
              let points = [Point(1), Point(2)]\n\
              points[0] = Point(3)\n\
              for p in points {\n    show(p, len(points))\n}\n\
@@ -23618,14 +23696,14 @@ print(total)
         // A new item frees the one whose place it takes.
         assert!(program.contains("zeno_drop_Point(((z_Point *)(*t"), "{program}");
         // The copy a loop walks is freed alone: its items are the list's.
-        // (`show` is the program's, and could reach the list: 105.2.)
+        // (`show` appends to a list of Points, which could be it: 115.)
         let after_loop = program.split("z_show(").nth(1).expect("a loop");
         assert!(after_loop.contains("    }\n    zeno_list_drop(t"), "{program}");
         // The end of the program frees each list with its items.
         assert!(program.contains("zeno_list_drop_2_Point(z_grid);\n    zeno_list_drop_1_Point(z_points);"), "{program}");
         // A body that cannot change the list (it changes no list of
-        // Points, frees nothing, and calls nothing of the program's)
-        // walks it where it is.
+        // Points, frees nothing, and calls nothing that does) walks it
+        // where it is.
         let c = compile_no_collector("class Point {\n    x: int\n}\nlet points = [Point(1), Point(2)]\nfor p in points {\n    p.x += 1\n    print(p.x)\n}\n").unwrap();
         let program = c.split("static void zeno_program(void) {\n").nth(1).expect("the program");
         assert!(!program.contains("zeno_list_copy") && program.contains("zeno_list *t2 = z_points;"), "{program}");

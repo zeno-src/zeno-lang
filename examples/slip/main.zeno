@@ -1,0 +1,31 @@
+# A frame of 7,000 bytes is checked, escaped for a serial line (SLIP)
+# and taken back byte by byte as a receiver would, then checked again.
+# Each loop walks its list where it lies: the frame, the line and the
+# frame received fit the board's pool of 32,768 bytes together, with no
+# room for a copy of any of them.
+#
+#     zeno run main.zeno
+#     zeno build --board boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/slip
+import slip
+
+function made(n: int) -> list[u8] {
+    var frame: list[u8] = [0] * n
+    for i in range(n) {
+        frame[i] = u8((i * 7) % 256)
+    }
+    return frame
+}
+
+let frame = made(7000)
+print(f"a frame of {len(frame)} bytes, crc16 {slip.crc16(frame):04x}")
+let line = slip.escaped(frame)
+print(f"on the line: {len(line)} bytes")
+match slip.received(line) {
+    case none {
+        print("the frame came broken")
+    }
+    case back {
+        print(f"received {len(back)} bytes, the same: {back == frame}")
+    }
+}

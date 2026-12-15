@@ -27960,7 +27960,9 @@ ownership checks refuse each such body before the build is asked.
 
 A row: `out.append(byte)` where `out` is a list of the walked list's
 type still copies. Knowing that `out` is a new list nobody else names
-takes a step of following names that the rule leaves out.
+takes a step of following names that the rule leaves out. With one
+owner it walks in place since 115.4, and a call is followed since
+115.2.
 
 ### 105.3 A table cannot be given to a function written in Zeno: a row
 
@@ -29513,4 +29515,127 @@ with a collector and with none.
   over, but the rule does not tell.
 - A `for` over a lent list of plain numbers walks a copy whenever its
   body calls a function of the program; the same solve, with "changes a
-  list of this type", would let it walk the list where it lies.
+  list of this type", would let it walk the list where it lies. Done in
+  115.
+
+## 115. A loop walks its list where it lies
+
+Part AR, planned in `plan-walk.md` (2026-12-15), version 0.54.0. 105.2
+let a loop walk its list where it lies when nothing in its body could
+change it, but read a call of any function of the program as a change:
+14 of the 16 loops of a firmware's bodies (the planner's
+`bodies.zeno`) copied their list for a call that only worked out a
+number. On a board the copy is a block as big as the list's: the
+planner's trial, a frame of 7,000 bytes checked and escaped by
+`for byte in frame`, stopped "the memory pool is full: it is 32768
+bytes", and by index it ran. No word is added and no flag; nothing a
+program prints changes, and a program that built builds.
+
+### 115.1 Nothing a program prints changes
+
+The rule only takes copies away where nothing could tell them from the
+list. `tools/same.py` against 0.53 (3dbf9ae), 587 programs in fifteen
+ways, examples/slip among them: every build prints and refuses as
+before; the C or LLVM written differs in 302 of 8,805, each a copy that
+is no longer made.
+
+### 115.2 What a function may do, worked out after the pass
+
+Each function of the program gets an effect while it is checked: the
+kinds of list it changes (by the type of the list's items, as 105.2's
+bullet), whether it changes a list whose type has a type parameter in
+it, whether with one owner it may free an owned value (a field or name
+given another list or object, a change to a list of owned items, a
+parameter that takes), whether it runs what cannot be read, and the
+functions it calls. Its own `let`s and `var`s are left out: a list it
+made is nobody else's. After the pass the effects are joined through
+the calls until nothing moves (a recursion of any length ends there),
+and only then each loop that was waiting on a call is answered: in
+place when no effect it reaches changes the walked list's kind, frees
+with one owner, or is unknown.
+
+A method of an interface is every class's method of that name; a call
+through a parameter of the interface type reaches all of them.
+`copy()` of a value calls the `copy` of each class inside it that has
+its own. A named function written straight as the argument of `map`,
+`filter`, `reduce` or `sort` is a call of it; any other code value
+(114.11) is unknown.
+
+### 115.3 What only works out a value
+
+The value `match`, a list made by `[e for y in ys]`, several values in
+one, and the members of `math`, `json`, `files`, `board`, `program`
+(not `program.run`) and the clock's `now`, `micros`, `sleep`,
+`sleep_micros` are no reason. The methods of a pin, a port, a bus, the
+storage, the watchdog and an encoder touch the board, read the list
+they are given and make the one they give, so they are no reason
+either.
+
+The planner ruled (point 5) that with the bench answering a bus or a
+port by a function of the program, its methods carry the effects of
+the functions given. They are taken here as unknown instead, in a
+program that calls `bench.i2c_function`, `spi_function` or
+`serial_function`: the bench's functions are in `library/bench.zeno`
+and their calls of the function given are of a value, so following
+them is the same as unknown, and a test needs no more than that. A
+test holds that a function device that appends to the walked list makes
+the loop copy, and that the same loop without the bench does not.
+
+### 115.4 With one owner, another list of the same type
+
+105.2's row: `out.append(byte)` with `out` the function's own list, in
+a loop over a parameter of the same type, copied. With one owner two
+cases are now known not to be the walked list, by the variables at the
+roots of the two lists (each must have exactly one):
+
+- (a) one of them is a `let` or `var` of the function's own (not a
+  parameter that takes), and the other is another variable: another
+  of its own, a parameter, or a `let` at the top of the file. A look
+  (a name given what another holds) keeps the copy.
+- (b) the walked list is a field `a.f` and the changed one a field
+  `b.g`, `f` and `g` two names: two fields never own one list.
+
+Anything else keeps the copy: an item of a list (`rows[0]` in
+`for row in rows { for v in row { rows[0].append(v) } }`), a parameter
+that takes, `a.xs` against `b.xs`. Through a call the answer stays by
+kind. With a collector both cases copy, since two names may hold one
+list.
+
+### 115.5 examples/slip
+
+A frame of 7,000 bytes checked with a CRC-16, escaped for a serial
+line (SLIP), taken back byte by byte as a receiver would and checked
+again. Each list is made at its length, so each is a block of 8,192
+bytes and none grows: three take 24,576 of the board's 32,768. 0.53
+copied the line for the receiver's loop, a fourth block, and stopped
+"the memory pool is full" before the frame came back. `tools/board.py`
+runs it on QEMU's LM3S6965 and holds it to what `zeno run` prints. The
+planner's trial runs at 7,000 bytes on the board too, its pool at
+24,752 at most.
+
+A function that escapes a byte onto the line (`put_escaped(line, at,
+byte)`) would make the loop copy: it changes a list of the walked
+list's type, and through a call the answer is by kind. So the example
+gives the bytes back (`escape_of(byte)`) and puts them in the loop.
+
+### 115.6 How it was tried
+
+A test in each emitter for every reason a loop copies, with a function
+that really changes the walked list (directly, through another
+function, by a recursion, through an interface, by `copy()`, by a
+generic, as a value, by a parameter that takes), and for every shape
+that now walks in place (a list of another type, `math`, a number
+field, a plain `copy()`, a value `match`, a comprehension, another
+field); one for the lists of one owner (own lists, a parameter that
+takes, one field name on two objects, `rows[0]`); and the bench. Each
+copies or not in C and LLVM, with a collector and with one owner, and
+prints what `zeno run` prints with no block left. The planner's
+`bodies.zeno`: every loop walks in place but w16 with a collector.
+
+### 115.7 Rows kept
+
+- A list given to a function that changes it through one parameter
+  and not another: the answer is by kind.
+- The two widenings of (a) and (b) the planner put off.
+- A loop over a dict.
+- 115.4 with a collector.

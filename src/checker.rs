@@ -1320,6 +1320,8 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     if one_owner {
         checker.judge_lent();
     }
+    // Each loop that waited on what its calls may do (115).
+    checker.judge_walks();
     let mut errors = checker.errors;
     // A number past the largest int, written where no u64 is wanted.
     for (span, n) in &checker.big_numbers {
@@ -3490,6 +3492,9 @@ struct Checker {
     /// each call that has to answer for it, judged when the pass is over
     /// (decision 114). See `Lent`.
     lent: Lent,
+    /// What each function may do to lists, and the loops waiting on it
+    /// (115).
+    effects: Effects,
     strict: bool,
     /// For each file of the program, whether it begins with the line
     /// `strict`. See `strict_at`.
@@ -3890,6 +3895,7 @@ impl Checker {
             taking: HashMap::new(),
             within: Vec::new(),
             lent: Lent::default(),
+            effects: Effects::default(),
         }
     }
 
@@ -6743,8 +6749,12 @@ impl Checker {
                 self.typing += walked_root.is_some() as usize;
                 let exits = self.statements(body, &scope);
                 if let Some(root) = walked_root {
-                    if self.in_place_here(root, &iterable_type, body, env) {
-                        self.types.in_place.insert((span.file(), span.line, span.col));
+                    if let Some((walked, effect)) = self.in_place_here(root, iterable, &iterable_type, body, env) {
+                        // What the functions it calls may do is known when
+                        // the pass is over (115).
+                        self.effects.pending.push(((span.file(), span.line, span.col), walked, effect));
+                    } else {
+                        self.effects.failed.insert((span.file(), span.line, span.col));
                     }
                     self.typing -= 1;
                     if self.typing == 0 {
@@ -7954,6 +7964,12 @@ impl Checker {
                         behind.push(method);
                     }
                 }
+                // And for what each may do to lists (115).
+                let behind = self.effects.behind.entry((interface.id.clone(), name.clone())).or_default();
+                let method = Arc::as_ptr(&method.decl) as usize;
+                if !behind.contains(&method) {
+                    behind.push(method);
+                }
                 // A call through the interface is held to the guards of
                 // taking out from here on (58.21).
                 if got.takes_out {
@@ -9159,6 +9175,152 @@ impl Checker {
     /// line's own.
     fn chosen_root(&self, expr: &Expr) -> bool {
         root(expr).is_none() && !self.roots(expr).is_empty()
+    }
+
+    /// What a named function's body may do to lists that are not its own,
+    /// and what it calls: its own effect (115).
+    fn note_effect(&mut self, decl: &Arc<ast::Function>, scope: &Env) {
+        let mut lets = HashSet::new();
+        lets_in(&decl.body, &mut lets);
+        let params: HashSet<String> = decl.params.iter().map(|param| param.name.clone()).collect();
+        let reading = Reading { checker: self, lets, params, env: scope, effect: RefCell::new(Effect::default()) };
+        reading.block(&decl.body);
+        let mut effect = reading.effect.into_inner();
+        // With one owner a parameter that takes may be what a caller
+        // walks, and the function frees it.
+        if self.one_owner {
+            for param in decl.params.iter().filter(|param| param.name != "self") {
+                effect.frees |= scope.get_here(&param.name).is_some_and(|variable| variable.ty.is_owned());
+            }
+        }
+        self.effects.own.insert(Arc::as_ptr(decl) as usize, effect);
+    }
+
+    /// When every body has been read: what each function may do, through
+    /// what it calls, by a fixed point; then each loop that waited on its
+    /// calls walks its list where it lies if none of them can change it,
+    /// free it, or run what nobody can read (115).
+    fn judge_walks(&mut self) {
+        let effects = std::mem::take(&mut self.effects);
+        let targets = |callee: &Callee| -> Option<Vec<usize>> {
+            match callee {
+                Callee::Function(key) => Some(vec![*key]),
+                Callee::Behind(interface, method) => Some(effects.behind.get(&(interface.clone(), method.clone())).cloned().unwrap_or_default()),
+                _ => None,
+            }
+        };
+        // Each function's whole effect: its own and its callees'. What
+        // has no record is not known.
+        let mut whole: HashMap<usize, Effect> = effects.own.clone();
+        loop {
+            let mut grew = false;
+            let keys: Vec<usize> = whole.keys().copied().collect();
+            for key in keys {
+                let mut add = Effect::default();
+                for callee in &effects.own[&key].calls {
+                    match targets(callee) {
+                        Some(found) => {
+                            for target in found {
+                                match whole.get(&target) {
+                                    Some(effect) => {
+                                        add.join(effect);
+                                    }
+                                    None => add.unknown = true,
+                                }
+                            }
+                        }
+                        None => add.unknown = true,
+                    }
+                }
+                grew |= whole.get_mut(&key).expect("a key of its own").join(&add);
+            }
+            if !grew {
+                break;
+            }
+        }
+        let one_owner = self.one_owner;
+        let mut answers: HashMap<(usize, usize, usize), bool> = HashMap::new();
+        for (place, walked, effect) in &effects.pending {
+            let mut all = effect.clone();
+            all.calls.clear();
+            for callee in &effect.calls {
+                match targets(callee) {
+                    Some(found) => {
+                        for target in found {
+                            match whole.get(&target) {
+                                Some(effect) => {
+                                    all.join(effect);
+                                }
+                                None => all.unknown = true,
+                            }
+                        }
+                    }
+                    None => all.unknown = true,
+                }
+            }
+            let ok = all.lets_walk(walked, one_owner) && !effects.failed.contains(place);
+            let answer = answers.entry(*place).or_insert(true);
+            *answer &= ok;
+        }
+        for (place, ok) in answers {
+            if ok {
+                self.types.in_place.insert(place);
+            }
+        }
+    }
+
+    /// The function of the program's that the call whose callee is
+    /// `callee` calls, as the checker found it there (115). `None` for a
+    /// built-in, and for a function held in a value: those are asked
+    /// otherwise, and what is not known is not harmless.
+    fn program_callee(&self, callee: &Expr) -> Option<Callee> {
+        let Some(Some((ty, through))) = self.called.get(&(callee as *const Expr as usize)) else {
+            return None;
+        };
+        if through.is_some_and(|id| !self.function_lets.contains(&id)) {
+            return None;
+        }
+        match without_owner(ty) {
+            // `x.copy()` of an object is made a function of the checker's
+            // own, `copy..Class`: it calls only the `copy` methods asked
+            // for by the caller (`made_copy`).
+            Ty::Function(info) if info.decl.name.starts_with("copy..") => None,
+            Ty::Function(info) if !info.decl.task => Some(Callee::Function(Arc::as_ptr(&info.decl) as usize)),
+            Ty::BoundMethod(info) => match info.self_type.clone().map(Ty::looked_at) {
+                Some(Ty::Instance(class)) if class.interface => Some(Callee::Behind(class.id.clone(), info.decl.name.clone())),
+                _ => Some(Callee::Function(Arc::as_ptr(&info.decl) as usize)),
+            },
+            _ => None,
+        }
+    }
+
+    /// `copy..Class(x)`, the checker's own copy of an object: a call of
+    /// each `copy` method of a class the object holds (110.3, 115).
+    fn made_copy(&self, callee: &Expr, args: &[ast::Arg], effect: &mut Effect) {
+        let ExprKind::Name(name) = &callee.kind else { return };
+        if !name.starts_with("copy..") {
+            return;
+        }
+        let mut found = Vec::new();
+        for arg in args {
+            match self.typed.get(&(&arg.value as *const Expr as usize)) {
+                Some(ty) => own_copies(ty, &mut found, &mut HashSet::new()),
+                None => effect.unknown = true,
+            }
+        }
+        found.into_iter().for_each(|key| effect.call(Callee::Function(key)));
+    }
+
+    /// A function of the program's written by its own name, as the
+    /// value given to `map`, `filter`, `reduce` or `sort` (115).
+    fn named_function(&self, expr: &Expr, env: &Env) -> Option<usize> {
+        let ExprKind::Name(name) = &expr.kind else { return None };
+        match env.get(name) {
+            Some(Variable { ty: Ty::Function(info), mutable: false, .. }) if info.decl.name == *name && !info.decl.task => {
+                Some(Arc::as_ptr(&info.decl) as usize)
+            }
+            _ => None,
+        }
     }
 
     /// What a call's argument is rooted at, and every root a look in it
@@ -10861,12 +11023,17 @@ impl Checker {
     ///   name or field that holds a list, an object or a dict is given
     ///   another, and no list or dict of them is changed;
     /// - there is no function literal, `wait` or declaration.
-    fn in_place_here(&self, root: &str, walked: &Ty, body: &[Stmt], env: &Env) -> bool {
-        let Some(walked) = alias_kind(walked) else { return false };
+    fn in_place_here(&self, root: &str, iterable: &Expr, walked: &Ty, body: &[Stmt], env: &Env) -> Option<(Kind, Effect)> {
+        let walked = alias_kind(walked)?;
         let mut declared = HashSet::new();
         declared_in(body, &mut declared);
-        let walk = InPlace { checker: self, root, walked, declared, env };
-        body.iter().all(|stmt| walk.stmt(stmt))
+        let mut lets = HashSet::new();
+        lets_in(body, &mut lets);
+        let walk = InPlace { checker: self, root, iterable, walked: walked.clone(), declared, lets, env, effect: RefCell::new(Effect::default()) };
+        match body.iter().all(|stmt| walk.stmt(stmt)) {
+            true => Some((walked, walk.effect.into_inner())),
+            false => None,
+        }
     }
 
     /// Declare the variable of a `for` loop, which holds `item` on each
@@ -11393,10 +11560,18 @@ impl Checker {
         let named = !decl.name.is_empty();
         if named {
             self.within.push(Arc::as_ptr(decl) as usize);
+            // The types of its body are kept while it is read, for its
+            // effect (115).
+            self.typing += 1;
         }
         let exits = self.statements(&decl.body, &scope);
         if named {
             self.within.pop();
+            self.note_effect(decl, &scope);
+            self.typing -= 1;
+            if self.typing == 0 {
+                self.typed.clear();
+            }
         }
         // A body with a mistake in it may have a `raise` that was not
         // understood. It gets no second complaint about what it raises.
@@ -17662,7 +17837,7 @@ enum LentRoot {
 }
 
 /// Who is called.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Callee {
     Function(usize),
     /// A function of an interface: every method behind it.
@@ -17674,6 +17849,74 @@ enum Callee {
     /// A built-in's method, which is a call nobody can read if the bench
     /// takes its place (`Types::buses`).
     Bench((usize, usize, usize)),
+}
+
+/// What a function may do to lists that are not its own, worked out
+/// for every named function and method as its body is read, and for
+/// what it calls when the pass is over (115).
+#[derive(Default, Clone)]
+struct Effect {
+    /// The kinds of list it may change: give an item a value, change by
+    /// a method, give a top-of-file `var` another list, hand to C.
+    kinds: Vec<Kind>,
+    /// A list of a kind not known (a type parameter in it): any kind.
+    every: bool,
+    /// With one owner: it may free an owned value that is not its own.
+    frees: bool,
+    /// It may run code nobody can read.
+    unknown: bool,
+    /// What it calls.
+    calls: Vec<Callee>,
+}
+
+impl Effect {
+    fn change(&mut self, ty: &Ty) {
+        match alias_kind(ty) {
+            Some(kind) if !self.kinds.contains(&kind) => self.kinds.push(kind),
+            Some(_) => {}
+            None => self.every = true,
+        }
+    }
+
+    fn call(&mut self, callee: Callee) {
+        if !self.calls.contains(&callee) {
+            self.calls.push(callee);
+        }
+    }
+
+    fn join(&mut self, other: &Effect) -> bool {
+        let before = (self.kinds.len(), self.every, self.frees, self.unknown);
+        for kind in &other.kinds {
+            if !self.kinds.contains(kind) {
+                self.kinds.push(kind.clone());
+            }
+        }
+        self.every |= other.every;
+        self.frees |= other.frees;
+        self.unknown |= other.unknown;
+        before != (self.kinds.len(), self.every, self.frees, self.unknown)
+    }
+
+    /// May a loop over a list of kind `walked` walk it where it lies
+    /// while this runs?
+    fn lets_walk(&self, walked: &Kind, one_owner: bool) -> bool {
+        !self.unknown && !self.every && !(one_owner && self.frees) && !self.kinds.contains(walked)
+    }
+}
+
+/// The effects of the functions, and the loops that wait on them (115).
+#[derive(Default)]
+struct Effects {
+    /// Each named function's own effect, by its key.
+    own: HashMap<usize, Effect>,
+    /// The methods behind each function of an interface.
+    behind: HashMap<(DeclId, String), Vec<usize>>,
+    /// A loop whose body passes on its own lines, with the calls it makes:
+    /// its place, the kind it walks, and what its body calls.
+    pending: Vec<((usize, usize, usize), Kind, Effect)>,
+    /// The loops whose body did not pass on its own lines, at least once
+    /// (a generic's body is read for each copy).
+    failed: HashSet<(usize, usize, usize)>,
 }
 
 /// A call, as the caller made it.
@@ -18395,9 +18638,16 @@ const ONLY_WORK_OUT: &[&str] = &[
 struct InPlace<'a> {
     checker: &'a Checker,
     root: &'a str,
+    /// The list walked, as written: a name, or a chain of fields.
+    iterable: &'a Expr,
     walked: Kind,
     declared: HashSet<String>,
+    /// The names the body declares with `let`, `var` or `const`.
+    lets: HashSet<String>,
     env: &'a Env,
+    /// The functions of the program's the body calls: the loop's answer
+    /// waits on what each may do (115).
+    effect: RefCell<Effect>,
 }
 
 impl InPlace<'_> {
@@ -18469,7 +18719,8 @@ impl InPlace<'_> {
                     Ty::List(item) | Ty::Fixed(item, _) => (**item).clone(),
                     _ => unreachable!(),
                 };
-                alias_kind(&ty).is_some_and(|kind| kind != self.walked) && !(one_owner && holds_owned(&item))
+                let other = alias_kind(&ty).is_some_and(|kind| kind != self.walked) || (one_owner && self.not_walked(object));
+                other && !(one_owner && holds_owned(&item))
             }
             Some(Ty::Dict(_, value)) => !(one_owner && holds_owned(&value)),
             _ => false,
@@ -18507,11 +18758,98 @@ impl InPlace<'_> {
             ExprKind::Compare { first, rest } => go(first) && rest.iter().all(|(_, e)| go(e)),
             ExprKind::Field { object, .. } => go(object),
             ExprKind::Index { object, index } => go(object) && go(index),
-            ExprKind::List(items) => items.iter().all(go),
+            ExprKind::List(items) | ExprKind::Several(items) => items.iter().all(go),
             ExprKind::Dict(entries) => entries.iter().all(|(key, value)| go(key) && go(value)),
-            ExprKind::Call { callee, args } => self.call(callee) && args.iter().all(|arg| go(&arg.value)),
+            // A value `match` is read as the statement is (115).
+            ExprKind::Match { subject, arms } => {
+                let root = format!("{:?}", self.root);
+                go(subject) && arms.iter().all(|arm| !format!("{:?}", arm.pattern).contains(&root) && go(&arm.value))
+            }
+            // A comprehension makes a list, and walks one it cannot change.
+            ExprKind::ListComp { element, variable, iterable, condition } => {
+                variable != self.root && go(iterable) && go(element) && condition.as_ref().is_none_or(|c| go(c))
+            }
+            ExprKind::Call { callee, args } => match self.given_code(callee, args) {
+                Some(given) => given,
+                None => {
+                    self.checker.made_copy(callee, args, &mut self.effect.borrow_mut());
+                    self.call(callee) && args.iter().all(|arg| go(&arg.value))
+                }
+            },
             _ => false,
         }
+    }
+
+    /// `xs.map(f)`, `filter`, `reduce`, `sort(f)`: a function of the
+    /// program's written there by its name is a call of it, which the
+    /// loop's answer waits on (115). `None` for any other call.
+    fn given_code(&self, callee: &Expr, args: &[ast::Arg]) -> Option<bool> {
+        let ExprKind::Field { object, name, .. } = &callee.kind else { return None };
+        if !matches!(name.as_str(), "map" | "filter" | "reduce" | "sort") {
+            return None;
+        }
+        if !matches!(self.ty(object).map(|ty| ty.clone().looked_at()), Some(Ty::List(_) | Ty::Fixed(..) | Ty::Table(_))) {
+            return None;
+        }
+        let mut found = Vec::new();
+        for arg in args {
+            match self.checker.named_function(&arg.value, self.env) {
+                Some(key) if self.ty(&arg.value).is_some_and(runs_code) => found.push(key),
+                _ if self.expr(&arg.value) => {}
+                _ => return Some(false),
+            }
+        }
+        if !self.method(object, name) {
+            return Some(false);
+        }
+        found.into_iter().for_each(|key| self.effect.borrow_mut().call(Callee::Function(key)));
+        Some(true)
+    }
+
+    /// With one owner, a list changed in the body that cannot be the
+    /// walked one although it is of its kind (115, AR3): (a) one of the
+    /// two is rooted at a `let`/`var` of this function's own and the
+    /// other at another name that is owned, a parameter or a `let` at the
+    /// top of the file; (b) both end in fields, of two names.
+    fn not_walked(&self, changed: &Expr) -> bool {
+        // (b)
+        if let (ExprKind::Field { name: walked, .. }, ExprKind::Field { name: other, .. }) = (&self.iterable.kind, &changed.kind) {
+            if walked != other {
+                return true;
+            }
+        }
+        // (a): exactly one root each.
+        let (Some(walked), Some(other)) = (root(self.iterable), root(changed)) else { return false };
+        if walked == other {
+            return false;
+        }
+        // A list declared in the body is made there, and is the body's own.
+        if self.lets.contains(other) && !self.declared_look(other) {
+            return true;
+        }
+        let kind = |name: &str| -> Option<(usize, bool)> {
+            let variable = self.env.get(name)?;
+            if variable.case.is_some() {
+                return None;
+            }
+            let param = self.checker.lent.params.contains_key(&variable.id);
+            let own = variable.function == self.env.function && !variable.top && variable.ty.is_owned() && !param;
+            let top_let = variable.top && !variable.mutable;
+            match own || param || top_let {
+                true => Some((variable.id, own)),
+                false => None,
+            }
+        };
+        match (kind(walked), kind(other)) {
+            (Some((a, own_a)), Some((b, own_b))) => a != b && (own_a || own_b),
+            _ => false,
+        }
+    }
+
+    /// Is `name` declared in the body as a `for` or `except` name, which
+    /// looks?
+    fn declared_look(&self, name: &str) -> bool {
+        self.declared.contains(name) && !self.lets.contains(name)
     }
 
     /// Is a call of `callee` one that cannot reach the walked list?
@@ -18524,12 +18862,29 @@ impl InPlace<'_> {
                     Some(variable) => matches!(variable.ty, Ty::Builtin(_) | Ty::Module(_)),
                 }
         };
+        // A function of the program's: the loop waits on what it may do
+        // (115).
+        if let Some(found) = self.checker.program_callee(callee) {
+            let object = match &callee.kind {
+                ExprKind::Field { object, .. } => self.expr(object),
+                _ => true,
+            };
+            self.effect.borrow_mut().call(found);
+            return object;
+        }
         match &callee.kind {
+            // The checker's own copy of an object (`made_copy`).
+            ExprKind::Name(name) if name.starts_with("copy..") => true,
             ExprKind::Name(name) => {
                 (ONLY_WORK_OUT.contains(&name.as_str()) || crate::ints::width(name).is_some() || name.contains(".."))
                     && built_in(name)
             }
             ExprKind::Field { object, name, .. } => match &object.kind {
+                ExprKind::Name(module)
+                    if built_in(module) && matches!(self.env.get(module), Some(Variable { ty: Ty::Module(m), .. }) if harmless_member(m, name)) =>
+                {
+                    true
+                }
                 ExprKind::Name(module) if module == "math" && built_in(module) => true,
                 ExprKind::Name(sized) if crate::ints::wrapping(&format!("{sized}.{name}")).is_some() && built_in(sized) => true,
                 _ => self.method(object, name),
@@ -18553,6 +18908,16 @@ impl InPlace<'_> {
                 "pop" | "clear" => !(one_owner && holds_owned(&value)),
                 _ => false,
             },
+            // A copy calls the `copy` of each class it holds that has one.
+            Some(ty) if name == "copy" => {
+                let mut found = Vec::new();
+                own_copies(&ty, &mut found, &mut HashSet::new());
+                found.into_iter().for_each(|key| self.effect.borrow_mut().call(Callee::Function(key)));
+                true
+            }
+            // A board part touches the board (115), unless the bench takes
+            // its place: then it may call what a test gave the bench.
+            Some(ty) if board_part(&ty) => !(self.checker.bench_bus || self.checker.bench_spi || self.checker.bench_serial),
             _ => false,
         }
     }
@@ -18565,6 +18930,403 @@ fn runs_code(ty: &Ty) -> bool {
         ty.clone().looked_at(),
         Ty::Function(_) | Ty::BoundMethod(_) | Ty::Callable(_) | Ty::Generic(_) | Ty::Builtin(_) | Ty::BuiltinMethod(..)
     )
+}
+
+/// The methods named `copy` of the classes a value of this type holds,
+/// its own and its fields', items' and so on: a `copy()` calls each
+/// (110.3, 115).
+fn own_copies(ty: &Ty, into: &mut Vec<usize>, seen: &mut HashSet<usize>) {
+    match ty.clone().looked_at() {
+        Ty::Instance(class) => {
+            if !seen.insert(Rc::as_ptr(&class) as *const () as usize) {
+                return;
+            }
+            if let Some(method) = class.methods.borrow().get("copy") {
+                into.push(Arc::as_ptr(&method.decl) as usize);
+            }
+            for field in class.fields.borrow().iter() {
+                own_copies(&field.ty, into, seen);
+            }
+        }
+        Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Optional(inner) | Ty::Owned(inner) | Ty::Borrowed(inner) => {
+            own_copies(&inner, into, seen)
+        }
+        Ty::Dict(key, value) => {
+            own_copies(&key, into, seen);
+            own_copies(&value, into, seen);
+        }
+        _ => {}
+    }
+}
+
+/// The module members written in Rust or C that only work out a value,
+/// make one, read what they are given, or touch the board or the clock:
+/// none reaches a list of the program's (115).
+fn harmless_member(module: &str, name: &str) -> bool {
+    match module {
+        "math" | "json" | "files" | "board" => true,
+        "time" => matches!(name, "now" | "micros" | "sleep" | "sleep_micros" | "bench_advance"),
+        "program" => !matches!(name, "run"),
+        _ => false,
+    }
+}
+
+/// A board part: its methods touch the board, read the list they are
+/// given and make the one they give (115).
+fn board_part(ty: &Ty) -> bool {
+    matches!(
+        ty.clone().looked_at(),
+        Ty::Pin | Ty::InputPin | Ty::Serial | Ty::Storage | Ty::Watchdog | Ty::Encoder | Ty::I2C | Ty::SPI | Ty::AnalogPin | Ty::PwmPin
+    )
+}
+
+/// A body read for what it may do to lists that are not its own: the
+/// effect of a named function (115).
+struct Reading<'a> {
+    checker: &'a Checker,
+    /// The names its body declares with `let`, `var` or `const`: with
+    /// one owner each owns what it holds.
+    lets: HashSet<String>,
+    /// Its parameters.
+    params: HashSet<String>,
+    env: &'a Env,
+    effect: RefCell<Effect>,
+}
+
+/// The names `body` declares with `let`, `var`, `const` or `let a, b`.
+fn lets_in(body: &[Stmt], names: &mut HashSet<String>) {
+    let mut all = HashSet::new();
+    declared_in(body, &mut all);
+    let mut loops = HashSet::new();
+    loop_names(body, &mut loops);
+    names.extend(all.into_iter().filter(|name| !loops.contains(name)));
+}
+
+/// The names `body` declares for a `for` or an `except`: they look.
+fn loop_names(body: &[Stmt], names: &mut HashSet<String>) {
+    for stmt in body {
+        match &stmt.kind {
+            StmtKind::For { variable, second, body, .. } => {
+                names.insert(variable.clone());
+                names.extend(second.clone());
+                loop_names(body, names);
+            }
+            StmtKind::If { then_block, else_block, .. } => {
+                loop_names(then_block, names);
+                loop_names(else_block.as_deref().unwrap_or_default(), names);
+            }
+            StmtKind::While { body, .. } => loop_names(body, names),
+            StmtKind::Try { body, handlers } => {
+                loop_names(body, names);
+                for handler in handlers {
+                    names.extend(handler.binding.clone());
+                    loop_names(&handler.body, names);
+                }
+            }
+            StmtKind::Match { arms, .. } => arms.iter().for_each(|arm| loop_names(&arm.body, names)),
+            _ => {}
+        }
+    }
+}
+
+impl Reading<'_> {
+    fn one_owner(&self) -> bool {
+        self.checker.types.one_owner
+    }
+
+    fn ty(&self, expr: &Expr) -> Option<&Ty> {
+        self.checker.typed.get(&(expr as *const Expr as usize))
+    }
+
+    /// With one owner, a list or object whose one root is a `let`/`var`
+    /// of this function's own: what it holds is the function's, never
+    /// a caller's (115, ruled 6).
+    fn own(&self, expr: &Expr) -> bool {
+        self.one_owner()
+            && matches!(root(expr), Some(name) if self.lets.contains(name) && !self.params.contains(name) && self.env.get(name).is_none_or(|variable| variable.function == self.env.function && !variable.top))
+    }
+
+    fn unknown(&self) {
+        self.effect.borrow_mut().unknown = true;
+    }
+
+    fn block(&self, block: &[Stmt]) {
+        block.iter().for_each(|stmt| self.stmt(stmt));
+    }
+
+    fn stmt(&self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Let { value, .. } | StmtKind::Const { value, .. } => self.expr(value),
+            StmtKind::Receive { declare, places, value } => {
+                self.expr(value);
+                if declare.is_none() {
+                    for place in places {
+                        match place {
+                            ast::Place::Name { name, .. } => self.name_given(name),
+                            ast::Place::Drop => {}
+                            ast::Place::Target(target) => self.target(target, None),
+                        }
+                    }
+                }
+            }
+            StmtKind::Assign { target, value, .. } => {
+                self.expr(value);
+                self.target(target, Some(value));
+            }
+            StmtKind::Expr(e) | StmtKind::Raise(e) => self.expr(e),
+            StmtKind::Assert(e, message) => {
+                self.expr(e);
+                message.iter().for_each(|m| self.expr(m));
+            }
+            StmtKind::Return(value) => value.iter().for_each(|v| self.expr(v)),
+            StmtKind::If { condition, then_block, else_block } => {
+                self.expr(condition);
+                self.block(then_block);
+                else_block.iter().for_each(|b| self.block(b));
+            }
+            StmtKind::While { condition, body } => {
+                self.expr(condition);
+                self.block(body);
+            }
+            StmtKind::For { iterable, body, .. } => {
+                self.expr(iterable);
+                self.block(body);
+            }
+            StmtKind::Try { body, handlers } => {
+                self.block(body);
+                handlers.iter().for_each(|handler| self.block(&handler.body));
+            }
+            StmtKind::Match { subject, arms } => {
+                self.expr(subject);
+                arms.iter().for_each(|arm| self.block(&arm.body));
+            }
+            StmtKind::Test { body, .. } | StmtKind::AssertRaises { body, .. } | StmtKind::Scoped { body, .. } => self.block(body),
+            StmtKind::Break | StmtKind::Continue | StmtKind::Import { .. } => {}
+            StmtKind::Function(_) | StmtKind::Class(_) | StmtKind::Enum(_) => {}
+            // Other tasks run while it waits; `unsafe` is C's.
+            StmtKind::Wait { .. } | StmtKind::Unsafe(_) => self.unknown(),
+        }
+    }
+
+    /// A name given another value: a top-of-file `var` that holds a list
+    /// is a change of that list's kind; one of the function's own is not.
+    fn name_given(&self, name: &str) {
+        if self.lets.contains(name) || self.params.contains(name) {
+            return;
+        }
+        match self.env.get(name) {
+            Some(variable) if variable.function == self.env.function && !variable.top => {}
+            Some(variable) => {
+                if let Ty::List(_) | Ty::Fixed(..) = variable.ty.clone().looked_at() {
+                    self.effect.borrow_mut().change(&variable.ty);
+                }
+                if self.one_owner() && holds_owned(&variable.ty) {
+                    self.effect.borrow_mut().frees = true;
+                }
+            }
+            None => self.unknown(),
+        }
+    }
+
+    /// `target = value`: what giving the place a value may do.
+    fn target(&self, target: &Expr, value: Option<&Expr>) {
+        match &target.kind {
+            ExprKind::Name(name) => self.name_given(name),
+            ExprKind::Field { object, .. } => {
+                self.expr(object);
+                let frees = match value.and_then(|value| self.ty(value)).or_else(|| self.ty(target)) {
+                    Some(ty) => holds_owned(ty),
+                    None => true,
+                };
+                if self.one_owner() && frees && !self.own(object) {
+                    self.effect.borrow_mut().frees = true;
+                }
+            }
+            ExprKind::Index { object, index } => {
+                self.expr(object);
+                self.expr(index);
+                self.list_changed(object);
+            }
+            _ => self.unknown(),
+        }
+    }
+
+    /// The list or dict `object` is changed.
+    fn list_changed(&self, object: &Expr) {
+        if self.own(object) {
+            return;
+        }
+        let one_owner = self.one_owner();
+        match self.ty(object).map(|ty| ty.clone().looked_at()) {
+            Some(ty @ (Ty::List(_) | Ty::Fixed(..) | Ty::Table(_))) => {
+                let item = match &ty {
+                    Ty::List(item) | Ty::Fixed(item, _) | Ty::Table(item) => (**item).clone(),
+                    _ => unreachable!(),
+                };
+                let mut effect = self.effect.borrow_mut();
+                effect.change(&ty);
+                effect.frees |= one_owner && holds_owned(&item);
+            }
+            Some(Ty::Dict(_, value)) => self.effect.borrow_mut().frees |= one_owner && holds_owned(&value),
+            _ => self.unknown(),
+        }
+    }
+
+    fn expr(&self, e: &Expr) {
+        let go = |e: &Expr| self.expr(e);
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None => {}
+            ExprKind::Name(_) | ExprKind::Give(_) => {}
+            ExprKind::Unit { value, .. } => go(value),
+            ExprKind::FormatStr(parts) => parts.iter().for_each(|part| match part {
+                FormatPart::Text(_) => {}
+                FormatPart::Value { value, .. } => go(value),
+            }),
+            ExprKind::Unary { operand, .. } => go(operand),
+            ExprKind::Binary { left, right, .. } => {
+                go(left);
+                go(right);
+            }
+            ExprKind::Choice { test, yes, no } => {
+                go(test);
+                go(yes);
+                go(no);
+            }
+            ExprKind::Compare { first, rest } => {
+                go(first);
+                rest.iter().for_each(|(_, e)| go(e));
+            }
+            ExprKind::Field { object, .. } => go(object),
+            ExprKind::Index { object, index } => {
+                go(object);
+                go(index);
+            }
+            ExprKind::List(items) | ExprKind::Several(items) => items.iter().for_each(go),
+            ExprKind::Dict(entries) => entries.iter().for_each(|(key, value)| {
+                go(key);
+                go(value);
+            }),
+            ExprKind::ListComp { element, iterable, condition, .. } => {
+                go(element);
+                go(iterable);
+                condition.iter().for_each(|c| go(c));
+            }
+            ExprKind::Match { subject, arms } => {
+                go(subject);
+                arms.iter().for_each(|arm| go(&arm.value));
+            }
+            // A function written here is a value: who calls it is read.
+            ExprKind::Function(_) => {}
+            // With one owner, `take p.f` frees or keeps what was there.
+            ExprKind::Take(inner) => {
+                go(inner);
+                if self.one_owner() && !self.own(inner) {
+                    self.effect.borrow_mut().frees = true;
+                }
+            }
+            ExprKind::Inline { .. } => self.unknown(),
+            ExprKind::Call { callee, args } => {
+                args.iter().for_each(|arg| go(&arg.value));
+                self.checker.made_copy(callee, args, &mut self.effect.borrow_mut());
+                self.call(e, callee, args);
+            }
+        }
+    }
+
+    fn call(&self, call: &Expr, callee: &Expr, args: &[ast::Arg]) {
+        if let Some(found) = self.checker.program_callee(callee) {
+            if let ExprKind::Field { object, .. } = &callee.kind {
+                self.expr(object);
+            }
+            self.effect.borrow_mut().call(found);
+            return;
+        }
+        match &callee.kind {
+            ExprKind::Name(name) if name.starts_with("copy..") => {}
+            ExprKind::Name(name) => {
+                let built_in = match self.env.get(name) {
+                    None => true,
+                    Some(variable) => matches!(variable.ty, Ty::Builtin(_) | Ty::Module(_)),
+                };
+                if !(built_in
+                    && !self.lets.contains(name)
+                    && !self.params.contains(name)
+                    && (ONLY_WORK_OUT.contains(&name.as_str()) || crate::ints::width(name).is_some() || name.contains("..")))
+                {
+                    self.unknown();
+                }
+            }
+            ExprKind::Field { object, name, .. } => {
+                if let ExprKind::Name(module) = &object.kind {
+                    if let Some(Variable { ty: Ty::Module(module), .. }) = self.env.get(module) {
+                        if !harmless_member(module, name) {
+                            self.unknown();
+                        }
+                        return;
+                    }
+                    if crate::ints::wrapping(&format!("{module}.{name}")).is_some() {
+                        return;
+                    }
+                }
+                self.expr(object);
+                self.method(call, object, name, args);
+            }
+            _ => self.unknown(),
+        }
+    }
+
+    fn method(&self, _call: &Expr, object: &Expr, name: &str, args: &[ast::Arg]) {
+        let Some(ty) = self.ty(object).map(|ty| ty.clone().looked_at()) else {
+            return self.unknown();
+        };
+        match &ty {
+            Ty::Str | Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) | Ty::Bool => {}
+            Ty::List(_) | Ty::Fixed(..) | Ty::Table(_) if CHANGES_A_LIST.contains(&name) => {
+                self.list_changed(object);
+                if name == "sort" {
+                    self.given_code(args);
+                }
+            }
+            Ty::List(_) | Ty::Fixed(..) | Ty::Table(_) if matches!(name, "map" | "filter" | "reduce") => self.given_code(args),
+            Ty::List(_) | Ty::Fixed(..) | Ty::Table(_) if LIST_METHODS.contains(&name) => {}
+            Ty::Dict(_, value) => match name {
+                "get" | "keys" | "values" => {}
+                "pop" | "clear" => {
+                    if !self.own(object) {
+                        self.effect.borrow_mut().frees |= self.one_owner() && holds_owned(value);
+                    }
+                }
+                _ => self.unknown(),
+            },
+            // A copy calls the `copy` of each class it holds that has one.
+            _ if name == "copy" && args.is_empty() => {
+                let mut found = Vec::new();
+                own_copies(&ty, &mut found, &mut HashSet::new());
+                found.into_iter().for_each(|key| self.effect.borrow_mut().call(Callee::Function(key)));
+            }
+            ty if board_part(ty) => {
+                if self.checker.bench_bus || self.checker.bench_spi || self.checker.bench_serial {
+                    self.unknown();
+                }
+            }
+            _ => self.unknown(),
+        }
+    }
+
+    /// The function given to `map`, `filter`, `reduce` or `sort`: a
+    /// named one written there is a call of it; any other is not known.
+    fn given_code(&self, args: &[ast::Arg]) {
+        for arg in args {
+            let is_code = self.ty(&arg.value).is_some_and(runs_code);
+            if !is_code {
+                continue;
+            }
+            match self.checker.named_function(&arg.value, self.env) {
+                Some(key) => self.effect.borrow_mut().call(Callee::Function(key)),
+                None => self.unknown(),
+            }
+        }
+    }
 }
 
 fn root(expr: &Expr) -> Option<&String> {

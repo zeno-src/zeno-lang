@@ -283,8 +283,10 @@ items and then the list.
 ## Loops
 
 A `for` loop walks the list *as it was when the loop began*, so it
-walks a copy (decision 3.10a). Two kinds of list need no copy, because
-nothing the body does can reach them:
+walks a copy (decision 3.10a) when the body, or a function it calls,
+can change the list; otherwise it walks the list where it lies
+([`walk.md`](walk.md)). Two kinds of list need no copy whatever the
+body does, because nothing the body does can reach them:
 
 - **A list made right there**: `for word in line.split()`. The loop
   walks the list itself and frees it after the last trip. That was
