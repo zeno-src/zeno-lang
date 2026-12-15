@@ -1,0 +1,144 @@
+# A charger for a lead-acid battery: its states, what happens to it, the
+# current it aims at in each state, and a journal of every change of state.
+# Each `match` handles every state, so a state added later is a message in
+# every place that must learn it.
+
+enum State {
+    Idle
+    Precharge
+    Bulk
+    Absorb
+    Float
+    Fault(code: int)
+}
+
+enum Event {
+    Plugged
+    Unplugged
+    Tick(mv: int, ma: int, deci_c: int)
+    Clear
+}
+
+class Limits {
+    bulk_ma: int = 2000
+    absorb_mv: int = 14400
+    float_mv: int = 13600
+    low_mv: int = 10500
+    tail_ma: int = 200
+    hot: int = 450
+    longest_precharge: int = 600
+    longest_absorb: int = 4 * 3600
+}
+
+class Entry {
+    at: int
+    was: State
+    now: State
+}
+
+class Charger {
+    state: State = Idle
+    limits: Limits
+    since: int = 0
+    journal: list[Entry]
+    duty: int = 0
+}
+
+function new() -> Charger {
+    return Charger(limits=Limits(), journal=[])
+}
+
+function name(state: State) -> str {
+    return match state {
+        case Idle { "idle" }
+        case Precharge { "precharge" }
+        case Bulk { "bulk" }
+        case Absorb { "absorb" }
+        case Float { "float" }
+        case Fault(code) { f"fault {code}" }
+    }
+}
+
+# What a fault's code means.
+function fault(code: int) -> str {
+    return match code {
+        case 1 { "the battery's voltage is too high" }
+        case 2 { "the battery is too hot" }
+        case 3 { "the battery did not take a charge" }
+        case _ { "a fault not known" }
+    }
+}
+
+# The state that `event` leads to, `now` seconds into the charge.
+function next(c: Charger, event: Event, now: int) -> State {
+    match event {
+        case Unplugged {
+            return Idle
+        }
+        case Plugged {
+            return match c.state {
+                case Idle { Precharge }
+                case _ { c.state }
+            }
+        }
+        case Clear {
+            return match c.state {
+                case Fault(_) { Idle }
+                case _ { c.state }
+            }
+        }
+        case Tick(mv, ma, deci_c) {
+            if deci_c > c.limits.hot {
+                return Fault(2)
+            }
+            if mv > 15500 {
+                return Fault(1)
+            }
+            match c.state {
+                case Precharge {
+                    if mv >= c.limits.low_mv {
+                        return Bulk
+                    }
+                    if now - c.since > c.limits.longest_precharge {
+                        return Fault(3)
+                    }
+                }
+                case Bulk {
+                    if mv >= c.limits.absorb_mv {
+                        return Absorb
+                    }
+                }
+                case Absorb {
+                    if ma <= c.limits.tail_ma or now - c.since > c.limits.longest_absorb {
+                        return Float
+                    }
+                }
+                case Idle, Float, Fault(_) {
+                }
+            }
+            return c.state
+        }
+    }
+}
+
+# The current the charger aims at in its state, in mA.
+function target(c: Charger) -> int {
+    return match c.state {
+        case Idle, Fault(_) { 0 }
+        case Precharge { c.limits.bulk_ma // 10 }
+        case Bulk { c.limits.bulk_ma }
+        case Absorb, Float { c.limits.bulk_ma // 2 }
+    }
+}
+
+# Takes `event` at `now`: a change of state goes in the journal, and the
+# duty (0 to 100) follows the state.
+function step(c: Charger, event: Event, now: int) {
+    let to = next(c, event, now)
+    if to != c.state {
+        c.journal.append(Entry(now, c.state, to))
+        c.state = to
+        c.since = now
+    }
+    c.duty = target(c) * 100 // c.limits.bulk_ma
+}

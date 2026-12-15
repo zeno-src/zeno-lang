@@ -115,6 +115,12 @@ whose two values the language gives one type that Zeno would not (a
 whole number and a float in Python, two types C makes one of its own)
 stays kept.
 
+## `match`
+
+Since 0.50.0 `match` gives a value too, one value a case, with every
+value handled and the same rules for types and owners:
+[`match.md`](match.md).
+
 ## Not yet
 
-`match` as a value; `wait` inside a value.
+`wait` inside a value.

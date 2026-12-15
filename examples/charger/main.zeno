@@ -1,0 +1,29 @@
+# A charge from plugging in to unplugging, with a fault on the way: the
+# journal is printed with the time of each change of state.
+#
+#     zeno run main.zeno
+#     zeno build --board ../../boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/charger
+import charger
+import date
+from charger import Plugged, Unplugged, Tick, Clear, Fault
+
+var battery = charger.new()
+let start = date.Stamp(2026, 12, 14, 23, 0, 0).seconds()
+let events = [Plugged, Tick(9800, 150, 210), Tick(10600, 190, 215), Tick(12900, 2000, 250),
+    Tick(14400, 1990, 300), Tick(14400, 900, 310), Tick(14400, 190, 300),
+    Tick(13600, 40, 290), Tick(13600, 40, 470), Clear, Unplugged]
+var now = start
+for event in events {
+    charger.step(battery, event, now)
+    now += 300
+}
+for entry in battery.journal {
+    let why = match entry.now {
+        case Fault(code) { f": {charger.fault(code)}" }
+        case _ { "" }
+    }
+    print(f"{date.from_seconds(entry.at).text()} {charger.name(entry.was)} -> {charger.name(entry.now)}{why}")
+}
+print(f"{charger.name(battery.state)}, duty {battery.duty}")
+print("done")

@@ -2688,6 +2688,35 @@ def menu_check(scratch):
     return None
 
 
+CHARGER = targets.REPO / "examples" / "charger"
+
+# All examples/charger prints (decision 111): the journal of a charge, a
+# state at a time, with the time of each change worked out by `date`.
+CHARGER_SAID = [
+    "2026-12-14 23:00:00 idle -> precharge", "2026-12-14 23:10:00 precharge -> bulk",
+    "2026-12-14 23:20:00 bulk -> absorb", "2026-12-14 23:30:00 absorb -> float",
+    "2026-12-14 23:40:00 float -> fault 2: the battery is too hot", "2026-12-14 23:45:00 fault 2 -> idle",
+    "idle, duty 0", "done",
+]
+
+
+def charger_check(scratch):
+    """examples/charger on lm3s6965evb: None, or what is wrong. Held: the
+    states it goes through, each chosen by a `match` that gives a value,
+    and the fault's reason, are what `zeno run` prints."""
+    program = targets.Program("examples/charger", CHARGER, "main.zeno")
+    binary, said = built(program, scratch / "charger", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    _, printed, why = qemu_until(binary, scratch, [], "done")
+    if why:
+        return why + "; it printed:\n" + printed
+    got = [line for line in printed.strip().split("\n") if line]
+    if got != CHARGER_SAID:
+        return "it should print:\n" + "\n".join(CHARGER_SAID) + "\nit printed:\n" + printed
+    return None
+
+
 def logger_check(scratch):
     """The logger example on lm3s6965evb with a TMP105, a DS1338, an SD card
     and the display (decision 84.5): None, or what is wrong. Held: 24 lines
@@ -3120,6 +3149,13 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the menu of examples/menu\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/charger"):
+        why = charger_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the charger: examples/charger goes through its states, each chosen by a `match` that gives a value")
+        else:
+            failed_any = True
+            print("\n  FAILED the charger of examples/charger\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "the flood"):
         why = flood_check(scratch)
         if why is None:

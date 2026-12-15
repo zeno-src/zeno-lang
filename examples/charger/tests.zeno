@@ -1,0 +1,69 @@
+# The charger on a computer: each state's way on, the faults, and the
+# journal.
+#
+#     zeno test .
+import charger
+from charger import Idle, Precharge, Bulk, Absorb, Float, Fault, Plugged, Unplugged, Tick, Clear
+
+test "a charge goes precharge, bulk, absorb, float, and the current follows" {
+    let c = charger.new()
+    var targets: list[int] = []
+    for event in [Plugged, Tick(9800, 150, 210), Tick(10600, 190, 215), Tick(14400, 1990, 300), Tick(14400, 190, 300)] {
+        charger.step(c, event, 0)
+        targets.append(charger.target(c))
+    }
+    assert charger.name(c.state) == "float"
+    assert targets == [200, 200, 2000, 1000, 1000]
+    assert c.duty == 50
+    assert len(c.journal) == 4
+}
+
+test "a battery too hot or too high is a fault in any state, and only Clear ends it" {
+    for first in [Precharge, Bulk, Absorb, Float] {
+        let c = charger.new()
+        c.state = first
+        charger.step(c, Tick(13000, 500, 451), 10)
+        assert charger.name(c.state) == "fault 2"
+        assert c.duty == 0
+        charger.step(c, Plugged, 20)
+        charger.step(c, Tick(13000, 500, 200), 30)
+        assert charger.name(c.state) == "fault 2"
+        charger.step(c, Clear, 40)
+        assert c.state == Idle
+    }
+    let c = charger.new()
+    c.state = Bulk
+    charger.step(c, Tick(15600, 500, 200), 0)
+    assert charger.name(c.state) == "fault 1"
+    assert charger.fault(1) == "the battery's voltage is too high"
+}
+
+test "a precharge that takes too long is a fault, an absorb that does is float" {
+    let c = charger.new()
+    charger.step(c, Plugged, 0)
+    charger.step(c, Tick(9000, 150, 200), 600)
+    assert c.state == Precharge
+    charger.step(c, Tick(9000, 150, 200), 601)
+    assert charger.name(c.state) == "fault 3"
+    assert charger.fault(3) == "the battery did not take a charge"
+    assert charger.fault(9) == "a fault not known"
+    let d = charger.new()
+    d.state = Absorb
+    charger.step(d, Tick(14400, 900, 300), 4 * 3600)
+    assert d.state == Absorb
+    charger.step(d, Tick(14400, 900, 300), 4 * 3600 + 1)
+    assert d.state == Float
+}
+
+test "the journal holds each change of state once, with its time" {
+    let c = charger.new()
+    charger.step(c, Plugged, 5)
+    charger.step(c, Plugged, 6)
+    charger.step(c, Tick(9800, 150, 210), 7)
+    charger.step(c, Unplugged, 8)
+    charger.step(c, Unplugged, 9)
+    assert len(c.journal) == 2
+    assert c.journal[0].at == 5 and charger.name(c.journal[0].now) == "precharge"
+    assert c.journal[1].at == 8 and charger.name(c.journal[1].was) == "precharge"
+    assert c.state == Idle
+}

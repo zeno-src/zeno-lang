@@ -215,6 +215,94 @@ for word in ["start", "stop", "jump"] {
 }
 \end{zeno}
 
+\section{Several patterns in one case}
+
+A case may list several patterns, with a comma between them. It fits
+when any one of them does:
+
+\begin{zeno}
+enum Light {
+    Red
+    Amber
+    Green
+    Off
+}
+
+function stopped(light: Light) -> bool {
+    match light {
+        case Red, Amber { return true }
+        case Green, Off { return false }
+    }
+}
+
+function kind(code: int) -> str {
+    match code {
+        case 200, 201, 204 { return "done" }
+        case 301, 302 { return "moved" }
+        case _ { return "other" }
+    }
+}
+print(stopped(Amber), stopped(Off), kind(204), kind(302))
+\end{zeno}
+
+Each pattern counts for the cases it handles, so \verb|case Red, Amber|
+handles both, and the \verb|match| above handles every light without a
+\verb|case _|. A case of several patterns gives no names, since which
+of them fitted is not known: write \verb|_| for a field, as in
+\verb|case Idle, Fault(_)|, or give the pattern a case of its own.
+
+A \verb|bool| has two values, so \verb|case true| and
+\verb|case false| handle all of it, and with \verb|case none| all of a
+\verb|bool or none|.
+
+\section{A value chosen by match}
+
+Where a value is written, \verb|match| gives one, with one value in
+each case and no statement, as the value chosen by \verb|if| does
+(\hyperref[ch-control-flow]{Deciding and Repeating}):
+
+\begin{zeno}
+enum State {
+    Idle
+    Bulk
+    Absorb
+    Float
+    Fault(code: int)
+}
+
+function name(state: State) -> str {
+    return match state {
+        case Idle { "idle" }
+        case Bulk { "bulk" }
+        case Absorb, Float { "topping up" }
+        case Fault(code) { f"fault {code}" }
+    }
+}
+
+let limit = 2000
+let state = Absorb
+let current = match state {
+    case Idle, Fault(_) { 0 }
+    case Bulk { limit }
+    case Absorb, Float { limit // 2 }
+}
+print(name(state), current, name(Fault(3)))
+\end{zeno}
+
+The value is worked out first, then only the case taken. Every value
+must be handled, as in the statement, and the values of all the cases
+are of one type. Each case is on a line of its own, and the value ends
+at its last \verb|}|: to go on with \verb|+| or a dot, put it in
+brackets, \verb|(match x { ... }) + 1|. For more than one value in a
+case, write the statement and a \verb|var|.
+
+\begin{why}
+A function that is only a \verb|match| with a \verb|return| in every
+case says ``one value for each state'' the long way round. The value
+form says it once, and keeps the check that every state is handled,
+which a chain of \verb|if| would give up. (Decision 111.1.)
+\end{why}
+
 \section{Blocks, not arrows}
 
 Each case is \verb|case| something, then a block in braces. A case
@@ -363,7 +451,8 @@ of its own. \verb|match| runs the block of the case that fits, takes
 out what a case carries, and must handle every case of an enum, either
 by name or with a final \verb|case _|. A \verb|match| on numbers or
 text always needs \verb|case _|, and a plain name as the last case
-gives the value a name. A case that carries nothing can stand for a
+gives the value a name. \verb|case Red, Amber| fits either, and where a
+value is written \verb|match| gives one, a value a case. A case that carries nothing can stand for a
 number written beside it: \verb|int(Ack)| gives it, and
 \verb|Reply(6)| gives the case or \verb|none|. \verb|Speed.cases| is
 every case, in the order written.
@@ -380,6 +469,8 @@ every case, in the order written.
   readings, with the fault codes in hexadecimal.
 \item Add \verb|Jammed| to the door, and a \verb|Closing| state, so
   that an open door closes again.
+\item Write the value of a coin again as a \verb|match| that gives a
+  value, with one case for the two smallest coins.
 \item Write \verb|enum Month| with \verb|January = 1| to
   \verb|December = 12|, and print the name of the month whose number
   is typed, or that there is none.

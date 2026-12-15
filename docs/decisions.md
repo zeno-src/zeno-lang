@@ -28775,3 +28775,144 @@ checker's tests hold each refusal and message.
 - A function that gives a field of a looked-at object a new object, with
   one owner (110.7).
 - `copy.deepcopy` and Java's `clone` in the converters.
+
+## 111. `match` where a value is written, and a case of several patterns
+
+Part AN, planned in `plan-match.md` (2026-12-14), version 0.50.0. From
+a trial program: a charger for a lead-acid battery, six states (one
+carries a fault code), four events, limits and a journal of every
+change of state. Two things were in the way. `name(state)` and
+`target(c)` are each "one value for each state", written as a `match`
+with a `return` in every case, or a `var` given a value in every case;
+since 108 `if` gives a value, and `match` is its other half. And a case
+took one pattern: `case Idle, Fault(_)` had its body written twice, or
+the states were swept into `case _`, which gives up the check that
+every state is handled.
+
+### 111.1 The value
+
+`match` value `{` cases `}` is taken wherever a value is written, as the
+choice of 108 is, and never as the first thing of a statement: there it
+is the statement it always was. Each case holds one value and no
+statement (three messages: an empty case, a statement, more than one
+value, each saying to use the statement and a `var`). The cases are on
+lines, as the statement's are. It ends at its last `}`; to go on, `( )`,
+with the choice's message said for `match`. A `match` with no case is
+refused with its own line.
+
+- Every value is handled by the statement's own check (13.3): the arm
+  loop is one function, `match_arms`, used by the statement and the
+  value, so the two can never differ.
+- The values are of one type by the choice's rule, now for any number
+  of values (`joined_values`); where the place says what it wants each
+  is held to it. Two types: "a value chosen by `match` is of one type
+  whichever case is taken, but one case's value is an `int` and
+  another's is a `str`".
+- `raises` as the choice: a call that raises is fine. `wait` is not
+  taken inside a value, as for the choice.
+- An `ExprKind::Match`, not a rewrite into a function or a line before
+  the statement, so that the order inside a statement, `and`/`or` and a
+  `while` test hold: `two(a(), match b() { ... })` calls `a`, then `b`.
+
+### 111.2 A case of several patterns
+
+`case Idle, Fault(_) { }`, `case 1, 2, 3 { }`: taken when any one fits;
+`Pattern::Several`, read after `case` only. Each pattern counts for the
+check that every value is handled. Such a case gives no names (which
+pattern fitted is not known): "a case of several patterns gives no
+names, since which of them was taken is not known: write `_` in place
+of `code`, or give that pattern a case of its own". The names are then
+known as nothing, so no second message follows. A pattern written
+twice is taken by the first case that has it, as two cases always
+were; a message for a case never reached is a row. A pattern of
+another type than the matched value is refused as it is alone. After a
+case with `none` among its patterns the later cases know the value is
+there, as after `case none`; inside that case nothing is known.
+
+### 111.3 `true` and `false`
+
+`case true` and `case false` handle every value of a `bool`, and with
+`case none` every value of a `bool or none`; such a `match` asked for a
+`case _` before. A C build writes the last of them as a plain `else`.
+A `match` that has them all and a `case _` is as it was.
+
+### 111.4 With one owner
+
+The choice's rule (108.4) for any number of values: all made here, or
+all somewhere already; one of each is refused, said for `match` ("the
+values chosen by `match` are all made here or all somewhere already:
+one is made here and `xs` is somewhere already. Write `xs.copy()` to
+make it here too"). A case's value that is a pattern's name of a type
+with an owner is a look at a part of the matched value, so the `match`
+is a look; where a look may not go, the message that is there says so,
+and it now ends with ", or take a copy: `pins.copy()`" when the type
+can be copied, for the statement too (one message). A matched value
+made in the `match` lives to the end of the statement.
+
+### 111.5 Builds
+
+The interpreter and the VM work out the value and try the cases in
+turn; the VM keeps a slot for the result under the matched value. A C
+build gives the value a name of its own before the statement, set in
+the case taken by the statement's own tests (never `?:`, which cannot
+hold a case's lines); LLVM a block a case and a phi, with `unreachable`
+where no case fits. The thirteen targets get it through lower.rs, as
+the statement in front of the statement that holds it, setting a name.
+Task functions rename a pattern's names as they do the statement's.
+A case of several patterns is one test with `or` in every engine.
+
+### 111.6 Not in an f-string
+
+Inside an f-string's `{ }` a `match` is refused: "a `match` needs a line
+for each case, which an f-string does not have: give it a name with
+`let` on the line before".
+
+### 111.7 Tools
+
+`zeno format` keeps the cases over lines; the LSP knows a name a case's
+pattern gives inside that case's value; the printer writes the cases
+over lines.
+
+### 111.8 The converters
+
+Python's `match` whose patterns are written numbers, texts, `True`,
+`False`, `None`, `_` and `a | b` is written as Zeno's `match` (`|` as
+`,`), with a `case _ { }` where Python has none, as Python does nothing
+then. Any other pattern (a name taken, a list, a class, a guard `if`, a
+case after `_`) keeps the function as Python. Java's `switch` that
+gives a value, with arrows of one value each and a `default`, is
+written as a `match` that gives a value; one with a block, `yield`,
+`:` cases, `throw`, no `default` or a pattern case is kept as Java. C's
+and JavaScript's `switch` stay `if` chains.
+
+### 111.9 The charger
+
+`examples/charger`: the states, events and limits of the trial, `name`,
+`fault`, `next` and `target` each a `match` (four of them giving a
+value, two with a case of several patterns), and a journal with the
+time of each change from `date`. Its tests run with no collector under
+`--memory` with 0 blocks left; `tools/board.py` holds what it prints on
+QEMU's LM3S6965 board.
+
+### 111.10 How it was tried
+
+`tools/targets/edge-match-value.zeno` and `edge-case-several.zeno` in
+the interpreter, the VM, C, LLVM, `--fast`, `--minimal`, with no
+collector under `--memory` (0 blocks left) and in every target; the
+programs of `tests/match/` (values, several patterns, a generic made for
+two types, owners in a loop of 1000 rounds, a task function); a value
+`match` in a chain with `.copy()`, two on a line, in a generic made for
+two types. `tools/same.py` against 0.49.0: only the two new programs
+differ.
+
+### 111.11 Rows kept
+
+- Names in a case of several patterns, where every pattern gives the
+  same names of the same types.
+- Ranges in a pattern (`case 1..9`).
+- A message for a case that is never reached.
+- A `let` that looks at one of two lent values.
+- `slots[n] = ...` on a looked-at list.
+- `date.now()` on a computer, and a journal kept over a cut.
+- A copy of a tree, an interface's copy, a generic that copies two
+  types (110.9).
