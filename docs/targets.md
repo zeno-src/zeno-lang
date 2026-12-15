@@ -92,21 +92,21 @@ the message, the file and the line:
 
 ```
 $ python3 tools/targets.py
-js: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-ts: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-py: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-php: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-lua: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-ruby: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-dart: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-kotlin: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-go: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-java: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-cs: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-cpp: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-rust: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-wasm: 427 of 427 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
-html: 401 of 401 programs print what `zeno run` prints (130 left out: they use the board, a page, manual memory, another program, the libraries of another language, the keyboard, the command line, files, sleep or tasks)
+js: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+ts: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+py: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+php: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+lua: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+ruby: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+dart: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+kotlin: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+go: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+java: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+cs: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+cpp: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+rust: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+wasm: 428 of 428 programs print what `zeno run` prints (104 left out: they use the board, a page, manual memory, another program, the libraries of another language)
+html: 402 of 402 programs print what `zeno run` prints (130 left out: they use the board, a page, manual memory, another program, the libraries of another language, the keyboard, the command line, files, sleep or tasks)
 ```
 
 ## How it is done
