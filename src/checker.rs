@@ -9251,11 +9251,12 @@ impl Checker {
         // The matched value is over before a case runs, as the choice's
         // test is: what it looked at may be given away in a case. A name
         // a pattern gave still holds its owner where it is (`walked`).
-        // But where a case's value is such a name (or holds one, in a
-        // choice or another `match`), the value of the `match` may be a
-        // look into the matched value, and the matched value counts as
-        // looked at for the rest of the statement again.
-        let walks_before = self.owned.walked.len();
+        // But after the `match` the matched value counts as looked at for
+        // the rest of the statement, unless in every case whose pattern
+        // gave a name the value is made there, taken, or a plain value
+        // that is copied: whatever else comes out (a list, an object, a
+        // function, an interface's value, ...) may be held by the matched
+        // value, at any depth.
         let mut subject_looks: Option<Vec<usize>> = None;
         let mut looks_into = false;
         self.match_arms(subject, &patterns, env, expr.span, &mut |checker, index, scope| {
@@ -9264,10 +9265,9 @@ impl Checker {
             checker.owned.looking.truncate(looked_before);
             let value = &arms[index].value;
             let ty = checker.chosen(value, wanted.as_ref(), taken, scope, "match");
-            let pattern_looks = checker.owned.walked.len() > walks_before;
+            let named = named_in(&arms[index].pattern, scope).is_some();
             let made = checker.types.made.contains(&(value as *const Expr as usize));
-            let owns = is_shared(&ty.clone().looked_at()) || ty.is_owned();
-            if pattern_looks && !taken && !made && owns {
+            if named && !taken && !made && !copied_value(&ty) {
                 looks_into = true;
             }
             looked.extend(checker.owned.looking.split_off(looked_before.min(checker.owned.looking.len())));
@@ -16752,6 +16752,17 @@ fn plain_value(ty: &Ty) -> bool {
     }
 }
 
+/// Is a value of this type copied wherever it goes, so that it is never
+/// a look into what it came out of: a plain value, a text, `none`, or one
+/// of those that may be `none` (111).
+fn copied_value(ty: &Ty) -> bool {
+    match ty.clone().looked_at() {
+        Ty::Str | Ty::None => true,
+        Ty::Optional(inner) => copied_value(&inner),
+        other => plain_value(&other),
+    }
+}
+
 /// Does a value of this type have an owner, so that a parameter can
 /// look at it or `take` it? A list, an
 /// object, an enum value that is kept in a block of its own, or one of
@@ -23875,6 +23886,24 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             one_owner(&format!("{start}{mk}function f(c: take Light, d: take Light) -> Light {{\n    let w = match c {{\n        case Blink(pins) {{ c }}\n        case _ {{ d }}\n    }}\n    return w\n}}\nprint(f(Off, mk(2)))\n")).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_value_match_whose_value_the_matched_value_may_hold_keeps_it_looked_at() {
+        // A function out of a pattern is held by the matched value too:
+        // giving the matched value away after the `match` is refused.
+        let act = "enum Act {\n    Idle\n    Run(f: function(int) -> int)\n}\nfunction adder(xs: take list[int]) -> function(int) -> int {\n    return function(n: int) -> int { return n + xs[0] }\n}\nfunction plain(n: int) -> int {\n    return n\n}\nfunction call2(f: function(int) -> int, b: take Act) -> int {\n    return f(1)\n}\nvar a = Run(adder([10, 20]))\n";
+        let given = ["`a` is given away here, on a line that also uses it. Do the other thing on a line of its own first"];
+        assert_eq!(one_owner(&format!("{act}print(call2(match a {{\n    case Run(f) {{ f }}\n    case Idle {{ plain }}\n}}, a))\n")), given);
+        // So is an interface's value, and one that may be `none`.
+        let boxed = "interface Shape {\n    function area(self) -> int\n}\nclass Sq is Shape {\n    side: int\n    function area(self) -> int {\n        return self.side\n    }\n}\nenum Box {\n    Empty\n    Holds(s: Shape)\n}\nfunction two(s: Shape or none, b: take Box) -> int {\n    return 0\n}\nfunction one(n: int, b: take Box) -> int {\n    return n\n}\nvar b = Holds(Sq(3))\n";
+        assert_eq!(
+            one_owner(&format!("{boxed}print(two(match b {{\n    case Holds(s) {{ s }}\n    case Empty {{ none }}\n}}, b))\n")),
+            ["`b` is given away here, on a line that also uses it. Do the other thing on a line of its own first"]
+        );
+        // A plain value worked out of it is copied, and frees the matched value.
+        one_owner_ok(&format!("{boxed}print(one(match b {{\n    case Holds(s) {{ s.area() }}\n    case Empty {{ 0 }}\n}}, b))\n"));
+        one_owner_ok(&format!("{act}print(call2(plain, match a {{\n    case Run(f) {{ a }}\n    case Idle {{ a }}\n}}))\n").replace("case Run(f) { a }", "case Run(_) { a }"));
     }
 
     #[test]

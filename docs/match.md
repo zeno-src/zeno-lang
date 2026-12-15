@@ -172,10 +172,13 @@ by `if` is: what working it out looked at may be given away, or taken
 from, in a case (`match len(xs) { case 2 { xs } ... }`, `match ps[0].n
 { case 2 { ps.pop() } ... }`), and so may the matched name itself, in a
 case whose pattern gave no look into it. While a name a pattern gave
-looks into the value, its owner stays as it is, as in the statement;
-and where a case's value is such a name (or holds one, in a choice or
-another `match`), the `match` may be a look into the matched value, so
-the matched value counts as looked at for the rest of the statement:
+looks into the value, its owner stays as it is, as in the statement.
+After the `match` the matched value counts as looked at for the rest of
+the statement, unless in every case whose pattern gives a name the
+value is made there, taken, or a plain value that is copied (a number,
+a `bool`, a text, a quantity, a plain enum, or one of those or `none`):
+whatever else comes out of a pattern (a list, an object, a function, an
+interface's value) may be held by the matched value.
 `eat(match c { case Blink(pins) { pins } ... }, c)` is refused, and
 with `pins.copy()` or `len(pins)` taken.
 
