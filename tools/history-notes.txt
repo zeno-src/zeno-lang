@@ -927,3 +927,4 @@ e2e1bc5 The test of an encoder's step reads its lines as Zeno does on Windows, w
 
 da4af8b The module sets: a set of text or of numbers, written in Zeno, that can put, remove, has, count, items, union, common and without.
 59ad40b The module sets comes onto main.
+8cb6c0c The notes of 0.33.0 name the module sets, and the book's table of modules has order and sets.

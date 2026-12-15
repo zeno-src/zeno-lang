@@ -30,7 +30,7 @@ to be built is in [`docs/missing.md`](docs/missing.md).
 - [**Zeno 0.9.0**](#zeno-090), 8 December 2026, 27 commits: another language's code in a .zeno file, and zeno convert
 - [**Zeno 0.15.0**](#zeno-0150), 9 December 2026, 52 commits: the tools around a program, tasks, packed classes, and a strict command line
 - [**Zeno 0.29.0**](#zeno-0290), 11 December 2026, 78 commits: firmware parts, the board's buses, the UNO Q, and the module order
-- [**Unreleased**](#unreleased), on `main` now, 12 commits: a knob, a board on a network, Modbus over TCP, an address and a call out
+- [**Unreleased**](#unreleased), on `main` now, 17 commits: a knob, a board on a network, Modbus over TCP, an address and a call out, and the module sets
 
 ## Zeno 0.1.0
 
@@ -1062,7 +1062,7 @@ port in a test. The Arduino UNO Q is a board of its own, and the module
 
 ## Unreleased
 
-*Not in a release yet · 12 commits · 11 to 12 December 2026*
+*Not in a release yet · 17 commits · 11 to 15 December 2026*
 
 Zeno 0.33.0 brings what was made for 0.30.0 to 0.32.0 as well, which
 were not released on their own. The board follows a rotary encoder's
@@ -1070,7 +1070,8 @@ two pins and counts its steps the right way. The LM3S6965 board answers
 ARP, ping and UDP, Modbus over TCP, asks for its address by DHCP and
 calls a server with an HTTP GET, each written in Zeno. A list is copied
 with `copy()` and cut with `cut(start, end)`, `int` reads base 16, and
-a list of a fixed length goes where a built-in only reads it.
+a list of a fixed length goes where a built-in only reads it. The
+module `sets` gives a set of text or of numbers.
 
 - [`e710668`](https://github.com/zeno-src/zeno-lang/commit/e7106680a5aa413e01484e24bac63d8f3770d70c) The Homebrew, pacman and winget recipes for 0.29.0, with its checksums.
 - [`b7c7571`](https://github.com/zeno-src/zeno-lang/commit/b7c7571ee76dcbe4084f1f3a6a7c4356a3cb34c0) The notes of 0.29.0 name the module order, and the history lists what came between 0.15.0 and 0.29.0.
@@ -1094,12 +1095,22 @@ a list of a fixed length goes where a built-in only reads it.
 
 ### 0.32.0 and 0.33.0: Modbus over TCP, an address and a call out
 
-*11 December 2026*
+*11 to 12 December 2026*
 
 - [`083db51`](https://github.com/zeno-src/zeno-lang/commit/083db5147c26d3963ce844b67b52fb516c9f1476) xs.cut(start, end), extend on an item of a list at any step, examples/modbus_tcp over QEMU's user network; Zeno 0.32.0.
 - [`fc4fb5f`](https://github.com/zeno-src/zeno-lang/commit/fc4fb5ff73eb70fe86ed3efd8c915b288587c475) examples/dhcp and examples/http_get; the messages of a full pool and a full text room name --pool and --text-room; net.Tcp and net.tcp_check; Zeno 0.33.0.
 - [`e7d432e`](https://github.com/zeno-src/zeno-lang/commit/e7d432ee8463c3eb79b649d3029cc4e8500eda86) s += text on a local variable gives the text room back with no collector; examples/http_get after review.
+- [`1cb40f5`](https://github.com/zeno-src/zeno-lang/commit/1cb40f5c76398473b00be453df6ab5dd2b4d6a32) Zeno 0.33.0: the notes say what 0.30.0 to 0.32.0 bring and what was checked; the book, the README and the install pages name 0.33.0.
+- [`e2e1bc5`](https://github.com/zeno-src/zeno-lang/commit/e2e1bc568b182762fc5172327c160c5e8c85931f) The test of an encoder's step reads its lines as Zeno does on Windows, where the C it builds ends a line with `\r\n`.
+
+### The module sets
+
+*15 December 2026*
+
+- [`da4af8b`](https://github.com/zeno-src/zeno-lang/commit/da4af8b758930f3f7f93390dc6ed51f2cb31084b) The module sets: a set of text or of numbers, written in Zeno, that can put, remove, has, count, items, union, common and without.
+- [`59ad40b`](https://github.com/zeno-src/zeno-lang/commit/59ad40b28d35e720af05a5a94294d3aa3969820f) The module sets comes onto main.
+- [`8cb6c0c`](https://github.com/zeno-src/zeno-lang/commit/8cb6c0cb5ad0d7ab0e792e541ba597c150ca62bb) The notes of 0.33.0 name the module sets, and the book's table of modules has order and sets.
 
 ---
 
-This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 607 commits, up to `e7d432e` of 11 December 2026. A commit that only brings this file or its notes up to date is not listed.
+This file is written by [`tools/history.py`](tools/history.py) from the commits themselves and the notes in [`tools/history-notes.txt`](tools/history-notes.txt). It lists 612 commits, up to `8cb6c0c` of 15 December 2026. A commit that only brings this file or its notes up to date is not listed.
