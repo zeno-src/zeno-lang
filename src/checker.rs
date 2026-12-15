@@ -7690,7 +7690,7 @@ impl Checker {
                                 }
                                 _ => String::new(),
                             };
-                            match root(object).is_none() || self.takes_out_then(object, 0, &does, &then, env, span).is_some() {
+                            match (root(object).is_none() && !chosen(object)) || self.takes_out_then(object, 0, &does, &then, env, span).is_some() {
                                 true => return (field.ty.clone(), field.ty.clone(), Some(field)),
                                 false => Ty::Invalid,
                             }
@@ -7727,7 +7727,7 @@ impl Checker {
                     self.expect(&index_type.widened(), key, "a key of this dict", index.span);
                     // A value that was there under the key is freed, so
                     // this is held to the rules of taking out (56.12).
-                    if self.one_owner && value.is_owned() && root(list).is_some() && self.takes_out(list, 0, "replace a value of this dict", env, span).is_none() {
+                    if self.one_owner && value.is_owned() && (root(list).is_some() || chosen(list)) && self.takes_out(list, 0, "replace a value of this dict", env, span).is_none() {
                         return (Ty::Invalid, Ty::Invalid, None);
                     }
                     return ((**value).clone(), (**value).clone(), None);
@@ -7739,7 +7739,7 @@ impl Checker {
                 match object {
                     // The item that was there is freed. As for a field.
                     Ty::List(item) if item.is_owned() => {
-                        match root(list).is_none() || self.takes_out(list, 0, "replace an item of this list", env, span).is_some() {
+                        match (root(list).is_none() && !chosen(list)) || self.takes_out(list, 0, "replace an item of this list", env, span).is_some() {
                             true => *item,
                             false => Ty::Invalid,
                         }
@@ -8945,8 +8945,20 @@ impl Checker {
     /// `then`: another way that needs no owner, where there is one.
     fn takes_out_then(&mut self, inside: &Expr, looked: usize, does: &str, then: &str, env: &Env, span: Span) -> Option<usize> {
         // Something made on this line, as in `make().pop()`: the
-        // statement owns it, and nobody else has seen it.
-        let name = root(inside)?;
+        // statement owns it, and nobody else has seen it. A value chosen
+        // by a test that may be a name is lent, and only looks (114).
+        let Some(name) = root(inside) else {
+            if self.one_owner && chosen(inside) {
+                self.error(
+                    format!(
+                        "only the owner can {does}: somebody else may have been lent it. Here the value is \
+                         chosen by a test, and only looks at what it chooses{then}"
+                    ),
+                    span,
+                );
+            }
+            return None;
+        };
         let variable = env.get(name)?;
         if variable.function != env.function {
             // It belongs to the function around this one. A function
@@ -9089,7 +9101,38 @@ impl Checker {
     /// file reached by name, or a name of the function around a function
     /// written where a value goes.
     fn lent_root(&self, expr: &Expr, env: &Env) -> Option<LentRoot> {
-        let name = root(expr)?;
+        self.lent_root_of(root(expr)?, env)
+    }
+
+    /// What a call's argument is rooted at, and every root a look in it
+    /// reaches, for "another argument looks into it". A choice, a value
+    /// `match`, and a call that gives a look (a dict's `get`) only look,
+    /// at each name they may be taken from (114).
+    fn lent_roots(&self, expr: &Expr, ty: Option<&Ty>, env: &Env) -> (Option<LentRoot>, Vec<LentRoot>) {
+        if root(expr).is_some() {
+            let found = self.lent_root(expr, env);
+            return (found.clone(), found.into_iter().collect());
+        }
+        let mut base = expr;
+        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
+            base = object;
+        }
+        let (names, what) = match &base.kind {
+            ExprKind::Call { callee, .. } if ty.is_some_and(Ty::is_look) => match &callee.kind {
+                ExprKind::Field { object, name, .. } => (roots(object), format!("what `{name}` gives")),
+                _ => (Vec::new(), String::new()),
+            },
+            _ => (roots(expr), "the value chosen by a test".to_string()),
+        };
+        let all: Vec<LentRoot> = names.into_iter().filter_map(|name| self.lent_root_of(name, env)).collect();
+        if all.is_empty() {
+            return (None, all);
+        }
+        let id = all.iter().find_map(LentRoot::id).unwrap_or(usize::MAX);
+        (Some(LentRoot::Look(id, what, None)), all)
+    }
+
+    fn lent_root_of(&self, name: &String, env: &Env) -> Option<LentRoot> {
         let variable = env.get(name)?;
         if variable.case.is_some() {
             return None;
@@ -9111,7 +9154,7 @@ impl Checker {
             // a comprehension's or a `case`'s name, a written function's
             // parameter. A function that changes what it is given cannot
             // be given it (114).
-            _ => Some(LentRoot::Look(variable.id, name.clone(), self.lent.loops.get(&variable.id).cloned())),
+            _ => Some(LentRoot::Look(variable.id, format!("`{name}`"), self.lent.loops.get(&variable.id).cloned())),
         }
     }
 
@@ -9194,26 +9237,27 @@ impl Checker {
         let mut given = BTreeMap::new();
         let mut others = Vec::new();
         if first == 1 {
-            if let Some(root) = receiver.and_then(|receiver| self.lent_root(receiver, env)) {
-                given.insert(0, root.clone());
-                others.push((0, root));
+            if let Some(receiver) = receiver {
+                let (root, all) = self.lent_roots(receiver, None, env);
+                if let Some(root) = root {
+                    given.insert(0, root);
+                }
+                others.extend(all.into_iter().map(|root| (0, root)));
             }
         }
         for (position, arg) in args.iter().enumerate() {
-            let Some(root) = self.lent_root(&arg.value, env) else { continue };
+            let ty = arguments.get(position).map(|argument| &argument.ty);
+            let (root, all) = self.lent_roots(&arg.value, ty, env);
+            let Some(root) = root else { continue };
             let index = match (&arg.name, &decl) {
                 (Some(name), Some(decl)) => decl.params.iter().position(|param| param.name == *name),
                 (None, _) => Some(position + first),
                 (Some(_), None) => None,
             };
-            let plain = arguments.get(position).is_some_and(|argument| plain_value(&argument.ty.clone().looked_at()));
-            if let Some(index) = index {
-                if !plain {
-                    given.insert(index, root.clone());
-                }
-                if !plain {
-                    others.push((index, root));
-                }
+            let plain = ty.is_some_and(|ty| plain_value(&ty.clone().looked_at()));
+            if let (Some(index), false) = (index, plain) {
+                given.insert(index, root);
+                others.extend(all.into_iter().map(|root| (index, root)));
             }
         }
         self.push_lent_call(target, given, others, looked, walked, env, span);
@@ -9422,7 +9466,11 @@ impl Checker {
         };
         for (index, (who, because)) in params {
             let Some(root) = call.given.get(index) else { continue };
-            let what = format!("{who} changes what `{}` owns ({})", root.name(), because.place());
+            let shown = match root {
+                LentRoot::Look(_, name, _) => name.clone(),
+                _ => format!("`{}`", root.name()),
+            };
+            let what = format!("{who} changes what {shown} owns ({})", because.place());
             if call.caller == WRITTEN_HERE {
                 return Some(format!("{what}, so a function written here cannot call it: whoever calls this one could not answer for it"));
             }
@@ -9431,7 +9479,7 @@ impl Checker {
             if let LentRoot::Look(_, name, list) = root {
                 let mut message = format!(
                     "only the owner can call {who}, which changes what it is given ({}): somebody else may have been \
-                     lent it. Here `{name}` only looks at it",
+                     lent it. Here {name} only looks at it",
                     because.place()
                 );
                 if let Some(list) = list {
@@ -10714,7 +10762,8 @@ impl Checker {
             (true, Ty::List(_)) => Some(crate::printer::expr(iterable)),
             _ => None,
         };
-        if let (true, Some(name)) = (item.is_look(), root(iterable)) {
+        // Each name the list may be taken from: a choice walks each (114).
+        for name in roots(iterable).into_iter().filter(|_| item.is_look()) {
             let in_method = name == "self" && self.frame().takes_self.is_some();
             // A parameter's too: a function may change what that owns,
             // with one owner (114).
@@ -18446,6 +18495,26 @@ fn root(expr: &Expr) -> Option<&String> {
     }
 }
 
+/// Every name a value may be taken from: through fields and indexes as
+/// `root`, and through each brace of a choice or of a value `match`, all
+/// of them (114). Empty for a value made where it is.
+fn roots(expr: &Expr) -> Vec<&String> {
+    match &expr.kind {
+        ExprKind::Name(name) | ExprKind::Give(name) => vec![name],
+        ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => roots(object),
+        ExprKind::Choice { yes, no, .. } => roots(yes).into_iter().chain(roots(no)).collect(),
+        ExprKind::Match { arms, .. } => arms.iter().flat_map(|arm| roots(&arm.value)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A value chosen by a test, or by a value `match`, that may be one of
+/// the names it gives: it is lent (108), and only looks at what it
+/// chooses. One whose braces are all made is the line's own.
+fn chosen(expr: &Expr) -> bool {
+    root(expr).is_none() && !roots(expr).is_empty()
+}
+
 /// The error for a `var` of one function used by a function written
 /// inside it, where everything has one owner.
 fn shared(name: &str) -> String {
@@ -23871,6 +23940,24 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(one_owner(&(LOOKS.to_string() + "let boxes = [Box([Slot(1), Slot(2)])]\nprint([seen(b.slots[1], ch(b)) for b in boxes])\n")), vec!["only the owner can call `ch`, which changes what it is given (line 8): somebody else may have been lent it. Here `b` only looks at it. Walk the positions instead, and give the item where it is: `for i in range(len(boxes))`, then `boxes[i]`"]);
         assert_eq!(one_owner(&(LOOKS.to_string() + "let boxes = [Box([Slot(1), Slot(2)])]\nfor s in boxes[0].slots {\n    print(boxes.map(function(b: Box) -> int { return ch(b) }))\n    print(s.n)\n}\n")), vec!["`ch` changes what `b` owns (line 8), so a function written here cannot call it: whoever calls this one could not answer for it"]);
         one_owner_ok(&(LOOKS.to_string() + "let boxes = [Box([Slot(1), Slot(2)])]\nfor i in range(len(boxes)) {\n    ch(boxes[i])\n}\nprint(boxes[0].slots[0].n)\n"));
+        // A value chosen by a test, or by a value `match`, is rooted at every
+        // name it may be: a loop over it walks each, and a change through it
+        // is refused, written out, by a method or by a call (114). A look a
+        // method gives (`get`) is rooted at what it is called on.
+        const CHOSEN: &str = "class Slot {\n    n: int\n}\nclass Box {\n    slots: list[Slot]\n    d: dict[str, Slot]\n    function swap(self) {\n        self.slots = [Slot(5)]\n    }\n}\nfunction ch(b: Box) -> int {\n    b.slots = [Slot(9)]\n    return 1\n}\nfunction hold(s: Slot, b: Box) {\n    ch(b)\n    print(s.n)\n}\nfunction hold2(b: Box, s: Slot) {\n    ch(b)\n    print(s.n)\n}\nfunction two(s: Slot, n: int) {\n    print(s.n + n)\n}\nlet top = Box([Slot(1), Slot(2)], [\"a\": Slot(3)])\nlet other = Box([Slot(4)], [\"b\": Slot(6)])\nfunction chn() {\n    top.slots = [Slot(8)]\n}\nlet yes = len(top.slots) > 1\n";
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in top.slots {\n    ch(if yes { top } else { other })\n    print(s.n)\n}\n")), vec!["only the owner can call `ch`, which changes what it is given (line 12): somebody else may have been lent it. Here the value chosen by a test only looks at it"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "function f(p: Box, q: Box) {\n    for s in p.slots {\n        ch(if yes { p } else { q })\n        print(s.n)\n    }\n}\nf(top, other)\n")), vec!["only the owner can call `ch`, which changes what it is given (line 12): somebody else may have been lent it. Here the value chosen by a test only looks at it"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in top.slots {\n    ch(match yes {\n        case true {\n            top\n        }\n        case false {\n            other\n        }\n    })\n    print(s.n)\n}\n")), vec!["only the owner can call `ch`, which changes what it is given (line 12): somebody else may have been lent it. Here the value chosen by a test only looks at it"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in top.slots {\n    (if yes { top } else { other }).swap()\n    print(s.n)\n}\n")), vec!["only the owner can call `swap`, which takes out or replaces something the object owns: somebody else may have been lent it. Here the value is chosen by a test, and only looks at what it chooses"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "hold(top.slots[1], if yes { top } else { other })\n")), vec!["only the owner can call `hold`, which changes what it is given (line 12, through `ch` on line 16): somebody else may have been lent it. Here the value chosen by a test only looks at it"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "hold2(top, (if yes { top } else { other }).slots[1])\n")), vec!["`hold2` changes what `top` owns (line 12, through `ch` on line 20), and another argument of this call looks into `top`. Work it out on a line of its own first"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in (if yes { top } else { other }).slots {\n    chn()\n    print(s.n)\n}\n")), vec!["`chn` changes what `top` owns (line 29), and the `for` on line 32 is walking a list that `top` owns. Nothing can call `chn` until the loop is over"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "hold(top.d.get(\"a\"), top)\n"))[0], "`hold` changes what `top` owns (line 12, through `ch` on line 16), and another argument of this call looks into `top`. Work it out on a line of its own first");
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in (if yes { top } else { other }).slots {\n    top.slots = [Slot(7)]\n    print(s.n)\n}\n")), vec!["the `for` on line 32 is walking a list that `top` owns, and is still looking at its items. Nothing can replace what `slots` holds until the loop is over"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in top.slots {\n    (if yes { top } else { other }).swap()\n    print(s.n)\n}\n")), vec!["only the owner can call `swap`, which takes out or replaces something the object owns: somebody else may have been lent it. Here the value is chosen by a test, and only looks at what it chooses"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in top.slots {\n    (match yes {\n        case true {\n            top\n        }\n        case false {\n            other\n        }\n    }).swap()\n    print(s.n)\n}\n")), vec!["only the owner can call `swap`, which takes out or replaces something the object owns: somebody else may have been lent it. Here the value is chosen by a test, and only looks at what it chooses"]);
+        assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in top.slots {\n    (if yes { top } else { other }).slots = [Slot(7)]\n    print(s.n)\n}\n")), vec!["only the owner can replace what `slots` holds: somebody else may have been lent it. Here the value is chosen by a test, and only looks at what it chooses"]);
+        one_owner_ok(&(CHOSEN.to_string() + "print((if yes { top } else { other }).slots[0].n)\nfor s in (if yes { top } else { other }).slots {\n    print(s.n)\n}\nch(top)\nprint(len(top.slots))\n"));
     }
 
     #[test]

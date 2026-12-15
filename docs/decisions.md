@@ -29383,7 +29383,30 @@ types.
 - **A name of the function around a written function**, a top-of-file
   `var`, a `take` parameter: as before.
 
-### 114.6 C and LLVM
+### 114.6 What a value is rooted at, asked in one place
+
+A value that is not one name has roots too. A field, an index and `( )`
+have the roots of what they are taken from; a choice (108) and a value
+`match` (111) have the roots of every brace's value, all of them; a call
+that gives a look (a dict's `get`) has the roots of what it is called
+on. Only a value the checker knows is made where it is has none. The
+checker took a choice for a made value since 0.47, with the owner's own
+changes too: `for s in (if yes { top } else { other }).slots { top.slots
+= [..] }`, a method that takes out called on a choice under a loop over
+`top.slots`, and `(if yes { top } else { other }).slots = [..]` there,
+each freed the list the loop was walking. Nothing released has a
+choice, and these versions go out as one release.
+
+So a loop over a choice walks each of its roots; an argument taken from
+one is rooted at each, for "another argument of this call looks into
+it"; and a change through a choice or a value `match` that gives names,
+written out, by a method that takes out or as the argument of a
+function that changes it, is refused: the value is lent (108), and only
+looks at what it chooses. A choice whose braces are all made is the
+line's own, as before. `takes_out_then`, `walk` and the judge of the
+calls ask the same two functions, `roots` and `chosen`.
+
+### 114.7 C and LLVM
 
 Nothing new: a change through a parameter is the same C as the owner's,
 the old value freed where it is replaced. 105.2 (a loop walks its list
@@ -29392,13 +29415,13 @@ body can change the list at all, and not whose it is, so a loop over a
 list a function was lent walks a copy as soon as its body calls a
 function of the program.
 
-### 114.7 With a collector nothing changes
+### 114.8 With a collector nothing changes
 
 With a collector a list or an object is shared, and none of this was
 ever asked. An `owned` value with a collector keeps the owner's rule of
 5.19k: the solve is made only where every value has one owner.
 
-### 114.8 The example
+### 114.9 The example
 
 `examples/worklist/` keeps a charger's jobs in a `let` at the top of the
 file and works through them from a task, through the functions of a
@@ -29409,7 +29432,7 @@ run`, the VM, C and LLVM with and without a collector, `--minimal`,
 holds it; its tests pass with no collector and `--memory`, with no block
 left.
 
-### 114.9 How it was tried
+### 114.10 How it was tried
 
 Fourteen refused shapes and seven taken ones are a test of the checker:
 a call in a loop walking what it changes, through a parameter, through
@@ -29419,12 +29442,14 @@ from a written function, through a function value, the two ways in,
 and an old walk and prune of a tree; and seven calls given a name that
 only looks (a `for`'s over a list and over a dict, a comprehension's, a
 `case`'s, a written function's parameter), with the walk by position
-that builds. Each taken one prints in C, with
+that builds; and thirteen through a choice, a value `match` or a
+dict's `get`, among them five that 0.47 to 0.52 built and that freed
+under a loop. Each taken one prints in C, with
 no collector and `--memory` (no block left), `--owned` and LLVM what
 `zeno run` prints. The nine tests that said a lent value could not be
 changed now say that it can, and where a call is still refused.
 
-### 114.10 Rows kept
+### 114.11 Rows kept
 
 - A function that changes what its parameter owns, used as a value.
 - A loop's own item given to a function that changes it, when the loop
