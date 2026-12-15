@@ -1358,6 +1358,37 @@ impl Compiler {
                 self.expr(no);
                 self.patch(to_end);
             }
+            // The value of the one case taken (111): a slot for it under
+            // the value matched, set by the case taken; the cases as the
+            // statement's.
+            ExprKind::Match { subject, arms } => {
+                self.constant(Value::None, span);
+                let result = self.f().height - 1;
+                self.expr(subject);
+                let subject = self.f().height - 1;
+                let mut ends = Vec::new();
+                for arm in arms {
+                    self.open();
+                    let mut fails = Vec::new();
+                    self.pattern(&arm.pattern, Source::Slot(subject), span, &mut fails);
+                    self.expr(&arm.value);
+                    self.emit(Op::SetLocal(result), span);
+                    self.close(span);
+                    ends.push(self.emit(Op::Jump(0), span));
+                    if !fails.is_empty() {
+                        for fail in fails {
+                            self.patch(fail);
+                        }
+                        self.emit(Op::PopTo(subject + 1), span);
+                    }
+                    self.f().height = subject + 1;
+                }
+                self.emit(Op::NoMatch, span);
+                for end in ends {
+                    self.patch(end);
+                }
+                self.emit(Op::Pop(1), span);
+            }
             ExprKind::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right } => {
                 self.expr(left);
                 let decided = match op {
@@ -1623,6 +1654,13 @@ impl Names {
                 self.expr(test);
                 self.expr(yes);
                 self.expr(no);
+            }
+            ExprKind::Match { subject, arms } => {
+                self.expr(subject);
+                for arm in arms {
+                    self.pattern(&arm.pattern);
+                    self.expr(&arm.value);
+                }
             }
             ExprKind::ListComp { element, iterable, condition, .. } => {
                 self.expr(iterable);

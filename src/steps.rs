@@ -966,6 +966,14 @@ fn look(statements: &mut Block, seen: &mut dyn FnMut(Seen)) {
         crate::ast::Node::Expr(expr) => match &expr.kind {
             ExprKind::Name(name) => seen(Seen::Used(name.clone())),
             ExprKind::ListComp { variable, .. } => seen(Seen::Declared(variable.clone(), expr.span)),
+            // The names the cases of a value chosen by `match` give (111).
+            ExprKind::Match { arms, .. } => {
+                for arm in arms.iter() {
+                    let mut bound = Vec::new();
+                    binds(&arm.pattern, &mut bound);
+                    bound.into_iter().for_each(|name| seen(Seen::Declared(name, expr.span)));
+                }
+            }
             ExprKind::Function(function) => {
                 let function = function.clone();
                 inside(&function.body, &function.params, expr.span, seen);
@@ -1091,6 +1099,22 @@ fn rename(body: &mut Block, renamed: &HashMap<((usize, usize), String), String>,
                     if let Some(given) = new(span, variable) {
                         *variable = given;
                     }
+                }
+                ExprKind::Match { arms, .. } => {
+                    fn pattern(written: &mut Pattern, span: Span, new: &dyn Fn(Span, &str) -> Option<String>) {
+                        match written {
+                            Pattern::Name(name, at) => {
+                                if let Some(given) = new(at.span().unwrap_or(span), name) {
+                                    *name = given;
+                                }
+                            }
+                            Pattern::Variant { fields, .. } | Pattern::Several(fields) => {
+                                fields.iter_mut().for_each(|field| pattern(field, span, new))
+                            }
+                            Pattern::Wildcard | Pattern::Literal(_) => {}
+                        }
+                    }
+                    arms.iter_mut().for_each(|arm| pattern(&mut arm.pattern, span, &new));
                 }
                 _ => {}
             }

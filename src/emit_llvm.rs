@@ -6279,6 +6279,7 @@ impl Emitter<'_> {
                 self.logic(*op, left, right)?
             }
             ExprKind::Choice { test, yes, no } => self.choose(expr, test, yes, no)?,
+            ExprKind::Match { subject, arms } => self.value_match(expr, subject, arms)?,
             ExprKind::Binary { op: op @ (BinaryOp::Is | BinaryOp::IsNot), left, .. } => self.is_none(*op, left)?,
             ExprKind::Binary { op, left, right } => {
                 let left = self.expr(left)?;
@@ -6834,6 +6835,59 @@ impl Emitter<'_> {
 
     /// `if c { a } else { b }` where a value is written (108.1): two
     /// blocks and a `phi`, so only the value chosen is worked out.
+    /// `match x { case A { a } ... }` where a value is written (111): the
+    /// statement's tests, a block a case, and a `phi` of the values. What
+    /// the value matched holds lives to the end of the statement.
+    fn value_match(&mut self, expr: &Expr, subject: &Expr, arms: &[ValueArm]) -> Result<Val, Error> {
+        let span = expr.span;
+        let Some(kind) = self.types.chosen(expr).cloned().map(emit_c::disowned) else {
+            return Err(cannot("this value chosen by `match`", span));
+        };
+        let subject = self.expr(subject)?;
+        let n = self.number();
+        let end = format!("matched{n}");
+        let mut ways = Vec::new();
+        let (mut made, mut fixed, mut any) = (true, true, false);
+        let mut chosen = false;
+        for (index, arm) in arms.iter().enumerate() {
+            let next = format!("value{n}.{}", index + 1);
+            self.scopes.push(HashMap::new());
+            let given = (|| -> Result<bool, Error> {
+                let tested = self.pattern(&arm.pattern, &subject, &next, span)?;
+                let val = self.value(&arm.value)?;
+                let val = self.coerce(val, &kind, arm.value.span)?;
+                // `none` owns nothing, so it goes with any (108.1).
+                if !matches!(arm.value.kind, ExprKind::None) {
+                    made &= val.made;
+                    fixed &= val.fixed;
+                    any = true;
+                }
+                if !self.code.ended {
+                    ways.push(format!("[ {}, %{} ]", val.code, self.code.block));
+                    self.jump(&end);
+                }
+                Ok(tested)
+            })();
+            self.scopes.pop();
+            if !given? {
+                chosen = true;
+                break; // nothing after a pattern that takes everything can run
+            }
+            self.place(&next);
+        }
+        // The checker has made sure every value has a case.
+        if !chosen {
+            self.end("unreachable".to_string());
+        }
+        self.place(&end);
+        let ty = ir_type(&kind, span)?;
+        let code = self.set(format!("phi {ty} {}", ways.join(", ")));
+        let mut val = Val::new(code, kind);
+        val.made = made && any;
+        val.fixed = fixed && any;
+        Ok(val)
+    }
+
     fn choose(&mut self, expr: &Expr, test: &Expr, yes: &Expr, no: &Expr) -> Result<Val, Error> {
         let span = expr.span;
         let Some(kind) = self.types.chosen(expr).cloned().map(emit_c::disowned) else {

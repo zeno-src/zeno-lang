@@ -1523,6 +1523,43 @@ impl Lowerer {
             // `if c { a } else { b }`: an `if` in front of the statement
             // that gives a variable the value chosen, so only that value is
             // worked out, after what is written before it (108.1).
+            // `match x { case A { a } ... }`: the statement's tests in
+            // front of the statement, each case giving a variable its
+            // value (111).
+            ExprKind::Match { subject, arms } => {
+                let value = self.expr(subject, out)?;
+                let subject_var = match value {
+                    Expr::Var(id) => id,
+                    value => {
+                        let t = self.temp(VarKind::Value);
+                        out.push(self.set(t, value));
+                        t
+                    }
+                };
+                let result = self.temp(VarKind::Value);
+                let mut otherwise =
+                    Block { decls: Vec::new(), stmts: vec![Stmt::NoMatch { value: self.read(subject_var), line: at }] };
+                for arm in arms.iter().rev() {
+                    let mut test = Cond::True;
+                    let then = self.in_block(|this, stmts| {
+                        let subject = this.read(subject_var);
+                        let mut bindings = Vec::new();
+                        test = this.pattern(&arm.pattern, subject, &mut bindings, at)?;
+                        for (id, value) in bindings {
+                            stmts.push(this.set(id, value));
+                        }
+                        let value = this.expr(&arm.value, stmts)?;
+                        stmts.push(this.set(result, value));
+                        Ok(())
+                    })?;
+                    otherwise = match test {
+                        Cond::True => then,
+                        test => Block { decls: Vec::new(), stmts: vec![Stmt::If { condition: test, then, otherwise: Some(otherwise) }] },
+                    };
+                }
+                out.push(Stmt::Block(otherwise));
+                self.read(result)
+            }
             ExprKind::Choice { test, yes, no } => {
                 let condition = self.cond(test, out)?;
                 let result = self.temp(VarKind::Value);

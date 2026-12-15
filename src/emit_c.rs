@@ -6728,6 +6728,7 @@ impl Emitter<'_> {
                 self.logic(*op, left, right, span)
             }
             ExprKind::Choice { test, yes, no } => self.choose(expr, test, yes, no),
+            ExprKind::Match { subject, arms } => self.value_match(expr, subject, arms),
             // `x is none`, `x is not none`
             ExprKind::Binary { op: op @ (BinaryOp::Is | BinaryOp::IsNot), left, .. } => {
                 let val = self.expr(left)?;
@@ -8059,6 +8060,73 @@ impl Emitter<'_> {
     /// value needs lines of its own; otherwise a temporary and an `if`,
     /// with each value's lines inside its own branch, so that what the
     /// value not chosen would make is never made.
+    /// `match x { case A { a } ... }` where a value is written (111): a
+    /// temporary, and the statement's tests, each case giving it its
+    /// value. What the value matched holds, text too, lives to the end
+    /// of the statement, as anything else worked out in it.
+    fn value_match(&mut self, expr: &Expr, subject: &Expr, arms: &[ValueArm]) -> Result<Val, Error> {
+        let span = expr.span;
+        let Some(kind) = self.types.chosen(expr).cloned().map(disowned) else {
+            return Err(cannot("this value chosen by `match`", span));
+        };
+        let subject = self.expr(subject)?;
+        let subject = self.temp(subject, span)?;
+        let result = self.new_temp();
+        self.line(format!("{}{result};", c_type(&kind, span)?));
+        let every_bool = subject.kind == Kind::Bool && crate::ast::every_bool_value(arms);
+        let (mut made, mut fixed, mut any) = (true, true, false);
+        for (index, arm) in arms.iter().enumerate() {
+            let mut tests = Vec::new();
+            let mut names = Vec::new();
+            self.pattern(&arm.pattern, &subject.code, &subject.kind, &mut tests, &mut names, span)?;
+            // The checker has made sure every value has a case: the last
+            // one needs no test (as in the statement).
+            let last = index + 1 == arms.len();
+            if last && ((matches!(subject.kind, Kind::Enum(..)) && tests.len() == 1) || every_bool) {
+                tests.clear();
+            }
+            let test = tests.join(" && ");
+            self.line(match (index, tests.is_empty()) {
+                (0, true) => "if (true) {".to_string(),
+                (0, false) => format!("if ({test}) {{"),
+                (_, true) => "} else {".to_string(),
+                (_, false) => format!("}} else if ({test}) {{"),
+            });
+            self.scopes.push(HashMap::new());
+            self.indent += 1;
+            let given = (|| -> Result<(), Error> {
+                for (name, code, kind) in names {
+                    let c_type = c_type(&kind, span)?;
+                    let c_name = self.declare(&name, kind);
+                    self.line(format!("{c_type}{c_name} = {code};"));
+                }
+                let value = self.value(&arm.value)?;
+                let value = self.coerce(value, &kind, span)?;
+                self.line(format!("{result} = {};", value.code));
+                // `none` owns nothing, so it goes with any (108.1).
+                if !matches!(arm.value.kind, ExprKind::None) {
+                    made &= value.made;
+                    fixed &= value.fixed;
+                    any = true;
+                }
+                Ok(())
+            })();
+            self.indent -= 1;
+            self.scopes.pop();
+            given?;
+            if tests.is_empty() {
+                break;
+            }
+        }
+        self.line("}");
+        let mut val = Val::plain(result, kind);
+        val.pre_fails = true;
+        val.pre_calls = true;
+        val.made = made && any;
+        val.fixed = fixed && any;
+        Ok(val)
+    }
+
     fn choose(&mut self, expr: &Expr, test: &Expr, yes: &Expr, no: &Expr) -> Result<Val, Error> {
         let span = expr.span;
         let Some(kind) = self.types.chosen(expr).cloned().map(disowned) else {
@@ -11318,6 +11386,24 @@ fn declared_in(statements: &[Stmt], names: &mut HashSet<String>) {
 /// comprehension, and the parameters and names of a function written
 /// where a value goes.
 fn declared_in_expr(expr: &Expr, names: &mut HashSet<String>) {
+    // The names the patterns of a value chosen by `match` give (111).
+    if let ExprKind::Match { subject, arms } = &expr.kind {
+        fn pattern(written: &Pattern, names: &mut HashSet<String>) {
+            match written {
+                Pattern::Name(name, _) => {
+                    names.insert(name.clone());
+                }
+                Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| pattern(field, names)),
+                Pattern::Wildcard | Pattern::Literal(_) => {}
+            }
+        }
+        declared_in_expr(subject, names);
+        for arm in arms {
+            pattern(&arm.pattern, names);
+            declared_in_expr(&arm.value, names);
+        }
+        return;
+    }
     let mut each = |expr: &Expr| declared_in_expr(expr, names);
     match &expr.kind {
         ExprKind::Name(_) | ExprKind::Give(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Inline { .. } | ExprKind::Bool(_) | ExprKind::None => {}
@@ -11338,6 +11424,8 @@ fn declared_in_expr(expr: &Expr, names: &mut HashSet<String>) {
             each(yes);
             each(no);
         }
+        // Above.
+        ExprKind::Match { .. } => {}
         ExprKind::FormatStr(parts) => {
             for part in parts {
                 if let FormatPart::Value { value, .. } = part {
@@ -11377,6 +11465,11 @@ fn declared_in_expr(expr: &Expr, names: &mut HashSet<String>) {
 }
 
 fn names_in_expr(expr: &Expr, inside: bool, names: &mut HashSet<String>) {
+    if let ExprKind::Match { subject, arms } = &expr.kind {
+        names_in_expr(subject, inside, names);
+        arms.iter().for_each(|arm| names_in_expr(&arm.value, inside, names));
+        return;
+    }
     let mut each = |expr: &Expr| names_in_expr(expr, inside, names);
     match &expr.kind {
         ExprKind::Name(name) | ExprKind::Give(name) if inside => {
@@ -11400,6 +11493,8 @@ fn names_in_expr(expr: &Expr, inside: bool, names: &mut HashSet<String>) {
             each(yes);
             each(no);
         }
+        // Above.
+        ExprKind::Match { .. } => {}
         ExprKind::FormatStr(parts) => {
             for part in parts {
                 if let FormatPart::Value { value, .. } = part {
@@ -20439,6 +20534,17 @@ if volume is not none {
         for (name, source) in programs_of("choice") {
             same_as_interpreter(&format!("choice-{name}"), &source);
             no_collector_as_interpreter(&format!("choice-{name}"), &source);
+        }
+    }
+
+    #[test]
+    fn a_value_chosen_by_match_does_what_the_interpreter_does() {
+        // Decision 111: every program of tests/match, in C and LLVM, an
+        // ordinary build, `--firmware` and one with no collector, which
+        // frees all it made.
+        for (name, source) in programs_of("match") {
+            same_as_interpreter(&format!("match-{name}"), &source);
+            no_collector_as_interpreter(&format!("match-{name}"), &source);
         }
     }
 

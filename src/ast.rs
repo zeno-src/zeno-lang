@@ -1609,6 +1609,15 @@ pub fn whole_extend<'a>(variable: &str, iterable: &'a Expr, body: &'a [Stmt]) ->
 /// Whether the cases of a `match` name both `true` and `false`, so a
 /// `bool` has a case whichever it is (111).
 pub fn every_bool(arms: &[Arm]) -> bool {
+    every_bool_of(arms.iter().map(|arm| &arm.pattern))
+}
+
+/// The same for a value chosen by `match`.
+pub fn every_bool_value(arms: &[ValueArm]) -> bool {
+    every_bool_of(arms.iter().map(|arm| &arm.pattern))
+}
+
+fn every_bool_of<'a>(patterns: impl Iterator<Item = &'a Pattern>) -> bool {
     fn bools(pattern: &Pattern, seen: &mut [bool; 2]) {
         match pattern {
             Pattern::Literal(Expr { kind: ExprKind::Bool(value), .. }) => seen[*value as usize] = true,
@@ -1617,7 +1626,7 @@ pub fn every_bool(arms: &[Arm]) -> bool {
         }
     }
     let mut seen = [false, false];
-    arms.iter().for_each(|arm| bools(&arm.pattern, &mut seen));
+    patterns.for_each(|pattern| bools(pattern, &mut seen));
     seen == [true, true]
 }
 
@@ -1825,6 +1834,10 @@ fn fresh_expr(expr: &mut Expr, visit: &mut dyn FnMut(Node)) {
             fresh_expr(yes, visit);
             fresh_expr(no, visit);
         }
+        ExprKind::Match { subject, arms } => {
+            fresh_expr(subject, visit);
+            arms.iter_mut().for_each(|arm| fresh_expr(&mut arm.value, visit));
+        }
         ExprKind::Binary { left, right, .. } => {
             fresh_expr(left, visit);
             fresh_expr(right, visit);
@@ -1892,6 +1905,13 @@ pub struct Variant {
 pub struct Arm {
     pub pattern: Pattern,
     pub body: Block,
+}
+
+/// One `case pattern { value }` of a `match` that gives a value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueArm {
+    pub pattern: Pattern,
+    pub value: Expr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1992,6 +2012,9 @@ pub enum ExprKind {
     /// value the test chooses is worked out (decision 108). `else if`
     /// is a choice as `no`.
     Choice { test: Box<Expr>, yes: Box<Expr>, no: Box<Expr> },
+    /// `match x { case A { a } case _ { b } }` where a value is written
+    /// (decision 111): the value of the one case taken.
+    Match { subject: Box<Expr>, arms: Vec<ValueArm> },
     /// `a + b`, `x == y`, `p and q`
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr> },
     /// A chain of two or more comparisons: `0 <= i < len`.
@@ -2226,6 +2249,7 @@ fn expr_leaves(e: &Expr, root: &str, built_in: &dyn Fn(&str) -> bool) -> bool {
         ExprKind::Unary { operand, .. } => go(operand),
         ExprKind::Binary { left, right, .. } => go(left) && go(right),
         ExprKind::Choice { test, yes, no } => go(test) && go(yes) && go(no),
+        ExprKind::Match { subject, arms } => go(subject) && arms.iter().all(|arm| go(&arm.value)),
         ExprKind::Compare { first, rest } => go(first) && rest.iter().all(|(_, e)| go(e)),
         ExprKind::Field { object, .. } => go(object),
         ExprKind::Index { object, index } => go(object) && go(index),

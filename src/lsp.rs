@@ -1062,6 +1062,24 @@ mod tests {
         assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 4, "rest")).1, 3);
     }
 
+    /// A name a case of a value chosen by `match` gives (111) says what
+    /// it is and where it was given.
+    #[test]
+    fn a_name_a_case_of_a_value_gives_is_known() {
+        let mut server = Server::default();
+        open(
+            &mut server,
+            "main.zeno",
+            "enum Light {\n    Off\n    Blink(times: int)\n}\nlet light: Light = Blink(3)\nlet said = match light {\n    case Blink(times) { times * 2 }\n    case Off { 0 }\n}\nprint(said)\n",
+        );
+        let hover = |server: &mut Server, line: usize, word: &str| {
+            ask(server, "textDocument/hover", "main.zeno", line, word).at(&["contents", "value"]).and_then(Json::as_str).map(str::to_string)
+        };
+        assert_eq!(hover(&mut server, 6, "times *").as_deref(), Some("times: int"));
+        assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 6, "times *")).1, 6);
+        assert_eq!(hover(&mut server, 9, "said").as_deref(), Some("said: int"));
+    }
+
     #[test]
     fn a_name_says_what_it_is_and_where_it_was_declared() {
         let mut server = Server::default();

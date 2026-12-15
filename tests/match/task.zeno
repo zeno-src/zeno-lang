@@ -1,0 +1,27 @@
+import tasks
+
+enum Step {
+    Go(n: int)
+    Stop
+}
+
+task function worker(steps: int) {
+    var n = 100
+    for k in range(steps) {
+        let s: Step = match k {
+            case 2 { Stop }
+            case _ { Go(k) }
+        }
+        let x = match s {
+            case Go(n) { n * 10 }
+            case Stop { -1 }
+        }
+        print(x, n)
+        wait 1 ms
+        n += 1
+    }
+    tasks.stop()
+}
+
+worker(4)
+tasks.run()

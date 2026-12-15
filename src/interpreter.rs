@@ -1221,6 +1221,17 @@ impl Interpreter {
                     self.eval(no, env)
                 }
             }
+            // The value of the one case taken (111).
+            ExprKind::Match { subject, arms } => {
+                let value = self.eval(subject, env)?;
+                for arm in arms {
+                    let scope = Scope::child(env);
+                    if self.matches(&arm.pattern, &value, &scope, expr.span)? {
+                        return self.eval(&arm.value, &scope);
+                    }
+                }
+                fatal(format!("no `case` matches {}", value.repr()), expr.span)
+            }
 
             // `and` and `or` only work out their right side when they have to.
             ExprKind::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right } => {

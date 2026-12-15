@@ -1472,10 +1472,11 @@ impl Parser {
     //   literals, names, ( ), [ ]
 
     fn expression(&mut self) -> Result<Expr, Error> {
-        if !self.check(TokenKind::If) {
-            return self.or();
-        }
-        let choice = self.choice()?;
+        let (choice, ends) = match self.peek() {
+            TokenKind::If => (self.choice()?, CHOICE_ENDS),
+            TokenKind::Match => (self.value_match()?, MATCH_ENDS),
+            _ => return self.or(),
+        };
         // It ends at its last `}`: what would go on from it is not read
         // as part of the `else` value, nor the choice as part of it.
         use TokenKind::*;
@@ -1485,9 +1486,68 @@ impl Parser {
                 | Shl | Shr | Eq | NotEq | Lt | LtEq | Gt | GtEq | And | Or | Not | Is | In
         );
         if goes_on {
-            return self.error(CHOICE_ENDS);
+            return self.error(ends);
         }
         Ok(choice)
+    }
+
+    /// `match subject { case pattern { value } ... }` where a value is
+    /// written (decision 111): one value a case, cases on lines as the
+    /// statement's.
+    fn value_match(&mut self) -> Result<Expr, Error> {
+        let span = self.span();
+        self.advance(); // match
+        let subject = self.expression()?;
+        self.expect(TokenKind::LBrace)?;
+        self.skip_newlines();
+        let mut arms = Vec::new();
+        while !self.check(TokenKind::RBrace) {
+            self.expect(TokenKind::Case)?;
+            let pattern = self.patterns()?;
+            let value = self.matched()?;
+            arms.push(ValueArm { pattern, value });
+            self.end_of_statement()?;
+        }
+        if arms.is_empty() {
+            return self.error("a value chosen by `match` needs a `case` for each value it may be, and this one has none");
+        }
+        self.advance(); // the }
+        Ok(Expr { kind: ExprKind::Match { subject: Box::new(subject), arms }, span })
+    }
+
+    /// The `{ value }` of a case of a value chosen by `match`.
+    fn matched(&mut self) -> Result<Expr, Error> {
+        self.expect(TokenKind::LBrace)?;
+        self.skip_newlines();
+        if self.check(TokenKind::RBrace) {
+            return self.error("a case of a value chosen by `match` holds one value, and this one is empty");
+        }
+        if self.at_statement() {
+            return self.error(
+                "a case of a value chosen by `match` holds one value and no statement. For more, use the statement `match` and a `var`",
+            );
+        }
+        let value = self.expression()?;
+        self.skip_newlines();
+        if !self.check(TokenKind::RBrace) {
+            return self.error(
+                "a case of a value chosen by `match` holds one value. For more, use the statement `match` and a `var`",
+            );
+        }
+        self.advance();
+        Ok(value)
+    }
+
+    /// Whether what comes is a statement's word, which a brace that holds
+    /// a value cannot hold.
+    fn at_statement(&self) -> bool {
+        matches!(
+            self.peek(),
+            TokenKind::Let | TokenKind::Var | TokenKind::Const | TokenKind::Return | TokenKind::For | TokenKind::While
+                | TokenKind::Break | TokenKind::Continue | TokenKind::Try | TokenKind::Raise
+                | TokenKind::Assert | TokenKind::Class | TokenKind::Enum | TokenKind::Interface | TokenKind::Import
+                | TokenKind::From
+        )
     }
 
     /// `if test { yes } else { no }` where a value is written (decision
@@ -1521,7 +1581,7 @@ impl Parser {
         let statement = matches!(
             self.peek(),
             TokenKind::Let | TokenKind::Var | TokenKind::Const | TokenKind::Return | TokenKind::For | TokenKind::While
-                | TokenKind::Break | TokenKind::Continue | TokenKind::Match | TokenKind::Try | TokenKind::Raise
+                | TokenKind::Break | TokenKind::Continue | TokenKind::Try | TokenKind::Raise
                 | TokenKind::Assert | TokenKind::Class | TokenKind::Enum | TokenKind::Interface | TokenKind::Import
                 | TokenKind::From
         );
@@ -1838,6 +1898,7 @@ impl Parser {
             }
             // `1 + if c { a } else { b }`: the choice stands alone (108.1).
             TokenKind::If => return self.error(CHOICE_ENDS),
+            TokenKind::Match => return self.error(MATCH_ENDS),
             // `let x = unsafe { p[0] }`: the block is a statement.
             TokenKind::Unsafe => {
                 return self.error(
@@ -1953,6 +2014,10 @@ impl Parser {
 const CHOICE_ENDS: &str = "a value chosen by `if` stands alone and ends at its last `}`: to use it in a longer \
                            expression, put it in `( )`, as in `(if c { a } else { b }) + 1`";
 
+/// The same for a value chosen by `match` (111).
+const MATCH_ENDS: &str = "a value chosen by `match` stands alone and ends at its last `}`: to use it in a longer \
+                          expression, put it in `( )`, as in `(match x { ... }) + 1`";
+
 fn format_parts(text: &str, span: Span) -> Result<Vec<FormatPart>, Error> {
     let fail = |message: &str| Err(Error::new(format!("in f-string: {message}"), span));
 
@@ -2043,6 +2108,13 @@ fn embedded_expression(source: &str, span: Span, start: usize) -> Result<Expr, E
         token.span = span.part(start + line_start + token.span.col);
     }
 
+    // A `match` has a line for each case, and an f-string has one (111).
+    if let Some(token) = tokens.iter().find(|token| token.kind == TokenKind::Match) {
+        return Err(Error::new(
+            "a `match` needs a line for each case, which an f-string does not have: give it a name with `let` on the line before",
+            token.span,
+        ));
+    }
     let mut parser = Parser { tokens, pos: 0, depth: 0, private: Vec::new(), in_test: false, tests: Vec::new() };
     let value = parser.expression().map_err(in_string)?;
     parser.skip_newlines();
@@ -3038,6 +3110,44 @@ mod tests {
         // At the start of a line it is the statement it always was.
         let program = parse_source("if c { 1 } else { 2 }\n").unwrap();
         assert!(matches!(program.statements[0].kind, StmtKind::If { .. }));
+    }
+
+    // ----- A value chosen by `match`, a case of several patterns (decision 111) -----
+
+    #[test]
+    fn a_value_chosen_by_match_is_read_where_a_whole_value_is() {
+        let program = parse_source("let x = match n {\n    case 1, 2 { \"a\" }\n    case _ { \"b\" }\n}\n").unwrap();
+        let StmtKind::Let { value, .. } = &program.statements[0].kind else { panic!("a let") };
+        let ExprKind::Match { arms, .. } = &value.kind else { panic!("a match") };
+        assert_eq!(arms.len(), 2);
+        assert!(matches!(&arms[0].pattern, Pattern::Several(patterns) if patterns.len() == 2));
+        // At the start of a line it is the statement it always was.
+        let program = parse_source("match n {\n    case 1, 2 { print(1) }\n    case _ { }\n}\n").unwrap();
+        assert!(matches!(&program.statements[0].kind, StmtKind::Match { arms, .. } if matches!(arms[0].pattern, Pattern::Several(_))));
+        assert!(parse_source("print((match n {\n    case _ { 1 }\n}) + 1)\n").is_ok());
+    }
+
+    #[test]
+    fn a_value_chosen_by_match_says_what_is_wrong_with_it() {
+        let ends = "a value chosen by `match` stands alone and ends at its last `}`: to use it in a longer expression, put it in `( )`, as in `(match x { ... }) + 1`";
+        for source in ["let x = match n {\n    case _ { 1 }\n} + 1", "let x = 1 + match n {\n    case _ { 1 }\n}"] {
+            assert_eq!(error(source), ends, "{source}");
+        }
+        assert_eq!(error("let x = match n {\n    case 1 { }\n    case _ { 1 }\n}"), "a case of a value chosen by `match` holds one value, and this one is empty");
+        assert_eq!(
+            error("let x = match n {\n    case 1 { let y = 1 }\n    case _ { 1 }\n}"),
+            "a case of a value chosen by `match` holds one value and no statement. For more, use the statement `match` and a `var`"
+        );
+        assert_eq!(
+            error("let x = match n {\n    case 1 { 1 2 }\n    case _ { 1 }\n}"),
+            "a case of a value chosen by `match` holds one value. For more, use the statement `match` and a `var`"
+        );
+        assert_eq!(error("let x = match n {\n}"), "a value chosen by `match` needs a `case` for each value it may be, and this one has none");
+        assert_eq!(
+            error("print(f\"{match n { case _ { 1 } }}\")"),
+            "a `match` needs a line for each case, which an f-string does not have: give it a name with `let` on the line before"
+        );
+        assert_eq!(error("match n {\n    case 1, { }\n}"), "expected a pattern after `case`, found `{`");
     }
 
     #[test]

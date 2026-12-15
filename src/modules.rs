@@ -1969,6 +1969,15 @@ impl<'a> Renamer<'a> {
                 self.expr(yes);
                 self.expr(no);
             }
+            ExprKind::Match { subject, arms } => {
+                self.expr(subject);
+                for arm in arms {
+                    self.scopes.push(HashSet::new());
+                    self.pattern(&mut arm.pattern, span);
+                    self.expr(&mut arm.value);
+                    self.scopes.pop();
+                }
+            }
             ExprKind::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);

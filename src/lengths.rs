@@ -15,7 +15,7 @@
 //! to a function it cannot see) counts as a change, and the message
 //! says which line it was.
 
-use crate::ast::{Arg, Expr, ExprKind, FormatPart, Place, Stmt, StmtKind};
+use crate::ast::{Arg, Expr, ExprKind, FormatPart, Pattern, Place, Stmt, StmtKind};
 use crate::token::Span;
 
 /// The methods that change how many items a list has.
@@ -327,6 +327,24 @@ impl Reader<'_> {
                     }
                 }
             }
+            // The same for a value chosen by `match` (111). A name a case
+            // gives may be the matched list itself.
+            ExprKind::Match { subject, arms } => {
+                let named = arms.iter().any(|arm| gives_a_name(&arm.pattern));
+                match named {
+                    true => self.expr(subject),
+                    false => self.look(subject),
+                }
+                for arm in arms {
+                    match self.is_param(&arm.value) {
+                        true => self.report(
+                            format!("it writes `{}` as a value chosen by `match`, which may keep it", self.param),
+                            arm.value.span,
+                        ),
+                        false => self.expr(&arm.value),
+                    }
+                }
+            }
             // Each item of the list it makes is the element: the list
             // made of the list keeps it.
             ExprKind::ListComp { element, iterable, condition, .. } => {
@@ -384,5 +402,14 @@ fn written(expr: &Expr) -> Option<String> {
         ExprKind::Call { callee, .. } => Some(format!("{}( )", written(callee)?)),
         ExprKind::Index { object, .. } => Some(format!("{}[ ]", written(object)?)),
         _ => None,
+    }
+}
+
+/// Whether a pattern gives a name, or may: a bare name may be one.
+fn gives_a_name(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Name(..) => true,
+        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().any(gives_a_name),
+        Pattern::Wildcard | Pattern::Literal(_) => false,
     }
 }

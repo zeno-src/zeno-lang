@@ -2600,6 +2600,7 @@ fn call_in(place: &Expr) -> Option<&Expr> {
         }
         ExprKind::Compare { first, rest } => call_in(first).or_else(|| rest.iter().find_map(|(_, operand)| call_in(operand))),
         ExprKind::Choice { test, yes, no } => call_in(test).or_else(|| call_in(yes)).or_else(|| call_in(no)),
+        ExprKind::Match { subject, arms } => call_in(subject).or_else(|| arms.iter().find_map(|arm| call_in(&arm.value))),
         ExprKind::List(items) | ExprKind::Several(items) => items.iter().find_map(call_in),
         ExprKind::FormatStr(parts) => parts.iter().find_map(|part| match part {
             FormatPart::Value { value, .. } => call_in(value),
@@ -2706,6 +2707,10 @@ fn names_in(expr: &Expr, names: &mut Vec<String>) {
             names_in(test, names);
             names_in(yes, names);
             names_in(no, names);
+        }
+        ExprKind::Match { subject, arms } => {
+            names_in(subject, names);
+            arms.iter().for_each(|arm| names_in(&arm.value, names));
         }
         ExprKind::Binary { left, right, .. } => {
             names_in(left, names);
@@ -6179,6 +6184,7 @@ impl Checker {
             }
             ExprKind::Compare { first, rest } => all(&mut std::iter::once(&**first).chain(rest.iter().map(|(_, operand)| operand))),
             ExprKind::Choice { test, yes, no } => all(&mut [&**test, &**yes, &**no].into_iter()),
+            ExprKind::Match { subject, arms } => all(&mut std::iter::once(&**subject).chain(arms.iter().map(|arm| &arm.value))),
             ExprKind::List(items) => all(&mut items.iter()),
             ExprKind::Dict(pairs) => all(&mut pairs.iter().flat_map(|(key, item)| [key, item])),
             ExprKind::FormatStr(parts) => all(&mut parts.iter().filter_map(|part| match part {
@@ -7890,6 +7896,22 @@ impl Checker {
     }
 
     fn match_statement(&mut self, subject: &Expr, arms: &[Arm], env: &Env, span: Span) -> bool {
+        let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
+        self.match_arms(subject, &patterns, env, span, &mut |checker, index, scope| checker.statements(&arms[index].body, scope))
+    }
+
+    /// The cases of a `match`, the statement's or a value's (111): each
+    /// pattern checked in a scope of its own, which `body` then checks
+    /// the case in, saying whether it leaves. Whether every case leaves
+    /// and every value has a case.
+    fn match_arms(
+        &mut self,
+        subject: &Expr,
+        patterns: &[&Pattern],
+        env: &Env,
+        span: Span,
+        body: &mut dyn FnMut(&mut Self, usize, &Env) -> bool,
+    ) -> bool {
         // A `match` looks at its value where it is. If the value has one
         // owner, a name that a `case` gives to it, or to a part of it
         // that has one owner, is a look too.
@@ -7932,23 +7954,23 @@ impl Checker {
         // every `case none` left, and no case that carries on changed that.
         let mut known_after = true;
 
-        for arm in arms {
+        for (index, pattern) in patterns.iter().copied().enumerate() {
             let scope = Scope::child(env);
             if let (true, Some((name, inner))) = (none_gone, &variable) {
                 scope.narrow(name, inner.clone());
             }
-            let is_none = has_none(&arm.pattern);
+            let is_none = has_none(pattern);
             let mut looks = false;
             // A name for the whole value is declared as what the value
             // is, and then narrowed, exactly as the variable itself is.
             // The compilers store `T or none` and `T` differently, and
             // this is how they are told which one each use reads.
-            let named = match &arm.pattern {
+            let named = match pattern {
                 Pattern::Name(name, _) if none_gone => Some(name),
                 _ => None,
             };
             let against = if named.is_some() { &subject_type } else { &remaining };
-            let covers = self.pattern(&arm.pattern, against, look, &mut looks, &scope, span);
+            let covers = self.pattern(pattern, against, look, &mut looks, &scope, span);
             take_covers(covers, &mut catch_all, &mut covered, &mut bools);
             if let Some(Variable { ty: Ty::Optional(inner), .. }) = named.and_then(|name| scope.get_here(name)) {
                 scope.narrow(named.expect("a name"), *inner);
@@ -7959,7 +7981,7 @@ impl Checker {
             if let (true, Some(owner)) = (looks, owner) {
                 self.owned.walked.push((owner, subject.span.line_in_file(), Looking::Case));
             }
-            let exits = self.statements(&arm.body, &scope);
+            let exits = body(self, index, &scope);
             self.owned.walked.truncate(walks);
             all_exit &= exits;
             let moved = std::mem::replace(&mut self.owned.moved, before.clone());
@@ -8006,7 +8028,7 @@ impl Checker {
                 _ => false,
             }
         }
-        let of_generic_enum = arms.iter().any(|arm| generic_case(&arm.pattern, env));
+        let of_generic_enum = patterns.iter().any(|pattern| generic_case(pattern, env));
         let complete = match of_enum {
             _ if catch_all => true,
             Ty::Invalid if of_generic_enum => true,
@@ -9188,109 +9210,182 @@ impl Checker {
         let before = self.owned.moved.clone();
         let yes_scope = Scope::child(env);
         narrow_all(&yes_scope, &when_true);
-        let yes_type = self.chosen(yes, wanted.as_ref(), taken, &yes_scope);
+        let yes_type = self.chosen(yes, wanted.as_ref(), taken, &yes_scope, "if");
         let yes_moved = std::mem::replace(&mut self.owned.moved, before);
         let yes_looked = self.owned.looking.split_off(looked_before.min(self.owned.looking.len()));
         let no_scope = Scope::child(env);
         narrow_all(&no_scope, &when_false);
-        let no_type = self.chosen(no, wanted.as_ref(), taken, &no_scope);
+        let no_type = self.chosen(no, wanted.as_ref(), taken, &no_scope, "if");
         self.owned.moved.extend(yes_moved);
         self.owned.looking.extend(yes_looked);
+        self.joined_values(expr, &[(yes, yes_type), (no, no_type)], wanted, "if")
+    }
 
-        if matches!(yes_type, Ty::Invalid) || matches!(no_type, Ty::Invalid) {
+    /// `match x { case A { a } ... }` where a value is written (111):
+    /// the cases as the statement's, each brace one value; the values
+    /// are joined as a choice's are.
+    fn value_match(&mut self, expr: &Expr, subject: &Expr, arms: &[ValueArm], env: &Env) -> Ty {
+        let place = expr as *const Expr as usize;
+        let wanted = self.expected_choice.take().filter(|(at, _)| *at == place).map(|(_, wanted)| wanted);
+        let taken = self.receiving.contains(&place);
+        let looked_before = self.owned.looking.len();
+        let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
+        let mut types = Vec::new();
+        let mut looked = Vec::new();
+        self.match_arms(subject, &patterns, env, expr.span, &mut |checker, index, scope| {
+            let ty = checker.chosen(&arms[index].value, wanted.as_ref(), taken, scope, "match");
+            looked.extend(checker.owned.looking.split_off(looked_before.min(checker.owned.looking.len())));
+            types.push(ty);
+            false
+        });
+        self.owned.looking.extend(looked);
+        if types.len() != arms.len() {
+            return Ty::Invalid;
+        }
+        let values: Vec<(&Expr, Ty)> = arms.iter().map(|arm| &arm.value).zip(types).collect();
+        self.joined_values(expr, &values, wanted, "match")
+    }
+
+    /// The values a choice may give, joined into the one type of the
+    /// choice (108.1, 111): `word` is `if` or `match`.
+    fn joined_values(&mut self, expr: &Expr, values: &[(&Expr, Ty)], wanted: Option<Ty>, word: &str) -> Ty {
+        let place = expr as *const Expr as usize;
+        if values.iter().any(|(_, ty)| matches!(ty, Ty::Invalid)) {
             return Ty::Invalid;
         }
         // With one owner for each value, the choice is made here when
-        // both values are, and a look or a value given away when both
-        // are names of what is somewhere already. One of each would leave
+        // every value is, and a look or a value given away when all are
+        // names of what is somewhere already. One of each would leave
         // the statement not knowing whether it owns what it was given.
         let made = |checker: &Self, value: &Expr, ty: &Ty| match &value.kind {
             ExprKind::List(_) | ExprKind::ListComp { .. } | ExprKind::Dict(_) => true,
-            ExprKind::Name(_) | ExprKind::Give(_) | ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Choice { .. } => {
-                checker.types.made.contains(&(value as *const Expr as usize))
-            }
+            ExprKind::Name(_)
+            | ExprKind::Give(_)
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Choice { .. }
+            | ExprKind::Match { .. } => checker.types.made.contains(&(value as *const Expr as usize)),
             // A call or a sum that gives a new value nobody has yet.
             _ => checker.types.made.contains(&(value as *const Expr as usize)) || ty.is_owned(),
         };
-        let (mut yes_made, mut no_made) = (made(self, yes, &yes_type), made(self, no, &no_type));
-        // `none` owns nothing, so it goes with either.
-        match (matches!(yes.kind, ExprKind::None), matches!(no.kind, ExprKind::None)) {
-            (true, false) => yes_made = no_made,
-            (false, true) => no_made = yes_made,
-            _ => {}
+        let none = |value: &Expr| matches!(value.kind, ExprKind::None);
+        let mut mades: Vec<bool> = values.iter().map(|(value, ty)| made(self, value, ty)).collect();
+        // `none` owns nothing, so it goes with any.
+        let first_value = values.iter().position(|(value, _)| !none(value));
+        if let Some(first) = first_value {
+            for (k, (value, _)) in values.iter().enumerate() {
+                if none(value) {
+                    mades[k] = mades[first];
+                }
+            }
         }
         let owns = |ty: &Ty| is_shared(&ty.clone().looked_at()) || ty.is_owned();
-        if self.one_owner && yes_made != no_made && (owns(&yes_type) || owns(&no_type)) {
-            let (somewhere, made_here) = if yes_made { (no, "first") } else { (yes, "second") };
-            let named = match &somewhere.kind {
+        let differ = values.iter().enumerate().find(|(k, (value, _))| !none(value) && mades[*k] != mades[first_value.unwrap_or(0)]);
+        if self.one_owner && differ.is_some() && values.iter().any(|(_, ty)| owns(ty)) {
+            // The one that is somewhere already, where the others are made.
+            let somewhere = values.iter().enumerate().find(|(k, (value, _))| !none(value) && !mades[*k]).map(|(k, _)| k).unwrap_or(0);
+            let value = values[somewhere].0;
+            let named = match &value.kind {
                 ExprKind::Name(name) => format!("`{name}`"),
                 _ => "the other".to_string(),
             };
-            let copy = match &somewhere.kind {
+            let copy = match &value.kind {
                 ExprKind::Name(name) => format!("`{name}.copy()`"),
                 _ => "a copy".to_string(),
             };
-            return self.error(
-                format!(
-                    "with one owner for each value, the two values chosen by `if` are both made here or both \
-                     somewhere already: the {made_here} is made here and {named} is somewhere already. \
-                     Write {copy} to make it here too"
-                ),
-                somewhere.span,
-            );
+            let message = match word {
+                "if" => {
+                    let made_here = if somewhere == 1 { "first" } else { "second" };
+                    format!(
+                        "with one owner for each value, the two values chosen by `if` are both made here or both \
+                         somewhere already: the {made_here} is made here and {named} is somewhere already. \
+                         Write {copy} to make it here too"
+                    )
+                }
+                _ => {
+                    let named = match &value.kind {
+                        ExprKind::Name(_) => named,
+                        _ => "another".to_string(),
+                    };
+                    format!(
+                        "with one owner for each value, the values chosen by `match` are all made here or all \
+                         somewhere already: one is made here and {named} is somewhere already. \
+                         Write {copy} to make it here too"
+                    )
+                }
+            };
+            return self.error(message, value.span);
         }
-        if yes_made && no_made {
+        if first_value.is_some() && mades.iter().all(|made| *made) {
             self.types.made.insert(place);
         }
+        let types: Vec<Ty> = values.iter().map(|(_, ty)| ty.clone()).collect();
 
         if let Some(wanted) = wanted {
-            // Two functions held to the function type the place wants
-            // are of that type.
-            let joined = self.join(&yes_type, &no_type);
-            // (Each was held to it already, so either stands for both.)
+            // Functions held to the function type the place wants are of
+            // that type.
+            let joined = self.join_all(&types).unwrap_or(Ty::Invalid);
+            // (Each was held to it already, so any stands for all.)
             return match joined.clone().looked_at().is_loose() && !wanted.is_loose() {
-                true => yes_type,
+                true => types[0].clone(),
                 false => joined,
             };
         }
         // `if big { n } else { 0 }` with `n` a u64: a whole number written
         // out beside it is a u64 too, as in a list (42.3).
-        for (one, other, value) in [(&yes_type, &no_type, no), (&no_type, &yes_type, yes)] {
-            if matches!(one.widened(), Ty::U64) && !matches!(other.widened(), Ty::U64) {
-                if let Some(Written::Number(n, at)) = written(value) {
-                    return match u64_holds(n) {
+        if let Some(one) = types.iter().find(|ty| matches!(ty.widened(), Ty::U64)) {
+            let one = one.clone();
+            let others: Vec<usize> = (0..types.len()).filter(|k| !matches!(types[*k].widened(), Ty::U64)).collect();
+            let numbers: Vec<_> = others.iter().map(|k| written(values[*k].0)).collect();
+            if !others.is_empty() && numbers.iter().all(|number| matches!(number, Some(Written::Number(..)))) {
+                for (k, number) in others.iter().zip(numbers) {
+                    let Some(Written::Number(n, at)) = number else { continue };
+                    match u64_holds(n) {
                         Ok(()) => {
                             self.types.u64s.insert((at.line, at.col));
-                            one.clone()
                         }
-                        Err(message) => self.error(message, value.span),
-                    };
+                        Err(message) => return self.error(message, values[*k].0.span),
+                    }
                 }
+                return one;
             }
         }
-        // Both made here: a list written out and a list a call gave are
-        // both new, and the choice is owned as the call's is.
-        let (yes_type, no_type) = match (yes_made && no_made, yes_type.is_owned(), no_type.is_owned()) {
-            (true, true, false) if same(&yes_type.clone().looked_at(), &no_type) => (yes_type.clone(), yes_type),
-            (true, false, true) if same(&no_type.clone().looked_at(), &yes_type) => (no_type.clone(), no_type),
-            _ => (yes_type, no_type),
+        // All made here: a list written out and a list a call gave are
+        // all new, and the choice is owned as the call's is.
+        let all_made = mades.iter().all(|made| *made);
+        let types: Vec<Ty> = match types.iter().find(|ty| ty.is_owned()).cloned() {
+            Some(owned) if all_made => types
+                .iter()
+                .map(|ty| match !ty.is_owned() && same(&owned.clone().looked_at(), ty) {
+                    true => owned.clone(),
+                    false => ty.clone(),
+                })
+                .collect(),
+            _ => types,
         };
-        let joined = self.join(&yes_type, &no_type);
-        // Two functions of one type, as two items of a list are.
+        let joined = self.join_all(&types).unwrap_or(Ty::Invalid);
+        // Functions of one type, as items of a list are.
         if joined.is_loose() {
-            if let Some(callable) = self.one_function_type(&[yes_type.clone(), no_type.clone()]) {
+            if let Some(callable) = self.one_function_type(&types) {
                 return callable;
             }
         }
-        if matches!(joined, Ty::Dynamic) && !yes_type.has_dynamic() && !no_type.has_dynamic() && !same(&yes_type, &no_type) {
-            return self.error(
-                format!(
-                    "a value chosen by `if` is of one type whichever way the test goes, but this value is {} and the other is {}",
-                    article(&yes_type),
-                    article(&no_type)
-                ),
-                expr.span,
-            );
+        if matches!(joined, Ty::Dynamic) && !types.iter().any(|ty| ty.has_dynamic()) {
+            if let Some(other) = types.iter().find(|ty| !same(ty, &types[0])) {
+                let message = match word {
+                    "if" => format!(
+                        "a value chosen by `if` is of one type whichever way the test goes, but this value is {} and the other is {}",
+                        article(&types[0]),
+                        article(other)
+                    ),
+                    _ => format!(
+                        "a value chosen by `match` is of one type whichever case is taken, but one case's value is {} and another's is {}",
+                        article(&types[0]),
+                        article(other)
+                    ),
+                };
+                return self.error(message, expr.span);
+            }
         }
         joined
     }
@@ -9298,7 +9393,7 @@ impl Checker {
     /// One of the two values of a value chosen by `if`: taken where the
     /// choice is taken, looked at where it is looked at, and held to what
     /// the place wants when it wants a type.
-    fn chosen(&mut self, value: &Expr, wanted: Option<&Ty>, taken: bool, env: &Env) -> Ty {
+    fn chosen(&mut self, value: &Expr, wanted: Option<&Ty>, taken: bool, env: &Env, word: &str) -> Ty {
         let Some(wanted) = wanted else {
             return match taken {
                 true => self.take(value, env),
@@ -9320,10 +9415,10 @@ impl Checker {
             false => given.clone().looked_at(),
         };
         if matches!(given, Ty::Invalid) || fits(&seen, wanted) {
-            self.arrives(&seen, wanted, "a value chosen by `if`", value.span);
+            self.arrives(&seen, wanted, &format!("a value chosen by `{word}`"), value.span);
             return given;
         }
-        self.expect(&seen, wanted, "this value chosen by `if`", value.span);
+        self.expect(&seen, wanted, &format!("this value chosen by `{word}`"), value.span);
         Ty::Invalid
     }
 
@@ -10751,6 +10846,19 @@ impl Checker {
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::None => Ty::None,
 
+            ExprKind::Match { subject, arms } => {
+                let ty = self.value_match(expr, subject, arms, env);
+                if !matches!(ty, Ty::Invalid) {
+                    self.types.chosen.insert(expr as *const Expr as usize, kind(&ty));
+                }
+                // Values that start out owned make a choice that does.
+                let fresh = |value: &Expr| self.types.fresh.contains(&(value as *const Expr as usize));
+                let none = |value: &Expr| matches!(value.kind, ExprKind::None);
+                if arms.iter().all(|arm| fresh(&arm.value) || none(&arm.value)) && !arms.iter().all(|arm| none(&arm.value)) {
+                    self.types.fresh.insert(expr as *const Expr as usize);
+                }
+                ty
+            }
             ExprKind::Choice { test, yes, no } => {
                 let ty = self.choice(expr, test, yes, no, env);
                 if !matches!(ty, Ty::Invalid) {
@@ -14960,7 +15068,7 @@ impl Checker {
         // list is told what it is a list of.
         // `let x: u8 = if c { 1 } else { 200 }`: each value is held to
         // what the place wants, where it is written (108.1).
-        if matches!(value.kind, ExprKind::Choice { .. }) && says_something {
+        if matches!(value.kind, ExprKind::Choice { .. } | ExprKind::Match { .. }) && says_something {
             self.expected_choice = Some((value as *const Expr as usize, wanted.clone()));
         }
         if matches!(value.kind, ExprKind::List(_)) && says_something {
@@ -23594,6 +23702,96 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         strict_ok(beside);
         // One that does not fit raises as the program runs, as before.
         assert_eq!(errors("let W = 1e300\nlet N = -3\nprint(f32(W), u64(N))\n"), Vec::<String>::new());
+    }
+
+    // ----- A value chosen by `match`, a case of several patterns (decision 111) -----
+
+    #[test]
+    fn the_values_chosen_by_match_are_of_one_type() {
+        let start = "enum E {\n    A\n    B\n    C(n: int)\n}\nlet e: E = A\n";
+        assert_eq!(errors(&format!("{start}let x = match e {{\n    case A {{ 1 }}\n    case B, C(_) {{ none }}\n}}\nprint(x)\n")), Vec::<String>::new());
+        assert_eq!(
+            errors(&format!("{start}let x = match e {{\n    case A {{ 1 }}\n    case _ {{ \"a\" }}\n}}\n")),
+            ["a value chosen by `match` is of one type whichever case is taken, but one case's value is an `int` and another's is a `str`"]
+        );
+        assert_eq!(
+            errors(&format!("{start}let x: u8 = match e {{\n    case A {{ 1 }}\n    case _ {{ 300 }}\n}}\n")),
+            ["300 does not fit in a u8 (0 to 255)"]
+        );
+        assert_eq!(
+            errors(&format!("{start}let x: str = match e {{\n    case A {{ 1 }}\n    case _ {{ \"a\" }}\n}}\n")),
+            ["this value chosen by `match` should be str, but this is int"]
+        );
+        assert_eq!(errors(&format!("{start}let x = match e {{\n    case A {{ 1 }}\n}}\n")), ["this `match` does not handle B, C. Add a `case` for it, or a final `case _`"]);
+        assert_eq!(errors("let n = 3\nlet x = match n {\n    case 1 { 1 }\n}\n"), ["this `match` needs a final `case _` to handle every other value"]);
+        // A name a case gives is known in its brace, and a test for `none`
+        // holds in the cases after it.
+        assert_eq!(errors(&format!("{start}print(match e {{\n    case C(n) {{ n + 1 }}\n    case _ {{ 0 }}\n}})\n")), Vec::<String>::new());
+        assert_eq!(
+            errors("function f(n: int or none) -> int {\n    return match n {\n        case none { 0 }\n        case _ { n + 1 }\n    }\n}\nprint(f(2))\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_case_of_several_patterns_gives_no_names() {
+        let start = "enum E {\n    A\n    B(code: int)\n    C(code: int)\n}\nlet e: E = A\n";
+        assert_eq!(errors(&format!("{start}match e {{\n    case A, B(_), C(1) {{ print(1) }}\n    case _ {{ }}\n}}\n")), Vec::<String>::new());
+        assert_eq!(
+            errors(&format!("{start}match e {{\n    case B(code), C(code) {{ print(code) }}\n    case _ {{ }}\n}}\n")),
+            ["a case of several patterns gives no names, since which of them was taken is not known: write `_` in place of `code`, or give that pattern a case of its own"]
+        );
+        // Each counts toward every case.
+        assert_eq!(errors(&format!("{start}match e {{\n    case A, B(_) {{ print(1) }}\n    case C(_) {{ print(2) }}\n}}\n")), Vec::<String>::new());
+        assert_eq!(errors("let x = 3\nmatch x {\n    case 1, \"a\" { print(1) }\n    case _ { }\n}\n"), ["this case is str, which can never match int"]);
+        // After a case with `none` among its patterns, the value is there.
+        assert_eq!(
+            errors("function f(n: int or none) -> int {\n    match n {\n        case none, 0 { return -1 }\n        case _ { return n + 1 }\n    }\n}\nprint(f(2))\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errors("function f(n: int or none) -> int {\n    match n {\n        case none, 0 { return n + 1 }\n        case _ { return 0 }\n    }\n}\nprint(f(2))\n"),
+            ["`+` does not work between int or none and int. Check for `none` first"]
+        );
+    }
+
+    #[test]
+    fn true_and_false_are_every_value_of_a_bool() {
+        assert_eq!(errors("let b = true\nmatch b {\n    case true { print(1) }\n    case false { print(0) }\n}\n"), Vec::<String>::new());
+        assert_eq!(errors("let b = true\nprint(match b {\n    case true, false { 1 }\n})\n"), Vec::<String>::new());
+        assert_eq!(errors("let b = true\nmatch b {\n    case true { print(1) }\n}\n"), ["this `match` needs a final `case _` to handle every other value"]);
+        assert_eq!(
+            errors("let b: bool or none = true\nmatch b {\n    case true { print(1) }\n    case false { print(0) }\n}\n"),
+            ["this `match` does not handle `none`. Add a `case` for it, or a final `case _`"]
+        );
+        assert_eq!(errors("let b: bool or none = true\nmatch b {\n    case none, true { print(1) }\n    case false { print(0) }\n}\n"), Vec::<String>::new());
+        assert_eq!(
+            errors("function f(b: bool) -> int {\n    match b {\n        case true { return 1 }\n        case false { return 0 }\n    }\n}\nprint(f(true))\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn with_one_owner_the_values_chosen_by_match_are_all_made_or_all_somewhere() {
+        let start = "enum Light {\n    Off\n    Blink(pins: list[int])\n}\n";
+        one_owner_ok(&format!(
+            "{start}function f(l: Light) -> list[int] {{\n    return match l {{\n        case Blink(pins) {{ pins.copy() }}\n        case Off {{ [] }}\n    }}\n}}\nprint(f(Off))\n"
+        ));
+        one_owner_ok(&format!(
+            "{start}function f(l: Light, other: list[int]) -> int {{\n    return len(match l {{\n        case Blink(pins) {{ pins }}\n        case Off {{ other }}\n    }})\n}}\nprint(f(Off, [1]))\n"
+        ));
+        assert_eq!(
+            one_owner(&format!(
+                "{start}function f(l: Light) -> list[int] {{\n    return match l {{\n        case Blink(pins) {{ pins }}\n        case Off {{ [] }}\n    }}\n}}\nprint(f(Off))\n"
+            )),
+            ["`pins` is a look at the value that the `match` is looking at, or at a part of it. Its owner still has it, so it cannot be kept, returned or given away. Use it here, or pass it to a parameter that looks, or take a copy: `pins.copy()`"]
+        );
+        assert_eq!(
+            one_owner(&format!(
+                "{start}function f(l: Light) -> int {{\n    return len(match l {{\n        case Blink(pins) {{ pins }}\n        case Off {{ [] }}\n    }})\n}}\nprint(f(Off))\n"
+            )),
+            ["with one owner for each value, the values chosen by `match` are all made here or all somewhere already: one is made here and `pins` is somewhere already. Write `pins.copy()` to make it here too"]
+        );
     }
 
     #[test]

@@ -1,0 +1,29 @@
+enum Light {
+    Off
+    Blink(pins: list[int])
+}
+let other = [7, 8, 9]
+function copied(l: Light) -> list[int] {
+    return match l {
+        case Blink(pins) { pins.copy() }
+        case _ { [] }
+    }
+}
+function count(l: Light) -> int {
+    return len(match l {
+        case Blink(pins) { pins }
+        case Off { other }
+    })
+}
+function made() -> Light {
+    return Blink([4, 5])
+}
+var total = 0
+for k in range(1000) {
+    total += count(made()) + len(copied(made())) + count(Off)
+}
+print(copied(Blink([1, 2])), copied(Off), count(Blink([1])), count(Off), total)
+print(len(match made() {
+    case Blink(pins) { pins }
+    case Off { other }
+}))

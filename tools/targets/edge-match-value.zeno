@@ -1,0 +1,86 @@
+enum State {
+    Idle
+    Bulk
+    Absorb
+    Float
+    Fault(code: int)
+}
+
+class Limits {
+    bulk_ma: int
+    float_mv: int
+}
+
+function name(s: State) -> str {
+    return match s {
+        case Idle { "idle" }
+        case Bulk { "bulk" }
+        case Absorb, Float { "topping" }
+        case Fault(code) { f"fault {code}" }
+    }
+}
+
+function target(s: State, limits: Limits) -> int {
+    return match s {
+        case Bulk { limits.bulk_ma }
+        case Absorb { limits.bulk_ma // 2 }
+        case Float { limits.bulk_ma // 10 }
+        case _ { 0 }
+    }
+}
+
+function count(n: int) -> int {
+    return n + 1
+}
+
+let limits = Limits(2000, 13600)
+for s in [Idle, Bulk, Absorb, Float, Fault(4)] {
+    let label = match s {
+        case Fault(_) { "!" }
+        case _ { "" }
+    }
+    print(name(s), target(s, limits), label)
+}
+let n = 3
+let word: str or none = match n {
+    case 1, 2 { "few" }
+    case 3 { none }
+    case _ { "many" }
+}
+print(word, len(match n { case _ { "abc" } }))
+print((match n {
+    case 3 { 10 }
+    case _ { 20 }
+}) + 1)
+let big: u64 = 5
+let u = match n {
+    case 3 { big }
+    case _ { 7 }
+}
+print(u, match true {
+    case true { 1 }
+    case false { 0 }
+})
+let nested = match n {
+    case 3 {
+        if n > 2 { match n {
+            case 3 { "three" }
+            case _ { "?" }
+        } } else { "small" }
+    }
+    case _ { "other" }
+}
+print(nested)
+var calls = 0
+function bump() -> int {
+    calls += 1
+    return calls
+}
+let picked = match bump() {
+    case 1 { [1, 2] }
+    case _ { [3] }
+}
+print(picked, calls, [match k {
+    case 0 { "zero" }
+    case _ { "more" }
+} for k in range(3)])

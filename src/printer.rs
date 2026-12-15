@@ -317,6 +317,12 @@ fn choice(e: &Expr) -> String {
 
 pub fn expr(e: &Expr) -> String {
     match &e.kind {
+        // A case a line (111).
+        ExprKind::Match { subject, arms } => {
+            let cases: Vec<String> =
+                arms.iter().map(|arm| format!("    case {} {{ {} }}\n", pattern(&arm.pattern), expr(&arm.value))).collect();
+            format!("(match {} {{\n{}}})", expr(subject), cases.concat())
+        }
         ExprKind::Int(n) => n.to_string(),
         ExprKind::Float(x) => format!("{x:?}"),
         ExprKind::Str(s) => format!("{s:?}"),

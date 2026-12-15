@@ -1,0 +1,36 @@
+class P {
+    x: int
+    items: list[int]
+}
+enum Pick {
+    First
+    Second
+}
+function pick[T](k: Pick, a: T, b: T) -> T {
+    return match k {
+        case First { a }
+        case Second { b }
+    }
+}
+function size[T](xs: list[T]) -> str {
+    return match len(xs) {
+        case 0 { "empty" }
+        case 1, 2 { "small" }
+        case _ { "big" }
+    }
+}
+let p = P(1, [1, 2])
+let q = P(2, [3])
+let k: Pick = Second
+let none_yet: list[int] = []
+print((match k {
+    case First { p }
+    case Second { q }
+}).copy().items.copy(), (match k {
+    case First { 1 }
+    case Second { 2 }
+}) + (match k {
+    case First { 10 }
+    case Second { 20 }
+}))
+print(pick(First, 1, 2), pick(Second, "a", "b"), size([1]), size(["a", "b", "c"]), size(none_yet))
