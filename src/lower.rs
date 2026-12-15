@@ -1255,6 +1255,22 @@ impl Lowerer {
                 }
                 test
             }
+            // Taken when any one is (111); none of them gives a name.
+            Pattern::Several(patterns) => {
+                let mut test: Option<Cond> = None;
+                for pattern in patterns {
+                    let again = self.copy(&value);
+                    let one = self.pattern(pattern, again, bindings, at)?;
+                    if matches!(one, Cond::True) {
+                        return Ok(Cond::True);
+                    }
+                    test = Some(match test {
+                        Some(before) => Cond::Or(Box::new(before), Box::new(one)),
+                        None => one,
+                    });
+                }
+                test.unwrap_or(Cond::True)
+            }
         })
     }
 

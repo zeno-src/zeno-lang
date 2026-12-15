@@ -1606,6 +1606,21 @@ pub fn whole_extend<'a>(variable: &str, iterable: &'a Expr, body: &'a [Stmt]) ->
 /// Its place is past any column written and 3 past a multiple of 64,
 /// which no other `0` that `checked` writes has: the one `with_buses`
 /// gives the slice of a table is 2 past.
+/// Whether the cases of a `match` name both `true` and `false`, so a
+/// `bool` has a case whichever it is (111).
+pub fn every_bool(arms: &[Arm]) -> bool {
+    fn bools(pattern: &Pattern, seen: &mut [bool; 2]) {
+        match pattern {
+            Pattern::Literal(Expr { kind: ExprKind::Bool(value), .. }) => seen[*value as usize] = true,
+            Pattern::Several(patterns) => patterns.iter().for_each(|pattern| bools(pattern, seen)),
+            _ => {}
+        }
+    }
+    let mut seen = [false, false];
+    arms.iter().for_each(|arm| bools(&arm.pattern, &mut seen));
+    seen == [true, true]
+}
+
 pub fn made_copy(args: &[Arg]) -> bool {
     matches!(args, [Arg { name: None, value: Expr { kind: ExprKind::Int(0), span }, .. }]
         if span.col >= MADE_COLUMN && (span.col - MADE_COLUMN) % 64 == 3)
@@ -1890,6 +1905,9 @@ pub enum Pattern {
     Literal(Expr),
     /// `Circle(r)`, `Rect(w, h)`
     Variant { name: String, fields: Vec<Pattern>, at: At },
+    /// `case Idle, Fault(_)`, `case 1, 2, 3`: taken when any one is
+    /// (decision 111). Only after `case`, and it gives no names.
+    Several(Vec<Pattern>),
 }
 
 /// One `except Error as name { body }` after a try.

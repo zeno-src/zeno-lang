@@ -1107,6 +1107,15 @@ impl Interpreter {
                 }
                 Ok(true)
             }
+            // Taken when any one is (111); none of them gives a name.
+            Pattern::Several(patterns) => {
+                for pattern in patterns {
+                    if self.matches(pattern, value, scope, span)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
         }
     }
 

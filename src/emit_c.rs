@@ -6018,6 +6018,10 @@ impl Emitter<'_> {
             if last && matches!(subject.kind, Kind::Enum(..)) && tests.len() == 1 {
                 tests.clear();
             }
+            // So it is when `true` and `false` both have a case (111).
+            if last && subject.kind == Kind::Bool && crate::ast::every_bool(arms) {
+                tests.clear();
+            }
             let test = tests.join(" && ");
             self.line(match (index, tests.is_empty()) {
                 (0, true) => "if (true) {".to_string(),
@@ -6130,6 +6134,19 @@ impl Emitter<'_> {
                     let place = format!("{at}as.c{index}.z_{field_name}");
                     self.pattern(field, &place, field_kind, tests, names, span)?;
                 }
+            }
+            // Taken when any one is (111); none of them gives a name.
+            Pattern::Several(patterns) => {
+                let mut each = Vec::new();
+                for pattern in patterns {
+                    let mut one = Vec::new();
+                    self.pattern(pattern, code, kind, &mut one, names, span)?;
+                    if one.is_empty() {
+                        return Ok(());
+                    }
+                    each.push(format!("({})", one.join(" && ")));
+                }
+                tests.push(format!("({})", each.join(" || ")));
             }
         }
         Ok(())
@@ -11210,7 +11227,7 @@ fn declared_in(statements: &[Stmt], names: &mut HashSet<String>) {
             Pattern::Name(name, _) => {
                 names.insert(name.clone());
             }
-            Pattern::Variant { fields, .. } => fields.iter().for_each(|field| pattern(field, names)),
+            Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| pattern(field, names)),
             Pattern::Wildcard | Pattern::Literal(_) => {}
         }
     }

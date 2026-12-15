@@ -898,7 +898,7 @@ fn before_wait(statement: &Stmt, parts: &mut Block, bound: &mut Vec<String>) {
 fn binds(pattern: &Pattern, out: &mut Vec<String>) {
     match pattern {
         Pattern::Name(name, _) => out.push(name.clone()),
-        Pattern::Variant { fields, .. } => fields.iter().for_each(|field| binds(field, out)),
+        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| binds(field, out)),
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }
@@ -1056,7 +1056,9 @@ fn rename(body: &mut Block, renamed: &HashMap<((usize, usize), String), String>,
                                     *name = given;
                                 }
                             }
-                            Pattern::Variant { fields, .. } => fields.iter_mut().for_each(|field| pattern(field, span, new)),
+                            Pattern::Variant { fields, .. } | Pattern::Several(fields) => {
+                                fields.iter_mut().for_each(|field| pattern(field, span, new))
+                            }
                             Pattern::Wildcard | Pattern::Literal(_) => {}
                         }
                     }

@@ -707,7 +707,7 @@ impl Parser {
         let mut arms = Vec::new();
         while !self.check(TokenKind::RBrace) {
             self.expect(TokenKind::Case)?;
-            let pattern = self.pattern()?;
+            let pattern = self.patterns()?;
             let body = self.block()?;
             arms.push(Arm { pattern, body });
             self.end_of_statement()?;
@@ -716,7 +716,21 @@ impl Parser {
         Ok(StmtKind::Match { subject, arms })
     }
 
-    /// What comes after `case`.
+    /// What comes after `case`: a pattern, or several with `,` between
+    /// (decision 111).
+    fn patterns(&mut self) -> Result<Pattern, Error> {
+        let first = self.pattern()?;
+        if !self.check(TokenKind::Comma) {
+            return Ok(first);
+        }
+        let mut several = vec![first];
+        while self.eat(TokenKind::Comma) {
+            several.push(self.pattern()?);
+        }
+        Ok(Pattern::Several(several))
+    }
+
+    /// One pattern.
     fn pattern(&mut self) -> Result<Pattern, Error> {
         let span = self.span();
         let literal = |kind| Ok(Pattern::Literal(Expr { kind, span }));

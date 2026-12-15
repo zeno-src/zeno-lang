@@ -299,6 +299,7 @@ fn pattern(p: &Pattern) -> String {
         Pattern::Name(name, _) => name.clone(),
         Pattern::Literal(value) => expr(value),
         Pattern::Variant { name, fields, .. } => format!("{name}({})", join(fields, pattern)),
+        Pattern::Several(patterns) => join(patterns, pattern),
     }
 }
 

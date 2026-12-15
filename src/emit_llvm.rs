@@ -5401,6 +5401,21 @@ impl Emitter<'_> {
                 }
                 Ok(true)
             }
+            // Taken when any one is (111): each tried in turn, and a fit
+            // goes on past the rest. None of them gives a name.
+            Pattern::Several(patterns) => {
+                let n = self.number();
+                let taken = format!("taken{n}");
+                for (index, pattern) in patterns.iter().enumerate() {
+                    let not_this = format!("other{n}.{index}");
+                    self.pattern(pattern, val, &not_this, span)?;
+                    self.jump(&taken);
+                    self.place(&not_this);
+                }
+                self.jump(fail);
+                self.place(&taken);
+                Ok(true)
+            }
         }
     }
 

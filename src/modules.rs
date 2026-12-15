@@ -1768,6 +1768,11 @@ impl<'a> Renamer<'a> {
                     self.pattern(field, span);
                 }
             }
+            Pattern::Several(patterns) => {
+                for pattern in patterns {
+                    self.pattern(pattern, span);
+                }
+            }
         }
     }
 

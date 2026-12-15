@@ -7913,6 +7913,8 @@ impl Checker {
         let mut catch_all = false;
         // For an enum, the cases that are fully handled.
         let mut covered = Vec::new();
+        // For a `bool`, which of `false` and `true` has a case (111).
+        let mut bools = [false, false];
         // Once a `case none` has gone by, the cases after it know that
         // the value is there, as the `else` of `if x is none` does
         // (decision 5.19h). `remaining` is what is left to match, and
@@ -7935,7 +7937,7 @@ impl Checker {
             if let (true, Some((name, inner))) = (none_gone, &variable) {
                 scope.narrow(name, inner.clone());
             }
-            let is_none = matches!(&arm.pattern, Pattern::Literal(literal) if matches!(literal.kind, ExprKind::None));
+            let is_none = has_none(&arm.pattern);
             let mut looks = false;
             // A name for the whole value is declared as what the value
             // is, and then narrowed, exactly as the variable itself is.
@@ -7946,11 +7948,8 @@ impl Checker {
                 _ => None,
             };
             let against = if named.is_some() { &subject_type } else { &remaining };
-            match self.pattern(&arm.pattern, against, look, &mut looks, &scope, span) {
-                Covers::Everything => catch_all = true,
-                Covers::Case(index) => covered.push(index),
-                Covers::Some => {}
-            }
+            let covers = self.pattern(&arm.pattern, against, look, &mut looks, &scope, span);
+            take_covers(covers, &mut catch_all, &mut covered, &mut bools);
             if let Some(Variable { ty: Ty::Optional(inner), .. }) = named.and_then(|name| scope.get_here(name)) {
                 scope.narrow(named.expect("a name"), *inner);
             }
@@ -7998,13 +7997,16 @@ impl Checker {
         // A generic checked on its own, with `T` standing for anything,
         // matches a value whose type is not known, and every copy of it
         // is checked for its cases left out (decision 58.1).
-        let of_generic_enum = arms.iter().any(|arm| {
-            let name = match &arm.pattern {
-                Pattern::Name(name, _) | Pattern::Variant { name, .. } => name,
-                _ => return false,
-            };
-            matches!(env.get(name), Some(Variable { ty: Ty::GenericCase(..), .. }))
-        });
+        fn generic_case(pattern: &Pattern, env: &Env) -> bool {
+            match pattern {
+                Pattern::Name(name, _) | Pattern::Variant { name, .. } => {
+                    matches!(env.get(name), Some(Variable { ty: Ty::GenericCase(..), .. }))
+                }
+                Pattern::Several(patterns) => patterns.iter().any(|pattern| generic_case(pattern, env)),
+                _ => false,
+            }
+        }
+        let of_generic_enum = arms.iter().any(|arm| generic_case(&arm.pattern, env));
         let complete = match of_enum {
             _ if catch_all => true,
             Ty::Invalid if of_generic_enum => true,
@@ -8033,6 +8035,13 @@ impl Checker {
                 // gap is not reported again as a missing `return`.
                 true
             }
+            // `case true` and `case false` (111).
+            Ty::Bool if bools == [true, true] => {
+                if none_left {
+                    self.error("this `match` does not handle `none`. Add a `case` for it, or a final `case _`", span);
+                }
+                true
+            }
             ty if ty.is_loose() => false,
             _ => {
                 self.error("this `match` needs a final `case _` to handle every other value", span);
@@ -8055,7 +8064,33 @@ impl Checker {
                 if !fits(&ty, subject) && !fits(subject, &ty) {
                     self.error(format!("this case is {ty}, which can never match {subject}"), span);
                 }
-                Covers::Some
+                // `case true` and `case false` are every value of a `bool`
+                // between them (111).
+                match literal.kind {
+                    ExprKind::Bool(value) => Covers::Bool(value),
+                    _ => Covers::Some,
+                }
+            }
+            // `case Idle, Fault(_)`: taken when any one is, and so gives
+            // no names: which pattern gave them would not be known (111).
+            Pattern::Several(patterns) => {
+                if let Some((name, place)) = patterns.iter().find_map(|pattern| named_in(pattern, scope)) {
+                    self.error(
+                        format!(
+                            "a case of several patterns gives no names, since which of them was taken is not known: \
+                             write `_` in place of `{name}`, or give that pattern a case of its own"
+                        ),
+                        place.unwrap_or(span),
+                    );
+                    // Said once: the names are not said again where used.
+                    let mut names = Vec::new();
+                    patterns.iter().for_each(|pattern| all_named(pattern, scope, &mut names));
+                    for name in names {
+                        scope.declare(&name, Ty::Invalid, false);
+                    }
+                    return Covers::Some;
+                }
+                Covers::Several(patterns.iter().map(|pattern| self.pattern(pattern, subject, look, looks, scope, span)).collect())
             }
             Pattern::Name(name, at) => {
                 // A bare enum case is compared; any other name takes the value.
@@ -8865,7 +8900,11 @@ impl Checker {
                     ExprKind::Name(name) if part(name) => format!(
                         "`{name}` is a look at the value that the `match` is looking at, or at a part of it. \
                          Its owner still has it, so it cannot be kept, returned or given away. \
-                         Use it here, or pass it to a parameter that looks"
+                         Use it here, or pass it to a parameter that looks{}",
+                        match self.can_copy(&inner) {
+                            true => format!(", or take a copy: `{name}.copy()`"),
+                            false => String::new(),
+                        }
                     ),
                     ExprKind::Name(name) if name == "self" => "`self` is the object the method was called on. \
                          Its owner still has it, so it cannot be kept, returned or given away"
@@ -16460,11 +16499,57 @@ enum Looking {
 }
 
 /// How much of the matched type a pattern accepts.
+/// What a pattern covers, added to what the cases before it covered.
+fn take_covers(covers: Covers, catch_all: &mut bool, covered: &mut Vec<usize>, bools: &mut [bool; 2]) {
+    match covers {
+        Covers::Everything => *catch_all = true,
+        Covers::Case(index) => covered.push(index),
+        Covers::Bool(value) => bools[value as usize] = true,
+        Covers::Several(each) => each.into_iter().for_each(|covers| take_covers(covers, catch_all, covered, bools)),
+        Covers::Some => {}
+    }
+}
+
+/// Whether a case's patterns hold `none`: after it, the cases that
+/// follow know the value is there.
+fn has_none(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Literal(literal) => matches!(literal.kind, ExprKind::None),
+        Pattern::Several(patterns) => patterns.iter().any(has_none),
+        _ => false,
+    }
+}
+
+/// The first name a pattern gives, and where it is written: a bare
+/// name that is not a case of an enum, at any depth.
+fn named_in(pattern: &Pattern, scope: &Env) -> Option<(String, Option<Span>)> {
+    match pattern {
+        Pattern::Name(name, at) if scope.get(name).is_none_or(|variable| variable.case.is_none()) => {
+            Some((name.clone(), at.span()))
+        }
+        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().find_map(|field| named_in(field, scope)),
+        _ => None,
+    }
+}
+
+/// Every name a pattern gives.
+fn all_named(pattern: &Pattern, scope: &Env, names: &mut Vec<String>) {
+    match pattern {
+        Pattern::Name(name, _) if scope.get(name).is_none_or(|variable| variable.case.is_none()) => names.push(name.clone()),
+        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| all_named(field, scope, names)),
+        _ => {}
+    }
+}
+
 enum Covers {
     /// Any value: `_`, or a new name.
     Everything,
     /// The whole of one enum case.
     Case(usize),
+    /// `true` or `false` (111).
+    Bool(bool),
+    /// What each of several patterns covers (111).
+    Several(Vec<Covers>),
     /// Only some values.
     Some,
 }

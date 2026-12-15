@@ -1,0 +1,97 @@
+enum State {
+    Idle
+    Bulk
+    Absorb
+    Float
+    Fault(code: int)
+}
+
+function level(s: State) -> int {
+    match s {
+        case Idle, Fault(_) {
+            return 0
+        }
+        case Bulk {
+            return 2
+        }
+        case Absorb, Float {
+            return 1
+        }
+    }
+}
+
+function word(n: int) -> str {
+    match n {
+        case 1, 2, 3 {
+            return "low"
+        }
+        case 4, -5 {
+            return "odd"
+        }
+        case _ {
+            return "high"
+        }
+    }
+}
+
+function on(text: str) -> bool {
+    match text {
+        case "on", "ON", "On" {
+            return true
+        }
+        case _ {
+            return false
+        }
+    }
+}
+
+function said(b: bool) -> str {
+    match b {
+        case true {
+            return "yes"
+        }
+        case false {
+            return "no"
+        }
+    }
+}
+
+function maybe(b: bool or none) -> str {
+    match b {
+        case none, false {
+            return "not"
+        }
+        case true {
+            return "so"
+        }
+    }
+}
+
+function code(s: State or none) -> int {
+    match s {
+        case none, Idle {
+            return -1
+        }
+        case Fault(7), Fault(8) {
+            return 78
+        }
+        case Fault(c) {
+            return c
+        }
+        case _ {
+            return 100
+        }
+    }
+}
+
+print(level(Idle), level(Fault(3)), level(Bulk), level(Absorb), level(Float))
+print(word(1), word(3), word(4), word(-5), word(9))
+print(on("ON"), on("on"), on("off"))
+print(said(true), said(false), maybe(none), maybe(false), maybe(true))
+print(code(none), code(Idle), code(Fault(7)), code(Fault(8)), code(Fault(9)), code(Bulk))
+for s in [Idle, Bulk, Fault(1)] {
+    match s {
+        case Bulk, Absorb { print("charging") }
+        case _ { print("not") }
+    }
+}

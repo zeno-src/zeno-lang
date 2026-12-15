@@ -1060,6 +1060,28 @@ impl Compiler {
                     self.pattern(field, Source::Field(value, index as u32), span, fails);
                 }
             }
+            // Taken when any one is (111). None gives a name, so what one
+            // put on the stack is taken off whether it fits or not.
+            Pattern::Several(patterns) => {
+                let height = self.f().height;
+                let mut taken = Vec::new();
+                for pattern in patterns {
+                    let mut not_this = Vec::new();
+                    self.pattern(pattern, source, span, &mut not_this);
+                    self.emit(Op::PopTo(height), span);
+                    self.f().height = height;
+                    taken.push(self.emit(Op::Jump(0), span));
+                    for fail in not_this {
+                        self.patch(fail);
+                    }
+                    self.emit(Op::PopTo(height), span);
+                    self.f().height = height;
+                }
+                fails.push(self.emit(Op::Jump(0), span));
+                for jump in taken {
+                    self.patch(jump);
+                }
+            }
         }
     }
 
@@ -1570,6 +1592,7 @@ impl Names {
                     self.pattern(field);
                 }
             }
+            Pattern::Several(patterns) => patterns.iter().for_each(|pattern| self.pattern(pattern)),
         }
     }
 
