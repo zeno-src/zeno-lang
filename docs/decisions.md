@@ -29635,7 +29635,7 @@ copies or not in C and LLVM, with a collector and with one owner, and
 prints what `zeno run` prints with no block left. The planner's
 `bodies.zeno`: every loop walks in place but w16 with a collector.
 
-### 115.7 The review: a name's spelling, a default
+### 115.7 The reviews: a name's spelling, a default
 
 The planner found three faults in the first build, each a loop that
 walked in place while its list grew. Two came from asking whether a
@@ -29655,6 +29655,24 @@ default is read into its function's effect. A test in each emitter
 holds each shape and its twin (the second `let` under another name, a
 default that only works out a number), with a collector and with one
 owner, printing what `zeno run` prints.
+
+The second review found the same fault one step on: whether a name
+was a built-in, a module, or a function of the program's by its own
+declaration was still asked of its spelling. A name a `case` gives
+(`case abs { abs(v) }`, `case Do(abs)`), a comprehension's or a
+loop's name (`[abs(v) for abs in table]`, `for json in tools {
+json.act(v) }`), or one given to `map` (`for leafq in table {
+[v].map(leafq) }`) holds a function that grows the list, and the
+loop walked in place, in the body and in a callee. Now the note of
+each name the pass reads says too whether a variable of the program's
+holds it, whether that is a function's own declaration, and its type:
+a call is a built-in's only where no variable of the program's is
+there (or Zeno declared it), a module's only where the name means the
+module, and a named function's only where the name is that function.
+A name with no note is none of these, and copies. The case's name and
+the pattern's name are old: 0.42 to 0.53 walked such a loop in place
+(nothing released has it). A test in each emitter holds each shape,
+in the body and in a callee, with a collector and with one owner.
 
 ### 115.8 Program code that runs where no call of it is written
 
@@ -29683,6 +29701,25 @@ For each, where the effect reads it:
 What is not known copies, and stays so until it is read: a constructor
 (a resource's `release` is code no line names), and a `copy()` whose
 class's own `copy` makes an object (a constructor call there).
+
+Where a spelling is still compared, each can only make a loop copy
+that could have walked in place:
+
+- the walked name against a name given a value, or declared by `let`,
+  `const`, `for`, a comprehension, `except` or a `case` in the body:
+  any of that spelling copies, also one that is another variable;
+- a place of `a, b = f()` in a function the body calls (it has no
+  note of its own): taken to be the variable from outside the function
+  of that spelling, if there is one, so its change counts; if not, the
+  one the function declares; with neither, the call is not known;
+- `copy..Class`, the checker's own name for a copy of an object: no
+  name a program writes holds `..`;
+- a method's name, a field's name, a module member's name: each is
+  one of the type the note gives, not a variable; with one owner two
+  chains that end in two field names are two lists (115.4);
+- a name with no variable of the program's at its node: no variable
+  is there, so it is Zeno's own; a name the pass never noted is not
+  known.
 
 ### 115.9 Rows kept
 

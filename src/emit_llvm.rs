@@ -11696,6 +11696,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_built_in_a_module_or_a_named_function_is_asked_of_what_the_name_means() {
+        use crate::emit_c::tests::{copies_in, named_wanted, NAME_WALKERS, NAME_WALKS};
+        let all = named_wanted(&NAME_WALKERS, false);
+        let ir = compile(NAME_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &NAME_WALKERS), all, "{ir}");
+        let ir = compile_no_collector(NAME_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &NAME_WALKERS), all, "{ir}");
+        same_as_interpreter("name walks", NAME_WALKS);
+    }
+
+    #[test]
     fn a_function_given_as_a_value_keeps_the_copy() {
         use crate::emit_c::tests::{copies_in, CODE_WALKERS, CODE_WALKS};
         let all: Vec<(String, bool)> = CODE_WALKERS.iter().map(|name| (name.to_string(), true)).collect();

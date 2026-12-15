@@ -2903,9 +2903,11 @@ struct Reached {
 }
 
 /// What a name means at a place in a body: its variable, and what kind
-/// of variable it is (115).
-#[derive(Clone, Copy)]
+/// of variable it is (115). A name that means no variable there is
+/// `Means::default()` with `bound` false: a built-in that is not one.
+#[derive(Clone, Default)]
 struct Means {
+    bound: bool,
     id: usize,
     function: usize,
     top: bool,
@@ -2915,6 +2917,21 @@ struct Means {
     /// Declared by `let`, `var`, `const` or `let a, b`, and not as a
     /// parameter, a loop's, a case's or an `except`'s name.
     made: bool,
+    /// Declared by a `function` statement: the function itself.
+    function_itself: bool,
+    ty: Option<Ty>,
+}
+
+impl Means {
+    /// Zeno's own: a built-in function or a module, and nothing the
+    /// program declared.
+    fn built_in(&self) -> Option<&Ty> {
+        match (&self.ty, self.bound) {
+            (_, false) => None,
+            (Some(ty @ (Ty::Builtin(_) | Ty::Module(_))), true) => Some(ty),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -3648,6 +3665,8 @@ struct Checker {
     means: HashMap<usize, Means>,
     /// The variables declared by `let`, `var`, `const` or `let a, b`.
     made_lets: HashSet<usize>,
+    /// The variables declared by a `function` statement (115).
+    function_ids: HashSet<usize>,
     /// The range of each expression typed in the last round, by its
     /// place in the tree (decision 106).
     ranges: HashMap<usize, crate::ranges::Range>,
@@ -3860,6 +3879,7 @@ impl Checker {
             typed: HashMap::new(),
             means: HashMap::new(),
             made_lets: HashSet::new(),
+            function_ids: HashSet::new(),
             ranges: HashMap::new(),
             doubted: HashSet::new(),
             let_ranges: HashMap::new(),
@@ -5826,6 +5846,9 @@ impl Checker {
                     copy_note: None,
                 };
                 self.declare(env, &decl.name, Ty::Function(Rc::new(function)), false, decl.at.span().unwrap_or(statement.span));
+                if let Some(variable) = env.get_here(&decl.name) {
+                    self.function_ids.insert(variable.id);
+                }
             }
         }
     }
@@ -9208,10 +9231,7 @@ impl Checker {
     /// What a named function's body may do to lists that are not its own,
     /// and what it calls: its own effect (115).
     fn note_effect(&mut self, decl: &Arc<ast::Function>, scope: &Env) {
-        let mut lets = HashSet::new();
-        lets_in(&decl.body, &mut lets);
-        let params: HashSet<String> = decl.params.iter().map(|param| param.name.clone()).collect();
-        let reading = Reading { checker: self, lets, params, env: scope, effect: RefCell::new(Effect::default()) };
+        let reading = Reading { checker: self, env: scope, effect: RefCell::new(Effect::default()) };
         // A default is run at each call that leaves its argument out.
         decl.params.iter().filter_map(|param| param.default.as_ref()).for_each(|default| reading.expr(default));
         reading.block(&decl.body);
@@ -9348,14 +9368,34 @@ impl Checker {
         found.into_iter().for_each(|key| effect.call(Callee::Function(key)));
     }
 
-    /// A function of the program's written by its own name, as the
-    /// value given to `map`, `filter`, `reduce` or `sort` (115).
-    fn named_function(&self, expr: &Expr, env: &Env) -> Option<usize> {
-        let ExprKind::Name(name) = &expr.kind else { return None };
-        match env.get(name) {
-            Some(Variable { ty: Ty::Function(info), mutable: false, .. }) if info.decl.name == *name && !info.decl.task => {
+    /// The function a name means at this node, when the name is that
+    /// function's own declaration and not a variable that holds one
+    /// (115). Asked of the node, never of the spelling.
+    fn named_function(&self, expr: &Expr) -> Option<usize> {
+        let ExprKind::Name(_) = &expr.kind else { return None };
+        let means = self.means.get(&(expr as *const Expr as usize))?;
+        match &means.ty {
+            Some(Ty::Function(info)) if means.bound && means.function_itself && !means.mutable && !info.decl.task => {
                 Some(Arc::as_ptr(&info.decl) as usize)
             }
+            _ => None,
+        }
+    }
+
+    /// Zeno's own built-in or module that the name at this node means,
+    /// by its own name, and whether it is a module: no variable of the
+    /// program's by that spelling there, or one Zeno declared itself
+    /// (115). `None` for anything the program declared, and for a node
+    /// with no note.
+    fn zeno_own(&self, node: &Expr) -> Option<(String, bool)> {
+        let (ExprKind::Name(spelled) | ExprKind::Give(spelled)) = &node.kind else { return None };
+        let means = self.means.get(&(node as *const Expr as usize))?;
+        if !means.bound {
+            return Some((spelled.clone(), false));
+        }
+        match means.built_in()? {
+            Ty::Builtin(name) => Some((name.to_string(), false)),
+            Ty::Module(name) => Some((name.to_string(), true)),
             _ => None,
         }
     }
@@ -11076,8 +11116,9 @@ impl Checker {
             return;
         }
         let (ExprKind::Name(name) | ExprKind::Give(name)) = &expr.kind else { return };
-        if let Some(variable) = env.get(name) {
-            let means = Means {
+        let means = match env.get(name) {
+            Some(variable) => Means {
+                bound: true,
                 id: variable.id,
                 function: variable.function,
                 top: variable.top,
@@ -11085,16 +11126,17 @@ impl Checker {
                 owned: variable.ty.is_owned(),
                 case: variable.case.is_some(),
                 made: self.made_lets.contains(&variable.id),
-            };
-            self.means.insert(expr as *const Expr as usize, means);
-        }
+                function_itself: self.function_ids.contains(&variable.id),
+                ty: Some(variable.ty),
+            },
+            None => Means::default(),
+        };
+        self.means.insert(expr as *const Expr as usize, means);
     }
 
     fn in_place_here(&self, root: &str, iterable: &Expr, walked: &Ty, body: &[Stmt], env: &Env) -> Option<(Kind, Effect)> {
         let walked = alias_kind(walked)?;
-        let mut declared = HashSet::new();
-        declared_in(body, &mut declared);
-        let walk = InPlace { checker: self, root, iterable, walked: walked.clone(), declared, env, effect: RefCell::new(Effect::default()) };
+        let walk = InPlace { checker: self, root, iterable, walked: walked.clone(), env, effect: RefCell::new(Effect::default()) };
         match body.iter().all(|stmt| walk.stmt(stmt)) {
             true => Some((walked, walk.effect.into_inner())),
             false => None,
@@ -12434,6 +12476,12 @@ impl Checker {
             }
 
             ExprKind::Call { callee, args } => {
+                // What the name called means here (115), whether or not
+                // the callee is read as an expression below.
+                self.note_means(callee, env);
+                if let ExprKind::Field { object, .. } = &callee.kind {
+                    self.note_means(object, env);
+                }
                 // If the place this call's result goes was noted, take the
                 // note now: the arguments may leave notes of their own.
                 let wanted = match self.expected.take() {
@@ -18651,47 +18699,6 @@ fn holds_owned(ty: &Ty) -> bool {
     }
 }
 
-/// The names `body` declares anywhere: its `let`s and `const`s, its
-/// `for` names, its `except` names and the names `let a, b = ...` makes.
-fn declared_in(body: &[Stmt], names: &mut HashSet<String>) {
-    for stmt in body {
-        match &stmt.kind {
-            StmtKind::Let { name, .. } | StmtKind::Const { name, .. } => {
-                names.insert(name.clone());
-            }
-            StmtKind::Receive { places, .. } => {
-                for place in places {
-                    if let ast::Place::Name { name, .. } = place {
-                        names.insert(name.clone());
-                    }
-                }
-            }
-            StmtKind::If { then_block, else_block, .. } => {
-                declared_in(then_block, names);
-                declared_in(else_block.as_deref().unwrap_or_default(), names);
-            }
-            StmtKind::While { body, .. } => declared_in(body, names),
-            StmtKind::For { variable, second, body, .. } => {
-                names.insert(variable.clone());
-                names.extend(second.clone());
-                declared_in(body, names);
-            }
-            StmtKind::Try { body, handlers } => {
-                declared_in(body, names);
-                for handler in handlers {
-                    names.extend(handler.binding.clone());
-                    declared_in(&handler.body, names);
-                }
-            }
-            StmtKind::Match { arms, .. } => {
-                for arm in arms {
-                    declared_in(&arm.body, names);
-                }
-            }
-            _ => {}
-        }
-    }
-}
 
 /// Built-in functions that only work out a value from what they are
 /// given: a loop whose body calls them may walk its list where it lies
@@ -18708,7 +18715,6 @@ struct InPlace<'a> {
     /// The list walked, as written: a name, or a chain of fields.
     iterable: &'a Expr,
     walked: Kind,
-    declared: HashSet<String>,
     env: &'a Env,
     /// The functions of the program's the body calls: the loop's answer
     /// waits on what each may do (115).
@@ -18858,7 +18864,7 @@ impl InPlace<'_> {
         }
         let mut found = Vec::new();
         for arg in args {
-            match self.checker.named_function(&arg.value, self.env) {
+            match self.checker.named_function(&arg.value) {
                 Some(key) if self.ty(&arg.value).is_some_and(runs_code) => found.push(key),
                 _ if self.expr(&arg.value) => {}
                 _ => return Some(false),
@@ -18886,14 +18892,14 @@ impl InPlace<'_> {
         // (a): exactly one root each, and what each root's name means
         // there: the variable, never the spelling.
         let (Some(walked), Some(other)) = (root_name(self.iterable), root_name(changed)) else { return false };
-        let means = |name: &Expr| self.checker.means.get(&(name as *const Expr as usize)).copied();
+        let means = |name: &Expr| self.checker.means.get(&(name as *const Expr as usize)).cloned();
         let (Some(walked), Some(other)) = (means(walked), means(other)) else { return false };
         // A `let`, `var` or `const` of this function's: what it holds was
         // made here. A parameter, or a `let` at the top of the file: a
         // list made elsewhere. Anything else (a look, a parameter that
         // takes, a top-of-file `var`) is not known.
-        let kind = |means: Means| -> Option<bool> {
-            if means.case {
+        let kind = |means: &Means| -> Option<bool> {
+            if means.case || !means.bound {
                 return None;
             }
             let own = means.made && means.owned && !means.top && means.function == self.env.function;
@@ -18901,7 +18907,7 @@ impl InPlace<'_> {
             let top_let = means.top && !means.mutable;
             (own || param || top_let).then_some(own)
         };
-        match (kind(walked), kind(other)) {
+        match (kind(&walked), kind(&other)) {
             (Some(own_a), Some(own_b)) => walked.id != other.id && (own_a || own_b),
             _ => false,
         }
@@ -18909,14 +18915,6 @@ impl InPlace<'_> {
 
     /// Is a call of `callee` one that cannot reach the walked list?
     fn call(&self, callee: &Expr) -> bool {
-        // A built-in, and not a name the program gave something.
-        let built_in = |name: &str| {
-            !self.declared.contains(name)
-                && match self.env.get(name) {
-                    None => true,
-                    Some(variable) => matches!(variable.ty, Ty::Builtin(_) | Ty::Module(_)),
-                }
-        };
         // A function of the program's: the loop waits on what it may do
         // (115).
         if let Some(found) = self.checker.program_callee(callee) {
@@ -18928,21 +18926,14 @@ impl InPlace<'_> {
             return object;
         }
         match &callee.kind {
-            // The checker's own copy of an object (`made_copy`).
+            // The checker's own copy of an object (`made_copy`): no name
+            // of the program's holds `..`.
             ExprKind::Name(name) if name.starts_with("copy..") => true,
-            ExprKind::Name(name) => {
-                (ONLY_WORK_OUT.contains(&name.as_str()) || crate::ints::width(name).is_some() || name.contains(".."))
-                    && built_in(name)
-            }
-            ExprKind::Field { object, name, .. } => match &object.kind {
-                ExprKind::Name(module)
-                    if built_in(module) && matches!(self.env.get(module), Some(Variable { ty: Ty::Module(m), .. }) if harmless_member(m, name)) =>
-                {
-                    true
-                }
-                ExprKind::Name(module) if module == "math" && built_in(module) => true,
-                ExprKind::Name(sized) if crate::ints::wrapping(&format!("{sized}.{name}")).is_some() && built_in(sized) => true,
-                _ => self.method(object, name),
+            ExprKind::Name(_) => self.checker.zeno_own(callee).is_some_and(|(name, module)| !module && works_out_only(&name)),
+            ExprKind::Field { object, name, .. } => match self.checker.zeno_own(object) {
+                Some((module, true)) => harmless_member(&module, name),
+                Some((zeno, false)) => zeno == "math" || crate::ints::wrapping(&format!("{zeno}.{name}")).is_some(),
+                None => self.method(object, name),
             },
             _ => false,
         }
@@ -19014,6 +19005,12 @@ fn own_copies(ty: &Ty, into: &mut Vec<usize>, seen: &mut HashSet<usize>) {
     }
 }
 
+/// A built-in function, by Zeno's own name for it, that only works out
+/// a value: `len`, `abs`, `u8( )`, a name the checker makes with `..`.
+fn works_out_only(name: &str) -> bool {
+    ONLY_WORK_OUT.contains(&name) || crate::ints::width(name).is_some() || name.contains("..")
+}
+
 /// The module members written in Rust or C that only work out a value,
 /// make one, read what they are given, or touch the board or the clock:
 /// none reaches a list of the program's (115).
@@ -19039,50 +19036,11 @@ fn board_part(ty: &Ty) -> bool {
 /// effect of a named function (115).
 struct Reading<'a> {
     checker: &'a Checker,
-    /// The names its body declares with `let`, `var` or `const`: with
-    /// one owner each owns what it holds.
-    lets: HashSet<String>,
-    /// Its parameters.
-    params: HashSet<String>,
     env: &'a Env,
     effect: RefCell<Effect>,
 }
 
-/// The names `body` declares with `let`, `var`, `const` or `let a, b`.
-fn lets_in(body: &[Stmt], names: &mut HashSet<String>) {
-    let mut all = HashSet::new();
-    declared_in(body, &mut all);
-    let mut loops = HashSet::new();
-    loop_names(body, &mut loops);
-    names.extend(all.into_iter().filter(|name| !loops.contains(name)));
-}
 
-/// The names `body` declares for a `for` or an `except`: they look.
-fn loop_names(body: &[Stmt], names: &mut HashSet<String>) {
-    for stmt in body {
-        match &stmt.kind {
-            StmtKind::For { variable, second, body, .. } => {
-                names.insert(variable.clone());
-                names.extend(second.clone());
-                loop_names(body, names);
-            }
-            StmtKind::If { then_block, else_block, .. } => {
-                loop_names(then_block, names);
-                loop_names(else_block.as_deref().unwrap_or_default(), names);
-            }
-            StmtKind::While { body, .. } => loop_names(body, names),
-            StmtKind::Try { body, handlers } => {
-                loop_names(body, names);
-                for handler in handlers {
-                    names.extend(handler.binding.clone());
-                    loop_names(&handler.body, names);
-                }
-            }
-            StmtKind::Match { arms, .. } => arms.iter().for_each(|arm| loop_names(&arm.body, names)),
-            _ => {}
-        }
-    }
-}
 
 impl Reading<'_> {
     fn one_owner(&self) -> bool {
@@ -19105,7 +19063,7 @@ impl Reading<'_> {
 
     /// What the name at this node means: its variable (115).
     fn means(&self, name: &Expr) -> Option<Means> {
-        self.checker.means.get(&(name as *const Expr as usize)).copied()
+        self.checker.means.get(&(name as *const Expr as usize)).cloned()
     }
 
     fn unknown(&self) {
@@ -19178,7 +19136,7 @@ impl Reading<'_> {
         // is another (115); with no node, it is taken to be.
         let outer = self.env.parent.as_ref().and_then(|outside| outside.get(name));
         if let (Some(outer), Some(means)) = (&outer, node.and_then(|node| self.means(node))) {
-            if means.id != outer.id {
+            if means.bound && means.id != outer.id {
                 return;
             }
         }
@@ -19311,34 +19269,24 @@ impl Reading<'_> {
         }
         match &callee.kind {
             ExprKind::Name(name) if name.starts_with("copy..") => {}
-            ExprKind::Name(name) => {
-                let built_in = match self.env.get(name) {
-                    None => true,
-                    Some(variable) => matches!(variable.ty, Ty::Builtin(_) | Ty::Module(_)),
-                };
-                if !(built_in
-                    && !self.lets.contains(name)
-                    && !self.params.contains(name)
-                    && (ONLY_WORK_OUT.contains(&name.as_str()) || crate::ints::width(name).is_some() || name.contains("..")))
-                {
+            ExprKind::Name(_) => {
+                if !self.checker.zeno_own(callee).is_some_and(|(name, module)| !module && works_out_only(&name)) {
                     self.unknown();
                 }
             }
-            ExprKind::Field { object, name, .. } => {
-                if let ExprKind::Name(module) = &object.kind {
-                    if let Some(Variable { ty: Ty::Module(module), .. }) = self.env.get(module) {
-                        if !harmless_member(module, name) {
-                            self.unknown();
-                        }
-                        return;
-                    }
-                    if crate::ints::wrapping(&format!("{module}.{name}")).is_some() {
-                        return;
+            ExprKind::Field { object, name, .. } => match self.checker.zeno_own(object) {
+                Some((module, true)) => {
+                    if !harmless_member(&module, name) {
+                        self.unknown();
                     }
                 }
-                self.expr(object);
-                self.method(call, object, name, args);
-            }
+                Some((zeno, false)) if zeno == "math" || crate::ints::wrapping(&format!("{zeno}.{name}")).is_some() => {}
+                Some(_) => self.unknown(),
+                None => {
+                    self.expr(object);
+                    self.method(call, object, name, args);
+                }
+            },
             _ => self.unknown(),
         }
     }
@@ -19389,7 +19337,7 @@ impl Reading<'_> {
             if !is_code {
                 continue;
             }
-            match self.checker.named_function(&arg.value, self.env) {
+            match self.checker.named_function(&arg.value) {
                 Some(key) => self.effect.borrow_mut().call(Callee::Function(key)),
                 None => self.unknown(),
             }

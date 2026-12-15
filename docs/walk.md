@@ -19,7 +19,9 @@ The body is read at any depth, and so is every function of the
 program it calls, and every function those call, each with the
 defaults of its parameters, which run at a call that leaves them out.
 A name is asked what it means where it is written: a `let` that takes
-the spelling of a parameter on a later line is another variable.
+the spelling of a parameter on a later line is another variable, and a
+`case` or `for` name spelled `abs` that holds a function of the
+program's is that function's value, not the built-in.
 
 | In the body, or in a function it calls | Why |
 |---|---|

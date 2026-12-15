@@ -12471,6 +12471,18 @@ pub(crate) mod tests {
         walkers.iter().map(|name| (name.to_string(), !(places && name.starts_with("z_p_")))).collect()
     }
 
+    /// A name that holds a function the program wrote, spelled as a
+    /// built-in (`abs`), a module (`json`) or another function of the
+    /// program's (`leafq`): a case's, a pattern's, a comprehension's, a
+    /// loop's name, a `let`, in the body and in a function it calls.
+    pub(crate) const NAME_WALKS: &str = "let d = [1, 2, 3]\n\nfunction grow(x: int) -> int {\n    if len(d) < 9 {\n        d.append(x + 10)\n    }\n    return x\n}\n\nfunction leafq(x: int) -> int {\n    return x\n}\n\nclass Tool {\n    act: function(int) -> int\n}\n\nclass Holder {\n    cb: (function(int) -> int) or none\n    tool: Tool or none\n}\n\nenum Act {\n    Do(f: function(int) -> int)\n    Skip\n}\n\nlet table = [grow]\nlet tools = [Tool(grow)]\n\nfunction z_case(h: Holder) -> int {\n    var total = 0\n    for vv in d {\n        match h.cb {\n            case none { }\n            case abs {\n                total = total + abs(vv)\n            }\n        }\n    }\n    return total\n}\n\nfunction z_pattern(a: Act) -> int {\n    var total = 0\n    for vv in d {\n        match a {\n            case Do(abs) {\n                total = total + abs(vv)\n            }\n            case Skip { }\n        }\n    }\n    return total\n}\n\nfunction z_comp() -> int {\n    var total = 0\n    for vv in d {\n        total = total + [abs(vv) for abs in table][0]\n    }\n    return total\n}\n\nfunction z_module(h: Holder) -> int {\n    var total = 0\n    for vv in d {\n        match h.tool {\n            case none { }\n            case json {\n                total = total + json.act(vv)\n            }\n        }\n    }\n    return total\n}\n\nfunction z_map() -> int {\n    var total = 0\n    for vv in d {\n        for leafq in table {\n            total = total + [vv].map(leafq)[0]\n        }\n    }\n    return total\n}\n\nfunction by_loop(a: int) -> int {\n    var acc = 0\n    for abs in table {\n        acc = acc + abs(a)\n    }\n    return acc\n}\n\nfunction by_pair(a: int) -> int {\n    var acc = 0\n    for i, abs in table {\n        acc = acc + abs(a) + i\n    }\n    return acc\n}\n\nfunction by_module(a: int) -> int {\n    var acc = 0\n    for json in tools {\n        acc = acc + json.act(a)\n    }\n    return acc\n}\n\nfunction by_map(a: int) -> int {\n    var acc = 0\n    for leafq in table {\n        acc = acc + [a].map(leafq)[0]\n    }\n    return acc\n}\n\nfunction by_let(a: int) -> int {\n    let leafq = grow\n    return [a].map(leafq)[0]\n}\n\nfunction z_loop() -> int {\n    var total = 0\n    for vv in d {\n        total = total + by_loop(vv)\n    }\n    return total\n}\n\nfunction z_pair() -> int {\n    var total = 0\n    for vv in d {\n        total = total + by_pair(vv)\n    }\n    return total\n}\n\nfunction z_callee_module() -> int {\n    var total = 0\n    for vv in d {\n        total = total + by_module(vv)\n    }\n    return total\n}\n\nfunction z_callee_map() -> int {\n    var total = 0\n    for vv in d {\n        total = total + by_map(vv)\n    }\n    return total\n}\n\nfunction z_callee_let() -> int {\n    var total = 0\n    for vv in d {\n        total = total + by_let(vv)\n    }\n    return total\n}\n\nfunction reset() {\n    d.clear()\n    d.extend([1, 2, 3])\n}\n\nprint(z_case(Holder(grow, none)), len(d))\nreset()\nprint(z_pattern(Do(grow)), len(d))\nreset()\nprint(z_comp(), len(d))\nreset()\nprint(z_module(Holder(none, Tool(grow))), len(d))\nreset()\nprint(z_map(), len(d))\nreset()\nprint(z_loop(), len(d))\nreset()\nprint(z_pair(), len(d))\nreset()\nprint(z_callee_module(), len(d))\nreset()\nprint(z_callee_map(), len(d))\nreset()\nprint(z_callee_let(), len(d))\nprint(leafq(1))\n";
+
+    /// The functions of `NAME_WALKS` that walk `d`: each must copy.
+    pub(crate) const NAME_WALKERS: [&str; 10] = [
+        "z_z_case", "z_z_pattern", "z_z_comp", "z_z_module", "z_z_map", "z_z_loop", "z_z_pair", "z_z_callee_module", "z_z_callee_map",
+        "z_z_callee_let",
+    ];
+
     /// The functions of `CODE_WALKS` with a loop.
     pub(crate) const CODE_WALKERS: [&str; 7] = ["z_mapped", "z_filtered", "z_reduced", "z_sorted", "z_method", "z_indexed", "z_keyed"];
 
@@ -12594,6 +12606,16 @@ pub(crate) mod tests {
             assert_eq!(copies_in(&c, "\nstatic ", &DEFAULT_WALKERS), named_wanted(&DEFAULT_WALKERS, true), "{c}");
         }
         no_collector_as_interpreter("default walks", DEFAULT_WALKS);
+    }
+
+    #[test]
+    fn a_built_in_a_module_or_a_named_function_is_asked_of_what_the_name_means() {
+        let all = named_wanted(&NAME_WALKERS, false);
+        let c = compile(NAME_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &NAME_WALKERS), all, "{c}");
+        let c = compile_no_collector(NAME_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &NAME_WALKERS), all, "{c}");
+        no_collector_as_interpreter("name walks", NAME_WALKS);
     }
 
     #[test]
