@@ -287,7 +287,8 @@ three quotes, `x if c else y`.
 Since this page was written, `math.hypot`, `math.sinh`, `math.clamp`
 and `import random` are no longer refused: see part 4. With
 `--no-collector`, a dict of lists and `list[int or none]` build since
-0.8.0: see part 9.
+0.8.0: see part 9. A set is `import sets` since 0.33.0
+([`sets.md`](sets.md)).
 
 Two lines of the book's appendix are no longer the whole story.
 `sort` by a function came in 0.3. And a compiled page exists since

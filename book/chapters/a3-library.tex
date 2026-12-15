@@ -157,6 +157,19 @@ Name & Is \\
 \verb|parse(text)| & the value JSON text describes; \verb|ValueError| if it is not JSON \\
 \verb|write(value)| & a value, or an object field by field, as JSON on one line \\
 \midrule
+\multicolumn{2}{l}{\texttt{import order}} \\
+\verb|heap()| & an empty \verb|Heap[T]|, of the type the \verb|let| declares \\
+\verb|h.put(item)|, \verb|count()| & puts an item in; how many are in \\
+\verb|h.get()|, \verb|smallest()| & the smallest item, taken out or left in, or \verb|none| \\
+\verb|place(items, item)| & in a list in order: where \verb|item| goes \\
+\verb|has(items, item)| & whether a list in order holds \verb|item| \\
+\midrule
+\multicolumn{2}{l}{\texttt{import sets}} \\
+\verb|empty()|, \verb|of(items)| & a \verb|Set[T]| of \verb|str| or \verb|int|: empty, or of the items of a list \\
+\verb|s.put(item)|, \verb|remove(item)| & \verb|true| if it was not in, or was \\
+\verb|s.has(item)|, \verb|count()|, \verb|items()| & whether it is in; how many; a list in the order put in \\
+\verb|s.union(t)|, \verb|common(t)|, \verb|without(t)| & a new set of the items of both, of both at once, or not in \verb|t| \\
+\midrule
 \multicolumn{2}{l}{\texttt{import web} (\hyperref[ch-web]{\ref*{ch-web}})} \\
 \verb|element(selector)| & the first element that answers to it \\
 \verb|elements(selector)| & every one, as a list \\
