@@ -29490,12 +29490,16 @@ changed now say that it can, and where a call is still refused.
 the loop walk its list where it lies. But `map`, `filter`, `reduce` and
 `sort` call the function they are given, and `grow` may change the
 walked list by its name: `zeno run` walked three items, the C and LLVM
-builds walked the list as it grew. Now a name or a field whose value is
-code (a function, a method of an object, a function value) keeps the
-copy wherever it stands in the body, as a written function always did.
+builds walked the list as it grew. Now every part of the body whose
+value is code (a function, a method of an object, a function value),
+however it is reached (by its name, a field, an item of a list, a value
+of a dict, a choice), keeps the copy wherever it stands, as a written
+function always did; and a name, a field or an item whose type the
+checker did not note is not known, and keeps it too (that happens only
+where the check of the line stopped at an error, and nothing is built).
 0.42 to 0.52 had this; nothing released has it. A test in each emitter
-holds the four methods and a method value, with a collector and with
-none.
+holds the four methods, a method value, `table[0]` and `named["g"]`,
+with a collector and with none.
 
 ### 114.12 Rows kept
 
