@@ -658,6 +658,7 @@ impl<'a> W<'a> {
             E::Assign(..) => keep(line, "an assignment used as a value"),
             E::Pre(inc, _) | E::Post(inc, _) => keep(line, format!("`{}` inside an expression", if *inc { "++" } else { "--" })),
             E::Cond(test, yes, no) => self.chosen(test, yes, no, None, line),
+            E::Switch(value, cases, default) => self.switched(value, cases, default, None, line),
             E::Cast(ty, operand) => self.cast(ty, operand, line),
         }
     }
@@ -1042,6 +1043,58 @@ impl<'a> W<'a> {
         Ok(Val::new(text, 0, ty))
     }
 
+    /// `switch (v) { case a, b -> x; default -> y; }` where a value is
+    /// written: a `match` that gives a value (111), its cases on lines.
+    fn switched(&mut self, value: &Expr, cases: &[(Vec<Expr>, Expr)], default: &Expr, to: Option<&JTy>, line: usize) -> Kept<Val> {
+        let before = self.pre.len();
+        let v = self.expr(value)?;
+        let v = match v.ty {
+            JTy::Int | JTy::Long => self.exact(v),
+            JTy::Char | JTy::Str => v,
+            _ => return keep(line, format!("a `switch` on a `{}`", v.ty.java_name())),
+        };
+        let mut written = Vec::new();
+        let mut values = Vec::new();
+        for (labels, given) in cases {
+            let mut said = Vec::new();
+            for label in labels {
+                let case = self.expr(label)?;
+                let same = match (&v.ty, &case.ty) {
+                    (JTy::Int | JTy::Long, JTy::Int | JTy::Long | JTy::Char) => Some(self.number(case, label.line)?.code),
+                    (JTy::Char, JTy::Char) | (JTy::Str, JTy::Str) if case.literal || matches!(label.kind, E::Str(_) | E::Char(_)) => Some(case.code),
+                    _ => None,
+                };
+                let Some(case) = same else { return keep(label.line, "a `case` of another type than the `switch`") };
+                said.push(case);
+            }
+            written.push(said.join(", "));
+            values.push(self.expr(given)?);
+        }
+        values.push(self.expr(default)?);
+        // A value that needs lines of its own would have them run
+        // whichever case is taken.
+        if self.pre.len() != before {
+            self.pre.truncate(before);
+            return keep(line, "a `switch` whose values need lines of their own");
+        }
+        let ty = match to {
+            Some(to) => to.clone(),
+            None if values.iter().all(|value| value.ty == values[0].ty) => values[0].ty.clone(),
+            None => return keep(line, "a `switch` whose values are of other types"),
+        };
+        let mut stored = Vec::new();
+        for value in values {
+            stored.push(self.store(value, &ty, line)?);
+        }
+        let indent = "    ".repeat(self.depth);
+        let mut text = format!("match {} {{\n", v.code);
+        for (said, value) in written.iter().zip(&stored) {
+            text += &format!("{indent}    case {said} {{ {value} }}\n");
+        }
+        text += &format!("{indent}    case _ {{ {} }}\n{indent}}}", stored[stored.len() - 1]);
+        Ok(Val::new(text, 0, ty))
+    }
+
     /// A value stored where `to` is said: in a variable, a field, an
     /// item, given to a parameter, given back.
     pub fn store(&mut self, v: Val, to: &JTy, line: usize) -> Kept<String> {
@@ -1130,16 +1183,17 @@ impl<'a> W<'a> {
             return zeno_text(&text, '"').map(|code| (code, ATOM)).ok_or(Keep { line, why: "a text with a character that Zeno writes otherwise".into() });
         }
         // A value whose code has a text in it is written with the text in
-        // single quotes, which an f-string takes inside its braces.
+        // single quotes, which an f-string takes inside its braces. A value
+        // over several lines (a `match`) cannot go in an f-string at all.
         let parts: Vec<Part> = parts
             .iter()
             .map(|part| match part {
-                Part::Field(code, spec) if code.contains('"') => Part::Field(single_quoted(code).unwrap_or_else(|| code.clone()), spec.clone()),
+                Part::Field(code, spec) if code.contains('"') && !code.contains('\n') => Part::Field(single_quoted(code).unwrap_or_else(|| code.clone()), spec.clone()),
                 other => other.clone(),
             })
             .collect();
         let parts = parts.as_slice();
-        let awkward = parts.iter().any(|part| matches!(part, Part::Field(code, _) if code.contains(['"', '{', '}'])));
+        let awkward = parts.iter().any(|part| matches!(part, Part::Field(code, _) if code.contains(['"', '{', '}', '\n'])));
         if !awkward {
             let mut out = String::from("f\"");
             for part in parts {
@@ -1750,6 +1804,7 @@ impl<'a> W<'a> {
         let ret = self.ret.clone();
         let v = match &value.kind {
             E::Cond(test, yes, no) => self.chosen(test, yes, no, Some(&ret), line)?,
+            E::Switch(value, cases, default) => self.switched(value, cases, default, Some(&ret), line)?,
             _ => self.expr(value)?,
         };
         let code = self.store(v, &ret, line)?;
@@ -1805,6 +1860,7 @@ impl<'a> W<'a> {
         let v = match (&init.kind, &ty) {
             (E::ArrayLit(None, items), Some(ty)) => self.array_literal(ty, items, line)?,
             (E::Cond(test, yes, no), ty) => self.chosen(test, yes, no, ty.as_ref(), line)?,
+            (E::Switch(value, cases, default), ty) => self.switched(value, cases, default, ty.as_ref(), line)?,
             _ => self.expr(init)?,
         };
         let ty = match ty {
@@ -2043,6 +2099,7 @@ impl<'a> W<'a> {
             let v = match &value.kind {
                 E::ArrayLit(None, items) => self.array_literal(&ty, items, line)?,
                 E::Cond(test, yes, no) => self.chosen(test, yes, no, Some(&ty), line)?,
+                E::Switch(value, cases, default) => self.switched(value, cases, default, Some(&ty), line)?,
                 _ => self.expr(value)?,
             };
             let code = self.store(v, &ty, line)?;
@@ -2751,6 +2808,7 @@ impl<'a> W<'a> {
         let v = match &init.kind {
             E::ArrayLit(None, items) => self.array_literal(&var.ty, items, line)?,
             E::Cond(test, yes, no) => self.chosen(test, yes, no, Some(&var.ty).filter(|ty| **ty != JTy::Void), line)?,
+            E::Switch(value, cases, default) => self.switched(value, cases, default, Some(&var.ty).filter(|ty| **ty != JTy::Void), line)?,
             _ => self.expr(init)?,
         };
         if var.ty == JTy::Builder {
@@ -2986,6 +3044,14 @@ pub fn walk_expr(e: &Expr, found: &mut dyn FnMut(&Expr)) {
             walk_expr(a, found);
             walk_expr(b, found);
             walk_expr(c, found);
+        }
+        E::Switch(value, cases, default) => {
+            walk_expr(value, found);
+            for (labels, given) in cases {
+                labels.iter().for_each(|label| walk_expr(label, found));
+                walk_expr(given, found);
+            }
+            walk_expr(default, found);
         }
         _ => {}
     }

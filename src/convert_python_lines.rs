@@ -38,7 +38,7 @@ fn fixed_rows(items: &Expr, width: usize) -> bool {
 fn has_inner_function(stmts: &[Stmt]) -> Option<usize> {
     stmts.iter().find_map(|stmt| match &stmt.kind {
         S::Def(_) => Some(stmt.line),
-        S::If { branches, otherwise } => {
+        S::If { branches, otherwise, .. } => {
             branches.iter().find_map(|(_, body, _)| has_inner_function(body)).or_else(|| otherwise.as_ref().and_then(|body| has_inner_function(body)))
         }
         S::While { body, .. } | S::For { body, .. } => has_inner_function(body),
@@ -50,7 +50,7 @@ fn has_inner_function(stmts: &[Stmt]) -> Option<usize> {
 fn returns_a_value(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match &stmt.kind {
         S::Return(value) => value.is_some(),
-        S::If { branches, otherwise } => branches.iter().any(|(_, body, _)| returns_a_value(body)) || otherwise.as_ref().is_some_and(|body| returns_a_value(body)),
+        S::If { branches, otherwise, .. } => branches.iter().any(|(_, body, _)| returns_a_value(body)) || otherwise.as_ref().is_some_and(|body| returns_a_value(body)),
         S::While { body, .. } | S::For { body, .. } => returns_a_value(body),
         S::Try { body, handlers } => returns_a_value(body) || handlers.iter().any(|handler| returns_a_value(&handler.body)),
         _ => false,
@@ -202,7 +202,35 @@ impl Writer<'_> {
                 self.assign(stmt, target, value)?;
             }
             S::Augmented { target, op, value } => self.augmented(target, op, value, line)?,
-            S::If { branches, otherwise } => {
+            // A `match` of written values (111): a Zeno `match`, a `case`
+            // for each, and `case _`, which Zeno asks for.
+            S::If { branches, otherwise, matched: Some(matched) } => {
+                let subject = self.expr(&matched.subject)?;
+                self.put(format!("match {} {{", subject.text));
+                self.indent += 1;
+                let done = (|| -> Kept<()> {
+                    for ((_, body, branch_line), values) in branches.iter().zip(&matched.cases) {
+                        self.comments_before(*branch_line);
+                        let mut texts = Vec::new();
+                        for value in values {
+                            texts.push(self.expr(value)?.text);
+                        }
+                        self.put(format!("case {} {{", texts.join(", ")));
+                        self.inner(body)?;
+                        self.put("}");
+                    }
+                    self.put("case _ {");
+                    if let Some(body) = otherwise {
+                        self.inner(body)?;
+                    }
+                    self.put("}");
+                    Ok(())
+                })();
+                self.indent -= 1;
+                done?;
+                self.put("}");
+            }
+            S::If { branches, otherwise, .. } => {
                 for (at, (condition, body, branch_line)) in branches.iter().enumerate() {
                     if at > 0 {
                         self.comments_before(*branch_line);

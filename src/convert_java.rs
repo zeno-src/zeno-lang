@@ -511,6 +511,9 @@ pub enum E {
     Post(bool, Box<Expr>),
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
     Cast(JTy, Box<Expr>),
+    /// `switch (v) { case a, b -> x; default -> y; }` where a value is
+    /// written: the value, each case's labels and value, and `default`'s.
+    Switch(Box<Expr>, Vec<(Vec<Expr>, Expr)>, Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1354,6 +1357,60 @@ impl<'a> Parser<'a> {
         Ok(S::Switch(value, groups, arrow == Some(true)))
     }
 
+    /// `switch (v) { case a, b -> x; ... default -> y; }` where a value is
+    /// written (decision 111): arrows with one value each, and a
+    /// `default`. A block, `yield` or `throw` keeps it.
+    fn switch_value(&mut self, line: usize) -> Kept<Expr> {
+        self.expect("(")?;
+        let value = self.expression()?;
+        self.expect(")")?;
+        self.expect("{")?;
+        let mut cases = Vec::new();
+        let mut default = None;
+        while !self.is("}") {
+            if self.done() {
+                return keep(self.last_line, "a `switch` that is never closed");
+            }
+            let at = self.line();
+            let mut labels = Vec::new();
+            if self.eat_word("default") {
+                if default.is_some() {
+                    return keep(at, "a `switch` with two `default`s");
+                }
+            } else if self.eat_word("case") {
+                loop {
+                    if matches!(self.peek(), Some(T::Name(_))) && matches!(self.peek_at(1), Some(T::Name(_)) | Some(T::Punct("("))) {
+                        return keep(at, "a `case` that matches a pattern");
+                    }
+                    labels.push(self.conditional()?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+            } else {
+                return keep(at, "a `switch` that gives a value with something other than `case` and `default` in it");
+            }
+            if !self.eat("->") {
+                return keep(at, "a `switch` that gives a value with `:`, which `yield`s it");
+            }
+            if self.is("{") || self.is_word("throw") {
+                return keep(at, "a `case` of a `switch` that gives a value with more than one value");
+            }
+            let given = self.expression()?;
+            self.expect(";")?;
+            match labels.is_empty() {
+                true => default = Some(given),
+                false => cases.push((labels, given)),
+            }
+        }
+        self.expect("}")?;
+        let Some(default) = default else { return keep(line, "a `switch` that gives a value with no `default`") };
+        if cases.is_empty() {
+            return keep(line, "a `switch` with only `default`");
+        }
+        Ok(Expr { kind: E::Switch(Box::new(value), cases, Box::new(default)), line })
+    }
+
     // --------------------------------------------------------- Expressions
 
     pub fn expression(&mut self) -> Kept<Expr> {
@@ -1613,7 +1670,7 @@ impl<'a> Parser<'a> {
                     E::This
                 }
                 "new" => return self.new_expression(line),
-                "switch" => return keep(line, "a `switch` that gives a value"),
+                "switch" => return self.switch_value(line),
                 word if not_read(word).is_some() => return keep(line, not_read(word).unwrap_or_default()),
                 _ => {
                     if self.is("(") {

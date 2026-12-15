@@ -425,7 +425,7 @@ pub enum S {
     Assign { target: Expr, value: Expr },
     Augmented { target: Expr, op: &'static str, value: Expr },
     Annotated { target: Expr, annotation: Expr, value: Option<Expr> },
-    If { branches: Vec<(Expr, Vec<Stmt>, usize)>, otherwise: Option<Vec<Stmt>> },
+    If { branches: Vec<(Expr, Vec<Stmt>, usize)>, otherwise: Option<Vec<Stmt>>, matched: Option<Matched> },
     While { condition: Expr, body: Vec<Stmt> },
     For { names: Vec<String>, items: Expr, body: Vec<Stmt> },
     Def(Def),
@@ -440,6 +440,15 @@ pub enum S {
     Pass,
     Break,
     Continue,
+}
+
+/// A `match` of written values (decision 111): kept as the `if` chain it
+/// means, for everything that reads the tree, and written as a `match`:
+/// the value matched, and the values of each branch's `case`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Matched {
+    pub subject: Expr,
+    pub cases: Vec<Vec<Expr>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -586,7 +595,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                S::If { branches, otherwise }
+                S::If { branches, otherwise, matched: None }
             }
             "while" => {
                 self.at += 1;
@@ -656,12 +665,72 @@ impl<'a> Parser<'a> {
             "with" => return keep(line, "`with` has no words in Zeno yet"),
             "async" => return keep(line, "`async` has no words in Zeno yet"),
             "match" if matches!(self.toks.get(self.at + 1).map(|tok| &tok.kind), Some(T::Name(_) | T::Number(_) | T::Str(_) | T::Op("("))) => {
-                return keep(line, "Python's `match` is not translated yet")
+                self.at += 1;
+                self.match_statement(line)?
             }
             _ => return self.simple_line(into),
         };
         into.push(Stmt { kind, line, last_line: self.line_before() });
         Ok(())
+    }
+
+    /// `match x:` with cases of written numbers, texts, `True`, `False`,
+    /// `None`, `_` and `a | b` (decision 111): the `if` chain it means,
+    /// marked to be written as a Zeno `match`. Any other pattern keeps it.
+    fn match_statement(&mut self, line: usize) -> Kept<S> {
+        let subject = self.expression()?;
+        self.expect_op(":")?;
+        if !matches!(self.peek(), T::Newline) {
+            return keep(line, "a `match` on one line");
+        }
+        self.at += 1;
+        if !matches!(self.peek(), T::Indent) {
+            return keep(self.line(), "a `match` with no `case`");
+        }
+        self.at += 1;
+        let mut branches = Vec::new();
+        let mut cases = Vec::new();
+        let mut otherwise = None;
+        while !matches!(self.peek(), T::Dedent | T::End) {
+            let at = self.line();
+            if !self.take_word("case") {
+                return keep(at, "a line in a `match` that is not a `case`");
+            }
+            if otherwise.is_some() {
+                return keep(at, "a `case` after `case _`");
+            }
+            let pattern = self.expression()?;
+            if self.is_word("if") {
+                return keep(at, "a `case` with an `if`");
+            }
+            let mut values = Vec::new();
+            if !written_values(&pattern, &mut values) {
+                return keep(at, "a `case` that is not written values or `_`");
+            }
+            let body = self.block()?;
+            if values.is_empty() {
+                otherwise = Some(body);
+                continue;
+            }
+            // `x == a or x == b`: what the case means, for what reads it.
+            let mut test: Option<Expr> = None;
+            for value in &values {
+                let same = Expr { kind: E::Compare(Box::new(subject.clone()), vec![("==", value.clone())]), line: at };
+                test = Some(match test {
+                    Some(before) => Expr { kind: E::Logic("or", Box::new(before), Box::new(same)), line: at },
+                    None => same,
+                });
+            }
+            branches.push((test.expect("a value"), body, at));
+            cases.push(values);
+        }
+        if matches!(self.peek(), T::Dedent) {
+            self.at += 1;
+        }
+        if branches.is_empty() {
+            return keep(line, "a `match` with only `case _`");
+        }
+        Ok(S::If { branches, otherwise, matched: Some(Matched { subject, cases }) })
     }
 
     fn for_name(&mut self) -> Kept<String> {
@@ -1468,5 +1537,23 @@ mod tests {
         let S::Try { handlers, .. } = &def.body[1].kind else { panic!() };
         assert_eq!(handlers[0].kind.as_deref(), Some("ValueError"));
         assert!(matches!(&def.body[2].kind, S::Return(Some(Expr { kind: E::IfElse { .. }, .. }))));
+    }
+}
+
+/// The values a `case` names, `1 | 2` as two: true if each is a written
+/// number, text, `True`, `False` or `None`; `_` alone names none.
+fn written_values(pattern: &Expr, into: &mut Vec<Expr>) -> bool {
+    match &pattern.kind {
+        E::Name(name) if name == "_" && into.is_empty() => true,
+        E::Binary("|", left, right) => written_values(left, into) && !into.is_empty() && written_values(right, into) && !into.is_empty(),
+        E::Number(_) | E::Str(_) | E::True | E::False | E::None => {
+            into.push(pattern.clone());
+            true
+        }
+        E::Unary("-", inner) if matches!(inner.kind, E::Number(_)) => {
+            into.push(pattern.clone());
+            true
+        }
+        _ => false,
     }
 }

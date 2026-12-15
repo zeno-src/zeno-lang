@@ -1008,6 +1008,13 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_that_gives_a_value_is_a_match_that_gives_one() {
+        let done = converted("public class Main {\n    static int f(int m) {\n        return switch (m) {\n            case 0, 1 -> 5;\n            default -> 0;\n        };\n    }\n    static int g(int m) {\n        return switch (m) {\n            case 1 -> {\n                yield 2;\n            }\n            default -> 0;\n        };\n    }\n    public static void main(String[] args) {\n        System.out.println(f(1) + g(1));\n    }\n}\n");
+        assert!(done.zeno.contains("    return match m {\n        case 0, 1 { 5 }\n        case _ { 0 }\n    }\n"), "{}", done.zeno);
+        assert_eq!(kept_lines(&done), vec![8]);
+    }
+
+    #[test]
     fn a_name_of_the_main_class_is_taken_off_in_the_block() {
         assert_eq!(unqualified("return Main.f(x) + \"Main.g\";", "Main"), "return f(x) + \"Main.g\";");
         assert_eq!(unqualified("NotMain.f()", "Main"), "NotMain.f()");

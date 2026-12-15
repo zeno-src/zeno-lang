@@ -345,7 +345,7 @@ fn each_expr_of(stmts: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
                 each_expr(target, visit);
                 value.iter().for_each(|value| each_expr(value, visit));
             }
-            S::If { branches, otherwise } => {
+            S::If { branches, otherwise, .. } => {
                 for (condition, body, _) in branches {
                     each_expr(condition, visit);
                     each_expr_of(body, visit);
@@ -414,7 +414,7 @@ fn changes(stmts: &[Stmt], place: &Expr, values_only: bool) -> bool {
                     found |= same_place(of, place);
                 }
             }
-            S::If { branches, otherwise } => {
+            S::If { branches, otherwise, .. } => {
                 found |= branches.iter().any(|(_, body, _)| changes(body, place, values_only));
                 found |= otherwise.as_ref().is_some_and(|body| changes(body, place, values_only));
             }
@@ -441,7 +441,7 @@ fn changes(stmts: &[Stmt], place: &Expr, values_only: bool) -> bool {
 fn always_leaves(stmts: &[Stmt]) -> bool {
     match stmts.last().map(|stmt| &stmt.kind) {
         Some(S::Return(_) | S::Raise(_)) => true,
-        Some(S::If { branches, otherwise: Some(otherwise) }) => branches.iter().all(|(_, body, _)| always_leaves(body)) && always_leaves(otherwise),
+        Some(S::If { branches, otherwise: Some(otherwise), .. }) => branches.iter().all(|(_, body, _)| always_leaves(body)) && always_leaves(otherwise),
         Some(S::Try { body, handlers }) => always_leaves(body) && handlers.iter().all(|handler| always_leaves(&handler.body)),
         Some(S::While { condition: Expr { kind: E::True, .. }, body }) => !has_break(body),
         _ => false,
@@ -453,7 +453,7 @@ fn always_leaves(stmts: &[Stmt]) -> bool {
 fn leaves_its_block(stmts: &[Stmt]) -> bool {
     match stmts.last().map(|stmt| &stmt.kind) {
         Some(S::Continue | S::Break) => true,
-        Some(S::If { branches, otherwise: Some(otherwise) }) => branches.iter().all(|(_, body, _)| leaves_its_block(body)) && leaves_its_block(otherwise),
+        Some(S::If { branches, otherwise: Some(otherwise), .. }) => branches.iter().all(|(_, body, _)| leaves_its_block(body)) && leaves_its_block(otherwise),
         _ => always_leaves(stmts),
     }
 }
@@ -461,7 +461,7 @@ fn leaves_its_block(stmts: &[Stmt]) -> bool {
 fn has_break(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match &stmt.kind {
         S::Break => true,
-        S::If { branches, otherwise } => branches.iter().any(|(_, body, _)| has_break(body)) || otherwise.as_ref().is_some_and(|body| has_break(body)),
+        S::If { branches, otherwise, .. } => branches.iter().any(|(_, body, _)| has_break(body)) || otherwise.as_ref().is_some_and(|body| has_break(body)),
         S::Try { body, handlers } => has_break(body) || handlers.iter().any(|handler| has_break(&handler.body)),
         _ => false,
     })
@@ -656,7 +656,7 @@ impl Planner {
                     _ => self.reads(target, path, anchors),
                 }
             }
-            S::If { branches, otherwise } => {
+            S::If { branches, otherwise, .. } => {
                 for (condition, body, _) in branches {
                     self.reads(condition, path, anchors);
                     self.inner(body, path, anchors, false)?;
@@ -749,7 +749,7 @@ fn bound_names(stmts: &[Stmt], into: &mut HashSet<String>) {
                 }),
                 _ => {}
             },
-            S::If { branches, otherwise } => {
+            S::If { branches, otherwise, .. } => {
                 branches.iter().for_each(|(_, body, _)| bound_names(body, into));
                 otherwise.iter().for_each(|body| bound_names(body, into));
             }
@@ -785,7 +785,7 @@ fn global_names(stmts: &[Stmt], into: &mut HashSet<String>) {
     for stmt in stmts {
         match &stmt.kind {
             S::Global(names) => into.extend(names.iter().cloned()),
-            S::If { branches, otherwise } => {
+            S::If { branches, otherwise, .. } => {
                 branches.iter().for_each(|(_, body, _)| global_names(body, into));
                 otherwise.iter().for_each(|body| global_names(body, into));
             }
@@ -1664,7 +1664,7 @@ fn loop_names(lines: &[(usize, &[Tok])]) -> HashSet<String> {
 }
 
 fn is_main_guard(stmts: &[Stmt]) -> bool {
-    let [Stmt { kind: S::If { branches, otherwise: None }, .. }] = stmts else { return false };
+    let [Stmt { kind: S::If { branches, otherwise: None, matched: None }, .. }] = stmts else { return false };
     let [(condition, _, _)] = branches.as_slice() else { return false };
     let E::Compare(first, rest) = &condition.kind else { return false };
     let [(op, other)] = rest.as_slice() else { return false };
@@ -1870,7 +1870,7 @@ fn changed_by(def: &Def) -> (HashSet<String>, HashSet<String>) {
         for stmt in stmts {
             match &stmt.kind {
                 S::Assign { target, .. } | S::Augmented { target, .. } | S::Annotated { target, .. } | S::Delete(target) => visit(target),
-                S::If { branches, otherwise } => {
+                S::If { branches, otherwise, .. } => {
                     branches.iter().for_each(|(_, body, _)| targets(body, visit));
                     otherwise.iter().for_each(|body| targets(body, visit));
                 }
@@ -2593,6 +2593,14 @@ mod tests {
         assert!(!done.zeno.contains("inline python"));
         assert!(done.zeno.contains("function twice(n: int) -> int {"));
         assert!(done.zeno.contains("var total = 0"));
+    }
+
+    #[test]
+    fn a_match_of_written_values_is_a_match_and_any_other_is_kept() {
+        let done = converted("def f(m):\n    match m:\n        case 0 | 1:\n            return 5\n        case _:\n            return 0\n\n\ndef g(v):\n    match v:\n        case [a, b]:\n            return a\n    return 0\n\n\nprint(f(1), g([1, 2]))\n");
+        assert!(done.zeno.contains("    match m {\n        case 0, 1 {\n            return 5\n        }\n"), "{}", done.zeno);
+        assert_eq!(kept_lines(&done), vec![9]);
+        assert!(done.report.kept[0].why.contains("`case`"), "{:?}", done.report.kept);
     }
 
     #[test]

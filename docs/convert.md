@@ -179,6 +179,7 @@ named `kept`, or `python_part`.
 | `@dataclass` | `class`; a field with a default is still given a value by `Point(1, 2)` |
 | `True`, `False`, `None` | `true`, `false`, `none` |
 | `if x:` | The question asked out: `x != 0`, `x != ""`, `len(x) > 0`, `x is not none` |
+| `match x:` whose cases are written numbers, texts, `True`, `False`, `None`, `_` and `a \| b` | `match x {` with `case a, b {` ([`match.md`](match.md)), and a `case _ { }` where Python has none. A case with any other pattern (a name taken, a list, a class, an `if`) keeps the function |
 | `x if c else y` | `if c { x } else { y }`, in place ([`choice.md`](choice.md)); kept when one is a whole number and the other a float |
 | `a and b` as a value, between bools | `a and b` |
 | f-strings, with `:<6`, `:6.2f`, `:x`, `:08b` | f-strings of Zeno, which take the same |

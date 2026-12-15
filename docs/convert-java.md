@@ -316,6 +316,7 @@ written as Zeno, as the order does not show there.
 | `for (T x : xs)` | `for x in xs` |
 | `while`, `do ... while`, `if`, `else if`, `break`, `continue`, `return` | The same, `do` as `while true` with a test at the end |
 | `switch` with `case` and `break`, or `->` | `if` and `else if`. A `case` that runs on into the next is kept |
+| `switch` that gives a value, with `case a, b -> x` of one value each and a `default` | `match` that gives a value ([`match.md`](match.md)): `case a, b { x }`, `case _ { default }`. One with a block, `yield`, `throw`, `:` cases or no `default` is kept |
 | `c ? a : b` | `if` and `else` around the statement, when `a`, `b` and `c` only read local variables; kept when one calls a method |
 | `x++`, `x += 2` | `x += 1`, `x += 2` |
 | `System.out.println(x)`, `System.err.println(x)` | `print(x)`, `program.warn(x)` |
@@ -445,7 +446,8 @@ compared. The first line of each says how many pieces are to be kept
 above (`Words.java`), `try`, a stream and a kept field (`Ledger.java`),
 output written in parts (`Gauge.java`), a file kept whole
 (`Counter.java`), and arrays of arrays, `do`, a `switch` on letters and
-a kept interface with its classes (`Grid.java`). The GitHub workflow
+a kept interface with its classes (`Grid.java`), and a `switch` that gives
+a value, on numbers and on texts, with one kept (`Modes.java`). The GitHub workflow
 `convert.yml` sets up Java for them and runs them on every push that
 changes the converter.
 
