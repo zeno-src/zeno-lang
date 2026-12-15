@@ -1,0 +1,70 @@
+# The charger's changes of state kept in a journal in the board's
+# storage, so that they outlast a restart or a power cut: the newest
+# four, each in a slot of 16 bytes.
+import charger
+import journal
+from board import storage
+from charger import State, Entry, Idle, Precharge, Bulk, Absorb, Float, Fault
+
+# One change of state as the journal keeps it.
+packed class Change low first {
+    at: u32
+    was: u8
+    now: u8
+    was_code: u8
+    now_code: u8
+}
+
+let slots = 4
+let memory = storage(journal.room(Change.size, slots))
+
+# The journal as the storage holds it now.
+function open() -> journal.Journal {
+    return journal.open(memory, Change.size, slots)
+}
+
+# A state's number in a `Change`, with a fault's code beside it.
+function number(state: State) -> u8 {
+    return match state {
+        case Idle { 0 }
+        case Precharge { 1 }
+        case Bulk { 2 }
+        case Absorb { 3 }
+        case Float { 4 }
+        case Fault(_) { 5 }
+    }
+}
+
+function code(state: State) -> u8 {
+    return match state {
+        case Fault(code) { u8(code) }
+        case _ { 0 }
+    }
+}
+
+# The state a number and a code stand for.
+function state(number: u8, code: u8) -> State {
+    return match number {
+        case 0 { Idle }
+        case 1 { Precharge }
+        case 2 { Bulk }
+        case 3 { Absorb }
+        case 4 { Float }
+        case _ { Fault(int(code)) }
+    }
+}
+
+# The bytes a journal keeps of `entry`.
+function bytes(entry: Entry) -> list[u8] {
+    let change = Change(at=u32(entry.at), was=number(entry.was), now=number(entry.now), was_code=code(entry.was), now_code=code(entry.now))
+    return change.bytes()
+}
+
+# The entry kept as `bytes`, or none when they are not a `Change`.
+function entry(bytes: list[u8]) -> Entry or none {
+    let change = Change.from_bytes(bytes, at=0)
+    if change is none {
+        return none
+    }
+    return Entry(int(change.at), state(change.was, change.was_code), state(change.now, change.now_code))
+}

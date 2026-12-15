@@ -28938,3 +28938,142 @@ differ.
 - `date.now()` on a computer, and a journal kept over a cut.
 - A copy of a tree, an interface's copy, a generic that copies two
   types (110.9).
+
+## 112. `import journal`: the newest records in a ring of a storage
+
+Part AO, planned in `plan-journal.md` (2026-12-15), version 0.51.0. From
+a trial program on 0.50.0: the charger's journal put where it outlasts
+a cut, a ring of eight slots in the board's storage, each a turn, a
+CRC-32 and a record, opened again after eleven writes and its newest
+three read back. Nothing in the language was in the way. What was in
+the way is that every firmware program that logs its faults writes
+these ninety lines itself, and the lines that matter are the ones easy
+to get wrong: which slot is newest when the turn goes round, what a cut
+in the middle of a write leaves, what an erased or zeroed storage reads
+as. `keep` (109) settled them for one record in two places.
+
+### 112.1 A class, made by `open`
+
+`journal.open(memory, size, slots, at=0)` gives a `journal.Journal`,
+and the program uses it through methods: `add(record) -> bool`,
+`read(back=0) -> list[u8] or none`, `last(count) -> list[list[u8]]`,
+`turn() -> u32 or none`, and the field `held`. `journal.room(size,
+slots)` is the bytes it takes. The other fields are private, so only
+`open` builds one (10.3): a journal made by hand could hold a newest
+slot the storage does not. `log.add(..)` reads better than
+`journal.add(log, ..)`, and the object keeps what `open` found, so that
+an `add` does not read every slot again.
+
+The size is given to `open`, as keep's `load` takes it: an empty
+storage has no record to learn it from. In a task function a journal
+is a `let` at the top of the file (a task keeps no object across a
+`wait`); its methods change its fields in place.
+
+The 13 targets have no `board`, so no `Storage`: the journal is for
+`zeno run`, C, LLVM and the boards, as `keep` is.
+
+### 112.2 A slot is keep's place
+
+Byte for byte: a turn (`u32`), a CRC-32 of the record's size, the turn
+and the record (low byte first), then the record. So a program that
+reads a slot by hand reads it as it reads keep's place, and keep's
+proof carries over: a slot of erased (255) or zeroed bytes is never
+good. Checked by a script for every record size from 0 to 1024: the
+CRC-32 of (size, turn, record) is never the stored one for a slot of
+all 0 or all 255 bytes.
+
+The first turn written is 1. A turn of 0 is good, as keep's: the add
+after 0xFFFFFFFF writes 0, and the soundness against a blank storage
+rests on the CRC, not on the turn. The newest is the good slot with the
+latest turn by keep's compare (the later turn is less than half the
+circle ahead), which is sound while the ring holds fewer than 2^31
+turns. `open` reads the slots from the first to the last and takes a
+slot when its turn is later than the newest so far: of two with the
+same turn, which only a hand writes, the first stays the newest, as
+keep's first place wins a tie.
+
+### 112.3 `add`
+
+`add` writes the slot after the newest (slot 0 when no slot is good)
+with the next turn (1 when no slot is good), then reads it back. True
+when what was read is the good record of that turn. When it is not, the
+journal's own state is left as it was, `held` too, and the next `add`
+writes the same slot again. Going on to the next slot would need a rule
+for reading across the worn one: a row.
+
+`held` counts the good slots `open` found; an `add` that works adds one
+when the slot it wrote was not good before. So `add` reads the slot
+once before it writes, as well as after.
+
+A record of another size than the journal's stops with a list's own
+`IndexError`: a shorter one at `record.slice(0, size)`, a longer one at
+the `put` of it into that slice. A `raise IndexError(..)` written in
+`add` would make a build ask `raises IndexError` of `add` and of every
+caller (1.17, 56); a built-in's own error asks nothing, as keep's read past
+the end asks nothing.
+
+### 112.4 `read` and `last`
+
+`read(back)` is the slot `back` places before the newest in the ring,
+whatever its turn: none when `back` is below 0 or not below `slots`, or
+when that slot is not good. Read by turn instead ("the record of turn
+newest - back") would need a search of every slot; a ring that only
+`add` wrote holds the turns in order, so the two are the same for it.
+
+`last(count)` takes the `count` slots up to the newest and gives the
+good ones, the oldest first, as a log is printed. A count above `slots`
+is `slots`; below 1 gives an empty list.
+
+### 112.5 Mistakes in `open`
+
+A room the storage does not have stops at the first slot read past its
+end, with the storage's own words. No slot, or a size below 0, stops
+with the storage's `IndexError` for a count of bytes below 0, before
+anything else is read: for the same reason as 112.3, no `raises` is
+asked of the program. The page names each.
+
+### 112.6 The room
+
+`room(size, slots) = slots * (8 + size)`. The LM3S6965 board keeps 256
+bytes, so at most ten records of 16 bytes. Opening ten slots of 16
+bytes takes about 2.3 ms at the chip's speed (`-icount
+shift=7,align=on`): a read and a CRC-32 of 24 bytes a slot.
+
+### 112.7 Old programs
+
+`journal` came later (68.8): a program's own `journal.zeno`, or a
+package called `journal`, is imported as it was before. `import
+journal` takes `hash.crc32` with it, as keep does (109.3).
+`tools/same.py` against 0.50.0: only the new and changed programs
+differ.
+
+### 112.8 The charger
+
+`examples/charger` keeps each change of state in a journal of four
+slots, in `kept.zeno`: a packed `Change` of a time, two states' numbers
+and a fault's code, each worked out by a `match` that gives a value.
+The first life charges, keeps the six changes and restarts the board;
+the second prints the newest four. `tools/board.py` runs both lives on
+QEMU's LM3S6965 board, whose RAM starts as zeros: no good slot.
+
+### 112.9 How it was tried
+
+The programs of `tests/journal/` (adds and reads past each end, a slot
+spoiled by hand; an `add` cut at every byte of its slot with 0 to 4
+records before it; turns across the wrap, two slots with one turn,
+storages of zeros and 255s; records of 0 bytes, a journal of one slot,
+journals beside a record of `keep`; a task adding between its waits) in
+the interpreter, the VM, C, LLVM, `--firmware`, and with no collector
+under `--memory` (0 blocks left); the mistakes of 112.3 and 112.5 with
+the same words in C and `--firmware`; `--minimal`, `--fast` and the
+LM3S6965 board on QEMU by hand.
+
+### 112.10 Rows kept
+
+- A journal that goes on past a worn slot.
+- Records of several sizes in one journal.
+- Flash that is erased a sector at a time before it is written.
+- `date.now()` on a computer.
+- A difference of two `time.now()` in an f-string on the board prints
+  `2.303000000000001 ms`.
+- The rows of 111.11 not done here.

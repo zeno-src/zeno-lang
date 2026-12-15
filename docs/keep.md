@@ -109,7 +109,9 @@ save writes one of the two places, so each place takes half the saves;
 and `storage.write` writes only the bytes that differ. `keep.turn` is
 the count of saves, for a program that wants to say how worn its
 storage is. Spreading saves over more than two places is not in
-`keep` ([`missing.md`](missing.md)).
+`keep` ([`missing.md`](missing.md)). For the newest records of a log,
+each kept, the module `journal` writes a ring of slots of the same
+shape as keep's places ([`journal.md`](journal.md)).
 
 ## A storage too small
 

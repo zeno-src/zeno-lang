@@ -1,9 +1,10 @@
-# The charger on a computer: each state's way on, the faults, and the
-# journal.
+# The charger on a computer: each state's way on, the faults, the
+# journal, and the changes kept in the simulated board's storage.
 #
 #     zeno test .
 import charger
-from charger import Idle, Precharge, Bulk, Absorb, Float, Fault, Plugged, Unplugged, Tick, Clear
+import kept
+from charger import Entry, Idle, Precharge, Bulk, Absorb, Float, Fault, Plugged, Unplugged, Tick, Clear
 
 test "a charge goes precharge, bulk, absorb, float, and the current follows" {
     let c = charger.new()
@@ -66,4 +67,30 @@ test "the journal holds each change of state once, with its time" {
     assert c.journal[0].at == 5 and charger.name(c.journal[0].now) == "precharge"
     assert c.journal[1].at == 8 and charger.name(c.journal[1].was) == "precharge"
     assert c.state == Idle
+}
+
+test "a change kept is the change, for every state and a fault's code" {
+    for state in [Idle, Precharge, Bulk, Absorb, Float, Fault(2), Fault(3)] {
+        let back = kept.entry(kept.bytes(Entry(1765000000, state, Fault(1))))
+        assert back is not none
+        assert back.at == 1765000000 and back.was == state and back.now == Fault(1)
+    }
+    assert kept.entry([1, 2]) is none
+}
+
+test "the storage keeps the newest four changes, the oldest of them first" {
+    let log = kept.open()
+    for at in range(6) {
+        assert log.add(kept.bytes(Entry(at, Idle, Precharge)))
+    }
+    let again = kept.open()
+    assert again.held == 4 and again.turn() == 6
+    var times: list[int] = []
+    for bytes in again.last(9) {
+        let entry = kept.entry(bytes)
+        if entry is not none {
+            times.append(entry.at)
+        }
+    }
+    assert times == [2, 3, 4, 5]
 }

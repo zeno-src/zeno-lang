@@ -34,6 +34,7 @@ The decisions are chapter 33 of [`decisions.md`](decisions.md).
 | `library/hash.zeno` | `crc32`, `sha256`, `Sha256`, `sha256_begin`, `hex` (chapter 105, [`hash.md`](hash.md)) |
 | `library/date.zeno` | `Stamp`, `from_seconds`, `read`, `leap`, `days_in` (chapter 109, [`date.md`](date.md)) |
 | `library/keep.zeno` | `room`, `load`, `save`, `turn`, over `hash.crc32` (chapter 109, [`keep.md`](keep.md)) |
+| `library/journal.zeno` | `room`, `open`, `Journal` (`add`, `read`, `last`, `held`, `turn`), over `hash.crc32` (chapter 112, [`journal.md`](journal.md)) |
 | `src/library.rs` | The list of those files, and their text, kept inside `zeno` |
 | `src/modules.rs` | Reads a part when a program asks, and joins in what the program reaches |
 | `tools/targets/library.zeno` | A program that tries all of both, run by every engine, build and target |

@@ -60,7 +60,9 @@ written.
 A storage has no checksum, no wear levelling, and no promise about
 power lost in the middle of a write. The module `keep` adds the first
 and the last: a record saved so that a cut at any byte leaves the old
-one or the new ([`keep.md`](keep.md)).
+one or the new ([`keep.md`](keep.md)). The module `journal` keeps the
+newest records of one size in a ring, so that a cut loses only the
+oldest ([`journal.md`](journal.md)).
 
 ## On a computer
 
@@ -168,4 +170,6 @@ example on the lm3s6965 under QEMU.
 ## Not yet
 
 More than one area of storage; wear levelling. A promise about power
-lost in the middle of a save is the module `keep` ([`keep.md`](keep.md)).
+lost in the middle of a save is the module `keep` ([`keep.md`](keep.md)),
+and for a ring of the newest records the module `journal`
+([`journal.md`](journal.md)).

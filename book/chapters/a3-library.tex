@@ -139,6 +139,14 @@ Name & Is \\
 \verb|turn(memory, size)| & how many saves there have been, or \verb|none| \\
 \verb|at = n| & where the two places begin, for each of them \\
 \midrule
+\multicolumn{2}{l}{\texttt{import journal}} \\
+\verb|room(size, slots)| & the bytes of storage a ring of \verb|slots| records takes \\
+\verb|open(memory, size, slots)| & reads every slot once; \verb|at = n| where they begin \\
+\verb|log.add(record)| & writes over the oldest so that a cut loses only it; \verb|true| when good \\
+\verb|log.read(back = 0)| & the newest record, or one \verb|back| before it, or \verb|none| \\
+\verb|log.last(count)| & the good ones of the newest \verb|count| slots, the oldest first \\
+\verb|log.held|, \verb|log.turn()| & how many slots are good; how many adds there have been, or \verb|none| \\
+\midrule
 \multicolumn{2}{l}{\texttt{import time} (\hyperref[ch-units]{\ref*{ch-units}})} \\
 \verb|sleep(t)| & waits; \verb|t| has a unit of time \\
 \verb|now()| & a clock that only goes forward, in \verb|ms| \\

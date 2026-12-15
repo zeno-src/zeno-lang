@@ -2690,20 +2690,29 @@ def menu_check(scratch):
 
 CHARGER = targets.REPO / "examples" / "charger"
 
-# All examples/charger prints (decision 111): the journal of a charge, a
-# state at a time, with the time of each change worked out by `date`.
+# All examples/charger prints (decisions 111 and 112): the journal of a
+# charge, a state at a time, with the time of each change worked out by
+# `date`; then, after the restart, the newest four changes as the
+# board's storage kept them in a `journal`.
 CHARGER_SAID = [
     "2026-12-14 23:00:00 idle -> precharge", "2026-12-14 23:10:00 precharge -> bulk",
     "2026-12-14 23:20:00 bulk -> absorb", "2026-12-14 23:30:00 absorb -> float",
     "2026-12-14 23:40:00 float -> fault 2: the battery is too hot", "2026-12-14 23:45:00 fault 2 -> idle",
-    "idle, duty 0", "done",
+    "idle, duty 0",
+    "kept: the newest 4 of 6 changes",
+    "2026-12-14 23:20:00 bulk -> absorb", "2026-12-14 23:30:00 absorb -> float",
+    "2026-12-14 23:40:00 float -> fault 2: the battery is too hot", "2026-12-14 23:45:00 fault 2 -> idle",
+    "done",
 ]
 
 
 def charger_check(scratch):
     """examples/charger on lm3s6965evb: None, or what is wrong. Held: the
     states it goes through, each chosen by a `match` that gives a value,
-    and the fault's reason, are what `zeno run` prints."""
+    and the fault's reason, are what `zeno run` prints; the first life
+    finds no change kept (QEMU's RAM starts as zeros, which a journal
+    does not take for a record), keeps each change and restarts; the
+    second life reads the newest four back, the oldest of them first."""
     program = targets.Program("examples/charger", CHARGER, "main.zeno")
     binary, said = built(program, scratch / "charger", ["--board", str(BOARDS / "lm3s6965evb")])
     if binary is None:
@@ -3152,7 +3161,8 @@ def main():
     if "lm3s6965evb" in boards and (only is None or only in "examples/charger"):
         why = charger_check(scratch)
         if why is None:
-            print("lm3s6965evb, the charger: examples/charger goes through its states, each chosen by a `match` that gives a value")
+            print("lm3s6965evb, the charger: examples/charger goes through its states, each chosen by a `match` that gives a value, "
+                  "keeps each change in a journal, starts again and reads the newest four back")
         else:
             failed_any = True
             print("\n  FAILED the charger of examples/charger\n    " + why.replace("\n", "\n    "))

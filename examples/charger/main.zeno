@@ -1,29 +1,54 @@
 # A charge from plugging in to unplugging, with a fault on the way: the
-# journal is printed with the time of each change of state.
+# journal is printed with the time of each change of state. Each change
+# is kept in the board's storage as well; the first life starts the
+# board again, and the second prints what was kept.
 #
 #     zeno run main.zeno
+#     ZENO_STORAGE=charger.bin zeno run main.zeno    (twice)
 #     zeno build --board ../../boards/lm3s6965evb main.zeno
 #     python3 tools/board.py --only examples/charger
 import charger
 import date
-from charger import Plugged, Unplugged, Tick, Clear, Fault
+import kept
+from board import restart
+from charger import Entry, Plugged, Unplugged, Tick, Clear, Fault
 
-var battery = charger.new()
-let start = date.Stamp(2026, 12, 14, 23, 0, 0).seconds()
-let events = [Plugged, Tick(9800, 150, 210), Tick(10600, 190, 215), Tick(12900, 2000, 250),
-    Tick(14400, 1990, 300), Tick(14400, 900, 310), Tick(14400, 190, 300),
-    Tick(13600, 40, 290), Tick(13600, 40, 470), Clear, Unplugged]
-var now = start
-for event in events {
-    charger.step(battery, event, now)
-    now += 300
-}
-for entry in battery.journal {
+function show(entry: Entry) {
     let why = match entry.now {
         case Fault(code) { f": {charger.fault(code)}" }
         case _ { "" }
     }
     print(f"{date.from_seconds(entry.at).text()} {charger.name(entry.was)} -> {charger.name(entry.now)}{why}")
 }
-print(f"{charger.name(battery.state)}, duty {battery.duty}")
-print("done")
+
+let log = kept.open()
+if log.held > 0 {
+    print(f"kept: the newest {log.held} of {log.turn()} changes")
+    for bytes in log.last(kept.slots) {
+        let entry = kept.entry(bytes)
+        if entry is not none {
+            show(entry)
+        }
+    }
+    print("done")
+} else {
+    var battery = charger.new()
+    let start = date.Stamp(2026, 12, 14, 23, 0, 0).seconds()
+    let events = [Plugged, Tick(9800, 150, 210), Tick(10600, 190, 215), Tick(12900, 2000, 250),
+        Tick(14400, 1990, 300), Tick(14400, 900, 310), Tick(14400, 190, 300),
+        Tick(13600, 40, 290), Tick(13600, 40, 470), Clear, Unplugged]
+    var now = start
+    for event in events {
+        let changes = len(battery.journal)
+        charger.step(battery, event, now)
+        if len(battery.journal) > changes and not log.add(kept.bytes(battery.journal[changes])) {
+            print("not kept")
+        }
+        now += 300
+    }
+    for entry in battery.journal {
+        show(entry)
+    }
+    print(f"{charger.name(battery.state)}, duty {battery.duty}")
+    restart()
+}
