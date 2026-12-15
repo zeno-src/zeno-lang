@@ -1,0 +1,70 @@
+# Lists of i8, u16, i16, u32, i32 and f32: every way of using one (decision 113).
+function made() -> list[i16] {
+    var xs: list[i16] = []
+    xs.append(-3)
+    xs.append(32767)
+    xs.append(-32768)
+    return xs
+}
+
+function total(xs: list[i16]) -> int {
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+var xs = made()
+print(xs)
+print(len(xs), xs[0], xs[1], xs[2])
+xs[0] = 7
+xs.insert(1, -1)
+print(xs)
+print(xs.pop(), xs.pop(0), xs)
+xs.extend(made())
+print(xs, total(xs))
+let ys: list[i16] = [1, 2, 3]
+print(xs + ys)
+print(ys + [100000])
+print(ys == [1, 2, 3], ys == [1, 2], ys != [1, 2, 4])
+print(2 in ys, 70000 in ys, ys.find(3), ys.find(9))
+var zs = ys.copy()
+zs.reverse()
+print(zs, ys)
+zs.sort()
+print(zs)
+print(sum(xs), min(xs), max(xs))
+let ws: list[i16] = [0] * 4
+print(ws, len(ws))
+let doubled: list[i16] = [x for x in ys]
+print(doubled, [x * 2 for x in ys])
+print(ys.slice(1), ys.slice(0, 2))
+var cut = xs.copy()
+print(cut.cut(1, 3), cut)
+cut.put(0, ys)
+print(cut)
+print(f"{ys} and {ys[1]}")
+let mapped = ys.map(function(x: i16) -> int { return x * 1000 })
+print(mapped)
+print(ys.filter(function(x: i16) -> bool { return x > 1 }))
+print(ys.reduce(function(a: int, x: i16) -> int { return a + x }, 0))
+var grid: list[list[i16]] = [[1, 2], [3]]
+grid[1].append(4)
+print(grid)
+let d: dict[str, list[i16]] = ["a": [5, 6]]
+print(d, d["a"][1])
+let us: list[u16] = [0, 65535, 1]
+let is8: list[i8] = [-128, 127]
+let u32s: list[u32] = [4294967295, 0]
+let i32s: list[i32] = [-2147483648, 2147483647]
+print(us, is8, u32s, i32s)
+print(sum(u32s), sum(i32s), min(us), max(is8))
+let fs: list[f32] = [1.5, -0.0, 3.25]
+print(fs, sum(fs), min(fs), max(fs))
+var fz = fs.copy()
+fz.append(f32(0.1))
+fz.sort()
+print(fz, fz[0], fz == fs, f32(0.1) in fz)
+let bs: list[u8] = [1, 2]
+print(bs + ys, ys + bs, us + is8)

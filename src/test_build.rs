@@ -929,6 +929,19 @@ test "a list of lists written out" {
                                  for i in range(0, 4) {\n        total += xs[i] * a + b - bs[1]\n    }\n    assert total == 241976\n    \
                                  assert u32.wrap(a << 4) == 3200 and -a == -200 and u8(a >> 1) == 100 and b >> 3 == 7500\n}\n"
                     .to_string(),
+                "ZENO_SMALL" | "ZENO_SMALL_I16" => "test \"at two bytes\" {\n    var xs: list[i16] = [-32768, 2]\n    xs.append(32767)\n    \
+                                                    assert xs == [-32768, 2, 32767] and sum(xs) == 1\n    \
+                                                    assert xs + [3] == [-32768, 2, 32767, 3]\n}\n".to_string(),
+                "ZENO_SMALL_I8" => "test \"at one byte\" {\n    var xs: list[i8] = [-128, 127]\n    xs.insert(1, -1)\n    \
+                                    assert xs == [-128, -1, 127] and min(xs) == -128\n}\n".to_string(),
+                "ZENO_SMALL_U16" => "test \"at two bytes\" {\n    var xs: list[u16] = [65535, 0]\n    xs.sort()\n    \
+                                     assert xs == [0, 65535] and xs.find(65535) == 1\n}\n".to_string(),
+                "ZENO_SMALL_U32" => "test \"at four bytes\" {\n    let xs: list[u32] = [4294967295, 1]\n    \
+                                     assert sum(xs) == 4294967296 and xs[0] == 4294967295\n}\n".to_string(),
+                "ZENO_SMALL_I32" => "test \"at four bytes\" {\n    var xs: list[i32] = [-2147483648, 2147483647]\n    \
+                                     assert xs.pop() == 2147483647 and xs == [-2147483648]\n}\n".to_string(),
+                "ZENO_SMALL_F32" => "test \"at four bytes\" {\n    var xs: list[f32] = [1.5, -0.25]\n    xs.append(f32(2.0))\n    \
+                                     assert xs == [1.5, -0.25, 2.0] and str(xs) == \"[1.5, -0.25, 2.0]\"\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

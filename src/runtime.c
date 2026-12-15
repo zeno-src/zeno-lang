@@ -5422,7 +5422,6 @@ static int64_t zeno_bytes_best(zeno_list *list, bool smallest, const char *name,
     }
     return best;
 }
-
 #ifdef ZENO_SMALL
 
 /* ------------------------------------------- Lists of other sized numbers
@@ -5615,11 +5614,61 @@ static zeno_list *zeno_small_cut(zeno_list *list, int64_t from, int64_t to, bool
     return cut;
 }
 
-/* ZENO_SMALL_TYPE begins. What follows, to where it ends, is written
- * once for each type: emit_c.rs puts in the name (`i16`), the C type
- * (`int16_t`), the type an item is read as (`int64_t`, `float` for an
- * f32), how it is held in a slot of a list of slots, and the ends of the
- * type. Each item goes to a function and comes back as a value of the
+/* An item of a list as a slot, whatever the list keeps, for the two
+ * functions below, which read two lists that keep their items in two
+ * ways (113). `code` says how: 0 slots of ints, 1 slots of floats, 2 u8,
+ * 3 i8, 4 u16, 5 i16, 6 u32, 7 i32, 8 f32. */
+static zeno_slot zeno_small_slot(const zeno_list *list, int64_t i, int code) {
+    switch (code) {
+    case 2:
+        return (zeno_slot){.i = ((const uint8_t *)list->items)[i]};
+    case 3:
+        return (zeno_slot){.i = ((const int8_t *)list->items)[i]};
+    case 4:
+        return (zeno_slot){.i = ((const uint16_t *)list->items)[i]};
+    case 5:
+        return (zeno_slot){.i = ((const int16_t *)list->items)[i]};
+    case 6:
+        return (zeno_slot){.i = ((const uint32_t *)list->items)[i]};
+    case 7:
+        return (zeno_slot){.i = ((const int32_t *)list->items)[i]};
+    case 8:
+        return (zeno_slot){.f = ((const float *)list->items)[i]};
+    default:
+        return list->items[i];
+    }
+}
+
+/* `a + b` where the two keep their items in two ways: a new list of slots. */
+static zeno_list *zeno_small_join(zeno_list *a, int a_code, zeno_list *b, int b_code) {
+    zeno_list *joined = zeno_list_new(a->len + b->len);
+    for (int64_t i = 0; i < a->len; i++) {
+        zeno_list_append(joined, zeno_small_slot(a, i, a_code));
+    }
+    for (int64_t i = 0; i < b->len; i++) {
+        zeno_list_append(joined, zeno_small_slot(b, i, b_code));
+    }
+    return joined;
+}
+
+/* `a == b` of the same two: the same numbers in the same order. A list
+ * that is `none` is equal to no list. */
+static bool zeno_small_same(zeno_list *a, int a_code, zeno_list *b, int b_code) {
+    if (a == NULL || b == NULL || a->len != b->len) return false;
+    bool floats = a_code == 1 || a_code == 8 || b_code == 1 || b_code == 8;
+    for (int64_t i = 0; i < a->len; i++) {
+        zeno_slot x = zeno_small_slot(a, i, a_code);
+        zeno_slot y = zeno_small_slot(b, i, b_code);
+        if (floats ? x.f != y.f : x.i != y.i) return false;
+    }
+    return true;
+}
+
+/* The functions of each type begin. What follows, to where they end, is
+ * written once for each type: emit_c.rs puts in the name (`i16`), the C
+ * type (`int16_t`), the type an item is read as (`int64_t`, `double` for
+ * an f32), how it is held in a slot of a list of slots, and the ends of
+ * the type. Each item goes to a function and comes back as a value of the
  * type it is read as; the checker has seen that it fits. */
 
 static zeno_list *zeno_small_new_ZENO_T(int64_t room) {
@@ -5661,17 +5710,6 @@ static zeno_list *zeno_small_concat_ZENO_T(zeno_list *a, zeno_list *b) {
 
 /* This list and a list of slots, in either order, make a list of slots:
  * `samples + [100000]` (as bytes and ints do, 36.2). */
-static zeno_list *zeno_small_concat_mixed_ZENO_T(zeno_list *a, bool a_small, zeno_list *b, bool b_small) {
-    zeno_list *joined = zeno_list_new(a->len + b->len);
-    for (int64_t i = 0; i < a->len; i++) {
-        zeno_list_append(joined, a_small ? ZENO_T_SLOT(((ZENO_T_TYPE *)a->items)[i]) : a->items[i]);
-    }
-    for (int64_t i = 0; i < b->len; i++) {
-        zeno_list_append(joined, b_small ? ZENO_T_SLOT(((ZENO_T_TYPE *)b->items)[i]) : b->items[i]);
-    }
-    return joined;
-}
-
 static zeno_list *zeno_small_repeated_ZENO_T(zeno_list *list, int64_t times, int line, int col) {
     return zeno_small_repeated(list, times, sizeof(ZENO_T_TYPE), line, col);
 }
@@ -5735,14 +5773,6 @@ static bool zeno_small_eq_ZENO_T(zeno_list *a, zeno_list *b) {
 }
 
 /* This list and a list of slots of the same numbers: `samples == [1, 2]`. */
-static bool zeno_small_eq_slots_ZENO_T(zeno_list *small, zeno_list *slots) {
-    if (small == NULL || slots == NULL || small->len != slots->len) return false;
-    for (int64_t i = 0; i < small->len; i++) {
-        if (((ZENO_T_TYPE *)small->items)[i] != ZENO_T_READ(slots->items[i])) return false;
-    }
-    return true;
-}
-
 static int64_t zeno_small_find_ZENO_T(zeno_list *list, ZENO_T_VALUE item) {
     for (int64_t i = 0; i < list->len; i++) {
         if (((ZENO_T_TYPE *)list->items)[i] == item) return i;
@@ -5826,7 +5856,7 @@ static zeno_list *zeno_small_cut_ZENO_T(zeno_list *list, int64_t from, int64_t t
 
 /* `sum`: in an int, which no list of these can overflow (it would need
  * 2^32 items); an f32's added in 32 bits, one at a time (41.2). */
-static ZENO_T_SUM zeno_small_sum_ZENO_T(zeno_list *list) {
+static ZENO_T_VALUE zeno_small_sum_ZENO_T(zeno_list *list) {
     ZENO_T_SUM total = 0;
     for (int64_t i = 0; i < list->len; i++) total = (ZENO_T_SUM)(total + ((ZENO_T_TYPE *)list->items)[i]);
     return total;
@@ -5847,7 +5877,7 @@ static ZENO_T_VALUE zeno_small_best_ZENO_T(zeno_list *list, bool smallest, const
     }
     return best;
 }
-/* ZENO_SMALL_TYPE ends. */
+/* The functions of each type end. */
 #endif /* ZENO_SMALL */
 
 /* ------------------------------------------------------------ Serial ports
@@ -9357,6 +9387,37 @@ static int64_t zeno_json_put_bytes(char *out, zeno_list *list) {
     for (int64_t i = 0; i < list->len; i++) {
         if (i > 0) n += zeno_json_put(zeno_json_after(out, n), ",", 1);
         n += zeno_json_put_int(zeno_json_after(out, n), ZENO_BYTES(list)[i]);
+    }
+    return n + zeno_json_put(zeno_json_after(out, n), "]", 1);
+}
+
+/* A list of sized numbers each kept at its size (113): `code` says which,
+ * as zeno_small_slot is told. */
+static int64_t zeno_json_put_small(char *out, zeno_list *list, int code) {
+    int64_t n = zeno_json_put(out, "[", 1);
+    for (int64_t i = 0; i < list->len; i++) {
+        if (i > 0) n += zeno_json_put(zeno_json_after(out, n), ",", 1);
+        char *at = zeno_json_after(out, n);
+        switch (code) {
+        case 3:
+            n += zeno_json_put_int(at, ((int8_t *)list->items)[i]);
+            break;
+        case 4:
+            n += zeno_json_put_int(at, ((uint16_t *)list->items)[i]);
+            break;
+        case 5:
+            n += zeno_json_put_int(at, ((int16_t *)list->items)[i]);
+            break;
+        case 6:
+            n += zeno_json_put_int(at, ((uint32_t *)list->items)[i]);
+            break;
+        case 7:
+            n += zeno_json_put_int(at, ((int32_t *)list->items)[i]);
+            break;
+        default:
+            n += zeno_json_put_f32(at, ((float *)list->items)[i]);
+            break;
+        }
     }
     return n + zeno_json_put(zeno_json_after(out, n), "]", 1);
 }

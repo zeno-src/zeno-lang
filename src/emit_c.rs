@@ -37,7 +37,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::*;
-use crate::checker::{spot, FunctionKind, Kind, Pointee, Types, MEMORY_READINGS};
+use crate::checker::{spot, FunctionKind, Kind, Pointee, Small, Types, MEMORY_READINGS};
 use crate::error::Error;
 use crate::ints::{self, Width};
 use crate::test_build::TestBuild;
@@ -157,7 +157,31 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_NEVER", "zeno_never_list_at"),
     ("ZENO_NEVER", "zeno_never_bytes_at"),
     ("ZENO_SMALL", "zeno_small_new"),
+    ("ZENO_SMALL_I8", "zeno_small_new_i8"),
+    ("ZENO_SMALL_U16", "zeno_small_new_u16"),
+    ("ZENO_SMALL_I16", "zeno_small_new_i16"),
+    ("ZENO_SMALL_U32", "zeno_small_new_u32"),
+    ("ZENO_SMALL_I32", "zeno_small_new_i32"),
+    ("ZENO_SMALL_F32", "zeno_small_new_f32"),
 ];
+
+/// The pieces of the functions of lists of sized numbers (decision 113)
+/// that C or IR calls: `ZENO_SMALL` for any of them, and the piece of each
+/// sized number whose own functions it calls, `zeno_small_at_i16`.
+pub fn small_pieces(text: &str) -> Vec<&'static str> {
+    let mut pieces = Vec::new();
+    for (at, _) in text.match_indices("zeno_small_").chain(text.match_indices("zeno_never_small_")) {
+        let name: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let suffix = name.rsplit('_').next().unwrap_or("");
+        let piece = PIECES.iter().find(|(piece, _)| piece.strip_prefix("ZENO_SMALL_").is_some_and(|small| small.eq_ignore_ascii_case(suffix)));
+        for piece in std::iter::once("ZENO_SMALL").chain(piece.map(|(piece, _)| *piece)) {
+            if !pieces.contains(&piece) {
+                pieces.push(piece);
+            }
+        }
+    }
+    pieces
+}
 
 /// `code` as a whole number of 64 bits, for the left side of one of C's
 /// own operators. A number written out, and C made of such numbers
@@ -211,8 +235,10 @@ pub fn pieces_in_ir(ir: &str) -> Vec<&'static str> {
     let mut pieces: Vec<&'static str> =
         PIECES.iter().chain(PIECES_ALSO).filter(|(_, function)| ir.contains(&format!("@{function}("))).map(|(name, _)| *name).collect();
     // The functions stamped for each sized number (decision 113).
-    if ir.contains("@zeno_small_") && !pieces.contains(&"ZENO_SMALL") {
-        pieces.push("ZENO_SMALL");
+    for piece in small_pieces(ir) {
+        if !pieces.contains(&piece) {
+            pieces.push(piece);
+        }
     }
     pieces
 }
@@ -422,23 +448,31 @@ pub const SMALL_TYPES: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
     ("i16", "int16_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
     ("u32", "uint32_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
     ("i32", "int32_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
-    ("f32", "float", "float", "double", "((zeno_slot){.f = (double)(x)})", "((float)(s).f)", "float"),
+    ("f32", "float", "double", "double", "((zeno_slot){.f = (double)(x)})", "((float)(s).f)", "float"),
 ];
 
-/// runtime.c with the functions between `ZENO_SMALL_TYPE begins` and
-/// `ZENO_SMALL_TYPE ends` written once for each of `SMALL_TYPES`. They are
+/// runtime.c with the functions between `The functions of each type begin`
+/// and `The functions of each type end` written once for each of
+/// `SMALL_TYPES`. They are
 /// written out, and not made by a C macro, so that each is a line of its
 /// own that LLVM's runtime can find and call, and a reader can read.
 fn stamped_runtime() -> &'static str {
     static STAMPED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     STAMPED.get_or_init(|| {
-        let begins = RUNTIME.find("/* ZENO_SMALL_TYPE begins.").expect("runtime.c has the functions to stamp");
+        let begins = RUNTIME.find("/* The functions of each type begin.").expect("runtime.c has the functions to stamp");
         let body = begins + RUNTIME[begins..].find("*/\n").expect("the comment ends") + 3;
-        let ends = RUNTIME.find("/* ZENO_SMALL_TYPE ends. */\n").expect("and where they end");
+        let ends = RUNTIME.find("/* The functions of each type end. */\n").expect("and where they end");
         let template = &RUNTIME[body..ends];
+        // The copies go after the end of ZENO_SMALL, each a piece of its
+        // own beside it, which a program has only with ZENO_SMALL.
+        let closed = ends + "/* The functions of each type end. */\n".len();
+        let after = closed + "#endif /* ZENO_SMALL */\n".len();
+        assert_eq!(&RUNTIME[closed..after], "#endif /* ZENO_SMALL */\n", "the functions of each type end ZENO_SMALL");
         let mut text = RUNTIME[..body].to_string();
+        text += "#endif /* ZENO_SMALL */\n";
         for (name, c_type, value, passed, slot, read, sum) in SMALL_TYPES {
-            text += &format!("\n#define ZENO_SLOT_{name}(x) {slot}\n#define ZENO_READ_{name}(s) {read}\n");
+            let piece = format!("ZENO_SMALL_{}", name.to_uppercase());
+            text += &format!("#ifdef {piece}\n#define ZENO_SLOT_{name}(x) {slot}\n#define ZENO_READ_{name}(s) {read}\n");
             text += &template
                 .replace("ZENO_T_TYPE", c_type)
                 .replace("ZENO_T_VALUE", value)
@@ -447,8 +481,9 @@ fn stamped_runtime() -> &'static str {
                 .replace("ZENO_T_SLOT(", &format!("ZENO_SLOT_{name}("))
                 .replace("ZENO_T_READ(", &format!("ZENO_READ_{name}("))
                 .replace("_ZENO_T(", &format!("_{name}("));
+            text += &format!("#endif /* {piece} */\n");
         }
-        text += &RUNTIME[ends + "/* ZENO_SMALL_TYPE ends. */\n".len()..];
+        text += &RUNTIME[after..];
         text
     })
 }
@@ -597,6 +632,7 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         collector,
         built: false,
         makes_bytes: false,
+        makes_small: None,
         marks: 0,
         holds: 0,
         walked: None,
@@ -807,6 +843,17 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
     }
 
     emitter.write_drops(Span { line: 0, col: 0 })?;
+
+    // A list of a sized number at its size calls the functions stamped
+    // for it, in a piece of their own for each (decision 113).
+    let program_parts = [&emitter.typedefs, &emitter.structs, &emitter.globals, &emitter.prototypes, &emitter.definitions];
+    let mut small: Vec<&'static str> = small_pieces(&render(&main));
+    for text in program_parts.iter().flat_map(|part| part.iter()) {
+        small.extend(small_pieces(text));
+    }
+    for piece in small {
+        emitter.uses_piece(piece);
+    }
 
     // The libraries of C it declares come after the runtime, and before
     // anything of the program's own: their lines and declarations as they
@@ -1131,15 +1178,38 @@ static void zeno_c_load(const unsigned char *at, int size, char code, int64_t *w
     else if (size == 4) { uint32_t x; memcpy(&x, at, 4); *whole = code == 'i' ? (int64_t)(int32_t)x : (int64_t)x; }
     else { memcpy(whole, at, 8); }
 }
-static void zeno_c_give_back(zeno_list *list, void *memory, bool bytes, bool floats, int size, char code, bool back) {
+static void zeno_c_item(zeno_list *list, int64_t i, int kept, char code, int64_t *whole, double *real) {
+    switch (kept) {
+    case 1: *whole = list->items[i].i; *real = list->items[i].f; return;
+    case 2: *whole = ((uint8_t *)list->items)[i]; break;
+    case 3: *whole = ((int8_t *)list->items)[i]; break;
+    case 4: *whole = ((uint16_t *)list->items)[i]; break;
+    case 5: *whole = ((int16_t *)list->items)[i]; break;
+    case 6: *whole = ((uint32_t *)list->items)[i]; break;
+    case 7: *whole = ((int32_t *)list->items)[i]; break;
+    case 8: *whole = 0; *real = ((float *)list->items)[i]; return;
+    default: *whole = code == 'b' ? (int64_t)list->items[i].b : list->items[i].i; break;
+    }
+    *real = (double)*whole;
+}
+static void zeno_c_give_back(zeno_list *list, void *memory, int kept, int size, char code, bool back) {
     for (int64_t i = 0; back && i < list->len; i++) {
         int64_t whole = 0;
         double real = 0;
         zeno_c_load((unsigned char *)memory + i * size, size, code, &whole, &real);
-        if (bytes) ZENO_BYTES(list)[i] = (uint8_t)whole;
-        else if (floats) list->items[i].f = code == 'f' ? real : (double)whole;
-        else if (code == 'b') list->items[i].b = whole != 0;
-        else list->items[i].i = whole;
+        switch (kept) {
+        case 1: list->items[i].f = code == 'f' ? real : (double)whole; break;
+        case 2: ((uint8_t *)list->items)[i] = (uint8_t)whole; break;
+        case 3: ((int8_t *)list->items)[i] = (int8_t)whole; break;
+        case 4: ((uint16_t *)list->items)[i] = (uint16_t)whole; break;
+        case 5: ((int16_t *)list->items)[i] = (int16_t)whole; break;
+        case 6: ((uint32_t *)list->items)[i] = (uint32_t)whole; break;
+        case 7: ((int32_t *)list->items)[i] = (int32_t)whole; break;
+        case 8: ((float *)list->items)[i] = (float)(code == 'f' ? real : (double)whole); break;
+        default:
+            if (code == 'b') list->items[i].b = whole != 0;
+            else list->items[i].i = whole;
+        }
     }
     free(memory);
 }
@@ -1164,11 +1234,12 @@ const C_LIBRARY_CHECKED: &str = r#"static int64_t zeno_c_fit(int64_t n, bool fit
 }
 #define ZENO_C_FIT(T, v, what, line, col) ((T)zeno_c_fit((v), (int64_t)(T)(v) == (v) && (((T)(v) < (T)0) == ((v) < 0)), \
     (T)-1 < (T)0, (int)sizeof(T), what, line, col))
-static void *zeno_c_lend(zeno_list *list, bool bytes, bool floats, int size, char code, const char *what, int line, int col) {
+static void *zeno_c_lend(zeno_list *list, int kept, int size, char code, const char *what, int line, int col) {
     unsigned char *memory = zeno_c_lend_bytes(list->len, size);
     for (int64_t i = 0; i < list->len; i++) {
-        int64_t whole = bytes ? (int64_t)ZENO_BYTES(list)[i] : code == 'b' ? (int64_t)list->items[i].b : list->items[i].i;
-        double real = floats ? list->items[i].f : (double)whole;
+        int64_t whole;
+        double real;
+        zeno_c_item(list, i, kept, code, &whole, &real);
         if (code == 'i' || code == 'u') {
             bool is_signed = code == 'i';
             int64_t moved = size >= 8 ? whole : is_signed ? (whole << (64 - size * 8)) >> (64 - size * 8) : (int64_t)((uint64_t)whole & ((UINT64_C(1) << (size * 8)) - 1));
@@ -1185,12 +1256,13 @@ static void *zeno_c_lend(zeno_list *list, bool bytes, bool floats, int size, cha
 
 /// The same with no checks, for `zeno build --minimal`.
 const C_LIBRARY_MINIMAL: &str = r#"#define ZENO_C_FIT(T, v, what) ((T)(v))
-static void *zeno_c_lend(zeno_list *list, bool bytes, bool floats, int size, char code, const char *what) {
+static void *zeno_c_lend(zeno_list *list, int kept, int size, char code, const char *what) {
     unsigned char *memory = zeno_c_lend_bytes(list->len, size);
     (void)what;
     for (int64_t i = 0; i < list->len; i++) {
-        int64_t whole = bytes ? (int64_t)ZENO_BYTES(list)[i] : code == 'b' ? (int64_t)list->items[i].b : list->items[i].i;
-        double real = floats ? list->items[i].f : (double)whole;
+        int64_t whole;
+        double real;
+        zeno_c_item(list, i, kept, code, &whole, &real);
         zeno_c_store(memory + i * size, size, code, whole, real);
     }
     return memory;
@@ -1960,6 +2032,8 @@ struct Emitter<'a> {
     built: bool,
     /// The call about to be compiled makes a new `list[u8]` (36.2).
     makes_bytes: bool,
+    /// The same for a list of another sized number (113).
+    makes_small: Option<Small>,
     /// How many places in the text room have been noted, to number them.
     marks: usize,
     /// How many values are being held for a moment, to number them. See
@@ -2158,6 +2232,8 @@ fn c_type(kind: &Kind, span: Span) -> Result<String, Error> {
         Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt => "int64_t ".to_string(),
         // Only ever an item of a list; read, it is an int.
         Kind::Byte => "uint8_t ".to_string(),
+        // The same for another sized number (113): read, an int or an f32.
+        Kind::Small(small) => format!("{} ", small.c_type()),
         // A register is its address.
         Kind::Register(_) => "int64_t ".to_string(),
         // A raw pointer is exactly C's: `uint8_t *`.
@@ -2415,6 +2491,7 @@ fn key(kind: &Kind) -> String {
     match kind {
         Kind::Int => "int".to_string(),
         Kind::Byte => "u8".to_string(),
+        Kind::Small(small) => small.name().to_string(),
         Kind::Float => "float".to_string(),
         Kind::F32 => "f32".to_string(),
         Kind::U64 => "u64".to_string(),
@@ -2455,6 +2532,9 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
     let member = match kind {
         // A list of bytes holds bytes, not slots (decision 36.2).
         Kind::Byte => return Ok(format!("((int64_t)({code}))")),
+        // So does a list of another sized number (113): an int, or a float.
+        Kind::Small(Small::F32) => return Ok(format!("((float)({code}))")),
+        Kind::Small(_) => return Ok(format!("((int64_t)({code}))")),
         Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => "i",
         // A u64 is kept as the int with the same bits.
         Kind::U64 => return Ok(format!("(zeno_slot){{.i = (int64_t)({code})}}")),
@@ -2490,15 +2570,55 @@ fn to_slot(kind: &Kind, code: &str, span: Span) -> Result<String, Error> {
 fn item_at(list: &str, index: &str, item: &Kind) -> String {
     match item {
         Kind::Byte => format!("ZENO_BYTES({list})[{index}]"),
+        Kind::Small(small) => format!("(({} *)({list})->items)[{index}]", small.c_type()),
         _ => format!("{list}->items[{index}]"),
     }
 }
 
 /// The runtime function that does `what` to a list of `item`s:
 /// `zeno_list_append`, or `zeno_bytes_append` for a list of bytes.
+/// The `Small` a written item type names: `i16` and the rest.
+pub(crate) fn small_named(ty: &Type) -> Option<Small> {
+    let Type::Named { name, args, .. } = ty else { return None };
+    if !args.is_empty() {
+        return None;
+    }
+    Some(match name.as_str() {
+        "i8" => Small::I8,
+        "u16" => Small::U16,
+        "i16" => Small::I16,
+        "u32" => Small::U32,
+        "i32" => Small::I32,
+        "f32" => Small::F32,
+        _ => return None,
+    })
+}
+
+/// How a list of numbers keeps them, as the runtime's `zeno_small_slot`
+/// is told (113): `None` for a kind that is not a list of numbers.
+pub(crate) fn kept_as(kind: &Kind) -> Option<u8> {
+    let (Kind::List(item) | Kind::Table(item)) = kind else { return None };
+    Some(match &**item {
+        Kind::Int => 0,
+        Kind::Float => 1,
+        Kind::Byte => 2,
+        Kind::Small(small) => small.code(),
+        _ => return None,
+    })
+}
+
+/// The size a list's items are stored at, where it is not a slot or a byte.
+pub(crate) fn small_of(item: &Kind) -> Option<Small> {
+    match item {
+        Kind::Small(small) => Some(*small),
+        _ => None,
+    }
+}
+
 fn list_fn(item: &Kind, what: &str) -> String {
     match item {
         Kind::Byte => format!("zeno_bytes_{what}"),
+        Kind::Small(small) => format!("zeno_small_{what}_{}", small.name()),
         _ => format!("zeno_list_{what}"),
     }
 }
@@ -2506,13 +2626,14 @@ fn list_fn(item: &Kind, what: &str) -> String {
 /// Items a list holds as they are, with nothing to keep or free: a part
 /// of such a list can be lent (decision 100.4).
 fn plain_item(item: &Kind) -> bool {
-    matches!(item, Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Quantity(_) | Kind::Byte)
+    matches!(item, Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Quantity(_) | Kind::Byte | Kind::Small(_))
 }
 
 /// The kind of an item once it is read out of a list: a byte is an int.
 fn read_kind(item: &Kind) -> Kind {
     match item {
         Kind::Byte => Kind::Int,
+        Kind::Small(small) => small.read(),
         item => item.clone(),
     }
 }
@@ -2521,6 +2642,8 @@ fn read_kind(item: &Kind) -> Kind {
 fn from_slot(kind: &Kind, slot: &str, span: Span) -> Result<String, Error> {
     Ok(match kind {
         Kind::Byte => format!("((int64_t){slot})"),
+        Kind::Small(Small::F32) => format!("((float){slot})"),
+        Kind::Small(_) => format!("((int64_t){slot})"),
         Kind::Int | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => format!("{slot}.i"),
         Kind::Float | Kind::Quantity(_) => format!("{slot}.f"),
         Kind::F32 => format!("((float){slot}.f)"),
@@ -2602,7 +2725,7 @@ pub fn json_writable(
     let refused =
         |thing: String| Err(Error::new(format!("JSON has objects, lists, text, numbers, bools and none, and {what} {verb} {thing}"), span));
     match kind {
-        Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::Str | Kind::Bool | Kind::None => Ok(()),
+        Kind::Int | Kind::Byte | Kind::Small(_) | Kind::Float | Kind::F32 | Kind::Str | Kind::Bool | Kind::None => Ok(()),
         Kind::Owned(inner) => json_writable(inner, what, inside, span, classes, seen),
         Kind::Optional(inner) | Kind::List(inner) | Kind::Table(inner) => json_writable(inner, what, true, span, classes, seen),
         Kind::Dict(key, value) => {
@@ -2674,6 +2797,8 @@ pub fn json_kind_words(kind: &Kind) -> String {
 fn json_c_type(kind: &Kind, span: Span) -> Result<String, Error> {
     Ok(match kind {
         Kind::Byte => "int64_t ".to_string(),
+        Kind::Small(Small::F32) => "float ".to_string(),
+        Kind::Small(_) => "int64_t ".to_string(),
         Kind::F32 => "float ".to_string(),
         Kind::None => "const void *".to_string(),
         kind => c_type(kind, span)?,
@@ -2741,6 +2866,8 @@ impl Emitter<'_> {
         match (self.minimal || (self.index_here && !self.trap), item) {
             (true, Kind::Byte) => format!("ZENO_BYTES({list})[{index}]"),
             (false, Kind::Byte) => format!("*zeno_{never}bytes_at({list}, {index}, {})", self.at(span)),
+            (true, Kind::Small(small)) => format!("(({} *)({list})->items)[{index}]", small.c_type()),
+            (false, Kind::Small(small)) => format!("*zeno_{never}small_at_{}({list}, {index}, {})", small.name(), self.at(span)),
             (true, _) => format!("{list}->items[{index}]"),
             (false, _) => format!("*zeno_{never}list_at({list}, {index}, {})", self.at(span)),
         }
@@ -2789,9 +2916,10 @@ impl Emitter<'_> {
         let given = self.temp(given, span)?;
         self.line(format!("if ({}->len > 0) {{", given.code));
         let list = self.expr(list)?;
-        let (extend, piece) = match item == Kind::Byte {
-            true => ("zeno_bytes_extend", "ZENO_BYTES_EXTEND"),
-            false => ("zeno_list_extend", "ZENO_LIST_EXTEND"),
+        let (extend, piece) = match item {
+            Kind::Byte => ("zeno_bytes_extend".to_string(), "ZENO_BYTES_EXTEND"),
+            Kind::Small(small) => (format!("zeno_small_extend_{}", small.name()), "ZENO_SMALL"),
+            _ => ("zeno_list_extend".to_string(), "ZENO_LIST_EXTEND"),
         };
         self.uses_piece(piece);
         self.line(format!("{extend}({}, {}, 0, {}->len);", list.code, given.code, given.code));
@@ -3471,6 +3599,8 @@ impl Emitter<'_> {
         use crate::known::Known;
         let item = if self.types.makes_bytes(expr) {
             Kind::Byte
+        } else if let Some(small) = self.types.makes_small(expr) {
+            Kind::Small(small)
         } else if let Some(wanted) = self.types.items(expr) {
             disown(wanted.clone()).0
         } else if numbers.iter().all(|n| matches!(n, Known::Int(_))) {
@@ -3484,9 +3614,10 @@ impl Emitter<'_> {
         };
         let name = self.data_row(&item, numbers)?;
         let count = numbers.len();
-        let (from, piece) = match item {
-            Kind::Byte => ("zeno_bytes_from", "ZENO_BYTES_FROM"),
-            _ => ("zeno_list_from", "ZENO_LIST_FROM"),
+        let (from, piece) = match &item {
+            Kind::Byte => ("zeno_bytes_from".to_string(), "ZENO_BYTES_FROM"),
+            Kind::Small(small) => (format!("zeno_small_from_{}", small.name()), "ZENO_SMALL"),
+            _ => ("zeno_list_from".to_string(), "ZENO_LIST_FROM"),
         };
         self.uses_piece(piece);
         let mut val = Val::plain(format!("{from}({name}, {count})"), Kind::List(Box::new(item)));
@@ -3522,12 +3653,34 @@ impl Emitter<'_> {
                 Known::Bool(b) => Some(format!("{{.b = {b}}}")),
                 _ => None,
             }).collect::<Option<_>>()?,
+            // Sized numbers each at their own size (113), an `f32` as C
+            // writes one; where one is infinite or not a number, which C
+            // has no constant for that every compiler reads, each is
+            // written by its bits.
+            Kind::Small(Small::F32) => {
+                let items = numbers.iter().map(|n| real(n).map(|x| x as f32)).collect::<Option<Vec<f32>>>()?;
+                let bits = items.iter().any(|x| !x.is_finite());
+                items.iter().map(|x| if bits { format!("{{.i = {:#010x}u}}", x.to_bits()) } else { format!("{x:?}f") }).collect()
+            }
+            Kind::Small(small) => {
+                let (least, most) = small.bounds().expect("a whole number");
+                numbers.iter().map(|n| match n {
+                    Known::Int(n) if *n == least && least == i64::from(i32::MIN) => Some("INT32_MIN".to_string()),
+                    Known::Int(n) if (least..=most).contains(n) => Some(n.to_string()),
+                    _ => None,
+                }).collect::<Option<_>>()?
+            }
             _ => return None,
         };
         let name = format!("zeno_data_{}", self.data);
         self.data += 1;
         let count = numbers.len();
-        let row = if *item == Kind::Byte { "uint8_t" } else { "zeno_slot" };
+        let row = match item {
+            Kind::Byte => "uint8_t",
+            Kind::Small(Small::F32) if cells.first().is_some_and(|cell| cell.starts_with("{.i")) => "union { uint32_t i; float f; }",
+            Kind::Small(small) => small.c_type(),
+            _ => "zeno_slot",
+        };
         let mut text = format!("static const {row} {name}[{count}] = {{");
         for (index, cell) in cells.iter().enumerate() {
             text += if index % 16 == 0 { "\n    " } else { " " };
@@ -5591,6 +5744,8 @@ impl Emitter<'_> {
             ("list", [item]) | ("list", [item, Type::Length(_)]) => match self.kind_of_type(item)? {
                 // A list of bytes keeps one byte to an item (36.2).
                 Kind::Int if matches!(item, Type::Named { name, .. } if name == "u8") => Kind::List(Box::new(Kind::Byte)),
+                // And a list of another sized number each at its size (113).
+                Kind::Int | Kind::F32 if small_named(item).is_some() => Kind::List(Box::new(Kind::Small(small_named(item)?))),
                 item => Kind::List(Box::new(item)),
             },
             ("dict", [key, value]) => {
@@ -6845,6 +7000,7 @@ impl Emitter<'_> {
             ExprKind::Call { callee, args } => {
                 // `map` that makes a list of bytes is told so (36.2).
                 self.makes_bytes = self.types.makes_bytes(expr);
+                self.makes_small = self.types.makes_small(expr);
                 self.call(callee, args, span)
             }
 
@@ -6963,6 +7119,9 @@ impl Emitter<'_> {
                 if self.types.makes_bytes(expr) {
                     item = Some(Kind::Byte);
                 }
+                if let Some(small) = self.types.makes_small(expr) {
+                    item = Some(Kind::Small(small));
+                }
                 let Some(item) = item else {
                     return Err(cannot("a list whose items are not all one type", span));
                 };
@@ -7032,7 +7191,12 @@ impl Emitter<'_> {
                 let list = self.new_temp();
                 // A list of `u8`s is a list of bytes (36.2).
                 let bytes = self.types.makes_bytes(expr);
-                let new = if bytes { "zeno_bytes_new" } else { "zeno_list_new" };
+                let small = self.types.makes_small(expr);
+                let new = match small {
+                    Some(small) => format!("zeno_small_new_{}", small.name()),
+                    None if bytes => "zeno_bytes_new".to_string(),
+                    None => "zeno_list_new".to_string(),
+                };
                 self.line(format!("zeno_list *{list} = {new}(0);"));
                 // Until it is full, the list is nobody's. If working out
                 // an item fails, the failure frees what there is of it.
@@ -7052,7 +7216,11 @@ impl Emitter<'_> {
                 let item = self.expr(element)?;
                 self.stays(&item, element.span)?;
                 let item = self.keep(item, is_written(element));
-                let item = if bytes { self.coerce(item, &Kind::Byte, span)? } else { item };
+                let item = match small {
+                    Some(small) => self.coerce(item, &Kind::Small(small), span)?,
+                    None if bytes => self.coerce(item, &Kind::Byte, span)?,
+                    None => item,
+                };
                 let slot = self.kept_slot(&item.kind, &item.code, span)?;
                 self.line(format!("{}({list}, {slot});", list_fn(&item.kind, "append")));
                 self.own_end(own, true);
@@ -7166,10 +7334,17 @@ impl Emitter<'_> {
             // A number going into a list of bytes: the checker has seen
             // that it fits.
             (Kind::Int, Kind::Byte) => val.code.clone(),
+            // And into a list of another sized number, or of `f32`s.
+            (Kind::Int, Kind::Small(small)) if *small != Small::F32 => val.code.clone(),
+            (Kind::F32 | Kind::Float, Kind::Small(Small::F32)) => val.code.clone(),
             // A list of bytes is a list of `u8` that the checker knows
             // about. One made where it did not say so is a mistake here.
             (Kind::List(from), Kind::List(item)) if (**from == Kind::Byte) != (**item == Kind::Byte) => {
                 return Err(cannot("a list of bytes where another list is wanted, or the other way round", span));
+            }
+            // So is a list of sized numbers at their size.
+            (Kind::List(from), Kind::List(item)) if small_of(from) != small_of(item) => {
+                return Err(cannot("a list of sized numbers where another list is wanted, or the other way round", span));
             }
             // Anything else the checker has already agreed to as it is.
             _ => return Ok(val),
@@ -7672,7 +7847,7 @@ impl Emitter<'_> {
     ///
     /// They walk the list as it was when they began, as `zeno run` does, so
     /// `f` may change the list without confusing the loop.
-    fn over_list(&mut self, name: &str, mut vals: Vec<Val>, item: &Kind, bytes: bool, span: Span) -> Result<Val, Error> {
+    fn over_list(&mut self, name: &str, mut vals: Vec<Val>, item: &Kind, made_as: Option<Kind>, span: Span) -> Result<Val, Error> {
         let takes = if name == "reduce" { 2 } else { 1 };
         let kind = match vals.get(1).map(|function| &function.kind) {
             Some(Kind::Function(kind)) if kind.params.len() == takes && vals.len() == takes + 1 => (**kind).clone(),
@@ -7771,7 +7946,8 @@ impl Emitter<'_> {
                 let out = self.new_temp();
                 let arg = self.coerce(each, &kind.params[0], span)?.code;
                 // A function that gives a `u8` makes a list of bytes.
-                let made = if bytes { Kind::Byte } else { kind.returns.clone() };
+                // And one that gives an `i16` a list of `i16`s (113).
+                let made = made_as.unwrap_or_else(|| kind.returns.clone());
                 if holding {
                     held.push(self.hold(Kind::List(Box::new(made.clone())), &out));
                 }
@@ -7939,11 +8115,24 @@ impl Emitter<'_> {
                 val.made = true;
                 val
             }
+            // A list kept at its items' size and another list of numbers
+            // (113): a new list of slots, of ints or of floats.
+            (Add, Kind::List(a), Kind::List(b))
+                if a != b && (small_of(a).is_some() || small_of(b).is_some()) && kept_as(&left.kind).is_some() && kept_as(&right.kind).is_some() =>
+            {
+                let (a_code, b_code) = (kept_as(&left.kind).expect("seen"), kept_as(&right.kind).expect("seen"));
+                let floats = [a_code, b_code].iter().any(|code| matches!(code, 1 | 8));
+                let code = format!("zeno_small_join({l}, {a_code}, {r}, {b_code})");
+                let mut val = Val::from(code, Kind::List(Box::new(if floats { Float } else { Int })), &parts);
+                val.made = true;
+                val
+            }
             // `[0] * 64`: a new list with the items so many times over.
             (Mul, Kind::List(a), Int) => {
-                let (repeat, piece) = match **a == Kind::Byte {
-                    true => ("zeno_bytes_repeated", "ZENO_BYTES_REPEATED"),
-                    false => ("zeno_list_repeated", "ZENO_LIST_REPEATED"),
+                let (repeat, piece) = match &**a {
+                    Kind::Byte => ("zeno_bytes_repeated".to_string(), "ZENO_BYTES_REPEATED"),
+                    Kind::Small(small) => (format!("zeno_small_repeated_{}", small.name()), "ZENO_SMALL"),
+                    _ => ("zeno_list_repeated".to_string(), "ZENO_LIST_REPEATED"),
                 };
                 self.uses_piece(piece);
                 let repeated = format!("{repeat}({l}, {r}, {})", self.at(span));
@@ -9227,18 +9416,24 @@ impl Emitter<'_> {
                         passed.push(format!("(({t})ZENO_BYTES({}))", list.code));
                         continue;
                     }
-                    if !matches!(**item, Kind::Byte | Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool) {
+                    if !matches!(**item, Kind::Byte | Kind::Small(_) | Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool) {
                         return Err(cannot(format!("a list of these given for `{t}`"), span));
                     }
-                    let float = matches!(**item, Kind::Float | Kind::F32);
+                    // How the list keeps its items, as `zeno_c_item` is told.
+                    let kept = match &**item {
+                        Kind::Float | Kind::F32 => 1,
+                        Kind::Byte => 2,
+                        Kind::Small(small) => small.code(),
+                        _ => 0,
+                    };
                     let memory = self.new_temp();
                     self.line(format!(
-                        "void *{memory} = zeno_c_lend({}, {bytes}, {float}, sizeof({to}), ZENO_C_CODE({to}), {what}, {});",
+                        "void *{memory} = zeno_c_lend({}, {kept}, sizeof({to}), ZENO_C_CODE({to}), {what}, {});",
                         val.code,
                         self.at(span)
                     ));
                     after.push(format!(
-                        "zeno_c_give_back({}, {memory}, {bytes}, {float}, sizeof({to}), ZENO_C_CODE({to}), {});",
+                        "zeno_c_give_back({}, {memory}, {kept}, sizeof({to}), ZENO_C_CODE({to}), {});",
                         val.code,
                         !konst
                     ));
@@ -9347,6 +9542,10 @@ impl Emitter<'_> {
                 format!("    return {present} ? {inner}(out, {value}) : zeno_json_put(out, \"null\", 4);\n")
             }
             Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => "    return zeno_json_put_bytes(out, v);\n".to_string(),
+            // Each item read at its size, and written as the number it is.
+            Kind::List(item) | Kind::Table(item) if small_of(item).is_some() => {
+                format!("    return zeno_json_put_small(out, v, {});\n", kept_as(kind).expect("a list of numbers"))
+            }
             Kind::List(item) | Kind::Table(item) => format!("    return zeno_json_put_list(out, v, {});\n", self.json_slot_writer(item, span)?),
             Kind::Dict(_, value) => format!("    return zeno_json_put_dict(out, v, {});\n", self.json_slot_writer(value, span)?),
             Kind::Class(class) => {
@@ -9447,6 +9646,11 @@ impl Emitter<'_> {
     /// `object.name(args)`: a method of a class, or of a list.
     fn method(&mut self, object: &Expr, name: &str, args: &[Arg], span: Span) -> Result<Val, Error> {
         let makes_bytes = std::mem::take(&mut self.makes_bytes);
+        let makes_small = std::mem::take(&mut self.makes_small);
+        let made_as = match makes_small {
+            Some(small) => Some(Kind::Small(small)),
+            None => makes_bytes.then_some(Kind::Byte),
+        };
         let receiver = self.expr(object)?;
         match receiver.kind.clone() {
             Kind::CLibrary(number) => self.c_call(number, name, args, span),
@@ -9828,11 +10032,11 @@ impl Emitter<'_> {
                 let parts: Vec<&Val> = vals.iter().collect();
                 match (name, vals.as_slice()) {
                     ("map" | "filter" | "reduce", _) => {
-                        self.over_list(name, vals, &item, makes_bytes, span)
+                        self.over_list(name, vals, &item, made_as, span)
                     }
                     // With a function, `sort` is a walk that asks for
                     // the key of each item, and then the sorting.
-                    ("sort", [_, _]) => self.over_list(name, vals, &item, false, span),
+                    ("sort", [_, _]) => self.over_list(name, vals, &item, None, span),
                     ("append", [list, value]) => {
                         self.stays(value, span)?;
                         let value = self.keep(value.clone(), is_written(&args[0].value));
@@ -9874,7 +10078,11 @@ impl Emitter<'_> {
                     // The items of one list over another's, where they are
                     // (85.1): a piece of the runtime, one `memmove`.
                     ("put", [list, at, given]) if at.kind == Kind::Int => {
-                        let piece = if *item == Kind::Byte { "ZENO_BYTES_PUT" } else { "ZENO_LIST_PUT" };
+                        let piece = match &*item {
+                            Kind::Byte => "ZENO_BYTES_PUT",
+                            Kind::Small(_) => "ZENO_SMALL",
+                            _ => "ZENO_LIST_PUT",
+                        };
                         self.uses_piece(piece);
                         let call = format!("{}({}, {}, {}, {})", list_fn(&item, "put"), list.code, at.code, given.code, self.at(span));
                         let mut val = self.called(call, &vals, Kind::None);
@@ -9889,6 +10097,10 @@ impl Emitter<'_> {
                     // which member of the slot to read.
                     ("sort", [list]) if *item == Kind::Byte => {
                         Ok(self.called(format!("zeno_bytes_sort({})", list.code), &vals, Kind::None))
+                    }
+                    ("sort", [list]) if small_of(&item).is_some() => {
+                        let floats = u8::from(*item == Kind::Small(Small::F32));
+                        Ok(self.called(format!("{}({}, {floats})", list_fn(&item, "sort"), list.code), &vals, Kind::None))
                     }
                     ("sort", [list]) => {
                         let kind = match &*item {
@@ -9921,9 +10133,9 @@ impl Emitter<'_> {
                         let call = format!("{}({})", list_fn(&item, "clear"), list.code);
                         Ok(self.called(call, &vals, Kind::None))
                     }
-                    ("find", [list, value]) if *item == Kind::Byte => {
+                    ("find", [list, value]) if *item == Kind::Byte || small_of(&item).is_some() => {
                         let mut val = Val::from(
-                            format!("zeno_found(zeno_bytes_find({}, {}))", list.code, value.code),
+                            format!("zeno_found({}({}, {}))", list_fn(&item, "find"), list.code, value.code),
                             Kind::Optional(Box::new(Kind::Int)),
                             &parts,
                         );
@@ -9954,9 +10166,10 @@ impl Emitter<'_> {
                         // (decision 100.4). The ends are checked here, as
                         // for a slice.
                         if self.types.part_lent(span) && plain_item(&item) {
-                            let piece = match *item == Kind::Byte {
-                                true => "ZENO_BYTES_LEND",
-                                false => "ZENO_LIST_LEND",
+                            let piece = match &*item {
+                                Kind::Byte => "ZENO_BYTES_LEND",
+                                Kind::Small(_) => "ZENO_SMALL",
+                                _ => "ZENO_LIST_LEND",
                             };
                             self.uses_piece(piece);
                             let lend = format!(
@@ -9993,7 +10206,11 @@ impl Emitter<'_> {
                             Some(_) => return Err(cannot("`cut` with a position that is not an int", span)),
                             None => "0, true".to_string(),
                         };
-                        self.uses_piece(if *item == Kind::Byte { "ZENO_BYTES_CUT" } else { "ZENO_LIST_CUT" });
+                        self.uses_piece(match &*item {
+                            Kind::Byte => "ZENO_BYTES_CUT",
+                            Kind::Small(_) => "ZENO_SMALL",
+                            _ => "ZENO_LIST_CUT",
+                        });
                         let cut = format!("{}({}, {}, {ends}, {})", list_fn(&item, "cut"), list.code, from.code, self.at(span));
                         let mut val = Val::from(cut, Kind::List(item.clone()), &parts).failing_if(!self.minimal);
                         val.made = true;
@@ -10267,6 +10484,11 @@ impl Emitter<'_> {
             (Kind::Int, Kind::List(items)) if **items == Kind::Byte => {
                 format!("zeno_bytes_contains({}, {})", right.code, left.code)
             }
+            (Kind::Int | Kind::F32 | Kind::Float, Kind::List(items))
+                if matches!(&**items, Kind::Small(small) if small.read() == left.kind || (small.read() == Kind::F32 && left.kind == Kind::Float)) =>
+            {
+                format!("{}({}, {})", list_fn(items, "contains"), right.code, left.code)
+            }
             (item, Kind::List(items)) if item == &**items => {
                 let same = self.eq_adapter(item, span)?;
                 format!("zeno_list_contains({}, {}, {same})", right.code, self.looked_for(item, &left.code, span)?)
@@ -10346,8 +10568,14 @@ impl Emitter<'_> {
             Kind::Quantity(unit) => format!("zeno_str_quantity({}, {})", val.code, c_string(unit)),
             Kind::Class(name) | Kind::Enum(name, _) => format!("zeno_show_{}({})", ident(name), val.code),
             Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => format!("zeno_bytes_str({})", val.code),
+            // Shown as a list of slots of the same numbers is (113).
+            Kind::List(item) | Kind::Table(item) if matches!(**item, Kind::Small(_)) => {
+                let Kind::Small(small) = **item else { unreachable!("just matched") };
+                format!("{}({}, {})", list_fn(item, "str"), val.code, self.repr_adapter(&small.read(), span)?)
+            }
             Kind::List(item) | Kind::Table(item) => format!("zeno_list_str({}, {})", val.code, self.repr_adapter(item, span)?),
             Kind::Byte => format!("zeno_str_int({})", val.code),
+            Kind::Small(small) => return self.text(&Val::plain(val.code.clone(), small.read()), span),
             Kind::Dict(_, value) if !plain_value(value) && !matches!(**value, Kind::Other(_)) => {
                 format!("zeno_dict_str_with({}, {})", val.code, self.repr_adapter(value, span)?)
             }
@@ -10379,7 +10607,7 @@ impl Emitter<'_> {
     /// Objects, enum values and lists are equal when their contents are.
     fn equal(&mut self, kind: &Kind, a: &str, b: &str, span: Span) -> Result<String, Error> {
         Ok(match kind {
-            Kind::Int | Kind::Byte | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
+            Kind::Int | Kind::Byte | Kind::Small(_) | Kind::Float | Kind::F32 | Kind::U64 | Kind::Bool | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Quantity(_) => {
                 format!("({a} == {b})")
             }
             // Two pointers are equal when they point at the same item.
@@ -10388,6 +10616,7 @@ impl Emitter<'_> {
             Kind::Str => format!("(strcmp({a}, {b}) == 0)"),
             Kind::Class(name) | Kind::Enum(name, _) => format!("zeno_same_{}({a}, {b})", ident(name)),
             Kind::List(item) | Kind::Table(item) if **item == Kind::Byte => format!("zeno_bytes_eq({a}, {b})"),
+            Kind::List(item) | Kind::Table(item) if matches!(**item, Kind::Small(_)) => format!("{}({a}, {b})", list_fn(item, "eq")),
             Kind::List(item) | Kind::Table(item) => format!("zeno_list_eq({a}, {b}, {})", self.eq_adapter(item, span)?),
             Kind::Dict(_, value) if !plain_value(value) && !matches!(**value, Kind::Other(_)) => {
                 format!("zeno_dict_eq_with({a}, {b}, {})", self.eq_adapter(value, span)?)
@@ -10420,6 +10649,20 @@ impl Emitter<'_> {
         if let Some((bytes, ints)) = mixed {
             let same = format!("zeno_bytes_eq_ints({bytes}, {ints})");
             return Ok(if op == BinaryOp::NotEq { format!("(!{same})") } else { same });
+        }
+        // A list kept at its items' size and another list of numbers
+        // (113), one of which may be `none`.
+        let unwrapped = |kind: &Kind| match kind {
+            Kind::Optional(inner) => ((**inner).clone(), true),
+            kind => (kind.clone(), false),
+        };
+        let ((a, a_maybe), (b, b_maybe)) = (unwrapped(&left.kind), unwrapped(&right.kind));
+        if let (Some(a_code), Some(b_code)) = (kept_as(&a), kept_as(&b)) {
+            let small = |kind: &Kind| matches!(kind, Kind::List(item) | Kind::Table(item) if small_of(item).is_some());
+            if a_code != b_code && (small(&a) || small(&b)) && !(a_maybe && b_maybe) {
+                let same = format!("zeno_small_same({}, {a_code}, {}, {b_code})", left.code, right.code);
+                return Ok(if op == BinaryOp::NotEq { format!("(!{same})") } else { same });
+            }
         }
         // The same where one of them may be `none`, which is equal to no
         // list (82.8): `card.read_block(1) == [1, 2]`.
@@ -10886,6 +11129,10 @@ impl Emitter<'_> {
                     ("sum", Kind::Byte) => format!("zeno_bytes_sum({})", list.code),
                     (_, Kind::Byte) => {
                         format!("zeno_bytes_best({}, {}, {}, {})", list.code, name == "min", c_string(name), self.at(span))
+                    }
+                    ("sum", Kind::Small(_)) => format!("{}({})", list_fn(item, "sum"), list.code),
+                    (_, Kind::Small(_)) => {
+                        format!("{}({}, {}, {}, {})", list_fn(item, "best"), list.code, name == "min", c_string(name), self.at(span))
                     }
                     ("sum", Kind::Int) => format!("zeno_list_sum_int({}, {})", list.code, self.at(span)),
                     ("sum", Kind::Float) => format!("zeno_list_sum_float({})", list.code),
@@ -12970,7 +13217,11 @@ print([1, 2], ["a": 1], f"{[n, low]} {name}")
             for minimal in [false, true] {
                 let runtime = runtime_of(firmware, collector, grows, minimal);
                 let runtime = if minimal { crate::minimal::runtime(&runtime, false) } else { runtime };
-                let runtime = with_pieces(&runtime, if minimal { &["ZENO_SMALL"] } else { &["ZENO_SMALL", "ZENO_NEVER"] });
+                let mut pieces = small_pieces(main);
+                if !minimal {
+                    pieces.push("ZENO_NEVER");
+                }
+                let runtime = with_pieces(&runtime, &pieces);
                 let main = if minimal { main.replace(", 1, 1)", ")").replace(", 1, 1, 1)", ", 1)") } else { main.to_string() };
                 let roots = "static void zeno_roots(void) {}\n";
                 let c = format!("{runtime}\n{}{main}", if collector { roots } else { "" });
@@ -22173,6 +22424,33 @@ print(m)
     }
 
     #[test]
+    fn lists_of_sized_numbers_are_the_same_in_every_build() {
+        // Lists of i8, u16, i16, u32, i32 and f32 at their items' own size
+        // (113): every way of using one, in tables, long lists, fields,
+        // fixed lists and generics, with f32's edges.
+        for (name, source) in [
+            ("sized", include_str!("../tools/targets/edge-sized.zeno")),
+            ("sized-places", include_str!("../tools/targets/edge-sized-places.zeno")),
+        ] {
+            let printed = interpreted(source);
+            same_as_interpreter(name, source);
+            no_collector_as_interpreter(name, source);
+            for (kind, build, grows) in MINIMAL_KINDS {
+                let c = compile_minimal(source, build, grows);
+                let Some((minimal, errors, finished)) = build_and_run(&format!("{kind}-{name}"), &c, &["-Os"]) else { return };
+                assert!(finished, "{kind}: {errors}");
+                assert_eq!(minimal, printed, "{kind} {name}");
+            }
+        }
+        // A program with no list of sized numbers has none of their pieces,
+        // and one with a list of i16 has the piece of i16 alone.
+        let c = compile("let xs = [1, 2]\nprint(xs)\n").expect("compiles");
+        assert!(!c.contains("zeno_small_new(") && !c.contains("ZENO_SMALL"), "no piece of a sized list");
+        let c = compile("let xs: list[i16] = [1, 2]\nprint(xs)\n").expect("compiles");
+        assert!(c.contains("zeno_small_new_i16(") && !c.contains("zeno_small_new_u16(") && !c.contains("zeno_small_new_f32("), "the piece of i16 alone");
+    }
+
+    #[test]
     fn json_is_read_into_a_class_the_same_in_every_build() {
         let source = include_str!("../tools/targets/edge-json-fit.zeno");
         let printed = interpreted(source);
@@ -23734,9 +24012,10 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         for (name, function) in PIECES {
             // Once, or in several places for a piece whose lines go
             // inside functions of the runtime, as the bench's do (78.6);
-            // each opened is closed.
-            let opened = RUNTIME.lines().filter(|line| line.trim() == format!("#ifdef {name}")).count();
-            let closed = RUNTIME.lines().filter(|line| line.trim() == format!("#endif /* {name} */")).count();
+            // each opened is closed. (The pieces of each sized number are
+            // in the runtime as it is stamped, 113.)
+            let opened = stamped_runtime().lines().filter(|line| line.trim() == format!("#ifdef {name}")).count();
+            let closed = stamped_runtime().lines().filter(|line| line.trim() == format!("#endif /* {name} */")).count();
             assert!(opened >= 1 && opened == closed, "`#ifdef {name}` is in runtime.c, and closed each time");
             let with = with_pieces(&runtime_for(false, true, false), &[name]);
             assert!(with.contains(&format!("{function}(")) && !with.contains(name), "{name}");

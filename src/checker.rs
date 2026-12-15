@@ -81,6 +81,11 @@ pub enum Kind {
     /// one byte (decision 36.2). Only ever inside `List`: the item, once
     /// read, is an `Int`.
     Byte,
+    /// Any other sized number but a `u64`, as an item of a list or a
+    /// table, which a compiled program stores at its own size (decision
+    /// 113). Only ever inside `List` and `Table`: the item, once read, is
+    /// an `Int`, or an `F32`.
+    Small(Small),
     List(Box<Kind>),
     /// `table[u8]`: a list written into the program's read-only data,
     /// which nothing changes and nothing frees (decision 83.2). It is
@@ -471,6 +476,9 @@ pub struct Types {
     /// new `list[u8]`, which a compiled program stores a byte an item
     /// (decision 36.2).
     bytes: HashSet<usize>,
+    /// The same for a new list of `i8`, `i16`, `u16`, `i32`, `u32` or
+    /// `f32`, with the size its items are stored at (decision 113).
+    smalls: HashMap<usize, Small>,
     /// Each `count += 1` whose place holds a sized number, by the line
     /// and column it starts at, with the size. It means `count =
     /// u8(count + 1)`, and `checked` makes it that.
@@ -787,6 +795,12 @@ impl Types {
         self.bytes.contains(&(expr as *const ast::Expr as usize))
     }
 
+    /// Whether `expr` makes a new list of a sized number other than `u8`,
+    /// or of `f32`, as `makes_bytes` does for `u8`: the items' size.
+    pub fn makes_small(&self, expr: &ast::Expr) -> Option<Small> {
+        self.smalls.get(&(expr as *const ast::Expr as usize)).copied()
+    }
+
     /// If `expr` is a list written out where a list of an interface, or
     /// of values that may be `none`, is wanted: the kind of its items.
     pub fn items(&self, expr: &ast::Expr) -> Option<&Kind> {
@@ -834,6 +848,108 @@ impl Types {
     }
 }
 
+/// The sized numbers a list keeps at their own size, but `u8` (`Kind::Byte`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Small {
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    F32,
+}
+
+impl Small {
+    pub const ALL: [Small; 6] = [Small::I8, Small::U16, Small::I16, Small::U32, Small::I32, Small::F32];
+
+    /// As a program writes it, and as the runtime's functions for it are
+    /// named: `zeno_small_at_i16`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Small::I8 => "i8",
+            Small::U16 => "u16",
+            Small::I16 => "i16",
+            Small::U32 => "u32",
+            Small::I32 => "i32",
+            Small::F32 => "f32",
+        }
+    }
+
+    /// The C type of an item.
+    pub fn c_type(self) -> &'static str {
+        match self {
+            Small::I8 => "int8_t",
+            Small::U16 => "uint16_t",
+            Small::I16 => "int16_t",
+            Small::U32 => "uint32_t",
+            Small::I32 => "int32_t",
+            Small::F32 => "float",
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, Small::I8 | Small::I16 | Small::I32)
+    }
+
+    /// How the runtime's `zeno_small_slot` is told a list keeps its items.
+    pub fn code(self) -> u8 {
+        match self {
+            Small::I8 => 3,
+            Small::U16 => 4,
+            Small::I16 => 5,
+            Small::U32 => 6,
+            Small::I32 => 7,
+            Small::F32 => 8,
+        }
+    }
+
+    /// The smallest and the largest whole number an item holds (for
+    /// `f32`, none).
+    pub fn bounds(self) -> Option<(i64, i64)> {
+        match self {
+            Small::I8 => Some((i8::MIN.into(), i8::MAX.into())),
+            Small::U16 => Some((0, u16::MAX.into())),
+            Small::I16 => Some((i16::MIN.into(), i16::MAX.into())),
+            Small::U32 => Some((0, u32::MAX.into())),
+            Small::I32 => Some((i32::MIN.into(), i32::MAX.into())),
+            Small::F32 => None,
+        }
+    }
+
+    /// What an item is once it is read: an `Int`, or an `F32`.
+    pub fn read(self) -> Kind {
+        match self {
+            Small::F32 => Kind::F32,
+            _ => Kind::Int,
+        }
+    }
+}
+
+/// The size of the items of a list (or a fixed list) of such numbers.
+fn small_list(ty: &Ty) -> Option<Small> {
+    match ty {
+        Ty::Owned(inner) | Ty::Borrowed(inner) => small_list(inner),
+        Ty::List(item) | Ty::Fixed(item, _) => small_item(item),
+        _ => None,
+    }
+}
+
+/// The `Small` an item of this type is kept as in a list, if any.
+fn small_item(ty: &Ty) -> Option<Small> {
+    match ty {
+        Ty::F32 => Some(Small::F32),
+        Ty::Sized(width) => match (width.bits, width.signed) {
+            (8, true) => Some(Small::I8),
+            (16, false) => Some(Small::U16),
+            (16, true) => Some(Small::I16),
+            (32, false) => Some(Small::U32),
+            (32, true) => Some(Small::I32),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn kind(ty: &Ty) -> Kind {
     kind_within(ty, 0)
 }
@@ -856,6 +972,11 @@ fn kind_within(ty: &Ty, depth: usize) -> Kind {
             inner => Kind::Optional(Box::new(inner)),
         },
         list @ (Ty::List(_) | Ty::Fixed(..)) if is_bytes(list) => Kind::List(Box::new(Kind::Byte)),
+        // Other sized numbers at their own size too (113).
+        Ty::List(item) | Ty::Fixed(item, _) if small_item(item).is_some() => {
+            Kind::List(Box::new(Kind::Small(small_item(item).expect("just seen"))))
+        }
+        Ty::Table(item) if small_item(item).is_some() => Kind::Table(Box::new(Kind::Small(small_item(item).expect("just seen")))),
         // To the compilers a list of a fixed length is a list.
         Ty::Fixed(item, _) => Kind::List(Box::new(kind_within(item, depth))),
         // A table is a list to read and a value nobody frees (83.2).
@@ -4426,6 +4547,13 @@ impl Checker {
                 self.types.bytes.insert(place);
             }
         }
+        // And `[1, 2]` where a `list[i16]` is wanted as a list of `i16`s.
+        if let Some(small) = small_list(&ty).filter(|_| matches!(written, Written::List(_) | Written::Repeat { .. }) && place != 0) {
+            self.types.smalls.insert(place, small);
+            if let Written::Repeat { place, .. } = written {
+                self.types.smalls.insert(place, small);
+            }
+        }
         ty
     }
 
@@ -6907,6 +7035,9 @@ impl Checker {
                         }
                         if is_bytes(&wanted) {
                             self.types.bytes.insert(value as *const Expr as usize);
+                        }
+                        if let Some(small) = small_list(&wanted) {
+                            self.types.smalls.insert(value as *const Expr as usize, small);
                         }
                         if let Some(length) = fixed_length(&wanted) {
                             if items.len() as u64 != length {
@@ -10805,6 +10936,11 @@ impl Checker {
             && is_bytes(&ty)
         {
             self.types.bytes.insert(expr as *const Expr as usize);
+        }
+        if let Some(small) =
+            small_list(&ty).filter(|_| matches!(expr.kind, ExprKind::List(_) | ExprKind::ListComp { .. } | ExprKind::Call { .. } | ExprKind::Binary { .. }))
+        {
+            self.types.smalls.insert(expr as *const Expr as usize, small);
         }
         if let (ExprKind::Field { name, .. }, Ty::Optional(_)) = (&expr.kind, &ty) {
             // Remembered for the message, should this be used as if it
