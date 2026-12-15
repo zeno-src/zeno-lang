@@ -29403,8 +29403,31 @@ it"; and a change through a choice or a value `match` that gives names,
 written out, by a method that takes out or as the argument of a
 function that changes it, is refused: the value is lent (108), and only
 looks at what it chooses. A choice whose braces are all made is the
-line's own, as before. `takes_out_then`, `walk` and the judge of the
-calls ask the same two functions, `roots` and `chosen`.
+line's own, as before.
+
+A `match` asks the same place for the roots of its subject. A subject
+that is what a dict's `get` gives, or a choice, has roots, and a case
+that gives a name to it, or to a part of it, looks into each of them,
+as a case under `match top.cur` always did. Before, only a subject that
+is a name, a field or an index counted: `match top.d.get("a") { case b
+{ top.d["a"] = .. ; look(b) } }` freed the value `b` was looking at,
+and so did `top.d.clear()`, `top.d = [..]`, `let gone =
+top.d.pop("a")` and a function that changes `top` called there, in a
+method on `self.d`, and under `w.box.d.get("a")` with `w.box = ..`.
+That is old: every released version with no collector has it, and with
+a choice since 0.47. The `pop` there ran before and is refused now. In
+a value `match` an arm whose value is a name its pattern gave has the
+roots of the subject, for every question asked of it. A made subject
+has none, and its case looks at nothing anybody owns.
+
+The one place is `roots_lent`: `roots`, and a call whose value is a
+look (a dict's `get`, a method that lends a part of its object) has the
+roots of what it is called on. Every check that keeps a look past one
+expression asks it: a `for` and a comprehension (`walk`), the cases of
+a statement or value `match` (`match_arms`), a call's arguments and the
+object of a method (the judge of the calls), and a change through a
+chosen value (`takes_out_then`, through `chosen`). A `let` of a look is
+refused already, so nothing else keeps one.
 
 ### 114.7 C and LLVM
 

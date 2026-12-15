@@ -8081,18 +8081,23 @@ impl Checker {
         // that has one owner, is a look too.
         let subject_type = self.expr(subject, env);
         let look = subject_type.is_tied();
+        let lends = subject_type.is_look();
         let subject_type = self.looked(subject_type, subject);
         // The owner whose value the names look into, if a variable is.
         // (In a method, `self` counts: the method may take out what its
         // object holds, so its loops and cases have to be known too.)
         let in_method = self.frame().takes_self.is_some();
-        let owner = root(subject)
-            .and_then(|name| env.get(name).map(|variable| (name, variable)))
+        // Every name the subject may be taken from: a choice, a value
+        // `match` or what a method lends has several, or none if made (114.6).
+        let owners: Vec<usize> = roots_lent(subject, lends)
+            .into_iter()
+            .filter_map(|name| env.get(name).map(|variable| (name, variable)))
             .filter(|(name, variable)| {
                 (variable.ty.is_owned() || (in_method && *name == "self") || self.lent.params.contains_key(&variable.id))
                     && variable.case.is_none()
             })
-            .map(|(_, variable)| variable.id);
+            .map(|(_, variable)| variable.id)
+            .collect();
         let mut all_exit = true;
         // What is given away after the `match` is what any case that gets
         // to its end gave away.
@@ -8145,8 +8150,10 @@ impl Checker {
             // While a name looks into the owner's value, the owner must
             // leave that value where it is.
             let walks = self.owned.walked.len();
-            if let (true, Some(owner)) = (looks, owner) {
-                self.owned.walked.push((owner, subject.span.line_in_file(), Looking::Case));
+            if looks {
+                for owner in &owners {
+                    self.owned.walked.push((*owner, subject.span.line_in_file(), Looking::Case));
+                }
             }
             let exits = body(self, index, &scope);
             self.owned.walked.truncate(walks);
@@ -9117,12 +9124,13 @@ impl Checker {
         while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
             base = object;
         }
-        let (names, what) = match &base.kind {
-            ExprKind::Call { callee, .. } if ty.is_some_and(Ty::is_look) => match &callee.kind {
-                ExprKind::Field { object, name, .. } => (roots(object), format!("what `{name}` gives")),
-                _ => (Vec::new(), String::new()),
+        let names = roots_lent(expr, ty.is_some_and(Ty::is_look));
+        let what = match &base.kind {
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Field { name, .. } => format!("what `{name}` gives"),
+                _ => "what this call gives".to_string(),
             },
-            _ => (roots(expr), "the value chosen by a test".to_string()),
+            _ => "the value chosen by a test".to_string(),
         };
         let all: Vec<LentRoot> = names.into_iter().filter_map(|name| self.lent_root_of(name, env)).collect();
         if all.is_empty() {
@@ -10763,7 +10771,7 @@ impl Checker {
             _ => None,
         };
         // Each name the list may be taken from: a choice walks each (114).
-        for name in roots(iterable).into_iter().filter(|_| item.is_look()) {
+        for name in roots_lent(iterable, iterable_type.is_look()).into_iter().filter(|_| item.is_look()) {
             let in_method = name == "self" && self.frame().takes_self.is_some();
             // A parameter's too: a function may change what that owns,
             // with one owner (114).
@@ -18503,8 +18511,58 @@ fn roots(expr: &Expr) -> Vec<&String> {
         ExprKind::Name(name) | ExprKind::Give(name) => vec![name],
         ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => roots(object),
         ExprKind::Choice { yes, no, .. } => roots(yes).into_iter().chain(roots(no)).collect(),
-        ExprKind::Match { arms, .. } => arms.iter().flat_map(|arm| roots(&arm.value)).collect(),
+        // An arm whose value is a name its pattern gives is a look into
+        // the subject: it has the subject's roots.
+        ExprKind::Match { subject, arms } => arms
+            .iter()
+            .flat_map(|arm| {
+                let mut given = Vec::new();
+                pattern_names(&arm.pattern, &mut given);
+                roots(&arm.value)
+                    .into_iter()
+                    .flat_map(|name| match given.contains(&name) {
+                        true => roots_lent(subject, true),
+                        false => vec![name],
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// The names a pattern gives (and the bare names of enum cases, which
+/// only makes a look counted where there is none).
+fn pattern_names<'a>(pattern: &'a Pattern, into: &mut Vec<&'a String>) {
+    match pattern {
+        Pattern::Name(name, _) => into.push(name),
+        Pattern::Variant { fields, .. } => fields.iter().for_each(|field| pattern_names(field, into)),
+        Pattern::Several(each) => each.iter().for_each(|one| pattern_names(one, into)),
+        Pattern::Wildcard | Pattern::Literal(_) => {}
+    }
+}
+
+/// THE place that says what a value is rooted at (114.6): `roots`, and
+/// a call that `lends` (its value is a look: a dict's `get`, or any
+/// method that gives a part of its object), through fields and indexes,
+/// has the roots of what it is called on. Every check that keeps a look
+/// past one expression asks this: a `for` and a comprehension (`walk`),
+/// a `match`'s cases (`match_arms`), a call's arguments (`lent_roots`),
+/// and a change (`takes_out_then`, through `chosen`).
+fn roots_lent(expr: &Expr, lends: bool) -> Vec<&String> {
+    if root(expr).is_some() {
+        return roots(expr);
+    }
+    let mut base = expr;
+    while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
+        base = object;
+    }
+    match &base.kind {
+        ExprKind::Call { callee, .. } if lends => match &callee.kind {
+            ExprKind::Field { object, .. } => roots_lent(object, true),
+            _ => Vec::new(),
+        },
+        _ => roots(expr),
     }
 }
 
@@ -23958,6 +24016,24 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in top.slots {\n    (match yes {\n        case true {\n            top\n        }\n        case false {\n            other\n        }\n    }).swap()\n    print(s.n)\n}\n")), vec!["only the owner can call `swap`, which takes out or replaces something the object owns: somebody else may have been lent it. Here the value is chosen by a test, and only looks at what it chooses"]);
         assert_eq!(one_owner(&(CHOSEN.to_string() + "for s in top.slots {\n    (if yes { top } else { other }).slots = [Slot(7)]\n    print(s.n)\n}\n")), vec!["only the owner can replace what `slots` holds: somebody else may have been lent it. Here the value is chosen by a test, and only looks at what it chooses"]);
         one_owner_ok(&(CHOSEN.to_string() + "print((if yes { top } else { other }).slots[0].n)\nfor s in (if yes { top } else { other }).slots {\n    print(s.n)\n}\nch(top)\nprint(len(top.slots))\n"));
+        // A `match` whose subject is what a dict's `get` gives, a choice,
+        // or a value `match` counts its case's look at every root (114.6).
+        const MATCHED: &str = "class Slot {\n    n: int\n}\nclass Box {\n    slots: list[Slot]\n    d: dict[str, Slot]\n    cur: Slot or none\n    mode: Mode\n}\nenum Mode {\n    Run(slot: Slot)\n    Idle\n}\nclass Wrap {\n    box: Box\n}\nfunction look2(s: Slot, n: int) {\n    print(s.n + n)\n}\nlet top = Box([Slot(1)], [\"a\": Slot(3)], Slot(4), Run(Slot(1108)))\nlet other = Box([Slot(5)], [\"b\": Slot(6)], none, Idle)\nlet w = Wrap(Box([Slot(1)], [\"a\": Slot(3)], none, Idle))\nlet yes = len(top.slots) > 0\n";
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match top.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        top.d[\"a\"] = Slot(9)\n        let xs = [Slot(1)]\n        let ys = [Slot(2)]\n        look2(b, len(xs) + len(ys))\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can replace a value of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match top.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        top.d.clear()\n        look2(b, 1)\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can take a value out of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match top.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        top.d = [\"z\": Slot(8)]\n        look2(b, 1)\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can replace what `d` holds until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match w.box.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        w.box = Box([], [\"q\": Slot(2)], none, Idle)\n        look2(b, 1)\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `w` holds, and this `case` is still looking at it. Nothing can replace what `box` holds until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match (if yes { top } else { other }).cur {\n    case none {\n    }\n    case b {\n        top.cur = Slot(9)\n        look2(b, 1)\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can replace what `cur` holds until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "function f(p: Box) {\n    match p.d.get(\"a\") {\n        case none {\n        }\n        case b {\n            p.d.clear()\n            look2(b, 1)\n        }\n    }\n}\nf(top)\n")), vec!["the `match` on line 25 gave a name to a part of what `p` holds, and this `case` is still looking at it. Nothing can take a value out of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "function chd(b: Box) {\n    b.d.clear()\n}\nmatch top.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        chd(top)\n        look2(b, 1)\n    }\n}\n")), vec!["`chd` changes what `top` owns (line 25), and the `match` on line 27 gave a name to a part of what `top` holds. Nothing can call `chd` until the `case` is over"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "function holdm(s: Slot, b: Box) {\n    b.mode = Idle\n    let xs = [Slot(100)]\n    print(s.n + len(xs))\n}\nholdm(match top.mode {\n    case Run(slot) {\n        slot\n    }\n    case Idle {\n        other.slots[0]\n    }\n}, top)\n")), vec!["`holdm` changes what `top` owns (line 25), and another argument of this call looks into `top`. Work it out on a line of its own first"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match top.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        let gone = top.d.pop(\"a\")\n        look2(b, 1)\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can take a value out of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match top.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        for t in other.slots {\n            top.d[\"a\"] = Slot(9)\n        }\n        look2(b, 1)\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can replace a value of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "function both(s: Slot, b: Box) -> int {\n    b.d.clear()\n    let xs = [Slot(100)]\n    return s.n + len(xs)\n}\nlet n = match top.d.get(\"a\") {\n    case none {\n        0\n    }\n    case b {\n        both(b, top)\n    }\n}\nprint(n)\n")), vec!["`both` changes what `top` owns (line 25), and the `match` on line 29 gave a name to a part of what `top` holds. Nothing can call `both` until the `case` is over"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "function both(s: Slot, b: Box) -> int {\n    b.d.clear()\n    let xs = [Slot(100)]\n    return s.n + len(xs)\n}\nprint(both(match top.d.get(\"a\") {\n    case none {\n        other.slots[0]\n    }\n    case b {\n        b\n    }\n}, top))\n")), vec!["`both` changes what `top` owns (line 25), and another argument of this call looks into `top`. Work it out on a line of its own first"]);
+        one_owner_ok(&(MATCHED.to_string() + "let n = match top.d.get(\"a\") {\n    case none {\n        0\n    }\n    case b {\n        b.n\n    }\n}\ntop.d.clear()\nprint(n)\n"));
+        one_owner_ok("class Slot {\n    n: int\n}\nclass Box {\n    slots: list[Slot]\n    d: dict[str, Slot]\n    cur: Slot or none\n    mode: Mode\n}\nenum Mode {\n    Run(slot: Slot)\n    Idle\n}\nclass Wrap {\n    box: Box\n}\nfunction look2(s: Slot, n: int) {\n    print(s.n + n)\n}\nfunction holdm(s: Slot, b: Box) {\n    b.mode = Idle\n    let xs = [Slot(100)]\n    print(s.n + len(xs))\n}\nlet top = Box([Slot(1)], [\"a\": Slot(3)], Slot(4), Run(Slot(1108)))\nlet other = Box([Slot(5)], [\"b\": Slot(6)], none, Idle)\nlet third = Box([Slot(7)], [\"c\": Slot(8)], none, Idle)\nlet w = Wrap(Box([Slot(1)], [\"a\": Slot(3)], none, Idle))\nlet yes = len(top.slots) > 0\nmatch top.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        other.d[\"b\"] = Slot(9)\n        look2(b, 1)\n    }\n}\nmatch Box([], [\"a\": Slot(3)], none, Idle).d.get(\"a\") {\n    case none {\n    }\n    case b {\n        top.d.clear()\n        look2(b, 1)\n    }\n}\nholdm(match top.mode {\n    case Run(slot) {\n        slot\n    }\n    case Idle {\n        third.slots[0]\n    }\n}, other)\n");
+        assert_eq!(one_owner("class Slot {\n    n: int\n}\nclass Box {\n    slots: list[Slot]\n    d: dict[str, Slot]\n    cur: Slot or none\n    mode: Mode\n    function mid(self) {\n        match self.d.get(\"a\") {\n            case none {\n            }\n            case b {\n                self.d[\"a\"] = Slot(7)\n                let xs = [Slot(1)]\n                let ys = [Slot(2)]\n                look2(b, len(xs) + len(ys))\n            }\n        }\n    }\n}\nenum Mode {\n    Run(slot: Slot)\n    Idle\n}\nclass Wrap {\n    box: Box\n}\nfunction look2(s: Slot, n: int) {\n    print(s.n + n)\n}\nlet top = Box([Slot(1)], [\"a\": Slot(3)], Slot(4), Run(Slot(1108)))\nlet other = Box([Slot(5)], [\"b\": Slot(6)], none, Idle)\nlet w = Wrap(Box([Slot(1)], [\"a\": Slot(3)], none, Idle))\nlet yes = len(top.slots) > 0\ntop.mid()\n"), vec!["the `match` on line 10 gave a name to a part of what `self` holds, and this `case` is still looking at it. Nothing can replace a value of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
     }
 
     #[test]

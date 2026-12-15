@@ -190,6 +190,13 @@ class Queue {
 `queue.next()` is held to these rules exactly as `queue.tasks.pop()`
 would be, and so is a function that calls it ([`audit.md`](audit.md)).
 
+A `case` that gives a name to what a dict's `get` gives, or to a value
+chosen by a test, looks into each name the value may come from, as a
+`case` under `match top.cur` does. In `match top.d.get("a") { case b {
+.. } }` nothing can change `top.d` until the `case` is over, by hand or
+through a function that changes `top`: `b` is still looking at the
+value the dict owns.
+
 Four things are still refused, because no call could answer for them:
 
 - **A name that only looks, given to such a function**: a `for`'s
