@@ -167,3 +167,18 @@ fn what_is_wrong_with_a_table_from_a_file_is_said_once() {
     assert_eq!(zeno(&dir, &["run", "main.zeno"]), (true, "[1]\n".to_string()));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A table of numbers below 0 written out is built for Rust with each
+/// number as it is: a `-5` that is worked out, with a `?`, in each of a
+/// few hundred items took rustc minutes to build.
+#[test]
+fn numbers_below_0_written_out_are_numbers_in_rust() {
+    let items: Vec<String> = (1..=300).map(|n| format!("-{n}")).collect();
+    let program = format!("const steps: table[i16] = [{}]\nprint(steps[299])\n", items.join(", "));
+    let dir = folder("rust-numbers", &[("steps.zeno", program.as_bytes())]);
+    let (ok, said) = zeno(&dir, &["build", "--target", "rust", "steps.zeno"]);
+    assert!(ok, "{said}");
+    let rust = fs::read_to_string(dir.join("steps.rs")).expect("the build wrote steps.rs");
+    assert!(rust.contains("V::Int(-300)"), "-300 is a number");
+    assert!(!rust.contains("z::neg(V::Int("), "no number written out is worked out");
+}

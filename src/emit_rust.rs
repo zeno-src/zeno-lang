@@ -363,6 +363,14 @@ impl<'a> Printer<'a> {
                     )
                 }
             }
+            // `-5` written out is the number -5: it cannot fail, so it
+            // needs no `?`. A list of a few hundred such numbers, each
+            // with a `?`, takes rustc minutes to build (each `?` must
+            // drop every item made before it).
+            Expr::Rt { name: "neg", args, .. } if matches!(args.as_slice(), [Expr::Int(n)] if *n > 0) => {
+                let Expr::Int(n) = args[0] else { unreachable!() };
+                format!("V::Int(-{n})")
+            }
             Expr::Rt { name, args, line } => {
                 let mut args = self.exprs(args);
                 if lower::takes_line(name) {
