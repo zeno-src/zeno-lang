@@ -20557,6 +20557,43 @@ if volume is not none {
     }
 
     #[test]
+    fn a_journal_does_what_the_interpreter_does() {
+        // Decision 112: every program of tests/journal (adds, an add cut
+        // at every byte, turns across the wrap, records of 0 bytes, a
+        // task), in C and LLVM, `--firmware` and with no collector.
+        for (name, source) in programs_of("journal") {
+            same_as_interpreter(&format!("journal-{name}"), &source);
+            no_collector_as_interpreter(&format!("journal-{name}"), &source);
+        }
+        // A record of another size, no slot, a size below 0 and a room
+        // the storage lacks each stop with a list's or the storage's own
+        // IndexError, with the same words in every build, and no build
+        // asks `raises` of the program for them.
+        let opened = "import journal\nfrom board import storage\n\n\
+                      let memory = storage(journal.room(4, 3))\nvar log = journal.open(memory, 4, 3)\nprint(log.add([1, 2, 3, 4]))\n";
+        for (number, stopped) in [
+            "log.add([1, 2, 3])",
+            "log.add([1, 2, 3, 4, 5])",
+            "journal.open(memory, 4, 0)",
+            "journal.open(memory, -2, 3)",
+            "journal.open(memory, 4, 3, at=1)",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let source = format!("{opened}print({stopped})\n");
+            let (printed, error) = interpreted_with_error(&source);
+            assert!(error.contains("uncaught IndexError") && error.contains("library/journal.zeno"), "{stopped}: {error}");
+            let c = compile(&source).expect("it compiles");
+            let Some((compiled, errors, _)) = build_and_run(&format!("journal-stopped-{number}"), &c, &[]) else { return };
+            assert_eq!((compiled, errors), (printed.clone(), error.clone()), "{stopped}");
+            let c = compile_firmware(&source).expect("a firmware build asks no `raises` of it");
+            let Some((compiled, errors, _)) = build_and_run(&format!("journal-stopped-{number}-firmware"), &c, &[]) else { return };
+            assert_eq!((compiled, errors), (printed, error), "{stopped}, firmware");
+        }
+    }
+
+    #[test]
     fn programs_with_checks_left_out_do_what_the_interpreter_does() {
         // Decision 106: every program of tests/never, in each kind of
         // build, C and LLVM. And C's own warnings about an `int` that

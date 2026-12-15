@@ -1,0 +1,38 @@
+# An `add` cut at every byte of its slot: the journal opens again with
+# the same newest and one record fewer, or with the new record whole.
+import journal
+from board import storage
+
+let size = 4
+let slots = 3
+let whole = journal.room(size, 1)
+let memory = storage(journal.room(size, slots))
+
+function summary(log: journal.Journal) -> str {
+    return f"{log.held} {log.turn()} {log.read()} {log.last(slots)}"
+}
+
+for filled in range(5) {
+    # A journal of `filled` records, from a storage of zeros.
+    var clean: list[u8] = []
+    for n in range(journal.room(size, slots)) {
+        clean.append(0)
+    }
+    memory.write(0, clean)
+    var log = journal.open(memory, size, slots)
+    for n in range(filled) {
+        log.add([u8(n), u8(n), 7, 7])
+    }
+    let before = memory.read(0, journal.room(size, slots))
+    let to = filled % slots
+    print(f"filled {filled}: {summary(log)}")
+    for cut in range(whole + 1) {
+        log.add([9, 9, 9, u8(cut)])
+        # The bytes of the slot from `cut` on are the ones from before.
+        memory.write(to * whole + cut, before.slice(to * whole + cut, (to + 1) * whole))
+        let again = journal.open(memory, size, slots)
+        print(f"  cut at {cut}: {summary(again)}")
+        memory.write(0, before)
+        log = journal.open(memory, size, slots)
+    }
+}

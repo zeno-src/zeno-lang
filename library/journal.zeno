@@ -1,0 +1,196 @@
+# The module `journal`: the newest records kept in a ring of slots in a
+# storage, so that a power cut in the middle of an `add` loses no record
+# but the oldest one.
+#
+# Each slot is a place of `keep`, byte for byte: a head (a turn and a
+# CRC-32, low byte first) and the record's bytes. Good means the CRC-32,
+# of the record's size, the turn and the record, is right; erased,
+# zeroed or half-written bytes are not good. The newest slot is the good
+# one with the latest turn, by keep's compare, which lets the turns go
+# round past 0. An `add` writes the slot after the newest, which is the
+# oldest, with the next turn: a cut while it writes spoils that slot
+# alone, so the journal opens with one record fewer and the same newest.
+#
+# Over bytes, so it takes any record of one size: a packed class's
+# `bytes()`, a text's of a fixed length. `at` says where the slots begin,
+# so that one storage can keep a journal beside other records;
+# `room(size, slots)` is the bytes it takes.
+#
+# Written in Zeno over `hash.crc32`, so it runs the same way under
+# `zeno run`, with the bench, and on every board with a storage.
+strict
+
+import hash
+
+private packed class Head low first {
+    turn: u32
+    crc: u32
+}
+
+# What the CRC-32 is taken of before the record: keep's.
+private packed class Before low first {
+    size: u32
+    turn: u32
+}
+
+# The bytes of storage a journal of `slots` records of `size` bytes takes.
+function room(size: int, slots: int) -> int {
+    return slots * (Head.size + size)
+}
+
+# The CRC-32 of a record of `size` bytes written at turn `turn`.
+private function crc_of(size: int, turn: u32, record: list[u8]) -> u32 {
+    let before = Before(size=u32.wrap(size), turn=turn)
+    return hash.crc32(record, hash.crc32(before.bytes()))
+}
+
+# True when turn `a` is later than turn `b`. Turns go round: the later
+# one is less than half the circle ahead.
+private function later(a: u32, b: u32) -> bool {
+    return a != b and u32.wrap(a - b) < 0x80000000
+}
+
+# What `journal.open` gives: a ring of `slots` records of `size` bytes,
+# from position `at` of `memory`.
+class Journal {
+    private memory: Storage
+    private size: int
+    private slots: int
+    private at: int
+    # How many slots hold a good record.
+    held: int
+    # The slot of the newest good record, or -1 when no slot is good.
+    private newest: int
+    private newest_turn: u32
+
+    # Write `record` to the slot after the newest (slot 0 when no slot
+    # is good) with the next turn, and read it back: true when what was
+    # read is the good record just written. When it is not, nothing of
+    # the journal changes, and the next `add` writes the same slot.
+    function add(self, record: list[u8]) -> bool {
+        # A record of another size stops with the list's own IndexError:
+        # a shorter one at the slice, a longer one at the put.
+        var body = record.slice(0, self.size)
+        body.put(0, record)
+        let to = (self.newest + 1) % self.slots
+        var next: u32 = 1
+        if self.newest >= 0 {
+            next = u32.wrap(self.newest_turn + 1)
+        }
+        let was_good = self.turn_at(to) is not none
+        var bytes = Head(turn=next, crc=crc_of(self.size, next, body)).bytes()
+        bytes.extend(body)
+        self.memory.write(self.place(to), bytes)
+        let back = self.turn_at(to)
+        if back is none or back != next {
+            return false
+        }
+        self.newest = to
+        self.newest_turn = next
+        if not was_good {
+            self.held += 1
+        }
+        return true
+    }
+
+    # The record `back` slots before the newest in the ring: the newest
+    # itself for 0. None when `back` is below 0 or not below `slots`, or
+    # when that slot does not hold a good record.
+    function read(self, back: int = 0) -> list[u8] or none {
+        if self.newest < 0 or back < 0 or back >= self.slots {
+            return none
+        }
+        return self.record_at((self.newest - back + self.slots) % self.slots)
+    }
+
+    # The good records among the `count` slots up to the newest, the
+    # oldest of them first. A count above `slots` is `slots`; below 1,
+    # none of them.
+    function last(self, count: int) -> list[list[u8]] {
+        var records: list[list[u8]] = []
+        if self.newest < 0 {
+            return records
+        }
+        let many = if count > self.slots { self.slots } else { count }
+        for n in range(many) {
+            let record = self.read(many - 1 - n)
+            if record is not none {
+                records.append(record)
+            }
+        }
+        return records
+    }
+
+    # The newest good record's turn: how many records have been added,
+    # for a count of wear. None when no slot holds a good record.
+    function turn(self) -> u32 or none {
+        if self.newest < 0 {
+            return none
+        }
+        return self.newest_turn
+    }
+
+    # Where slot `slot` begins.
+    private function place(self, slot: int) -> int {
+        return self.at + slot * (Head.size + self.size)
+    }
+
+    # The bytes of slot `slot`, head and record, read once.
+    private function bytes_at(self, slot: int) -> list[u8] {
+        return self.memory.read(self.place(slot), Head.size + self.size)
+    }
+
+    # The turn of the good record in slot `slot`, or none.
+    private function turn_at(self, slot: int) -> u32 or none {
+        let bytes = self.bytes_at(slot)
+        let head = Head.from_bytes(bytes, at=0)
+        if head is none {
+            return none
+        }
+        if head.crc != crc_of(self.size, head.turn, bytes.slice(Head.size)) {
+            return none
+        }
+        return head.turn
+    }
+
+    # The good record in slot `slot`, or none.
+    private function record_at(self, slot: int) -> list[u8] or none {
+        let bytes = self.bytes_at(slot)
+        let head = Head.from_bytes(bytes, at=0)
+        if head is none {
+            return none
+        }
+        let record = bytes.slice(Head.size)
+        if head.crc != crc_of(self.size, head.turn, record) {
+            return none
+        }
+        return record
+    }
+}
+
+# The journal of `slots` records of `size` bytes from position `at` of
+# `memory`, with every slot read once: how many are good, and which is
+# the newest (of two with the same turn, the first). No slot, a size
+# below 0, or a room the storage does not have stops with the storage's
+# own IndexError.
+function open(memory: Storage, size: int, slots: int, at: int = 0) -> Journal {
+    if size < 0 {
+        # "a count of bytes is 0 or more": the storage's own words.
+        memory.read(at, size)
+    }
+    if slots < 1 {
+        memory.read(at, slots - 1)
+    }
+    var journal = Journal(memory, size, slots, at, 0, -1, 0)
+    for slot in range(slots) {
+        let turn = journal.turn_at(slot)
+        if turn is not none {
+            journal.held += 1
+            if journal.newest < 0 or later(turn, journal.newest_turn) {
+                journal.newest = slot
+                journal.newest_turn = turn
+            }
+        }
+    }
+    return journal
+}

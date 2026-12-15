@@ -1,0 +1,22 @@
+import journal
+import tasks
+from board import storage
+
+let memory = storage(journal.room(4, 5))
+let log = journal.open(memory, 4, 5)
+
+task function writer() {
+    for n in range(7) {
+        if not log.add([u8.wrap(n), 1, 2, 3]) {
+            print("not kept")
+        }
+        wait 1 ms
+    }
+}
+
+writer()
+tasks.run()
+for bytes in log.last(3) {
+    print(bytes[0])
+}
+print(log.held, log.turn())

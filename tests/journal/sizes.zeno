@@ -1,0 +1,43 @@
+# Records of 0 bytes, a journal of one slot, journals side by side with
+# a record of keep, and a packed class's bytes.
+import journal
+import keep
+from board import storage
+
+packed class Entry low first {
+    at: u32
+    code: u16
+    state: u8
+}
+
+let empty = journal.room(0, 3)
+let single = journal.room(5, 1)
+let entries = journal.room(Entry.size, 4)
+let memory = storage(empty + single + entries + keep.room(2))
+print(empty, single, entries, journal.room(Entry.size, 0))
+
+var nothing = journal.open(memory, 0, 3)
+for n in range(4) {
+    print(nothing.add([]), nothing.held, nothing.turn(), nothing.read(), nothing.last(3))
+}
+
+var one = journal.open(memory, 5, 1, at=empty)
+print(one.held, one.turn(), one.read(), one.read(back=1))
+for n in range(3) {
+    print(one.add([u8(n), 0, 0, 0, u8(n)]), one.held, one.turn(), one.read(), one.last(4))
+}
+
+var log = journal.open(memory, Entry.size, 4, at=empty + single)
+for n in range(6) {
+    log.add(Entry(at=u32(1000 * n), code=u16(n * 3), state=u8(n % 2)).bytes())
+}
+print(keep.save(memory, [42, 43], at=empty + single + entries))
+for bytes in log.last(4) {
+    let entry = Entry.from_bytes(bytes, at=0)
+    if entry is not none {
+        print(entry.at, entry.code, entry.state)
+    }
+}
+let again = journal.open(memory, Entry.size, 4, at=empty + single)
+print(again.held, again.turn(), keep.load(memory, 2, at=empty + single + entries))
+print(journal.open(memory, 0, 3).turn(), journal.open(memory, 5, 1, at=empty).read())

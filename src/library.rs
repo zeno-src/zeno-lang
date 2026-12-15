@@ -108,6 +108,13 @@ pub const PARTS: &[Part] = &[
         names: &["room", "turn", "load", "save"],
         built_in_too: false,
     },
+    Part {
+        module: "journal",
+        path: "library/journal.zeno",
+        source: include_str!("../library/journal.zeno"),
+        names: &["room", "Journal", "open"],
+        built_in_too: false,
+    },
 ];
 
 /// The part of `module` that is written in Zeno, if it has one.

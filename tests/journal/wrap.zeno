@@ -1,0 +1,66 @@
+# Turns written by hand: across the wrap past 0, two slots with one
+# turn, a storage of zeros and one of 255s.
+import journal
+import hash
+from board import storage
+
+packed class Head low first {
+    turn: u32
+    crc: u32
+}
+
+packed class Before low first {
+    size: u32
+    turn: u32
+}
+
+let size = 2
+let slots = 4
+let memory = storage(journal.room(size, slots))
+
+# Slot `slot` written by hand as a good record of turn `turn`.
+function put(slot: int, turn: u32, record: list[u8]) {
+    let crc = hash.crc32(record, hash.crc32(Before(size=u32(size), turn=turn).bytes()))
+    var bytes = Head(turn=turn, crc=crc).bytes()
+    bytes.extend(record)
+    memory.write(slot * journal.room(size, 1), bytes)
+}
+
+function show(what: str) {
+    let log = journal.open(memory, size, slots)
+    print(f"{what}: {log.held} {log.turn()} {log.last(slots)} {log.read(back=1)} {log.read(back=3)}")
+}
+
+function fill(byte: u8) {
+    var bytes: list[u8] = []
+    for n in range(journal.room(size, slots)) {
+        bytes.append(byte)
+    }
+    memory.write(0, bytes)
+}
+
+fill(0)
+show("zeros")
+fill(255)
+show("255s")
+put(0, 0xFFFFFFFE, [1, 1])
+put(1, 0xFFFFFFFF, [2, 2])
+put(2, 0, [3, 3])
+put(3, 1, [4, 4])
+show("across the wrap")
+put(0, 2, [5, 5])
+show("one more")
+var log = journal.open(memory, size, slots)
+for n in range(5) {
+    print(log.add([u8(n), 6]), log.turn(), log.last(2))
+}
+fill(0)
+put(1, 7, [1, 0])
+put(3, 7, [3, 0])
+show("one turn twice")
+log = journal.open(memory, size, slots)
+print(log.add([9, 9]), log.held, log.turn(), log.last(4))
+fill(0)
+put(2, 0xFFFFFFFF, [8, 8])
+log = journal.open(memory, size, slots)
+print(log.add([0, 0]), log.turn(), log.add([1, 1]), log.turn(), log.last(4))
