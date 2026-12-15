@@ -1,0 +1,96 @@
+# The module `sets`: items kept once each, with no order to look up.
+#
+# A set is a dict of `true` underneath, so its items are what a key of a
+# dict may be: text or an int. They come back in the order they were
+# first put in, as a dict's keys do.
+#
+# Written in Zeno and nothing else, so it runs the same way under
+# `zeno run`, in a compiled program, on a board, and in every language
+# `zeno build --target` writes.
+strict
+
+# What `sets.empty()` and `sets.of(items)` give.
+class Set[T] {
+    private kept: dict[T, bool]
+
+    # Puts `item` in. True if it was not in already.
+    function put(self, item: T) -> bool {
+        if item in self.kept {
+            return false
+        }
+        self.kept[item] = true
+        return true
+    }
+
+    # Takes `item` out. True if it was in.
+    function remove(self, item: T) -> bool {
+        if item not in self.kept {
+            return false
+        }
+        self.kept.pop(item)
+        return true
+    }
+
+    # True if `item` is in.
+    function has(self, item: T) -> bool {
+        return item in self.kept
+    }
+
+    # How many items are in.
+    function count(self) -> int {
+        return len(self.kept)
+    }
+
+    # A new list of the items, in the order they were first put in.
+    function items(self) -> list[T] {
+        return self.kept.keys()
+    }
+
+    # A new set of the items of this one and of `other`.
+    function union(self, other: Set[T]) -> Set[T] {
+        let both: Set[T] = Set([:])
+        for item in self.kept {
+            both.put(item)
+        }
+        for item in other.kept {
+            both.put(item)
+        }
+        return both
+    }
+
+    # A new set of the items that are in this one and in `other`.
+    function common(self, other: Set[T]) -> Set[T] {
+        let both: Set[T] = Set([:])
+        for item in self.kept {
+            if other.has(item) {
+                both.put(item)
+            }
+        }
+        return both
+    }
+
+    # A new set of the items of this one that are not in `other`.
+    function without(self, other: Set[T]) -> Set[T] {
+        let rest: Set[T] = Set([:])
+        for item in self.kept {
+            if not other.has(item) {
+                rest.put(item)
+            }
+        }
+        return rest
+    }
+}
+
+# An empty set, of the type the `let` declares.
+function empty[T]() -> Set[T] {
+    return Set([:])
+}
+
+# A set of the items of a list, each once.
+function of[T](items: list[T]) -> Set[T] {
+    let made: Set[T] = Set([:])
+    for item in items {
+        made.put(item)
+    }
+    return made
+}

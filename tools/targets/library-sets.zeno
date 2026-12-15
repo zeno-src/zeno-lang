@@ -1,0 +1,58 @@
+# The module `sets`: items kept once each. Every engine and every
+# target must print the same.
+strict
+
+import sets
+import random
+
+# Each item once, in the order it was first put in.
+let a = sets.of([3, 1, 3, 2, 1])
+print(a.count(), a.items(), a.has(3), a.has(5))
+print(a.put(5), a.put(5), a.remove(1), a.remove(1), a.items())
+
+# Union, common and without give new sets, and leave both as they were.
+let b = sets.of([2, 9, 5])
+print(a.union(b).items(), a.common(b).items(), a.without(b).items())
+print(b.without(a).items(), a.items(), b.items())
+
+# Text, and an empty set of the type the `let` says.
+let words: sets.Set[str] = sets.empty()
+print(words.count(), words.items(), words.has(""))
+for word in "the cat and the hat and the bat".split(" ") {
+    words.put(word)
+}
+print(words.count(), words.items())
+print(words.remove("the"), words.has("the"), words.count())
+let none_in: sets.Set[str] = sets.empty()
+print(words.common(none_in).count(), words.union(none_in).count(), none_in.without(words).count())
+
+# 400 random puts and removes against a list kept by hand.
+random.seed(7)
+let s: sets.Set[int] = sets.empty()
+var kept: list[int] = []
+var differ = 0
+for step in range(400) {
+    let x = random.between(0, 30)
+    if random.between(0, 2) == 0 {
+        let was = x in kept
+        if s.remove(x) != was {
+            differ += 1
+        }
+        let at = kept.find(x)
+        if at is not none {
+            kept.pop(at)
+        }
+    } else {
+        let fresh = x not in kept
+        if s.put(x) != fresh {
+            differ += 1
+        }
+        if fresh {
+            kept.append(x)
+        }
+    }
+    if s.count() != len(kept) {
+        differ += 1
+    }
+}
+print(differ, s.items() == kept, s.count())

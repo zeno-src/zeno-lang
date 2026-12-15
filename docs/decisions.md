@@ -25901,3 +25901,41 @@ gives the room back as `s = s + t` does. Test
 rounds in a function that returns the text and in one that returns its
 length, in every build with no collector, 0 blocks left, the room at
 most 301 bytes.
+
+## 95. The module `sets`: a set of text or of numbers
+
+The row of [`missing.md`](missing.md) "A set: a dict of `true` does
+the work. Write it in Zeno once item 1 is done". The page is
+[`sets.md`](sets.md).
+
+### 95.1 One module, written in Zeno
+
+**The rule.** `library/sets.zeno` holds `Set[T]`, `empty()` and
+`of(items)`. A `Set` keeps a private `dict[T, bool]`. No engine,
+compiler or target runtime changes.
+
+**Why.** The row said a dict of `true` does the work; the module only
+gives that dict a name and the acts a set has, written once for every
+engine.
+
+### 95.2 The names: `put`, `remove`, `has`, `count`, `items`, `union`, `common`, `without`
+
+**The rule.** `put` and `count` are the names `order.Heap` and
+`tasks.Queue` use. `put` answers whether the item was new, and
+`remove` whether it was in, so a caller learns it without a second
+look. `common` and `without` are used, not `intersection` and
+`difference`, which are longer and less plain. An item is `str` or
+`int`, as a dict's key is.
+
+**Why.** One word for one act in the library. `add` would be a second
+word for `put`. `items` gives a new list in the order the items went
+in, as a dict's `keys()` does, so every engine prints the same.
+
+### 95.3 `sets` came later
+
+**The rule.** As with `tasks` (68.8) and `order` (90.3, 90.4), a
+program's own `sets.zeno` or package `sets` still wins over the
+library's, and a package that imports the library's beside it is one
+error.
+
+**Why.** A program that ran before must not mean something else now.
