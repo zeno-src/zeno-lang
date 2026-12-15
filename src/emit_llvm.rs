@@ -11696,6 +11696,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_place_of_several_values_is_asked_what_a_place_given_a_value_is() {
+        use crate::emit_c::tests::{copies_in, named_wanted, PLACE_WALKERS, PLACE_WALKS};
+        let ir = compile(PLACE_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &PLACE_WALKERS), named_wanted(&PLACE_WALKERS, true), "{ir}");
+        let ir = compile_no_collector(PLACE_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &PLACE_WALKERS), named_wanted(&PLACE_WALKERS, false), "{ir}");
+        same_as_interpreter("place walks", PLACE_WALKS);
+    }
+
+    #[test]
     fn a_built_in_a_module_or_a_named_function_is_asked_of_what_the_name_means() {
         use crate::emit_c::tests::{copies_in, named_wanted, NAME_WALKERS, NAME_WALKS};
         let all = named_wanted(&NAME_WALKERS, false);

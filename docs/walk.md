@@ -26,9 +26,9 @@ program's is that function's value, not the built-in.
 | In the body, or in a function it calls | Why |
 |---|---|
 | the walked name given a value, or a `let`, `for` or `except` name of its spelling | the loop would read another list |
-| a change to a list of the walked list's type: an item given a value, `append`, `pop`, `put`, `extend`, `cut`, `clear`, `sort`, ... | it may be the walked list under another name |
+| a change to a list of the walked list's type: an item given a value (by `=`, `+=` or as a place of `a, b = ..`), `append`, `pop`, `put`, `extend`, `cut`, `clear`, `sort`, ... | it may be the walked list under another name |
 | with no collector, anything that frees an owned value: a name or a field that holds a list or an object given another, a change to a list of owned items, a parameter with `take` | it may free the walked list, or what owns it |
-| a call that cannot be read: a function given as a value, a method of an interface that some class changes such a list in, `wait`, a task's run, an `inline` block, a member of a module of C | it may do any of the above |
+| a call that cannot be read: a function given as a value, a method of an interface that some class changes such a list in, `wait`, a task's run, an `inline` block, a member of a module of C, code given to a built-in or a module (`json.parse(text, P)` is given the reader of `P`, which works out the defaults of its fields) | it may do any of the above |
 | making an object of a class of the program's | a constructor is not read yet: a resource's `release` runs when its owner ends, and no line names that call |
 | `copy()` of a value that holds a class with a `copy` of its own that does one of the above | `copy()` calls it |
 | with the [bench](bench.md) answering a bus or a port by a function of the program, a call of that bus or port | the function given runs |

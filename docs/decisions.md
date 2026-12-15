@@ -29693,6 +29693,10 @@ For each, where the effect reads it:
   the resource ends with it;
 - the bench's function devices: with any of them in the program, a
   method of a bus or a port is not known (115.3);
+- the reader `json.parse(text, P)` is given, which works out the
+  defaults of `P`'s fields: it is code given to a call of Zeno's own,
+  so the loop copies and the effect is not known; `json` being
+  harmless answers only for what is not given code (115.9);
 - a task, which runs at `wait`: `wait` is not known, and neither is
   what runs the tasks;
 - printing, `str( )`, `==` and `find` run no program code: they show
@@ -29721,7 +29725,124 @@ that could have walked in place:
   is there, so it is Zeno's own; a name the pass never noted is not
   known.
 
-### 115.9 Rows kept
+### 115.9 Where a change of the walked list is seen
+
+The third review found places of `a, b = ..` written in the body that
+change the walked list (`xs[len(xs) - 1], k = 50, 60`, `k, xs[0] = ..`,
+`xs[0], k = two()`, `xs[1], xs[2] = ..`): with a collector the loop
+walked in place, since each place was asked only whether it was the
+walked name. Now `=`, `+=` and each place of `a, b = ..` ask one
+function of their place. With no collector, `a, b = ..` that declares
+nothing copies, as before: each place frees what it held. What a
+place frees is asked of the place's own type, which the pass notes;
+the value's type is asked too, and a place not noted frees. The same
+review asked about `json.parse(text, P)`: in the body the loop copied,
+since the reader of `P` that the call is given is code (the first
+question of the walk's reading, below); in a function the body calls it
+was taken as a member of `json`, and the defaults of `P`'s fields,
+which run in the reader, were not read: a loop walked in place while
+such a default grew its list. Now code given to a call of Zeno's own,
+a built-in or a module member, is not known in the effect, as in the
+loop's own reading. Both are held by a test in each emitter.
+
+Every kind of statement, expression and place in `ast.rs`, and how a
+change of the walked list written there is seen: first by the loop's
+own reading of its body (`InPlace`, which answers "walk in place" or
+"copy"), then by the reading of a function the body calls, at any
+depth (`Reading`, which gives the function's effect). A kind that is
+not on this list copies, and is not known.
+
+Statements:
+
+- `let`, `var`, `let x: T`: the body: a name of the walked name's
+  spelling copies; the value is read. The effect: the value is read.
+- `const`: as `let`.
+- `a, b = ..` (`Receive`): the body: with no collector, one that
+  declares nothing copies; a place that is a name of the walked name's
+  spelling copies; an item or a field place is asked what `=` asks;
+  `_` is nothing; the value is read. The effect: the value is read; a
+  name given a value is as `=` gives one; an item or a field place is
+  as `=`'s.
+- `=`, `+=` (`Assign`): the body: a name of the walked name's spelling
+  copies, and so does any name, with no collector, if the place held
+  what has an owner; a field: its object is read, and with no collector
+  a place that held what has an owner copies; an item: its list and
+  index are read, and the list must be one that cannot be the walked
+  one (of another kind, or with one owner known to be another), and
+  with no collector must not own its items; any other place copies.
+  The effect: a name from outside the function, or at the top of the
+  file, that holds a list is a change of that list's kind, and frees
+  with no collector if it held what has an owner; one of the
+  function's own is nothing; a field frees as in the body, unless it
+  is a field of a list or object of the function's own; an item is a
+  change of its list's kind, and frees with no collector if the list's
+  items have an owner, unless the list is the function's own.
+- an expression on its own line, `raise`: the body and the effect read
+  it.
+- `assert`: the expression and the message are read.
+- `return`: the value is read.
+- `if`, `while`: the test and each block are read.
+- `for`: the body: a name of the walked name's spelling copies; the
+  list walked and the block are read. The effect: both are read.
+- `match`: the body: a pattern that holds the walked name's spelling
+  copies; the subject and each arm's block are read. The effect: both
+  are read.
+- `try`: the body: an `except` name of the walked name's spelling
+  copies; the block and each handler's block are read. The effect:
+  both are read.
+- `break`, `continue`: nothing.
+- `test`, `assert raises`, a scoped block: the body copies (none is
+  in a function's body but a test's); the effect reads each block.
+- `import`: the body copies; the effect: nothing.
+- a function, class or enum declared inside: the body copies; the
+  effect: nothing here, the function is read where it is called.
+- `wait`, `unsafe`: the body copies; the effect is not known.
+
+Expressions, each read in the body and in the effect, after one
+question in the body and in what a call of Zeno's own is given: a
+value that is code, however it is reached, or a name, a field or an
+item whose type was not noted, copies or is not known.
+
+- a number, text, `true`, `false`, `none`, a name: nothing.
+- `give name` (`Give`): the body copies; the effect: nothing.
+- a number with a unit, an f-string, `-a`, `not a`, `~a`, `a + b`,
+  `a < b < c`, a choice (`if c { a } else { b }` where a value is
+  written), a field, an item, a list, several values, a dict written
+  out: each part is read.
+- a value `match`: the body: a pattern that holds the walked name's
+  spelling copies; the subject and each arm's value are read. The
+  effect: the subject and the values are read.
+- a comprehension: the body: its name of the walked name's spelling
+  copies; the list, the element and the test are read. The effect:
+  each is read.
+- a function written as a value: the body copies (it is code); the
+  effect: nothing, whoever calls it is read.
+- `take x`: the body copies; the effect: `x` is read, and with no
+  collector it frees, unless `x` is of the function's own.
+- `inline`: the body copies; the effect is not known.
+- a call: `map`, `filter`, `reduce` or `sort` of a list given a
+  function by its own name is a call of that function, and anything
+  else given there copies or is not known; a function of the
+  program's, or a method of a class, is a call of it (a method of an
+  interface, of every class that is it), and the loop waits on its
+  effect; `copy..Class(x)` is a call of each `copy` the class holds;
+  a built-in that only works out a value, a member of `math`, `json`,
+  `files`, `board`, `program` but `run`, `time.now`, `micros`,
+  `sleep`, `sleep_micros`, `bench_advance`, a sized number's own
+  (`u8.wrap`): nothing, if no code is given to it; a method: of text
+  or a number, nothing; of a list, one that changes it is a change of
+  its kind, and any other of Zeno's list methods reads it; of a dict,
+  `get`, `keys`, `values` read, `pop` and `clear` free with no
+  collector if its values have an owner; `copy()` calls each `copy`
+  of a class the value holds; of a board part, nothing, unless the
+  bench answers a bus or a port by a function; any other call copies
+  or is not known.
+
+Places of `a, b = ..` (`Place`): a name (declared or given a value),
+`_`, and a target (a name, a field or an item), each as said under
+`a, b = ..` above.
+
+### 115.10 Rows kept
 
 - A list given to a function that changes it through one parameter
   and not another: the answer is by kind.

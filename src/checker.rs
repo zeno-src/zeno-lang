@@ -7674,6 +7674,16 @@ impl Checker {
     /// is narrower after a check such as `is not none`), and the field it
     /// is, if it is one.
     fn assignment_target(&mut self, target: &Expr, env: &Env) -> (Ty, Ty, Option<Slot>) {
+        let found = self.place_type(target, env);
+        // What the place holds: with no collector, a value given there
+        // frees what it held (115).
+        if self.typing > 0 {
+            self.typed.insert(target as *const Expr as usize, found.0.clone());
+        }
+        found
+    }
+
+    fn place_type(&mut self, target: &Expr, env: &Env) -> (Ty, Ty, Option<Slot>) {
         let span = target.span;
         if let ExprKind::Name(name) = &target.kind {
             if let Some(variable) = env.get(name) {
@@ -18730,15 +18740,16 @@ impl InPlace<'_> {
         match &stmt.kind {
             StmtKind::Let { name, value, .. } | StmtKind::Const { name, value, .. } => name != self.root && self.expr(value),
             StmtKind::Receive { declare, places, value } => {
-                let names_root = places.iter().any(|place| match place {
-                    ast::Place::Name { name, .. } => name == self.root,
-                    ast::Place::Drop => false,
-                    ast::Place::Target(target) => matches!(&target.kind, ExprKind::Name(name) if name == self.root),
-                });
-                // Places that exist are given values: with no collector
-                // each may free what it held.
+                // With no collector, places that exist are given values,
+                // and each may free what it held: the loop copies.
                 let gives = declare.is_none() && self.checker.types.one_owner;
-                !names_root && !gives && self.expr(value)
+                // Each place is asked what `=` asks of its target.
+                let places_fit = places.iter().all(|place| match place {
+                    ast::Place::Name { name, .. } => name != self.root,
+                    ast::Place::Drop => true,
+                    ast::Place::Target(target) => self.place(target, None),
+                });
+                !gives && places_fit && self.expr(value)
             }
             StmtKind::Assign { target, value, .. } => self.assign(target, value),
             StmtKind::Expr(e) | StmtKind::Raise(e) => self.expr(e),
@@ -18766,17 +18777,22 @@ impl InPlace<'_> {
 
     /// `target = value`, and `target += value`.
     fn assign(&self, target: &Expr, value: &Expr) -> bool {
-        let one_owner = self.checker.types.one_owner;
-        // With no collector, giving a name or a field a list, an object
-        // or a dict frees the one it held. Not known is not harmless.
-        let frees = one_owner && self.ty(value).is_none_or(holds_owned);
-        let place = match &target.kind {
+        self.place(target, Some(value)) && self.expr(value)
+    }
+
+    /// A place given a value: by `=`, `+=`, or as one of the places of
+    /// `a, b = ..` (`value` is then `None`). Can it reach the walked list?
+    fn place(&self, target: &Expr, value: Option<&Expr>) -> bool {
+        // With no collector, giving a name or a field a value frees what
+        // the place held: a list, an object or a dict. Not known is not
+        // harmless.
+        let frees = self.checker.types.one_owner && frees_held(self.ty(target), value.and_then(|value| self.ty(value)));
+        match &target.kind {
             ExprKind::Name(name) => name != self.root && !frees,
             ExprKind::Field { object, .. } => self.expr(object) && !frees,
             ExprKind::Index { object, index } => self.expr(object) && self.expr(index) && self.changes(object),
             _ => false,
-        };
-        place && self.expr(value)
+        }
     }
 
     /// May the list or dict `object` be changed: given an item, or by a
@@ -18969,6 +18985,16 @@ impl InPlace<'_> {
     }
 }
 
+/// With no collector, does giving a place a value free what it held?
+/// What is freed is what the place held, so its own type is asked; the
+/// value's too, in case the place's was not noted. Not known frees.
+fn frees_held(place: Option<&Ty>, value: Option<&Ty>) -> bool {
+    match (place, value) {
+        (Some(place), value) => holds_owned(place) || value.is_some_and(holds_owned),
+        (None, _) => true,
+    }
+}
+
 /// A value that is code: calling it runs what the body test of a loop
 /// cannot read (105.2).
 fn runs_code(ty: &Ty) -> bool {
@@ -19070,6 +19096,15 @@ impl Reading<'_> {
         self.effect.borrow_mut().unknown = true;
     }
 
+    /// A value that is code, or a name, a field or an item whose type
+    /// was not noted, as the loop's own reading asks (`InPlace::expr`).
+    fn code(&self, value: &Expr) -> bool {
+        match self.ty(value) {
+            Some(ty) => runs_code(ty),
+            None => matches!(value.kind, ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Field { .. }),
+        }
+    }
+
     fn block(&self, block: &[Stmt]) {
         block.iter().for_each(|stmt| self.stmt(stmt));
     }
@@ -19160,10 +19195,7 @@ impl Reading<'_> {
             ExprKind::Name(name) => self.name_given(name, Some(target)),
             ExprKind::Field { object, .. } => {
                 self.expr(object);
-                let frees = match value.and_then(|value| self.ty(value)).or_else(|| self.ty(target)) {
-                    Some(ty) => holds_owned(ty),
-                    None => true,
-                };
+                let frees = frees_held(self.ty(target), value.and_then(|value| self.ty(value)));
                 if self.one_owner() && frees && !self.own(object) {
                     self.effect.borrow_mut().frees = true;
                 }
@@ -19267,20 +19299,24 @@ impl Reading<'_> {
             self.effect.borrow_mut().call(found);
             return;
         }
+        // Code given to Zeno's own function or module member runs where
+        // this body cannot read it: `json.parse(text, P)` is given the
+        // reader of `P`, which works out the defaults of its fields (115).
+        let given_code = args.iter().any(|arg| self.code(&arg.value));
         match &callee.kind {
             ExprKind::Name(name) if name.starts_with("copy..") => {}
             ExprKind::Name(_) => {
-                if !self.checker.zeno_own(callee).is_some_and(|(name, module)| !module && works_out_only(&name)) {
+                if given_code || !self.checker.zeno_own(callee).is_some_and(|(name, module)| !module && works_out_only(&name)) {
                     self.unknown();
                 }
             }
             ExprKind::Field { object, name, .. } => match self.checker.zeno_own(object) {
                 Some((module, true)) => {
-                    if !harmless_member(&module, name) {
+                    if given_code || !harmless_member(&module, name) {
                         self.unknown();
                     }
                 }
-                Some((zeno, false)) if zeno == "math" || crate::ints::wrapping(&format!("{zeno}.{name}")).is_some() => {}
+                Some((zeno, false)) if !given_code && (zeno == "math" || crate::ints::wrapping(&format!("{zeno}.{name}")).is_some()) => {}
                 Some(_) => self.unknown(),
                 None => {
                     self.expr(object);
@@ -19333,8 +19369,7 @@ impl Reading<'_> {
     /// named one written there is a call of it; any other is not known.
     fn given_code(&self, args: &[ast::Arg]) {
         for arg in args {
-            let is_code = self.ty(&arg.value).is_some_and(runs_code);
-            if !is_code {
+            if !self.code(&arg.value) {
                 continue;
             }
             match self.checker.named_function(&arg.value) {
