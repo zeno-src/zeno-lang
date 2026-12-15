@@ -3440,6 +3440,9 @@ struct Checker {
     /// wanted, so that the call they are an argument of does not also
     /// say that an argument is missing: `divide(divide(9, 2))`.
     not_one: HashSet<usize>,
+    /// With one owner, the calls whose value is a look into what they are
+    /// called on (a dict's `get`): `roots` goes through them (114.6).
+    lends: HashSet<usize>,
     /// Set while the argument of `u64.wrap( )` is about to be looked
     /// at, and kept down through `+`, `-`, `*` and `<<`: those sums cut
     /// their answer to 64 bits (decision 42.6).
@@ -3786,6 +3789,7 @@ impl Checker {
             wrap_mode: false,
             several: false,
             not_one: HashSet::new(),
+            lends: HashSet::new(),
             big_numbers: Vec::new(),
             strict,
             strict_files: Vec::new(),
@@ -7690,7 +7694,7 @@ impl Checker {
                                 }
                                 _ => String::new(),
                             };
-                            match (root(object).is_none() && !chosen(object)) || self.takes_out_then(object, 0, &does, &then, env, span).is_some() {
+                            match (root(object).is_none() && !self.chosen_root(object)) || self.takes_out_then(object, 0, &does, &then, env, span).is_some() {
                                 true => return (field.ty.clone(), field.ty.clone(), Some(field)),
                                 false => Ty::Invalid,
                             }
@@ -7727,7 +7731,7 @@ impl Checker {
                     self.expect(&index_type.widened(), key, "a key of this dict", index.span);
                     // A value that was there under the key is freed, so
                     // this is held to the rules of taking out (56.12).
-                    if self.one_owner && value.is_owned() && (root(list).is_some() || chosen(list)) && self.takes_out(list, 0, "replace a value of this dict", env, span).is_none() {
+                    if self.one_owner && value.is_owned() && (root(list).is_some() || self.chosen_root(list)) && self.takes_out(list, 0, "replace a value of this dict", env, span).is_none() {
                         return (Ty::Invalid, Ty::Invalid, None);
                     }
                     return ((**value).clone(), (**value).clone(), None);
@@ -7739,7 +7743,7 @@ impl Checker {
                 match object {
                     // The item that was there is freed. As for a field.
                     Ty::List(item) if item.is_owned() => {
-                        match (root(list).is_none() && !chosen(list)) || self.takes_out(list, 0, "replace an item of this list", env, span).is_some() {
+                        match (root(list).is_none() && !self.chosen_root(list)) || self.takes_out(list, 0, "replace an item of this list", env, span).is_some() {
                             true => *item,
                             false => Ty::Invalid,
                         }
@@ -8081,7 +8085,6 @@ impl Checker {
         // that has one owner, is a look too.
         let subject_type = self.expr(subject, env);
         let look = subject_type.is_tied();
-        let lends = subject_type.is_look();
         let subject_type = self.looked(subject_type, subject);
         // The owner whose value the names look into, if a variable is.
         // (In a method, `self` counts: the method may take out what its
@@ -8089,7 +8092,8 @@ impl Checker {
         let in_method = self.frame().takes_self.is_some();
         // Every name the subject may be taken from: a choice, a value
         // `match` or what a method lends has several, or none if made (114.6).
-        let owners: Vec<usize> = roots_lent(subject, lends)
+        let owners: Vec<usize> = self
+            .roots(subject)
             .into_iter()
             .filter_map(|name| env.get(name).map(|variable| (name, variable)))
             .filter(|(name, variable)| {
@@ -8955,7 +8959,7 @@ impl Checker {
         // statement owns it, and nobody else has seen it. A value chosen
         // by a test that may be a name is lent, and only looks (114).
         let Some(name) = root(inside) else {
-            if self.one_owner && chosen(inside) {
+            if self.one_owner && self.chosen_root(inside) {
                 self.error(
                     format!(
                         "only the owner can {does}: somebody else may have been lent it. Here the value is \
@@ -9111,11 +9115,57 @@ impl Checker {
         self.lent_root_of(root(expr)?, env)
     }
 
+    /// THE place that says what a value is rooted at (114.6): every name
+    /// it may be taken from, asked of each part by itself. A field and an
+    /// index have the roots of what they are taken from; a choice the
+    /// roots of both braces; a value `match` those of every arm, where an
+    /// arm that gives a name its pattern gave has the subject's; a call
+    /// whose value is a look (a dict's `get`) those of what it is called
+    /// on. Empty for a value made where it is. Every check that keeps a
+    /// look past one expression asks it: a `for` and a comprehension
+    /// (`walk`), the cases of a `match` (`match_arms`), a call's arguments
+    /// and the object of a method (`lent_roots`), and a change through a
+    /// value that is not one name (`chosen_root`).
+    fn roots<'a>(&self, expr: &'a Expr) -> Vec<&'a String> {
+        match &expr.kind {
+            ExprKind::Name(name) | ExprKind::Give(name) => vec![name],
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.roots(object),
+            ExprKind::Choice { yes, no, .. } => self.roots(yes).into_iter().chain(self.roots(no)).collect(),
+            ExprKind::Match { subject, arms } => arms
+                .iter()
+                .flat_map(|arm| {
+                    let mut given = Vec::new();
+                    pattern_names(&arm.pattern, &mut given);
+                    self.roots(&arm.value)
+                        .into_iter()
+                        .flat_map(|name| match given.contains(&name) {
+                            true => self.roots(subject),
+                            false => vec![name],
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            ExprKind::Call { callee, .. } if self.lends.contains(&(expr as *const Expr as usize)) => match &callee.kind {
+                ExprKind::Field { object, .. } => self.roots(object),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// A value that is not one name but has roots: chosen by a test or a
+    /// value `match`, or what a lending call gives. It is lent (108), and
+    /// only looks at what it may be. One whose parts are all made is the
+    /// line's own.
+    fn chosen_root(&self, expr: &Expr) -> bool {
+        root(expr).is_none() && !self.roots(expr).is_empty()
+    }
+
     /// What a call's argument is rooted at, and every root a look in it
     /// reaches, for "another argument looks into it". A choice, a value
     /// `match`, and a call that gives a look (a dict's `get`) only look,
     /// at each name they may be taken from (114).
-    fn lent_roots(&self, expr: &Expr, ty: Option<&Ty>, env: &Env) -> (Option<LentRoot>, Vec<LentRoot>) {
+    fn lent_roots(&self, expr: &Expr, env: &Env) -> (Option<LentRoot>, Vec<LentRoot>) {
         if root(expr).is_some() {
             let found = self.lent_root(expr, env);
             return (found.clone(), found.into_iter().collect());
@@ -9124,7 +9174,7 @@ impl Checker {
         while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
             base = object;
         }
-        let names = roots_lent(expr, ty.is_some_and(Ty::is_look));
+        let names = self.roots(expr);
         let what = match &base.kind {
             ExprKind::Call { callee, .. } => match &callee.kind {
                 ExprKind::Field { name, .. } => format!("what `{name}` gives"),
@@ -9246,7 +9296,7 @@ impl Checker {
         let mut others = Vec::new();
         if first == 1 {
             if let Some(receiver) = receiver {
-                let (root, all) = self.lent_roots(receiver, None, env);
+                let (root, all) = self.lent_roots(receiver, env);
                 if let Some(root) = root {
                     given.insert(0, root);
                 }
@@ -9255,7 +9305,7 @@ impl Checker {
         }
         for (position, arg) in args.iter().enumerate() {
             let ty = arguments.get(position).map(|argument| &argument.ty);
-            let (root, all) = self.lent_roots(&arg.value, ty, env);
+            let (root, all) = self.lent_roots(&arg.value, env);
             let Some(root) = root else { continue };
             let index = match (&arg.name, &decl) {
                 (Some(name), Some(decl)) => decl.params.iter().position(|param| param.name == *name),
@@ -10771,7 +10821,7 @@ impl Checker {
             _ => None,
         };
         // Each name the list may be taken from: a choice walks each (114).
-        for name in roots_lent(iterable, iterable_type.is_look()).into_iter().filter(|_| item.is_look()) {
+        for name in self.roots(iterable).into_iter().filter(|_| item.is_look()) {
             let in_method = name == "self" && self.frame().takes_self.is_some();
             // A parameter's too: a function may change what that owns,
             // with one owner (114).
@@ -11509,6 +11559,9 @@ impl Checker {
     fn expr(&mut self, expr: &Expr, env: &Env) -> Ty {
         let several = std::mem::take(&mut self.several);
         let ty = self.expr_inner(expr, env);
+        if self.one_owner && ty.is_look() && matches!(expr.kind, ExprKind::Call { .. }) {
+            self.lends.insert(expr as *const Expr as usize);
+        }
         if self.last_round {
             self.range_here(expr, &ty, env);
         }
@@ -18503,34 +18556,6 @@ fn root(expr: &Expr) -> Option<&String> {
     }
 }
 
-/// Every name a value may be taken from: through fields and indexes as
-/// `root`, and through each brace of a choice or of a value `match`, all
-/// of them (114). Empty for a value made where it is.
-fn roots(expr: &Expr) -> Vec<&String> {
-    match &expr.kind {
-        ExprKind::Name(name) | ExprKind::Give(name) => vec![name],
-        ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => roots(object),
-        ExprKind::Choice { yes, no, .. } => roots(yes).into_iter().chain(roots(no)).collect(),
-        // An arm whose value is a name its pattern gives is a look into
-        // the subject: it has the subject's roots.
-        ExprKind::Match { subject, arms } => arms
-            .iter()
-            .flat_map(|arm| {
-                let mut given = Vec::new();
-                pattern_names(&arm.pattern, &mut given);
-                roots(&arm.value)
-                    .into_iter()
-                    .flat_map(|name| match given.contains(&name) {
-                        true => roots_lent(subject, true),
-                        false => vec![name],
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// The names a pattern gives (and the bare names of enum cases, which
 /// only makes a look counted where there is none).
 fn pattern_names<'a>(pattern: &'a Pattern, into: &mut Vec<&'a String>) {
@@ -18540,37 +18565,6 @@ fn pattern_names<'a>(pattern: &'a Pattern, into: &mut Vec<&'a String>) {
         Pattern::Several(each) => each.iter().for_each(|one| pattern_names(one, into)),
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
-}
-
-/// THE place that says what a value is rooted at (114.6): `roots`, and
-/// a call that `lends` (its value is a look: a dict's `get`, or any
-/// method that gives a part of its object), through fields and indexes,
-/// has the roots of what it is called on. Every check that keeps a look
-/// past one expression asks this: a `for` and a comprehension (`walk`),
-/// a `match`'s cases (`match_arms`), a call's arguments (`lent_roots`),
-/// and a change (`takes_out_then`, through `chosen`).
-fn roots_lent(expr: &Expr, lends: bool) -> Vec<&String> {
-    if root(expr).is_some() {
-        return roots(expr);
-    }
-    let mut base = expr;
-    while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
-        base = object;
-    }
-    match &base.kind {
-        ExprKind::Call { callee, .. } if lends => match &callee.kind {
-            ExprKind::Field { object, .. } => roots_lent(object, true),
-            _ => Vec::new(),
-        },
-        _ => roots(expr),
-    }
-}
-
-/// A value chosen by a test, or by a value `match`, that may be one of
-/// the names it gives: it is lent (108), and only looks at what it
-/// chooses. One whose braces are all made is the line's own.
-fn chosen(expr: &Expr) -> bool {
-    root(expr).is_none() && !roots(expr).is_empty()
 }
 
 /// The error for a `var` of one function used by a function written
@@ -24034,6 +24028,13 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         one_owner_ok(&(MATCHED.to_string() + "let n = match top.d.get(\"a\") {\n    case none {\n        0\n    }\n    case b {\n        b.n\n    }\n}\ntop.d.clear()\nprint(n)\n"));
         one_owner_ok("class Slot {\n    n: int\n}\nclass Box {\n    slots: list[Slot]\n    d: dict[str, Slot]\n    cur: Slot or none\n    mode: Mode\n}\nenum Mode {\n    Run(slot: Slot)\n    Idle\n}\nclass Wrap {\n    box: Box\n}\nfunction look2(s: Slot, n: int) {\n    print(s.n + n)\n}\nfunction holdm(s: Slot, b: Box) {\n    b.mode = Idle\n    let xs = [Slot(100)]\n    print(s.n + len(xs))\n}\nlet top = Box([Slot(1)], [\"a\": Slot(3)], Slot(4), Run(Slot(1108)))\nlet other = Box([Slot(5)], [\"b\": Slot(6)], none, Idle)\nlet third = Box([Slot(7)], [\"c\": Slot(8)], none, Idle)\nlet w = Wrap(Box([Slot(1)], [\"a\": Slot(3)], none, Idle))\nlet yes = len(top.slots) > 0\nmatch top.d.get(\"a\") {\n    case none {\n    }\n    case b {\n        other.d[\"b\"] = Slot(9)\n        look2(b, 1)\n    }\n}\nmatch Box([], [\"a\": Slot(3)], none, Idle).d.get(\"a\") {\n    case none {\n    }\n    case b {\n        top.d.clear()\n        look2(b, 1)\n    }\n}\nholdm(match top.mode {\n    case Run(slot) {\n        slot\n    }\n    case Idle {\n        third.slots[0]\n    }\n}, other)\n");
         assert_eq!(one_owner("class Slot {\n    n: int\n}\nclass Box {\n    slots: list[Slot]\n    d: dict[str, Slot]\n    cur: Slot or none\n    mode: Mode\n    function mid(self) {\n        match self.d.get(\"a\") {\n            case none {\n            }\n            case b {\n                self.d[\"a\"] = Slot(7)\n                let xs = [Slot(1)]\n                let ys = [Slot(2)]\n                look2(b, len(xs) + len(ys))\n            }\n        }\n    }\n}\nenum Mode {\n    Run(slot: Slot)\n    Idle\n}\nclass Wrap {\n    box: Box\n}\nfunction look2(s: Slot, n: int) {\n    print(s.n + n)\n}\nlet top = Box([Slot(1)], [\"a\": Slot(3)], Slot(4), Run(Slot(1108)))\nlet other = Box([Slot(5)], [\"b\": Slot(6)], none, Idle)\nlet w = Wrap(Box([Slot(1)], [\"a\": Slot(3)], none, Idle))\nlet yes = len(top.slots) > 0\ntop.mid()\n"), vec!["the `match` on line 10 gave a name to a part of what `self` holds, and this `case` is still looking at it. Nothing can replace a value of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
+        // A lending call inside a choice or a value `match` is rooted too.
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match (if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }) {\n    case none {\n    }\n    case b {\n        top.d.clear()\n        let xs = [Slot(1)]\n        let ys = [Slot(2)]\n        look2(b, len(xs) + len(ys))\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can take a value out of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match (if yes { top.d.get(\"a\") } else { none }) {\n    case none {\n    }\n    case b {\n        top.d = [\"q\": Slot(5)]\n        look2(b, 1)\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can replace what `d` holds until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "match (match yes {\n    case true {\n        top.d.get(\"a\")\n    }\n    case false {\n        other.d.get(\"b\")\n    }\n}) {\n    case none {\n    }\n    case b {\n        top.d.clear()\n        look2(b, 1)\n    }\n}\n")), vec!["the `match` on line 24 gave a name to a part of what `top` holds, and this `case` is still looking at it. Nothing can take a value out of this dict until the `case` is over. If the name is not needed, write `_` in its place"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "function chd() {\n    top.d.clear()\n}\nmatch (if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }) {\n    case none {\n    }\n    case b {\n        chd()\n        look2(b, 1)\n    }\n}\n")), vec!["`chd` changes what `top` owns (line 25), and the `match` on line 27 gave a name to a part of what `top` holds. Nothing can call `chd` until the `case` is over"]);
+        assert_eq!(one_owner(&(MATCHED.to_string() + "function holdo(seen: Slot or none, hb: Box) {\n    hb.d.clear()\n    let xs = [Slot(1)]\n    let ys = [Slot(2)]\n    if seen is not none {\n        look2(seen, len(xs) + len(ys))\n    }\n}\nholdo(if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }, top)\n")), vec!["`holdo` changes what `top` owns (line 25), and another argument of this call looks into `top`. Work it out on a line of its own first"]);
+        one_owner_ok(&(MATCHED.to_string() + "function holdo(seen: Slot or none, hb: Box) {\n    hb.d.clear()\n    if seen is not none {\n        look2(seen, 1)\n    }\n}\nholdo(if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }, w.box)\nmatch (if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }) {\n    case none {\n        top.d.clear()\n    }\n    case b {\n        w.box.d.clear()\n        look2(b, 1)\n    }\n}\n"));
     }
 
     #[test]

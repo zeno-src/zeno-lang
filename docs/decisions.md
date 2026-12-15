@@ -29420,14 +29420,24 @@ a value `match` an arm whose value is a name its pattern gave has the
 roots of the subject, for every question asked of it. A made subject
 has none, and its case looks at nothing anybody owns.
 
-The one place is `roots_lent`: `roots`, and a call whose value is a
-look (a dict's `get`, a method that lends a part of its object) has the
-roots of what it is called on. Every check that keeps a look past one
-expression asks it: a `for` and a comprehension (`walk`), the cases of
-a statement or value `match` (`match_arms`), a call's arguments and the
-object of a method (the judge of the calls), and a change through a
-chosen value (`takes_out_then`, through `chosen`). A `let` of a look is
-refused already, so nothing else keeps one.
+The one place is `roots`, one function that asks itself of every part:
+a field and an index have the roots of what they are taken from, a
+choice those of both braces, a value `match` those of every arm (an arm
+that gives a name its pattern gave has the subject's), and a call whose
+value is a look (a dict's `get`; the checker notes each such call as it
+types it) those of what it is called on. So `match (if yes {
+top.d.get("a") } else { other.d.get("a") }) { case b { top.d.clear();
+look(b) } }` is refused, as is the same with `else { none }`, with a
+value `match` in place of the choice, and with such a choice given
+beside `top` to a function that changes `top`. Before, a choice asked
+the old `roots` of its braces, which did not go through a call, and
+that crashed since 0.47. Every check that keeps a look past one
+expression asks `roots`: a `for` and a comprehension (`walk`), the
+cases of a statement or value `match` (`match_arms`), a call's
+arguments and the object of a method (the judge of the calls), and a
+change through a value that is not one name (`takes_out_then`, through
+`chosen_root`). A `let` of a look is refused already, so nothing else
+keeps one.
 
 ### 114.7 C and LLVM
 
