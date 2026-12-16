@@ -18773,7 +18773,10 @@ pub(crate) fn walk_place(expr: &Expr) -> (usize, usize, usize) {
     (span.file(), span.line, span.col + call * CALL_WALK)
 }
 
-const CALL_WALK: usize = 1 << 40;
+/// Above every column a span holds, a made one too (`MADE_COLUMN` and a
+/// few times 64 for each column), and within a `usize` of 32 bits, for
+/// the browser's build and a Windows of 32 bits.
+const CALL_WALK: usize = 1 << 30;
 
 fn walked_root(iterable: &Expr) -> Option<&str> {
     match &iterable.kind {
