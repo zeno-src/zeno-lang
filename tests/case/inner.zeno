@@ -1,0 +1,20 @@
+function outer(y: int) -> str {
+    const ACK = 6
+    const HIGH = 9
+    const WORD = "hi"
+    function inner(x: int) -> str {
+        return match x {
+            case ACK { "ack" }
+            case 0 to HIGH { "low" }
+            case _ { "other" }
+        }
+    }
+    function text(t: str) -> str {
+        match t {
+            case WORD { return "word" }
+            case _ { return "no" }
+        }
+    }
+    return inner(y) + " " + text("hi")
+}
+print(outer(6), outer(3), outer(20))

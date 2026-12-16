@@ -30090,6 +30090,29 @@ value or body, and a test. `fresh_block` reaches each; it does not
 reach patterns, so the rewrite walks a `match`'s arms itself, the
 fields of a case and the patterns of a case of several.
 
+Every walk that reads or renames names, and how it meets a pattern's
+values (a `Literal`'s expression, a range's ends):
+
+- The interpreter, the VM and the fifteen targets (`lower.rs`) work a
+  `Literal` out as any expression, in their own scope.
+- C and LLVM: what a function inside another reaches of the one round
+  it (`names_in_functions`, `names_in_expr`) walks each case's values
+  (`ast::pattern_values`). It did not, and a function's own `const` in
+  a `case` of a function inside it was refused by the C compiler; the
+  targets' functions reach their surroundings on their own.
+- The steps of a task function: the three walks that find what is
+  kept across a `wait` use `ast::visit_with_patterns`.
+- `lengths.rs` looks in a pattern only for the names it gives
+  (`gives_a_name`); a value compared there lends nothing and is kept
+  by nothing, so it need not see one.
+- The editor's uses and rename: the checker notes `case ACK` and a
+  range's end as a use of the `const` (`Checker::used`), so a rename
+  edits them with the declaration.
+- `test_build.rs` looks for asserts and tests, the checker's
+  `calls_at` and `calls_set_bytes` for calls, the `declared_in` walks
+  for names declared: a pattern's value is a number, a text, a name or
+  a dotted name, never a call or a declaration.
+
 modules.rs renames a `const` of a module in a pattern to its full name,
 as it did a case: `case ACK` in `proto.zeno` and `case ACK` after
 `from proto import ACK` are `proto.ACK`. A name written with a dot whose
@@ -30126,14 +30149,32 @@ The engines find such a case by its bare name only, so it is refused:
 that carries values is found by its own name in a `case`: give the
 other another name".
 
+A generic enum (`Maybe[T]`) is held to the same rule: a bare case of
+it is the case, for another file's too (written as `shapes.Nothing`),
+or refused when it means something else there. A case of the first
+file's generic enum written with its enum, whose bare name a local
+hides, is refused as the carrying case above is ("a case of a generic
+enum is found by its own name in a `case`"): the rewrite makes no
+value of a generic enum, whose type the matched value alone says.
+
+A `const` declared further down the file than the `case` is refused as
+it is in an expression ("`ACK` is declared on line 12, which is further
+down"): before, it was a new name there and took every value.
+
 ### 117.4 A range
 
 `low to high`, both ends taken, after a whole number written out (a `-`
 in front taken) or a `const`'s name, dotted or not. `to` is read as a
-word only there; `case to { }` is still a new name. Each end is a whole
-number of the matched type: a `float`, a text, an end the type never
-holds are refused ("a u8 is never 300: a range on it ends at 255 at
-most"), and so is a range backwards ("`9 to 3` holds no number: write
+word only there; `case to { }` is still a new name. An end that is a
+`let`, a `var`, a parameter, a loop's name or a field is refused ("a
+range in a `case` ends at a whole number written out or a `const`, and
+`top` is the `var` declared on line 6"): a case is known before the
+program runs, as a number written out is. Each end is a whole number
+of the matched type: a `float`, a text, an end the type never holds
+are refused ("a u8 is never 300: a range on it ends at 255 at most";
+for a start above the type, "a range that starts there holds no u8",
+and for an end below it, "a range that ends there holds no u8"), and
+so is a range backwards ("`9 to 3` holds no number: write
 the smaller end first, `3 to 9`"). A float written before `to` is said
 in words, not as a `{` wanted. A range never counts for every value:
 `0 to 255` on a `u8` still needs `case _`. Each engine tests `!= none`
@@ -30196,7 +30237,9 @@ The programs of tests/case (a `const` in each place a `match` stands,
 every kind a pattern takes, ranges, a generic function, an inner
 function and a function value, a task function with the program's
 `const`s and with its own, cases of another file's enum by bare names,
-names written with their enum beside a local of the same spelling),
+names written with their enum beside a local of the same spelling,
+another file's generic enum, a function's own `const` in a case of a
+function inside it, ranges whose ends are a module's `const`s),
 each in `zeno run`, the VM, C and LLVM, `--firmware` and with no
 collector, which frees all it made; three of them in tools/targets for
 the fifteen targets. The checker's messages one by one, and what stays

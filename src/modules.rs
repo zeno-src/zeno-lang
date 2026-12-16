@@ -862,7 +862,7 @@ impl Loader<'_> {
             .collect();
         // The `Resource` that comes with Zeno, for a program that uses it
         // (decision 59.1).
-        Ok(Program { strict, statements, private, modules, memory, written_in_full }.with_resource())
+        Ok(Program { strict, statements, private, modules, memory, written_in_full, rewritten: false }.with_resource())
     }
 }
 

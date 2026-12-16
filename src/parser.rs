@@ -89,7 +89,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
             }
         }
     }
-    Ok(Program { strict, statements, private: parser.private, modules: Vec::new(), memory, written_in_full: parser.written_in_full })
+    Ok(Program { strict, statements, private: parser.private, modules: Vec::new(), memory, written_in_full: parser.written_in_full, rewritten: false })
 }
 
 struct Parser {

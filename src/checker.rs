@@ -1278,6 +1278,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.memory_part = memory_part;
         checker.library_files = library_files.clone();
         checker.written_in_full = program.written_in_full.clone();
+        checker.rewritten = program.rewritten;
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
         checker.bench_serial = bench_serial;
@@ -1334,6 +1335,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.memory_part = memory_part;
         checker.library_files = library_files.clone();
         checker.written_in_full = program.written_in_full.clone();
+        checker.rewritten = program.rewritten;
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
         checker.bench_serial = bench_serial;
@@ -3681,6 +3683,8 @@ struct Checker {
     const_cases: HashMap<usize, usize>,
     /// `Program::written_in_full`.
     written_in_full: HashSet<(usize, usize)>,
+    /// `Program::rewritten`.
+    rewritten: bool,
     /// The value of each `const` that is a number the compiler knows,
     /// by its variable's number: an item of a table may name one (83.2).
     const_numbers: HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
@@ -3794,6 +3798,9 @@ struct Checker {
     /// `const`, and the line. Only for the message when a name is used
     /// above its declaration.
     later: HashMap<String, usize>,
+    /// The `const`s among them: a pattern's name one of them has is
+    /// refused above it, as a name read there is (117).
+    later_consts: HashSet<String>,
     /// Every generic function and class the pass has met.
     generics: Vec<Rc<Generic>>,
     /// The copies made so far, by the generic and the types: `first` and
@@ -3914,6 +3921,7 @@ impl Checker {
             consts: std::collections::HashSet::new(),
             const_cases: HashMap::new(),
             written_in_full: HashSet::new(),
+            rewritten: false,
             const_numbers: HashMap::new(),
             let_numbers: HashMap::new(),
             typed_numbers: HashSet::new(),
@@ -3952,6 +3960,7 @@ impl Checker {
             reached: HashMap::new(),
             given_top: HashMap::new(),
             later: HashMap::new(),
+            later_consts: HashSet::new(),
             early: Vec::new(),
             generics: Vec::new(),
             copies: HashMap::new(),
@@ -3999,6 +4008,9 @@ impl Checker {
             }
             if let StmtKind::Let { name, .. } | StmtKind::Const { name, .. } = &statement.kind {
                 self.later.entry(name.clone()).or_insert(statement.span.line);
+            }
+            if let StmtKind::Const { name, .. } = &statement.kind {
+                self.later_consts.insert(name.clone());
             }
             if let StmtKind::Receive { places, .. } = &statement.kind {
                 for name in places.iter().filter_map(Place::declared) {
@@ -8441,7 +8453,7 @@ impl Checker {
                 }
                 // A number the matched type never holds (117).
                 if let Ok(value) = self.work_out(literal, scope) {
-                    self.never_holds(&value, None, subject, literal.span, false);
+                    self.never_holds(&value, None, subject, literal.span, None);
                 }
                 match &literal.kind {
                     // `case true` and `case false` are every value of a
@@ -8467,6 +8479,29 @@ impl Checker {
             Pattern::Range { low, high } => {
                 let mut ends = Vec::new();
                 for end in [low, high] {
+                    // A whole number written out, or a `const` (117.4):
+                    // never a value only known as the program runs. A
+                    // program the checker has written again holds what
+                    // it made of those, and is not looked at again.
+                    if self.rewritten {
+                        // already looked at
+                    } else if matches!(end.kind, ExprKind::Field { .. }) {
+                        self.error("a range in a `case` ends at a whole number written out or a `const`, and this is a field", end.span);
+                        return Covers::Some;
+                    } else if let ExprKind::Name(name) = &end.kind {
+                        let name = name.clone();
+                        let constant = scope.get(&name).filter(|variable| self.consts.contains(&variable.id));
+                        if constant.is_none() {
+                            if let Some(variable) = scope.get(&name) {
+                                let what = self.meaning(&variable);
+                                self.error(
+                                    format!("a range in a `case` ends at a whole number written out or a `const`, and `{name}` is {what}"),
+                                    end.span,
+                                );
+                                return Covers::Some;
+                            }
+                        }
+                    }
                     let ty = self.expr(end, scope);
                     if !matches!(ty, Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Invalid | Ty::Dynamic) {
                         self.error(format!("a range in a `case` is of whole numbers, and this end is {ty}"), end.span);
@@ -8482,7 +8517,10 @@ impl Checker {
                             ExprKind::Name(name) => Some(name.as_str()),
                             _ => None,
                         };
-                        self.never_holds(value, constant, subject, end.span, true);
+                        // One message for a range: its first end out.
+                        if self.never_holds(value, constant, subject, end.span, Some(ends.is_empty())) {
+                            return Covers::Some;
+                        }
                     }
                     ends.push(value.and_then(|value| whole(&value)));
                 }
@@ -8499,24 +8537,24 @@ impl Checker {
             // `case Idle, Fault(_)`: taken when any one is, and so gives
             // no names: which pattern gave them would not be known (111).
             Pattern::Several(patterns) => {
-                let info = matched_enum(subject);
+                let info = matched_any(subject);
                 let (in_full, consts) = (self.written_in_full.clone(), self.consts.clone());
                 let gives = |name: &str, at: &At| -> bool {
                     !in_full.contains(&at.key())
                         && scope.get(name).is_none_or(|variable| variable.case.is_none() && !consts.contains(&variable.id))
-                        && !info.as_ref().is_some_and(|info| info.origin.is_none() && case_index(info, name).is_some())
+                        && !info.as_ref().is_some_and(|(info, _)| case_index(info, name).is_some())
                 };
                 if let Some((name, place)) = patterns.iter().find_map(|pattern| named_in(pattern, &gives)) {
                     // A bare name close to a case's is a case misspelt.
                     let top = patterns.iter().any(|pattern| matches!(pattern, Pattern::Name(one, _) if *one == name));
-                    let misspelt = info.as_ref().is_some_and(|info| {
+                    let misspelt = info.as_ref().is_some_and(|(info, _)| {
                         info.cases.borrow().iter().any(|case| {
                             let last = case.name.rsplit('.').next().unwrap_or(&case.name);
                             name.chars().count() > 2 && crate::command_line::distance(&name, last) <= 2
                         })
                     });
-                    if let (Some(info), true, true) = (&info, top, misspelt) {
-                        let enum_name = info.name.rsplit('.').next().unwrap_or(&info.name).to_string();
+                    if let (Some((_, enum_full)), true, true) = (&info, top, misspelt) {
+                        let enum_name = enum_full.rsplit('.').next().unwrap_or(enum_full).to_string();
                         self.error(format!("`{name}` is no case of {enum_name}"), place.unwrap_or(span));
                         return Covers::Everything;
                     }
@@ -8567,8 +8605,23 @@ impl Checker {
                     }
                     return Covers::Case(index);
                 }
-                if let Some(variable) = found.filter(|variable| self.consts.contains(&variable.id)) {
+                if let Some(variable) = found.clone().filter(|variable| self.consts.contains(&variable.id)) {
                     return self.constant_pattern(name, &variable, subject, at, place);
+                }
+                // `case ACK` above `const ACK`: refused as a name read
+                // there is, not taken as a new name.
+                if found.is_none() && self.later_consts.contains(name) {
+                    if let Some(line) = self.later.get(name).filter(|line| **line > place.line) {
+                        self.error(
+                            format!(
+                                "`{name}` is declared on line {}, which is further down. A line can use only \
+                                 what is declared above it, also inside a function. Move the declaration of `{name}` up",
+                                *line % crate::token::LINES_A_FILE
+                            ),
+                            place,
+                        );
+                        return Covers::Some;
+                    }
                 }
                 if in_full {
                     self.error(
@@ -8663,33 +8716,52 @@ impl Checker {
     /// enum in front; refused if it means something else. `None` if the
     /// matched value is no enum with a case of that spelling.
     fn case_spelled(&mut self, name: &str, in_full: bool, found: Option<&Variable>, subject: &Ty, at: &At, place: Span) -> Option<Covers> {
-        let info = matched_enum(subject).filter(|info| info.origin.is_none())?;
+        let (info, enum_full) = matched_any(subject)?;
         let last = name.rsplit('.').next().unwrap_or(name);
         let index = case_index(&info, last)?;
         if matches!(found, Some(Variable { ty: Ty::EnumValue(of), case: Some(at_index), .. }) if Rc::ptr_eq(of, &info) && *at_index == index) {
             return Some(Covers::Case(index));
         }
+        let enum_name = enum_full.rsplit('.').next().unwrap_or(&enum_full).to_string();
+        let generic = info.origin.is_some();
         match found {
             // The case, though no engine would find it by this name here:
             // it is written as one they do (`shapes.Ok`, `State.Idle`).
             Some(_) if !in_full => {}
             _ => {
-                let full = info.cases.borrow()[index].name.clone();
-                let made = match full.contains('.') {
-                    true => PatternMade::Case(full),
-                    false => PatternMade::CaseValue(info.name.clone(), full),
+                let made = match enum_full.rsplit_once('.') {
+                    Some((module, _)) => Some(PatternMade::Case(format!("{module}.{last}"))),
+                    None if !generic => Some(PatternMade::CaseValue(info.name.clone(), last.to_string())),
+                    // A case of this file's generic enum is found by its
+                    // own name only, and here that name means another.
+                    None => None,
                 };
-                self.types.patterns.insert(at.key(), made);
+                match made {
+                    Some(made) => {
+                        self.types.patterns.insert(at.key(), made);
+                    }
+                    None => {
+                        let what = found.map_or_else(|| "a new name".to_string(), |other| self.meaning(other));
+                        self.error(
+                            format!(
+                                "`{last}` is a case of {enum_name} and {what}, and a case of a generic enum is found \
+                                 by its own name in a `case`: give the other another name"
+                            ),
+                            place,
+                        );
+                    }
+                }
                 return Some(Covers::Case(index));
             }
         }
         let other = found.expect("another meaning");
         let what = self.meaning(other);
-        let enum_name = info.name.rsplit('.').next().unwrap_or(&info.name);
-        self.error(
-            format!("`{last}` is a case of {enum_name} and {what}: write `{enum_name}.{last}` for the case, or give the other another name"),
-            place,
-        );
+        let message = match generic && !enum_full.contains('.') {
+            // Written with its enum it is refused too: see above.
+            true => format!("`{last}` is a case of {enum_name} and {what}: give the other another name"),
+            false => format!("`{last}` is a case of {enum_name} and {what}: write `{enum_name}.{last}` for the case, or give the other another name"),
+        };
+        self.error(message, place);
         Some(Covers::Case(index))
     }
 
@@ -8727,7 +8799,7 @@ impl Checker {
     /// `None` if the matched value is no enum with such a case, or the
     /// name finds the case as it always has.
     fn variant_spelled(&mut self, name: &str, at: &At, subject: &Ty, scope: &Env, place: Span) -> Option<(Rc<EnumInfo>, usize)> {
-        let info = matched_enum(subject).filter(|info| info.origin.is_none())?;
+        let (info, enum_full) = matched_any(subject)?;
         let last = name.rsplit('.').next().unwrap_or(name);
         let index = case_index(&info, last)?;
         let in_full = self.written_in_full.contains(&at.key());
@@ -8735,8 +8807,16 @@ impl Checker {
         if matches!(&found, Some(Variable { ty: Ty::CaseConstructor(of, at_index), .. }) if Rc::ptr_eq(of, &info) && *at_index == index) {
             return None;
         }
-        let enum_name = info.name.rsplit('.').next().unwrap_or(&info.name).to_string();
-        let full = info.cases.borrow()[index].name.clone();
+        // A case of a generic enum found by its name as always: the copy
+        // matched is worked out where it is (58.1).
+        if matches!(&found, Some(Variable { ty: Ty::GenericCase(..), case: None, .. })) {
+            return None;
+        }
+        let enum_name = enum_full.rsplit('.').next().unwrap_or(&enum_full).to_string();
+        let full = match enum_full.rsplit_once('.') {
+            Some((module, _)) => format!("{module}.{last}"),
+            None => last.to_string(),
+        };
         match (&found, in_full, full.contains('.')) {
             // A case of another file's enum: written as the engines find it.
             (None, _, true) | (Some(_), true, true) => {
@@ -8758,12 +8838,16 @@ impl Checker {
                     );
                 }
             },
-            (Some(other), false, _) => {
+            (Some(other), false, elsewhere) => {
                 let what = self.meaning(other);
-                self.error(
-                    format!("`{last}` is a case of {enum_name} and {what}: write `{enum_name}.{last}` for the case, or give the other another name"),
-                    place,
-                );
+                // A case that carries values of this file's enum is found
+                // by its own name only, so written with its enum it would
+                // be refused too.
+                let message = match elsewhere {
+                    true => format!("`{last}` is a case of {enum_name} and {what}: write `{enum_name}.{last}` for the case, or give the other another name"),
+                    false => format!("`{last}` is a case of {enum_name} and {what}: give the other another name"),
+                };
+                self.error(message, place);
             }
             (None, false, false) => return None,
         }
@@ -8779,8 +8863,8 @@ impl Checker {
             return format!(". `{name}` there is a new name for the value, not {what}: to compare with it, make it a `const`");
         }
         let mut known: Vec<String> = Vec::new();
-        if let Some(info) = matched_enum(subject) {
-            known.extend(info.cases.borrow().iter().map(|case| case.name.clone()));
+        if let Some((info, _)) = matched_any(subject) {
+            known.extend(info.cases.borrow().iter().map(|case| case.name.rsplit('.').next().unwrap_or(&case.name).to_string()));
         }
         let mut scope = Some(env.clone());
         while let Some(here) = scope {
@@ -8846,7 +8930,7 @@ impl Checker {
             return Covers::Some;
         }
         if let Some(Ok(value)) = self.const_numbers.get(&variable.id).cloned() {
-            self.never_holds(&value, Some(name), subject, place, false);
+            self.never_holds(&value, Some(name), subject, place, None);
         }
         self.types.patterns.insert(at.key(), PatternMade::Const(name.to_string()));
         self.constant_covers(variable, subject)
@@ -8868,8 +8952,10 @@ impl Checker {
 
     /// Says so when a whole number written in a pattern is one the matched
     /// type never holds: `case 300` on a `u8` (117).
-    fn never_holds(&mut self, value: &crate::value::Value, constant: Option<&str>, subject: &Ty, place: Span, end: bool) {
-        let Some(number) = whole(value) else { return };
+    /// `low` is `Some(true)` for a range's first end, `Some(false)` for
+    /// its last, `None` for a value alone. True if it said so.
+    fn never_holds(&mut self, value: &crate::value::Value, constant: Option<&str>, subject: &Ty, place: Span, low: Option<bool>) -> bool {
+        let Some(number) = whole(value) else { return false };
         let ty = match subject.clone().looked_at() {
             Ty::Optional(inner) => inner.looked_at(),
             ty => ty,
@@ -8878,22 +8964,25 @@ impl Checker {
             Ty::Sized(width) if width.signed => (width.name.to_string(), -(1i128 << (width.bits - 1)), (1i128 << (width.bits - 1)) - 1),
             Ty::Sized(width) => (width.name.to_string(), 0, (1i128 << width.bits) - 1),
             Ty::U64 => ("u64".to_string(), 0, u64::MAX.into()),
-            _ => return,
+            _ => return false,
         };
         if (lowest..=highest).contains(&number) {
-            return;
+            return false;
         }
         let what = match constant {
             Some(constant) => format!("`{constant}` is {number}, and "),
             None => String::new(),
         };
-        let why = match end {
-            true if number > highest => format!("a range on it ends at {highest} at most"),
-            true => format!("a range on it starts at {lowest} at least"),
-            false => "this case can never be taken".to_string(),
-        };
         let article = if name.starts_with('i') { "an" } else { "a" };
+        let why = match low {
+            Some(true) if number > highest => format!("a range that starts there holds no {name}"),
+            Some(false) if number < lowest => format!("a range that ends there holds no {name}"),
+            Some(_) if number > highest => format!("a range on it ends at {highest} at most"),
+            Some(_) => format!("a range on it starts at {lowest} at least"),
+            None => "this case can never be taken".to_string(),
+        };
         self.error(format!("{what}{article} {name} is never {number}: {why}"), place);
+        true
     }
 
     /// The copy of the generic enum that a `match` with a case of it is
@@ -18563,6 +18652,25 @@ fn take_covers(covers: Covers, catch_all: &mut bool, covered: &mut Vec<usize>, b
     }
 }
 
+/// The enum a `match` is on, a copy of a generic enum too, with the
+/// name its cases are known by: `shapes.Maybe` for a copy of it (117.3).
+fn matched_any(subject: &Ty) -> Option<(Rc<EnumInfo>, String)> {
+    let ty = match subject.clone().looked_at() {
+        Ty::Optional(inner) => inner.looked_at(),
+        ty => ty,
+    };
+    match ty {
+        Ty::EnumValue(info) => {
+            let name = match &info.origin {
+                Some((generic, _)) => generic.name.clone(),
+                None => info.name.clone(),
+            };
+            Some((info, name))
+        }
+        _ => None,
+    }
+}
+
 /// The enum a `match` is on, if it is on one that is not a copy of a
 /// generic enum, `none` or not.
 fn matched_enum(subject: &Ty) -> Option<Rc<EnumInfo>> {
@@ -21121,7 +21229,7 @@ try {
             ),
             (
                 "function f(s: State, Fault: int) -> int {\n    match s {\n        case Fault(c) { return c }\n        case _ { return 0 }\n    }\n}\n",
-                "`Fault` is a case of State and the name declared on line 6: write `State.Fault` for the case, or give the other another name",
+                "`Fault` is a case of State and the name declared on line 6: give the other another name",
             ),
             (
                 "function f(s: State) -> int {\n    match s {\n        case Idle, Bussy { return 1 }\n        case _ { return 0 }\n    }\n}\n",
@@ -21171,6 +21279,28 @@ try {
             (
                 "const XS = [1, 2]\nfunction f(b: int) -> int {\n    match b {\n        case XS { return 1 }\n        case _ { return 0 }\n    }\n}\n",
                 "`XS` is list[int], and a `case` compares a number, a text, a bool or a case of an enum that carries nothing",
+            ),
+            (
+                "function f(x: int) -> int {\n    match x {\n        case ACK { return 1 }\n        case _ { return 0 }\n    }\n}\nconst ACK = 6\n",
+                "`ACK` is declared on line 12, which is further down. A line can use only what is declared above it, also inside a function. \
+                 Move the declaration of `ACK` up",
+            ),
+            (
+                "var top = 5\nfunction f(x: int, limit: int) -> int {\n    match x {\n        case 1 to limit { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "a range in a `case` ends at a whole number written out or a `const`, and `limit` is the name declared on line 7",
+            ),
+            (
+                "var top = 5\nfunction f(x: int) -> int {\n    match x {\n        case 1 to top { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "a range in a `case` ends at a whole number written out or a `const`, and `top` is the `var` declared on line 6",
+            ),
+            (
+                "function f(b: u8) -> int {\n    match b {\n        case 300 to 400 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "a u8 is never 300: a range that starts there holds no u8",
+            ),
+            (
+                "enum Maybe[T] {\n    Nothing\n    Unknown\n    Just(value: T)\n}\nfunction f(m: Maybe[int], Unknown: int) -> int {\n    match m {\n        \
+                 case Just(v) { return v }\n        case Unknown { return 1 }\n        case Nothing { return 0 }\n    }\n}\n",
+                "`Unknown` is a case of Maybe and the name declared on line 11: give the other another name",
             ),
         ];
         for (body, said) in cases {

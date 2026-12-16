@@ -115,6 +115,11 @@ pub struct Program {
     /// (decision 117). `modules.rs` writes the case's own name in its
     /// place, so this is how the checker still knows.
     pub written_in_full: HashSet<(usize, usize)>,
+    /// True once the checker's notes have been written into the program:
+    /// its patterns (117) or a task function's steps (71.3). A range's
+    /// end there may then be what the rewrite made of a `const`, a field
+    /// or a name of its own, and is not held to what may be written.
+    pub rewritten: bool,
 }
 
 /// How a file asks for its memory to be freed: `memory owned` or `memory
@@ -555,6 +560,7 @@ impl Program {
     /// class and the function that the checker wrote for it
     /// (`steps.rs`, decision 71.3).
     pub fn with_steps(mut self, mut steps: HashMap<(usize, usize), Vec<Stmt>>) -> Program {
+        self.rewritten = true;
         let statements = std::mem::take(&mut self.statements);
         for statement in statements {
             match &statement.kind {
@@ -1124,6 +1130,7 @@ impl Program {
     /// wherever it stands.
     pub fn with_patterns(mut self, made: &HashMap<(usize, usize), PatternMade>) -> Program {
         remake_patterns(&mut self.statements, made);
+        self.rewritten = true;
         self
     }
 }
@@ -1848,6 +1855,18 @@ pub fn visit_with_patterns(block: &mut Block, visit: &mut dyn FnMut(Node)) {
     let before = PATTERNS_TOO.with(|too| too.replace(true));
     fresh_block(block, visit);
     PATTERNS_TOO.with(|too| too.set(before));
+}
+
+/// The values a pattern compares with, at any depth: a `const`'s name
+/// the checker wrote as `Literal(ACK)`, a range's ends (117). A walk
+/// that reads which names a function uses reads these too.
+pub fn pattern_values(pattern: &Pattern) -> Vec<&Expr> {
+    match pattern {
+        Pattern::Literal(value) => vec![value],
+        Pattern::Range { low, high } => vec![low, high],
+        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().flat_map(pattern_values).collect(),
+        Pattern::Wildcard(_) | Pattern::Name(..) => Vec::new(),
+    }
 }
 
 fn pattern_exprs(pattern: &mut Pattern, visit: &mut dyn FnMut(Node)) {

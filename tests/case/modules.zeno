@@ -34,6 +34,14 @@ function limit(n: u8) -> str {
     }
 }
 
+function ranged(n: u8) -> str {
+    match n {
+        case 0 to shapes.LIMIT { return "in" }
+        case shapes.LIMIT to 200 { return "mid" }
+        case _ { return "out" }
+    }
+}
+
 function maybe(r: Reply or none) -> str {
     match r {
         case none { return "none" }
@@ -46,6 +54,7 @@ print(word(Reply.Ok), word(Reply.Busy), word(Reply.Lost))
 print(full(Reply.Ok), full(Reply.Busy), full(Reply.Lost))
 print(event(Event.Tick), event(Event.Fault(5)), event(Event.Fault(9)), event(Event.Fault(6)))
 print(limit(9), limit(3), limit(10))
+print(ranged(3), ranged(9), ranged(10), ranged(201))
 print(maybe(none), maybe(Reply.Busy), maybe(Reply.Lost))
 print(shapes.kind(0x06), shapes.kind(0x15), shapes.kind(0x33), shapes.kind(0x41))
 ==> shapes.zeno

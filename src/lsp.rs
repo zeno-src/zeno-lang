@@ -1025,6 +1025,21 @@ mod tests {
     }
 
     #[test]
+    fn a_const_in_a_case_is_a_use_of_it() {
+        // Decision 117.1: `case ACK` and a range's end name the `const`.
+        let mut server = Server::default();
+        let text = "const ACK: u8 = 6\nconst NINE: u8 = 0x39\nfunction kind(b: u8) -> str {\n    return match b {\n        case ACK { \"ack\" }\n        case 0x30 to NINE { \"digit\" }\n        case _ { \"other\" }\n    }\n}\nprint(kind(ACK))\n";
+        open(&mut server, "main.zeno", text);
+        assert_eq!(points_to(&ask(&mut server, "textDocument/definition", "main.zeno", 4, "ACK")).1, 0);
+        let renamed = rename(&mut server, "main.zeno", 0, "ACK", "YES").expect("renamed");
+        assert_eq!(renamed["main.zeno"], text.replace("ACK", "YES"));
+        // The first rename is now the open text.
+        let text = text.replace("ACK", "YES");
+        let renamed = rename(&mut server, "main.zeno", 5, "NINE", "LAST").expect("renamed");
+        assert_eq!(renamed["main.zeno"], text.replace("NINE", "LAST"));
+    }
+
+    #[test]
     fn the_cases_of_an_enum_are_a_use_of_the_enum_and_of_no_case() {
         // Decision 69.1: `Reply.cases` names the enum, not each case.
         let mut server = Server::default();

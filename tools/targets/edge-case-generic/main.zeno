@@ -1,0 +1,21 @@
+import shapes
+
+function word(m: shapes.Maybe[int]) -> str {
+    match m {
+        case shapes.Just(v) { return f"just {v}" }
+        case Nothing { return "nothing" }
+        case Unknown { return "unknown" }
+    }
+}
+
+function bare(m: shapes.Maybe[int]) -> str {
+    return match m {
+        case Just(v) { f"just {v}" }
+        case Nothing, Unknown { "none" }
+    }
+}
+
+let n: shapes.Maybe[int] = shapes.Nothing
+let u: shapes.Maybe[int] = shapes.Unknown
+print(word(n), word(u), word(shapes.Just(3)))
+print(bare(n), bare(u), bare(shapes.Just(4)))

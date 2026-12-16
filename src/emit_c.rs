@@ -11449,7 +11449,11 @@ pub fn names_in_functions(statement: &Stmt, inside: bool, names: &mut HashSet<St
         }
         StmtKind::Match { subject, arms } => {
             names_in_expr(subject, inside, names);
-            arms.iter().for_each(|arm| block(&arm.body, inside, names));
+            for arm in arms {
+                // `case ACK`, `case 0 to HIGH`: names read (117).
+                crate::ast::pattern_values(&arm.pattern).into_iter().for_each(|value| names_in_expr(value, inside, names));
+                block(&arm.body, inside, names);
+            }
         }
         StmtKind::Try { body, handlers } => {
             block(body, inside, names);
@@ -11827,7 +11831,10 @@ fn declared_in_expr(expr: &Expr, names: &mut HashSet<String>) {
 fn names_in_expr(expr: &Expr, inside: bool, names: &mut HashSet<String>) {
     if let ExprKind::Match { subject, arms } = &expr.kind {
         names_in_expr(subject, inside, names);
-        arms.iter().for_each(|arm| names_in_expr(&arm.value, inside, names));
+        for arm in arms {
+            crate::ast::pattern_values(&arm.pattern).into_iter().for_each(|value| names_in_expr(value, inside, names));
+            names_in_expr(&arm.value, inside, names);
+        }
         return;
     }
     let mut each = |expr: &Expr| names_in_expr(expr, inside, names);

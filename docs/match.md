@@ -65,7 +65,8 @@ A name in a pattern is read for what it means where the `match` is:
   enum that carries nothing; any other is refused by name. A `const`
   that holds a case counts for that case, and one that holds `true` or
   `false` for that value, when the checker asks that every value is
-  handled.
+  handled. A `const` declared further down the file is refused there,
+  as on any line: a line uses only what is declared above it.
 - **A case of the matched enum** is that case, written alone (`Busy`)
   or with its enum (`Reply.Busy`, `proto.Reply.Busy`, `proto.Busy`).
   Written alone it is the case also when the enum is another file's:
@@ -80,7 +81,8 @@ A name in a pattern is read for what it means where the `match` is:
   ```
 
   A name written with its enum is the case whatever its last word
-  means.
+  means. The cases of a generic enum (`Maybe[T]`) are read the same
+  way.
 - **Anything else** is a new name, for the value: `case n { n + 1 }`.
   A `let` or a parameter in a pattern is a new name too, as it always
   was; to compare with one, make it a `const`.
@@ -92,7 +94,8 @@ is neither: `` `Runn` is no case of State ``.
 
 `case 0x30 to 0x39` is taken by every whole number from the first to
 the last, both of them. The ends are whole numbers written out, or the
-names of `const`s that are:
+names of `const`s that are; a `let`, a `var`, a parameter or a field is
+refused there, since a case is known before the program runs:
 
 ```zeno
 const ZERO: u8 = 0x30
