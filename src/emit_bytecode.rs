@@ -1016,12 +1016,26 @@ impl Compiler {
     /// being compiled, which is the arm's.
     fn pattern(&mut self, pattern: &Pattern, source: Source, span: Span, fails: &mut Vec<usize>) {
         match pattern {
-            Pattern::Wildcard => {}
+            Pattern::Wildcard(_) => {}
             Pattern::Literal(literal) => {
                 self.source(source, span);
                 self.expr(literal);
                 self.emit(Op::Binary(BinaryOp::Eq), span);
                 fails.push(self.emit(Op::JumpIfFalse(0), span));
+            }
+            // `case 0x30 to 0x39` (117): the value is there, at least the
+            // first end and at most the second.
+            Pattern::Range { low, high } => {
+                self.source(source, span);
+                self.constant(Value::None, span);
+                self.emit(Op::Binary(BinaryOp::NotEq), span);
+                fails.push(self.emit(Op::JumpIfFalse(0), span));
+                for (end, op) in [(low, BinaryOp::GtEq), (high, BinaryOp::LtEq)] {
+                    self.source(source, span);
+                    self.expr(end);
+                    self.emit(Op::Binary(op), span);
+                    fails.push(self.emit(Op::JumpIfFalse(0), span));
+                }
             }
             Pattern::Name(name, _) => {
                 // A name that is already a bare enum case, like `Idle`, is
@@ -1614,9 +1628,13 @@ impl Names {
 
     fn pattern(&mut self, pattern: &Pattern) {
         match pattern {
-            Pattern::Wildcard => {}
+            Pattern::Wildcard(_) => {}
             Pattern::Name(name, _) => self.add(name),
             Pattern::Literal(literal) => self.expr(literal),
+            Pattern::Range { low, high } => {
+                self.expr(low);
+                self.expr(high);
+            }
             Pattern::Variant { name, fields, .. } => {
                 self.add(name);
                 for field in fields {

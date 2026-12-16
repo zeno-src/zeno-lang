@@ -12,6 +12,7 @@
 //! failed, stop and pass the error up".
 
 use std::sync::Arc;
+use std::collections::HashSet;
 
 use crate::ast::*;
 use crate::error::Error;
@@ -43,7 +44,7 @@ fn declared_place(name: String, ty: Option<Type>) -> Place {
 
 /// Turn the tokens of a whole file into a syntax tree.
 pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
-    let mut parser = Parser { tokens, pos: 0, depth: 0, private: Vec::new(), in_test: false, tests: Vec::new() };
+    let mut parser = Parser { tokens, pos: 0, depth: 0, private: Vec::new(), in_test: false, tests: Vec::new(), written_in_full: HashSet::new() };
     let mut statements = Vec::new();
 
     parser.skip_newlines();
@@ -88,7 +89,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
             }
         }
     }
-    Ok(Program { strict, statements, private: parser.private, modules: Vec::new(), memory })
+    Ok(Program { strict, statements, private: parser.private, modules: Vec::new(), memory, written_in_full: parser.written_in_full })
 }
 
 struct Parser {
@@ -101,6 +102,9 @@ struct Parser {
     depth: usize,
     /// The names declared with `private` at the top of the file.
     private: Vec<String>,
+    /// Where a pattern names a case or a constant with its enum or its
+    /// module in front (`State.Idle`): `Program::written_in_full`.
+    written_in_full: HashSet<(usize, usize)>,
     /// Is this inside a `test`? Only there is `assert` written.
     in_test: bool,
     /// The names of the tests of this file so far.
@@ -730,19 +734,53 @@ impl Parser {
         Ok(Pattern::Several(several))
     }
 
-    /// One pattern.
+    /// One pattern, or a range of whole numbers, `0x30 to 0x39`, both
+    /// ends taken (decision 117). `to` is a word only there: after a
+    /// pattern's number or name, as `until` is after `wait`.
     fn pattern(&mut self) -> Result<Pattern, Error> {
+        let span = self.span();
+        let first = self.one_pattern()?;
+        let low = match &first {
+            Pattern::Literal(low) if matches!(low.kind, ExprKind::Int(_) | ExprKind::Unary { .. }) => low.clone(),
+            Pattern::Name(name, at) => named_end(name, at.span().unwrap_or(span)),
+            // `case 1.5 to 2.5`: said in words, not as a `{` wanted.
+            Pattern::Literal(_) if matches!(self.peek(), TokenKind::Ident(word) if word == "to") => {
+                return Err(Error::new("a range in a `case` is of whole numbers, as in `case 0x30 to 0x39`", span));
+            }
+            _ => return Ok(first),
+        };
+        if !matches!(self.peek(), TokenKind::Ident(word) if word == "to") {
+            return Ok(first);
+        }
+        self.advance(); // to
+        let end = self.span();
+        let high = match self.one_pattern()? {
+            Pattern::Literal(high) if matches!(high.kind, ExprKind::Int(_) | ExprKind::Unary { .. }) => high,
+            Pattern::Name(name, at) => named_end(&name, at.span().unwrap_or(end)),
+            _ => {
+                return Err(Error::new(
+                    "a range in a `case` ends at a whole number written out, or at the name of a `const` that is one, as in `case 0x30 to 0x39`",
+                    end,
+                ))
+            }
+        };
+        Ok(Pattern::Range { low, high })
+    }
+
+    /// One pattern, with no range.
+    fn one_pattern(&mut self) -> Result<Pattern, Error> {
         let span = self.span();
         let literal = |kind| Ok(Pattern::Literal(Expr { kind, span }));
 
         let at = At::of(self.span());
         match self.advance() {
-            TokenKind::Ident(name) if name == "_" => Ok(Pattern::Wildcard),
+            TokenKind::Ident(name) if name == "_" => Ok(Pattern::Wildcard(at)),
             TokenKind::Ident(mut name) => {
                 // `case shapes.Circle(r)`: a case of an imported file.
                 while self.check(TokenKind::Dot) && matches!(self.peek_at(1), TokenKind::Ident(_)) {
                     self.advance();
                     name = format!("{name}.{}", self.name("a name")?);
+                    self.written_in_full.insert((span.line, span.col));
                 }
                 if !self.eat(TokenKind::LParen) {
                     return Ok(Pattern::Name(name, at));
@@ -2115,13 +2153,24 @@ fn embedded_expression(source: &str, span: Span, start: usize) -> Result<Expr, E
             token.span,
         ));
     }
-    let mut parser = Parser { tokens, pos: 0, depth: 0, private: Vec::new(), in_test: false, tests: Vec::new() };
+    let mut parser = Parser { tokens, pos: 0, depth: 0, private: Vec::new(), in_test: false, tests: Vec::new(), written_in_full: HashSet::new() };
     let value = parser.expression().map_err(in_string)?;
     parser.skip_newlines();
     if !parser.check(TokenKind::Eof) {
         return parser.unexpected("`}`").map_err(in_string);
     }
     Ok(value)
+}
+
+/// The end of a range written as a name, `LOW` or `proto.LOW`: the
+/// expression that reads it.
+fn named_end(name: &str, span: Span) -> Expr {
+    let mut parts = name.split('.');
+    let mut expr = Expr { kind: ExprKind::Name(parts.next().unwrap_or(name).to_string()), span };
+    for part in parts {
+        expr = Expr { kind: ExprKind::Field { object: Box::new(expr), name: part.to_string(), at: span }, span };
+    }
+    expr
 }
 
 #[cfg(test)]
@@ -3150,6 +3199,23 @@ mod tests {
         assert_eq!(error("match n {\n    case 1, { }\n}"), "expected a pattern after `case`, found `{`");
     }
 
+    /// `case 0x30 to 0x39` (117): both ends a whole number or a name;
+    /// `to` is a word only there.
+    #[test]
+    fn a_range_in_a_case_is_of_whole_numbers() {
+        let program = parse_source("match n {\n    case 0x30 to 0x39 { }\n    case -5 to LIMIT { }\n    case proto.LOW to 9 { }\n    case to { }\n}\n").unwrap();
+        let StmtKind::Match { arms, .. } = &program.statements[0].kind else { panic!("a match") };
+        assert!(matches!(&arms[0].pattern, Pattern::Range { .. }));
+        assert!(matches!(&arms[1].pattern, Pattern::Range { high, .. } if matches!(&high.kind, ExprKind::Name(name) if name == "LIMIT")));
+        assert!(matches!(&arms[2].pattern, Pattern::Range { low, .. } if matches!(&low.kind, ExprKind::Field { name, .. } if name == "LOW")));
+        assert!(matches!(&arms[3].pattern, Pattern::Name(name, _) if name == "to"));
+        assert_eq!(error("match n {\n    case 1.5 to 2.5 { }\n}"), "a range in a `case` is of whole numbers, as in `case 0x30 to 0x39`");
+        assert_eq!(
+            error("match n {\n    case 1 to \"a\" { }\n}"),
+            "a range in a `case` ends at a whole number written out, or at the name of a `const` that is one, as in `case 0x30 to 0x39`"
+        );
+    }
+
     #[test]
     fn a_value_chosen_by_if_says_what_is_wrong_with_it() {
         let ends = "a value chosen by `if` stands alone and ends at its last `}`: to use it in a longer expression, put it in `( )`, as in `(if c { a } else { b }) + 1`";
@@ -3176,3 +3242,4 @@ mod tests {
         assert_eq!(error("let x = 1 if c else 2"), "Zeno writes a value chosen by a test with the test first: `if c { a } else { b }`");
     }
 }
+

@@ -6304,7 +6304,7 @@ impl Emitter<'_> {
             (false, false) => (String::new(), format!("{code}->")),
         };
         match pattern {
-            Pattern::Wildcard => {}
+            Pattern::Wildcard(_) => {}
             Pattern::Name(name, _) => match (self.case_in(name, there), there) {
                 // A bare enum case, such as `Idle`, is compared.
                 (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject && self.lookup(name).is_none() => {
@@ -6324,6 +6324,26 @@ impl Emitter<'_> {
                 let subject = self.coerce(Val::plain(code, kind.clone()), &common, span)?;
                 let literal = self.coerce(literal, &common, span)?;
                 tests.push(self.equal(&common, &subject.code, &literal.code, span)?);
+            }
+            // `case 0x30 to 0x39` (117): a whole number that is there, at
+            // least the first end and at most the second.
+            Pattern::Range { low, high } => {
+                let subject = match kind {
+                    Kind::Optional(inner) => {
+                        tests.push(format!("{code}.present"));
+                        Val::plain(format!("{code}.value"), (**inner).clone())
+                    }
+                    kind => Val::plain(code, kind.clone()),
+                };
+                for (end, op) in [(low, BinaryOp::GtEq), (high, BinaryOp::LtEq)] {
+                    let end = self.expr(end)?;
+                    let Some(common) = joined(&subject.kind, &end.kind) else {
+                        return Err(cannot("a range of a different type from the value", span));
+                    };
+                    let value = self.coerce(subject.clone(), &common, span)?;
+                    let end = self.coerce(end, &common, span)?;
+                    tests.push(self.compare(op, &value, &end, span)?);
+                }
             }
             Pattern::Variant { name, fields, .. } => {
                 let (owner, index) = match (self.case_in(name, there), there) {
@@ -11636,7 +11656,7 @@ fn declared_in(statements: &[Stmt], names: &mut HashSet<String>) {
                 names.insert(name.clone());
             }
             Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| pattern(field, names)),
-            Pattern::Wildcard | Pattern::Literal(_) => {}
+            Pattern::Wildcard(_) | Pattern::Literal(_) | Pattern::Range { .. } => {}
         }
     }
     for statement in statements {
@@ -11734,7 +11754,7 @@ fn declared_in_expr(expr: &Expr, names: &mut HashSet<String>) {
                     names.insert(name.clone());
                 }
                 Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| pattern(field, names)),
-                Pattern::Wildcard | Pattern::Literal(_) => {}
+                Pattern::Wildcard(_) | Pattern::Literal(_) | Pattern::Range { .. } => {}
             }
         }
         declared_in_expr(subject, names);
@@ -21158,6 +21178,18 @@ if volume is not none {
         for (name, source) in programs_of("choice") {
             same_as_interpreter(&format!("choice-{name}"), &source);
             no_collector_as_interpreter(&format!("choice-{name}"), &source);
+        }
+    }
+
+    #[test]
+    fn a_name_in_a_case_means_what_it_names_in_every_build() {
+        // Decision 117: every program of tests/case (a `const` in each
+        // place a `match` stands, ranges, a task function, cases of
+        // another file's enum by their bare names, names written with
+        // their enum), in C and LLVM, `--firmware` and with no collector.
+        for (name, source) in programs_of("case") {
+            same_as_interpreter(&format!("case-{name}"), &source);
+            no_collector_as_interpreter(&format!("case-{name}"), &source);
         }
     }
 

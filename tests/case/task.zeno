@@ -1,0 +1,34 @@
+import tasks
+import time
+
+const ACK = 4
+const LIMIT = 3
+
+enum Mode {
+    Off
+    On
+}
+
+const ON = Mode.On
+
+var seen = 0
+
+task function count() {
+    for i in range(6) {
+        match i {
+            case ACK { print("ack") }
+            case 0 to LIMIT { print(f"low {i}") }
+            case _ { print(f"high {i}") }
+        }
+        let m = if i % 2 == 0 { Mode.On } else { Mode.Off }
+        match m {
+            case ON { print("on") }
+            case Off { print("off") }
+        }
+        wait 1 ms
+    }
+    tasks.stop()
+}
+
+count()
+tasks.run()

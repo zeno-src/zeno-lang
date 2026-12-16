@@ -1,0 +1,3 @@
+# Intel HEX, the text a compiler gives for the bytes of a program: read
+# line by line into the image of the memory it fills.
+package hexfile

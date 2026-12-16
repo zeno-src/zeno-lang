@@ -30046,3 +30046,171 @@ next). `tools/refused.py` finds nothing new.
 - `xs.map(f)`, `filter`, `reduce` over a list of the function's own
   while `f` changes a list of that kind elsewhere: an effect is by kind.
 - A top-of-file `var` changed at the top of the file.
+
+## 117. A name in a `case`
+
+Part AT, planned in `plan-case.md` (2026-12-16), version 0.56.0. A
+trial program for a PMBus supply wrote `case ACK` with `const ACK` and
+found an old silent fault: a `const`'s name in a pattern was a new name
+for the value, and took every value. So was `proto.ACK`, `Fault(LIMIT)`,
+a misspelt case, and a case of another file's enum written alone. And
+`case 300` on a `u8` built, and a case after `case _` built and never
+ran. Ranges of numbers were not in Zeno.
+
+### 117.1 One answer, by a rewrite
+
+Five engines decided on their own what a name in a pattern is, three
+ways: the interpreter by the value the name holds when the program
+runs, C and LLVM by the spelling of the matched enum's cases and their
+own locals, the VM and the fifteen targets by their own scope. They
+agreed only because each ended at "a new name" for a `const`.
+
+The checker's first pass now answers it, by what the name means at its
+place (`scope.get`, never spelling), and notes each place whose answer
+an engine would read otherwise. `Program::with_patterns` writes each so
+before the program is checked again: a `const` becomes
+`Pattern::Literal(Expr::Name)`, a case of another file's enum gets its
+full name (`shapes.Ok`, which no local can hide), and a case of the
+first file's enum that a local hides, written with its enum, becomes
+`Literal(Reply.Busy)`. No engine changed for it: each has a `Literal`
+arm that works the expression out and compares with `==`. A task
+function's steps are made from the function with its patterns written
+so first, and the walks that make them see a pattern's values
+(`ast::visit_with_patterns`), so that a `const` of the function's own
+read in a `case` after a `wait` is the field it is kept in. The second
+check refuses
+loudly any pattern that still names a `const` ("That is a bug in Zeno,
+not in your program"): a place the rewrite missed cannot build.
+
+A `match` stands, and so is rewritten, wherever a statement or a value
+does: a function's and a method's body, a task function, the top of
+the file, a parameter's default, a field's default, a `const`'s value,
+a comprehension, an argument, an item, a choice's brace, another case's
+value or body, and a test. `fresh_block` reaches each; it does not
+reach patterns, so the rewrite walks a `match`'s arms itself, the
+fields of a case and the patterns of a case of several.
+
+modules.rs renames a `const` of a module in a pattern to its full name,
+as it did a case: `case ACK` in `proto.zeno` and `case ACK` after
+`from proto import ACK` are `proto.ACK`. A name written with a dot whose
+first word is a known enum and whose last is none of its cases is
+refused there: `` `Runn` is no case of State ``.
+
+### 117.2 What a pattern takes
+
+A `const` whose type is a whole number of any size, `float`, `f32`, a
+quantity, text, `bool`, or an enum that carries nothing. Any other (a
+list, a dict, a table, an enum that carries values) is refused by name:
+"`XS` is list[int], and a `case` compares a number, a text, a bool or a
+case of an enum that carries nothing". A `const` that holds a case
+(`const FIRST = Mode.Off`, or another `const` that does) counts for
+that case, and one that holds `true` or `false` for that value, when
+every value must be handled. A dotted name is a case or a `const`,
+else refused.
+
+### 117.3 Two meanings
+
+A bare name spelled like a case of the matched enum that means
+something else there (a `const`, a `let`, a `var`, a parameter, a
+loop's or an outer case's name, a function) is refused as two meanings:
+"`Busy` is a case of Reply and the name declared on line 5: write
+`Reply.Busy` for the case, or give the other another name". A name
+written with its enum is the case whatever its last word means (117.1
+writes it so). A bare name that is a case of the matched enum and means
+nothing else is that case, for another file's enum too, by the rewrite;
+`Fault(code)` the same. One thing the rewrite cannot write: a case that
+carries values of the first file's enum, written with its enum, whose
+bare name a local hides (`State.Fault(c)` beside a parameter `Fault`).
+The engines find such a case by its bare name only, so it is refused:
+"`Fault` is a case of State and the name declared on line 5, and a case
+that carries values is found by its own name in a `case`: give the
+other another name".
+
+### 117.4 A range
+
+`low to high`, both ends taken, after a whole number written out (a `-`
+in front taken) or a `const`'s name, dotted or not. `to` is read as a
+word only there; `case to { }` is still a new name. Each end is a whole
+number of the matched type: a `float`, a text, an end the type never
+holds are refused ("a u8 is never 300: a range on it ends at 255 at
+most"), and so is a range backwards ("`9 to 3` holds no number: write
+the smaller end first, `3 to 9`"). A float written before `to` is said
+in words, not as a `{` wanted. A range never counts for every value:
+`0 to 255` on a `u8` still needs `case _`. Each engine tests `!= none`
+when the value may be none, then `>=` and `<=`, as for a value written
+out.
+
+### 117.5 A case that can never be taken
+
+Exactly three: a case after one that takes every value (`_`, a new
+name); a number, a `const` or a range's end the matched type never
+holds; a range backwards. When the case above is a new name, the
+message says what it was taken for: "`NAK` there is a new name for the
+value, not the name declared on line 3: to compare with it, make it a
+`const`", or "did you mean `ACK`?" for a `const` or a case at most two
+letters away. A case of several patterns with a bare name two letters
+from a case says "`Runn` is no case of State". Not refused: `_` after
+every case of an enum, a pattern written twice (111.2), `Fault(code)`
+then `Fault(5)`. One mistake, one message: a case whose own pattern was
+refused is never "the case above".
+
+`_` keeps its place now (`Pattern::Wildcard(At)`), so that a case after
+it is said at its line.
+
+### 117.6 No flag
+
+The meaning of `case ACK` changes with no flag. `const` is the word that
+asks for it, and the old meaning was a fault: the text said "compare".
+A program with no `const` and no case of another file's enum in a
+pattern is the same program (`tools/same.py`, 117.8).
+
+### 117.7 examples/hexfile
+
+An Intel HEX file read line by line into the image of a flash: digits
+by range (`case ZERO to NINE`), the record types 00, 01, 02, 04, 05 by
+`const`, the check sum, a fault in words. Tests in every build, with no
+collector too; `tools/board.py` runs it on lm3s6965evb.
+
+### 117.8 An old fault: a task function's own `const`
+
+A `const` declared inside a task function, and kept across a `wait`,
+was a field of the task that nothing set: `const ACK = 4` then
+`print(ACK)` printed 0, in every engine, since task functions came. The steps now set
+the field where the `const` is written, as they do for a `let`. Found
+by a test of a `const` in a task function's `case`.
+
+### 117.9 How it was tried
+
+The census (the checker over the 1,309 programs of tools/targets.py,
+bench/, every example's tests, tests/, the library and each `zeno`
+block of the pages, each checked with a collector and with none), on
+0.55 and on this head: no program that checked on 0.55 is refused now
+and none checks otherwise; no program had a `const` in a pattern or a
+case that can never be taken (the six such cases found are in page
+fragments that do not check alone); five patterns shadow a name (three
+top-of-file `let`s and a `var` in tools/targets/edge-names and
+edge-copy-object, a local in tests/match/task), each a new name as
+before, none spelled like a case.
+
+The programs of tests/case (a `const` in each place a `match` stands,
+every kind a pattern takes, ranges, a generic function, an inner
+function and a function value, a task function with the program's
+`const`s and with its own, cases of another file's enum by bare names,
+names written with their enum beside a local of the same spelling),
+each in `zeno run`, the VM, C and LLVM, `--firmware` and with no
+collector, which frees all it made; three of them in tools/targets for
+the fifteen targets. The checker's messages one by one, and what stays
+allowed. The flash of a program with `const`s in its cases and of the
+same with the numbers written out, built for lm3s6965evb: the same
+bytes. `tools/same.py` against 0.55: only the four new programs differ
+(0.55 refuses them).
+
+### 117.10 Rows kept
+
+- A test after a pattern (`case n if n > 5`); ranges of text or floats;
+  a range open at an end.
+- A number written out in a case of a `u64` (`case 7` on a `u64` is
+  refused as an `int`, as before; a `u64` `const` is taken).
+- A pattern written twice, and `_` after every case of an enum, stay
+  allowed; a warning, if Zeno ever has warnings.
+

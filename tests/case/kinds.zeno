@@ -1,0 +1,98 @@
+const ON = true
+const OFF = false
+const HELLO = "hello"
+const HALF = 0.5
+const QUARTER: f32 = 0.25
+const STEP = 5 ms
+const BIG: u64 = 18000000000000000000
+const BELOW = -3
+const ACK: u8 = 6
+const NAK: u8 = 21
+
+enum Mode {
+    Off
+    Slow
+    Fast
+}
+
+const FIRST = Mode.Off
+const SECOND = Mode.Slow
+const THIRD = SECOND
+
+function flag(b: bool) -> str {
+    match b {
+        case ON { return "on" }
+        case OFF { return "off" }
+    }
+}
+
+function mode(m: Mode) -> str {
+    return match m {
+        case FIRST { "first" }
+        case THIRD { "second" }
+        case Fast { "fast" }
+    }
+}
+
+function text(t: str) -> str {
+    return match t {
+        case HELLO { "greeting" }
+        case _ { "other" }
+    }
+}
+
+function number(x: float) -> str {
+    return match x {
+        case HALF { "half" }
+        case _ { "other" }
+    }
+}
+
+function small(x: f32) -> str {
+    return match x {
+        case QUARTER { "quarter" }
+        case _ { "other" }
+    }
+}
+
+function wait(t: ms) -> str {
+    return match t {
+        case STEP { "step" }
+        case _ { "other" }
+    }
+}
+
+function big(x: u64) -> str {
+    return match x {
+        case BIG { "big" }
+        case _ { "other" }
+    }
+}
+
+function signed(x: int) -> str {
+    return match x {
+        case BELOW { "below" }
+        case -2 to 2 { "near" }
+        case ACK, NAK { "control" }
+        case _ { "other" }
+    }
+}
+
+function byte(b: u8) -> str {
+    return match b {
+        case ACK, NAK { "control" }
+        case 0x30 to 0x39 { "digit" }
+        case 0x80 to 255 { "high" }
+        case _ { "other" }
+    }
+}
+
+print(flag(true), flag(false))
+print(mode(Mode.Off), mode(Mode.Slow), mode(Mode.Fast))
+print(text("hello"), text("hi"))
+print(number(0.5), number(1.5))
+print(small(f32(0.25)), small(f32(1)))
+print(wait(5 ms), wait(6 ms))
+print(big(18000000000000000000), big(7), big(10))
+print(signed(-3), signed(-2), signed(2), signed(6), signed(21), signed(3))
+print(byte(6), byte(21), byte(0x35), byte(0x80), byte(255), byte(0x7F))

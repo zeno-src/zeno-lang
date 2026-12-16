@@ -1622,6 +1622,33 @@ def base64_check(scratch):
     return None
 
 
+HEXFILE = targets.REPO / "examples" / "hexfile"
+# What examples/hexfile prints: the same as `zeno run` prints. Each record
+# type is compared with a `const`, and each digit found by its range (117).
+HEXFILE_SAID = """7 lines, 56 bytes from 08000000 to 08000037
+start at 08000009, ended: true
+the image adds up to E234
+a record starts with `:`
+byte 12 of the line is no hex digit
+the check sum is wrong: it should be E8
+there is no record of type 0A
+the line is not as long as its count says
+address 00000000 is outside the image
+"""
+
+
+def hexfile_check(scratch):
+    """examples/hexfile on lm3s6965evb: None, or what is wrong."""
+    program = targets.Program("examples/hexfile", HEXFILE, "main.zeno")
+    binary, said = built(program, scratch / "hexfile", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    status, printed, errors = on_board(binary, program)
+    if status != 0 or printed != HEXFILE_SAID:
+        return f"it ended with {status} and printed\n{printed}{errors}--- and not\n{HEXFILE_SAID}"
+    return None
+
+
 PANEL = targets.REPO / "examples" / "panel"
 # QEMU's five buttons of the board, by the keys it takes for them.
 PANEL_KEYS = {"up": "up", "down": "down", "left": "left", "right": "right", "select": "ctrl"}
@@ -3127,6 +3154,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED Base64 of examples/base64\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/hexfile"):
+        why = hexfile_check(scratch)
+        if why is None:
+            print("lm3s6965evb, Intel HEX: examples/hexfile reads a file line by line into the image of a flash, "
+                  "and prints what `zeno run` prints")
+        else:
+            failed_any = True
+            print("\n  FAILED Intel HEX of examples/hexfile\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
         why = screen_check(scratch)
         if why is None:

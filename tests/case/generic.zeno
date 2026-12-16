@@ -1,0 +1,33 @@
+const ACK = 6
+enum Mode {
+    Off
+    On
+}
+const ON = Mode.On
+
+function first[T](xs: list[T], n: int) -> str {
+    return match n {
+        case ACK { f"ack {len(xs)}" }
+        case 0 to 3 { "low" }
+        case _ { "other" }
+    }
+}
+
+function outer(n: int) -> str {
+    function inner(m: Mode) -> str {
+        return match m {
+            case ON { "on" }
+            case _ { "off" }
+        }
+    }
+    let f = function(k: int) -> str {
+        return match k {
+            case ACK { "lambda ack" }
+            case _ { "lambda other" }
+        }
+    }
+    return inner(Mode.On) + " " + f(n)
+}
+
+print(first([1, 2], 6), first(["a"], 2), first([1.5], 9))
+print(outer(6), outer(1))

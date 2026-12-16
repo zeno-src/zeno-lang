@@ -1,0 +1,18 @@
+import tasks
+
+task function count() {
+    const ACK = 4
+    const HIGH = 5
+    for i in range(7) {
+        match i {
+            case ACK { print("ack") }
+            case 0 to HIGH { print(f"low {i + ACK}") }
+            case _ { print(f"high {i}") }
+        }
+        wait 1 ms
+    }
+    tasks.stop()
+}
+
+count()
+tasks.run()

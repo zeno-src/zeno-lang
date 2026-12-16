@@ -1,0 +1,76 @@
+from shapes import Reply, Event, LIMIT
+import shapes
+
+function word(r: Reply) -> str {
+    match r {
+        case Ok { return "ok" }
+        case Busy { return "busy" }
+        case Lost { return "lost" }
+    }
+}
+
+function full(r: Reply) -> str {
+    match r {
+        case shapes.Reply.Ok { return "ok" }
+        case Reply.Busy { return "busy" }
+        case shapes.Lost { return "lost" }
+    }
+}
+
+function event(e: Event) -> str {
+    match e {
+        case Tick { return "tick" }
+        case Fault(5) { return "five" }
+        case Fault(LIMIT) { return "limit" }
+        case Fault(code) { return f"fault {code}" }
+    }
+}
+
+function limit(n: u8) -> str {
+    match n {
+        case shapes.LIMIT { return "limit" }
+        case 0 to LIMIT { return "below" }
+        case _ { return "above" }
+    }
+}
+
+function maybe(r: Reply or none) -> str {
+    match r {
+        case none { return "none" }
+        case Busy { return "busy" }
+        case _ { return "other" }
+    }
+}
+
+print(word(Reply.Ok), word(Reply.Busy), word(Reply.Lost))
+print(full(Reply.Ok), full(Reply.Busy), full(Reply.Lost))
+print(event(Event.Tick), event(Event.Fault(5)), event(Event.Fault(9)), event(Event.Fault(6)))
+print(limit(9), limit(3), limit(10))
+print(maybe(none), maybe(Reply.Busy), maybe(Reply.Lost))
+print(shapes.kind(0x06), shapes.kind(0x15), shapes.kind(0x33), shapes.kind(0x41))
+==> shapes.zeno
+enum Reply {
+    Ok
+    Busy
+    Lost
+}
+
+enum Event {
+    Tick
+    Fault(int)
+}
+
+const LIMIT: u8 = 9
+const ACK: u8 = 0x06
+const NAK: u8 = 0x15
+const ZERO: u8 = 0x30
+const NINE: u8 = 0x39
+
+function kind(b: u8) -> str {
+    return match b {
+        case ACK { "ack" }
+        case NAK { "nak" }
+        case ZERO to NINE { "digit" }
+        case _ { "other" }
+    }
+}

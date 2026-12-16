@@ -1,0 +1,25 @@
+enum Reply {
+    Ok
+    Busy
+    Lost
+}
+
+enum Event {
+    Tick
+    Fault(int)
+}
+
+const LIMIT: u8 = 9
+const ACK: u8 = 0x06
+const NAK: u8 = 0x15
+const ZERO: u8 = 0x30
+const NINE: u8 = 0x39
+
+function kind(b: u8) -> str {
+    return match b {
+        case ACK { "ack" }
+        case NAK { "nak" }
+        case ZERO to NINE { "digit" }
+        case _ { "other" }
+    }
+}

@@ -280,11 +280,13 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
                 }
             }
         });
-        crate::ast::visit(statements, &mut |node| match node {
+        crate::ast::visit_with_patterns(statements, &mut |node| match node {
             crate::ast::Node::Stmt(statement) => {
                 let span = statement.span;
                 match &mut statement.kind {
-                    StmtKind::Let { name, value, .. } if kept.contains(name.as_str()) => {
+                    // A `const` of the function's own is a field set
+                    // where it is written, as a `let` is (117.8).
+                    StmtKind::Let { name, value, .. } | StmtKind::Const { name, value, .. } if kept.contains(name.as_str()) => {
                         let target = if fields_of(name) { field(name, span) } else { self::name(name, span) };
                         let value = std::mem::replace(value, Expr { kind: ExprKind::None, span });
                         statement.kind = StmtKind::Assign { target, op: None, value };
@@ -899,7 +901,7 @@ fn binds(pattern: &Pattern, out: &mut Vec<String>) {
     match pattern {
         Pattern::Name(name, _) => out.push(name.clone()),
         Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| binds(field, out)),
-        Pattern::Wildcard | Pattern::Literal(_) => {}
+        Pattern::Wildcard(_) | Pattern::Literal(_) | Pattern::Range { .. } => {}
     }
 }
 
@@ -915,7 +917,7 @@ enum Seen {
 /// Shows `seen` every name the statements declare and use. A function
 /// written inside them is looked into apart: what it names is `Inside`.
 fn look(statements: &mut Block, seen: &mut dyn FnMut(Seen)) {
-    crate::ast::visit(statements, &mut |node| match node {
+    crate::ast::visit_with_patterns(statements, &mut |node| match node {
         crate::ast::Node::Stmt(statement) => {
             let span = statement.span;
             match &mut statement.kind {
@@ -1028,7 +1030,7 @@ fn original(name: &str, renamed: &HashMap<((usize, usize), String), String>) -> 
 /// it, given the declaration's name of its own.
 fn rename(body: &mut Block, renamed: &HashMap<((usize, usize), String), String>, means: &HashMap<((usize, usize), String), (usize, usize)>) {
     let new = |at: Span, name: &str| renamed.get(&((at.line, at.col), name.to_string())).cloned();
-    crate::ast::visit(body, &mut |node| match node {
+    crate::ast::visit_with_patterns(body, &mut |node| match node {
         crate::ast::Node::Stmt(statement) => {
             let span = statement.span;
             match &mut statement.kind {
@@ -1067,7 +1069,7 @@ fn rename(body: &mut Block, renamed: &HashMap<((usize, usize), String), String>,
                             Pattern::Variant { fields, .. } | Pattern::Several(fields) => {
                                 fields.iter_mut().for_each(|field| pattern(field, span, new))
                             }
-                            Pattern::Wildcard | Pattern::Literal(_) => {}
+                            Pattern::Wildcard(_) | Pattern::Literal(_) | Pattern::Range { .. } => {}
                         }
                     }
                     arms.iter_mut().for_each(|arm| pattern(&mut arm.pattern, span, &new));
@@ -1111,7 +1113,7 @@ fn rename(body: &mut Block, renamed: &HashMap<((usize, usize), String), String>,
                             Pattern::Variant { fields, .. } | Pattern::Several(fields) => {
                                 fields.iter_mut().for_each(|field| pattern(field, span, new))
                             }
-                            Pattern::Wildcard | Pattern::Literal(_) => {}
+                            Pattern::Wildcard(_) | Pattern::Literal(_) | Pattern::Range { .. } => {}
                         }
                     }
                     arms.iter_mut().for_each(|arm| pattern(&mut arm.pattern, span, &new));

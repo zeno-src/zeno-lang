@@ -1219,11 +1219,22 @@ impl Lowerer {
     /// it gives a value to when it matches added to `bindings`.
     fn pattern(&mut self, pattern: &Pattern, value: Expr, bindings: &mut Vec<(VarId, Expr)>, at: usize) -> Result<Cond> {
         Ok(match pattern {
-            Pattern::Wildcard => Cond::True,
+            Pattern::Wildcard(_) => Cond::True,
             Pattern::Literal(literal) => {
                 let mut pre = Vec::new();
                 let literal = self.expr(literal, &mut pre)?;
                 Cond::Test { name: "eq", args: vec![value, literal], line: at }
+            }
+            // `case 0x30 to 0x39` (117): a value that is there, at least
+            // the first end and at most the second.
+            Pattern::Range { low, high } => {
+                let mut pre = Vec::new();
+                let low = self.expr(low, &mut pre)?;
+                let high = self.expr(high, &mut pre)?;
+                let there = Cond::Test { name: "ne", args: vec![self.copy(&value), Expr::None], line: at };
+                let above = Cond::Test { name: "ge", args: vec![self.copy(&value), low], line: at };
+                let below = Cond::Test { name: "le", args: vec![value, high], line: at };
+                Cond::And(Box::new(Cond::And(Box::new(there), Box::new(above))), Box::new(below))
             }
             Pattern::Name(name, _) => {
                 // A name that is a case with no values is compared; any

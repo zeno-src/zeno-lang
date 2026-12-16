@@ -1064,10 +1064,22 @@ impl Interpreter {
         span: Span,
     ) -> Result<bool, Control> {
         match pattern {
-            Pattern::Wildcard => Ok(true),
+            Pattern::Wildcard(_) => Ok(true),
             Pattern::Literal(literal) => {
                 let literal = self.eval(literal, scope)?;
                 Ok(equal(&literal, value))
+            }
+            // `case 0x30 to 0x39`: both ends taken (117). `none` is in no
+            // range.
+            Pattern::Range { low, high } => {
+                if matches!(value, Value::None) {
+                    return Ok(false);
+                }
+                let low = self.eval(low, scope)?;
+                let high = self.eval(high, scope)?;
+                let above = crate::ops::binary(BinaryOp::GtEq, value.clone(), low, span)?;
+                let below = crate::ops::binary(BinaryOp::LtEq, value.clone(), high, span)?;
+                Ok(matches!(above, Value::Bool(true)) && matches!(below, Value::Bool(true)))
             }
             Pattern::Name(name, _) => {
                 // A name that is already a bare enum case, like `Idle`, is

@@ -38,6 +38,29 @@ impl At {
     pub fn span(self) -> Option<Span> {
         (self.line != 0).then(|| Span { line: self.line as usize, col: self.col as usize })
     }
+
+    /// The line and column, as `Program::written_in_full` and
+    /// `Types::patterns` keep them.
+    pub fn key(self) -> (usize, usize) {
+        (self.line as usize, self.col as usize)
+    }
+}
+
+/// What the checker found a name in a pattern to mean where an engine,
+/// which asks on its own, would read it otherwise (decision 117).
+/// `Program::with_patterns` writes each so before the program is checked
+/// again, and every engine then reads what the checker read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternMade {
+    /// A `const`: compared with, as a value written out is.
+    Const(String),
+    /// A case of an enum of another file, by its full name (`shapes.Ok`),
+    /// which no other name can have.
+    Case(String),
+    /// A case of an enum of the program's first file that a name of its
+    /// spelling hides there (`case State.Idle` with a parameter `Idle`):
+    /// compared with `State.Idle`.
+    CaseValue(String, String),
 }
 
 impl PartialEq for At {
@@ -86,6 +109,12 @@ pub struct Program {
     /// What a line `memory owned` or `memory collector` at the top of the
     /// file says, if it has one (decision 22.9).
     pub memory: Option<Memory>,
+    /// Where a name in a pattern was written with its enum or its module
+    /// in front (`State.Idle`, `proto.ACK`), by line and column: it is the
+    /// case or the `const` it names, whatever its last word means there
+    /// (decision 117). `modules.rs` writes the case's own name in its
+    /// place, so this is how the checker still knows.
+    pub written_in_full: HashSet<(usize, usize)>,
 }
 
 /// How a file asks for its memory to be freed: `memory owned` or `memory
@@ -1089,6 +1118,59 @@ impl Program {
         self
     }
 
+    /// Each name in a pattern that the checker found to be a `const`, or
+    /// a case an engine would not find by its name there, written as what
+    /// it is (decision 117): every `match`, a statement or a value,
+    /// wherever it stands.
+    pub fn with_patterns(mut self, made: &HashMap<(usize, usize), PatternMade>) -> Program {
+        remake_patterns(&mut self.statements, made);
+        self
+    }
+}
+
+/// Writes each pattern as the checker found it to mean (117), in these
+/// statements: a program's, or the steps made of a task function, which
+/// the checker made from the function as written.
+pub fn remake_patterns(statements: &mut Vec<Stmt>, made: &HashMap<(usize, usize), PatternMade>) {
+    {
+        if made.is_empty() {
+            return;
+        }
+        fn remake(pattern: &mut Pattern, made: &HashMap<(usize, usize), PatternMade>) {
+            match pattern {
+                Pattern::Name(name, at) => match made.get(&at.key()) {
+                    Some(PatternMade::Const(constant)) => {
+                        let span = at.span().unwrap_or(Span { line: 0, col: 0 });
+                        *pattern = Pattern::Literal(Expr { kind: ExprKind::Name(constant.clone()), span });
+                    }
+                    Some(PatternMade::Case(full)) => *name = full.clone(),
+                    Some(PatternMade::CaseValue(owner, case)) => {
+                        let span = at.span().unwrap_or(Span { line: 0, col: 0 });
+                        let object = Box::new(Expr { kind: ExprKind::Name(owner.clone()), span });
+                        *pattern = Pattern::Literal(Expr { kind: ExprKind::Field { object, name: case.clone(), at: span }, span });
+                    }
+                    None => {}
+                },
+                Pattern::Variant { name, fields, at } => {
+                    if let Some(PatternMade::Case(full)) = made.get(&at.key()) {
+                        *name = full.clone();
+                    }
+                    fields.iter_mut().for_each(|field| remake(field, made));
+                }
+                Pattern::Several(patterns) => patterns.iter_mut().for_each(|pattern| remake(pattern, made)),
+                Pattern::Wildcard(_) | Pattern::Literal(_) | Pattern::Range { .. } => {}
+            }
+        }
+        let mut visit = |node: Node| match node {
+            Node::Stmt(Stmt { kind: StmtKind::Match { arms, .. }, .. }) => arms.iter_mut().for_each(|arm| remake(&mut arm.pattern, made)),
+            Node::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) => arms.iter_mut().for_each(|arm| remake(&mut arm.pattern, made)),
+            _ => {}
+        };
+        fresh_block(statements, &mut visit);
+    }
+}
+
+impl Program {
     pub fn with_cases(mut self, cases: &HashMap<(usize, usize), String>, enums: &HashSet<(usize, usize)>) -> Program {
         if cases.is_empty() {
             return self;
@@ -1752,6 +1834,34 @@ pub const READERS_LINE: usize = 900_000;
 /// (decision 110).
 pub const COPIES_LINE: usize = 950_000;
 
+thread_local! {
+    /// Set while `visit_with_patterns` walks: the walk shows the values a
+    /// pattern compares with too (117).
+    static PATTERNS_TOO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `visit`, and the values that patterns compare with as well: a `const`
+/// a pattern names (`case ACK`, written `Literal(ACK)` by the checker),
+/// a range's ends. For a stage that renames what a name means, as a
+/// task function's steps do (117).
+pub fn visit_with_patterns(block: &mut Block, visit: &mut dyn FnMut(Node)) {
+    let before = PATTERNS_TOO.with(|too| too.replace(true));
+    fresh_block(block, visit);
+    PATTERNS_TOO.with(|too| too.set(before));
+}
+
+fn pattern_exprs(pattern: &mut Pattern, visit: &mut dyn FnMut(Node)) {
+    match pattern {
+        Pattern::Literal(value) => fresh_expr(value, visit),
+        Pattern::Range { low, high } => {
+            fresh_expr(low, visit);
+            fresh_expr(high, visit);
+        }
+        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter_mut().for_each(|field| pattern_exprs(field, visit)),
+        Pattern::Wildcard(_) | Pattern::Name(..) => {}
+    }
+}
+
 fn fresh_block(block: &mut Block, visit: &mut dyn FnMut(Node)) {
     visit(Node::Block(block));
     for statement in block {
@@ -1793,6 +1903,9 @@ fn fresh_block(block: &mut Block, visit: &mut dyn FnMut(Node)) {
             }
             StmtKind::Match { subject, arms } => {
                 fresh_expr(subject, visit);
+                if PATTERNS_TOO.with(|too| too.get()) {
+                    arms.iter_mut().for_each(|arm| pattern_exprs(&mut arm.pattern, visit));
+                }
                 arms.iter_mut().for_each(|arm| fresh_block(&mut arm.body, visit));
             }
             StmtKind::Try { body, handlers } => {
@@ -1842,6 +1955,9 @@ fn fresh_expr(expr: &mut Expr, visit: &mut dyn FnMut(Node)) {
         }
         ExprKind::Match { subject, arms } => {
             fresh_expr(subject, visit);
+            if PATTERNS_TOO.with(|too| too.get()) {
+                arms.iter_mut().for_each(|arm| pattern_exprs(&mut arm.pattern, visit));
+            }
             arms.iter_mut().for_each(|arm| fresh_expr(&mut arm.value, visit));
         }
         ExprKind::Binary { left, right, .. } => {
@@ -1922,8 +2038,8 @@ pub struct ValueArm {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pattern {
-    /// `_` matches anything.
-    Wildcard,
+    /// `_` matches anything. Where it is written, for a message.
+    Wildcard(At),
     /// A bare name. Whether it is an enum case (`Idle`) or a new variable
     /// that captures the value is decided later, when names are resolved.
     Name(String, At),
@@ -1934,6 +2050,10 @@ pub enum Pattern {
     /// `case Idle, Fault(_)`, `case 1, 2, 3`: taken when any one is
     /// (decision 111). Only after `case`, and it gives no names.
     Several(Vec<Pattern>),
+    /// `case 0x30 to 0x39`: a whole number from `low` to `high`, both
+    /// taken (decision 117). Each end is a number written out, with `-`
+    /// or not, or the name of a `const`.
+    Range { low: Expr, high: Expr },
 }
 
 /// One `except Error as name { body }` after a try.

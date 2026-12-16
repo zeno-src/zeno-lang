@@ -1,0 +1,36 @@
+enum E {
+    A
+    B
+    Fault(int)
+}
+enum State {
+    Idle
+    Busy
+}
+function g(e: E) -> str {
+    let A = 3
+    match e {
+        case E.A { return f"a {A}" }
+        case E.Fault(c) { return f"f {c}" }
+        case _ { return "other" }
+    }
+}
+function h(s: State, Idle: int) -> str {
+    match s {
+        case State.Idle { return f"idle {Idle}" }
+        case State.Busy { return "busy" }
+    }
+}
+function k(s: State) -> str {
+    let x = 3
+    return match s {
+        case State.Idle { "idle" }
+        case _ { "busy" }
+    }
+}
+print(g(E.A))
+print(g(E.B))
+print(g(E.Fault(4)))
+print(h(State.Idle, 7))
+print(h(State.Busy, 7))
+print(k(State.Busy))

@@ -341,6 +341,10 @@ pub struct Types {
     /// holds it: the C and LLVM builds write the number wherever the name
     /// is used, and make no variable for it (decision 104.1).
     pub named_numbers: HashMap<(usize, usize, usize), crate::value::Value>,
+    /// Each name in a pattern written again before the second check, by
+    /// its line and column: a `const`, or a case an engine would not find
+    /// by its name there (decision 117).
+    pub patterns: HashMap<(usize, usize), crate::ast::PatternMade>,
     /// Each `math.sqrt(x)` of an f32 `x`, by the file, line and column of
     /// the call; and of those, the ones that are all of an `f32( )`. Such
     /// a root is the f32 root rounded once, so the C and LLVM builds take
@@ -1122,11 +1126,15 @@ pub fn check_with_types(program: &Program, strict: bool) -> (Vec<Error>, Types) 
 /// statement is checked once.
 pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     let (errors, types) = check_by(&program, rules);
+    // Every check after this one meets the names of patterns written
+    // again (117): a `const` there that is still a name was not reached.
+    let _made = PatternsMade::begin();
     // A task function is made into steps first, and the program checked
     // again, so that what follows works on what the steps hold
     // (decision 71.3).
     let (program, errors, types) = match errors.is_empty()
-        && (!types.steps.is_empty()
+        && (!types.patterns.is_empty()
+            || !types.steps.is_empty()
             || !types.packed.is_empty()
             || !types.times.is_empty()
             || !types.extends.is_empty()
@@ -1141,7 +1149,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     {
         true => {
             let program =
-                program.with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
+                program.with_patterns(&types.patterns).with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
                     .with_packed_at(types.packed_at)
                     .with_copies(types.copies)
                     .with_object_copies(types.object_copies, types.copy_pieces, types.copy_names)
@@ -1199,6 +1207,25 @@ thread_local! {
     /// `Types::asked_raises` of the check before the rewrite, for the
     /// check after it.
     static ASKED_RAISES: RefCell<HashSet<(usize, usize)>> = RefCell::new(HashSet::new());
+    /// True while `checked` checks a program whose patterns were written
+    /// again (117).
+    static PATTERNS_MADE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks the checks of `checked` after its first, until it returns.
+struct PatternsMade;
+
+impl PatternsMade {
+    fn begin() -> PatternsMade {
+        PATTERNS_MADE.with(|made| made.set(true));
+        PatternsMade
+    }
+}
+
+impl Drop for PatternsMade {
+    fn drop(&mut self) {
+        PATTERNS_MADE.with(|made| made.set(false));
+    }
 }
 
 /// `check_with_types`, by the rules given.
@@ -1250,6 +1277,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.bench_part = bench_part;
         checker.memory_part = memory_part;
         checker.library_files = library_files.clone();
+        checker.written_in_full = program.written_in_full.clone();
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
         checker.bench_serial = bench_serial;
@@ -1305,6 +1333,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.bench_part = bench_part;
         checker.memory_part = memory_part;
         checker.library_files = library_files.clone();
+        checker.written_in_full = program.written_in_full.clone();
         checker.bench_bus = bench_bus;
         checker.bench_spi = bench_spi;
         checker.bench_serial = bench_serial;
@@ -3647,6 +3676,11 @@ struct Checker {
     /// The variables that were declared with `const`, by `Variable::id`.
     /// Another `const` may be written from them.
     consts: std::collections::HashSet<usize>,
+    /// The case of a plain enum each `const` holds, if it holds one
+    /// (`const BEST = Reply.Ok`): a `case BEST` counts for it (117.5).
+    const_cases: HashMap<usize, usize>,
+    /// `Program::written_in_full`.
+    written_in_full: HashSet<(usize, usize)>,
     /// The value of each `const` that is a number the compiler knows,
     /// by its variable's number: an item of a table may name one (83.2).
     const_numbers: HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
@@ -3878,6 +3912,8 @@ impl Checker {
             worked_out: Vec::new(),
             touched: Vec::new(),
             consts: std::collections::HashSet::new(),
+            const_cases: HashMap::new(),
+            written_in_full: HashSet::new(),
             const_numbers: HashMap::new(),
             let_numbers: HashMap::new(),
             typed_numbers: HashSet::new(),
@@ -6536,6 +6572,11 @@ impl Checker {
                                 Err(_) => {}
                             }
                         }
+                        Ty::EnumValue(info) => {
+                            if let Some(index) = self.case_held(value, &info, env) {
+                                self.const_cases.insert(variable.id, index);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -8226,7 +8267,22 @@ impl Checker {
         // every `case none` left, and no case that carries on changed that.
         let mut known_after = true;
 
+        // The case that took every value, once one has: where it is
+        // written, and the name it gave, if it gave one (117).
+        let mut taken_by: Option<(Option<Span>, Option<String>)> = None;
         for (index, pattern) in patterns.iter().copied().enumerate() {
+            if let Some((first, name)) = &taken_by {
+                let place = pattern_place(pattern).unwrap_or(span);
+                let what = match first {
+                    Some(first) => format!("the case on line {}", first.line_in_file()),
+                    None => "a case above it".to_string(),
+                };
+                let mut message = format!("this case can never be taken: {what} takes every value first");
+                if let Some(name) = name {
+                    message += &self.new_name_hint(name, env, &subject_type);
+                }
+                self.error(message, place);
+            }
             let scope = Scope::child(env);
             if let (true, Some((name, inner))) = (none_gone, &variable) {
                 scope.narrow(name, inner.clone());
@@ -8242,7 +8298,15 @@ impl Checker {
                 _ => None,
             };
             let against = if named.is_some() { &subject_type } else { &remaining };
+            let mistakes = self.errors.len();
             let covers = self.pattern(pattern, against, look, &mut looks, &scope, span);
+            if matches!(covers, Covers::Everything) && taken_by.is_none() && self.errors.len() == mistakes {
+                let name = match pattern {
+                    Pattern::Name(name, _) => Some(name.clone()),
+                    _ => None,
+                };
+                taken_by = Some((pattern_place(pattern), name));
+            }
             take_covers(covers, &mut catch_all, &mut covered, &mut bools);
             if let Some(Variable { ty: Ty::Optional(inner), .. }) = named.and_then(|name| scope.get_here(name)) {
                 scope.narrow(named.expect("a name"), *inner);
@@ -8368,23 +8432,94 @@ impl Checker {
     /// it. `looks` is set if the pattern gave such a name.
     fn pattern(&mut self, pattern: &Pattern, subject: &Ty, look: bool, looks: &mut bool, scope: &Env, span: Span) -> Covers {
         match pattern {
-            Pattern::Wildcard => Covers::Everything,
+            Pattern::Wildcard(_) => Covers::Everything,
             Pattern::Literal(literal) => {
                 let ty = self.expr(literal, scope);
                 if !fits(&ty, subject) && !fits(subject, &ty) {
                     self.error(format!("this case is {ty}, which can never match {subject}"), span);
+                    return Covers::Some;
                 }
-                // `case true` and `case false` are every value of a `bool`
-                // between them (111).
-                match literal.kind {
-                    ExprKind::Bool(value) => Covers::Bool(value),
+                // A number the matched type never holds (117).
+                if let Ok(value) = self.work_out(literal, scope) {
+                    self.never_holds(&value, None, subject, literal.span, false);
+                }
+                match &literal.kind {
+                    // `case true` and `case false` are every value of a
+                    // `bool` between them (111).
+                    ExprKind::Bool(value) => Covers::Bool(*value),
+                    // A `const` made a comparison (117), and a case of an
+                    // enum that a name of its spelling hides here.
+                    ExprKind::Name(name) => match scope.get(name) {
+                        Some(variable) if self.consts.contains(&variable.id) => self.constant_covers(&variable, subject),
+                        _ => Covers::Some,
+                    },
+                    ExprKind::Field { name: case, .. } => match matched_enum(subject) {
+                        Some(info) if matches!(&ty, Ty::EnumValue(of) if Rc::ptr_eq(of, &info)) => {
+                            case_index(&info, case).map_or(Covers::Some, Covers::Case)
+                        }
+                        _ => Covers::Some,
+                    },
                     _ => Covers::Some,
                 }
+            }
+            // `case 0x30 to 0x39` (117): whole numbers, each end held to
+            // the matched type as a number written out is.
+            Pattern::Range { low, high } => {
+                let mut ends = Vec::new();
+                for end in [low, high] {
+                    let ty = self.expr(end, scope);
+                    if !matches!(ty, Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Invalid | Ty::Dynamic) {
+                        self.error(format!("a range in a `case` is of whole numbers, and this end is {ty}"), end.span);
+                        return Covers::Some;
+                    }
+                    if !fits(&ty, subject) && !fits(subject, &ty) {
+                        self.error(format!("this case is {ty}, which can never match {subject}"), end.span);
+                        return Covers::Some;
+                    }
+                    let value = self.work_out(end, scope).ok();
+                    if let Some(value) = &value {
+                        let constant = match &end.kind {
+                            ExprKind::Name(name) => Some(name.as_str()),
+                            _ => None,
+                        };
+                        self.never_holds(value, constant, subject, end.span, true);
+                    }
+                    ends.push(value.and_then(|value| whole(&value)));
+                }
+                if let [Some(first), Some(last)] = ends[..] {
+                    if first > last {
+                        self.error(
+                            format!("`{first} to {last}` holds no number: write the smaller end first, `{last} to {first}`"),
+                            low.span,
+                        );
+                    }
+                }
+                Covers::Some
             }
             // `case Idle, Fault(_)`: taken when any one is, and so gives
             // no names: which pattern gave them would not be known (111).
             Pattern::Several(patterns) => {
-                if let Some((name, place)) = patterns.iter().find_map(|pattern| named_in(pattern, scope)) {
+                let info = matched_enum(subject);
+                let (in_full, consts) = (self.written_in_full.clone(), self.consts.clone());
+                let gives = |name: &str, at: &At| -> bool {
+                    !in_full.contains(&at.key())
+                        && scope.get(name).is_none_or(|variable| variable.case.is_none() && !consts.contains(&variable.id))
+                        && !info.as_ref().is_some_and(|info| info.origin.is_none() && case_index(info, name).is_some())
+                };
+                if let Some((name, place)) = patterns.iter().find_map(|pattern| named_in(pattern, &gives)) {
+                    // A bare name close to a case's is a case misspelt.
+                    let top = patterns.iter().any(|pattern| matches!(pattern, Pattern::Name(one, _) if *one == name));
+                    let misspelt = info.as_ref().is_some_and(|info| {
+                        info.cases.borrow().iter().any(|case| {
+                            let last = case.name.rsplit('.').next().unwrap_or(&case.name);
+                            name.chars().count() > 2 && crate::command_line::distance(&name, last) <= 2
+                        })
+                    });
+                    if let (Some(info), true, true) = (&info, top, misspelt) {
+                        let enum_name = info.name.rsplit('.').next().unwrap_or(&info.name).to_string();
+                        self.error(format!("`{name}` is no case of {enum_name}"), place.unwrap_or(span));
+                        return Covers::Everything;
+                    }
                     self.error(
                         format!(
                             "a case of several patterns gives no names, since which of them was taken is not known: \
@@ -8396,7 +8531,7 @@ impl Checker {
                     // and the case counts as every value, so that no case
                     // is said to be left out for it.
                     let mut names = Vec::new();
-                    patterns.iter().for_each(|pattern| all_named(pattern, scope, &mut names));
+                    patterns.iter().for_each(|pattern| all_named(pattern, &gives, &mut names));
                     for name in names {
                         scope.declare(&name, Ty::Invalid, false);
                     }
@@ -8405,16 +8540,23 @@ impl Checker {
                 Covers::Several(patterns.iter().map(|pattern| self.pattern(pattern, subject, look, looks, scope, span)).collect())
             }
             Pattern::Name(name, at) => {
-                // A bare enum case is compared; any other name takes the value.
-                // A case of a generic enum is one of the copy matched.
+                // What the name means here (117): a case of the matched
+                // enum, a case of another enum, a `const`, or else a new
+                // name for the value. A case of a generic enum is one of
+                // the copy matched.
                 let place = at.span().unwrap_or(span);
-                let case = scope.get(name).filter(|variable| variable.case.is_some());
+                let found = scope.get(name);
+                let case = found.clone().filter(|variable| variable.case.is_some());
                 if let Some(variable) = case.filter(|variable| matches!(variable.ty, Ty::GenericCase(..) | Ty::EnumValue(_))) {
                     self.used(name, &variable, place);
                 }
                 if let Some(Variable { ty: Ty::GenericCase(generic, index), case: Some(_), .. }) = scope.get(name) {
                     self.copy_matched(&generic, name, subject, span);
                     return Covers::Case(index);
+                }
+                let in_full = self.written_in_full.contains(&at.key());
+                if let Some(covers) = self.case_spelled(name, in_full, found.as_ref(), subject, at, place) {
+                    return covers;
                 }
                 if let Some(Variable { ty: Ty::EnumValue(info), case: Some(index), .. }) = scope.get(name) {
                     if !fits(&Ty::EnumValue(info.clone()), subject) {
@@ -8424,6 +8566,16 @@ impl Checker {
                         );
                     }
                     return Covers::Case(index);
+                }
+                if let Some(variable) = found.filter(|variable| self.consts.contains(&variable.id)) {
+                    return self.constant_pattern(name, &variable, subject, at, place);
+                }
+                if in_full {
+                    self.error(
+                        format!("`{name}` is neither a case of an enum nor a `const`, and a name written with a dot in a `case` is one of them"),
+                        place,
+                    );
+                    return Covers::Some;
                 }
                 self.task_declares(name, subject, place);
                 if look {
@@ -8442,9 +8594,11 @@ impl Checker {
                 if let (Some(variable), Some(place)) = (scope.get(name), at.span()) {
                     self.used(name, &variable, place);
                 }
-                let (info, index) = match scope.get(name) {
-                    Some(Variable { ty: Ty::CaseConstructor(info, index), .. }) => (info, index),
-                    Some(Variable { ty: Ty::GenericCase(generic, index), case: None, .. }) => {
+                let spelled = self.variant_spelled(name, at, subject, scope, at.span().unwrap_or(span));
+                let (info, index) = match (spelled, scope.get(name)) {
+                    (Some(found), _) => found,
+                    (None, Some(Variable { ty: Ty::CaseConstructor(info, index), .. })) => (info, index),
+                    (None, Some(Variable { ty: Ty::GenericCase(generic, index), case: None, .. })) => {
                         match self.copy_matched(&generic, name, subject, span) {
                             Some(info) => (info, index),
                             // Matched against something that is not a
@@ -8502,6 +8656,244 @@ impl Checker {
                 }
             }
         }
+    }
+
+    /// A name in a pattern spelled like a case of the matched enum (117):
+    /// that case, if it means nothing else here or is written with its
+    /// enum in front; refused if it means something else. `None` if the
+    /// matched value is no enum with a case of that spelling.
+    fn case_spelled(&mut self, name: &str, in_full: bool, found: Option<&Variable>, subject: &Ty, at: &At, place: Span) -> Option<Covers> {
+        let info = matched_enum(subject).filter(|info| info.origin.is_none())?;
+        let last = name.rsplit('.').next().unwrap_or(name);
+        let index = case_index(&info, last)?;
+        if matches!(found, Some(Variable { ty: Ty::EnumValue(of), case: Some(at_index), .. }) if Rc::ptr_eq(of, &info) && *at_index == index) {
+            return Some(Covers::Case(index));
+        }
+        match found {
+            // The case, though no engine would find it by this name here:
+            // it is written as one they do (`shapes.Ok`, `State.Idle`).
+            Some(_) if !in_full => {}
+            _ => {
+                let full = info.cases.borrow()[index].name.clone();
+                let made = match full.contains('.') {
+                    true => PatternMade::Case(full),
+                    false => PatternMade::CaseValue(info.name.clone(), full),
+                };
+                self.types.patterns.insert(at.key(), made);
+                return Some(Covers::Case(index));
+            }
+        }
+        let other = found.expect("another meaning");
+        let what = self.meaning(other);
+        let enum_name = info.name.rsplit('.').next().unwrap_or(&info.name);
+        self.error(
+            format!("`{last}` is a case of {enum_name} and {what}: write `{enum_name}.{last}` for the case, or give the other another name"),
+            place,
+        );
+        Some(Covers::Case(index))
+    }
+
+    /// Which case of `info` a `const`'s value is, when it is written as
+    /// one: `Reply.Busy`, `Busy`, or another `const` that is (117.5).
+    fn case_held(&self, value: &Expr, info: &Rc<EnumInfo>, env: &Env) -> Option<usize> {
+        match &value.kind {
+            ExprKind::Name(name) => {
+                let variable = env.get(name)?;
+                match &variable.ty {
+                    Ty::EnumValue(of) if Rc::ptr_eq(of, info) => variable.case.or_else(|| self.const_cases.get(&variable.id).copied()),
+                    _ => None,
+                }
+            }
+            ExprKind::Field { object, name, .. } => {
+                let index = case_index(info, name)?;
+                let owner = match &object.kind {
+                    ExprKind::Name(owner) => owner.clone(),
+                    ExprKind::Field { object, name: owner, .. } => match &object.kind {
+                        ExprKind::Name(module) => format!("{module}.{owner}"),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let last = info.name.rsplit('.').next().unwrap_or(&info.name);
+                (owner == info.name || owner == last || owner.ends_with(&format!(".{last}"))).then_some(index)
+            }
+            _ => None,
+        }
+    }
+
+    /// `Fault(code)` where `Fault` is a case that carries values of the
+    /// matched enum (117): that case, if the name means nothing else here
+    /// or is written with its enum; refused if it means something else.
+    /// `None` if the matched value is no enum with such a case, or the
+    /// name finds the case as it always has.
+    fn variant_spelled(&mut self, name: &str, at: &At, subject: &Ty, scope: &Env, place: Span) -> Option<(Rc<EnumInfo>, usize)> {
+        let info = matched_enum(subject).filter(|info| info.origin.is_none())?;
+        let last = name.rsplit('.').next().unwrap_or(name);
+        let index = case_index(&info, last)?;
+        let in_full = self.written_in_full.contains(&at.key());
+        let found = scope.get(name);
+        if matches!(&found, Some(Variable { ty: Ty::CaseConstructor(of, at_index), .. }) if Rc::ptr_eq(of, &info) && *at_index == index) {
+            return None;
+        }
+        let enum_name = info.name.rsplit('.').next().unwrap_or(&info.name).to_string();
+        let full = info.cases.borrow()[index].name.clone();
+        match (&found, in_full, full.contains('.')) {
+            // A case of another file's enum: written as the engines find it.
+            (None, _, true) | (Some(_), true, true) => {
+                self.types.patterns.insert(at.key(), PatternMade::Case(full));
+            }
+            // `State.Fault(code)` of this file's enum: found by its own
+            // name, if that means only the case here.
+            (_, true, false) => match scope.get(last) {
+                Some(Variable { ty: Ty::CaseConstructor(of, at_index), .. }) if Rc::ptr_eq(&of, &info) && at_index == index => {
+                    self.types.patterns.insert(at.key(), PatternMade::Case(last.to_string()));
+                }
+                other => {
+                    let what = other.map_or_else(|| "a new name".to_string(), |other| self.meaning(&other));
+                    self.error(
+                        format!(
+                            "`{last}` is a case of {enum_name} and {what}, and a case that carries values is found                              by its own name in a `case`: give the other another name"
+                        ),
+                        place,
+                    );
+                }
+            },
+            (Some(other), false, _) => {
+                let what = self.meaning(other);
+                self.error(
+                    format!("`{last}` is a case of {enum_name} and {what}: write `{enum_name}.{last}` for the case, or give the other another name"),
+                    place,
+                );
+            }
+            (None, false, false) => return None,
+        }
+        Some((info, index))
+    }
+
+    /// Said after a case that can never be taken, when the case before
+    /// it that takes every value is a new name (117): what the writer may
+    /// have meant by it.
+    fn new_name_hint(&self, name: &str, env: &Env, subject: &Ty) -> String {
+        if let Some(variable) = env.get(name).filter(|variable| variable.case.is_none() && !self.consts.contains(&variable.id)) {
+            let what = self.meaning(&variable);
+            return format!(". `{name}` there is a new name for the value, not {what}: to compare with it, make it a `const`");
+        }
+        let mut known: Vec<String> = Vec::new();
+        if let Some(info) = matched_enum(subject) {
+            known.extend(info.cases.borrow().iter().map(|case| case.name.clone()));
+        }
+        let mut scope = Some(env.clone());
+        while let Some(here) = scope {
+            for (other, variable) in here.variables.borrow().iter() {
+                if self.consts.contains(&variable.id) || variable.case.is_some() {
+                    known.push(other.clone());
+                }
+            }
+            scope = here.parent.clone();
+        }
+        let near = known
+            .iter()
+            .filter(|other| other.as_str() != name && crate::command_line::distance(name, other) <= 2 && name.chars().count() > 2)
+            .min_by_key(|other| crate::command_line::distance(name, other));
+        match near {
+            Some(near) => format!(". `{name}` there is a new name for the value: did you mean `{near}`?"),
+            None => format!(". `{name}` there is a new name for the value"),
+        }
+    }
+
+    /// What a name means, in words, for a message: "the `const` on line 3".
+    fn meaning(&self, variable: &Variable) -> String {
+        let kind = match &variable.ty {
+            _ if self.consts.contains(&variable.id) => "the `const`".to_string(),
+            Ty::EnumValue(info) if variable.case.is_some() => format!("a case of {}", info.name),
+            _ if variable.mutable => "the `var`".to_string(),
+            _ => "the name".to_string(),
+        };
+        match self.types.placed.get(&variable.id) {
+            Some(at) if variable.case.is_none() => format!("{kind} declared on line {}", at.line_in_file()),
+            _ => kind,
+        }
+    }
+
+    /// `case ACK` where `ACK` is a `const`: compared with it (117). The
+    /// place is noted, so that it is written as the comparison it is
+    /// before the program is checked again.
+    fn constant_pattern(&mut self, name: &str, variable: &Variable, subject: &Ty, at: &At, place: Span) -> Covers {
+        if PATTERNS_MADE.with(|made| made.get()) {
+            self.error(
+                format!("this `case` was not made a comparison with the `const` `{name}`. That is a bug in Zeno, not in your program"),
+                place,
+            );
+            return Covers::Some;
+        }
+        self.used(name, variable, place);
+        let ty = variable.ty.clone().looked_at();
+        let compared = match &ty {
+            Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Float | Ty::F32 | Ty::Quantity(_) | Ty::Str | Ty::Bool => true,
+            Ty::EnumValue(info) => !info.carries,
+            _ => false,
+        };
+        if !compared {
+            self.error(
+                format!("`{name}` is {ty}, and a `case` compares a number, a text, a bool or a case of an enum that carries nothing"),
+                place,
+            );
+            // Said once: what it holds is not also said to be left out.
+            return self.constant_covers(variable, subject);
+        }
+        if !fits(&ty, subject) && !fits(subject, &ty) {
+            self.error(format!("`{name}` is {ty}, which can never match {subject}"), place);
+            return Covers::Some;
+        }
+        if let Some(Ok(value)) = self.const_numbers.get(&variable.id).cloned() {
+            self.never_holds(&value, Some(name), subject, place, false);
+        }
+        self.types.patterns.insert(at.key(), PatternMade::Const(name.to_string()));
+        self.constant_covers(variable, subject)
+    }
+
+    /// What a `const` in a pattern counts for: the case of an enum it
+    /// holds, or `true` or `false` (117.5).
+    fn constant_covers(&self, variable: &Variable, subject: &Ty) -> Covers {
+        if let (Some(index), Some(info), Ty::EnumValue(of)) = (self.const_cases.get(&variable.id), matched_enum(subject), &variable.ty) {
+            if Rc::ptr_eq(of, &info) {
+                return Covers::Case(*index);
+            }
+        }
+        match self.const_numbers.get(&variable.id) {
+            Some(Ok(crate::value::Value::Bool(value))) => Covers::Bool(*value),
+            _ => Covers::Some,
+        }
+    }
+
+    /// Says so when a whole number written in a pattern is one the matched
+    /// type never holds: `case 300` on a `u8` (117).
+    fn never_holds(&mut self, value: &crate::value::Value, constant: Option<&str>, subject: &Ty, place: Span, end: bool) {
+        let Some(number) = whole(value) else { return };
+        let ty = match subject.clone().looked_at() {
+            Ty::Optional(inner) => inner.looked_at(),
+            ty => ty,
+        };
+        let (name, lowest, highest): (String, i128, i128) = match ty {
+            Ty::Sized(width) if width.signed => (width.name.to_string(), -(1i128 << (width.bits - 1)), (1i128 << (width.bits - 1)) - 1),
+            Ty::Sized(width) => (width.name.to_string(), 0, (1i128 << width.bits) - 1),
+            Ty::U64 => ("u64".to_string(), 0, u64::MAX.into()),
+            _ => return,
+        };
+        if (lowest..=highest).contains(&number) {
+            return;
+        }
+        let what = match constant {
+            Some(constant) => format!("`{constant}` is {number}, and "),
+            None => String::new(),
+        };
+        let why = match end {
+            true if number > highest => format!("a range on it ends at {highest} at most"),
+            true => format!("a range on it starts at {lowest} at least"),
+            false => "this case can never be taken".to_string(),
+        };
+        let article = if name.starts_with('i') { "an" } else { "a" };
+        self.error(format!("{what}{article} {name} is never {number}: {why}"), place);
     }
 
     /// The copy of the generic enum that a `match` with a case of it is
@@ -8605,7 +8997,11 @@ impl Checker {
                 }
             }
         }
-        let task = crate::steps::Task { function: decl, params: fields, declarations, means };
+        // The steps are made from the function with each pattern written
+        // as it means (117), as the rest of the program is.
+        let mut written = (**decl).clone();
+        crate::ast::remake_patterns(&mut written.body, &self.types.patterns);
+        let task = crate::steps::Task { function: &written, params: fields, declarations, means };
         match crate::steps::make(&task) {
             Ok(made) => drop(self.types.steps.insert((decl.span.line, decl.span.col), made)),
             Err(error) => drop(self.error(error.message, error.span)),
@@ -10331,7 +10727,9 @@ impl Checker {
             checker.owned.looking.truncate(looked_before);
             let value = &arms[index].value;
             let ty = checker.chosen(value, wanted.as_ref(), taken, scope, "match");
-            let named = named_in(&arms[index].pattern, scope).is_some();
+            let consts = &checker.consts;
+            let gave = |name: &str, _: &At| scope.get_here(name).is_some_and(|variable| variable.case.is_none() && !consts.contains(&variable.id));
+            let named = named_in(&arms[index].pattern, &gave).is_some();
             let made = checker.types.made.contains(&(value as *const Expr as usize));
             if named && !taken && !made && !copied_value(&ty) {
                 looks_into = true;
@@ -18165,6 +18563,36 @@ fn take_covers(covers: Covers, catch_all: &mut bool, covered: &mut Vec<usize>, b
     }
 }
 
+/// The enum a `match` is on, if it is on one that is not a copy of a
+/// generic enum, `none` or not.
+fn matched_enum(subject: &Ty) -> Option<Rc<EnumInfo>> {
+    let ty = match subject.clone().looked_at() {
+        Ty::Optional(inner) => inner.looked_at(),
+        ty => ty,
+    };
+    match ty {
+        Ty::EnumValue(info) if info.origin.is_none() => Some(info),
+        _ => None,
+    }
+}
+
+/// Which case of an enum a name is, by its last word: the cases of
+/// another file's enum are known by their full names (`shapes.Ok`).
+fn case_index(info: &EnumInfo, name: &str) -> Option<usize> {
+    let last = |name: &str| name.rsplit('.').next().unwrap_or(name).to_string();
+    let wanted = last(name);
+    info.cases.borrow().iter().position(|case| last(&case.name) == wanted)
+}
+
+/// A value worked out when the program is built, if it is a whole number.
+fn whole(value: &crate::value::Value) -> Option<i128> {
+    match value {
+        crate::value::Value::Int(n) => Some((*n).into()),
+        crate::value::Value::U64(n) => Some((*n).into()),
+        _ => None,
+    }
+}
+
 /// Whether a case's patterns hold `none`: after it, the cases that
 /// follow know the value is there.
 fn has_none(pattern: &Pattern) -> bool {
@@ -18177,21 +18605,30 @@ fn has_none(pattern: &Pattern) -> bool {
 
 /// The first name a pattern gives, and where it is written: a bare
 /// name that is not a case of an enum, at any depth.
-fn named_in(pattern: &Pattern, scope: &Env) -> Option<(String, Option<Span>)> {
+fn named_in(pattern: &Pattern, gives: &dyn Fn(&str, &At) -> bool) -> Option<(String, Option<Span>)> {
     match pattern {
-        Pattern::Name(name, at) if scope.get(name).is_none_or(|variable| variable.case.is_none()) => {
-            Some((name.clone(), at.span()))
-        }
-        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().find_map(|field| named_in(field, scope)),
+        Pattern::Name(name, at) if gives(name, at) => Some((name.clone(), at.span())),
+        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().find_map(|field| named_in(field, gives)),
         _ => None,
     }
 }
 
-/// Every name a pattern gives.
-fn all_named(pattern: &Pattern, scope: &Env, names: &mut Vec<String>) {
+/// Where a pattern is written, when it says.
+fn pattern_place(pattern: &Pattern) -> Option<Span> {
     match pattern {
-        Pattern::Name(name, _) if scope.get(name).is_none_or(|variable| variable.case.is_none()) => names.push(name.clone()),
-        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| all_named(field, scope, names)),
+        Pattern::Name(_, at) | Pattern::Variant { at, .. } => at.span(),
+        Pattern::Literal(literal) => Some(literal.span),
+        Pattern::Range { low, .. } => Some(low.span),
+        Pattern::Several(patterns) => patterns.iter().find_map(pattern_place),
+        Pattern::Wildcard(at) => at.span(),
+    }
+}
+
+/// Every name a pattern gives.
+fn all_named(pattern: &Pattern, gives: &dyn Fn(&str, &At) -> bool, names: &mut Vec<String>) {
+    match pattern {
+        Pattern::Name(name, at) if gives(name, at) => names.push(name.clone()),
+        Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().for_each(|field| all_named(field, gives, names)),
         _ => {}
     }
 }
@@ -19566,7 +20003,7 @@ fn pattern_names<'a>(pattern: &'a Pattern, into: &mut Vec<&'a String>) {
         Pattern::Name(name, _) => into.push(name),
         Pattern::Variant { fields, .. } => fields.iter().for_each(|field| pattern_names(field, into)),
         Pattern::Several(each) => each.iter().for_each(|one| pattern_names(one, into)),
-        Pattern::Wildcard | Pattern::Literal(_) => {}
+        Pattern::Wildcard(_) | Pattern::Literal(_) | Pattern::Range { .. } => {}
     }
 }
 
@@ -20671,6 +21108,82 @@ try {
     }
 
     /// The single message expected from a program with one mistake.
+    /// A name in a `case` (117): a case of the matched enum, a `const`,
+    /// a range and a case that can never be taken, each said once in its
+    /// own words.
+    #[test]
+    fn a_name_in_a_case_that_means_two_things_or_nothing_is_said_once() {
+        let state = "enum State {\n    Idle\n    Busy\n    Fault(int)\n}\n";
+        let cases = [
+            (
+                "function f(s: State, Busy: int) -> int {\n    match s {\n        case Busy { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "`Busy` is a case of State and the name declared on line 6: write `State.Busy` for the case, or give the other another name",
+            ),
+            (
+                "function f(s: State, Fault: int) -> int {\n    match s {\n        case Fault(c) { return c }\n        case _ { return 0 }\n    }\n}\n",
+                "`Fault` is a case of State and the name declared on line 6: write `State.Fault` for the case, or give the other another name",
+            ),
+            (
+                "function f(s: State) -> int {\n    match s {\n        case Idle, Bussy { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "`Bussy` is no case of State",
+            ),
+            (
+                "function f(b: u8) -> int {\n    match b {\n        case 300 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "a u8 is never 300: this case can never be taken",
+            ),
+            (
+                "const BIG = 256\nfunction f(b: u8) -> int {\n    match b {\n        case BIG { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "`BIG` is 256, and a u8 is never 256: this case can never be taken",
+            ),
+            (
+                "function f(b: u8) -> int {\n    match b {\n        case 0 to 300 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "a u8 is never 300: a range on it ends at 255 at most",
+            ),
+            (
+                "function f(b: i8) -> int {\n    match b {\n        case -200 to 0 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "an i8 is never -200: a range on it starts at -128 at least",
+            ),
+            (
+                "function f(b: int) -> int {\n    match b {\n        case 9 to 3 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "`9 to 3` holds no number: write the smaller end first, `3 to 9`",
+            ),
+            (
+                "const A = \"a\"\nfunction f(b: int) -> int {\n    match b {\n        case 1 to A { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "a range in a `case` is of whole numbers, and this end is str",
+            ),
+            (
+                "const ACK = 6\nfunction f(b: int) -> int {\n    match b {\n        case _ { return 0 }\n        case ACK { return 1 }\n    }\n}\n",
+                "this case can never be taken: the case on line 9 takes every value first",
+            ),
+            (
+                "function f(b: int) -> int {\n    let NAK = 21\n    match b {\n        case NAK { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "this case can never be taken: the case on line 9 takes every value first. \
+                 `NAK` there is a new name for the value, not the name declared on line 7: to compare with it, make it a `const`",
+            ),
+            (
+                "const ACK = 6\nfunction f(b: int) -> int {\n    match b {\n        case AKC { return 1 }\n        case 3 { return 0 }\n    }\n}\n",
+                "this case can never be taken: the case on line 9 takes every value first. `AKC` there is a new name for the value: did you mean `ACK`?",
+            ),
+            (
+                "function f(s: State) -> int {\n    match s {\n        case Idel { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "this case can never be taken: the case on line 8 takes every value first. `Idel` there is a new name for the value: did you mean `Idle`?",
+            ),
+            (
+                "const XS = [1, 2]\nfunction f(b: int) -> int {\n    match b {\n        case XS { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "`XS` is list[int], and a `case` compares a number, a text, a bool or a case of an enum that carries nothing",
+            ),
+        ];
+        for (body, said) in cases {
+            assert_eq!(errors(&format!("{state}{body}print(1)\n")), [said], "{body}");
+        }
+        // What stays allowed (117, 111.2): `_` after every case of an
+        // enum, a pattern written twice, `Fault(code)` before `Fault(5)`.
+        let allowed = "function f(s: State) -> int {\n    match s {\n        case Idle { return 1 }\n        case Busy { return 2 }\n        \
+                       case Fault(code) { return code }\n        case Fault(5) { return 5 }\n        case _ { return 0 }\n    }\n}\n\
+                       function g(b: int) -> int {\n    match b {\n        case 1 { return 1 }\n        case 1 { return 2 }\n        case 0 to 255 { return 3 }\n        case _ { return 0 }\n    }\n}\n";
+        assert_eq!(errors(&format!("{state}{allowed}print(1)\n")), Vec::<String>::new());
+    }
+
     fn error(source: &str) -> String {
         let mut found = errors(source);
         assert_eq!(found.len(), 1, "expected exactly one error, got {found:?}");

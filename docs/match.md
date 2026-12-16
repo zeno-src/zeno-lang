@@ -3,8 +3,9 @@
 `match` looks at one value and runs the case that fits it. It is the
 way to get at what an enum's case carries, and the plain way to say
 "one thing for each of these values". Since 0.50.0 it also gives a
-value where a value is written, and a case may take several patterns
-([`decisions.md`](decisions.md), chapters 13 and 111).
+value where a value is written, and a case may take several patterns;
+since 0.56.0 a `const` in a case is its value, and a case may be a range
+of numbers ([`decisions.md`](decisions.md), chapters 13, 111 and 117).
 
 ```zeno
 match state {
@@ -37,18 +38,100 @@ next case and no `break`.
 | Pattern | Fits |
 |---|---|
 | `0`, `"yes"`, `true`, `none` | that value |
-| `Idle` | that case of an enum |
+| `ACK`, `proto.ACK`, a `const` | the value of the `const` |
+| `0x30 to 0x39`, `0 to LIMIT` | a whole number from the first to the last, both taken |
+| `Idle`, `State.Idle`, `proto.Busy` | that case of an enum |
 | `Circle(r)`, `Rect(w, _)` | that case, giving its fields names (`_` for one not wanted) |
 | `Circle(1.0)` | that case with that field, and no other |
 | `_` | every value |
 | a new name, as `n` | every value, under that name |
 | `Idle, Fault(_)`, `1, 2, 3` | any one of them (below) |
 
-A name in a pattern is the enum's case when the enum has one of that
-name, and otherwise a new name for what fits there. A number, a text or
+A name in a pattern is what it names there (below), and a name that
+names nothing there is a new name for what fits. A number, a text or
 a plain enum value that a name stands for is a copy; a list, an object,
 or an enum value that has one owner is a look at what the matched value
 holds ([`enums-and-none.md`](enums-and-none.md), "`match` looks").
+
+## A name in a case
+
+A name in a pattern is read for what it means where the `match` is:
+
+- **A `const`** is its value, and the case is taken when the value is
+  equal to it: `case ACK` with `const ACK: u8 = 0x06` is `case 0x06`.
+  So is `proto.ACK`, a `const` of a module, and one imported with
+  `from proto import ACK`. The `const` is a whole number of any size,
+  a `float`, an `f32`, a quantity, a text, a `bool` or a case of an
+  enum that carries nothing; any other is refused by name. A `const`
+  that holds a case counts for that case, and one that holds `true` or
+  `false` for that value, when the checker asks that every value is
+  handled.
+- **A case of the matched enum** is that case, written alone (`Busy`)
+  or with its enum (`Reply.Busy`, `proto.Reply.Busy`, `proto.Busy`).
+  Written alone it is the case also when the enum is another file's:
+  `from shapes import Reply` and `case Busy`.
+- **Two meanings are refused.** A name spelled like a case of the
+  matched enum that means something else there (a `const`, a `let`, a
+  `var`, a parameter, a function) is not guessed at:
+
+  ```text
+  `Busy` is a case of Reply and the name declared on line 5: write
+  `Reply.Busy` for the case, or give the other another name
+  ```
+
+  A name written with its enum is the case whatever its last word
+  means.
+- **Anything else** is a new name, for the value: `case n { n + 1 }`.
+  A `let` or a parameter in a pattern is a new name too, as it always
+  was; to compare with one, make it a `const`.
+
+A name written with a dot is a case or a `const`, and is refused if it
+is neither: `` `Runn` is no case of State ``.
+
+## A range of numbers
+
+`case 0x30 to 0x39` is taken by every whole number from the first to
+the last, both of them. The ends are whole numbers written out, or the
+names of `const`s that are:
+
+```zeno
+const ZERO: u8 = 0x30
+const NINE: u8 = 0x39
+
+function digit(c: u8) -> int {
+    return match c {
+        case ZERO to NINE { c - ZERO }
+        case 0x41 to 0x46 { c - 0x41 + 10 }
+        case _ { -1 }
+    }
+}
+```
+
+The smaller end comes first; `case 9 to 3` holds no number and is
+refused. An end outside the matched type is refused, as `case 300` is on
+a `u8`. A range is never every value: `case 0 to 255` on a `u8` still
+needs a final `case _`. Ranges of text or of floats, a range open at an
+end, and a test after a pattern (`case n if n > 5`) are not in Zeno.
+
+## A case that can never be taken
+
+Three cases are refused, since they never run:
+
+- a case after one that takes every value (`_`, or a new name);
+- a number, a `const` or a range's end that the matched type never
+  holds (`case 300` on a `u8`);
+- a range with its ends the wrong way round.
+
+The first is what a misspelt `const` or case looks like, so the message
+says what the name above it was taken for:
+
+```text
+this case can never be taken: the case on line 10 takes every value
+first. `AKC` there is a new name for the value: did you mean `ACK`?
+```
+
+A pattern written twice, `case _` after every case of an enum, and
+`Fault(5)` after `Fault(code)` stay allowed, as before.
 
 ## Every value is handled
 
@@ -189,7 +272,11 @@ build gives a `match` as a value a name of its own before the
 statement, set in the case taken, so that what the statement does
 before the `match` still runs first; LLVM a block for each case; each
 of the thirteen targets the statement's tests in front of the
-statement. A case of several patterns is one test with `or`.
+statement. A case of several patterns is one test with `or`, and a
+range two comparisons. The checker writes each `const` in a pattern as
+the comparison it is, and each case of another file's enum by its full
+name, before any engine sees the program, so that every engine reads a
+name in a case as the checker does.
 
 ## The converters
 

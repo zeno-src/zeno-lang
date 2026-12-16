@@ -1,0 +1,59 @@
+# A program for a board at 0x08000000, as a compiler writes it in Intel
+# HEX, is read line by line into the image of its flash. Then some lines
+# that are wrong, and what is said of each: the last is right, but with
+# no record of the upper address before it, it falls outside the image.
+#
+#     zeno run main.zeno
+#     zeno build --board boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/hexfile
+import hexfile
+
+let lines = [
+    ":020000040800F2",
+    ":100000000724415E7B98B5D2EF0C294663809DBAE8",
+    ":10001000D7F4112E4B6885A2BFDCF91633506D8AD8",
+    ":10002000A7C4E1FE1B3855728FACC9E603203D5AC8",
+    ":080030007794B1CEEB082542E4",
+    ":0400000508000009E6",
+    ":00000001FF",
+]
+
+let flash = hexfile.image(0x08000000, 256)
+var lines_read = 0
+for line in lines {
+    match hexfile.read(flash, line) {
+        case none {
+            lines_read += 1
+        }
+        case fault {
+            print(f"line {lines_read + 1}: {hexfile.said(fault)}")
+        }
+    }
+}
+var sum = 0
+for b in flash.bytes {
+    sum += int(b)
+}
+print(f"{lines_read} lines, {flash.written} bytes from {flash.base + flash.lowest:08X} to {flash.base + flash.highest:08X}")
+print(f"start at {flash.start:08X}, ended: {flash.ended}")
+print(f"the image adds up to {sum:X}")
+
+let wrong = [
+    "020000040800F2",
+    ":10000000072G415E7B98B5D2EF0C294663809DBAE8",
+    ":100000000724415E7B98B5D2EF0C294663809DBAE9",
+    ":0000000AF6",
+    ":02000004080",
+    ":100000000724415E7B98B5D2EF0C294663809DBAE8",
+]
+for line in wrong {
+    let other = hexfile.image(0x08000000, 256)
+    match hexfile.read(other, line) {
+        case none {
+            print("taken")
+        }
+        case fault {
+            print(hexfile.said(fault))
+        }
+    }
+}

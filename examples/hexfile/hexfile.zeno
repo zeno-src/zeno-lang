@@ -1,0 +1,160 @@
+# Intel HEX: each line is a record, `:` and then hex digits, two to a
+# byte: the count of data bytes, a 16-bit address, the type, the data,
+# and a check sum that makes all the bytes add up to 0. The types are
+# compared with the `const`s below by name, and each digit is found by
+# the range it falls in.
+
+const COLON: u8 = 0x3A
+const ZERO: u8 = 0x30
+const NINE: u8 = 0x39
+const UPPER_A: u8 = 0x41
+const UPPER_F: u8 = 0x46
+const LOWER_A: u8 = 0x61
+const LOWER_F: u8 = 0x66
+
+# The types of record.
+const DATA: u8 = 0x00
+const END_OF_FILE: u8 = 0x01
+const SEGMENT: u8 = 0x02
+const LINEAR: u8 = 0x04
+const START: u8 = 0x05
+
+# What is wrong with a line.
+enum Fault {
+    NoColon
+    BadDigit(int)
+    Short
+    BadSum(int)
+    UnknownType(int)
+    BadLength(int)
+    OutOfImage(int)
+    AfterEnd
+}
+
+# The memory a file fills: `size` bytes from `base`, 0xFF where nothing
+# is written, as in a flash that was erased.
+class Image {
+    base: int
+    bytes: list[u8]
+    upper: int = 0
+    written: int = 0
+    lowest: int = -1
+    highest: int = -1
+    start: int = -1
+    ended: bool = false
+}
+
+function image(base: int, size: int) -> Image {
+    return Image(base, [0xFF] * size)
+}
+
+# The value of one hex digit, or -1 for a byte that is no digit.
+function digit(c: u8) -> int {
+    return match c {
+        case ZERO to NINE { c - ZERO }
+        case UPPER_A to UPPER_F { c - UPPER_A + 10 }
+        case LOWER_A to LOWER_F { c - LOWER_A + 10 }
+        case _ { -1 }
+    }
+}
+
+# Takes one line into the image: none if it was right, else what is wrong.
+function read(memory: Image, line: str) -> Fault or none {
+    if memory.ended {
+        return Fault.AfterEnd
+    }
+    let text = line.bytes()
+    if len(text) == 0 or text[0] != COLON {
+        return Fault.NoColon
+    }
+    if len(text) % 2 == 0 {
+        return Fault.Short
+    }
+    # The bytes the digits stand for, two digits to a byte.
+    var record: list[u8] = [0] * ((len(text) - 1) // 2)
+    for i in range(len(record)) {
+        let high = digit(text[1 + 2 * i])
+        if high < 0 {
+            return Fault.BadDigit(1 + 2 * i)
+        }
+        let low = digit(text[2 + 2 * i])
+        if low < 0 {
+            return Fault.BadDigit(2 + 2 * i)
+        }
+        record[i] = u8(high * 16 + low)
+    }
+    return took(memory, record)
+}
+
+# Takes the bytes of one record into the image.
+function took(memory: Image, record: list[u8]) -> Fault or none {
+    if len(record) < 5 or len(record) != int(record[0]) + 5 {
+        return Fault.Short
+    }
+    var sum = 0
+    for b in record {
+        sum += int(b)
+    }
+    if sum % 256 != 0 {
+        let wanted = (256 - (sum - int(record[len(record) - 1])) % 256) % 256
+        return Fault.BadSum(wanted)
+    }
+    let count = int(record[0])
+    let address = int(record[1]) * 256 + int(record[2])
+    let kind = record[3]
+    match kind {
+        case DATA {
+            for i in range(count) {
+                let at = memory.upper + address + i - memory.base
+                if at < 0 or at >= len(memory.bytes) {
+                    return Fault.OutOfImage(memory.upper + address + i)
+                }
+                memory.bytes[at] = record[4 + i]
+                if memory.lowest < 0 or at < memory.lowest {
+                    memory.lowest = at
+                }
+                if at > memory.highest {
+                    memory.highest = at
+                }
+            }
+            memory.written += count
+        }
+        case END_OF_FILE {
+            if count != 0 {
+                return Fault.BadLength(int(kind))
+            }
+            memory.ended = true
+        }
+        case SEGMENT, LINEAR {
+            if count != 2 {
+                return Fault.BadLength(int(kind))
+            }
+            let value = int(record[4]) * 256 + int(record[5])
+            memory.upper = if kind == SEGMENT { value * 16 } else { value * 65536 }
+        }
+        case START {
+            if count != 4 {
+                return Fault.BadLength(int(kind))
+            }
+            memory.start = int(record[4]) * 16777216 + int(record[5]) * 65536 + int(record[6]) * 256 + int(record[7])
+        }
+        case _ {
+            return Fault.UnknownType(int(kind))
+        }
+    }
+    return none
+}
+
+# What is wrong, in words.
+function said(fault: Fault) -> str {
+    return match fault {
+        case NoColon { "a record starts with `:`" }
+        case BadDigit(at) { f"byte {at} of the line is no hex digit" }
+        case Short { "the line is not as long as its count says" }
+        case BadSum(wanted) { f"the check sum is wrong: it should be {wanted:02X}" }
+        case UnknownType(kind) { f"there is no record of type {kind:02X}" }
+        case BadLength(kind) { f"a record of type {kind:02X} has another length" }
+        case OutOfImage(address) { f"address {address:08X} is outside the image" }
+        case AfterEnd { "a record after the end of the file" }
+    }
+}

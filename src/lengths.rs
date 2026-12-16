@@ -410,6 +410,6 @@ fn gives_a_name(pattern: &Pattern) -> bool {
     match pattern {
         Pattern::Name(..) => true,
         Pattern::Variant { fields, .. } | Pattern::Several(fields) => fields.iter().any(gives_a_name),
-        Pattern::Wildcard | Pattern::Literal(_) => false,
+        Pattern::Wildcard(_) | Pattern::Literal(_) | Pattern::Range { .. } => false,
     }
 }

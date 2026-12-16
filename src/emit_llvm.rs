@@ -5511,7 +5511,7 @@ impl Emitter<'_> {
             }
         }
         match pattern {
-            Pattern::Wildcard => Ok(false),
+            Pattern::Wildcard(_) => Ok(false),
             Pattern::Name(name, _) => match (self.case_in(name, &there), &there) {
                 // A bare enum case, such as `Idle`, is compared.
                 (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject && self.lookup(name).is_none() => {
@@ -5539,6 +5539,29 @@ impl Emitter<'_> {
                 self.must(&same, fail);
                 Ok(true)
             }
+            // `case 0x30 to 0x39` (117): a whole number that is there, at
+            // least the first end and at most the second.
+            Pattern::Range { low, high } => {
+                let subject = match may_be_none {
+                    true => {
+                        let present = self.is_there(val, span)?;
+                        self.must(&present, fail);
+                        self.inside(val, span)?
+                    }
+                    false => val.clone(),
+                };
+                for (end, op) in [(low, BinaryOp::GtEq), (high, BinaryOp::LtEq)] {
+                    let end = self.expr(end)?;
+                    let Some(common) = joined(&subject.kind, &end.kind) else {
+                        return Err(cannot("a range of a different type from the value", span));
+                    };
+                    let value = self.coerce(subject.clone(), &common, span)?;
+                    let end = self.coerce(end, &common, span)?;
+                    let inside = self.compare(op, &value, &end, span)?;
+                    self.must(&inside, fail);
+                }
+                Ok(true)
+            }
             Pattern::Variant { name, fields, .. } => {
                 let (owner, index) = match (self.case_in(name, &there), &there) {
                     (Some((owner, index)), Kind::Enum(subject, _)) if owner == *subject => (owner, index),
@@ -5557,7 +5580,7 @@ impl Emitter<'_> {
                 // the tag.
                 let ty = case_type(&owner, name);
                 for (position, (field, (_, kind))) in fields.iter().zip(&carried).enumerate() {
-                    if *field == Pattern::Wildcard {
+                    if matches!(field, Pattern::Wildcard(_)) {
                         continue;
                     }
                     let at = self.field_at(&ty, &seen, position + 1);

@@ -1,0 +1,64 @@
+# Records of Intel HEX, right and wrong.
+#
+#     zeno test .
+import hexfile
+
+test "a digit is found by its range" {
+    assert hexfile.digit(0x30) == 0
+    assert hexfile.digit(0x39) == 9
+    assert hexfile.digit(0x41) == 10
+    assert hexfile.digit(0x66) == 15
+    assert hexfile.digit(0x2F) == -1
+    assert hexfile.digit(0x47) == -1
+    assert hexfile.digit(0x60) == -1
+}
+
+test "data goes where its address says" {
+    let flash = hexfile.image(0x0100, 16)
+    assert hexfile.read(flash, ":020104001234B3") is none
+    assert flash.bytes[4] == 0x12
+    assert flash.bytes[5] == 0x34
+    assert flash.bytes[6] == 0xFF
+    assert flash.written == 2
+    assert flash.lowest == 4
+    assert flash.highest == 5
+}
+
+test "an upper address moves what follows" {
+    let flash = hexfile.image(0x20000, 16)
+    assert hexfile.read(flash, ":020000021000EC") is none
+    assert flash.upper == 0x10000
+    assert hexfile.read(flash, ":020000040002F8") is none
+    assert flash.upper == 0x20000
+    assert hexfile.read(flash, ":01000300AB51") is none
+    assert flash.bytes[3] == 0xAB
+}
+
+test "the start address and the end" {
+    let flash = hexfile.image(0, 16)
+    assert hexfile.read(flash, ":0400000508000009E6") is none
+    assert flash.start == 0x08000009
+    assert hexfile.read(flash, ":00000001FF") is none
+    assert flash.ended
+    let after = hexfile.read(flash, ":00000001FF")
+    assert after is not none
+    assert hexfile.said(after) == "a record after the end of the file"
+}
+
+test "what is wrong is said" {
+    let flash = hexfile.image(0, 16)
+    let wrong = [
+        ["0000000AF6", "a record starts with `:`"],
+        [":00000001FG", "byte 10 of the line is no hex digit"],
+        [":00000001FE", "the check sum is wrong: it should be FF"],
+        [":0000000AF6", "there is no record of type 0A"],
+        [":01000001AA54", "a record of type 01 has another length"],
+        [":0000000", "the line is not as long as its count says"],
+        [":01001000559A", "address 00000010 is outside the image"],
+    ]
+    for each in wrong {
+        let fault = hexfile.read(flash, each[0])
+        assert fault is not none
+        assert hexfile.said(fault) == each[1]
+    }
+}

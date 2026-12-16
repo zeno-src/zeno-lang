@@ -1,0 +1,92 @@
+const ACK = 6
+const NAK = 21
+
+enum Mode {
+    Off
+    On
+}
+
+const LIT = Mode.On
+
+function word(b: int) -> str {
+    return match b {
+        case ACK { "ack" }
+        case NAK { "nak" }
+        case 48 to 57 { "digit" }
+        case _ { "other" }
+    }
+}
+
+function defaulted(b: int, w: str = match ACK {
+    case ACK { "d-ack" }
+    case _ { "d-other" }
+}) -> str {
+    return w
+}
+
+class Box {
+    name: str = match NAK {
+        case NAK { "f-nak" }
+        case _ { "f-other" }
+    }
+}
+
+function inner(b: int, m: Mode) -> str {
+    return match b {
+        case ACK {
+            match m {
+                case LIT { "ack on" }
+                case _ { "ack off" }
+            }
+        }
+        case _ { "x" }
+    }
+}
+
+function maybe(b: int or none) -> str {
+    match b {
+        case none { return "none" }
+        case ACK { return "ack" }
+        case 0 to 5 { return "low" }
+        case _ { return "other" }
+    }
+}
+
+let top = match 21 {
+    case ACK { "top ack" }
+    case NAK { "top nak" }
+    case _ { "top other" }
+}
+print(top)
+match 50 {
+    case ACK { print("ack") }
+    case 48 to 57 { print("top digit") }
+    case _ { print("other") }
+}
+print([word(b) for b in [6, 21, 50, 1]])
+print(defaulted(1))
+print(Box().name)
+print(word(match 3 {
+    case 3 { ACK }
+    case _ { NAK }
+}))
+let pick = if true {
+    match 6 {
+        case ACK { "brace ack" }
+        case _ { "no" }
+    }
+} else {
+    "else"
+}
+print(pick)
+print(inner(6, Mode.On))
+print(inner(6, Mode.Off))
+print(maybe(none))
+print(maybe(6))
+print(maybe(3))
+print(maybe(9))
+let v = match 0x34 {
+    case 0x30 to 0x39 { 0x34 - 0x30 }
+    case _ { -1 }
+}
+print(v)

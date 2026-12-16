@@ -588,6 +588,7 @@ impl Loader<'_> {
         let mut declared: HashMap<String, Vec<String>> = HashMap::new();
         // And what each keeps to itself with `private`.
         let mut hidden: HashMap<String, Vec<String>> = HashMap::new();
+        // The cases and `const`s of modules, by their full names.
         let mut cases: HashSet<String> = HashSet::new();
         // The cases of every enum, by the enum's full name.
         let mut enums: HashMap<String, Vec<String>> = HashMap::new();
@@ -608,6 +609,10 @@ impl Loader<'_> {
             let (mut names, mut kept) = (Vec::new(), Vec::new());
             for (name, _, is_case) in declarations(&unit.program) {
                 if is_case {
+                    cases.insert(full(&name));
+                }
+                // A `const` too: a pattern compares with it (117).
+                if unit.program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Const { name: constant, .. } if *constant == name)) {
                     cases.insert(full(&name));
                 }
                 match private.contains(&name) {
@@ -821,6 +826,7 @@ impl Loader<'_> {
         let mut statements: Vec<Stmt> = Vec::new();
         let mut whole: HashSet<String> = HashSet::new();
         let mut by_name: HashSet<(String, String)> = HashSet::new();
+        let mut written_in_full = HashSet::new();
         for &number in &self.order {
             let unit = units[number].as_mut().expect("a file in the order was read");
             let (mut whole_here, mut by_name_here) = (Vec::new(), Vec::new());
@@ -840,6 +846,7 @@ impl Loader<'_> {
             whole.extend(whole_here);
             by_name.extend(by_name_here);
             statements.append(&mut unit.program.statements);
+            written_in_full.extend(unit.program.written_in_full.drain());
         }
         let modules = units
             .iter()
@@ -855,7 +862,7 @@ impl Loader<'_> {
             .collect();
         // The `Resource` that comes with Zeno, for a program that uses it
         // (decision 59.1).
-        Ok(Program { strict, statements, private, modules, memory }.with_resource())
+        Ok(Program { strict, statements, private, modules, memory, written_in_full }.with_resource())
     }
 }
 
@@ -1262,7 +1269,9 @@ struct Renamer<'a> {
     declared: &'a HashMap<String, Vec<String>>,
     /// What every module declares at its top and keeps to itself.
     hidden: &'a HashMap<String, Vec<String>>,
-    /// The full names of the enum cases that modules declare.
+    /// The full names of the enum cases and the `const`s that modules
+    /// declare: what a plain name in a pattern means when this file sees
+    /// one (117).
     cases: &'a HashSet<String>,
     /// The cases of every enum of the program, by the enum's full name.
     enums: &'a HashMap<String, Vec<String>>,
@@ -1741,12 +1750,12 @@ impl<'a> Renamer<'a> {
 
     fn pattern(&mut self, pattern: &mut Pattern, span: Span) {
         match pattern {
-            Pattern::Wildcard | Pattern::Literal(_) => {}
+            Pattern::Wildcard(_) | Pattern::Literal(_) => {}
             // `case shapes.Idle`
-            Pattern::Name(name, _) if name.contains('.') => self.case(name, span),
+            Pattern::Name(name, at) if name.contains('.') => self.case(name, at.span().unwrap_or(span)),
             Pattern::Name(name, _) => {
-                // A plain name is an enum case if it stands for one, and
-                // a new variable for the value otherwise.
+                // A plain name is an enum case or a `const` if it stands
+                // for one, and a new variable for the value otherwise.
                 let case = self.top.get(name.as_str()).filter(|full| self.cases.contains(*full));
                 match case {
                     Some(full) if !self.is_local(name) => *name = full.clone(),
@@ -1762,8 +1771,8 @@ impl<'a> Renamer<'a> {
                     }
                 }
             }
-            Pattern::Variant { name, fields, .. } => {
-                self.case(name, span);
+            Pattern::Variant { name, fields, at } => {
+                self.case(name, at.span().unwrap_or(span));
                 for field in fields {
                     self.pattern(field, span);
                 }
@@ -1772,6 +1781,10 @@ impl<'a> Renamer<'a> {
                 for pattern in patterns {
                     self.pattern(pattern, span);
                 }
+            }
+            Pattern::Range { low, high } => {
+                self.expr(low);
+                self.expr(high);
             }
         }
     }
@@ -1791,12 +1804,23 @@ impl<'a> Renamer<'a> {
                 None if self.is_local(owner) => owner.to_string(),
                 None => self.top.get(owner).cloned().unwrap_or_else(|| owner.to_string()),
             };
-            if self.enums.get(&owner).is_some_and(|cases| cases.iter().any(|known| known == case)) {
-                *name = match owner.rsplit_once('.') {
-                    Some((module, _)) => format!("{module}.{case}"),
-                    None => case.to_string(),
-                };
-                return;
+            match self.enums.get(&owner) {
+                Some(cases) if cases.iter().any(|known| known == case) => {
+                    *name = match owner.rsplit_once('.') {
+                        Some((module, _)) => format!("{module}.{case}"),
+                        None => case.to_string(),
+                    };
+                    return;
+                }
+                // `State.Runn` (117).
+                Some(_) => {
+                    let enum_name = owner.rsplit('.').next().unwrap_or(&owner).to_string();
+                    return self.error(format!("`{case}` is no case of {enum_name}"), span);
+                }
+                // `reading.limit`, a local's field: neither a case nor a
+                // `const`, as the checker says.
+                None if self.is_local(owner.split('.').next().unwrap_or(&owner)) => return,
+                None => {}
             }
         }
         self.named(name, span);
