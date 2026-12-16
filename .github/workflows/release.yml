@@ -31,8 +31,10 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # A step that never ends must not run for six hours.
-    timeout-minutes: 30
+    # A step that never ends must not run for six hours. The whole
+    # `cargo test` of a debug build takes 18 to 25 minutes on a Linux
+    # machine of GitHub's, and the checks of the build follow it.
+    timeout-minutes: 45
     strategy:
       # One machine that fails does not stop the others, so that one run
       # says everything that is wrong.
