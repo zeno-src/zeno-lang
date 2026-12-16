@@ -45,8 +45,8 @@ number by a function, a built-in that works out a value (`char`, `sum`,
 the clock, a pin, a bus, a port, an interrupt's count or a ticker off
 the bench, a value `match`, a list made by `[y * 2 for y in ys]`,
 making an object whose defaults do none of the above, or a named
-function or such a built-in given straight to `map`, `filter`,
-`reduce` or `sort` that does none of the above. The list a walk is
+function given straight to `map`, `filter`, `reduce` or `sort` that
+does none of the above. The list a walk is
 given, and `reduce`'s start, are worked out before the walk begins, so
 a function there that grows the list is no reason: the walk sees the
 longer list, as `zeno run` does.

@@ -29823,7 +29823,8 @@ item whose type was not noted, copies or is not known.
 - `inline`: the body copies; the effect is not known.
 - a call: `map`, `filter`, `reduce` or `sort` of a list given a
   function by its own name is a call of that function, or (116) of a
-  built-in that only works out a value nothing, and anything else
+  built-in that only works out a value nothing (only `zeno run` takes
+  one given there: no build compiles it yet), and anything else
   given there copies or is not known; (116) `map`, `filter` and
   `reduce` walk their own list by this reading, the call of the
   function given being their body, and `reduce`'s start is worked out
@@ -29890,9 +29891,12 @@ never meets a `for` statement's. Objects too: an item reaches `E`, `T`
 and `f` as a look, and a parameter of `f` that says `take` is refused,
 so the walk hands out the pointers a copy would.
 
-`f` must be a named function, given by its own name, or a built-in
-that only works out a value (`bytes.map(char)`); anything else given
-there is not known (114.11), and the walk copies. The list a
+`f` must be a named function, given by its own name; anything else
+given there is not known (114.11), and the walk copies. A built-in that
+only works out a value is read as nothing there too, but no build
+compiles a built-in given as a value yet (`bytes.map(char)` is refused:
+"`zeno build` cannot compile `char` used this way yet"; so are `abs` and `str`), so
+only `zeno run` meets it. The list a
 comprehension or `map` makes has no name until the walk is over, so it
 is never the walked list, with a collector too.
 
@@ -30035,8 +30039,10 @@ next). `tools/refused.py` finds nothing new.
 - With a collector, a list of the function's own changed in the body
   (two names may hold one list); the checker's copies with a collector.
 - A function held as a value; `json.parse(text, P)`; a default read
-  for every call; a look as the walked list; a parameter appended into
-  a list reached another way.
+  for every call, a constructor's too (`Loud(v, 5)` copies when a
+  default of `Loud` changes a list of the walked kind, though the call
+  gives that field); a look as the walked list; a parameter appended
+  into a list reached another way.
 - `xs.map(f)`, `filter`, `reduce` over a list of the function's own
   while `f` changes a list of that kind elsewhere: an effect is by kind.
 - A top-of-file `var` changed at the top of the file.
