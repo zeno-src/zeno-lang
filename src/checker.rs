@@ -3801,6 +3801,10 @@ struct Checker {
     /// The `const`s among them: a pattern's name one of them has is
     /// refused above it, as a name read there is (117).
     later_consts: HashSet<String>,
+    /// The `const`s declared further down each block being checked, and
+    /// the line of each: a pattern's new name that one of them has is
+    /// refused above it, in a function inside too (117.3).
+    consts_below: Vec<Vec<(String, usize)>>,
     /// Every generic function and class the pass has met.
     generics: Vec<Rc<Generic>>,
     /// The copies made so far, by the generic and the types: `first` and
@@ -3961,6 +3965,7 @@ impl Checker {
             given_top: HashMap::new(),
             later: HashMap::new(),
             later_consts: HashSet::new(),
+            consts_below: Vec::new(),
             early: Vec::new(),
             generics: Vec::new(),
             copies: HashMap::new(),
@@ -5588,8 +5593,25 @@ impl Checker {
 
     fn statements(&mut self, statements: &[Stmt], env: &Env) -> bool {
         self.hoist(statements, env);
+        // The `const`s of this block, by the statement they follow.
+        let consts: Vec<(usize, String, usize)> = statements
+            .iter()
+            .enumerate()
+            .flat_map(|(at, statement)| {
+                ast::flat(std::slice::from_ref(statement)).into_iter().filter_map(move |statement| match &statement.kind {
+                    StmtKind::Const { name, .. } => Some((at, name.clone(), statement.span.line)),
+                    _ => None,
+                })
+            })
+            .collect();
         let mut exits = false;
-        for statement in statements {
+        for (at, statement) in statements.iter().enumerate() {
+            let below: Vec<(String, usize)> =
+                consts.iter().filter(|(after, ..)| *after > at).map(|(_, name, line)| (name.clone(), *line)).collect();
+            let pushed = !below.is_empty();
+            if pushed {
+                self.consts_below.push(below);
+            }
             // A task does not carry a test across a `wait` (71.9): what a
             // test found is forgotten after a statement that waits, and
             // before a loop that waits, whose head and body come again
@@ -5600,6 +5622,9 @@ impl Checker {
                 self.forget_tests(env);
             }
             exits |= self.stmt(statement, env);
+            if pushed {
+                self.consts_below.pop();
+            }
             if waits {
                 self.forget_tests(env);
             }
@@ -8620,8 +8645,28 @@ impl Checker {
                             ),
                             place,
                         );
-                        return Covers::Some;
+                        return self.said_once(name, scope);
                     }
+                }
+                // The same for a `const` further down a function, in this
+                // block or one around it; one in a block that has ended
+                // means nothing here.
+                let below = self
+                    .consts_below
+                    .iter()
+                    .flatten()
+                    .find(|(constant, line)| constant == name && *line > place.line)
+                    .map(|(_, line)| *line);
+                if let (Some(line), false) = (below, in_full) {
+                    self.error(
+                        format!(
+                            "`{name}` is declared on line {}, which is further down. A line can use only \
+                             what is declared above it, also inside a function. Move the declaration of `{name}` up",
+                            line % crate::token::LINES_A_FILE
+                        ),
+                        place,
+                    );
+                    return self.said_once(name, scope);
                 }
                 if in_full {
                     self.error(
@@ -8897,6 +8942,14 @@ impl Checker {
             Some(at) if variable.case.is_none() => format!("{kind} declared on line {}", at.line_in_file()),
             _ => kind,
         }
+    }
+
+    /// A pattern's name refused: said once, so its uses in the case are
+    /// not said again, and the case counts as every value, so that no
+    /// case is said to be left out for it.
+    fn said_once(&mut self, name: &str, scope: &Env) -> Covers {
+        scope.declare(name, Ty::Invalid, false);
+        Covers::Everything
     }
 
     /// `case ACK` where `ACK` is a `const`: compared with it (117). The
@@ -21302,15 +21355,30 @@ try {
                  case Just(v) { return v }\n        case Unknown { return 1 }\n        case Nothing { return 0 }\n    }\n}\n",
                 "`Unknown` is a case of Maybe and the name declared on line 11: give the other another name",
             ),
+            (
+                "function f(x: int) -> str {\n    var out = \"z\"\n    match x {\n        case 1 { out = \"one\" }\n        \
+                 case ACK { out = \"a\" }\n    }\n    const ACK = 6\n    return out\n}\n",
+                "`ACK` is declared on line 12, which is further down. A line can use only what is declared above it, also inside a function. \
+                 Move the declaration of `ACK` up",
+            ),
+            (
+                "function f(x: int) -> int {\n    function g(y: int) -> int {\n        match y {\n            case ACK { return 1 }\n            \
+                 case _ { return 0 }\n        }\n    }\n    const ACK = 6\n    return g(x)\n}\n",
+                "`ACK` is declared on line 13, which is further down. A line can use only what is declared above it, also inside a function. \
+                 Move the declaration of `ACK` up",
+            ),
         ];
         for (body, said) in cases {
             assert_eq!(errors(&format!("{state}{body}print(1)\n")), [said], "{body}");
         }
         // What stays allowed (117, 111.2): `_` after every case of an
-        // enum, a pattern written twice, `Fault(code)` before `Fault(5)`.
+        // enum, a pattern written twice, `Fault(code)` before `Fault(5)`,
+        // a new name spelled like a `const` of a block that has ended.
         let allowed = "function f(s: State) -> int {\n    match s {\n        case Idle { return 1 }\n        case Busy { return 2 }\n        \
                        case Fault(code) { return code }\n        case Fault(5) { return 5 }\n        case _ { return 0 }\n    }\n}\n\
-                       function g(b: int) -> int {\n    match b {\n        case 1 { return 1 }\n        case 1 { return 2 }\n        case 0 to 255 { return 3 }\n        case _ { return 0 }\n    }\n}\n";
+                       function g(b: int) -> int {\n    match b {\n        case 1 { return 1 }\n        case 1 { return 2 }\n        case 0 to 255 { return 3 }\n        case _ { return 0 }\n    }\n}\n\
+                       function h(x: int) -> int {\n    if x > 100 {\n        const ACK = 6\n        print(ACK)\n    }\n    \
+                       match x {\n        case 1 { return 1 }\n        case ACK { return ACK }\n    }\n}\n";
         assert_eq!(errors(&format!("{state}{allowed}print(1)\n")), Vec::<String>::new());
     }
 

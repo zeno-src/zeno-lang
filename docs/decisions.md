@@ -30157,9 +30157,15 @@ hides, is refused as the carrying case above is ("a case of a generic
 enum is found by its own name in a `case`"): the rewrite makes no
 value of a generic enum, whose type the matched value alone says.
 
-A `const` declared further down the file than the `case` is refused as
-it is in an expression ("`ACK` is declared on line 12, which is further
-down"): before, it was a new name there and took every value.
+A `const` declared further down than the `case` is refused as it is in
+an expression ("`ACK` is declared on line 12, which is further down"):
+one at the top of the file, and one of a function further down that
+function, in the `case`'s block or one around it, the `case` in a
+function inside it too. Before, it was a new name there and took every
+value. A `const` of a block that has ended before the `match` means
+nothing there, and a name spelled like it is a new name, as before.
+The case counts as every value once refused, so that no `case _` is
+asked for too.
 
 ### 117.4 A range
 

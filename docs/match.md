@@ -65,8 +65,11 @@ A name in a pattern is read for what it means where the `match` is:
   enum that carries nothing; any other is refused by name. A `const`
   that holds a case counts for that case, and one that holds `true` or
   `false` for that value, when the checker asks that every value is
-  handled. A `const` declared further down the file is refused there,
-  as on any line: a line uses only what is declared above it.
+  handled. A `const` declared further down is refused there, as on any
+  line: a line uses only what is declared above it. That is one at the
+  top of the file, and one further down the function, in the `case`'s
+  block or one around it; one in a block that has ended means nothing
+  there.
 - **A case of the matched enum** is that case, written alone (`Busy`)
   or with its enum (`Reply.Busy`, `proto.Reply.Busy`, `proto.Busy`).
   Written alone it is the case also when the enum is another file's:
