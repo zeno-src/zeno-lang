@@ -1,0 +1,3 @@
+# A log of readings as Base64 text in lines of 76, for a link that
+# carries only text, and back.
+package base64

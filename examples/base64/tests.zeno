@@ -1,0 +1,38 @@
+# Base64 there and back.
+#
+#     zeno test .
+import base64
+
+test "the words of RFC 4648 come out as it says" {
+    assert base64.encoded("".bytes()) == "".bytes()
+    assert base64.encoded("f".bytes()) == "Zg==".bytes()
+    assert base64.encoded("fo".bytes()) == "Zm8=".bytes()
+    assert base64.encoded("foo".bytes()) == "Zm9v".bytes()
+    assert base64.encoded("foobar".bytes()) == "Zm9vYmFy".bytes()
+}
+
+test "a line holds 76 letters" {
+    let text = base64.encoded([0] * 60)
+    assert len(text) == 81
+    assert text[76] == 10
+    assert text.slice(0, 76) == [65] * 76
+}
+
+test "text comes back as the bytes it was" {
+    let frame: list[u8] = [0, 255, 62, 63, 10, 13, 61]
+    match base64.decoded(base64.encoded(frame)) {
+        case none {
+            assert false, "it did not come back"
+        }
+        case back {
+            assert back == frame
+        }
+    }
+}
+
+test "what is no Base64 is refused" {
+    assert base64.decoded("Zm9".bytes()) is none
+    assert base64.decoded("Zm9*".bytes()) is none
+    assert base64.decoded("Zg=a".bytes()) is none
+    assert base64.decoded("Z===".bytes()) is none
+}

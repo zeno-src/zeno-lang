@@ -29814,28 +29814,38 @@ item whose type was not noted, copies or is not known.
   effect: the subject and the values are read.
 - a comprehension: the body: its name of the walked name's spelling
   copies; the list, the element and the test are read. The effect:
-  each is read.
+  each is read. (116) It walks its own list by this same reading, the
+  element and the test being its body; the list is worked out before.
 - a function written as a value: the body copies (it is code); the
   effect: nothing, whoever calls it is read.
 - `take x`: the body copies; the effect: `x` is read, and with no
   collector it frees, unless `x` is of the function's own.
 - `inline`: the body copies; the effect is not known.
 - a call: `map`, `filter`, `reduce` or `sort` of a list given a
-  function by its own name is a call of that function, and anything
-  else given there copies or is not known; a function of the
-  program's, or a method of a class, is a call of it (a method of an
-  interface, of every class that is it), and the loop waits on its
-  effect; `copy..Class(x)` is a call of each `copy` the class holds;
+  function by its own name is a call of that function, or (116) of a
+  built-in that only works out a value nothing, and anything else
+  given there copies or is not known; (116) `map`, `filter` and
+  `reduce` walk their own list by this reading, the call of the
+  function given being their body, and `reduce`'s start is worked out
+  before; a function of the program's, or a method of a class, is a
+  call of it (a method of an interface, of every class that is it),
+  and the loop waits on its effect; (116) making an object of a class
+  that is not a resource is a call of the class, whose effect is its
+  fields' defaults', and an enum's case or a packed class's
+  `from_bytes` is nothing; `copy..Class(x)` is a call of each `copy` the class holds;
   a built-in that only works out a value, a member of `math`, `json`,
   `files`, `board`, `program` but `run`, `time.now`, `micros`,
   `sleep`, `sleep_micros`, `bench_advance`, a sized number's own
   (`u8.wrap`): nothing, if no code is given to it; a method: of text
   or a number, nothing; of a list, one that changes it is a change of
-  its kind, and any other of Zeno's list methods reads it; of a dict,
+  its kind, and any other of Zeno's list methods reads it ((116) with
+  one owner `append`, `insert`, `sort()` and `reverse()` free nothing,
+  and of a list known to be another they are no reason); of a dict,
   `get`, `keys`, `values` read, `pop` and `clear` free with no
   collector if its values have an owner; `copy()` calls each `copy`
-  of a class the value holds; of a board part, nothing, unless the
-  bench answers a bus or a port by a function; any other call copies
+  of a class the value holds; of a board part, nothing ((116) an `Interrupt` and a
+  `Ticker` too), unless the bench answers a bus or a port by a
+  function; any other call copies
   or is not known.
 
 Places of `a, b = ..` (`Place`): a name (declared or given a value),
@@ -29853,3 +29863,180 @@ Places of `a, b = ..` (`Place`): a name (declared or given a value),
   `out.append(v)` with an own `out` in `for v in row` inside
   `for row in rows`; a `var` of the walked kind made in the body and
   sorted there. Each copies where the build could spare it.
+
+## 116. The walks that still copied
+
+Part AS, planned in `plan-rest.md` (2026-12-16), version 0.55.0. After
+115 the planner counted the loops of every example, built for the board
+or with no collector: 152 walked where the list lies and 32 copied. A
+comprehension, `map`, `filter` and `reduce` were never asked: each
+copied its list unless the list was made right there. The rest copied
+for four reasons that were not reasons: a built-in name missing from
+the list of those that only work out a value (`char`, `sum`), two parts
+of the board missing from theirs (an `Interrupt`, a `Ticker`), with one
+owner an add of an owned item to another list, and making an object.
+No word is added and no flag; nothing a program prints changes, and a
+program that built builds.
+
+### 116.1 A comprehension, `map`, `filter`, `reduce`
+
+`[E for x in xs if T]` walks `xs` as `for x in xs` does, with `E` and
+`T` as its body; `xs.map(f)`, `xs.filter(f)` and `xs.reduce(f, start)`
+walk `xs` with a call of `f` as their body. Each is read by the same
+reading as a `for` (`InPlace`), over its expressions, and waits on the
+same effects; the emitters ask for the answer by the expression's own
+place (a comprehension at its `[`, a call at its member's name), which
+never meets a `for` statement's. Objects too: an item reaches `E`, `T`
+and `f` as a look, and a parameter of `f` that says `take` is refused,
+so the walk hands out the pointers a copy would.
+
+`f` must be a named function, given by its own name, or a built-in
+that only works out a value (`bytes.map(char)`); anything else given
+there is not known (114.11), and the walk copies. The list a
+comprehension or `map` makes has no name until the walk is over, so it
+is never the walked list, with a collector too.
+
+The walked list's own expression and `reduce`'s `start` are worked out
+before the walk, in `zeno run` and in every build: in
+`top.data.reduce(f, grow())`, `grow` appends to `top.data` and the
+walk sees the longer list in each. They are no part of the walk's
+body, and a test holds it. `sort(key)` changes its list and is no walk.
+
+### 116.2 The names
+
+The built-ins that only work out a value were written from memory, with
+`chr`, `ord`, `round`, `bool`, none of them Zeno's, and without `char`
+and `sum`. Now they are the names `globals()` declares: `abs`, `char`,
+`f32`, `float`, `int`, `len`, `max`, `min`, `range`, `str`, `sum`,
+`u64` read what they are given and make a value; `print` shows what it
+is given by its type alone; `input` reads a line from outside. Each is
+no reason. `allocate` and `free` are left out: they reach memory by a
+pointer, and only inside `unsafe`, which copies already.
+
+The parts of the board that are no reason gain `Interrupt` (`edges()`,
+`wait()`) and `Ticker` (`ticks()`, `wait()`, `restart()`). Their
+`wait()` is the board's C, which waits on a count the interrupt or the
+clock keeps: no task runs inside it, as a task runs only at the `wait`
+statement (14.1). With the bench answering a bus or a port by a
+function, 115.3's rule stands.
+
+### 116.3 A plain enum frees nothing
+
+With one owner a change to a list of items that have an owner may free
+an item, and the item may hold the walked list. `holds_owned` said so
+of every enum, and `out.append(k)` of a plain enum's value copied the
+walked list. A plain enum is a number in C, copied where it is given:
+it holds nothing, and now `holds_owned` says so. An enum with fields,
+and every class, still holds an owner whatever its fields hold. That
+is a shape, not a principle: a fixed list lies inside its object's
+block, so in
+
+```zeno
+for v in h.sub.buf {
+    total = total * 31 + v
+    h.sub = Sub([9, 9, 9, 9], 1)
+}
+```
+
+with `class Sub { buf: list[int, 4]; n: int }`, the second line frees
+the block the loop walks, although `Sub` holds nothing owned by its
+fields. It copies, and a test with one owner holds it.
+
+### 116.4 An add to another list frees nothing
+
+With one owner `append`, `insert`, and `sort()` and `reverse()` with no
+key, free nothing that was there: the list owns what it is given, and
+its items move within it. So for a list known to be another one (of
+another kind, or one of 115.4's), they are no reason, whatever its
+items hold. `pop`, `clear`, `cut`, `put` and an item given a value
+free what was there, and stay a reason with owned items. A function's
+effect (`Reading`) makes the same split: an add is a change of its
+list's kind, and never frees.
+
+Nothing the walk points at moves when another list grows. A list holds
+pointers to its lists and objects, never their blocks, so a block
+that grows or moves holds only pointers. A walked list is reached from
+a name through fields only (an item of a list, `rows[0]` or
+`h.steps[0].buf`, is no root, and its walk copies), and a field lies in
+its object's block, which an append elsewhere does not move: a fixed
+list `h.sub.buf` too. So no walked list lies inside a list's block.
+With a collector these adds are changes of the kind as before.
+
+### 116.5 A constructor is read
+
+Making an object of a class runs the defaults of the fields the call
+leaves out, in the order the fields are declared, in the scope of the
+class's file, and nothing else (`zeno_new_P` takes memory and fills
+it). A class that is not a resource cannot hold one (a resource is no
+field, item or type parameter: `resource.md`). So such a class is now a
+function the walk follows: its effect is the effects of its fields'
+defaults, read once, and a default that makes an object of another
+class is a call of that class (a ring of classes ends at the fixed
+point, as a recursion does). An enum's case and a packed class's
+`from_bytes` run nothing. A resource's constructor stays not known:
+its `release` runs where its owner ends. The checker's own copies
+(`copy..Class`, `copy..list..Class`) make objects; they are read like
+any function now, and with one owner (116.4) their loops walk in
+place. With a collector their `out` is a list of the walked kind, and
+they copy still.
+
+With one owner the walked list cannot be given to a constructor in its
+own loop: a parameter's is refused ("`xs` is only looked at here"),
+and the function's own too ("`xs` is given away inside a loop"). Given
+away and then `break`, it builds, and the walk ends with the trip that
+gave it away: a test holds each.
+
+### 116.6 examples/base64
+
+A log of 3,000 readings, turned into Base64 text in lines of 76 for a
+link that carries only text, and back, checked to be the same. Its
+lookups are comprehensions (`[value(code) for code in letters]`), the
+line breaks go by `filter`, and the text stays bytes, since the board's
+text room is 1,024 bytes. On QEMU's LM3S6965 the most the pool held is
+25,496 bytes on 0.54 and 21,312 on 0.55: the log, its letters and
+the text take a block each, and 0.54 copied the letters for the
+comprehension. A log of 3,500 bytes and more fills the pool on both. `tools/board.py` runs it and
+holds it to what `zeno run` prints; the text is what Python's
+`base64.encodebytes` gives.
+
+### 116.7 How it was tried
+
+The census, the planner's, on this head: 179 loops walk where the list
+lies and 17 copy (152 and 32 on 0.54; base64 adds loops of its own).
+The 17 left, each for a reason the rules keep:
+
+- a function held as a value: generics (4), handlers (1);
+- in the tests of card, clock_chip, display, logger, meter and
+  thermometer (10), a function of the bench's, or one a test gives it,
+  that appends a parameter into a list reached another way;
+- in panel's tests (1), a board part's call that the bench answers:
+  `keys.pressed()` walks in place with no bench;
+- examples/sentence: `names` is a top-of-file `var` changed at the top
+  of the file (115.4 keeps a top-of-file `var` not known).
+
+A test in each emitter for each new walk (a comprehension, `map`,
+`filter`, `reduce`, with `char`, `sum`, a plain enum, a constructor,
+the checker's copies), each with a twin that really changes the walked
+list and copies; one with one owner for 116.3's shape, the adds and
+removes of 116.4, and the walk given away then `break`; the two
+refusals of 116.5. Each copies or not in C and LLVM, with a collector
+and with one owner, and prints what `zeno run` prints with no block
+left; the C with one owner is clean under the address sanitizer.
+`tools/same.py` against 0.54 (9264097): of 588 programs built fifteen
+ways, 8,820 builds, 8,501 are the same and 319 differ only in the C
+or LLVM written, each a copy no longer made, and examples/base64's
+own; each program that differs prints what `zeno run` prints, built
+four ways, and refuses as before. The text of the other targets is the
+same (`wasm`, which `rustc` writes, differs from one build to the
+next). `tools/refused.py` finds nothing new.
+
+### 116.8 Rows kept
+
+- With a collector, a list of the function's own changed in the body
+  (two names may hold one list); the checker's copies with a collector.
+- A function held as a value; `json.parse(text, P)`; a default read
+  for every call; a look as the walked list; a parameter appended into
+  a list reached another way.
+- `xs.map(f)`, `filter`, `reduce` over a list of the function's own
+  while `f` changes a list of that kind elsewhere: an effect is by kind.
+- A top-of-file `var` changed at the top of the file.

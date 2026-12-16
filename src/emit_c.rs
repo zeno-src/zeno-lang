@@ -7206,7 +7206,12 @@ impl Emitter<'_> {
                 // an item fails, the failure frees what there is of it.
                 let filling = self.hold(Kind::List(Box::new(Kind::None)), &list);
                 let filled_from = self.lines.len();
-                let walked = self.open_loop(variable, None, iterable)?;
+                // An element and a test that cannot change the list walk it
+                // where it lies, as a `for`'s body does (116).
+                let around = std::mem::replace(&mut self.in_place, self.types.walks_in_place(expr.span));
+                let walked = self.open_loop(variable, None, iterable);
+                self.in_place = around;
+                let walked = walked?;
                 self.indent += 1;
                 // Text built for one item is given back before the next.
                 let begin = self.text_begin();
@@ -7851,7 +7856,15 @@ impl Emitter<'_> {
     ///
     /// They walk the list as it was when they began, as `zeno run` does, so
     /// `f` may change the list without confusing the loop.
-    fn over_list(&mut self, name: &str, mut vals: Vec<Val>, item: &Kind, made_as: Option<Kind>, span: Span) -> Result<Val, Error> {
+    fn over_list(
+        &mut self,
+        name: &str,
+        mut vals: Vec<Val>,
+        item: &Kind,
+        made_as: Option<Kind>,
+        in_place: bool,
+        span: Span,
+    ) -> Result<Val, Error> {
         let takes = if name == "reduce" { 2 } else { 1 };
         let kind = match vals.get(1).map(|function| &function.kind) {
             Some(Kind::Function(kind)) if kind.params.len() == takes && vals.len() == takes + 1 => (**kind).clone(),
@@ -7887,8 +7900,9 @@ impl Emitter<'_> {
         // (56.14).
         let boxes = !self.collector && is_boxed(item);
         // A list that the statement owns is out of every function's
-        // reach, so it is walked as it is.
-        let own = vals[0].passing;
+        // reach, so it is walked as it is. So is one that `f` cannot
+        // change (116), as a `for` walks it.
+        let own = vals[0].passing || (in_place && !vals[0].made);
         match own {
             true => self.line(format!("zeno_list *{items} = {};", vals[0].code)),
             false if boxes => {
@@ -10036,11 +10050,12 @@ impl Emitter<'_> {
                 let parts: Vec<&Val> = vals.iter().collect();
                 match (name, vals.as_slice()) {
                     ("map" | "filter" | "reduce", _) => {
-                        self.over_list(name, vals, &item, made_as, span)
+                        let in_place = self.types.call_walks_in_place(span);
+                        self.over_list(name, vals, &item, made_as, in_place, span)
                     }
                     // With a function, `sort` is a walk that asks for
                     // the key of each item, and then the sorting.
-                    ("sort", [_, _]) => self.over_list(name, vals, &item, None, span),
+                    ("sort", [_, _]) => self.over_list(name, vals, &item, None, false, span),
                     ("append", [list, value]) => {
                         self.stays(value, span)?;
                         let value = self.keep(value.clone(), is_written(&args[0].value));
@@ -12487,6 +12502,39 @@ pub(crate) mod tests {
     pub(crate) const PLACE_WALKERS: [&str; 8] =
         ["z_z_last", "z_z_second", "z_z_call", "z_z_both", "z_z_if", "z_p_twin", "z_z_json", "z_z_json_callee"];
 
+    /// A comprehension, `map`, `filter` and `reduce` walk their list (116):
+    /// in place where the element, the test or the function given cannot
+    /// change it; `reduce`'s start is worked out before the walk.
+    pub(crate) const COMP_WALKS: &str = "class H {\n    data: list[int]\n}\n\nlet top = H([1, 2, 3])\n\nfunction plus(x: int) -> int {\n    return x + 1\n}\n\nfunction small(x: int) -> bool {\n    return x < 3\n}\n\nfunction add(a: int, b: int) -> int {\n    return a + b\n}\n\nfunction grow(x: int) -> int {\n    if len(top.data) < 9 {\n        top.data.append(x)\n    }\n    return x\n}\n\nfunction p_comp(h: H) -> list[int] {\n    return [v * 2 for v in h.data if v != 2]\n}\n\nfunction p_hex(h: H) -> list[str] {\n    return [f\"{v:02X}\" for v in h.data]\n}\n\nfunction p_map(h: H) -> list[int] {\n    return h.data.map(plus)\n}\n\nfunction p_filter(h: H) -> list[int] {\n    return h.data.filter(small)\n}\n\nfunction p_reduce(h: H) -> int {\n    return h.data.reduce(add, 0)\n}\n\nfunction p_start(h: H) -> int {\n    return h.data.reduce(add, grow(4))\n}\n\nfunction p_char(h: H) -> str {\n    var text = \"\"\n    for b in h.data {\n        text += char(b + 64)\n    }\n    return text\n}\n\nfunction p_sum(h: H) -> int {\n    var n = 0\n    for b in h.data {\n        n += sum(h.data)\n    }\n    return n\n}\n\nfunction z_comp(h: H) -> list[int] {\n    return [grow(v) for v in h.data]\n}\n\nfunction z_test(h: H) -> list[int] {\n    return [v for v in h.data if grow(v) > 0]\n}\n\nfunction z_map(h: H) -> list[int] {\n    return h.data.map(grow)\n}\n\nfunction z_reduce(h: H) -> int {\n    return h.data.reduce(function(a: int, b: int) -> int { return a + b }, 0)\n}\n\nfunction reset() {\n    top.data.clear()\n    top.data.extend([1, 2, 3])\n}\n\nprint(p_comp(top), p_hex(top), p_map(top), p_filter(top), p_reduce(top))\nprint(p_char(top), p_sum(top))\nprint(p_start(top), len(top.data))\nreset()\nprint(z_comp(top), len(top.data))\nreset()\nprint(z_test(top), len(top.data))\nreset()\nprint(z_map(top), len(top.data))\nreset()\nprint(z_reduce(top), len(top.data))\n";
+
+    /// The functions of `COMP_WALKS` that walk `top.data`.
+    pub(crate) const COMP_WALKERS: [&str; 12] = [
+        "z_p_comp", "z_p_hex", "z_p_map", "z_p_filter", "z_p_reduce", "z_p_start", "z_p_char", "z_p_sum", "z_z_comp", "z_z_test", "z_z_map",
+        "z_z_reduce",
+    ];
+
+    /// With one owner, adding to a list known to be another frees nothing,
+    /// and a constructor is read (116); a new object in place of the one a
+    /// fixed list lies in keeps the copy.
+    pub(crate) const OWN_WALKS: &str = "enum Color {\n    Red\n    Green\n}\n\nclass Step {\n    n: int\n    name: str\n}\n\nclass Sub {\n    buf: list[int, 4]\n    n: int\n}\n\nclass Box {\n    xs: list[int]\n    n: int = 0\n}\n\nclass H {\n    data: list[int]\n    colors: list[Color]\n    steps: list[Step]\n    rows: list[list[int]]\n    sub: Sub\n}\n\nfunction o_enum(h: H) -> int {\n    var out: list[Color] = []\n    for k in h.colors {\n        out.append(k)\n    }\n    return len(out)\n}\n\nfunction o_steps(h: H) -> int {\n    var out: list[Step] = []\n    for s in h.steps {\n        out.append(Step(s.n, s.name))\n    }\n    return len(out)\n}\n\nfunction p_rows(h: H) -> int {\n    var total = 0\n    for v in h.data {\n        total = total * 31 + v\n        h.rows.append([v])\n        h.rows.insert(0, [v])\n        h.rows.reverse()\n    }\n    return total + len(h.rows)\n}\n\nfunction c_sub(h: H) -> int {\n    var total = 0\n    for v in h.sub.buf {\n        total = total * 31 + v\n        h.sub = Sub([9, 9, 9, 9], 1)\n    }\n    return total\n}\n\nfunction c_pop(h: H) -> int {\n    var total = 0\n    for v in h.data {\n        total = total * 31 + v\n        if len(h.rows) > 0 {\n            h.rows.pop(0)\n        }\n    }\n    return total\n}\n\nfunction p_given_away() -> int {\n    let xs = [1, 2, 3]\n    var total = 0\n    for v in xs {\n        total += v\n        let b = Box(xs)\n        total += len(b.xs)\n        break\n    }\n    return total\n}\n\nfunction copied(h: H) -> int {\n    let again = h.steps.copy()\n    return len(again) + again[0].n\n}\n\nfunction main_one() {\n    let h = H([1, 2, 3], [Red, Green], [Step(1, \"a\")], [[5]], Sub([1, 2, 3, 4], 0))\n    print(o_enum(h), o_steps(h), copied(h))\n    print(p_rows(h))\n    print(c_sub(h))\n    print(c_pop(h))\n    print(p_given_away())\n}\n\nmain_one()\n";
+
+    /// What `OWN_WALKS` must give: `p_` walks in place in both builds,
+    /// `o_` and the checker's copy of a list of `Step`s only with one owner,
+    /// `c_` only with a collector.
+    pub(crate) fn own_walks_wanted(walkers: &[&str], one_owner: bool) -> Vec<(String, bool)> {
+        walkers
+            .iter()
+            .map(|name| {
+                let copies = match name.trim_start_matches("z_") {
+                    walker if walker.starts_with("p_") => false,
+                    walker if walker.starts_with("c_") => one_owner,
+                    _ => !one_owner,
+                };
+                (name.to_string(), copies)
+            })
+            .collect()
+    }
+
     /// The functions of `NAME_WALKS` that walk `d`: each must copy.
     pub(crate) const NAME_WALKERS: [&str; 10] = [
         "z_z_case", "z_z_pattern", "z_z_comp", "z_z_module", "z_z_map", "z_z_loop", "z_z_pair", "z_z_callee_module", "z_z_callee_map",
@@ -12540,7 +12588,8 @@ pub(crate) mod tests {
             ("z_same", collector),
             ("z_same_item", true),
             ("z_gives", !collector),
-            ("z_owned_items", !collector),
+            // Adding a list to a list of lists frees nothing (116).
+            ("z_owned_items", false),
             ("z_literal", true),
             ("z_generic_u8", true),
         ]
@@ -12616,6 +12665,35 @@ pub(crate) mod tests {
             assert_eq!(copies_in(&c, "\nstatic ", &DEFAULT_WALKERS), named_wanted(&DEFAULT_WALKERS, true), "{c}");
         }
         no_collector_as_interpreter("default walks", DEFAULT_WALKS);
+    }
+
+    #[test]
+    fn a_comprehension_map_filter_and_reduce_walk_in_place_when_nothing_can_change_the_list() {
+        for c in [compile(COMP_WALKS).expect("it compiles"), compile_no_collector(COMP_WALKS).expect("it compiles")] {
+            assert_eq!(copies_in(&c, "\nstatic ", &COMP_WALKERS), named_wanted(&COMP_WALKERS, true), "{c}");
+        }
+        no_collector_as_interpreter("comprehension walks", COMP_WALKS);
+    }
+
+    #[test]
+    fn with_one_owner_an_add_to_another_list_and_a_constructor_let_the_loop_walk() {
+        let walkers = ["z_o_enum", "z_o_steps", "z_p_rows", "z_c_sub", "z_c_pop", "z_p_given_away", "z_copy_list_Step"];
+        let c = compile(OWN_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &walkers), own_walks_wanted(&walkers, false), "{c}");
+        let c = compile_no_collector(OWN_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&c, "\nstatic ", &walkers), own_walks_wanted(&walkers, true), "{c}");
+        no_collector_as_interpreter("own walks", OWN_WALKS);
+    }
+
+    #[test]
+    fn with_one_owner_the_walked_list_is_not_given_to_a_constructor_in_its_loop() {
+        let class = "class Box {\n    xs: list[int]\n    n: int = 0\n}\n\n";
+        let param = format!("{class}function f(xs: list[int]) -> int {{\n    var total = 0\n    for v in xs {{\n        let b = Box(xs)\n        total += len(b.xs)\n    }}\n    return total\n}}\n\nprint(f([1]))\n");
+        let error = compile_no_collector(&param).expect_err("it is refused");
+        assert!(error.to_string().contains("`xs` is only looked at here"), "{error}");
+        let own = format!("{class}function f() -> int {{\n    let xs = [1, 2]\n    var total = 0\n    for v in xs {{\n        let b = Box(xs)\n        total += len(b.xs)\n    }}\n    return total\n}}\n\nprint(f())\n");
+        let error = compile_no_collector(&own).expect_err("it is refused");
+        assert!(error.to_string().contains("`xs` is given away inside a loop"), "{error}");
     }
 
     #[test]

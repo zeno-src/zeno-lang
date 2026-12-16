@@ -823,6 +823,13 @@ impl Types {
         self.in_place.contains(&(span.file(), span.line, span.col))
     }
 
+    /// Does the call of `map`, `filter` or `reduce` at `span` walk its
+    /// list where it lies (116)? A comprehension asks `walks_in_place`
+    /// with its own place, as a `for` does.
+    pub fn call_walks_in_place(&self, span: Span) -> bool {
+        self.in_place.contains(&(span.file(), span.line, span.col + CALL_WALK))
+    }
+
     /// Can the test of `expr` (an operator, or the making of a sized
     /// number) never fire (decision 106)?
     pub fn never_fails(&self, expr: &ast::Expr) -> bool {
@@ -7917,6 +7924,9 @@ impl Checker {
 
     fn class_body(&mut self, decl: &ast::Class, class: &Rc<ClassInfo>, env: &Env) {
         let fields = class.fields.borrow().clone();
+        // What the defaults are is kept while they are checked: making an
+        // object runs those the call leaves out (116).
+        self.typing += 1;
         for (field, slot) in decl.fields.iter().zip(&fields) {
             if let Some(default) = &field.default {
                 let given = self.kept(default, &slot.ty, env);
@@ -7924,6 +7934,15 @@ impl Checker {
                 self.sees(slot, &given, default.span);
                 self.expect(&given, &slot.ty, &format!("`{}`", field.name), default.span);
             }
+        }
+        let reading = Reading { checker: self, env, effect: RefCell::new(Effect::default()) };
+        decl.fields.iter().filter_map(|field| field.default.as_ref()).for_each(|default| reading.expr(default));
+        let effect = reading.effect.into_inner();
+        self.effects.own.insert(class_key(class), effect);
+        self.typing -= 1;
+        if self.typing == 0 {
+            self.typed.clear();
+            self.means.clear();
         }
         let methods: Vec<Rc<FunctionInfo>> = class.methods.borrow().values().cloned().collect();
         for method in methods {
@@ -9353,12 +9372,22 @@ impl Checker {
             // for by the caller (`made_copy`).
             Ty::Function(info) if info.decl.name.starts_with("copy..") => None,
             Ty::Function(info) if !info.decl.task => Some(Callee::Function(Arc::as_ptr(&info.decl) as usize)),
+            // Making an object runs the defaults of the fields the call
+            // leaves out, read into the class (116). A resource's `release`
+            // runs where its owner ends, which no line names: not known.
+            Ty::Class(info) if !self.is_resource(&Ty::Instance(info.clone())) => Some(Callee::Function(class_key(&info))),
             Ty::BoundMethod(info) => match info.self_type.clone().map(Ty::looked_at) {
                 Some(Ty::Instance(class)) if class.interface => Some(Callee::Behind(class.id.clone(), info.decl.name.clone())),
                 _ => Some(Callee::Function(Arc::as_ptr(&info.decl) as usize)),
             },
             _ => None,
         }
+    }
+
+    /// Does the call whose callee is `callee` make an enum's case? It runs
+    /// no code of the program's (116).
+    fn makes_case(&self, callee: &Expr) -> bool {
+        matches!(self.called.get(&(callee as *const Expr as usize)), Some(Some((Ty::CaseConstructor(..), _))))
     }
 
     /// `copy..Class(x)`, the checker's own copy of an object: a call of
@@ -11144,6 +11173,37 @@ impl Checker {
         self.means.insert(expr as *const Expr as usize, means);
     }
 
+    /// A comprehension, or `map`, `filter` or `reduce` of a list reached
+    /// from a name: its walk waits on what its parts may do, as a `for`'s
+    /// does (116). The parts are the element and the test, or the call of
+    /// the function given; `reduce`'s start and the list itself are worked
+    /// out before the walk begins, and are no part of it.
+    fn walk_later(&mut self, expr: &Expr, root: &str, iterable: &Expr, env: &Env) {
+        let Some(walked) = self.typed.get(&(iterable as *const Expr as usize)).cloned() else { return };
+        if !matches!(walked.clone().looked_at(), Ty::List(_) | Ty::Fixed(..) | Ty::Table(_)) {
+            return;
+        }
+        let Some(kind) = alias_kind(&walked) else {
+            self.effects.failed.insert(walk_place(expr));
+            return;
+        };
+        let walk = InPlace { checker: self, root, iterable, walked: kind.clone(), env, effect: RefCell::new(Effect::default()) };
+        let ok = match &expr.kind {
+            ExprKind::ListComp { element, variable, condition, .. } => {
+                variable != root && walk.expr(element) && condition.as_ref().is_none_or(|c| walk.expr(c))
+            }
+            ExprKind::Call { args, .. } => args.first().is_some_and(|f| walk.given(&f.value)),
+            _ => false,
+        };
+        let effect = walk.effect.into_inner();
+        match ok {
+            true => self.effects.pending.push((walk_place(expr), kind, effect)),
+            false => {
+                self.effects.failed.insert(walk_place(expr));
+            }
+        }
+    }
+
     fn in_place_here(&self, root: &str, iterable: &Expr, walked: &Ty, body: &[Stmt], env: &Env) -> Option<(Kind, Effect)> {
         let walked = alias_kind(walked)?;
         let walk = InPlace { checker: self, root, iterable, walked: walked.clone(), env, effect: RefCell::new(Effect::default()) };
@@ -11851,6 +11911,11 @@ impl Checker {
     /// The type of an expression.
     fn expr(&mut self, expr: &Expr, env: &Env) -> Ty {
         let several = std::mem::take(&mut self.several);
+        // A comprehension, `map`, `filter` and `reduce` walk a list: what
+        // their parts are is kept while they are checked, as for a `for`'s
+        // body, and read once they are (116).
+        let walk = walk_of(expr);
+        self.typing += walk.is_some() as usize;
         let ty = self.expr_inner(expr, env);
         if self.one_owner && ty.is_look() && matches!(expr.kind, ExprKind::Call { .. }) {
             self.lends.insert(expr as *const Expr as usize);
@@ -11861,6 +11926,14 @@ impl Checker {
         if self.typing > 0 {
             self.typed.insert(expr as *const Expr as usize, ty.clone());
             self.note_means(expr, env);
+        }
+        if let Some((root, iterable)) = walk {
+            self.walk_later(expr, root, iterable, env);
+            self.typing -= 1;
+            if self.typing == 0 {
+                self.typed.clear();
+                self.means.clear();
+            }
         }
         // Several values are not a value (decision 57, rule 3).
         if let (Ty::Several(types), false) = (&ty, several) {
@@ -12536,6 +12609,10 @@ impl Checker {
                             Ty::Function(_) => Some(Some(variable.id)),
                             Ty::Generic(generic) if generic.name == *name => Some(None),
                             Ty::Builtin(_) => Some(None),
+                            // A class by its own name, and an enum's case:
+                            // what making one runs is read (116).
+                            Ty::Class(info) if info.name == *name => Some(None),
+                            Ty::CaseConstructor(..) => Some(None),
                             _ => None,
                         },
                         _ => None,
@@ -18670,6 +18747,34 @@ fn args_callee(call: &Expr) -> &Box<Expr> {
 /// and for `a.rows[2].cells`.
 /// The name a list walked by a `for` is reached from: `data` in `data`,
 /// `self` in `self.tasks`. None for any other way of reaching it.
+/// The walk an expression makes of a list reached from a name: a
+/// comprehension's, or that of `map`, `filter` or `reduce` (116). Its
+/// root and the list, as written.
+fn walk_of(expr: &Expr) -> Option<(&str, &Expr)> {
+    match &expr.kind {
+        ExprKind::ListComp { iterable, .. } => Some((walked_root(iterable)?, iterable)),
+        ExprKind::Call { callee, .. } => match &callee.kind {
+            ExprKind::Field { object, name, .. } if matches!(name.as_str(), "map" | "filter" | "reduce") => {
+                Some((walked_root(object)?, object))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where the answer for a walk is kept: a `for` by its statement, a
+/// comprehension by its `[`, and a call of `map`, `filter` or `reduce` by
+/// its own place with `CALL_WALK` added to its column, so that the call
+/// on a comprehension (`[..].map(f)`) never shares its answer.
+pub(crate) fn walk_place(expr: &Expr) -> (usize, usize, usize) {
+    let span = expr.span;
+    let call = matches!(expr.kind, ExprKind::Call { .. }) as usize;
+    (span.file(), span.line, span.col + call * CALL_WALK)
+}
+
+const CALL_WALK: usize = 1 << 40;
+
 fn walked_root(iterable: &Expr) -> Option<&str> {
     match &iterable.kind {
         ExprKind::Name(name) => Some(name),
@@ -18705,18 +18810,24 @@ fn holds_owned(ty: &Ty) -> bool {
         Ty::Optional(inner) => holds_owned(&inner),
         Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) | Ty::Bool | Ty::Str | Ty::None => false,
         Ty::Table(_) | Ty::Pin | Ty::InputPin => false,
+        // A plain enum, whose cases carry nothing, is a number (116). An
+        // enum whose cases carry values, and a class, hold an owner
+        // whatever they hold: a fixed list lies in its object's block.
+        Ty::EnumValue(info) => info.carries,
         _ => true,
     }
 }
 
 
-/// Built-in functions that only work out a value from what they are
-/// given: a loop whose body calls them may walk its list where it lies
-/// (105.2). With them: the sized conversions (`u32( )`), and the names
-/// the checker makes itself, which have two dots (`u64..of`).
-const ONLY_WORK_OUT: &[&str] = &[
-    "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "round", "chr", "ord", "range", "f32", "u64",
-];
+/// The built-in functions of `globals()` that only work out a value from
+/// what they are given, or show it (`print`) or read a line from outside
+/// (`input`): none reaches a list of the program's, so a loop whose body
+/// calls them may walk its list where it lies (105.2, 116). With them:
+/// the sized conversions (`u32( )`), and the names the checker makes
+/// itself, which have two dots (`u64..of`). Not with them: `allocate` and
+/// `free`, which only `unsafe` may call.
+const ONLY_WORK_OUT: &[&str] =
+    &["abs", "char", "f32", "float", "input", "int", "len", "max", "min", "print", "range", "str", "sum", "u64"];
 
 /// The body of a `for` read for `in_place_here`.
 struct InPlace<'a> {
@@ -18790,15 +18901,16 @@ impl InPlace<'_> {
         match &target.kind {
             ExprKind::Name(name) => name != self.root && !frees,
             ExprKind::Field { object, .. } => self.expr(object) && !frees,
-            ExprKind::Index { object, index } => self.expr(object) && self.expr(index) && self.changes(object),
+            ExprKind::Index { object, index } => self.expr(object) && self.expr(index) && self.changes(object, false),
             _ => false,
         }
     }
 
     /// May the list or dict `object` be changed: given an item, or by a
     /// method that changes it? Only one that cannot be the walked list,
-    /// and, with no collector, only one whose items have no owner.
-    fn changes(&self, object: &Expr) -> bool {
+    /// and, with no collector, only one whose items have no owner, unless
+    /// the change only `adds` (116): an add frees nothing that was there.
+    fn changes(&self, object: &Expr, adds: bool) -> bool {
         let one_owner = self.checker.types.one_owner;
         match self.ty(object).map(|ty| ty.clone().looked_at()) {
             Some(ty @ (Ty::List(_) | Ty::Fixed(..))) => {
@@ -18807,7 +18919,7 @@ impl InPlace<'_> {
                     _ => unreachable!(),
                 };
                 let other = alias_kind(&ty).is_some_and(|kind| kind != self.walked) || (one_owner && self.not_walked(object));
-                other && !(one_owner && holds_owned(&item))
+                other && (adds || !(one_owner && holds_owned(&item)))
             }
             Some(Ty::Dict(_, value)) => !(one_owner && holds_owned(&value)),
             _ => false,
@@ -18860,7 +18972,7 @@ impl InPlace<'_> {
                 Some(given) => given,
                 None => {
                     self.checker.made_copy(callee, args, &mut self.effect.borrow_mut());
-                    self.call(callee) && args.iter().all(|arg| go(&arg.value))
+                    self.call(callee, args) && args.iter().all(|arg| go(&arg.value))
                 }
             },
             _ => false,
@@ -18886,11 +18998,23 @@ impl InPlace<'_> {
                 _ => return Some(false),
             }
         }
-        if !self.method(object, name) {
+        if !self.method(object, name, args) {
             return Some(false);
         }
         found.into_iter().for_each(|key| self.effect.borrow_mut().call(Callee::Function(key)));
         Some(true)
+    }
+
+    /// The function given to `map`, `filter` or `reduce`, as the body of
+    /// their walk (116): a function of the program's by its own name is a
+    /// call of it, a built-in that only works out a value is nothing, and
+    /// anything else is not known.
+    fn given(&self, f: &Expr) -> bool {
+        if let Some(key) = self.checker.named_function(f) {
+            self.effect.borrow_mut().call(Callee::Function(key));
+            return true;
+        }
+        self.checker.zeno_own(f).is_some_and(|(name, module)| !module && works_out_only(&name))
     }
 
     /// With one owner, a list changed in the body that cannot be the
@@ -18930,9 +19054,13 @@ impl InPlace<'_> {
     }
 
     /// Is a call of `callee` one that cannot reach the walked list?
-    fn call(&self, callee: &Expr) -> bool {
+    fn call(&self, callee: &Expr, args: &[ast::Arg]) -> bool {
         // A function of the program's: the loop waits on what it may do
         // (115).
+        // An enum's case runs nothing: its fields have no defaults (116).
+        if self.checker.makes_case(callee) {
+            return true;
+        }
         if let Some(found) = self.checker.program_callee(callee) {
             let object = match &callee.kind {
                 ExprKind::Field { object, .. } => self.expr(object),
@@ -18949,21 +19077,23 @@ impl InPlace<'_> {
             ExprKind::Field { object, name, .. } => match self.checker.zeno_own(object) {
                 Some((module, true)) => harmless_member(&module, name),
                 Some((zeno, false)) => zeno == "math" || crate::ints::wrapping(&format!("{zeno}.{name}")).is_some(),
-                None => self.method(object, name),
+                None => self.method(object, name, args),
             },
             _ => false,
         }
     }
 
     /// Is `object.name( )` a method that cannot reach the walked list?
-    fn method(&self, object: &Expr, name: &str) -> bool {
+    fn method(&self, object: &Expr, name: &str, args: &[ast::Arg]) -> bool {
         if !self.expr(object) {
             return false;
         }
         let one_owner = self.checker.types.one_owner;
         match self.ty(object).map(|ty| ty.clone().looked_at()) {
             Some(Ty::Str | Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) | Ty::Bool) => true,
-            Some(Ty::List(_) | Ty::Fixed(..) | Ty::Table(_)) if CHANGES_A_LIST.contains(&name) => self.changes(object),
+            Some(Ty::List(_) | Ty::Fixed(..) | Ty::Table(_)) if CHANGES_A_LIST.contains(&name) => {
+                self.changes(object, only_adds(name, args))
+            }
             Some(Ty::List(_) | Ty::Fixed(..) | Ty::Table(_)) => LIST_METHODS.contains(&name),
             Some(Ty::Dict(_, value)) => match name {
                 "get" | "keys" | "values" => true,
@@ -18993,6 +19123,18 @@ fn frees_held(place: Option<&Ty>, value: Option<&Ty>) -> bool {
         (Some(place), value) => holds_owned(place) || value.is_some_and(holds_owned),
         (None, _) => true,
     }
+}
+
+/// A change of a list that frees nothing that was there: an item added,
+/// or the items put in another order (116). `pop`, `clear`, `cut`, `put`,
+/// `extend` of owned items (refused) and an item given a value free one.
+fn only_adds(name: &str, args: &[ast::Arg]) -> bool {
+    matches!(name, "append" | "insert" | "reverse") || (name == "sort" && args.is_empty())
+}
+
+/// The key a class's effect is kept by: making an object of it (116).
+fn class_key(class: &Rc<ClassInfo>) -> usize {
+    Rc::as_ptr(class) as *const () as usize
 }
 
 /// A value that is code: calling it runs what the body test of a loop
@@ -19050,11 +19192,24 @@ fn harmless_member(module: &str, name: &str) -> bool {
 }
 
 /// A board part: its methods touch the board, read the list they are
-/// given and make the one they give (115).
+/// given and make the one they give (115). A ticker's and an interrupt's
+/// `wait` are C that waits on the clock or the pin and runs no task: a
+/// task runs only at the `wait` statement (116).
 fn board_part(ty: &Ty) -> bool {
     matches!(
         ty.clone().looked_at(),
-        Ty::Pin | Ty::InputPin | Ty::Serial | Ty::Storage | Ty::Watchdog | Ty::Encoder | Ty::I2C | Ty::SPI | Ty::AnalogPin | Ty::PwmPin
+        Ty::Pin
+            | Ty::InputPin
+            | Ty::Serial
+            | Ty::Storage
+            | Ty::Watchdog
+            | Ty::Encoder
+            | Ty::I2C
+            | Ty::SPI
+            | Ty::AnalogPin
+            | Ty::PwmPin
+            | Ty::Interrupt
+            | Ty::Ticker
     )
 }
 
@@ -19203,14 +19358,15 @@ impl Reading<'_> {
             ExprKind::Index { object, index } => {
                 self.expr(object);
                 self.expr(index);
-                self.list_changed(object);
+                self.list_changed(object, false);
             }
             _ => self.unknown(),
         }
     }
 
     /// The list or dict `object` is changed.
-    fn list_changed(&self, object: &Expr) {
+    /// An add (`only_adds`) frees nothing that was there (116).
+    fn list_changed(&self, object: &Expr, adds: bool) {
         if self.own(object) {
             return;
         }
@@ -19223,7 +19379,7 @@ impl Reading<'_> {
                 };
                 let mut effect = self.effect.borrow_mut();
                 effect.change(&ty);
-                effect.frees |= one_owner && holds_owned(&item);
+                effect.frees |= one_owner && !adds && holds_owned(&item);
             }
             Some(Ty::Dict(_, value)) => self.effect.borrow_mut().frees |= one_owner && holds_owned(&value),
             _ => self.unknown(),
@@ -19292,6 +19448,9 @@ impl Reading<'_> {
     }
 
     fn call(&self, call: &Expr, callee: &Expr, args: &[ast::Arg]) {
+        if self.checker.makes_case(callee) {
+            return;
+        }
         if let Some(found) = self.checker.program_callee(callee) {
             if let ExprKind::Field { object, .. } = &callee.kind {
                 self.expr(object);
@@ -19334,7 +19493,7 @@ impl Reading<'_> {
         match &ty {
             Ty::Str | Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) | Ty::Bool => {}
             Ty::List(_) | Ty::Fixed(..) | Ty::Table(_) if CHANGES_A_LIST.contains(&name) => {
-                self.list_changed(object);
+                self.list_changed(object, only_adds(name, args));
                 if name == "sort" {
                     self.given_code(args);
                 }

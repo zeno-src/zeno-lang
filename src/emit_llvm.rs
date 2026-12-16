@@ -7783,7 +7783,12 @@ impl Emitter<'_> {
         // fails, the failure frees what there is of it.
         let filling = self.hold(Kind::List(Box::new(Kind::None)), &list);
         let filled_from = self.code.lines.len();
-        let count = self.open_loop(variable, None, iterable, None)?;
+        // An element and a test that cannot change the list walk it
+        // where it lies, as a `for`'s body does (116).
+        let around = std::mem::replace(&mut self.in_place, self.types.walks_in_place(span));
+        let count = self.open_loop(variable, None, iterable, None);
+        self.in_place = around;
+        let count = count?;
         // Text built for one item is given back before the next.
         let begin = self.text_begin();
         if let Some(condition) = condition {
@@ -9664,10 +9669,13 @@ impl Emitter<'_> {
                 Ok(if name == "split" || name == "lines" { val.made() } else { val })
             }
             Kind::List(item) => match (name, args) {
-                ("map" | "filter" | "reduce", _) => self.over_list(name, &receiver, &item, args, made_as.clone(), span),
+                ("map" | "filter" | "reduce", _) => {
+                    let in_place = self.types.call_walks_in_place(span);
+                    self.over_list(name, &receiver, &item, args, made_as.clone(), in_place, span)
+                }
                 // With a function, `sort` is a walk that asks for the
                 // key of each item, and then the sorting.
-                ("sort", [_]) => self.over_list(name, &receiver, &item, args, None, span),
+                ("sort", [_]) => self.over_list(name, &receiver, &item, args, None, false, span),
                 ("append", [arg]) if arg.name.is_none() => {
                     let value = self.expr(&arg.value)?;
                     self.stays(&value, span)?;
@@ -10794,7 +10802,16 @@ impl Emitter<'_> {
     ///
     /// They walk the list as it was when they began, as `zeno run` does,
     /// so `f` may change the list without confusing the loop.
-    fn over_list(&mut self, name: &str, list: &Val, item: &Kind, args: &[Arg], made_as: Option<Kind>, span: Span) -> Result<Val, Error> {
+    fn over_list(
+        &mut self,
+        name: &str,
+        list: &Val,
+        item: &Kind,
+        args: &[Arg],
+        made_as: Option<Kind>,
+        in_place: bool,
+        span: Span,
+    ) -> Result<Val, Error> {
         let wrong = || cannot(format!("the list method `{name}` called this way"), span);
         if args.iter().any(|arg| arg.name.is_some()) {
             return Err(wrong());
@@ -10829,8 +10846,9 @@ impl Emitter<'_> {
         let texts = !self.collector && is_text(item);
         let copy = if texts { "zeno_list_copy_text" } else { list_fn(item, "copy") };
         // A list that the statement owns is out of every function's
-        // reach, so it is walked as it is.
-        let own = list.passing;
+        // reach, so it is walked as it is. So is one that the function
+        // cannot change (116), as a `for` walks it.
+        let own = list.passing || (in_place && !list.made);
         // And a list of numbers that may be `none`, with boxes of its own
         // (56.14).
         let boxes = !self.collector && is_boxed(item);
@@ -11693,6 +11711,26 @@ pub(crate) mod tests {
             assert_eq!(copies_in(&ir, "\ndefine ", &DEFAULT_WALKERS), named_wanted(&DEFAULT_WALKERS, true), "{ir}");
         }
         same_as_interpreter("default walks", DEFAULT_WALKS);
+    }
+
+    #[test]
+    fn a_comprehension_map_filter_and_reduce_walk_in_place_when_nothing_can_change_the_list() {
+        use crate::emit_c::tests::{copies_in, named_wanted, COMP_WALKERS, COMP_WALKS};
+        for ir in [compile(COMP_WALKS).expect("it compiles"), compile_no_collector(COMP_WALKS).expect("it compiles")] {
+            assert_eq!(copies_in(&ir, "\ndefine ", &COMP_WALKERS), named_wanted(&COMP_WALKERS, true), "{ir}");
+        }
+        same_as_interpreter("comprehension walks", COMP_WALKS);
+    }
+
+    #[test]
+    fn with_one_owner_an_add_to_another_list_and_a_constructor_let_the_loop_walk() {
+        use crate::emit_c::tests::{copies_in, own_walks_wanted, OWN_WALKS};
+        let walkers = ["z_o_enum", "z_o_steps", "z_p_rows", "z_c_sub", "z_c_pop", "z_p_given_away", "z_copy..list_Step"];
+        let ir = compile(OWN_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &walkers), own_walks_wanted(&walkers, false), "{ir}");
+        let ir = compile_no_collector(OWN_WALKS).expect("it compiles");
+        assert_eq!(copies_in(&ir, "\ndefine ", &walkers), own_walks_wanted(&walkers, true), "{ir}");
+        same_as_interpreter("own walks", OWN_WALKS);
     }
 
     #[test]

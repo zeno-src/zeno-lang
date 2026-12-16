@@ -1,0 +1,37 @@
+# A log of 3,000 readings goes out as Base64 text in lines of 76, for a
+# link that carries only text, and comes back. Each walk of a list, the
+# `for`s, `filter` and the comprehensions, walks it where it lies: the
+# log, its text and what is made from them fit the board's pool of
+# 32,768 bytes together.
+#
+#     zeno run main.zeno
+#     zeno build --board boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/base64
+import base64
+
+function readings(n: int) -> list[u8] {
+    var log: list[u8] = [0] * n
+    for i in range(n) {
+        log[i] = u8((i * 37 + i // 7) % 256)
+    }
+    return log
+}
+
+# The letters of some of the text, as text to print.
+function shown(text: list[u8], n: int) -> str {
+    let some = text.slice(0, n)
+    return [char(b) for b in some].join("")
+}
+
+let log = readings(3000)
+let text = base64.encoded(log)
+print(f"a log of {len(log)} bytes, as text: {len(text)} letters and breaks")
+print(shown(text, 24))
+match base64.decoded(text) {
+    case none {
+        print("the text is no Base64")
+    }
+    case back {
+        print(f"back: {len(back)} bytes, the same: {back == log}")
+    }
+}

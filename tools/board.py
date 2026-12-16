@@ -1600,6 +1600,28 @@ def slip_check(scratch):
     return None
 
 
+BASE64 = targets.REPO / "examples" / "base64"
+# What examples/base64 prints: the same as `zeno run` prints. The log,
+# its text, the letters kept and their six bits fit the pool of 32,768
+# bytes together, each walk of a list walking it where it lies (116).
+BASE64_SAID = """a log of 3000 bytes, as text: 4052 letters and breaks
+ACVKb5S53gQpTnOYveIILVJ3
+back: 3000 bytes, the same: true
+"""
+
+
+def base64_check(scratch):
+    """examples/base64 on lm3s6965evb: None, or what is wrong."""
+    program = targets.Program("examples/base64", BASE64, "main.zeno")
+    binary, said = built(program, scratch / "base64", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    status, printed, errors = on_board(binary, program)
+    if status != 0 or printed != BASE64_SAID:
+        return f"it ended with {status} and printed\n{printed}{errors}--- and not\n{BASE64_SAID}"
+    return None
+
+
 PANEL = targets.REPO / "examples" / "panel"
 # QEMU's five buttons of the board, by the keys it takes for them.
 PANEL_KEYS = {"up": "up", "down": "down", "left": "left", "right": "right", "select": "ctrl"}
@@ -3097,6 +3119,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED SLIP of examples/slip\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/base64"):
+        why = base64_check(scratch)
+        if why is None:
+            print("lm3s6965evb, Base64: examples/base64 takes a log of 3,000 bytes to text and back in the pool of 32,768, "
+                  "each walk of a list walking it where it lies, and prints what `zeno run` prints")
+        else:
+            failed_any = True
+            print("\n  FAILED Base64 of examples/base64\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/display"):
         why = screen_check(scratch)
         if why is None:
