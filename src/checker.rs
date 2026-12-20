@@ -12170,7 +12170,9 @@ impl Checker {
                 // The first parameter of a method is the object itself.
                 Some(self_type) if index == 0 && param.ty.is_none() => self_type.clone(),
                 _ => {
-                    if param.ty.is_none() {
+                    // After `raises A`, a second kind is said as one (56.3).
+                    let after_raises = index > 0 && decl.params[index - 1].ty.as_ref().is_some_and(crate::parser::ends_in_raises);
+                    if param.ty.is_none() && !after_raises {
                         let example = format!("{name}(code: {})", param.name);
                         self.named_like_a_type(&param.name, "parameter", &example, &function.env, param.at.span().unwrap_or(span));
                     }
