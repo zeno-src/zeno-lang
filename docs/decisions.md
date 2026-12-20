@@ -30556,7 +30556,8 @@ an `Entry[int, str]` until this was said. So `Kept(K, V)`, a field `K`
 of `class Table[K, V]`, `function put(self, K, V)` in it, `function
 pair[K, V](a: K, b: V, V)`, and `function f(V)` beside `class V` are
 refused, made or never made; in a method of `class Box[T]`, `put(self,
-V)` is a name. A copy's message names the function as the program wrote
+V)` is a name, and so is `function f(V)` beside a generic function
+`function V[T](a: T)`, which is no type. A copy's message names the function as the program wrote
 it (`pair(code: V)`, not the copy `pair[int, str]`). "`u8` is a type, and here
 it is the name of a field with no type. A field is written `name:
 type`, as in `Bad(code: u8)`"; for a parameter, "... as in

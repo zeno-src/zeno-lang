@@ -6501,9 +6501,13 @@ impl Checker {
         // A unit's name stays a name only where nothing else of that
         // spelling is a type: a type parameter, class, enum, interface,
         // kind of error or alias the place sees comes first, as it does
-        // for `x: V`.
+        // for `x: V`. A generic function is no type.
         if units::is_unit(name) {
-            return self.own_type(name, env) || matches!(env.get(name).map(|variable| variable.ty), Some(Ty::ErrorType(_)));
+            return match env.get(name).map(|variable| variable.ty) {
+                Some(Ty::Generic(generic)) => !matches!(generic.template, Template::Function(_)),
+                Some(Ty::Class(_) | Ty::Enum(_) | Ty::Alias(_) | Ty::ErrorType(_)) => true,
+                _ => false,
+            };
         }
         let probe = ast::Type::Named { name: name.to_string(), args: Box::new([]), at: ast::At::default() };
         let errors = self.errors.len();
@@ -21288,6 +21292,12 @@ try {
         }
         // Where no type of that spelling is in sight, a unit's name stays
         // a name: also in a method of a generic that does not hold it.
+        // A generic function so spelled is no type, nor is one with another name.
+        for name in ["V", "s", "Q"] {
+            ok(&format!(
+                "function {name}[T](a: T) -> T {{\n    return a\n}}\nfunction f({name}) -> int {{\n    return 1\n}}\nenum E {{\n    Bad({name})\n}}\nprint({name}(2), f(3), E.Bad(4))\n"
+            ));
+        }
         ok("enum R {\n    Bad(V)\n}\nfunction delay(ms) -> int {\n    return 1\n}\nclass Box[T] {\n    item: T\n    function put(self, V) {\n    }\n}\nprint(delay(3), R.Bad(2))\n");
     }
 
