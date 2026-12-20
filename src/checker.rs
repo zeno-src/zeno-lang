@@ -6498,8 +6498,12 @@ impl Checker {
     /// type of a quantity measured in it, and stays a name: `delay(ms)`
     /// is a number of milliseconds to anyone who reads it (118.12).
     fn reads_as_a_type(&mut self, name: &str, env: &Env, span: Span) -> bool {
+        // A unit's name stays a name only where nothing else of that
+        // spelling is a type: a type parameter, class, enum, interface,
+        // kind of error or alias the place sees comes first, as it does
+        // for `x: V`.
         if units::is_unit(name) {
-            return false;
+            return self.own_type(name, env) || matches!(env.get(name).map(|variable| variable.ty), Some(Ty::ErrorType(_)));
         }
         let probe = ast::Type::Named { name: name.to_string(), args: Box::new([]), at: ast::At::default() };
         let errors = self.errors.len();
@@ -12177,7 +12181,10 @@ impl Checker {
                     // After `raises A`, a second kind is said as one (56.3).
                     let after_raises = index > 0 && decl.params[index - 1].ty.as_ref().is_some_and(crate::parser::ends_in_raises);
                     if param.ty.is_none() && !after_raises {
-                        let example = format!("{name}(code: {})", param.name);
+                        // A copy of a generic is named for what it was made
+                        // for; the program wrote the generic's own name.
+                        let written = name.split('[').next().unwrap_or(&name);
+                        let example = format!("{written}(code: {})", param.name);
                         self.named_like_a_type(&param.name, "parameter", &example, &function.env, param.at.span().unwrap_or(span));
                     }
                     let what = format!("the parameter `{}` of `{name}`", param.name);
@@ -21248,6 +21255,40 @@ try {
             );
             assert_eq!(errors(&source), [field("T", "Just(code: T)"), field("T", "code: T"), method.to_string()], "{made}");
         }
+        // A type parameter spelled like a unit is a type where it is seen,
+        // made or never made: what `x: V` would be read as there.
+        let named = |name: &str, example: &str| {
+            format!("`{name}` is a type, and here it is the name of a parameter with no type. A parameter is written `name: type`, as in `{example}`")
+        };
+        for (p, q) in [("K", "V"), ("A", "W"), ("T", "V")] {
+            for made in ["", "function g(e: Entry[int, str], t: Table[int, str]) {\n}\nprint(pair(1, \"a\", 2))\n"] {
+                let source = format!(
+                    "enum Entry[{p}, {q}] {{\n    Empty\n    Kept({p}, {q})\n}}\nclass Table[{p}, {q}] {{\n    {p}\n    {q}\n    n: int\n    \
+                     function put(self, {p}, {q}) {{\n    }}\n}}\nfunction pair[{p}, {q}](a: {p}, b: {q}, {q}) -> int {{\n    return 1\n}}\n{made}"
+                );
+                assert_eq!(
+                    errors(&source),
+                    [
+                        field(p, &format!("Kept(code: {p})")),
+                        field(q, &format!("Kept(code: {q})")),
+                        field(p, &format!("code: {p}")),
+                        field(q, &format!("code: {q}")),
+                        named(p, &format!("put(code: {p})")),
+                        named(q, &format!("put(code: {q})")),
+                        named(q, &format!("pair(code: {q})")),
+                    ],
+                    "{p} {q} {made}"
+                );
+            }
+        }
+        // A class of the program spelled like a unit.
+        for name in ["V", "A", "K", "s", "ms"] {
+            let source = format!("class {name} {{\n    n: int = 1\n}}\nfunction f({name}) -> int {{\n    return 1\n}}\nenum E {{\n    Bad({name})\n}}\n");
+            assert_eq!(errors(&source), [named(name, &format!("f(code: {name})")), field(name, &format!("Bad(code: {name})"))], "{name}");
+        }
+        // Where no type of that spelling is in sight, a unit's name stays
+        // a name: also in a method of a generic that does not hold it.
+        ok("enum R {\n    Bad(V)\n}\nfunction delay(ms) -> int {\n    return 1\n}\nclass Box[T] {\n    item: T\n    function put(self, V) {\n    }\n}\nprint(delay(3), R.Bad(2))\n");
     }
 
     /// A format that no value takes is refused when checked, also on a

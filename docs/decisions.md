@@ -30544,9 +30544,20 @@ the rest), the kinds of error (`ValueError`), `Ordered` and `i64` are
 too. A type parameter is a type's name also in a generic that nothing
 makes, which is checked once with each parameter standing for anything
 (`Invalid`): the resolver reads `T` there with no word against it, and
-that is the answer, whatever type it gives. A unit (`ms`, `s`, `V`) is the type of a quantity measured in it,
-and stays a name: `function delay(ms)` reads as a number of milliseconds
-to anyone, and a program may write it. "`u8` is a type, and here
+that is the answer, whatever type it gives. A unit (`ms`, `s`, `V`) is
+the type of a quantity measured in it, and stays a name only where the
+place sees nothing else of that spelling that is a type: `function
+delay(ms)` reads as a number of milliseconds to anyone, and a program
+may write it. A type parameter, a class, an enum, an interface, a kind
+of error or a `type` name so spelled comes first, as it does for `x: V`:
+`K` and `V` are the usual names of a generic's two type parameters, and
+in `enum Entry[K, V] { Kept(K, V) }` they took `Kept(300.5, [1])` for
+an `Entry[int, str]` until this was said. So `Kept(K, V)`, a field `K`
+of `class Table[K, V]`, `function put(self, K, V)` in it, `function
+pair[K, V](a: K, b: V, V)`, and `function f(V)` beside `class V` are
+refused, made or never made; in a method of `class Box[T]`, `put(self,
+V)` is a name. A copy's message names the function as the program wrote
+it (`pair(code: V)`, not the copy `pair[int, str]`). "`u8` is a type, and here
 it is the name of a field with no type. A field is written `name:
 type`, as in `Bad(code: u8)`"; for a parameter, "... as in
 `twice(code: u8)`".
