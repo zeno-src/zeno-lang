@@ -118,7 +118,15 @@ pub enum Refused {
     /// `.2` alone on a whole number: decimals alone are a float's, and
     /// `.2f` writes them for any number.
     Decimals,
+    /// A width or a count of digits above `MOST`.
+    TooLarge,
 }
+
+/// The largest width, and the most digits after the point, a format may
+/// ask for (decision 118.1). Six digits are more than any screen or line
+/// holds, and far below what a C `int` holds, so that no engine wraps
+/// the number or fails to find the room.
+pub const MOST: usize = 999_999;
 
 /// Does a value of this kind take this format? This is the whole table
 /// (decision 118.1):
@@ -131,8 +139,12 @@ pub enum Refused {
 /// | `.digits` alone | a float, an f32, a number with a unit |
 /// | `d`, `x`, `X`, `b`, no `.digits` | a whole number |
 ///
-/// Anything else is not a format Zeno understands.
+/// Anything else is not a format Zeno understands. A width or digits
+/// above `MOST` are taken by no value.
 pub fn takes(format: &Format, kind: Kind) -> Result<(), Refused> {
+    if format.width > MOST || format.precision.is_some_and(|digits| digits > MOST) {
+        return Err(Refused::TooLarge);
+    }
     let number = kind.is_number();
     let fits = |yes: bool, wanted| if yes { Ok(()) } else { Err(Refused::Needs(wanted)) };
     match (format.kind, format.precision) {
@@ -156,7 +168,20 @@ pub fn words(spec: &str, refused: Refused, this: &str) -> String {
             let fixed = spec.find('.').map_or(String::new(), |dot| spec[dot..].to_string());
             format!("`{spec}` needs a float, but this is {this}. `{fixed}f` writes any number with its decimals")
         }
+        Refused::TooLarge => format!("`{spec}` is wider than Zeno lays a value out: a width, and the digits after the point, are at most {MOST}"),
     }
+}
+
+/// Is there a value that takes this format? `None` if one kind takes
+/// it; otherwise why none does, for a value whose type is not known
+/// until the program runs (`any`).
+pub fn taken_by_none(format: &Format) -> Option<Refused> {
+    let mut refusals = [Kind::Whole, Kind::Fraction, Kind::Other].map(|kind| takes(format, kind));
+    if refusals.iter().any(Result::is_ok) {
+        return None;
+    }
+    refusals.sort_by_key(|refused| !matches!(refused, Err(Refused::NotAFormat | Refused::TooLarge)));
+    refusals[0].err()
 }
 
 #[cfg(test)]
@@ -211,5 +236,29 @@ mod tests {
     #[test]
     fn a_wide_width_does_not_overflow() {
         assert_eq!(read("99999999999999999999999").map(|f| f.width), Some(usize::MAX));
+    }
+
+    #[test]
+    fn a_width_or_digits_above_the_most_are_taken_by_no_value() {
+        for kind in [Kind::Whole, Kind::Fraction, Kind::Other] {
+            assert_eq!(judged("999999", kind), Ok(()));
+            for spec in ["1000000", "20000000000", "99999999999999999999", ".1000000f", "<05.20000000000"] {
+                assert_eq!(judged(spec, kind), Err(Refused::TooLarge), "`{spec}` {kind:?}");
+            }
+        }
+        assert_eq!(
+            words("20000000000", Refused::TooLarge, "int"),
+            "`20000000000` is wider than Zeno lays a value out: a width, and the digits after the point, are at most 999999"
+        );
+    }
+
+    #[test]
+    fn a_format_no_value_takes() {
+        for spec in ["o", ".2d", ".1x", "5.2q", "20000000000"] {
+            assert!(taken_by_none(&read(spec).unwrap()).is_some(), "{spec}");
+        }
+        for spec in ["", "5", "x", ".2", "+", ".2f", "<8"] {
+            assert_eq!(taken_by_none(&read(spec).unwrap()), None, "{spec}");
+        }
     }
 }

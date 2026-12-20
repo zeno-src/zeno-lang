@@ -12156,6 +12156,7 @@ pub fn not_judged(spec: &str, refused: layout::Refused, span: Span) -> Error {
         layout::Refused::Needs(wanted) => format!("`{spec}` needs {wanted}, and this value is not one"),
         layout::Refused::Decimals => format!("`{spec}` needs a float, and this value is not one"),
         layout::Refused::NotAFormat => format!("`{spec}` is not a format Zeno understands"),
+        layout::Refused::TooLarge => format!("`{spec}` is wider than Zeno lays a value out"),
     };
     Error::new(format!("{said}, which the check should have said. That is a bug in Zeno, not in your program"), span)
 }

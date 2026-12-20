@@ -58,10 +58,27 @@ An f-string is read with an eye on where each character is:
 
 - **Outside the braces,** an escape is a character of the text, a brace
   too: `f"\x7B{n}\u{7D}"` is `{5}`, as `f"{{{n}}}"` is.
-- **In a text inside the braces,** the escape is that text's own:
-  `f"{'a\nb'}"` is `a`, a line end, `b`.
-- **Inside the braces, in no text,** an escape is read as it always was:
-  `f"{d[\"a\"]}"` is `d["a"]`.
+- **In a text inside the braces,** the escape is that text's own, and
+  is read once: `f"{'a\nb'}"` is `a`, a line end, `b`.
+- **Inside the braces, in no text,** the escapes `\"`, `\'`, `\n` and
+  `\t` are read as they always were: `f"{d[\"a\"]}"` is `d["a"]`. An
+  escape by number is refused there, since it would be a piece of the
+  code: an escape stands in a text, and inside the braces the character
+  itself is written.
+
+Until 0.56 a text inside the braces was read twice, so `\\n` there gave
+a line end. Read once it would be a backslash and an `n`, so each such
+form is refused, with both readings, rather than print otherwise without
+a word:
+
+| Written in a text inside the braces | Until 0.56 | Write now |
+|---|---|---|
+| `\\n`, `\\t`, `\\r` | a line end, a tab, a carriage return | `\n`, `\t`, `\r` |
+| `\\\\` | one backslash | `\\` |
+| `\\"`, `\\'`, `\\\"`, `\\\'` | a quote | `\"` or `\'` |
+
+For the other reading, a backslash and an `n`, give the text a name
+before the f-string.
 
 A `"` inside the braces of an f-string written with `"` ends the
 f-string. A text there is written in single quotes, and the message
@@ -121,6 +138,9 @@ error: `#x` is not a format Zeno understands
 An enum with numbers is a value of the enum, not its number:
 `{code:x}` says "Its number is `int(code)`".
 
+A width, and the digits after the point, are at most 999999: more is
+refused for every value, as no line holds it.
+
 ### Each making of a generic
 
 A generic function is checked for each type it is made for, and so is
@@ -137,7 +157,9 @@ calls give it two types, it is `any`, which is known only when the
 program runs, and so is its format: give the parameter a type to have
 the format judged when the program is checked. So is a value read
 from JSON, or from another language's library: the running program
-judges its format by the same rule, at the line.
+judges its format by the same rule, at the line. A format that no
+value takes (`{v:o}`, `{v:.2d}`) is refused when checked all the same.
+A parameter given only `f32`s or only `u64`s is `any` too, for now.
 
 ### A value that may be `none`
 

@@ -511,7 +511,7 @@ impl Lexer {
                         let other = if quote == '"' { '\'' } else { '"' };
                         let words: String = self.chars[self.pos..].iter().take_while(|&&c| c != quote && c != '\n').collect();
                         let example = match words.chars().count() {
-                            1..=20 if !words.contains(other) => words,
+                            1..=20 if !words.contains(other) && !words.contains('\\') => words,
                             _ => "a".to_string(),
                         };
                         self.error(
@@ -531,6 +531,22 @@ impl Lexer {
                 // is read here.
                 Some('\\') if formatted && matches!(place, Place::Text(..)) => {
                     self.advance();
+                    // Until 0.56 a text here was read twice, so `\\n` gave
+                    // a line end; it is read once now. A form that read
+                    // otherwise then is refused, with both readings.
+                    if let Some((written, gave, one, other)) = self.read_twice() {
+                        self.error(
+                            format!(
+                                "`{written}` in a text inside the braces of an f-string was read twice until 0.56 and gave {gave}; \
+                                 it is read once now. For {gave} write `{one}`. For {other}, give the text a name before the f-string"
+                            ),
+                            here,
+                        );
+                        for _ in 1..written.chars().count() {
+                            self.advance();
+                        }
+                        continue;
+                    }
                     match self.advance() {
                         Some(c) if c == quote && place == Place::Text(quote, place.depth()) => {
                             value.push(c);
@@ -541,6 +557,33 @@ impl Lexer {
                             value.push(c);
                         }
                         None => {} // reported as a missing quote on the next turn
+                    }
+                    continue;
+                }
+                // Inside the braces and in no text, the f-string's escapes
+                // are read as they always were (`f"{d[\"a\"]}"`); one by
+                // number would be a piece of the code there: refused.
+                Some('\\') if formatted && matches!(place, Place::Inside(_)) && matches!(self.peek_at(1), Some('x' | 'u')) => {
+                    self.error("an escape stands in a text: inside the braces of an f-string, write the character itself", here);
+                    self.advance();
+                    let by = self.advance();
+                    match by {
+                        Some('x') => {
+                            for _ in 0..2 {
+                                if self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+                                    self.advance();
+                                }
+                            }
+                        }
+                        _ if self.peek() == Some('{') => {
+                            while self.peek().is_some_and(|c| c != '}' && c != quote && c != '\n') {
+                                self.advance();
+                            }
+                            if self.peek() == Some('}') {
+                                self.advance();
+                            }
+                        }
+                        _ => {}
                     }
                     continue;
                 }
@@ -583,6 +626,28 @@ impl Lexer {
         }
 
         self.push(TokenKind::Str { value, formatted }, span);
+    }
+
+    /// In a text inside the braces of an f-string, after a `\` that has
+    /// been read: a form that 0.56 read twice into something else (118.8),
+    /// as written, what it gave, how that is written now, and what it is
+    /// now. `\\n`, `\\t`, `\\r`, `\\"`, `\\'`, `\\\\`, `\\\"`, `\\\'`: found by
+    /// trying every pair and triple of escapes in such a text on both.
+    fn read_twice(&self) -> Option<(String, &'static str, &'static str, &'static str)> {
+        if self.peek() != Some('\\') {
+            return None;
+        }
+        Some(match (self.peek_at(1)?, self.peek_at(2)) {
+            ('n', _) => ("\\\\n".into(), "a line end", "\\n", "a backslash and an `n`"),
+            ('t', _) => ("\\\\t".into(), "a tab", "\\t", "a backslash and a `t`"),
+            ('r', _) => ("\\\\r".into(), "a carriage return", "\\r", "a backslash and an `r`"),
+            ('"', _) => ("\\\\\"".into(), "a quote", "\\\"", "a backslash and a quote"),
+            ('\'', _) => ("\\\\'".into(), "a quote", "\\'", "a backslash and a quote"),
+            ('\\', Some('\\')) => ("\\\\\\\\".into(), "one backslash", "\\\\", "two backslashes"),
+            ('\\', Some('"')) => ("\\\\\\\"".into(), "a quote", "\\\"", "a backslash and a quote"),
+            ('\\', Some('\'')) => ("\\\\\\'".into(), "a quote", "\\'", "a backslash and a quote"),
+            _ => return None,
+        })
     }
 
     /// The escape after a `\`, which has been read: the character it
@@ -1105,6 +1170,41 @@ mod tests {
     }
 
     #[test]
+    fn inside_the_braces_an_escape_by_number_stands_in_a_text_only() {
+        let said = "an escape stands in a text: inside the braces of an f-string, write the character itself";
+        for source in [r#"f"{\x41}""#, r#"f"{x\x7D|""#, r#"f"{x:\x33}""#, r#"f"{x:\u{33}}""#] {
+            assert_eq!(errors(source), vec![(said.to_string(), 1, 1 + source.find('\\').unwrap())], "{source}");
+        }
+        // In a text there, and outside the braces, it is a character.
+        assert_eq!(kinds(r#"f"\x41{'\x41'}""#)[0], formatted("A{'\\x41'}"));
+    }
+
+    #[test]
+    fn a_text_in_the_braces_that_was_read_twice_is_refused() {
+        // Until 0.56 a text inside the braces was read twice: these gave
+        // what the message says, and read once they give something else.
+        for (inner, gave, one, other) in [
+            (r"\\n", "a line end", r"\n", "a backslash and an `n`"),
+            (r"\\t", "a tab", r"\t", "a backslash and a `t`"),
+            (r"\\r", "a carriage return", r"\r", "a backslash and an `r`"),
+            (r"\\\\", "one backslash", r"\\", "two backslashes"),
+            (r#"\\\""#, "a quote", r#"\""#, "a backslash and a quote"),
+            (r"\\\'", "a quote", r"\'", "a backslash and a quote"),
+            (r"\\'", "a quote", r"\'", "a backslash and a quote"),
+        ] {
+            let source = format!("f\"{{f('a{inner}b')}}\"");
+            let said = format!(
+                "`{inner}` in a text inside the braces of an f-string was read twice until 0.56 and gave {gave}; \
+                 it is read once now. For {gave} write `{one}`. For {other}, give the text a name before the f-string"
+            );
+            assert_eq!(errors(&source), vec![(said, 1, 8)], "{source}");
+        }
+        // What 0.56 refused, or read the same, stays as it is read now.
+        assert_eq!(kinds(r#"f"{f('a\\x41 \n')}""#)[0], formatted("{f('a\\\\x41 \\n')}"));
+        assert!(lex(r#"f"{f('a\\b')}""#).is_ok());
+    }
+
+    #[test]
     fn a_quote_inside_the_braces_ends_the_f_string() {
         assert_eq!(
             errors(r#"print(f"{d["a"]}")"#),
@@ -1115,7 +1215,7 @@ mod tests {
         // What is glued on after it is not said again.
         assert_eq!(
             errors(r#"print(f"{"\x41"} {d["\u{7B}"]}")"#),
-            vec![("a `\"` inside the braces of an f-string ends the f-string. Write `'\\x41'` there".to_string(), 1, 10)]
+            vec![("a `\"` inside the braces of an f-string ends the f-string. Write `'a'` there".to_string(), 1, 10)]
         );
         // A brace left open at the end is the parser's to say.
         assert!(lex(r#"print(f"{x")"#).is_ok());

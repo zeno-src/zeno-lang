@@ -30318,10 +30318,23 @@ are their item's type.
 stay `any`, 118.4), a JSON value, a type the checker could not work out
 (it has said why already), a type parameter not yet made, a generic not
 yet applied, and the type of several values. These keep the judgement of
-`zeno run` and of each engine, which is the second wall (118.6).
+`zeno run` and of each engine, which is the second wall (118.6), for a
+format that some kind of value takes. A format that no kind takes
+(`layout::taken_by_none`: `{v:o}`, `{v:.2d}`, a width too large) is
+refused when checked whatever the type, `any` too: no value could make
+it right when the program runs.
 
 A text that is no format at all (`{x:q}`, `{x:5.}`) is refused for every
 value: "`q` is not a format Zeno understands".
+
+A width, and the digits after the point, are at most 999,999
+(`layout::MOST`): "`20000000000` is wider than Zeno lays a value out: a
+width, and the digits after the point, are at most 999999". Before, `zeno
+run` stopped on `{x:20000000000}` asking for that many bytes, twenty
+digits were a panic of Rust, and a C build wrapped the width in an `int`
+and wrote the number with no width. Six digits are more than any line
+holds and far below a C `int`, so no engine wraps the number; a width
+below the bound is room asked for like any other.
 
 ### 118.2 Where the checker judges, and which type it reads
 
@@ -30370,6 +30383,13 @@ its formats are judged. One whose calls disagree stays `any`, and keeps
 parameter's own name in the braces" would judge `{x:x}` and not
 `{x + 1:x}`. The page says: give the parameter a type to have its
 formats judged.
+
+A parameter given only `f32`s, or only `u64`s, stays `any` too: what the
+checker records of the values that arrive at a name with no type
+(`Key`) has no `f32` and no `u64`, so it says "never pinned down". The
+format is then `run`'s to judge, and a C build in strict mode refuses
+the function for its parameter, as before. A row: those two in `Key`
+change which programs strict mode takes, which is a part of its own.
 
 ### 118.5 `.digits` alone on an `f32`
 
@@ -30425,10 +30445,41 @@ inside them):
   brace's own reading, so `f"{'a\nb'}"` is the new line once; a text
   there may be quoted with `\"` (`f"{d[\"k\"]:3}"`), and its `\"` ends
   it;
+- inside the braces and in no text, the old escapes stay as they were
+  (`\"`, `\'`, `\n`, `\t`); one by number, `\x` or `\u{}`, is refused:
+  "an escape stands in a text: inside the braces of an f-string, write
+  the character itself". Read there it would be code: `f"{\x41}"` was
+  the value of `A`, `f"{x\x7D|"` closed the brace, `f"{x:\x33}"` was the
+  format `3`;
 - inside the braces, a `"` that closes the f-string and is followed by a
-  letter, a digit, `_` or a quote is refused: "a `"` inside the braces
-  of an f-string ends the f-string. Write `'what'` there". `format_parts`
-  skips the character after a backslash in an inner text.
+  letter, a digit, `_`, a quote, a backslash or a brace is refused: "a
+  `"` inside the braces of an f-string ends the f-string. Write `'what'`
+  there" (`'a'` when what follows holds a quote or a backslash). The
+  rest of the line is not read, so it is said once. `format_parts` skips
+  the character after a backslash in an inner text.
+
+Reading once changes what an old program prints. Until 0.56 the only way
+to a line end in a text inside the braces was `\\n`, read twice. So, in
+a text inside the braces, each form that 0.56 took and read otherwise is
+refused, with both readings: "`\\n` in a text inside the braces of an
+f-string was read twice until 0.56 and gave a line end; it is read once
+now. For a line end write `\n`. For a backslash and an `n`, give the text
+a name before the f-string". The forms, after an escape's end in such a
+text:
+
+| Written | Until 0.56 | Now refused; write |
+|---|---|---|
+| `\\n` `\\t` `\\r` | a line end, a tab, a carriage return | `\n` `\t` `\r` |
+| `\\\\` | one backslash | `\\` |
+| `\\"` `\\'` `\\\"` `\\\'` | a quote | `\"` or `\'` |
+
+Found by trying every escape and pair of escapes, and every triple of the
+ten with a backslash before them, in a text of either quote inside an
+f-string of either quote (7,004 programs), with 0.56 and this head: the
+refused programs are exactly those 0.56 took and 0.57 printed otherwise
+(1,210 written forms). Every other form 0.56 took prints the same; a
+form 0.56 refused (`\\x41`, `\\a`) is read once now. Nothing in the
+repository, the pages or the book writes one.
 
 ### 118.9 Every place a text's escapes are read or written
 
@@ -30479,7 +30530,14 @@ function or a method, written with NO type, is refused when its name is
 a type's: one that comes with Zeno (`int`, `float`, `str`, `bool`,
 `any`, every sized name `u8` to `i64`, `u64`, `f32`, `list`, `dict`,
 `table`), or a class, an enum, an interface, a `type` name or a type
-parameter (`Just(T)`) that the place can see. "`u8` is a type, and here
+parameter (`Just(T)`) that the place can see. The resolver of written
+types is asked itself (`reads_as_a_type`), not a list beside it: a name
+it reads as a type, or refuses as one, is a type's name. So the board's
+and the page's (`Pin`, `Serial`, `I2C`, `SPI`, `Register`, `Timer` and
+the rest), the kinds of error (`ValueError`), `Ordered` and `i64` are
+too. A unit (`ms`, `s`, `V`) is the type of a quantity measured in it,
+and stays a name: `function delay(ms)` reads as a number of milliseconds
+to anyone, and a program may write it. "`u8` is a type, and here
 it is the name of a field with no type. A field is written `name:
 type`, as in `Bad(code: u8)`"; for a parameter, "... as in
 `twice(code: u8)`".
@@ -30542,5 +30600,6 @@ refuses, and as one that says nothing.
 - The errors `try` catches by design (a key not in a dict, an index out
   of range, a text that is no number) stay errors of the running program.
 - A format judged for each call of a parameter with no type (118.4).
+- `f32` and `u64` in what is recorded of a name with no type (118.4).
 - A generic function's parameter named like its type parameter is said
   twice: as a name (118.12) and as "cannot tell what `T` is".

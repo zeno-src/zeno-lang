@@ -4374,7 +4374,12 @@ impl Checker {
             Ty::Optional(inner) => (true, inner.as_ref()),
             other => (false, other),
         };
+        // A value whose kind is known only when the program runs: a
+        // format that no kind takes is refused now all the same.
         let Some(kind) = layout_kind(inner) else {
+            if let Some(refused) = layout::taken_by_none(&format) {
+                self.error(layout::words(spec, refused, &ty.to_string()), span);
+            }
             return;
         };
         match layout::takes(&format, kind) {
@@ -6474,14 +6479,7 @@ impl Checker {
     /// the classes, enums, interfaces, `type` names and type parameters
     /// that the place can see. A name with a type is left alone.
     fn named_like_a_type(&mut self, name: &str, what: &str, example: &str, env: &Env, span: Span) {
-        let a_type = matches!(name, "int" | "float" | "str" | "bool" | "any" | "u64" | "f32" | "list" | "dict" | "table")
-            || ints::width(name).is_some()
-            || match env.get(name).map(|variable| variable.ty) {
-                Some(Ty::Class(_) | Ty::Enum(_) | Ty::Alias(_)) => true,
-                Some(Ty::Generic(generic)) => !matches!(generic.template, Template::Function(_)),
-                _ => false,
-            };
-        if !a_type {
+        if !self.reads_as_a_type(name, env, span) {
             return;
         }
         let message = format!(
@@ -6490,6 +6488,30 @@ impl Checker {
         // A generic is checked for each type it is made for: said once.
         if !self.errors.iter().any(|error| error.span == span && error.message == message) {
             self.error(message, span);
+        }
+    }
+
+    /// Would `name`, written where a type is, be read as one, or refused
+    /// as one (`i64`, `Ordered`, `Register` with no size, a generic with
+    /// no types)? The resolver of written types is asked itself, so that
+    /// a type it knows is never a name here. A unit (`ms`, `V`) is the
+    /// type of a quantity measured in it, and stays a name: `delay(ms)`
+    /// is a number of milliseconds to anyone who reads it (118.12).
+    fn reads_as_a_type(&mut self, name: &str, env: &Env, span: Span) -> bool {
+        if units::is_unit(name) {
+            return false;
+        }
+        let probe = ast::Type::Named { name: name.to_string(), args: Box::new([]), at: ast::At::default() };
+        let errors = self.errors.len();
+        let ty = self.resolve_inside(&probe, env, span, Inside::Other);
+        let refused: Vec<Error> = self.errors.drain(errors..).collect();
+        self.types.annotations.remove(&(&probe as *const ast::Type as usize));
+        match refused.first() {
+            None => !matches!(ty, Ty::Invalid),
+            Some(error) => {
+                error.message != format!("there is no type called `{name}`")
+                    && error.message != format!("`{name}` is a function, and this place needs a type")
+            }
         }
     }
 
@@ -21200,6 +21222,35 @@ try {
         );
         // With a type it is a name, and so is a `let`; a unit is no type here.
         assert_eq!(errors("function f(int: str, ms) -> str {\n    return int\n}\nlet float = 2\nprint(f(\"a\", 3), float)\n"), Vec::<String>::new());
+        // Every name the resolver of written types reads as a type, or
+        // refuses as one, is a type's name here: it is asked itself.
+        assert_eq!(errors("enum E {\n    On(Pin)\n}\n"), [field("Pin", "On(code: Pin)")]);
+        let parameter = |name: &str| {
+            format!("`{name}` is a type, and here it is the name of a parameter with no type. A parameter is written `name: type`, as in `f(code: {name})`")
+        };
+        let kinds = ["Serial", "I2C", "ValueError", "Ordered", "Register", "Timer", "i64"];
+        assert_eq!(
+            errors(&format!("function f({}) -> int {{\n    return 1\n}}\n", kinds.join(", "))),
+            kinds.map(parameter)
+        );
+        assert_eq!(errors("function f(V, s, m, x) -> int {\n    return 1\n}\nprint(f(1, 2, 3, 4))\n"), Vec::<String>::new());
+    }
+
+    /// A format that no value takes is refused when checked, also on a
+    /// value whose type only the running program knows (118.1).
+    #[test]
+    fn a_format_no_value_takes_is_refused_on_any_value() {
+        let source = "import json\nfunction show(x) -> str {\n    return f\"{x:o}\"\n}\nlet v = json.parse(\"[1]\")\nprint(f\"{v[0]:.2d}\", f\"{v[0]:20000000000}\", show(1), show(\"a\"))\n";
+        assert_eq!(
+            errors(source),
+            [
+                "`o` is not a format Zeno understands",
+                "`.2d` is not a format Zeno understands",
+                "`20000000000` is wider than Zeno lays a value out: a width, and the digits after the point, are at most 999999",
+            ]
+        );
+        // A format that one kind takes is the running program's to judge.
+        assert_eq!(errors("import json\nlet v = json.parse(\"[1]\")\nprint(f\"{v[0]:x} {v[0]:.2} {v[0]:+}\")\n"), Vec::<String>::new());
     }
 
     /// A list written out that is told what it holds says once that an
