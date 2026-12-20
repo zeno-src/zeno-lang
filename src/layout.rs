@@ -123,10 +123,10 @@ pub enum Refused {
 }
 
 /// The largest width, and the most digits after the point, a format may
-/// ask for (decision 118.1). Six digits are more than any screen or line
-/// holds, and far below what a C `int` holds, so that no engine wraps
-/// the number or fails to find the room.
-pub const MOST: usize = 999_999;
+/// ask for (decision 118.1): more than any line holds, far below what a
+/// C `int` holds, and what Rust's own formatter takes, so that no engine
+/// wraps the number, fails to find the room or stops.
+pub const MOST: usize = 65_535;
 
 /// Does a value of this kind take this format? This is the whole table
 /// (decision 118.1):
@@ -241,14 +241,15 @@ mod tests {
     #[test]
     fn a_width_or_digits_above_the_most_are_taken_by_no_value() {
         for kind in [Kind::Whole, Kind::Fraction, Kind::Other] {
-            assert_eq!(judged("999999", kind), Ok(()));
-            for spec in ["1000000", "20000000000", "99999999999999999999", ".1000000f", "<05.20000000000"] {
+            assert_eq!(judged("65535", kind), Ok(()));
+            assert_eq!(judged(".65535", kind).ok(), judged(".2", kind).ok());
+            for spec in ["65536", "1000000", "20000000000", "99999999999999999999", ".65536f", ".65536e", ".65536E", ".65536", "<05.20000000000"] {
                 assert_eq!(judged(spec, kind), Err(Refused::TooLarge), "`{spec}` {kind:?}");
             }
         }
         assert_eq!(
             words("20000000000", Refused::TooLarge, "int"),
-            "`20000000000` is wider than Zeno lays a value out: a width, and the digits after the point, are at most 999999"
+            "`20000000000` is wider than Zeno lays a value out: a width, and the digits after the point, are at most 65535"
         );
     }
 

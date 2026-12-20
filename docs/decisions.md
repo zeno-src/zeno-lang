@@ -30327,14 +30327,18 @@ it right when the program runs.
 A text that is no format at all (`{x:q}`, `{x:5.}`) is refused for every
 value: "`q` is not a format Zeno understands".
 
-A width, and the digits after the point, are at most 999,999
+A width, and the digits after the point, are at most 65,535
 (`layout::MOST`): "`20000000000` is wider than Zeno lays a value out: a
-width, and the digits after the point, are at most 999999". Before, `zeno
+width, and the digits after the point, are at most 65535". Before, `zeno
 run` stopped on `{x:20000000000}` asking for that many bytes, twenty
-digits were a panic of Rust, and a C build wrapped the width in an `int`
-and wrote the number with no width. Six digits are more than any line
-holds and far below a C `int`, so no engine wraps the number; a width
-below the bound is room asked for like any other.
+digits were a panic of Rust, a C build wrapped the width in an `int` and
+wrote the number with no width, and `{x:.65536f}` stopped `zeno run` and
+the VM: Rust's formatter takes at most 65,535 digits. One bound for both,
+that one: more than any line holds, far below a C `int`. Tried at the
+bound and one above it (a width; digits with `f`, `e`, `E` and alone; on
+an int, a float, an f32 and a quantity) in `run`, the VM, C, LLVM and
+the targets: at the bound every engine prints the same, above it the
+check refuses.
 
 ### 118.2 Where the checker judges, and which type it reads
 
@@ -30463,9 +30467,11 @@ to a line end in a text inside the braces was `\\n`, read twice. So, in
 a text inside the braces, each form that 0.56 took and read otherwise is
 refused, with both readings: "`\\n` in a text inside the braces of an
 f-string was read twice until 0.56 and gave a line end; it is read once
-now. For a line end write `\n`. For a backslash and an `n`, give the text
-a name before the f-string". The forms, after an escape's end in such a
-text:
+now. For a line end write `\n`. For a backslash and an `n`, write the
+backslash as `\x5C`: `\x5Cn`". 0.56 refused `\x`, so no old program
+writes `\x5C` there and it has one reading; it also writes a text that
+ends in a backslash, `f"{dir + '\x5C'}"`, which 0.56 never took. The
+forms, after an escape's end in such a text:
 
 | Written | Until 0.56 | Now refused; write |
 |---|---|---|
@@ -30535,7 +30541,10 @@ types is asked itself (`reads_as_a_type`), not a list beside it: a name
 it reads as a type, or refuses as one, is a type's name. So the board's
 and the page's (`Pin`, `Serial`, `I2C`, `SPI`, `Register`, `Timer` and
 the rest), the kinds of error (`ValueError`), `Ordered` and `i64` are
-too. A unit (`ms`, `s`, `V`) is the type of a quantity measured in it,
+too. A type parameter is a type's name also in a generic that nothing
+makes, which is checked once with each parameter standing for anything
+(`Invalid`): the resolver reads `T` there with no word against it, and
+that is the answer, whatever type it gives. A unit (`ms`, `s`, `V`) is the type of a quantity measured in it,
 and stays a name: `function delay(ms)` reads as a number of milliseconds
 to anyone, and a program may write it. "`u8` is a type, and here
 it is the name of a field with no type. A field is written `name:
@@ -30575,6 +30584,9 @@ no collector, and the fifteen targets. It found an old fault: C# reads
 U+0085 in a string as the end of a line, so a text holding it, raw or
 now as `\u{85}`, did not build for C#. `lower::quoted` writes U+0080 to
 U+009F by number for every target.
+
+`tools/targets/edge-formats-most.zeno` (a width and digits at the
+bound, 118.1) in the same engines, the boards and plain C.
 
 `examples/modem` (118.14) in every build, with no collector too, and on
 QEMU's lm3s6965evb by `tools/board.py`. `tools/same.py` against 0.56:

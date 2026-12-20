@@ -535,10 +535,12 @@ impl Lexer {
                     // a line end; it is read once now. A form that read
                     // otherwise then is refused, with both readings.
                     if let Some((written, gave, one, other)) = self.read_twice() {
+                        // 0.56 refused `\x`, so a backslash by its number is read once.
+                        let by_number = format!("\\x5C{}", &written[2..]).replace("\\x5C\\\\", "\\x5C\\x5C");
                         self.error(
                             format!(
                                 "`{written}` in a text inside the braces of an f-string was read twice until 0.56 and gave {gave}; \
-                                 it is read once now. For {gave} write `{one}`. For {other}, give the text a name before the f-string"
+                                 it is read once now. For {gave} write `{one}`. For {other}, write the backslash as `\\x5C`: `{by_number}`"
                             ),
                             here,
                         );
@@ -1193,15 +1195,18 @@ mod tests {
             (r"\\'", "a quote", r"\'", "a backslash and a quote"),
         ] {
             let source = format!("f\"{{f('a{inner}b')}}\"");
+            let by_number = format!(r"\x5C{}", &inner[2..]).replace(r"\x5C\\", r"\x5C\x5C");
             let said = format!(
                 "`{inner}` in a text inside the braces of an f-string was read twice until 0.56 and gave {gave}; \
-                 it is read once now. For {gave} write `{one}`. For {other}, give the text a name before the f-string"
+                 it is read once now. For {gave} write `{one}`. For {other}, write the backslash as `\\x5C`: `{by_number}`"
             );
             assert_eq!(errors(&source), vec![(said, 1, 8)], "{source}");
         }
         // What 0.56 refused, or read the same, stays as it is read now.
         assert_eq!(kinds(r#"f"{f('a\\x41 \n')}""#)[0], formatted("{f('a\\\\x41 \\n')}"));
         assert!(lex(r#"f"{f('a\\b')}""#).is_ok());
+        // A backslash by its number is read once: 0.56 refused `\x`.
+        assert_eq!(kinds(r#"f"{dir + '\x5C'}""#)[0], formatted(r"{dir + '\x5C'}"));
     }
 
     #[test]

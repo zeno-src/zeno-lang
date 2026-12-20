@@ -77,8 +77,9 @@ a word:
 | `\\\\` | one backslash | `\\` |
 | `\\"`, `\\'`, `\\\"`, `\\\'` | a quote | `\"` or `\'` |
 
-For the other reading, a backslash and an `n`, give the text a name
-before the f-string.
+For the other reading, a backslash and an `n`, write the backslash by
+its number, `\x5C`: `f"{f('a\x5Cnb')}"`. So is a text that ends in a
+backslash written there: `f"{dir + '\x5C'}"`.
 
 A `"` inside the braces of an f-string written with `"` ends the
 f-string. A text there is written in single quotes, and the message
@@ -138,7 +139,7 @@ error: `#x` is not a format Zeno understands
 An enum with numbers is a value of the enum, not its number:
 `{code:x}` says "Its number is `int(code)`".
 
-A width, and the digits after the point, are at most 999999: more is
+A width, and the digits after the point, are at most 65535: more is
 refused for every value, as no line holds it.
 
 ### Each making of a generic

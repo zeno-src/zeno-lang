@@ -1,0 +1,28 @@
+# The largest width and the most digits a format takes, 65535, with `f`,
+# `e`, `E` and alone, on an int, a float, an f32 and a quantity (decision
+# 118.1). Each text is said by its length, its ends and its CRC-32.
+import hash
+
+function said(name: str, text: str) {
+    let n = len(text)
+    print(name, n, text.slice(0, 12), text.slice(n - 12, n), hash.crc32(text.bytes()))
+}
+
+let n = 7
+let x = 1.0 / 3.0
+let g: f32 = 0.1
+let v = 2.5 V
+said("width int", f"{n:65535}")
+said("width text", f"{'ab':^65535}")
+said("width float", f"{x:<65535}")
+said("int f", f"{n:.65535f}")
+said("float f", f"{x:.65535f}")
+said("float alone", f"{x:.65535}")
+said("float e", f"{x:.65535e}")
+said("float E", f"{x:+.65535E}")
+said("f32 f", f"{g:.65535f}")
+said("f32 alone", f"{g:.65535}")
+said("f32 e", f"{g:.65535e}")
+said("quantity f", f"{v:.65535f}")
+said("quantity e", f"{v:.65535e}")
+said("int e", f"{n:.65535e}")

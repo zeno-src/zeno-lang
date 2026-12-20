@@ -6506,8 +6506,12 @@ impl Checker {
         let ty = self.resolve_inside(&probe, env, span, Inside::Other);
         let refused: Vec<Error> = self.errors.drain(errors..).collect();
         self.types.annotations.remove(&(&probe as *const ast::Type as usize));
+        let _ = ty;
         match refused.first() {
-            None => !matches!(ty, Ty::Invalid),
+            // Read with no word against it: a type, also a type parameter
+            // of a generic that is checked once for "anything" because
+            // nothing makes it (`T` stands for `Invalid` there).
+            None => true,
             Some(error) => {
                 error.message != format!("there is no type called `{name}`")
                     && error.message != format!("`{name}` is a function, and this place needs a type")
@@ -21236,6 +21240,14 @@ try {
             kinds.map(parameter)
         );
         assert_eq!(errors("function f(V, s, m, x) -> int {\n    return 1\n}\nprint(f(1, 2, 3, 4))\n"), Vec::<String>::new());
+        // A type parameter, whether something makes the generic or not.
+        let method = "`T` is a type, and here it is the name of a parameter with no type. A parameter is written `name: type`, as in `put(code: T)`";
+        for made in ["", "function g(m: Maybe[int], b: Box[str]) {\n}\n"] {
+            let source = format!(
+                "enum Maybe[T] {{\n    Nothing\n    Just(T)\n}}\nclass Box[T] {{\n    T\n    item: T\n    function put(self, T) {{\n    }}\n}}\n{made}"
+            );
+            assert_eq!(errors(&source), [field("T", "Just(code: T)"), field("T", "code: T"), method.to_string()], "{made}");
+        }
     }
 
     /// A format that no value takes is refused when checked, also on a
@@ -21248,7 +21260,7 @@ try {
             [
                 "`o` is not a format Zeno understands",
                 "`.2d` is not a format Zeno understands",
-                "`20000000000` is wider than Zeno lays a value out: a width, and the digits after the point, are at most 999999",
+                "`20000000000` is wider than Zeno lays a value out: a width, and the digits after the point, are at most 65535",
             ]
         );
         // A format that one kind takes is the running program's to judge.
