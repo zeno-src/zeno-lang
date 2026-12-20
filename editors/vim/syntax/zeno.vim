@@ -22,7 +22,7 @@ syntax match zenoNumber "\<0[bB][01_]\+\>"
 syntax match zenoNumber "\<0[oO][0-7_]\+\>"
 syntax match zenoNumber "\<[0-9][0-9_]*\(\.[0-9][0-9_]*\)\=\([eE][+-]\=[0-9]\+\)\="
 
-syntax match zenoEscape contained "\\[ntr0\\\"']"
+syntax match zenoEscape contained "\\\([ntr\\\"']\|x[0-7][0-9A-Fa-f]\|u{[0-9A-Fa-f]\{1,6}}\)"
 syntax region zenoPlaceholder contained matchgroup=zenoBrace start="{" end="}" oneline contains=zenoNumber,zenoCall,zenoWord,zenoConstant
 syntax region zenoText start=+"+ skip=+\\.+ end=+"+ oneline contains=zenoEscape
 syntax region zenoText start=+'+ skip=+\\.+ end=+'+ oneline contains=zenoEscape

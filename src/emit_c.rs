@@ -40,6 +40,7 @@ use crate::ast::*;
 use crate::checker::{spot, FunctionKind, Kind, Pointee, Small, Types, MEMORY_READINGS};
 use crate::error::Error;
 use crate::ints::{self, Width};
+use crate::layout::{self, Format};
 use crate::test_build::TestBuild;
 use crate::token::Span;
 use crate::units;
@@ -7431,6 +7432,23 @@ impl Emitter<'_> {
         Ok(name)
     }
 
+    /// The name of a C function that lays out a number that may be `none`
+    /// in a width: the number to the right with zeros if asked, `none` to
+    /// the left, unless the format says where. Written for each kind the
+    /// first time an f-string asks for it, so it costs nothing otherwise.
+    fn optional_laid(&mut self, inner: &Kind, span: Span) -> Result<String, Error> {
+        let kind = Kind::Optional(Box::new(inner.clone()));
+        let text = self.optional_text(inner, false, span)?;
+        let name = format!("zeno_laid_{}", key(&kind));
+        if self.adapters.insert(name.clone()) {
+            self.helper(
+                format!("static const char *{name}({}x, int width, char number, char text, bool zeros)", c_type(&kind, span)?),
+                format!("    return x.present ? zeno_pad({text}(x), width, number, zeros) : zeno_pad(\"none\", width, text, false);\n"),
+            );
+        }
+        Ok(name)
+    }
+
     /// The same, for comparing two of them: equal when both are `none`, or
     /// when neither is and the values inside are equal.
     fn optional_same(&mut self, inner: &Kind, span: Span) -> Result<String, Error> {
@@ -9339,6 +9357,16 @@ impl Emitter<'_> {
 
     /// `formatted`, and the pieces of the runtime the text it gives calls.
     fn formatted(&mut self, val: &Val, spec: &str, plain: String, span: Span) -> Result<String, Error> {
+        // A number that may be `none`, with a width: laid out as `zeno
+        // run` lays it out, the number as a number is (to the right, zeros
+        // in front of it) and `none` as a text is (decision 118.3).
+        if let (Kind::Optional(inner), Some(format)) = (&val.kind, layout::read(spec)) {
+            if layout_kind(inner).is_number() && !format.asks_a_number() && format.width > 0 {
+                let laid = self.optional_laid(inner, span)?;
+                let (number, text) = (format.align.unwrap_or('>'), format.align.unwrap_or('<'));
+                return Ok(format!("{laid}({}, {}, '{number}', '{text}', {})", val.code, format.width, format.zero));
+            }
+        }
         let code = formatted(val, spec, plain, span)?;
         if code.contains("zeno_exponent(") {
             self.uses_piece("ZENO_EXPONENT");
@@ -11978,56 +12006,6 @@ fn comparison(op: BinaryOp, left: &Val, right: &Val, span: Span) -> Result<Strin
     })
 }
 
-/// The format after the colon in `{x:>8.2f}`, taken apart: line up to the
-/// right, eight wide, two decimals, as a float.
-pub struct Format {
-    /// `<`, `>` or `^`, if one was written.
-    pub align: Option<char>,
-    /// A `+` in front of a number that is not negative.
-    pub plus: bool,
-    /// Fill with zeros instead of spaces.
-    pub zero: bool,
-    /// How wide to make it. 0 means as wide as it is.
-    pub width: usize,
-    /// The digits after the `.`, if any.
-    pub precision: Option<usize>,
-    /// The letter at the end: `f`, `e`, `E`, `d`, `x`, `X` or `b`.
-    pub kind: Option<char>,
-}
-
-/// Read a format. `None` means it is not one Zeno understands.
-///
-/// It is read here, while compiling, so the compiled program does not
-/// have to read it again every time the line runs. The rules are the
-/// ones `format` in `builtins.rs` follows. The LLVM backend reads formats
-/// with this too.
-pub fn read_format(spec: &str) -> Option<Format> {
-    let mut rest = spec.chars().peekable();
-
-    let align = rest.next_if(|c| matches!(c, '<' | '>' | '^'));
-    let plus = rest.next_if_eq(&'+').is_some();
-    let zero = rest.next_if_eq(&'0').is_some();
-    let mut width = 0;
-    while let Some(digit) = rest.peek().and_then(|c| c.to_digit(10)) {
-        width = width * 10 + digit as usize;
-        rest.next();
-    }
-    let mut precision = None;
-    if rest.next_if_eq(&'.').is_some() {
-        let mut digits = 0;
-        while let Some(digit) = rest.peek().and_then(|c| c.to_digit(10)) {
-            digits = digits * 10 + digit as usize;
-            rest.next();
-        }
-        precision = Some(digits);
-    }
-    let kind = rest.next();
-    if rest.next().is_some() {
-        return None;
-    }
-    Some(Format { align, plus, zero, width, precision, kind })
-}
-
 /// A statement of a minimal build as a person would write it:
 /// `x = (x + 1);` is `x += 1;`, and `return (a * b);` is `return a * b;`.
 /// The emitter puts every operation in brackets, so that what is around
@@ -12111,7 +12089,7 @@ fn printf_of(val: &Val, spec: Option<&str>) -> Option<(String, Option<String>)> 
             _ => return None,
         });
     };
-    let Format { align, plus, zero, width, precision, kind } = read_format(spec)?;
+    let Format { align, plus, zero, width, precision, kind } = layout::read(spec)?;
     // A `+` on a float, a u64 or in hex or binary is the runtime's to
     // write: C writes `+nan`, and has no `+` for what has no sign.
     if plus && !matches!((kind, precision, &val.kind), (None | Some('d'), None, Kind::Int)) {
@@ -12161,6 +12139,27 @@ fn printf_of(val: &Val, spec: Option<&str>) -> Option<(String, Option<String>)> 
     }
 }
 
+/// What a value is, as the one rule of formats sees it (`layout`).
+pub fn layout_kind(kind: &Kind) -> layout::Kind {
+    match kind {
+        Kind::Int | Kind::U64 => layout::Kind::Whole,
+        Kind::Float | Kind::F32 | Kind::Quantity(_) => layout::Kind::Fraction,
+        _ => layout::Kind::Other,
+    }
+}
+
+/// A format that reached a build for a value it does not fit. The checker
+/// had the value's type and judged the format by the same rule
+/// (`layout::takes`), so this is the build's second wall (decision 118.6).
+pub fn not_judged(spec: &str, refused: layout::Refused, span: Span) -> Error {
+    let said = match refused {
+        layout::Refused::Needs(wanted) => format!("`{spec}` needs {wanted}, and this value is not one"),
+        layout::Refused::Decimals => format!("`{spec}` needs a float, and this value is not one"),
+        layout::Refused::NotAFormat => format!("`{spec}` is not a format Zeno understands"),
+    };
+    Error::new(format!("{said}, which the check should have said. That is a bug in Zeno, not in your program"), span)
+}
+
 /// A value with a format after the colon, as in `{x:.2f}` or `{n:08b}`.
 fn formatted(val: &Val, spec: &str, plain: String, span: Span) -> Result<String, Error> {
     // `{gain:.3f}`: the decimals of the float an f32 is exactly.
@@ -12168,34 +12167,28 @@ fn formatted(val: &Val, spec: &str, plain: String, span: Span) -> Result<String,
         let wide = Val { code: format!("((double){})", val.code), kind: Kind::Float, ..val.clone() };
         return formatted(&wide, spec, plain, span);
     }
-    let bad = || Error::new(format!("`{spec}` is not a format Zeno understands"), span);
-    let Format { align, plus, zero, width, precision, kind } = read_format(spec).ok_or_else(bad)?;
+    let format = layout::read(spec).ok_or_else(|| not_judged(spec, layout::Refused::NotAFormat, span))?;
+    let fits = layout_kind(&val.kind);
+    layout::takes(&format, fits).map_err(|refused| not_judged(spec, refused, span))?;
+    let Format { align, plus, zero, width, precision, kind } = format;
 
     // A quantity is a number with its unit, and lines up as numbers do.
-    let is_number = val.is_number() || matches!(val.kind, Kind::Quantity(_) | Kind::U64);
-    if plus && !is_number {
-        return Err(bad());
-    }
+    let is_number = fits.is_number();
     let body = match (kind, precision, &val.kind) {
         // `{angle:.1f}` is `30.5 deg`: the decimals are the number's,
         // and the unit follows it as it always does.
         (Some('f'), _, Kind::Quantity(unit)) | (None, Some(_), Kind::Quantity(unit)) => {
             format!("zeno_fixed_quantity({}, {}, {})", val.code, precision.unwrap_or(6), c_string(unit))
         }
-        (Some('f'), _, _) | (None, Some(_), Kind::Float) if is_number => {
-            format!("zeno_fixed({}, {})", val.double(), precision.unwrap_or(6))
-        }
+        (Some('f'), _, _) | (None, Some(_), _) => format!("zeno_fixed({}, {})", val.double(), precision.unwrap_or(6)),
         // `{x:.5e}`, `{v:.3E}` with a unit after it as `f` has.
         (Some(letter @ ('e' | 'E')), _, Kind::Quantity(unit)) => {
             format!("zeno_join(3, zeno_exponent({}, {}, '{letter}'), \" \", {})", val.code, precision.unwrap_or(6), c_string(unit))
         }
-        (Some(letter @ ('e' | 'E')), _, _) if is_number => {
-            format!("zeno_exponent({}, {}, '{letter}')", val.double(), precision.unwrap_or(6))
-        }
-        (None, None, _) | (Some('d'), None, Kind::Int | Kind::U64) => plain,
-        (Some(kind @ ('x' | 'X' | 'b')), None, Kind::Int) => format!("zeno_radix({}, '{kind}')", val.code),
+        (Some(letter @ ('e' | 'E')), _, _) => format!("zeno_exponent({}, {}, '{letter}')", val.double(), precision.unwrap_or(6)),
         (Some(kind @ ('x' | 'X' | 'b')), None, Kind::U64) => format!("zeno_radix_u64({}, '{kind}')", val.code),
-        _ => return Err(bad()),
+        (Some(kind @ ('x' | 'X' | 'b')), None, _) => format!("zeno_radix({}, '{kind}')", val.code),
+        _ => plain,
     };
     // Numbers line up on the right by default, everything else on the left.
     let lined = align.unwrap_or(if is_number { '>' } else { '<' });
@@ -12367,6 +12360,21 @@ pub(crate) mod tests {
              print(f\"{3:5}|{pi:.2f}|{255:x}|{255:X}|{5:08b}|{name:>6}|{name:^8}|{2.5:8.1f}|{7:<4}|{-3:05}|{pi:10}|\")\n\
              print(f\"{2:.3f} {name:2} {-255:x} {1.0} {none_yet()}\")\n\
              function none_yet() -> str { return \"tab\\there \\\"quoted\\\" ??= done\" }",
+        );
+    }
+
+    /// A number that may be `none`, laid out in a width as `zeno run`
+    /// lays it out (118.3); an f32 with `.2` alone (118.5); characters by
+    /// their numbers (118.7).
+    #[test]
+    fn what_is_written_in_a_text_matches() {
+        same_as_interpreter(
+            "written",
+            "let xs = [3, 7]\nlet a = xs.find(7)\nlet b = xs.find(9)\nlet f: float or none = 2.5\nlet g: f32 or none = f32(1.5)\n\
+             let q: ms or none = 5 ms\nlet h: f32 = 2.5\nlet w: u8 or none = 200\n\
+             print(f\"[{a:6}] [{a:06}] [{a:<6}] [{a:^6}] [{b:6}] [{b:06}] [{b:>6}] [{w:5}]\")\n\
+             print(f\"[{f:8}] [{f:08}] [{g:6}] [{q:8}] [{q:<8}] [{h:.2}] [{h:8.3}] [{h:+.1}]\")\n\
+             print(\"\\x1B[0m\\u{E9}\\u{1F600}\\x7F\".bytes(), f\"\\x7B{a}\\u{7D} {'a\\x42'}\")\n",
         );
     }
 

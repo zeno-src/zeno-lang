@@ -2073,7 +2073,7 @@ static class Z
             if (!isNumber(v)) throw wrongType(spec, "a number", v, line);
             body = exponent(number(v), places, kind);
         }
-        else if (kind == "f" || (kind == null && precision != null && v is double))
+        else if (kind == "f" || (kind == null && precision != null && (v is double || v is float)))
         {
             if (!isNumber(v)) throw wrongType(spec, "a number", v, line);
             body = fixedPlaces(number(v), places);

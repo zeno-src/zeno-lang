@@ -2117,7 +2117,7 @@ V format(const V& v, const string& spec, int line) {
     } else if (kind == "e" || kind == "E") {
         if (!isNumber(v)) wrongType(spec, "a number", v, line);
         body = exponent(number(v), places, kind[0]);
-    } else if (kind == "f" || (kind.empty() && hasPrecision && v.t == V::FLOAT)) {
+    } else if (kind == "f" || (kind.empty() && hasPrecision && (v.t == V::FLOAT || v.t == V::F32))) {
         if (!isNumber(v)) wrongType(spec, "a number", v, line);
         body = fixedPlaces(number(v), places);
     } else if ((kind.empty() && !hasPrecision) || (kind == "d" && !hasPrecision && (v.t == V::INT || v.t == V::U64))) {

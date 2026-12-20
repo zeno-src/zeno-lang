@@ -1956,7 +1956,7 @@ object Z {
         } else if (kind == "e" || kind == "E") {
             if (!isNumber(v)) wrongType(spec, "a number", v, line)
             body = exponent(number(v), places, kind)
-        } else if (kind == "f" || (kind == null && precision != null && v is Double)) {
+        } else if (kind == "f" || (kind == null && precision != null && (v is Double || v is Float))) {
             if (!isNumber(v)) wrongType(spec, "a number", v, line)
             body = fixed(number(v), places)
         } else if ((kind == null && precision == null) || (kind == "d" && precision == null && (v is Long || v is ULong))) {

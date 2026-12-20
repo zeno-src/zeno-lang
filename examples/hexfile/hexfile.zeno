@@ -22,12 +22,12 @@ const START: u8 = 0x05
 # What is wrong with a line.
 enum Fault {
     NoColon
-    BadDigit(int)
+    BadDigit(at: int)
     Short
-    BadSum(int)
-    UnknownType(int)
-    BadLength(int)
-    OutOfImage(int)
+    BadSum(wanted: int)
+    UnknownType(kind: int)
+    BadLength(kind: int)
+    OutOfImage(address: int)
     AfterEnd
 }
 

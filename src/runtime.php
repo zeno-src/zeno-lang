@@ -1627,7 +1627,7 @@ final class Z {
             $x = self::number($v);
             if ($x === null) self::wrongType($spec, "a number", $v, $line);
             $body = self::exponent($x, $precision === null ? 6 : $precision, $kind);
-        } else if ($kind === "f" || ($kind === null && $precision !== null && is_float($v))) {
+        } else if ($kind === "f" || ($kind === null && $precision !== null && (is_float($v) || $v instanceof ZF32))) {
             $x = self::number($v);
             if ($x === null) self::wrongType($spec, "a number", $v, $line);
             $body = self::fixed($x, $precision === null ? 6 : $precision);

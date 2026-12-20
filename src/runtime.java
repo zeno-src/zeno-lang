@@ -1827,7 +1827,7 @@ final class Z {
         } else if ("e".equals(kind) || "E".equals(kind)) {
             if (!isNumber(v)) throw wrongType(spec, "a number", v, line);
             body = exponent(number(v), places, kind);
-        } else if ("f".equals(kind) || (kind == null && precision != null && v instanceof Double)) {
+        } else if ("f".equals(kind) || (kind == null && precision != null && (v instanceof Double || v instanceof Float))) {
             if (!isNumber(v)) throw wrongType(spec, "a number", v, line);
             body = fixed(number(v), places);
         } else if ((kind == null && precision == null) || ("d".equals(kind) && precision == null && (v instanceof Long || v instanceof U64))) {

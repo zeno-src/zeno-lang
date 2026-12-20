@@ -278,11 +278,14 @@ A `printf` whose format is written out is an f-string:
 | `%x %X %08X` | `{x:x}` `{x:X}` `{x:08X}` |
 | `%f %.2f %8.3f` | `{x:.6f}` `{x:.2f}` `{x:8.3f}` |
 | `%s %-10s %10s` | `{s}` `{s:<10}` `{s:>10}` |
+| `%+d %+5d %-+5d %+05d %+.1f` | `{x:+}` `{x:+5}` `{x:<+5}` `{x:+05}` `{x:+.1f}` |
 | `%c` | `{letter(c)}`, a helper written once |
 | `%%` | `%` |
 
-`%e`, `%g`, `%o`, `%p`, `%+d`, `% d`, `%*d` and `%.3s` are kept: Zeno
-does not show them so. A `printf` that ends with `\n` is `print`. When
+`%e`, `%g`, `%o`, `%p`, `% d`, `%#x`, `%*d` and `%.3s` are kept: Zeno
+does not show them so. A control character in a text, as the `\x1b`
+of a terminal's colours, is written `\x1B`; a text with `\0` in it is
+kept, since no text of Zeno holds a zero. A `printf` that ends with `\n` is `print`. When
 any line of the program is written in parts (a `printf` without the
 `\n`, `putchar`), everything it writes goes through one helper,
 `write_text`, which holds a line until it ends, and the program ends

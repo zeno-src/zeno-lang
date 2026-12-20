@@ -768,6 +768,85 @@ def meter_check(scratch):
     return None
 
 
+MODEM = targets.REPO / "examples" / "modem"
+# What the modem played on UART1 answers each command with; the echo of
+# the command first, as a modem does until it is told `ATE0`.
+MODEM_ANSWERS = {
+    b"AT+CSQ": b"AT+CSQ\r\r\n+CSQ: 23,99\r\n\r\nOK\r\n",
+    b"AT+CCLK?": b"AT+CCLK?\r\r\n+CCLK: \"26/12/20,13:05:22+22\"\r\n\r\nOK\r\n",
+}
+MODEM_TEXT = "Pump 2 stopped: 1.8 bar, 42 \u00b0C".encode() + b"\x1a"
+MODEM_SAID = """what        value  note
+signal         23  excellent, -67 dBm
+clock    13:05:22  2026-12-20, zone +330 min
+message         7  sent
+done
+"""
+
+
+def modem_play(server, heard):
+    """The modem on UART1's socket: a command ends at "\\r"; `AT+CMGS`
+    is answered with the prompt `> `, and the text that follows ends at
+    Ctrl-Z, 0x1A. What it was sent goes into `heard`."""
+    talk, _ = server.accept()
+    held, texting = b"", False
+    while True:
+        data = talk.recv(64)
+        if not data:
+            break
+        held += data
+        while True:
+            if texting:
+                end = held.find(b"\x1a")
+                if end < 0:
+                    break
+                heard.append(held[:end + 1])
+                held, texting = held[end + 1:], False
+                talk.sendall(b"\r\n+CMGS: 7\r\n\r\nOK\r\n")
+                continue
+            end = held.find(b"\r")
+            if end < 0:
+                break
+            command, held = held[:end], held[end + 1:]
+            heard.append(command)
+            if command.startswith(b"AT+CMGS="):
+                texting = True
+                talk.sendall(b"\r\n> ")
+            else:
+                talk.sendall(MODEM_ANSWERS.get(command, b"\r\nERROR\r\n"))
+
+
+def modem_check(scratch):
+    """examples/modem on lm3s6965evb, with a modem played here on UART1:
+    None, or what is wrong. Held: the commands come as they are written,
+    the message is its UTF-8 bytes and Ctrl-Z, and the report lines up
+    as `zeno run` lines it up (118.14)."""
+    program = targets.Program("examples/modem", MODEM, "main.zeno")
+    binary, said = built(program, scratch / "modem", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "uart1.sock"
+    if path.exists():
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    heard = []
+    modem = threading.Thread(target=modem_play, args=(server, heard), daemon=True)
+    modem.start()
+    _, printed, why = qemu_until(binary, scratch, ["-serial", f"unix:{path}"], "done")
+    modem.join(timeout=10)
+    server.close()
+    if why:
+        return why + "; it printed:\n" + printed
+    wanted = [b"AT+CSQ", b"AT+CCLK?", b'AT+CMGS="+4912345678"', MODEM_TEXT]
+    if heard != wanted:
+        return f"the modem was sent {heard!r}, and not {wanted!r}"
+    if printed.replace("\r", "") != MODEM_SAID:
+        return "it should print:\n" + MODEM_SAID + "it printed:\n" + printed
+    return None
+
+
 # The flood (decision 87.1): 5,000 bytes sent to UART1 at once, while
 # the program sleeps 37 ms a round and then takes more than a ring holds.
 # So the ring fills, the interrupt turns itself off with bytes left in
@@ -3282,6 +3361,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the master of examples/meter\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/modem"):
+        why = modem_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the modem: examples/modem asks the modem on UART1, sends a message ended by Ctrl-Z, "
+                  "and lines up its report as `zeno run` does")
+        else:
+            failed_any = True
+            print("\n  FAILED the modem of examples/modem\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "the second life"):
         why = restart_check(scratch)
         if why is None:

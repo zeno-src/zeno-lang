@@ -1,0 +1,256 @@
+# A cellular modem on a serial port, as firmware talks to one: an AT
+# command is sent with "\r" after it, and the modem answers with lines
+# such as `+CSQ: 23,99` and a last one, `OK` or `ERROR`. Each line is
+# read into a `Line`, and a text message is sent the way every modem
+# takes one: `AT+CMGS="number"`, the prompt `> `, the text, and Ctrl-Z,
+# the character 0x1A, written in the text as `\x1A` (docs/modem.md).
+from board import serial
+import time
+
+enum Line {
+    Ok
+    Error
+    Fault(code: int)
+    Signal(rssi: int, ber: int)
+    Network(mode: int, state: int)
+    Clock(year: int, month: int, day: int, hour: int, minute: int, second: int, zone: int)
+    Message(index: int, status: str, sender: str, body: str)
+    Sent(reference: int)
+    Other(text: str)
+}
+
+# What ends a text message, and what the modem asks for one with.
+const END_OF_TEXT = "\x1A"
+const PROMPT: u8 = 0x3E
+
+# The fields of a line after its `:`. A field in quotes may hold commas.
+function fields(rest: str) -> list[str] {
+    var out: list[str] = []
+    var now = ""
+    var quoted = false
+    for ch in rest {
+        if ch == "\"" {
+            quoted = not quoted
+        } else if ch == "," and not quoted {
+            out.append(now.strip())
+            now = ""
+        } else {
+            now = now + ch
+        }
+    }
+    out.append(now.strip())
+    return out
+}
+
+# A number in a field, or -1 where there is none.
+function number(text: str) -> int {
+    let n = int.read(text)
+    if n is none {
+        return -1
+    }
+    return n
+}
+
+function two(text: str, at: int) -> int {
+    return number(text.slice(at, at + 2))
+}
+
+# One line the modem sent, without its "\r\n".
+function read(line: str) -> Line {
+    let text = line.strip()
+    if text == "OK" {
+        return Line.Ok
+    }
+    if text == "ERROR" {
+        return Line.Error
+    }
+    let colon = text.find(":")
+    if colon is none {
+        return Line.Other(text)
+    }
+    let name = text.slice(0, colon)
+    let f = fields(text.slice(colon + 1))
+    match name {
+        case "+CME ERROR" { return Line.Fault(number(f[0])) }
+        case "+CSQ" { return Line.Signal(number(f[0]), number(f[1])) }
+        case "+CREG" { return Line.Network(number(f[0]), number(f[1])) }
+        case "+CMGS" { return Line.Sent(number(f[0])) }
+        case "+CCLK" {
+            # "26/12/20,13:05:22+22": the zone in quarters of an hour.
+            let stamp = f[0]
+            var zone = two(stamp, 18) * 15
+            if stamp.slice(17, 18) == "-" {
+                zone = -zone
+            }
+            return Line.Clock(2000 + two(stamp, 0), two(stamp, 3), two(stamp, 6), two(stamp, 9), two(stamp, 12), two(stamp, 15), zone)
+        }
+        case "+CMGL" {
+            if len(f) < 5 {
+                return Line.Other(text)
+            }
+            return Line.Message(number(f[0]), f[1], f[2], f[4])
+        }
+        case _ { return Line.Other(text) }
+    }
+}
+
+# Is this the last line of an answer?
+function last(line: Line) -> bool {
+    match line {
+        case Ok { return true }
+        case Error { return true }
+        case Fault(_) { return true }
+        case _ { return false }
+    }
+}
+
+# How good a signal is, by the numbers of 3GPP TS 27.007.
+function quality(rssi: int) -> str {
+    match rssi {
+        case 0 to 9 { return "marginal" }
+        case 10 to 14 { return "ok" }
+        case 15 to 19 { return "good" }
+        case 20 to 31 { return "excellent" }
+        case 99 { return "not known" }
+        case _ { return "?" }
+    }
+}
+
+# A line said back, as a person reads it.
+function say(line: Line) -> str {
+    match line {
+        case Ok { return "ok" }
+        case Error { return "error" }
+        case Fault(code) { return f"fault {code}" }
+        case Signal(rssi, ber) { return f"signal {rssi} ({quality(rssi)}), {-113 + 2 * rssi} dBm" }
+        case Network(mode, state) { return f"network {mode} {state}" }
+        case Clock(y, mo, d, h, mi, s, zone) { return f"{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} zone {zone:+} min" }
+        case Message(index, status, sender, body) { return f"message {index} [{status}] from {sender}: {body}" }
+        case Sent(reference) { return f"sent as {reference}" }
+        case Other(text) { return f"other `{text}`" }
+    }
+}
+
+# The next line the modem sends, without its "\r\n", or none when no byte
+# comes for `patience`. Its bytes are UTF-8.
+function line_from(port: Serial, patience: ms) -> str or none {
+    var bytes: list[u8] = []
+    var waited = 0 ms
+    while waited < patience {
+        if port.has_byte() {
+            let byte = port.read_byte()
+            if byte is none {
+                return none
+            }
+            waited = 0 ms
+            if byte == 10 {
+                if len(bytes) > 0 {
+                    return str.from_bytes(bytes)
+                }
+            } else if byte != 13 {
+                bytes.append(byte)
+            }
+        } else if port.ended() {
+            return none
+        } else {
+            time.sleep(1 ms)
+            waited += 1 ms
+        }
+    }
+    return none
+}
+
+# Sends a command, and gives the lines of its answer, the last one
+# included: empty when the modem says nothing. The modem's echo of the
+# command is passed over.
+function ask(port: Serial, command: str) -> list[Line] {
+    port.write(command + "\r")
+    var lines: list[Line] = []
+    while true {
+        let text = line_from(port, 500 ms)
+        if text is none {
+            return lines
+        }
+        if text != command {
+            let line = read(text)
+            let done = last(line)
+            lines.append(line)
+            if done {
+                return lines
+            }
+        }
+    }
+}
+
+# Waits for the prompt `> ` that asks for the text of a message.
+function prompted(port: Serial, patience: ms) -> bool {
+    var waited = 0 ms
+    while waited < patience {
+        if port.has_byte() {
+            if port.read_byte() == PROMPT {
+                return true
+            }
+        } else if port.ended() {
+            return false
+        } else {
+            time.sleep(1 ms)
+            waited += 1 ms
+        }
+    }
+    return false
+}
+
+# Sends a text message, and gives the number the network gave it, or none
+# when the modem refused it or did not answer.
+function send_text(port: Serial, to: str, text: str) -> int or none {
+    port.write(f"AT+CMGS=\"{to}\"\r")
+    if not prompted(port, 1000 ms) {
+        return none
+    }
+    port.write(text + END_OF_TEXT)
+    var reference: int or none = none
+    while true {
+        let said = line_from(port, 5000 ms)
+        if said is none {
+            return none
+        }
+        match read(said) {
+            case Sent(number) { reference = number }
+            case Ok { return reference }
+            case Error { return none }
+            case Fault(_) { return none }
+            case _ { }
+        }
+    }
+}
+
+# What was asked and what came, in columns: a name to the left, a value
+# to the right of eight places, then what it means.
+function report(signal: list[Line], clock: list[Line], sent: int or none) {
+    print(f"{'what':<8} {'value':>8}  note")
+    if len(signal) == 0 and len(clock) == 0 {
+        print(f"{'modem':<8} {'-':>8}  no answer")
+    }
+    rows(signal)
+    rows(clock)
+    # A message the modem did not take has no number: `none` lines up to
+    # the left, as a text does, and a number to the right.
+    let note = if sent is none { "not sent" } else { "sent" }
+    print(f"{'message':<8} {sent:8}  {note}")
+}
+
+function rows(lines: list[Line]) {
+    for line in lines {
+        match line {
+            case Signal(rssi, ber) { print(f"{'signal':<8} {rssi:>8}  {quality(rssi)}, {-113 + 2 * rssi} dBm") }
+            case Network(mode, state) { print(f"{'network':<8} {state:>8}  mode {mode}") }
+            case Clock(y, mo, d, h, mi, s, zone) {
+                let time = f"{h:02}:{mi:02}:{s:02}"
+                print(f"{'clock':<8} {time:>8}  {y:04}-{mo:02}-{d:02}, zone {zone:+} min")
+            }
+            case Fault(code) { print(f"{'fault':<8} {code:>8}  the modem refused") }
+            case Ok { }
+            case _ { print(f"{'line':<8} {'':>8}  {say(line)}") }
+        }
+    }
+}

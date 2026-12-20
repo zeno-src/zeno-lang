@@ -2082,9 +2082,14 @@ fn format_parts(text: &str, span: Span) -> Result<Vec<FormatPart>, Error> {
             let mut colon = None;
             let mut end = None;
             let mut quote = None; // the quote character, while inside a string
+            let mut escaped = false; // after a `\` in such a string (118.8)
             for (j, &c) in chars.iter().enumerate().skip(start) {
                 if let Some(open) = quote {
-                    if c == open {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == open {
                         quote = None;
                     }
                     continue;

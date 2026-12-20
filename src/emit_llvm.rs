@@ -67,6 +67,7 @@ use crate::checker::{spot, FunctionKind, Kind, Pointee, Small, Types};
 use crate::emit_c::{self, is_boxed, is_text, is_written, Build};
 use crate::error::Error;
 use crate::ints::{self, Width};
+use crate::layout;
 use crate::test_build::TestBuild;
 use crate::token::Span;
 use crate::units;
@@ -11222,6 +11223,34 @@ impl Emitter<'_> {
         Ok(name)
     }
 
+    /// The function that lays out a number that may be `none` in a width,
+    /// as `emit_c`'s `optional_laid` does: written the first time an
+    /// f-string asks for it (decision 118.3).
+    fn optional_laid(&mut self, inner: &Kind, span: Span) -> Result<String, Error> {
+        let kind = Kind::Optional(Box::new(inner.clone()));
+        let name = named('@', "zeno.laid.", &key(&kind));
+        if !self.written.insert(name.clone()) {
+            return Ok(name);
+        }
+        let ty = ir_type(&kind, span)?;
+        self.side(format!("define internal ptr {name}({ty} %x, i32 %width, i8 %number, i8 %text, i1 %zeros)"), |emitter| {
+            let x = Val::new("%x", kind.clone());
+            let there = emitter.is_there(&x, span)?;
+            emitter.jump_if(&there, "some", "none");
+            emitter.place("some");
+            let value = emitter.inside(&x, span)?;
+            let shown = emitter.text(&value, span)?;
+            let laid = emitter.call("ptr", "zeno_pad", format!("ptr {shown}, i32 %width, i8 %number, i1 %zeros"));
+            emitter.end(format!("ret ptr {laid}"));
+            emitter.place("none");
+            let none = emitter.string("none");
+            let laid = emitter.call("ptr", "zeno_pad", format!("ptr {none}, i32 %width, i8 %text, i1 false"));
+            emitter.end(format!("ret ptr {laid}"));
+            Ok(())
+        })?;
+        Ok(name)
+    }
+
     /// The same, for comparing two of them: equal when both are `none`,
     /// or when neither is and the values inside are equal.
     fn optional_same(&mut self, inner: &Kind, span: Span) -> Result<String, Error> {
@@ -11342,8 +11371,20 @@ impl Emitter<'_> {
     /// A value with a format after the colon, as in `{x:.2f}` or `{n:08b}`.
     /// The format is read now, by the same function the C backend uses.
     fn formatted(&mut self, val: &Val, spec: &str, span: Span) -> Result<String, Error> {
-        let bad = || Error::new(format!("`{spec}` is not a format Zeno understands"), span);
-        let emit_c::Format { align, plus, zero, width, precision, kind } = emit_c::read_format(spec).ok_or_else(bad)?;
+        let format = layout::read(spec).ok_or_else(|| emit_c::not_judged(spec, layout::Refused::NotAFormat, span))?;
+        // A number that may be `none`, with a width: laid out as `zeno
+        // run` lays it out (decision 118.3).
+        if let Kind::Optional(inner) = &val.kind {
+            if emit_c::layout_kind(inner).is_number() && !format.asks_a_number() && format.width > 0 {
+                let laid = self.optional_laid(inner, span)?;
+                let (number, text) = (format.align.unwrap_or('>') as u32, format.align.unwrap_or('<') as u32);
+                let args = format!("{} {}, i32 {}, i8 {number}, i8 {text}, i1 {}", ir_type(&val.kind, span)?, val.code, format.width, format.zero);
+                return Ok(self.set(format!("call ptr {laid}({args})")));
+            }
+        }
+        let fits = emit_c::layout_kind(&val.kind);
+        layout::takes(&format, fits).map_err(|refused| emit_c::not_judged(spec, refused, span))?;
+        let layout::Format { align, plus, zero, width, precision, kind } = format;
 
         // `{gain:.3f}`: the decimals of the float an f32 is exactly. With
         // no type and no decimals (`{gain:8}`, `{gain:+}`) it is written
@@ -11352,10 +11393,7 @@ impl Emitter<'_> {
             return self.formatted(&Val::new(val.code.clone(), Kind::Float), spec, span);
         }
         // A quantity is a number with its unit, and lines up as numbers do.
-        let is_number = matches!(val.kind, Kind::Int | Kind::Float | Kind::F32 | Kind::U64 | Kind::Quantity(_));
-        if plus && !is_number {
-            return Err(bad());
-        }
+        let is_number = fits.is_number();
         let body = match (kind, precision, &val.kind) {
             // `{angle:.1f}` is `30.5 deg`: the decimals are the number's,
             // and the unit follows it as it always does.
@@ -11364,7 +11402,7 @@ impl Emitter<'_> {
                 let args = format!("double {}, i32 {}, ptr {unit}", val.code, precision.unwrap_or(6));
                 self.call("ptr", "zeno_fixed_quantity", args)
             }
-            (Some('f'), _, _) | (None, Some(_), Kind::Float) if is_number => {
+            (Some('f'), _, _) | (None, Some(_), _) => {
                 let x = self.double(val);
                 self.call("ptr", "zeno_fixed", format!("double {x}, i32 {}", precision.unwrap_or(6)))
             }
@@ -11376,19 +11414,18 @@ impl Emitter<'_> {
                 let space = self.string(" ");
                 self.join(&[number, space, unit])
             }
-            (Some(letter @ ('e' | 'E')), _, _) if is_number => {
+            (Some(letter @ ('e' | 'E')), _, _) => {
                 let x = self.double(val);
                 self.call("ptr", "zeno_exponent", format!("double {x}, i32 {}, i8 {}", precision.unwrap_or(6), letter as u32))
             }
-            (None, None, _) | (Some('d'), None, Kind::Int | Kind::U64) => self.text(val, span)?,
             (Some(kind @ ('x' | 'X' | 'b')), None, Kind::U64) => {
                 self.call("ptr", "zeno_radix_u64", format!("i64 {}, i8 {}", val.code, kind as u32))
             }
             // A character is handed over as its number: `x` is 120.
-            (Some(kind @ ('x' | 'X' | 'b')), None, Kind::Int) => {
+            (Some(kind @ ('x' | 'X' | 'b')), None, _) => {
                 self.call("ptr", "zeno_radix", format!("i64 {}, i8 {}", val.code, kind as u32))
             }
-            _ => return Err(bad()),
+            _ => self.text(val, span)?,
         };
         // Numbers line up on the right by default, everything else on the left.
         let lined = align.unwrap_or(if is_number { '>' } else { '<' });

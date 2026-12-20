@@ -15,6 +15,7 @@ use crate::checker::Pointee;
 use crate::error::{counted, were};
 use crate::interpreter::{Env, Scope};
 use crate::ints::{self, Width};
+use crate::layout;
 use crate::ops;
 use crate::token::Span;
 use crate::value::*;
@@ -3848,30 +3849,21 @@ pub fn format(value: &Value, spec: Option<&str>, span: Span) -> Result<String> {
     let Some(spec) = spec else {
         return Ok(value.to_string());
     };
-    let bad = || fatal(format!("`{spec}` is not a format Zeno understands"), span);
-    let mut rest = spec.chars().peekable();
-
-    let align = rest.next_if(|c| matches!(c, '<' | '>' | '^'));
-    let plus = rest.next_if_eq(&'+').is_some();
-    let zero = rest.next_if_eq(&'0').is_some();
-    let mut width = 0;
-    while let Some(digit) = rest.peek().and_then(|c| c.to_digit(10)) {
-        width = width * 10 + digit as usize;
-        rest.next();
+    // The checker judged the format already, by the same rule, where it
+    // knew the value's type. This is for a value it did not: `any`.
+    let said = |refused| layout::words(spec, refused, &value.type_name());
+    let Some(format) = layout::read(spec) else {
+        return fatal(said(layout::Refused::NotAFormat), span);
+    };
+    let fits = match value {
+        Value::Int(_) | Value::U64(_) => layout::Kind::Whole,
+        Value::Float(_) | Value::F32(_) | Value::Quantity(..) => layout::Kind::Fraction,
+        _ => layout::Kind::Other,
+    };
+    if let Err(refused) = layout::takes(&format, fits) {
+        return fatal(said(refused), span);
     }
-    let mut precision = None;
-    if rest.next_if_eq(&'.').is_some() {
-        let mut digits = 0;
-        while let Some(digit) = rest.peek().and_then(|c| c.to_digit(10)) {
-            digits = digits * 10 + digit as usize;
-            rest.next();
-        }
-        precision = Some(digits);
-    }
-    let kind = rest.next();
-    if rest.next().is_some() {
-        return bad();
-    }
+    let layout::Format { align, plus, zero, width, precision, kind } = format;
 
     // A float type or a precision asks for fixed decimals.
     let mut body = match (kind, precision, value) {
@@ -3883,15 +3875,10 @@ pub fn format(value: &Value, spec: Option<&str>, span: Span) -> Result<String> {
         (Some(letter @ ('e' | 'E')), _, Value::Quantity(x, unit)) => {
             format!("{} {unit}", exponent(*x, precision.unwrap_or(6), letter))
         }
-        (Some('f'), _, _) | (None, Some(_), Value::Float(_)) => match value.number() {
-            Some(x) => format!("{x:.*}", precision.unwrap_or(6)),
-            None => return wrong_type(spec, "a number", value, span),
-        },
-        (Some(letter @ ('e' | 'E')), _, _) => match value.number() {
-            Some(x) => exponent(x, precision.unwrap_or(6), letter),
-            None => return wrong_type(spec, "a number", value, span),
-        },
-        (None, None, _) | (Some('d'), None, Value::Int(_) | Value::U64(_)) => value.to_string(),
+        // An f32 with `.2` alone too: the decimals of the float it is
+        // exactly, as with `.2f` (decision 118.5).
+        (Some('f'), _, _) | (None, Some(_), _) => format!("{:.*}", precision.unwrap_or(6), value.number().unwrap_or(f64::NAN)),
+        (Some(letter @ ('e' | 'E')), _, _) => exponent(value.number().unwrap_or(f64::NAN), precision.unwrap_or(6), letter),
         (Some(kind @ ('x' | 'X' | 'b')), None, Value::U64(n)) => match kind {
             'x' => format!("{n:x}"),
             'X' => format!("{n:X}"),
@@ -3906,18 +3893,12 @@ pub fn format(value: &Value, spec: Option<&str>, span: Span) -> Result<String> {
             };
             format!("{sign}{digits}")
         }
-        (Some('d' | 'x' | 'X' | 'b'), None, other) => {
-            return wrong_type(spec, "an int", other, span)
-        }
-        _ => return bad(),
+        _ => value.to_string(),
     };
 
     // A quantity is a number with its unit, and lines up as numbers do.
-    let is_number = value.number().is_some() || matches!(value, Value::Quantity(..));
+    let is_number = fits.is_number();
     if plus {
-        if !is_number {
-            return wrong_type(spec, "a number", value, span);
-        }
         // A number that is not negative, and not NaN, which has no sign.
         if !body.starts_with('-') && !body.starts_with("NaN") {
             body.insert(0, '+');

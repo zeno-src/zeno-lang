@@ -299,9 +299,9 @@ impl Report {
     }
 }
 
-/// A text as Zeno writes one, between the quotes asked for. `None` if
-/// it holds a character Zeno has no way to write: a zero among them,
-/// which no text of Zeno holds (98.1).
+/// A text as Zeno writes one, between the quotes asked for. A control
+/// character is written by its number, `\x1B` (118.11). `None` if it
+/// holds a zero, which no text of Zeno holds (98.1).
 pub fn zeno_text(value: &str, quote: char) -> Option<String> {
     let mut out = String::new();
     out.push(quote);
@@ -315,7 +315,8 @@ pub fn zeno_text(value: &str, quote: char) -> Option<String> {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => return None,
+            '\0' => return None,
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02X}", c as u32)),
             c => out.push(c),
         }
     }

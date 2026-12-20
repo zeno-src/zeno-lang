@@ -1761,7 +1761,7 @@ def format_(v, spec, line):
         body = fixed(v.v, 6 if precision is None else precision) + " " + v.unit
     elif kind in ("e", "E") and t is Quantity:
         body = exponent(v.v, 6 if precision is None else precision, kind) + " " + v.unit
-    elif kind == "f" or (kind is None and precision is not None and t is float):
+    elif kind == "f" or (kind is None and precision is not None and (t is float or t is F32)):
         x = _number(v)
         if x is None:
             _wrong_type(spec, "a number", v, line)

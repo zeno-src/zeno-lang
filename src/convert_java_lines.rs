@@ -592,7 +592,7 @@ impl<'a> W<'a> {
                 };
                 match zeno_text(&letter.to_string(), '"') {
                     Some(text) => Ok(Val { text: Some(letter.to_string()), ..Val::new(text, ATOM, JTy::Char) }),
-                    None => keep(line, "a letter that Zeno writes otherwise"),
+                    None => keep(line, "a letter that is a zero, which no text of Zeno holds"),
                 }
             }
             E::Str(text) => {
@@ -601,7 +601,7 @@ impl<'a> W<'a> {
                 }
                 match zeno_text(text, '"') {
                     Some(code) => Ok(Val { text: Some(text.clone()), ..Val::new(code, ATOM, JTy::Str) }),
-                    None => keep(line, "a text with a character that Zeno writes otherwise"),
+                    None => keep(line, "a text with a zero in it, which no text of Zeno holds"),
                 }
             }
             E::Bool(value) => Ok(Val::new(if *value { "true" } else { "false" }, ATOM, JTy::Bool)),
@@ -1106,7 +1106,7 @@ impl<'a> W<'a> {
             (JTy::Char, JTy::Char) | (JTy::Bool, JTy::Bool) | (JTy::Str, JTy::Str) | (JTy::Builder, JTy::Builder) => Ok(v.code),
             (JTy::Char, JTy::Int) if v.literal && v.value.is_some_and(|value| (0..0xD800).contains(&value)) => {
                 let letter = char::from_u32(v.value.unwrap_or(0) as u32).unwrap_or('?');
-                zeno_text(&letter.to_string(), '"').ok_or(Keep { line, why: "a letter that Zeno writes otherwise".into() })
+                zeno_text(&letter.to_string(), '"').ok_or(Keep { line, why: "a letter that is a zero, which no text of Zeno holds".into() })
             }
             (JTy::Class(a), JTy::Class(b)) if a == b => Ok(v.code),
             (JTy::Array(_) | JTy::List(_) | JTy::Map(..), _) if fits(&v.ty, to) => Ok(v.code),
@@ -1180,7 +1180,7 @@ impl<'a> W<'a> {
         let fields = parts.iter().any(|part| matches!(part, Part::Field(..)));
         if !fields {
             let text: String = parts.iter().map(|part| if let Part::Text(text) = part { text.as_str() } else { "" }).collect();
-            return zeno_text(&text, '"').map(|code| (code, ATOM)).ok_or(Keep { line, why: "a text with a character that Zeno writes otherwise".into() });
+            return zeno_text(&text, '"').map(|code| (code, ATOM)).ok_or(Keep { line, why: "a text with a zero in it, which no text of Zeno holds".into() });
         }
         // A value whose code has a text in it is written with the text in
         // single quotes, which an f-string takes inside its braces. A value
@@ -1200,7 +1200,7 @@ impl<'a> W<'a> {
                 match part {
                     Part::Text(text) => {
                         let Some(written) = zeno_text(text, '"') else {
-                            return keep(line, "a text with a character that Zeno writes otherwise");
+                            return keep(line, "a text with a zero in it, which no text of Zeno holds");
                         };
                         out.push_str(&written[1..written.len() - 1].replace('{', "{{").replace('}', "}}"));
                     }
@@ -1216,7 +1216,7 @@ impl<'a> W<'a> {
             match part {
                 Part::Text(text) => match zeno_text(text, '"') {
                     Some(code) => pieces.push(code),
-                    None => return keep(line, "a text with a character that Zeno writes otherwise"),
+                    None => return keep(line, "a text with a zero in it, which no text of Zeno holds"),
                 },
                 Part::Field(_, spec) if !spec.is_empty() => return keep(line, "a value shown in a format, whose code has a quote in it"),
                 Part::Field(code, _) => pieces.push(format!("str({code})")),

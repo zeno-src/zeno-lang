@@ -2674,6 +2674,7 @@ func Zformat(v ZV, spec string, line int) ZV {
 	n, isInt := v.(int64)
 	u, isU64 := v.(uint64)
 	_, isFloat := v.(float64)
+	_, isF32 := v.(float32)
 	q, isQ := v.(*ZQuantity)
 	places := precision
 	if places < 0 {
@@ -2691,7 +2692,7 @@ func Zformat(v ZV, spec string, line int) ZV {
 			zWrongType(spec, "a number", v, line)
 		}
 		body = zExponent(x, places, kind)
-	case kind == "f" || (kind == "" && precision >= 0 && isFloat):
+	case kind == "f" || (kind == "" && precision >= 0 && (isFloat || isF32)):
 		x, ok := zNumber(v)
 		if !ok {
 			zWrongType(spec, "a number", v, line)

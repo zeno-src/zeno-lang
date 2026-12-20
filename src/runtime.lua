@@ -1844,7 +1844,7 @@ function Z.format(v, spec, line)
     local x = number(v)
     if x == nil then wrong_type(spec, "a number", v, line) end
     body = exponent(x, precision or 6, kind)
-  elseif kind == "f" or (kind == nil and precision ~= nil and is_float(v)) then
+  elseif kind == "f" or (kind == nil and precision ~= nil and (is_float(v) or getmt(v) == F32)) then
     local x = number(v)
     if x == nil then wrong_type(spec, "a number", v, line) end
     body = fixed(x, precision or 6)

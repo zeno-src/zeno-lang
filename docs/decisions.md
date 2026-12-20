@@ -30263,3 +30263,284 @@ bytes. `tools/same.py` against 0.55: only the four new programs differ
 - A pattern written twice, and `_` after every case of an enum, stay
   allowed; a warning, if Zeno ever has warnings.
 
+
+## 118. What is written in a text is read before the program runs
+
+Part AU, planned in `plan-written.md` (2026-12-20), version 0.57.0. A
+trial program for a modem (`AT+CSQ`, `AT+CCLK?`, a text message sent
+after the `>` prompt) went through in twelve engines, and showed what
+the checker never read: a format after the colon in an f-string, and
+what an escape in a text may say. A matrix of 17 kinds of value by 49
+formats, 833 programs, on 0.56: 501 were taken by `zeno check` and
+stopped at the line in `zeno run`, the VM and the targets, while C and
+LLVM builds refused them (`{x:#x}`, `{name:x}` on a `str`); 8 printed
+otherwise in a build (a value that may be `none`, with a width: `run`
+wrote `[  1]`, a C build `[1  ]`); 40 split between engines (a number
+format on a value that may be `none`; `{g:.2}` on an `f32`). Escapes:
+`\x1B`, the first byte of every terminal colour, was "unknown escape";
+a `"` inside the braces of an f-string ended the text with a message
+about something else.
+
+### 118.1 One table
+
+`src/layout.rs` reads a format (`read`: align `<`, `>`, `^`, a `+`, a
+`0`, a width, `.digits`, a kind `d x X b f e E`) and says whether a kind
+of value takes it (`takes`). The checker, the interpreter's
+`builtins::format` and the C and LLVM emitters use it; it is not
+`format.rs`, which is `zeno format`. The runtimes of the fifteen targets
+keep their own readers, which agree with it (the matrix, 118.9).
+
+| A value of type | `d x X b` | `f e E` | `.digits` alone | `+` | width, align, `0` |
+|---|---|---|---|---|---|
+| `int`, each sized number, `u64` | taken | taken | refused: "needs a float ... `.Nf` writes any number with its decimals" | taken | taken |
+| `float`, `f32`, a quantity | refused: needs an int | taken | taken | taken | taken |
+| anything else (below) | refused | refused | refused | refused | taken |
+| a loose type (below) | run's judgement | | | | |
+| `T or none`, `T` a number | `T`'s answer, and a format that asks for a number is refused: "Check for `none` first" | | | | taken, laid out as `run` does (118.3) |
+
+"Anything else": `str`, `bool`, `none`, a list of any kind, a fixed list,
+a table, a dict, an object of a class, an interface, a case of an enum,
+an enum's value, an error, a function and a function value, a built-in,
+a module, a type itself, a pin and every part of the board (`Pin`,
+`InputPin`, `Pull`, `Serial`, `Storage`, `Watchdog`, `Encoder`, `I2C`,
+`SPI`, `AnalogPin`, `PwmPin`, `Ticker`, `Edge`, `Interrupt`), a
+register and a pointer, the web's `Element`, `Event`, `Timer`, a C
+library's value and a C pointer, `Ordered`. A format of no kind and no
+`+` (`{name:<8}`) is taken by every value.
+
+An enum with numbers is a case, not a number: `{code:x}` is refused, and
+the message ends "Its number is `int(code)`".
+
+A type `name` is read through to what it names; `take` and a lent value
+are their item's type.
+
+"Loose": `any`, the type of a parameter written with no type (which may
+stay `any`, 118.4), a JSON value, a type the checker could not work out
+(it has said why already), a type parameter not yet made, a generic not
+yet applied, and the type of several values. These keep the judgement of
+`zeno run` and of each engine, which is the second wall (118.6).
+
+A text that is no format at all (`{x:q}`, `{x:5.}`) is refused for every
+value: "`q` is not a format Zeno understands".
+
+### 118.2 Where the checker judges, and which type it reads
+
+The checker judges a format where it gives the f-string's value its type,
+in the pass that reports errors, with the type it reads for every other
+use of the value (`look`, the same function `binary` and the emitters
+read). So a format is refused exactly where `+ 1` is: where `v + 1` is
+refused with "Check for `none` first", `{v:.2f}` is refused with the same
+advice; where `v + 1` is taken, so is the format. `examples/shapes.zeno`
+is unchanged and checks, runs and builds as on 0.56. With no collector
+(strict mode) it is refused, as on 0.56, since `area`'s parameter needs
+a type there and its answer is `float or none`: the format is refused
+beside `total += area(shape)`, one message more, on the same line of
+reasoning.
+
+Why the census and the arithmetic once seemed to read two types for
+`area(shape)` there: `checker::checked` runs passes until the types of
+names with no type settle, and only the last pass reports. The census
+copy printed a type in every pass; in the first, `area`'s answer was not
+worked out and its `match` might fall off its end, so it read `float or
+none`. The last pass, the one that reports, reads `float`, as `binary`
+does. They were one type all along, read at two times.
+
+A generic function, and a function with no types, is checked for each
+type it is made for: a format is judged for each, and a message is said
+once. A rewritten tree (the second check) judges nothing: no message may
+come from it.
+
+### 118.3 A value that may be `none`
+
+`zeno run` laid out `none` with the width as a text (`[none ]`) and a
+number with it as a number (`[    1]`); C and LLVM builds wrote the text
+of the value and laid it out as a text (`[1    ]`). Builds now lay it
+out as `run` does: a helper for each type, `zeno_laid_<type>` in C and
+`@zeno.laid.<type>` in LLVM, made only in a program that uses it.
+
+A number format (`.2f`, `x`, `+`, a kind) on such a value is refused,
+with "Check for `none` first": `run` stopped at the line when the value
+was `none`. A width alone is taken.
+
+### 118.4 A parameter with no type
+
+A parameter with no type whose calls give it one type is that type, and
+its formats are judged. One whose calls disagree stays `any`, and keeps
+`run`'s judgement; there is no judgement for each call. A rule for "the
+parameter's own name in the braces" would judge `{x:x}` and not
+`{x + 1:x}`. The page says: give the parameter a type to have its
+formats judged.
+
+### 118.5 `.digits` alone on an `f32`
+
+`{g:.2}` on an `f32` wrote `0.10` in `run` and C, and every digit of the
+`f32` in some runtimes. `.digits` alone is a float's fixed digits, for an
+`f32` too, in every engine: `builtins::format` and the thirteen runtimes
+that read formats.
+
+On an int, `.2` alone is refused by the checker ("needs a float ... `.Nf`
+writes any number with its decimals"); `{n:.2f}` is the way. The
+runtimes still say "not a format" for an `any` that holds an int.
+
+### 118.6 The second wall
+
+The engines keep their own check. `zeno run`, the VM and the runtimes
+stop the program as before, for a loose value. C and LLVM refuse at the
+build, for a value whose type they know and the checker took, with "...
+which the check should have said. That is a bug in Zeno, not in your
+program": a place the checker missed cannot build.
+
+### 118.7 Escapes
+
+A text takes `\n \t \r \\ \" \'`, and a character by its number:
+
+- `\x1B`: exactly two hex digits, `\x01` to `\x7F`. Above that, a byte
+  and a character differ: "a text holds characters, and `\xE9` could be
+  a byte or the character é. The character is `\u{E9}`; bytes are a
+  `list[u8]`".
+- `\u{E9}`: one to six hex digits in braces, as Rust and Swift write it.
+  Refused, each with how it is written: no `{`, no `}`, no digits, more
+  than six, half of a UTF-16 pair (D800 to DFFF), past `\u{10FFFF}`.
+- `\0`, `\x00`, `\u{0}`: refused as before; no text of Zeno holds a
+  zero.
+
+Any other escape: "unknown escape `\q`. A text has `\n \t \r \\ \" \'`,
+and a character by its number as `\x1B` or `\u{1B}`".
+
+A raw control character in a text stays as it is written (the U+000B of
+`tools/targets/edge-floats.zeno`): a raw character is a case of its own.
+
+### 118.8 An escape in an f-string
+
+An f-string is one token; the lexer resolves its escapes, then the parser
+cuts out the braces and reads each brace's text again. So an escape that
+gave a brace (`\u{7B}`) opened a brace, and an escape in a text inside
+the braces (`f"{'a\nb'}"`) was resolved twice. The lexer now knows where
+it is (`Place`: outside the braces, inside them at a depth, or in a text
+inside them):
+
+- outside the braces, an escape that gives `{` or `}` is that character
+  (written `{{` for the parser);
+- inside a text inside the braces, an escape is left as written, for the
+  brace's own reading, so `f"{'a\nb'}"` is the new line once; a text
+  there may be quoted with `\"` (`f"{d[\"k\"]:3}"`), and its `\"` ends
+  it;
+- inside the braces, a `"` that closes the f-string and is followed by a
+  letter, a digit, `_` or a quote is refused: "a `"` inside the braces
+  of an f-string ends the f-string. Write `'what'` there". `format_parts`
+  skips the character after a backslash in an inner text.
+
+### 118.9 Every place a text's escapes are read or written
+
+Read: `Lexer::string`, `Lexer::escape`, `Lexer::unicode_escape` (every
+text, an f-string's too); `parser::format_parts` and
+`embedded_expression` (a brace's text, read again); the editors'
+grammars (`editors/vscode/syntaxes/zeno.tmLanguage.json`,
+`editors/vim/syntax/zeno.vim`) colour `\xHH` and `\u{H}`.
+
+Written: `convert::zeno_text` (every converter writes a text of Zeno
+through it) writes a control character as `\x1B`; it wrote nothing and
+kept the piece in the other language. `\0` is still kept so. A text's
+value is written into each engine by its own writer, from the value,
+never the source: `emit_c::c_string`, the LLVM emitter's constants,
+`lower::quoted` for the fifteen targets. `value::quoted` and the
+runtimes' own quoting write a text inside a list shown with `print` as
+`\u{1b}`, which a program may now write too. `zeno format` keeps a
+text as it is written.
+
+### 118.10 Every door
+
+The check runs in `checker::checked`, which every door takes: `zeno
+check` (with `--board` too), `zeno run` and `--vm`, `zeno test` (and
+`--build`), `zeno build` (C, LLVM, `--firmware`, `--minimal`, the boards
+and every `--target`), the editor's server (`check_by`), the playground
+(`web_host`) and the REPL, a line at a time.
+
+### 118.11 The converters
+
+The C converter writes `printf("%+d", n)` as `{n:+}`, `%+5d` as
+`{n:+5}`, `%-+5d` as `{n:<+5}`, `%+05d` as `{n:+05}` and `%+.1f` as
+`{x:+.1f}` (`d`, `i`, `f`, `F`). A space flag, `#`, and `+` on any other
+conversion keep the piece in C. Control characters are written `\xHH`,
+so a terminal's colours (`"\x1b[0m"`) are converted. The expected
+outputs of `tools/convert` did not change (none of its programs writes a
+control character or `%+`); `cargo test convert` has a test of both.
+
+### 118.12 A name with no type is not spelled like a type
+
+Found in AT's `examples/hexfile`: `UnknownType(int)` was a field NAMED
+`int`, which took `"x"` and 300. On 0.56, `enum F { Bad(u8) }` took
+`F.Bad(300)` and `F.Bad("x")`; `function twice(u8) -> int` gave
+`twice(300)` = 600; `class P { int }` made `P("x")`. To anyone from C,
+Rust or Java each reads as a type.
+
+A field of an enum's case, a field of a class and a parameter of a
+function or a method, written with NO type, is refused when its name is
+a type's: one that comes with Zeno (`int`, `float`, `str`, `bool`,
+`any`, every sized name `u8` to `i64`, `u64`, `f32`, `list`, `dict`,
+`table`), or a class, an enum, an interface, a `type` name or a type
+parameter (`Just(T)`) that the place can see. "`u8` is a type, and here
+it is the name of a field with no type. A field is written `name:
+type`, as in `Bad(code: u8)`"; for a parameter, "... as in
+`twice(code: u8)`".
+
+A name with a type (`int: str`) and a `let` are left as they are. No
+flag: such a program says one thing and does another. The repository
+wrote it in AT's programs: `examples/hexfile` (five cases),
+`tests/case/written.zeno`, `tests/case/modules.zeno`,
+`tools/targets/edge-case-negative.zeno`,
+`tools/targets/edge-case-modules/shapes.zeno`; each field now has a
+name.
+
+### 118.13 How it was tried
+
+The matrix of 833 programs (17 kinds of value, 49 formats) in `zeno
+check`, `zeno run`, the VM, C, LLVM, JavaScript and Python: every
+program is checked as the table says, and each one taken prints the same
+in every engine; 0.56 had 501 late, 8 printed otherwise, 40 split. Every
+escape, and every refusal, in each engine. The layout of a value that
+may be `none`, in `run`, C, LLVM, `--firmware`, `--minimal` and with no
+collector: the same text.
+
+The census (the checker over 2,041 programs: tools/targets, bench,
+every example and its tests, tests/, the library, the site's programs,
+each `zeno` block of the pages and of the book, and the converters'
+outputs), with 0.56 and this head: no program that checked on 0.56 is
+refused now but the AT programs of 118.12, and one block of the book
+that is written to fail (`{pi:x}`, now refused when checked). No
+parameter or field spelled like a type anywhere else.
+
+`tools/targets/edge-escapes.zeno` (every escape, an escape inside and
+outside the braces, `.2` on an `f32`, a value that may be `none` laid
+out five ways) in `run`, the VM, C, LLVM, `--firmware`, `--minimal`, with
+no collector, and the fifteen targets. It found an old fault: C# reads
+U+0085 in a string as the end of a line, so a text holding it, raw or
+now as `\u{85}`, did not build for C#. `lower::quoted` writes U+0080 to
+U+009F by number for every target.
+
+`examples/modem` (118.14) in every build, with no collector too, and on
+QEMU's lm3s6965evb by `tools/board.py`. `tools/same.py` against 0.56:
+of 595 programs built 15 ways, only `examples/modem` (new), two samples
+of the book's chapter 6 (the new escapes; `{pi:x}`, refused when checked
+now) and `examples/shapes.zeno` with no collector (118.2) differ.
+
+### 118.14 examples/modem
+
+A program that talks to a GSM modem by AT commands: it asks the signal
+(`+CSQ`) and the clock (`+CCLK`), sends a text message (`+CMGS`, the
+text after `>`, ended by `\x1A`), and reads each line of the answer
+into an enum. Its report lays out columns with widths, a number that may
+be `none` among them. Tests on the bench answer as a modem, as one that
+refuses, and as one that says nothing.
+
+### 118.15 Rows kept
+
+- An address of a register that is not a multiple of its width (right on
+  an 8-bit chip; a board could say its rule one day).
+- `spi(.., mode = 7)`, `watchdog(0 ms)`, `pwm_pin(9, 0 Hz)` refused when
+  checked, where the values are written out.
+- The errors `try` catches by design (a key not in a dict, an index out
+  of range, a text that is no number) stay errors of the running program.
+- A format judged for each call of a parameter with no type (118.4).
+- A generic function's parameter named like its type parameter is said
+  twice: as a name (118.12) and as "cannot tell what `T` is".

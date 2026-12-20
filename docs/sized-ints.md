@@ -638,6 +638,14 @@ Each size has its own functions in the C runtime, and a program has
 only those of the sizes it uses: a program with no list of a sized
 number other than `u8` is the same, byte for byte, as before.
 
+## In an f-string
+
+A sized number takes the formats of an `int`: `f"{reg:08b}"` is
+`00000101`, `f"{byte:02X}"` is `0A`. A format that does not fit,
+`{byte:.2}` or `{byte:#x}`, is refused when the program is checked
+([`escapes-and-formats.md`](escapes-and-formats.md)). Below zero, an
+`i16` in hexadecimal is `-5`, not `fffb`: `u16.wrap(x)` is the bits.
+
 ## What it does not do yet
 
 - **No `u64`.** Half its values do not fit in an `int`, and then "the

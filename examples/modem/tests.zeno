@@ -1,0 +1,90 @@
+# The lines of a modem read into `Line`, and the modem played by the
+# bench on serial port 1 (docs/modem.md).
+#
+#     zeno test examples/modem
+#     zeno test --build --no-collector examples/modem
+import bench
+from board import serial
+import modem
+
+let port = serial(1, 115200 baud)
+# The text of the last message the modem was given, Ctrl-Z and all.
+let message: list[u8] = []
+
+function bytes_of(text: str) -> list[u8] {
+    return text.bytes()
+}
+
+# A modem that answers what a modem answers, and takes a message.
+function answering(sent: list[u8]) -> list[u8] {
+    if len(sent) > 0 and sent[len(sent) - 1] == 0x1A {
+        message.clear()
+        message.extend(sent)
+        return bytes_of("\r\n+CMGS: 7\r\n\r\nOK\r\n")
+    }
+    let text = str.from_bytes(sent)
+    if text == "AT+CSQ\r" {
+        return bytes_of("AT+CSQ\r\r\n+CSQ: 23,99\r\n\r\nOK\r\n")
+    }
+    if text == "AT+CCLK?\r" {
+        return bytes_of("\r\n+CCLK: \"26/12/20,13:05:22-08\"\r\n\r\nOK\r\n")
+    }
+    if text is not none and text.starts_with("AT+CMGS=") {
+        return bytes_of("\r\n> ")
+    }
+    return bytes_of("\r\nERROR\r\n")
+}
+
+# A modem with no network: it refuses to send.
+function refusing(sent: list[u8]) -> list[u8] {
+    return bytes_of("\r\n+CME ERROR: 30\r\n")
+}
+
+function silent(sent: list[u8]) -> list[u8] {
+    return []
+}
+
+test "a line is read into its case" {
+    assert modem.say(modem.read("OK\r\n")) == "ok"
+    assert modem.say(modem.read("+CME ERROR: 10")) == "fault 10"
+    assert modem.say(modem.read("+CSQ: 23,99")) == "signal 23 (excellent), -67 dBm"
+    assert modem.say(modem.read("+CSQ: 7,0")) == "signal 7 (marginal), -99 dBm"
+    assert modem.say(modem.read("+CREG: 0,1")) == "network 0 1"
+    assert modem.say(modem.read("RING")) == "other `RING`"
+    assert modem.say(modem.read("+CSQ: ,")) == "signal -1 (?), -115 dBm"
+}
+
+test "the clock and its zone" {
+    assert modem.say(modem.read("+CCLK: \"26/12/20,13:05:22+22\"")) == "2026-12-20 13:05:22 zone +330 min"
+    assert modem.say(modem.read("+CCLK: \"26/12/20,13:05:22-08\"")) == "2026-12-20 13:05:22 zone -120 min"
+}
+
+test "a message, with a comma in quotes and letters outside ASCII" {
+    let line = modem.read("+CMGL: 2,\"REC READ\",\"Müller, Jürgen\",,\"26/12/20\"")
+    assert modem.say(line) == "message 2 [REC READ] from Müller, Jürgen: 26/12/20"
+}
+
+test "a command and its answer" {
+    bench.serial_function(1, answering)
+    let lines = modem.ask(port, "AT+CSQ")
+    assert len(lines) == 2
+    assert modem.say(lines[0]) == "signal 23 (excellent), -67 dBm"
+    assert modem.say(lines[1]) == "ok"
+}
+
+test "a text message ends with Ctrl-Z" {
+    bench.serial_function(1, answering)
+    assert modem.send_text(port, "+4912345678", "Pump 2 stopped") == 7
+    assert message == bytes_of("Pump 2 stopped\x1A")
+    assert message[len(message) - 1] == 26
+}
+
+test "a refusal, and silence" {
+    bench.serial_function(1, refusing)
+    assert modem.send_text(port, "+4912345678", "Pump 2 stopped") is none
+    let lines = modem.ask(port, "AT+CSQ")
+    assert len(lines) == 1
+    assert modem.say(lines[0]) == "fault 30"
+    bench.serial_function(1, silent)
+    assert len(modem.ask(port, "AT+CSQ")) == 0
+}

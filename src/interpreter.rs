@@ -3837,7 +3837,7 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
     fn a_negative_number_is_a_pattern() {
         // Decision 103.1: a `-` and a number written out, by itself and
         // inside a case of an enum.
-        let source = "enum Reading {\n    Value(int)\n    Missing\n}\n\
+        let source = "enum Reading {\n    Value(level: int)\n    Missing\n}\n\
                       function meaning(n: int) -> str {\n    match n {\n        case -101 {\n            return \"invalid\"\n        }\n        \
                       case 101 {\n            return \"positive\"\n        }\n        case _ {\n            return \"other\"\n        }\n    }\n}\n\
                       function size(x: float) -> str {\n    match x {\n        case -1.5 {\n            return \"minus\"\n        }\n        \

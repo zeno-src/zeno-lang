@@ -1389,7 +1389,7 @@ const Z = (function () {
       const x = number(v);
       if (x === null) wrongType(spec, "a number", v, line);
       body = exponent(x, precision === null ? 6 : precision, kind);
-    } else if (kind === "f" || (kind === undefined && precision !== null && v instanceof Float)) {
+    } else if (kind === "f" || (kind === undefined && precision !== null && (v instanceof Float || v instanceof F32))) {
       const x = number(v);
       if (x === null) wrongType(spec, "a number", v, line);
       body = fixed(x, precision === null ? 6 : precision);

@@ -94,6 +94,41 @@ struct Lexer {
 /// A whole number past the largest a u64 holds (decision 42.5).
 /// A `str` of a build ends at its first zero, so no text holds one
 /// (decision 98.1).
+/// Where a character of an f-string is, as its text is read: outside
+/// the braces, inside them (with how many brackets are open within), or
+/// in a text written inside them (with its quote).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Outside,
+    Inside(usize),
+    Text(char, usize),
+}
+
+impl Place {
+    fn depth(self) -> usize {
+        match self {
+            Place::Outside => 0,
+            Place::Inside(depth) | Place::Text(_, depth) => depth,
+        }
+    }
+
+    /// Where the next character is, after this one: the f-string's parts
+    /// are cut by the same marks (`format_parts` in the parser).
+    fn after(self, c: char) -> Place {
+        match (self, c) {
+            (Place::Outside, '{') => Place::Inside(0),
+            (Place::Outside, _) => Place::Outside,
+            (Place::Inside(depth), '"' | '\'') => Place::Text(c, depth),
+            (Place::Inside(depth), '(' | '[' | '{') => Place::Inside(depth + 1),
+            (Place::Inside(0), '}') => Place::Outside,
+            (Place::Inside(depth), ')' | ']' | '}') => Place::Inside(depth.saturating_sub(1)),
+            (Place::Inside(depth), _) => Place::Inside(depth),
+            (Place::Text(quote, depth), _) if c == quote => Place::Inside(depth),
+            (Place::Text(..), _) => self,
+        }
+    }
+}
+
 const ZERO_IN_TEXT: &str =
     "a text cannot hold a zero byte: a `str` of a build ends at one. Bytes with a zero in them are a `list[u8]` or a `table[u8]`";
 
@@ -445,46 +480,209 @@ impl Lexer {
     }
 
     /// A string in single or double quotes. It must close on the same line.
+    ///
+    /// An f-string is read with an eye on where in it each character is
+    /// (decision 118.8). Outside its braces, an escape that gives `{` or
+    /// `}` is a character of the text, so it is written doubled, as `{{`
+    /// is. Inside the braces, an escape in a text of the expression is
+    /// left as it was written, for the expression's own reading; an
+    /// escape outside such a text is read here, as it always was
+    /// (`f"{d[\"a\"]}"`).
     fn string(&mut self, formatted: bool, span: Span) {
         let quote = self.advance().unwrap();
         let mut value = String::new();
+        let mut place = Place::Outside;
 
         loop {
             let here = Span { line: self.line, col: self.col };
-            match self.peek() {
+            let c = match self.peek() {
                 None | Some('\n') => {
                     self.error("string is missing its closing quote", span);
                     return;
                 }
                 Some(c) if c == quote => {
                     self.advance();
+                    // `f"{d["a"]}"`: the quote meant to open a text inside
+                    // the braces ends the f-string, and what follows it is
+                    // glued on. Said here, once, and not as a `{` never
+                    // closed (118.8). A text never ends where a letter, a
+                    // quote, a backslash or a brace follows it.
+                    if formatted && matches!(place, Place::Inside(_)) && self.peek().is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '"' | '\'' | '\\' | '{')) {
+                        let other = if quote == '"' { '\'' } else { '"' };
+                        let words: String = self.chars[self.pos..].iter().take_while(|&&c| c != quote && c != '\n').collect();
+                        let example = match words.chars().count() {
+                            1..=20 if !words.contains(other) => words,
+                            _ => "a".to_string(),
+                        };
+                        self.error(
+                            format!("a `{quote}` inside the braces of an f-string ends the f-string. Write `{other}{example}{other}` there"),
+                            here,
+                        );
+                        // What is glued on is the same mistake: the rest of
+                        // the line is not read, so it is said once.
+                        while self.peek().is_some_and(|c| c != '\n') {
+                            self.advance();
+                        }
+                    }
                     break;
+                }
+                // In a text inside the braces, the escape is the text's own.
+                // Only the closing quote, which could not be written bare,
+                // is read here.
+                Some('\\') if formatted && matches!(place, Place::Text(..)) => {
+                    self.advance();
+                    match self.advance() {
+                        Some(c) if c == quote && place == Place::Text(quote, place.depth()) => {
+                            value.push(c);
+                            place = Place::Inside(place.depth());
+                        }
+                        Some(c) => {
+                            value.push('\\');
+                            value.push(c);
+                        }
+                        None => {} // reported as a missing quote on the next turn
+                    }
+                    continue;
                 }
                 Some('\\') => {
                     self.advance();
-                    match self.advance() {
-                        Some('n') => value.push('\n'),
-                        Some('t') => value.push('\t'),
-                        Some('r') => value.push('\r'),
-                        Some('0') => self.error(ZERO_IN_TEXT, here),
-                        Some(c @ ('\\' | '"' | '\'')) => value.push(c),
-                        Some(c) => self.error(format!("unknown escape `\\{c}`"), here),
-                        None => {} // reported as a missing quote on the next turn
+                    match self.escape(here) {
+                        // Outside the braces, a brace given by its number
+                        // is a brace of the text.
+                        Some(c @ ('{' | '}')) if formatted && place == Place::Outside => {
+                            value.push(c);
+                            value.push(c);
+                            continue;
+                        }
+                        Some(c) => c,
+                        None => continue,
                     }
                 }
                 // A zero byte typed into the file is refused as `\0` is.
                 Some('\0') => {
                     self.error(ZERO_IN_TEXT, here);
                     self.advance();
+                    continue;
                 }
                 Some(c) => {
-                    value.push(c);
                     self.advance();
+                    // `{{` outside the braces is one brace of the text.
+                    if formatted && place == Place::Outside && matches!(c, '{' | '}') && self.peek() == Some(c) {
+                        self.advance();
+                        value.push(c);
+                        value.push(c);
+                        continue;
+                    }
+                    c
                 }
+            };
+            value.push(c);
+            if formatted {
+                place = place.after(c);
             }
         }
 
         self.push(TokenKind::Str { value, formatted }, span);
+    }
+
+    /// The escape after a `\`, which has been read: the character it
+    /// stands for. `None` when it is not one, which has been said.
+    fn escape(&mut self, here: Span) -> Option<char> {
+        let c = match self.advance() {
+            Some('n') => '\n',
+            Some('t') => '\t',
+            Some('r') => '\r',
+            Some(c @ ('\\' | '"' | '\'')) => c,
+            Some('0') => {
+                self.error(ZERO_IN_TEXT, here);
+                return None;
+            }
+            Some('x') => {
+                let digits: String = (0..2).filter_map(|at| self.peek_at(at)).take_while(char::is_ascii_hexdigit).collect();
+                if digits.len() < 2 {
+                    self.error("`\\x` is followed by two hex digits, as in `\\x1B`", here);
+                    return None;
+                }
+                self.advance();
+                self.advance();
+                let number = u32::from_str_radix(&digits, 16).unwrap_or(0);
+                if number == 0 {
+                    self.error(ZERO_IN_TEXT, here);
+                    return None;
+                }
+                if number > 0x7F {
+                    // The character named where it can be seen: é, not a
+                    // control character of Latin-1.
+                    let character = match char::from_u32(number) {
+                        Some(c) if number > 0xA0 => format!("the character {c}"),
+                        _ => "a character".to_string(),
+                    };
+                    self.error(
+                        format!(
+                            "a text holds characters, and `\\x{digits}` could be a byte or {character}. \
+                             The character is `\\u{{{digits}}}`; bytes are a `list[u8]`"
+                        ),
+                        here,
+                    );
+                    return None;
+                }
+                char::from_u32(number)?
+            }
+            Some('u') => return self.unicode_escape(here),
+            Some(c) => {
+                self.error(
+                    format!(
+                        "unknown escape `\\{c}`. A text has `\\n \\t \\r \\\\ \\\" \\'`, \
+                         and a character by its number as `\\x1B` or `\\u{{1B}}`"
+                    ),
+                    here,
+                );
+                return None;
+            }
+            None => return None, // reported as a missing quote on the next turn
+        };
+        Some(c)
+    }
+
+    /// `\u{E9}`, after the `\u`: a character by its number, one to six hex
+    /// digits in braces. Braces, so that `\u{1F600}` cannot be taken for
+    /// two characters, as four digits fixed would be.
+    fn unicode_escape(&mut self, here: Span) -> Option<char> {
+        const HOW: &str = "a character by its number is written `\\u{E9}`: one to six hex digits in braces";
+        if self.peek() != Some('{') {
+            self.error(format!("`\\u` is not followed by `{{`: {HOW}"), here);
+            return None;
+        }
+        self.advance();
+        let mut digits = String::new();
+        while let Some(c) = self.peek().filter(char::is_ascii_hexdigit) {
+            digits.push(c);
+            self.advance();
+        }
+        if self.peek() != Some('}') {
+            self.error(format!("`\\u{{{digits}` is not closed with `}}`: {HOW}"), here);
+            return None;
+        }
+        self.advance();
+        if digits.is_empty() {
+            self.error(format!("`\\u{{}}` has no number in it: {HOW}"), here);
+            return None;
+        }
+        if digits.len() > 6 {
+            self.error(format!("`\\u{{{digits}}}` has {} hex digits: {HOW}", digits.len()), here);
+            return None;
+        }
+        let number = u32::from_str_radix(&digits, 16).unwrap_or(0);
+        match number {
+            0 => self.error(ZERO_IN_TEXT, here),
+            0xD800..=0xDFFF => self.error(
+                format!("`\\u{{{digits}}}` is half of a pair that UTF-16 uses, not a character. Write the character's own number"),
+                here,
+            ),
+            0x110000.. => self.error(format!("`\\u{{{digits}}}` is past the last character, `\\u{{10FFFF}}`"), here),
+            _ => return char::from_u32(number),
+        }
+        None
     }
 
     /// Punctuation and operators. Two-character ones (`==`, `->`, `**`, ...)
@@ -841,12 +1039,86 @@ mod tests {
         assert_eq!(errors("0x1_0000_0000_0000_0000")[0].0, TOO_BIG);
         assert!(lex("18446744073709551615").is_ok());
         assert_eq!(errors("a $ b"), vec![("unexpected character `$`".to_string(), 1, 3)]);
-        assert_eq!(errors(r#""bad \q""#)[0].0, "unknown escape `\\q`");
+        assert_eq!(
+            errors(r#""bad \q""#)[0].0,
+            "unknown escape `\\q`. A text has `\\n \\t \\r \\\\ \\\" \\'`, and a character by its number as `\\x1B` or `\\u{1B}`"
+        );
         // No text holds a zero, plain or formatted, written as `\0` or
         // typed into the file.
         for text in [r#""a\0b""#, r#"f"a\0{1}""#, "\"a\u{0}b\"", "f\"a\u{0}{1}\""] {
             assert!(errors(text)[0].0.starts_with("a text cannot hold a zero byte"), "{text}");
         }
+    }
+
+    fn formatted(value: &str) -> TokenKind {
+        Str { value: value.to_string(), formatted: true }
+    }
+
+    #[test]
+    fn a_character_by_its_number() {
+        assert_eq!(kinds(r#""\x1A\x41\x7f""#)[0], string("\u{1A}A\u{7F}"));
+        assert_eq!(kinds(r#""\u{E9}\u{1F600}\u{41}""#)[0], string("é😀A"));
+        // Two digits exactly, and braces round the other: a hex digit
+        // after one is a character of its own.
+        assert_eq!(kinds(r#""\x1Bb\u{41}1""#)[0], string("\u{1B}bA1"));
+        assert_eq!(kinds(r#"'\x27\u{22}'"#)[0], string("'\""));
+    }
+
+    #[test]
+    fn a_number_that_is_no_character_is_refused() {
+        let first = |text: &str| errors(text).remove(0).0;
+        assert!(first(r#""\x00""#).starts_with("a text cannot hold a zero byte"));
+        assert!(first(r#""\u{0}""#).starts_with("a text cannot hold a zero byte"));
+        assert_eq!(first(r#""\xG1""#), "`\\x` is followed by two hex digits, as in `\\x1B`");
+        assert_eq!(first(r#""\x4""#), "`\\x` is followed by two hex digits, as in `\\x1B`");
+        assert_eq!(
+            first(r#""\xE9""#),
+            "a text holds characters, and `\\xE9` could be a byte or the character é. The character is `\\u{E9}`; bytes are a `list[u8]`"
+        );
+        assert!(first(r#""\x80""#).contains("could be a byte or a character. The character is `\\u{80}`"));
+        assert!(first(r#""\u{}""#).starts_with("`\\u{}` has no number in it"));
+        assert!(first(r#""\u{1234567}""#).starts_with("`\\u{1234567}` has 7 hex digits"));
+        assert!(first(r#""\u{D800}""#).starts_with("`\\u{D800}` is half of a pair that UTF-16 uses"));
+        assert!(first(r#""\u{110000}""#).starts_with("`\\u{110000}` is past the last character"));
+        assert!(first(r#""\u1234""#).starts_with("`\\u` is not followed by `{`"));
+        assert!(first(r#""\u{41""#).starts_with("`\\u{41` is not closed with `}`"));
+        // One mistake, one message.
+        assert_eq!(errors(r#""\xE9 and more""#).len(), 1);
+    }
+
+    #[test]
+    fn in_an_f_string_an_escape_knows_where_it_is() {
+        // Outside the braces, a brace by its number is a brace of the
+        // text, as `{{` is.
+        assert_eq!(kinds(r#"f"\x7B{x}\u{7D}""#)[0], formatted("{{{x}}}"));
+        assert_eq!(kinds(r#"f"{{\x41}}""#)[0], formatted("{{A}}"));
+        // In a text inside the braces, an escape is the text's own, for
+        // its own reading; the quote that could not be written bare
+        // closes it.
+        assert_eq!(kinds(r#"f"{'a\nb'}""#)[0], formatted("{'a\\nb'}"));
+        assert_eq!(kinds(r#"f"{'it\'s \x41'}""#)[0], formatted("{'it\\'s \\x41'}"));
+        assert_eq!(kinds(r#"f"{d[\"a\nb\"]}""#)[0], formatted("{d[\"a\\nb\"]}"));
+        // Inside the braces but in no text, as it always was.
+        assert_eq!(kinds(r#"f"{d[\"a\"]:>5} \x22""#)[0], formatted("{d[\"a\"]:>5} \""));
+        // A plain text knows no braces.
+        assert_eq!(kinds(r#""\x7B{""#)[0], string("{{"));
+    }
+
+    #[test]
+    fn a_quote_inside_the_braces_ends_the_f_string() {
+        assert_eq!(
+            errors(r#"print(f"{d["a"]}")"#),
+            vec![("a `\"` inside the braces of an f-string ends the f-string. Write `'a'` there".to_string(), 1, 12)]
+        );
+        assert_eq!(errors(r#"f"{"ab":5}""#)[0].0, "a `\"` inside the braces of an f-string ends the f-string. Write `'ab'` there");
+        assert_eq!(errors(r#"f'{d['a']}'"#)[0].0, "a `'` inside the braces of an f-string ends the f-string. Write `\"a\"` there");
+        // What is glued on after it is not said again.
+        assert_eq!(
+            errors(r#"print(f"{"\x41"} {d["\u{7B}"]}")"#),
+            vec![("a `\"` inside the braces of an f-string ends the f-string. Write `'\\x41'` there".to_string(), 1, 10)]
+        );
+        // A brace left open at the end is the parser's to say.
+        assert!(lex(r#"print(f"{x")"#).is_ok());
     }
 
     #[test]

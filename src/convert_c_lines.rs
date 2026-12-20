@@ -647,7 +647,7 @@ impl<'a> W<'a> {
                 }
                 match zeno_text(text, '"') {
                     Some(code) => Ok(Val::new(code, ATOM, CTy::Ptr(Box::new(CTy::Int(IntTy::CHAR)), true))),
-                    None => keep(line, "a text with a character that Zeno writes otherwise"),
+                    None => keep(line, "a text with a zero in it, which no text of Zeno holds"),
                 }
             }
             E::Name(name) => self.name(name, line),
@@ -2314,7 +2314,11 @@ impl<'a> W<'a> {
                 text.push('%');
                 continue;
             }
-            if flags.contains(['+', ' ', '#']) {
+            // `%+d` and `%+.1f` are Zeno's `{n:+}` and `{x:+.1f}`, which
+            // print what C prints (118.11). On anything else C's `+` does
+            // nothing, or what Zeno does not.
+            let plus = flags.contains('+') && matches!(conversion, 'd' | 'i' | 'f' | 'F');
+            if flags.contains([' ', '#']) || flags.contains('+') && !plus {
                 return keep(line, format!("the flag `{}` in a format, which Zeno does not have", flags.chars().find(|c| "+ #".contains(*c)).unwrap()));
             }
             let Some(arg) = args.get(next) else {
@@ -2331,6 +2335,9 @@ impl<'a> W<'a> {
                 spec.push('<');
             } else if !number && !width.is_empty() {
                 spec.push('>');
+            }
+            if plus {
+                spec.push('+');
             }
             if zeros && !width.is_empty() {
                 spec.push('0');
@@ -2781,7 +2788,7 @@ fn render(parts: &[Part], line: usize) -> Kept<String> {
         match part {
             Part::Text(text) => {
                 let Some(written) = zeno_text(text, '"') else {
-                    return keep(line, "a text with a character that Zeno writes otherwise");
+                    return keep(line, "a text with a zero in it, which no text of Zeno holds");
                 };
                 let inner = &written[1..written.len() - 1];
                 if fields {

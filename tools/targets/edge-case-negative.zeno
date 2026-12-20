@@ -2,7 +2,7 @@
 # pattern, by itself and inside a case of an enum.
 
 enum Reading {
-    Value(int)
+    Value(level: int)
     Missing
 }
 

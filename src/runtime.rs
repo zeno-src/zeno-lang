@@ -2356,7 +2356,7 @@ mod z {
                 }
                 exponent(number(&v), places, letter)
             }
-            (Some('f'), _, _) | (None, Some(_), V::Float(_)) => {
+            (Some('f'), _, _) | (None, Some(_), V::Float(_) | V::F32(_)) => {
                 if !is_number(&v) {
                     return wrong_type(spec, "a number", &v, line);
                 }

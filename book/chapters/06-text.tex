@@ -26,6 +26,8 @@ Escape & Means \\
 \verb|\r| & a carriage return \\
 \verb|\"|, \verb|\'| & a quote \\
 \verb|\\| & a backslash \\
+\verb|\x1B| & the character numbered 1B, two hex digits up to \verb|7F| \\
+\verb|\u{E9}| & the character numbered E9, \verb|é|: one to six hex digits \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -33,13 +35,20 @@ Escape & Means \\
 \begin{zeno}
 print("first line\nsecond line")
 print("a backslash: \\, and a quote: \"")
+print("caf\u{E9}, and \x1B[1mbold\x1B[0m on a terminal")
 \end{zeno}
+
+A character by its number is how a program writes what has no key: the
+escape that starts a terminal's colours, \verb|\x1B|, or the end of a
+modem's text message, \verb|\x1A|. \verb|\x| stops at \verb|7F|: above
+it a byte and a character are two things, and \verb|\xE9| could mean
+either. The character is \verb|\u{E9}|; bytes are a list of \verb|u8|.
 
 Any other letter after a backslash is a mistake, so a slip such as
 \verb|"C:\temp\new"| is caught rather than quietly turned into a tab
-and a line end. There is no \verb|\0| either: a text never holds a
-zero byte, since a text of a built program ends at one. Bytes with a
-zero among them are a list of \verb|u8|.
+and a line end. There is no \verb|\0| either, nor \verb|\x00|: a text
+never holds a zero byte, since a text of a built program ends at one.
+Bytes with a zero among them are a list of \verb|u8|.
 
 \section{Characters, not bytes}
 
@@ -167,6 +176,11 @@ program runs:
 let pi = 3.14159
 print(f"{pi:x}")
 \end{zeno}
+
+A value that may be \verb|none| takes a width, and \verb|none| is laid
+out as text: \verb|f"[{level:5}]"| is \verb|[   23]| or \verb|[none ]|.
+A format that asks for a number, such as \verb|.2f| or \verb|x|, is
+refused on it, as \verb|+ 1| is: check for \verb|none| first.
 
 \section{The methods of text}
 

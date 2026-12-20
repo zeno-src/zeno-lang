@@ -2142,7 +2142,7 @@ class Z {
     } else if (kind == "e" || kind == "E") {
       if (!isNumber(v)) wrongType(spec, "a number", v, line);
       body = exponent(number(v), places, kind!);
-    } else if (kind == "f" || (kind == null && precision != null && v is double)) {
+    } else if (kind == "f" || (kind == null && precision != null && (v is double || v is ZF32))) {
       if (!isNumber(v)) wrongType(spec, "a number", v, line);
       body = fixed(number(v), places);
     } else if ((kind == null && precision == null) || (kind == "d" && precision == null && (v is int || v is ZU64))) {

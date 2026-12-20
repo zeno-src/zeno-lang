@@ -1033,6 +1033,20 @@ mod tests {
         assert!(done.zeno.trim_end().ends_with("main()"), "{}", done.zeno);
     }
 
+    /// `%+d` and `%+.1f` are Zeno's `{n:+}` and `{x:+.1f}` (118.11), and a
+    /// control character is written by its number (118.11).
+    #[test]
+    fn a_sign_and_a_control_character_are_written_in_zeno() {
+        let done = converted("#include <stdio.h>\n\nint main(void) {\n    int n = 42;\n    double x = -2.5;\n    printf(\"%+d %+5d %-+5d| %+05d %+.1f %+8.2f\\n\", n, n, n, n, x, x);\n    printf(\"\\x1b[0m done\\a\\n\");\n    return 0;\n}\n");
+        assert!(done.report.kept.is_empty(), "{:?}", done.report.kept);
+        assert!(done.zeno.contains("{n:+} {n:+5} {n:<+5}| {n:+05} {x:+.1f} {x:+8.2f}"), "{}", done.zeno);
+        assert!(done.zeno.contains("\\x1B[0m done\\x07"), "{}", done.zeno);
+        // On what C's `+` does nothing for, or what Zeno writes otherwise,
+        // the line is kept as C.
+        let kept = converted("#include <stdio.h>\n\nint main(void) {\n    unsigned u = 5;\n    printf(\"%+x % d\\n\", u, 3);\n    return 0;\n}\n");
+        assert_eq!(kept_lines(&kept), vec![3]);
+    }
+
     #[test]
     fn what_cannot_be_read_is_kept_and_called() {
         let done = converted("#include <stdio.h>\n\nint step(int x) {\n    goto done;\ndone:\n    return x + 1;\n}\n\nint main(void) {\n    printf(\"%d\\n\", step(2));\n    return 0;\n}\n");

@@ -1,7 +1,7 @@
 enum E {
     A
     B
-    Fault(int)
+    Fault(code: int)
 }
 enum State {
     Idle

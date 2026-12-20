@@ -1990,10 +1990,10 @@ pub fn float_literal(x: f64) -> String {
 
 /// Text as a string literal in double quotes, in the escapes that
 /// JavaScript, Java, C#, Go, Rust, C++ and Python all read the same way:
-/// `\\`, `\"`, `\n`, `\r`, `\t`, and `\u` with four hex digits for any
-/// other character below a space. `wide` writes the characters above
-/// U+FFFF as two `\u` escapes (JavaScript, Java, C#); otherwise they stay
-/// as they are, in UTF-8.
+/// `\\`, `\"`, `\n`, `\r`, `\t`, and the target's own escape by number
+/// for any other character below a space, from U+007F to U+009F, and
+/// U+2028, U+2029, U+FEFF. Every other character stays as it is, in
+/// UTF-8.
 pub fn quoted(text: &str, escape: fn(u32) -> String) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -2004,8 +2004,9 @@ pub fn quoted(text: &str, escape: fn(u32) -> String) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             // U+FEFF too: Go refuses a byte order mark inside a file,
-            // even in a string (found by 84.3).
-            c if (c as u32) < 0x20 || c as u32 == 0x7f || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => {
+            // even in a string (found by 84.3). And U+0080 to U+009F, which
+            // C# reads as a line's end when it is U+0085 (found by 118.13).
+            c if (c as u32) < 0x20 || (0x7f..0xa0).contains(&(c as u32)) || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => {
                 out.push_str(&escape(c as u32))
             }
             c => out.push(c),

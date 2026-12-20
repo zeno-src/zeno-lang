@@ -31,6 +31,7 @@ use std::sync::Arc;
 use crate::ast::{self, *};
 use crate::error::{counted, were, Error};
 use crate::ints::{self, Width};
+use crate::layout;
 use crate::lengths;
 use crate::token::Span;
 use crate::units;
@@ -3685,6 +3686,9 @@ struct Checker {
     written_in_full: HashSet<(usize, usize)>,
     /// `Program::rewritten`.
     rewritten: bool,
+    /// The names of the cases of enums whose fields have been read, so
+    /// that a message about one shows it as a case (118.12).
+    case_owners: HashSet<String>,
     /// The value of each `const` that is a number the compiler knows,
     /// by its variable's number: an item of a table may name one (83.2).
     const_numbers: HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
@@ -3926,6 +3930,7 @@ impl Checker {
             const_cases: HashMap::new(),
             written_in_full: HashSet::new(),
             rewritten: false,
+            case_owners: HashSet::new(),
             const_numbers: HashMap::new(),
             let_numbers: HashMap::new(),
             typed_numbers: HashSet::new(),
@@ -4344,6 +4349,50 @@ impl Checker {
                  so a test of it is not remembered. Copy it into a variable with `let`, and test that for `none`"
             ),
             None => usual.to_string(),
+        }
+    }
+
+    /// The format after the colon of `{value:format}`, judged against the
+    /// value's type by the one rule every engine follows (`layout::takes`,
+    /// decision 118.1), so that it is said before the program runs and
+    /// not at the line. A number format on a value that may be `none` is
+    /// refused where `value + 1` is, with the same advice (118.2). A
+    /// value known only when the program runs (`any`) is left to the
+    /// running program, which asks the same rule.
+    fn judge_format(&mut self, spec: &str, ty: &Ty, value: &Expr) {
+        // The rewritten tree was judged as it was written (117.3).
+        if self.rewritten {
+            return;
+        }
+        let span = value.span;
+        let Some(format) = layout::read(spec) else {
+            self.error(layout::words(spec, layout::Refused::NotAFormat, ""), span);
+            return;
+        };
+        let ty = ty.clone().looked_at();
+        let (maybe, inner) = match &ty {
+            Ty::Optional(inner) => (true, inner.as_ref()),
+            other => (false, other),
+        };
+        let Some(kind) = layout_kind(inner) else {
+            return;
+        };
+        match layout::takes(&format, kind) {
+            Err(refused) => {
+                let mut message = layout::words(spec, refused, &ty.to_string());
+                // `{code:x}` of an enum with numbers: its number is asked for.
+                if let (Ty::EnumValue(info), Some('d' | 'x' | 'X' | 'b'), false) = (unaliased(inner), format.kind, maybe) {
+                    if info.numbers.is_some() {
+                        message += &format!(". Its number is `int({})`", shown(value));
+                    }
+                }
+                self.error(message, span);
+            }
+            Ok(()) if maybe && format.asks_a_number() => {
+                let advice = self.none_first(span, "Check for `none` first");
+                self.error(format!("`{spec}` needs {}, but this is {ty}. {advice}", format.wants()), span);
+            }
+            Ok(()) => {}
         }
     }
 
@@ -6418,9 +6467,36 @@ impl Checker {
         }
     }
 
+    /// A field or a parameter with no type, whose name is a type's:
+    /// `Bad(u8)`, `function twice(u8)`, `class P { int }`. It reads as a
+    /// type to anyone from C, Rust or Java, and is a name, which takes any
+    /// value (decision 118.12). The types are those that come with Zeno and
+    /// the classes, enums, interfaces, `type` names and type parameters
+    /// that the place can see. A name with a type is left alone.
+    fn named_like_a_type(&mut self, name: &str, what: &str, example: &str, env: &Env, span: Span) {
+        let a_type = matches!(name, "int" | "float" | "str" | "bool" | "any" | "u64" | "f32" | "list" | "dict" | "table")
+            || ints::width(name).is_some()
+            || match env.get(name).map(|variable| variable.ty) {
+                Some(Ty::Class(_) | Ty::Enum(_) | Ty::Alias(_)) => true,
+                Some(Ty::Generic(generic)) => !matches!(generic.template, Template::Function(_)),
+                _ => false,
+            };
+        if !a_type {
+            return;
+        }
+        let message = format!(
+            "`{name}` is a type, and here it is the name of a {what} with no type. A {what} is written `name: type`, as in `{example}`"
+        );
+        // A generic is checked for each type it is made for: said once.
+        if !self.errors.iter().any(|error| error.span == span && error.message == message) {
+            self.error(message, span);
+        }
+    }
+
     /// `slot`, for what a case of an enum carries, which is not a table
     /// yet (83.4).
     fn case_slot(&mut self, field: &ast::Field, owner: &str, env: &Env, span: Span) -> Slot {
+        self.case_owners.insert(owner.to_string());
         let mut slot = self.slot(field, owner, env, span);
         if matches!(slot.ty, Ty::Table(_)) {
             slot.ty = self.not_in_another(span);
@@ -6429,6 +6505,13 @@ impl Checker {
     }
 
     fn slot(&mut self, field: &ast::Field, owner: &str, env: &Env, span: Span) -> Slot {
+        if field.ty.is_none() {
+            let example = match self.case_owners.contains(owner) {
+                true => format!("{}(code: {})", owner.rsplit('.').next().unwrap_or(owner), field.name),
+                false => format!("code: {}", field.name),
+            };
+            self.named_like_a_type(&field.name, "field", &example, env, field.at.span().unwrap_or(span));
+        }
         let what = format!("`{}` in `{owner}`", field.name);
         let id = (decl_id(span, owner), field.name.clone());
         Slot {
@@ -12065,6 +12148,10 @@ impl Checker {
                 // The first parameter of a method is the object itself.
                 Some(self_type) if index == 0 && param.ty.is_none() => self_type.clone(),
                 _ => {
+                    if param.ty.is_none() {
+                        let example = format!("{name}(code: {})", param.name);
+                        self.named_like_a_type(&param.name, "parameter", &example, &function.env, param.at.span().unwrap_or(span));
+                    }
                     let what = format!("the parameter `{}` of `{name}`", param.name);
                     let id = (decl_id(span, &decl.name), param.name.clone());
                     // Made code is checked first where its class is written.
@@ -12647,8 +12734,11 @@ impl Checker {
 
             ExprKind::FormatStr(parts) => {
                 for part in parts {
-                    if let FormatPart::Value { value, .. } = part {
-                        self.look(value, env);
+                    if let FormatPart::Value { value, format } = part {
+                        let ty = self.look(value, env);
+                        if let Some(spec) = format {
+                            self.judge_format(spec, &ty, value);
+                        }
                     }
                 }
                 Ty::Str
@@ -19134,6 +19224,27 @@ const NOT_IN_ANOTHER: &str = "for now a table is the whole type of a `const`, a 
 /// The methods of a list that change it, which a table has none of (83.2).
 const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "put", "cut"];
 
+/// What a value of this type is, as the rule of formats sees it
+/// (`layout`). `None` for a type known only when the program runs, or
+/// after another mistake: the running program judges those.
+fn layout_kind(ty: &Ty) -> Option<layout::Kind> {
+    Some(match unaliased(ty) {
+        Ty::Int | Ty::Sized(_) | Ty::U64 => layout::Kind::Whole,
+        Ty::Float | Ty::F32 | Ty::Quantity(_) => layout::Kind::Fraction,
+        Ty::Dynamic | Ty::Invalid | Ty::Param(_) | Ty::Generic(_) | Ty::Applied(..) | Ty::Several(_) => return None,
+        Ty::Owned(inner) | Ty::Borrowed(inner) => return layout_kind(inner),
+        _ => layout::Kind::Other,
+    })
+}
+
+/// A type with any `type` name it was given taken off.
+fn unaliased(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Alias(inner) => unaliased(inner),
+        other => other,
+    }
+}
+
 /// `font.columns`, as a message names the place a value is read from: a
 /// name, or fields of one.
 fn place_text(expr: &Expr) -> Option<String> {
@@ -21023,6 +21134,74 @@ try {
         check(source, false)
     }
 
+    /// A format is judged when the program is checked, by the rule every
+    /// engine follows (118.1), and so in each making of a generic.
+    #[test]
+    fn a_format_is_judged_before_the_program_runs() {
+        let start = "enum Code {\n    A = 1\n    B = 2\n}\nclass P {\n    x: int\n}\nlet c = Code.A\nlet p = P(3)\nlet s = \"ab\"\nlet g: f32 = 2.5\nlet u: u8 = 7\n";
+        for (line, said) in [
+            ("print(f\"{s:x}\")", "`x` needs an int, but this is str"),
+            ("print(f\"{p.x:.2}\")", "`.2` needs a float, but this is int. `.2f` writes any number with its decimals"),
+            ("print(f\"{p:+}\")", "`+` needs a number, but this is P"),
+            ("print(f\"{s:#x}\")", "`#x` is not a format Zeno understands"),
+            ("print(f\"{3.5:b}\")", "`b` needs an int, but this is float"),
+            ("print(f\"{c:x}\")", "`x` needs an int, but this is Code. Its number is `int(c)`"),
+            ("print(f\"{true:.1f}\")", "`.1f` needs a number, but this is bool"),
+            ("print(f\"{[1]:e}\")", "`e` needs a number, but this is list[int]"),
+        ] {
+            assert_eq!(errors(&format!("{start}{line}\n")), [said], "{line}");
+        }
+        for line in ["print(f\"{g:.2} {g:6.1} {u:08b} {p.x:+05} {s:^6} {c:4} {int(c):x} {2 s:.1f} {p:>8}\")"] {
+            assert_eq!(errors(&format!("{start}{line}\n")), Vec::<String>::new(), "{line}");
+        }
+        // Each making of a generic is judged with its own type.
+        let generic = "function show[T](x: T) {\n    print(f\"{x:x}\")\n}\nshow(255)\nshow(\"ab\")\n";
+        assert_eq!(errors(generic), ["`x` needs an int, but this is str"]);
+        // A value known only when the program runs is the running
+        // program's to judge.
+        assert_eq!(errors("import json\nlet v = json.parse(\"[1]\")\nprint(f\"{v:x}\")\n"), Vec::<String>::new());
+    }
+
+    /// A number format on a value that may be `none` is refused where
+    /// `v + 1` is, with the same advice; a width alone is taken (118.3).
+    #[test]
+    fn a_number_format_asks_first_for_none() {
+        let start = "let xs = [3, 7]\nlet v = xs.find(7)\n";
+        assert_eq!(errors(&format!("{start}print(f\"{{v:x}}\")\n")), ["`x` needs an int, but this is int or none. Check for `none` first"]);
+        assert_eq!(errors(&format!("{start}print(f\"{{v:.2f}}\")\n")), ["`.2f` needs a number, but this is int or none. Check for `none` first"]);
+        assert_eq!(errors(&format!("{start}print(f\"{{v:5}} {{v:<05}}\")\n")), Vec::<String>::new());
+        assert_eq!(errors(&format!("{start}if v is not none {{\n    print(f\"{{v:x}}\")\n}}\n")), Vec::<String>::new());
+        // A value that may be none and is no number takes no number format.
+        assert_eq!(
+            errors("let t: str or none = \"a\"\nprint(f\"{t:x}\")\n"),
+            ["`x` needs an int, but this is str or none"]
+        );
+        // As `+ 1` reads it: a function whose parameter has no type gives
+        // a float, once that is worked out (examples/shapes.zeno).
+        let shapes = "enum Shape {\n    Circle(radius: float)\n    Nothing\n}\nfunction area(shape) {\n    match shape {\n        case Circle(r) { return 3.0 * r * r }\n        case Nothing { return 0.0 }\n    }\n}\nlet s = Shape.Circle(1.0)\nprint(f\"{area(s):.2f}\", area(s) + 1.0)\n";
+        assert_eq!(errors(shapes), Vec::<String>::new());
+    }
+
+    /// A field or a parameter with no type, whose name is a type's, is
+    /// refused (118.12); with a type, or as a `let`, it is a name.
+    #[test]
+    fn a_name_with_no_type_is_not_spelled_like_a_type() {
+        let field = |name: &str, example: &str| {
+            format!("`{name}` is a type, and here it is the name of a field with no type. A field is written `name: type`, as in `{example}`")
+        };
+        assert_eq!(errors("enum F {\n    Bad(u8)\n}\nprint(F.Bad(300))\n"), [field("u8", "Bad(code: u8)")]);
+        assert_eq!(errors("enum G {\n    Pair(int, str)\n}\n"), [field("int", "Pair(code: int)"), field("str", "Pair(code: str)")]);
+        assert_eq!(errors("class Point {\n    x: float\n}\nenum H {\n    At(Point)\n}\n"), [field("Point", "At(code: Point)")]);
+        assert_eq!(errors("class P {\n    int\n}\n"), [field("int", "code: int")]);
+        assert_eq!(errors("enum Maybe[T] {\n    Just(T)\n    Nothing\n}\nfunction f(m: Maybe[int]) -> int {\n    return 1\n}\n"), [field("T", "Just(code: T)")]);
+        assert_eq!(
+            errors("function twice(u8) -> int {\n    return u8 * 2\n}\nprint(twice(300))\n"),
+            ["`u8` is a type, and here it is the name of a parameter with no type. A parameter is written `name: type`, as in `twice(code: u8)`"]
+        );
+        // With a type it is a name, and so is a `let`; a unit is no type here.
+        assert_eq!(errors("function f(int: str, ms) -> str {\n    return int\n}\nlet float = 2\nprint(f(\"a\", 3), float)\n"), Vec::<String>::new());
+    }
+
     /// A list written out that is told what it holds says once that an
     /// item does not fit, at the item: for a parameter, a built-in's
     /// bytes, `put` and a `let` (85.2).
@@ -21274,7 +21453,7 @@ try {
     /// own words.
     #[test]
     fn a_name_in_a_case_that_means_two_things_or_nothing_is_said_once() {
-        let state = "enum State {\n    Idle\n    Busy\n    Fault(int)\n}\n";
+        let state = "enum State {\n    Idle\n    Busy\n    Fault(code: int)\n}\n";
         let cases = [
             (
                 "function f(s: State, Busy: int) -> int {\n    match s {\n        case Busy { return 1 }\n        case _ { return 0 }\n    }\n}\n",

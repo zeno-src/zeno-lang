@@ -1793,7 +1793,7 @@ module Z
           x = number(v)
           wrong_type(spec, "a number", v, line) if x.nil?
           exponent(x, precision || 6, kind)
-        elsif kind == "f" || (kind.nil? && precision && v.is_a?(Float))
+        elsif kind == "f" || (kind.nil? && precision && (v.is_a?(Float) || v.is_a?(ZF32)))
           x = number(v)
           wrong_type(spec, "a number", v, line) if x.nil?
           fixed(x, precision || 6)

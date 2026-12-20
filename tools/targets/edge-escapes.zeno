@@ -1,0 +1,30 @@
+# A character by its number, an escape inside and outside the braces of
+# an f-string, `.digits` alone on an `f32`, and a value that may be
+# `none` laid out with a width (decisions 118.3, 118.5, 118.7, 118.8).
+const ESC = "\x1B"
+let codes = "\x01\x07\x1A\x1F\x7F"
+print(codes.bytes())
+print(f"{ESC}[1m".bytes(), "caf\u{E9}".bytes(), "\u{41}\x42\u{7a}")
+print(len("caf\u{E9} \u{1F600} \u{7B}\u{7d}"), "caf\u{E9} \u{1F600}")
+print(f"[\u{7B}] [\x7D] [{{}}] [{'a\nb'}] [{'\x41'}] [{\"\u{42}\"}]")
+print(["a\x1Fb", "\u{9}", "\u{85}"])
+
+let g: f32 = 0.1
+let h: f32 = 2.5
+print(f"{g:.2} {h:.3} {g:8.2} {g:<8.2}|")
+
+function laid(level: int or none) -> str {
+    return f"[{level:5}] [{level:<5}] [{level:^6}] [{level:05}] [{level}]"
+}
+
+function laid_float(x: float or none) -> str {
+    return f"[{x:8}] [{x:<8}]"
+}
+
+print(laid(23))
+print(laid(-7))
+print(laid(none))
+print(laid_float(2.5))
+print(laid_float(none))
+let n = 5
+print(f"{n:+} {n:+5} {n:<+5}| {n:+05} {-n:+}")

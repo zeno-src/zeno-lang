@@ -77,7 +77,7 @@
     },
     "escape": {
       "name": "constant.character.escape.zeno",
-      "match": "\\\\[ntr0\\\\\"']"
+      "match": "\\\\([ntr\\\\\"']|x[0-7][0-9A-Fa-f]|u\\{[0-9A-Fa-f]{1,6}\\})"
     },
     "formatted": {
       "patterns": [
