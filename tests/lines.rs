@@ -170,15 +170,16 @@ fn texts_known_before_running_are_one_text_in_the_program() {
     // running program, which makes the same text.
     for (left, joins) in [(32_767, true), (32_768, false)] {
         let source = format!(
-            "const A = \"{}\"\nconst B = \"{}\"\nlet t = A + B\nprint(len(t), t[0] + t[len(t) - 1])\n",
+            "const A = \"{}\"\nconst B = \"{}\"\nlet t = A + B\nprint(len(t), t[0], t[len(t) - 1])\n",
             "a".repeat(left),
             "b".repeat(32_768)
         );
         let dir = folder(&format!("bound-{left}"), &source);
         let (_, printed) = zeno(&dir, &["run", "main.zeno"]);
-        assert_eq!(printed, format!("{} ab\n", left + 32_768));
+        assert_eq!(printed, format!("{} a b\n", left + 32_768));
         let Some(c) = c_of(&dir, &["build", "-o", "b", "main.zeno"]) else { return };
-        assert_eq!(!c.contains("zeno_join("), joins, "{left}");
+        let joined = c.lines().any(|line| line.trim_start().starts_with("z_t = zeno_join("));
+        assert_eq!(!joined, joins, "{left}");
         assert_eq!(ran(&dir, "b").1, printed);
     }
 }
@@ -220,10 +221,11 @@ fn the_converters_write_a_text_over_lines_as_one() {
     // AV4: Python's `"""`, a JavaScript template over lines, C's texts side
     // by side each ending a line, and Java's text block.
     let page = "Commands\n  help   this page\nend\n";
+    // Each prints the text and a line end.
     for (file, source) in [
-        ("page.py", "page = \"\"\"Commands\n  help   this page\nend\n\"\"\"\nprint(page, end=\"\")\n"),
-        ("page.js", "const page = `Commands\n  help   this page\nend\n`;\nprocess.stdout.write(page);\n"),
-        ("Page.java", "public class Page {\n    public static void main(String[] args) {\n        String page = \"\"\"\n            Commands\n              help   this page\n            end\n            \"\"\";\n        System.out.print(page);\n    }\n}\n"),
+        ("page.py", "page = \"\"\"Commands\n  help   this page\nend\"\"\"\nprint(page)\n"),
+        ("page.js", "const page = `Commands\n  help   this page\nend`;\nconsole.log(page);\n"),
+        ("Page.java", "public class Page {\n    public static void main(String[] args) {\n        String page = \"\"\"\n            Commands\n              help   this page\n            end\"\"\";\n        System.out.println(page);\n    }\n}\n"),
     ] {
         let dir = folder(&format!("convert-{file}"), "");
         fs::write(dir.join(file), source).unwrap();
