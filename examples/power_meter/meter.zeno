@@ -1,0 +1,58 @@
+# The registers of a power meter on Modbus RTU, as its data sheet draws
+# them: each reading a float of IEEE 754, four bytes, high byte first
+# ("ABCD" on the sheet). A packed class reads them as floats
+# (docs/float-bits.md).
+
+packed class Readings high first {
+    volts: f32
+    amps: f32
+    watts: f32
+    hertz: f32
+}
+
+# Some meters send a float's low word first, "CDAB" on their sheet: the
+# two words are swapped, the bytes of each are not.
+packed class Swapped high first {
+    low: u16
+    high: u16
+}
+
+function unswapped(words: Swapped) -> f32 {
+    return f32.from_bits(u32.wrap(words.high << 16 | words.low))
+}
+
+# The meter's own calibration, kept in its storage as two doubles, low
+# byte first: a gain and an offset, each to the last bit.
+packed class Calibration low first {
+    gain: float
+    offset: float
+}
+
+# CRC-16/MODBUS: the two bytes that end every frame, low byte first.
+function crc(frame: list[u8], length: int) -> int {
+    var sum = 0xFFFF
+    for k in range(length) {
+        sum = sum ^ frame[k]
+        for bit in range(8) {
+            if sum & 1 == 1 {
+                sum = sum >> 1 ^ 0xA001
+            } else {
+                sum = sum >> 1
+            }
+        }
+    }
+    return sum
+}
+
+# The readings in a reply to "read input registers" (function 4), or
+# none when the frame is damaged or not that reply.
+function readings(frame: list[u8]) -> Readings or none {
+    let size = len(frame)
+    if size != 5 + Readings.size or frame[1] != 4 or frame[2] != Readings.size {
+        return none
+    }
+    if crc(frame, size - 2) != frame[size - 2] | frame[size - 1] << 8 {
+        return none
+    }
+    return Readings.from_bytes(frame, at = 3)
+}

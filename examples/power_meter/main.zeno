@@ -1,0 +1,30 @@
+# A power meter's reply, as it came down the wire, read as floats; one
+# reading from a meter that swaps its words; a calibration kept as the
+# bits of two doubles (docs/float-bits.md).
+#
+#     zeno run main.zeno
+#     zeno test .
+import meter
+
+let reply: list[u8] = [0x01, 0x04, 0x10, 0x43, 0x65, 0xCC, 0xCD, 0x40, 0x8B, 0x33, 0x33,
+                       0x44, 0x75, 0x20, 0x00, 0x42, 0x48, 0x14, 0x7B, 0x9F, 0x77]
+let now = meter.readings(reply)
+if now is not none {
+    print(f"{now.volts:.1f} V  {now.amps:.2f} A  {now.watts:.1f} W  {now.hertz:.2f} Hz")
+    print(f"volts as it came: {f32.bits(now.volts):08x}")
+}
+
+var damaged = reply.copy()
+damaged[5] = damaged[5] ^ 0x01
+print("damaged:", meter.readings(damaged))
+
+let words = meter.Swapped.from_bytes([0xCC, 0xCD, 0x43, 0x65])
+if words is not none {
+    print(f"swapped words: {meter.unswapped(words):.1f} V")
+}
+
+let calibration = meter.Calibration(gain = 1.0025, offset = -0.0125)
+let saved = calibration.bytes()
+print("saved:", len(saved), "bytes", saved.slice(0, 8))
+let loaded = meter.Calibration.from_bytes(saved)
+print("loaded the same:", loaded == calibration)

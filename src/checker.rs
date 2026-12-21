@@ -14589,7 +14589,7 @@ impl Checker {
                 if *name == "float..read" && arguments.iter().any(|a| a.name.is_some()) {
                     return self.error("`float.read` takes the text alone, as in `float.read(text)`", span);
                 }
-                if !matches!(*name, "spi" | "int" | "int.read") {
+                if !matches!(*name, "spi" | "int" | "int.read") && !FLOAT_BITS.contains(name) {
                     self.no_named(name, &arguments, span);
                 }
                 self.builtin(name, &arguments, span)
@@ -15086,13 +15086,25 @@ impl Checker {
             (true, true) => (u32.clone(), Ty::F32),
             (false, true) => (Ty::U64, Ty::Float),
         };
+        if arguments.iter().any(|argument| argument.name.is_some()) {
+            let what = if reads_bits { "the bits" } else { "the number" };
+            return self.error(format!("`{shown}` takes {what} alone, as in `{shown}({})`", if reads_bits { "n" } else { "x" }), span);
+        }
         if !self.arity(&shown, arguments, 1, 1, span) {
             return gives;
         }
         let given = &arguments[0];
         let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &wanted, given.span);
         let looked = ty.clone().looked_at();
-        if matches!(looked, Ty::Invalid | Ty::Dynamic) || fits(&ty, &wanted) {
+        // Exactly the type: an f32 goes where a float is wanted elsewhere,
+        // and a u16 where a u32 is, but here either would be a mistake of
+        // width (120.2).
+        let exact = match (&looked, &wanted) {
+            (Ty::Sized(a), Ty::Sized(b)) => a.name == b.name,
+            (Ty::F32, Ty::F32) | (Ty::Float, Ty::Float) | (Ty::U64, Ty::U64) => true,
+            _ => false,
+        };
+        if matches!(looked, Ty::Invalid | Ty::Dynamic) || exact {
             return gives;
         }
         let message = match (single, reads_bits, &looked) {
@@ -21419,6 +21431,41 @@ try {
         assert_eq!(errors("print(float.read(\"1\", base = 2))\n"), ["`float.read` takes the text alone, as in `float.read(text)`"]);
         assert_eq!(error("print(float.read(2))\n"), "`float.read` reads a number from text, but this is int");
         assert_eq!(error("let n: int = int.read(\"3\")\n"), "`n` should be int, but this is int or none. Check it with `is not none` first");
+    }
+
+    #[test]
+    fn a_float_is_turned_into_its_bits_and_back() {
+        ok("let x = f32(2.5)\nlet n: u32 = f32.bits(x)\nlet y: f32 = f32.from_bits(n)\nlet b: u64 = float.bits(0.5)\n\
+            let z: float = float.from_bits(b)\nprint(f32.bits(1.5), f32.from_bits(0x3fc00000), float.from_bits(0x3ff0000000000000), y, z)\n\
+            const ONE = f32.bits(1.0)\nconst TWO: float = float.from_bits(0x4000000000000000)\nprint(ONE, TWO)\n\
+            function bits(x: int) -> int {\n    return x\n}\nprint(bits(3))\n");
+        assert_eq!(
+            error("function f(x: float) -> u32 {\n    return f32.bits(x)\n}\n"),
+            "`f32.bits` takes an f32, but this is a float. Round it to 32 bits first, as in `f32.bits(f32(x))`"
+        );
+        assert_eq!(
+            error("print(float.bits(f32(1.0)))\n"),
+            "`float.bits` takes a float, but this is an f32. Widen it first, as in `float.bits(float(x))`, or take its 32 bits with `f32.bits(x)`"
+        );
+        assert_eq!(
+            error("function f(n: int) -> f32 {\n    return f32.from_bits(n)\n}\n"),
+            "`f32.from_bits` takes the 32 bits as a u32, but this is int. Say that it is 32 bits, as in `f32.from_bits(u32(n))`"
+        );
+        assert_eq!(
+            error("function f(n: u32) -> float {\n    return float.from_bits(n)\n}\n"),
+            "`float.from_bits` takes the 64 bits as a u64, but this is u32. Say that it is 64 bits, as in `float.from_bits(u64.wrap(n))`"
+        );
+        assert_eq!(
+            error("let v = 2.0 V\nprint(f32.bits(v))\n"),
+            "`f32.bits` takes a number, but this is a quantity in V. Take the number in the unit the bits are in, as in `f32.bits(x / 1 V)`"
+        );
+        assert_eq!(error("print(f32.from_bits(0x1_0000_0000))\n"), "4294967296 does not fit in a u32 (0 to 4294967295)");
+        assert_eq!(error("print(f32.bits(\"1\"))\n"), "`f32.bits` takes f32, but this is str");
+        assert_eq!(error("print(f32.bits())\n"), "`f32.bits` takes 1 argument, but 0 were given");
+        assert_eq!(error("print(float.bits(1.0, x = 2))\n"), "`float.bits` takes the number alone, as in `float.bits(x)`");
+        assert_eq!(error("let n: u16 = 3\nprint(f32.from_bits(n))\n"), "`f32.from_bits` takes the 32 bits as a u32, but this is u16. Say that it is 32 bits, as in `f32.from_bits(u32(n))`");
+        // A name the program gives a number written out is that number (108.2).
+        ok("let half = 0.5\nlet bits = 0x3f000000\nprint(f32.bits(half), f32.from_bits(bits))\n");
     }
 
     #[test]

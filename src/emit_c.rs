@@ -20966,7 +20966,7 @@ if volume is not none {
         for (source, at, says) in [
             ("packed class A low first {\n    x: u5\n}\n", "1:1", "`A` has 5 bits, and a packed class is a whole number of bytes. Write the 3 bits"),
             ("packed class A low first {\n    x: int\n}\n", "2:5", "`x` is an int, which has no size of its own"),
-            ("packed class A low first {\n    x: float\n}\n", "2:5", "`x` is a float, and a packed class holds no floats"),
+            ("packed class A low first {\n    x: V\n}\n", "2:5", "`x` is a quantity in V, whose bits a packed class does not keep"),
             ("packed class A low first {\n    x: str\n}\n", "2:5", "`x` is a str, whose length is not fixed"),
             ("packed class A low first {\n    x: list[u8]\n}\n", "2:5", "`x` is a list that can grow"),
             ("packed class A low first {\n    x: list[u16, 2]\n}\n", "2:5", "`x` is list[u16, 2], and the only list"),
