@@ -1,0 +1,28 @@
+# A battery pack's frames read and written: a status that came over the
+# bus, one with a state its sheet does not list, and the command sent
+# back (docs/packed.md).
+#
+#     zeno run main.zeno
+#     zeno test .
+import pack
+
+let frames: list[list[u8]] = [
+    [0x30, 0x00, 0x57, 0x0F, 0xA8, 0x00, 0x7D, 0x19],
+    [0x58, 0x00, 0x62, 0x10, 0x04, 0xFF, 0xEC, 0x1C],
+    [0xE0, 0x21, 0x40, 0x0F, 0xD2, 0x00, 0x00, 0x3E],
+    [0xA0, 0x00, 0x50, 0x0F, 0xA0, 0x00, 0x00, 0x14],
+]
+for frame in frames {
+    let now = pack.status(frame)
+    if now is none {
+        print("not a status:", frame)
+    } else {
+        let ask = pack.command(now, false)
+        print(pack.describe(now))
+        print(f"    send {ask.number():02x}: {ask.request}, balance {ask.balance}")
+    }
+}
+
+let sent = pack.Status(state=pack.State.Charging, contactor=true, heater=false, problem=pack.Problem.Clear,
+    charge=87, volts=4008, amps=125, temperature=25)
+print(sent.bytes() == frames[0], pack.Status.size)

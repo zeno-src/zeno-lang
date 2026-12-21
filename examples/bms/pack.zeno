@@ -1,0 +1,77 @@
+# A battery pack's controller on a CAN bus, as its sheet draws its two
+# frames: the status it sends ten times a second, and the command it
+# takes. The state, the problem and the request are enums, each kept in
+# the bits the sheet gives it (docs/packed.md, decisions chapter 121).
+
+enum State {
+    Idle = 0
+    Charging = 1
+    Discharging = 2
+    Balancing = 3
+    Stopped = 7
+}
+
+enum Problem {
+    Clear = 0
+    OverVoltage = 0x11
+    UnderVoltage = 0x12
+    OverTemperature = 0x21
+    Isolation = 0x31
+}
+
+# The status frame: eight bytes, the first field in the highest bits.
+packed class Status high first {
+    state: State as u3
+    contactor: bool
+    heater: bool
+    spare: u3 = 0
+    problem: Problem as u8
+    charge: u8         # percent
+    volts: u16         # tenths of a volt
+    amps: i16          # tenths of an ampere, charging is positive
+    temperature: i8    # degrees Celsius
+}
+
+enum Request {
+    Open = 0
+    Precharge = 1
+    Close = 2
+}
+
+# The command frame: one byte, bit 0 first.
+packed class Command low first {
+    request: Request as u2
+    balance: bool
+    spare: u5 = 0
+}
+
+# The status in a frame, or none when the frame is not eight bytes or
+# holds a state or a problem the sheet does not list.
+function status(frame: list[u8]) -> Status or none {
+    return Status.from_bytes(frame)
+}
+
+function describe(now: Status) -> str {
+    let volts = float(now.volts) / 10.0
+    let amps = float(now.amps) / 10.0
+    var what = "idle"
+    match now.state {
+        case Idle { what = "idle" }
+        case Charging { what = "charging" }
+        case Discharging { what = "discharging" }
+        case Balancing { what = "balancing" }
+        case Stopped { what = f"fault {now.problem}" }
+    }
+    return f"{what}, {now.charge}%, {volts:.1f} V, {amps:+.1f} A, {now.temperature} C"
+}
+
+# What to ask of the pack: close the contactor only once precharged.
+function command(now: Status, precharged: bool) -> Command {
+    if now.state == Stopped {
+        return Command(request=Open, balance=false)
+    }
+    if now.contactor or precharged {
+        return Command(request=Close, balance=now.charge > 95)
+    }
+    return Command(request=Precharge, balance=false)
+}

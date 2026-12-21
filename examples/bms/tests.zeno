@@ -1,0 +1,38 @@
+# The pack's frames, to the bit.
+#
+#     zeno test .
+#     zeno test --build --no-collector .
+import pack
+
+test "a status is read with its state and its fault" {
+    let now = pack.status([0xE0, 0x21, 0x40, 0x0F, 0xD2, 0x00, 0x00, 0x3E])
+    assert now is not none
+    if now is not none {
+        assert now.state == pack.State.Stopped
+        assert now.problem == pack.Problem.OverTemperature
+        assert now.temperature == 62
+    }
+}
+
+test "a state the sheet does not list is no status" {
+    assert pack.status([0xA0, 0x00, 0x50, 0x0F, 0xA0, 0x00, 0x00, 0x14]) is none
+    assert pack.status([0x30, 0x05, 0x57, 0x0F, 0xA8, 0x00, 0x7D, 0x19]) is none
+}
+
+test "a status is written as it is read" {
+    let now = pack.Status(state=pack.State.Discharging, contactor=true, heater=true, problem=pack.Problem.Clear,
+        charge=98, volts=4100, amps=-20, temperature=28)
+    assert now.bytes() == [0x58, 0x00, 0x62, 0x10, 0x04, 0xFF, 0xEC, 0x1C]
+    assert pack.Status.from_number(now.number()) == now
+}
+
+test "a command is one byte, the request in bits 0 and 1" {
+    let ask = pack.Command(request=pack.Request.Close, balance=true)
+    assert ask.number() == 6
+    assert pack.Command.from_number(3) is none
+    let back = pack.Command.from_number(1)
+    assert back is not none
+    if back is not none {
+        assert back.request == pack.Request.Precharge
+    }
+}
