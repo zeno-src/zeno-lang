@@ -7,7 +7,7 @@
 import meter
 
 let reply: list[u8] = [0x01, 0x04, 0x10, 0x43, 0x65, 0xCC, 0xCD, 0x40, 0x8B, 0x33, 0x33,
-                       0x44, 0x75, 0x20, 0x00, 0x42, 0x48, 0x14, 0x7B, 0x9F, 0x77]
+    0x44, 0x75, 0x20, 0x00, 0x42, 0x48, 0x14, 0x7B, 0x9F, 0x77]
 let now = meter.readings(reply)
 if now is not none {
     print(f"{now.volts:.1f} V  {now.amps:.2f} A  {now.watts:.1f} W  {now.hertz:.2f} Hz")
@@ -23,7 +23,7 @@ if words is not none {
     print(f"swapped words: {meter.unswapped(words):.1f} V")
 }
 
-let calibration = meter.Calibration(gain = 1.0025, offset = -0.0125)
+let calibration = meter.Calibration(gain=1.0025, offset=-0.0125)
 let saved = calibration.bytes()
 print("saved:", len(saved), "bytes", saved.slice(0, 8))
 let loaded = meter.Calibration.from_bytes(saved)

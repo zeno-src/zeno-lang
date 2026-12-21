@@ -54,5 +54,5 @@ function readings(frame: list[u8]) -> Readings or none {
     if crc(frame, size - 2) != frame[size - 2] | frame[size - 1] << 8 {
         return none
     }
-    return Readings.from_bytes(frame, at = 3)
+    return Readings.from_bytes(frame, at=3)
 }

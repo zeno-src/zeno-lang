@@ -944,6 +944,8 @@ test "a list of lists written out" {
                                      assert xs == [1.5, -0.25, 2.0] and str(xs) == \"[1.5, -0.25, 2.0]\"\n}\n".to_string(),
                 "ZENO_INT_READ" => "test \"read\" {\n    assert int.read(\" 42 \") == 42 and int.read(\"4x\") is none\n    \
                                     assert int.read(\"ff\", base = 16) == 255 and int.read(\"2\", base = 2) is none\n}\n".to_string(),
+                "ZENO_FLOAT_BITS" => "test \"bits\" {\n    assert f32.bits(f32(1.0)) == 0x3f800000 and f32.from_bits(0x40200000) == 2.5\n    \
+                                      assert float.bits(-0.0) == 0x8000000000000000 and float.from_bits(0x3fe0000000000000) == 0.5\n}\n".to_string(),
                 "ZENO_FLOAT_READ" => "test \"read\" {\n    assert float.read(\"2.5\") == 2.5 and float.read(\"\") is none\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
