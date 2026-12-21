@@ -30990,8 +30990,12 @@ a round trip of each) and `tools/targets/edge-bits-packed.zeno` (both
 orders, a float beside a bool and a default, `number()` and
 `from_number`) print the same under `zeno run`, `--vm`, C, LLVM and with
 no collector, and in all 13 target languages and WebAssembly; Dart,
-Kotlin and C# were installed for the trial. The page target, run in a
-browser, was not tried: no browser could be installed. Checker tests
+Kotlin and C# were installed for the trial. `tools/board.py` holds both
+programs and `examples/power_meter` to what `zeno run` prints on QEMU's
+Cortex-M3 and LM3S6965 boards, checked and with `--minimal`, with no
+float unit. The page target, run in a browser, was not tried: no
+browser could be installed. `tools/same.py` against 0.58.0 finds every
+program, every way, the same byte for byte but the four new ones. Checker tests
 hold each refusal's words.
 
 ### 120.10 examples/power_meter
