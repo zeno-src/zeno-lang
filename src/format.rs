@@ -581,15 +581,30 @@ mod tests {
         let mut flat = String::new();
         // How far in the line that opened a block was, inside one.
         let mut block: Option<usize> = None;
+        // The same for a text over lines, which moves with the line that
+        // opens it (119.7).
+        let mut text: Option<usize> = None;
+        let opens = |line: &str| line.trim_end().ends_with("\"\"\"") && line.trim() != "\"\"\"";
         for line in source.lines() {
-            match block {
-                Some(indent) => {
+            match (block, text) {
+                (_, Some(indent)) => {
+                    flat.push_str(line.get(indent..).unwrap_or("").trim_end());
+                    if line.trim_start().starts_with("\"\"\"") {
+                        text = (line.trim_start().len() > 3 && opens(line)).then_some(indent);
+                    }
+                }
+                (Some(indent), None) => {
                     flat.push_str(line.get(indent..).unwrap_or("").trim_end());
                     if line.len() == indent + 1 && line.ends_with('}') {
                         block = None;
                     }
                 }
-                None => {
+                (None, None) if opens(line) && !line.trim_start().starts_with('#') => {
+                    let written = line.trim_start();
+                    text = Some(line.len() - written.len());
+                    flat.push_str(written);
+                }
+                (None, None) => {
                     let written = line.trim_start();
                     let words: Vec<&str> = written.split_whitespace().collect();
                     if let [.., "inline", _, "{"] = words[..] {
@@ -610,25 +625,47 @@ mod tests {
         let mut lines = vec![String::new(); source.lines().count()];
         // Where the last token written on each line ends, in the source.
         let mut ends = vec![0; lines.len()];
+        // A text over lines is one token: the lines inside it are its own,
+        // and what is on its closing line goes on after it (119.7).
+        let mut inside = vec![false; lines.len()];
+        let mut goes_to: Vec<usize> = (0..lines.len()).collect();
+        // Where each line's first token stood: a text over lines moves
+        // out with it, as its line loses its indentation.
+        let mut first = vec![1; lines.len()];
         for (token, text) in written.tokens.iter().zip(&written.texts) {
             if text.is_empty() {
                 continue;
             }
-            let line = token.span.line - 1;
+            let line = goes_to[token.span.line - 1];
             if !lines[line].is_empty() {
                 lines[line] += "   ";
+            } else {
+                first[line] = token.span.col;
             }
-            lines[line] += text;
-            ends[line] = token.span.col + text.chars().count();
+            match text.contains('\n') {
+                true => lines[line] += &super::long_text(text, 1 - first[line] as isize),
+                false => lines[line] += text,
+            }
+            match text.rsplit_once('\n') {
+                Some((_, closing)) => {
+                    let closes = token.span.line - 1 + text.matches('\n').count();
+                    (token.span.line..=closes).for_each(|at| inside[at] = true);
+                    goes_to[closes] = line;
+                    ends[closes] = closing.chars().count() + 1;
+                }
+                None => ends[token.span.line - 1] = token.span.col + text.chars().count(),
+            }
         }
         for (span, text) in &written.comments {
-            let line = span.line - 1;
+            let at = span.line - 1;
+            let line = goes_to[at];
             if !lines[line].is_empty() {
-                lines[line] += &" ".repeat(span.col - ends[line]);
+                lines[line] += &" ".repeat(span.col - ends[at]);
             }
             lines[line] += text;
         }
-        lines.iter().map(|line| format!("{line}\n")).collect()
+        let kept = lines.iter().zip(&inside).filter(|(_, inside)| !**inside);
+        kept.map(|(line, _)| format!("{line}\n")).collect()
     }
 
     #[test]

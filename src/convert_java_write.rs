@@ -703,9 +703,11 @@ type Assembled = (Vec<String>, Vec<Option<usize>>, Vec<(Note, usize)>);
 fn assemble(units: &[Unit], written: &[Option<Written>], world: &World, lexed: &Lexed, source_lines: &[&str], header_end: usize) -> Assembled {
     let mut text: Vec<String> = Vec::new();
     let mut owners: Vec<Option<usize>> = Vec::new();
+    // A text over several lines (119) is one entry of several lines: its
+    // owner stands for each, so that a line of the joined file finds its own.
     let push = |text: &mut Vec<String>, owners: &mut Vec<Option<usize>>, line: String, owner: Option<usize>| {
+        owners.extend(std::iter::repeat_n(owner, line.matches('\n').count() + 1));
         text.push(line);
-        owners.push(owner);
     };
     let mut helpers: BTreeSet<Helper> = BTreeSet::new();
     let mut imports: BTreeSet<&'static str> = BTreeSet::new();

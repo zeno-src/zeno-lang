@@ -2251,8 +2251,11 @@ struct Text {
 
 impl Text {
     fn push(&mut self, line: String, owner: Option<usize>) {
+        // A text over several lines (119) is one entry of several lines:
+        // its owner stands for each, so that a line of the joined file
+        // finds its own.
+        self.owners.extend(std::iter::repeat_n(owner, line.matches('\n').count() + 1));
         self.lines.push(line);
-        self.owners.push(owner);
     }
 
     fn blank(&mut self) {

@@ -1115,7 +1115,17 @@ print(\"still\")
     /// together, and no empty line inside an entry. `None` for a program
     /// that does not parse, or declares a name twice at its top.
     fn entries_of(source: &str) -> Option<Vec<String>> {
-        let program = crate::parser::parse(lexer::lex(source).ok()?).ok()?;
+        let tokens = lexer::lex(source).ok()?;
+        // The lines inside a text between `"""`, whose blank lines are
+        // the text's own (119.6).
+        let written = lexer::lex_written(source).ok()?;
+        let mut in_text = HashSet::new();
+        for (token, text) in written.tokens.iter().zip(&written.texts) {
+            if let TokenKind::Str { lines: true, .. } = token.kind {
+                in_text.extend(token.span.line + 1..=token.span.line + text.matches('\n').count());
+            }
+        }
+        let program = crate::parser::parse(tokens).ok()?;
         let lines: Vec<&str> = source.lines().collect();
         let mut names = HashSet::new();
         for statement in &program.statements {
@@ -1138,7 +1148,7 @@ print(\"still\")
         for statement in statements {
             let from = statement.span.line;
             let to = starts.iter().copied().find(|start| *start > from).unwrap_or(lines.len() + 1);
-            let text: Vec<&str> = lines[from - 1..to - 1].iter().copied().filter(|line| !line.trim().is_empty()).collect();
+            let text: Vec<&str> = (from..to).filter(|at| !lines[at - 1].trim().is_empty() || in_text.contains(at)).map(|at| lines[at - 1]).collect();
             let text = text.join("\n");
             match (declares(statement) && last_declared, entries.last_mut()) {
                 (true, Some(entry)) => {
