@@ -31010,4 +31010,121 @@ target; its tests run with `zeno test` and `--build --no-collector`.
 
 - An `f16`, and a field of one in a packed class.
 - A NaN's payload (120.3).
-- An enum as a field of a packed class, with its size said.
+- An enum as a field of a packed class, with its size said (done in 0.60, chapter 121).
+
+## 121. An enum as a field of a packed class
+
+Part AX, planned in `plan-enum-fields.md` (2026-12-21), version 0.60.0.
+A field of a register or a frame is very often a code with a name for
+each value: the mode bits of a control register, a charger's state, a
+Modbus function code, a CAN signal's table of values. Zeno had the
+names (an enum whose cases stand for numbers, chapter 35) and the bits
+(a packed class, chapter 72), but not the two together: a packed class
+refused an enum, so a program kept `mode: u2`, wrote `Mode(frame.mode)`
+and `u2(int(Fast))` at every read and write, and a number no case
+stood for passed in silence. It was the row left in 72.8 and 120.11,
+and since 0.59 the one kind of value a data sheet draws in a frame that
+a packed class still refused.
+
+One sentence: **an enum is a field of a packed class with its bits said
+after `as`, and bits that hold no case are no object of the class.**
+
+### 121.1 The size at the field, after `as`
+
+```zeno
+packed class Control low first {
+    enable: bool
+    mode: Mode as u2 = Off
+    spare: u5 = 0
+}
+```
+
+At the field and not on the enum, because the class alone says its
+bytes, as for every other field (a packed class is not generic for the
+same reason, 72.4); because a data sheet draws the width beside the
+field; and because one table of values can lie in two bits of a
+register and a whole byte of a frame. It must be said: padding is never
+guessed, and a case added to the enum must not move every field after
+it. `as` was a word already (`except E as e`), and reads "Mode, kept as
+a u2"; no new word is reserved. The parser reads `as` after the type of
+any field and keeps it in `Field::width`; nothing but a packed class
+uses it.
+
+### 121.2 The width
+
+A whole type of a size: `u1` to `u32`, `i8`, `i16`, `i32`. A signed
+width is for a table with numbers below zero (`Cold = -40`). Not `u64`
+and not `int`: a case's number is an `int` written in the program, no
+register field needs more than 32 bits for a code, and the made code
+then never works a case in u64s. Every case's number must fit, or the
+first that does not is named, with its number and the width's range:
+"`Fast` of `Mode` is 3, which does not fit in `m`'s u1 (0 to 1)". The
+names of an enum's cases are kept in `EnumInfo::names` from the start,
+since a class may be laid out before its enum's cases are worked out.
+
+### 121.3 Only an enum of numbers
+
+Every case has its number (35.1), so no case carries values and the
+enum is not generic. An enum with no numbers is refused: "give each
+case the number the frame gives it, as `Off = 0`". An enum with no `as`
+is refused with the fewest bits its numbers fit in, as the advice
+beside `as u8`.
+
+### 121.4 Bits that hold no case are no object
+
+`X.from_bytes` gives `none` when an enum field's bits are a number no
+case stands for, also with `at =`; `x.set_bytes` gives `false` and
+changes nothing; and `X.from_number` of a class with an enum field, or
+with a class inside that has one, is an `X or none`. Why: a byte that
+came over a wire can be anything, which is why `Reply(n)` is a `Reply
+or none` (35.3), and `none` is already what `from_bytes` says for
+"these bytes are not an `X`". `from_number` is `X or none` even when
+the cases fill every pattern of the bits, so that its type is read off
+the class and not counted from the cases, and does not change when a
+case is taken out. A class with no enum field is given exactly what it
+was: `Layout::fallible` is false, and not one line of its made code
+changes.
+
+### 121.5 Writing cannot fail
+
+`bytes()` and `number()` put `int(case)` into the field's bits, cut by
+the field's mask for a signed width as a signed number is (72.6).
+Every number fits, checked when the program is, so the `u8.wrap` of
+each byte still cuts nothing.
+
+### 121.6 A case as a default
+
+`mode: Mode as u2 = Off`, or `= Mode.Off`: a case written out is to an
+enum field what a number written out is to a number (72.4). That it is
+a case of the field's enum is checked as any default is: `= 3` says
+"`m` should be Mode, but this is int".
+
+### 121.7 `as` anywhere else
+
+Refused, each in words of its own: on a field of a class that is not
+packed ("an enum field of a class takes what it takes"), and on a
+field of an enum's case (the parser, which knows where it is); on a
+field that is not an enum ("its bits its type says already", the
+checker).
+
+### 121.8 How it is built, and what is left
+
+Only `packed.rs` learns it: a field is `Part::Case`, read with
+`Mode(u2.wrap(bits))` and a test for `none`, written with
+`int(x.mode)`; a class inside carries whether it can fail
+(`Part::Class`'s third value). No engine, target or runtime learns
+anything, so it is the same under `zeno run`, `--vm`, C, LLVM,
+`--firmware`, `--no-collector`, `--minimal`, on a board and in every
+target. Tried: `tools/targets/edge-packed-enum.zeno` (both orders, a
+signed table, a class inside, a class of 64 bits, `at =`, `set_bytes`,
+a default) and `tools/targets/edge-packed-enum-modules` (an enum of
+another file, named both ways) in every engine and build and in 14
+target languages with WebAssembly; the page target was not run, as no
+browser could be installed. Checker and parser tests hold each refusal.
+`examples/bms` reads a battery pack's CAN status (a state as `u3`, a
+problem code as `u8`) and writes its one-byte command.
+
+Left: a case that stands for every number the others do not (`Other`),
+so that a reader may keep an unknown code rather than drop the frame;
+an enum of 64 bits; an enum whose cases carry values; a list of cases
+in a packed class.

@@ -555,6 +555,30 @@ mask, written by the compiler in plain Zeno, so it means the same in
 every engine, build and target. (Chapter 72 of the decisions.)
 \end{why}
 
+A field with a name for each value, a mode or a state, is an enum whose
+cases stand for numbers, with its bits said after \verb|as|:
+
+\begin{zeno}
+enum Mode {
+    Off = 0
+    Slow = 1
+    Fast = 3
+}
+
+packed class Control low first {
+    enable: bool
+    mode: Mode as u2 = Off
+    spare: u5 = 0
+}
+
+print(Control(enable=true, mode=Fast).bytes())   # [7]
+print(Control.from_bytes([5]))                   # none
+\end{zeno}
+
+Bits that hold a number no case stands for are no object of the class:
+\verb|from_bytes| gives \verb|none| for them, and \verb|from_number| of
+a class with an enum field is an \verb|X or none|. (Decision 121.)
+
 \begin{summary}
 Whole numbers can be written in \verb|0x|, \verb|0b| and \verb|0o|.
 \verb|&|, \verb!|!, \verb|^|, \verb|~|, \verb|<<| and \verb|>>| work

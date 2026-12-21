@@ -55,6 +55,48 @@ There is no default. Half the world's frames are one and half the
 other, so a default would be a silent mistake for one half. A class
 with no order is refused, and the message shows both.
 
+## An enum as a field
+
+A field whose values have names on the sheet, a mode, a state, a
+function code, is an enum whose cases stand for numbers
+([`enum-numbers.md`](enum-numbers.md)), with the bits the sheet gives it
+said after `as`:
+
+```zeno
+enum Mode {
+    Off = 0
+    Slow = 1
+    Fast = 3
+}
+
+packed class Control low first {
+    enable: bool
+    mode: Mode as u2 = Off
+    spare: u5 = 0
+}
+
+print(Control(enable = true, mode = Fast).bytes())   # [7]
+print(Control.from_bytes([7]))       # Control(enable=true, mode=Fast, spare=0)
+print(Control.from_bytes([5]))       # none: no case of Mode stands for 2
+print(Control.from_number(3))        # Control(enable=true, mode=Slow, spare=0)
+```
+
+The case goes out as its number, in the bits after `as`: `u1` to `u32`,
+or `i8`, `i16` or `i32` for a table with numbers below zero. Every
+case's number must fit them, or the case is named in the message. The
+size is said at the field, as for every other field, so that the class
+alone says its bytes, and a case added to the enum moves nothing.
+
+A byte that came over a wire can be anything, and a number no case
+stands for is no object of the class: `X.from_bytes` gives `none` for
+it, `x.set_bytes` gives `false` and changes nothing, and
+`X.from_number` of a class with an enum field, or with a class inside
+that has one, is an `X or none`, even when the cases fill every pattern
+of the bits. A class with no enum field is given what it always was.
+
+A field's default may be a case written out, `= Off` or `= Mode.Off`.
+The enum may be another file's: `mode: hw.Mode as u2`.
+
 ## A register
 
 ```zeno
@@ -93,6 +135,7 @@ any `u3`.
 | `bool` | one |
 | `f32` | 32, as `f32.bits` gives them ([`float-bits.md`](float-bits.md), 0.59.0) |
 | `float` | 64, as `float.bits` gives them |
+| a case of an enum, `mode: Mode as u2` | as many as the type after `as` says (0.60.0) |
 | `list[u8, N]` | N bytes, in the order of the list, in both orders |
 | another packed class | its own bytes, in **its own** order |
 
@@ -119,18 +162,18 @@ print(frame.bytes())                   # [1, 3, 0, 0, 0, 10, 197, 205]
 
 A list or a class inside begins at a whole byte. A field may have a
 default only if it is a number written out, as `spare: u28 = 0` or
-`scale: f32 = 1.0`, so that the padding need not be said where an
-object is made.
+`scale: f32 = 1.0`, or a case of an enum field's enum, so that the
+padding need not be said where an object is made.
 
 ## What a packed class is given
 
 | | |
 |---|---|
 | `x.bytes()` | its bytes, a `list[u8]` of exactly `X.size` items |
-| `X.from_bytes(bytes)` | an `X or none`: `none` when the list is not exactly `X.size` long. Every pattern of bits is a value, so nothing else can be wrong |
+| `X.from_bytes(bytes)` | an `X or none`: `none` when the list is not exactly `X.size` long, or when an enum field holds a number no case stands for. In a class with no enum field every pattern of bits is a value, so nothing else can be wrong |
 | `X.size` | how many bytes, known when the program is built |
 | `x.number()` | for a class of 8, 16, 32 or 64 bits: a `u8`, `u16`, `u32` or `u64` |
-| `X.from_number(n)` | for the same sizes: an `X` |
+| `X.from_number(n)` | for the same sizes: an `X`, or an `X or none` for a class with an enum field |
 | `x.set_bytes(bytes)` | writes the bytes into `x`, where it is: `true`, or `false` and nothing changed when the list is not exactly `X.size` long (0.19.0) |
 | `X.from_bytes(bytes, at = n)` | an `X` read from the `X.size` bytes at position `n` of a longer list, or `none` when they are not all there (0.25.0) |
 | `x.set_bytes(bytes, at = n)` | the same bytes written into `x`: `true`, or `false` and nothing changed when they are not all there (0.25.0) |
@@ -194,9 +237,13 @@ Each in words of its own, in every build:
   bits that are left as a field of their own, as `spare: u4 = 0` at
   the end``. Padding is written, never guessed;
 - an `int` (say how many bits), a quantity (keep the number, as
-  `volts: f32`), a `str`, a list that can grow, a `list` of anything but `u8`, `or none`, an enum (keep its
-  number, and make the case with `Kind(frame.kind)`), a class that is
+  `volts: f32`), a `str`, a list that can grow, a `list` of anything but `u8`, `or none`, a class that is
   not packed;
+- an enum with no `as` (say its bits, as `mode: Mode as u8`), an enum
+  whose cases have no numbers, a case whose number does not fit the
+  bits, and `as` with anything but `u1` to `u32`, `i8`, `i16` or `i32`;
+- `as` on a field that is not an enum, on a field of a class that is
+  not packed, and on a field of an enum's case;
 - a list or class inside that does not begin at a whole byte;
 - a method called `bytes`, `number`, `from_bytes`, `from_number` or
   `size`;
@@ -222,7 +269,9 @@ dot with the other five, before a line calls it.
 
 ## Left for later
 
-A register that reads and writes a class directly; an enum as a field,
-with its size said; a field that is there only when another says so; a
-check or a length worked out by the class; signed numbers of any size;
-an `f16`. (`f32` and `float` fields came in 0.59.0.)
+A register that reads and writes a class directly; a case that stands
+for every number the others do not, so that an unknown code may be
+kept; an enum of 64 bits; a field that is there only when another says
+so; a check or a length worked out by the class; signed numbers of any
+size; an `f16`. (`f32` and `float` fields came in 0.59.0, enum fields
+in 0.60.0.)
