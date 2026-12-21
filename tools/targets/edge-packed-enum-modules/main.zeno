@@ -1,0 +1,13 @@
+# An enum of another file as a field of a packed class, both ways of naming it (decisions chapter 121).
+import hw
+from hw import Mode
+
+packed class Pair high first {
+    first: hw.Mode as u4 = hw.Mode.Slow
+    second: Mode as u4 = Mode.Fast
+}
+
+let p = Pair()
+print(p.bytes(), p.number())
+print(Pair.from_bytes([0x31]), Pair.from_bytes([0x21]))
+print(Pair.from_number(0x03), Pair.from_number(0x30))

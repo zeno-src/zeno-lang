@@ -39,19 +39,24 @@ pub enum Part {
     Double,
     /// A `list[u8, N]`: N bytes, in the order of the list.
     Bytes(usize),
-    /// Another packed class, by its name, and how many bytes it has. Its
-    /// bytes are its own, in its own order.
-    Class(String, usize),
+    /// A case of an enum whose cases stand for numbers, kept as a whole
+    /// number of `bits` bits of the type named `of` (`mode: Mode as u2`,
+    /// decision 121.1). `name` is the enum as the program writes it.
+    Case { bits: u32, signed: bool, of: String, name: String },
+    /// Another packed class, by its name, how many bytes it has, and
+    /// whether some bytes are no object of it (it holds a case, 121.4).
+    /// Its bytes are its own, in its own order.
+    Class(String, usize, bool),
 }
 
 impl Part {
     pub fn bits(&self) -> u64 {
         match self {
-            Part::Number { bits, .. } => u64::from(*bits),
+            Part::Number { bits, .. } | Part::Case { bits, .. } => u64::from(*bits),
             Part::Wide | Part::Double => 64,
             Part::Single => 32,
             Part::Bool => 1,
-            Part::Bytes(n) | Part::Class(_, n) => 8 * *n as u64,
+            Part::Bytes(n) | Part::Class(_, n, _) => 8 * *n as u64,
         }
     }
 
@@ -89,6 +94,14 @@ impl Layout {
             64 => Some("u64"),
             _ => None,
         }
+    }
+
+    /// Some bytes are no object of the class: a field is a case of an
+    /// enum, which a number may stand for no case of, or a class inside
+    /// holds one (decision 121.4). Then `X..at` and `from_number` give
+    /// `X or none`.
+    pub fn fallible(&self) -> bool {
+        self.fields.iter().any(|(_, part)| matches!(part, Part::Case { .. } | Part::Class(_, _, true)))
     }
 
     /// Only numbers and bools: `number()` and `from_number` are worked
@@ -170,6 +183,8 @@ fn bits_of(value: &str, part: &Part) -> String {
     match part {
         Part::Single => format!("f32.bits({value})"),
         Part::Double => format!("float.bits({value})"),
+        // A case as its number, which fits the field's bits (121.5).
+        Part::Case { .. } => format!("int({value})"),
         _ => value.to_string(),
     }
 }
@@ -250,7 +265,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                 Part::Bytes(n) => {
                     let _ = writeln!(text, "    for j in range({n}) {{\n        out[at + {k} + j] = x.{name}[j]\n    }}");
                 }
-                Part::Class(inner, _) => {
+                Part::Class(inner, _, _) => {
                     let inner_put = names.of(&format!("{inner}..put"));
                     let _ = writeln!(text, "    {inner_put}(x.{name}, out, at + {k})");
                 }
@@ -278,7 +293,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                     let int = format!("int({cut})");
                     if up > 0 { format!("{int} << {up}") } else { int }
                 }
-                Part::Number { signed, .. } => piece(&value, down, run, up, *signed || down + run < bits),
+                Part::Number { signed, .. } | Part::Case { signed, .. } => piece(&value, down, run, up, *signed || down + run < bits),
                 _ => piece(&value, down, run, up, down + run < bits),
             });
         }
@@ -289,7 +304,11 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
 
     // ---- at: the object whose bytes begin at `at` in `b`. The caller
     // knows there are enough.
-    let _ = writeln!(text, "function {at}(b: read_only[u8], at: int) -> {class} {{");
+    // With a case among the fields it gives `none` for a number that
+    // stands for no case (decision 121.4).
+    let fallible = layout.fallible();
+    let maybe = if fallible { " or none" } else { "" };
+    let _ = writeln!(text, "function {at}(b: read_only[u8], at: int) -> {class}{maybe} {{");
     let mut made_fields = Vec::new();
     for (index, (name, part)) in layout.fields.iter().enumerate() {
         let local = format!("v{index}");
@@ -306,9 +325,12 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                     );
                 }
             }
-            Part::Class(inner, _) => {
+            Part::Class(inner, _, inner_fallible) => {
                 let inner_at = names.of(&format!("{inner}..at"));
                 let _ = writeln!(text, "    let {local} = {inner_at}(b, at + {})", layout.first_byte(index));
+                if *inner_fallible {
+                    let _ = writeln!(text, "    if {local} is none {{\n        return none\n    }}");
+                }
             }
             _ => {
                 let (field_low, bits) = (lows[index], part.bits());
@@ -337,9 +359,13 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                     Part::Double => format!("float.from_bits({joined})"),
                     Part::Single => format!("f32.from_bits(u32.wrap({joined}))"),
                     Part::Number { of, .. } => format!("{of}.wrap({joined})"),
+                    Part::Case { of, name, .. } => format!("{}({of}.wrap({joined}))", names.of(name)),
                     _ => unreachable!("lists and classes are above"),
                 };
                 let _ = writeln!(text, "    let {local} = {value}");
+                if matches!(part, Part::Case { .. }) {
+                    let _ = writeln!(text, "    if {local} is none {{\n        return none\n    }}");
+                }
             }
         }
         made_fields.push(format!("{name} = {local}"));
@@ -371,6 +397,9 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
             text,
             "function {set_bytes_at}(x: {class}, bytes: read_only[u8], start: int) -> bool {{\n    if start < 0 or start > len(bytes) - {size} {{\n        return false\n    }}\n    let v = {at}(bytes, start)"
         );
+        if fallible {
+            let _ = writeln!(text, "    if v is none {{\n        return false\n    }}");
+        }
         for (name, part) in &layout.fields {
             match part {
                 Part::Bytes(_) => {
@@ -406,6 +435,9 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
             methods,
             "    function set_bytes(self, bytes: read_only[u8]) -> bool {{\n        if len(bytes) != {size} {{\n            return false\n        }}\n        let v = {at}(bytes, 0)"
         );
+        if fallible {
+            let _ = writeln!(methods, "        if v is none {{\n            return false\n        }}");
+        }
         for (name, part) in &layout.fields {
             match part {
                 Part::Bytes(count) => {
@@ -439,7 +471,9 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                 let low = lows[index];
                 let value = match part {
                     Part::Wide | Part::Double => value,
-                    Part::Number { signed: true, bits, .. } => format!("({value} & {})", mask(u64::from(*bits))),
+                    Part::Number { signed: true, bits, .. } | Part::Case { signed: true, bits, .. } => {
+                        format!("({value} & {})", mask(u64::from(*bits)))
+                    }
                     _ => value,
                 };
                 pieces.push(match (wide, part) {
@@ -469,7 +503,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
             }
         }
 
-        let _ = writeln!(text, "function {from_number}(n: {number}) -> {class} {{");
+        let _ = writeln!(text, "function {from_number}(n: {number}) -> {class}{maybe} {{");
         if layout.scalar() {
             let mut made_fields = Vec::new();
             for (index, (name, part)) in layout.fields.iter().enumerate() {
@@ -487,6 +521,16 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                     // cannot fail (decision 72.1).
                     (true, Part::Number { of, .. }) => format!("{of}.wrap(int({shifted} & {}))", mask(bits)),
                     (false, Part::Number { of, .. }) => format!("{of}.wrap({shifted})"),
+                    // A case: made first, and `none` for a number that
+                    // stands for no case (121.4).
+                    (_, Part::Case { of, name: written, .. }) => {
+                        let number = match wide {
+                            true => format!("{of}.wrap(int({shifted} & {}))", mask(bits)),
+                            false => format!("{of}.wrap({shifted})"),
+                        };
+                        let _ = writeln!(text, "    let v{index} = {}({number})\n    if v{index} is none {{\n        return none\n    }}", names.of(written));
+                        format!("v{index}")
+                    }
                     _ => unreachable!("a class of numbers and bools"),
                 };
                 made_fields.push(format!("{name} = {value}"));

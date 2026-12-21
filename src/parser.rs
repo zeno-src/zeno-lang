@@ -1232,7 +1232,20 @@ impl Parser {
                      the top of a file. Declare it there, and give it the object as a parameter",
                 );
             } else if matches!(self.peek(), TokenKind::Ident(_)) {
-                fields.push(self.field()?);
+                let span = self.span();
+                let field = self.field()?;
+                if let (Some(width), None) = (&field.width, packed) {
+                    let written = crate::printer::type_(width);
+                    return Err(Error::new(
+                        format!(
+                            "`as {written}` says how many bits an enum takes in a packed class, and `{name}` is not \
+                             packed: an enum field of a class takes what it takes. Leave out `as {written}`, or write \
+                             `packed class {name} low first` or `high first`"
+                        ),
+                        span,
+                    ));
+                }
+                fields.push(field);
                 if hidden {
                     private.push(fields[fields.len() - 1].name.clone());
                 }
@@ -1269,8 +1282,14 @@ impl Parser {
         let name = self.name("a field name")?;
         let ty = if self.eat(TokenKind::Colon) { Some(self.type_()?) } else { None };
         self.one_kind(&ty)?;
+        // `mode: Mode as u2` (decision 121.1): read here, and refused by
+        // the caller where it says nothing.
+        let width = match ty.is_some() && self.eat(TokenKind::As) {
+            true => Some(self.type_()?),
+            false => None,
+        };
         let default = if self.eat(TokenKind::Assign) { Some(Arc::new(self.expression()?)) } else { None };
-        Ok(Field { name, ty, default, at })
+        Ok(Field { name, ty, default, at, width })
     }
 
     /// `enum Name { Case, Case(field: type) ... }`, one case per line
@@ -1294,7 +1313,19 @@ impl Parser {
             let mut fields = Vec::new();
             if self.eat(TokenKind::LParen) {
                 while !self.check(TokenKind::RParen) {
-                    fields.push(self.field()?);
+                    let span = self.span();
+                    let field = self.field()?;
+                    if let Some(width) = &field.width {
+                        let written = crate::printer::type_(width);
+                        return Err(Error::new(
+                            format!(
+                                "`as {written}` says how many bits an enum takes in a packed class, and a case's value \
+                                 is not laid out in bits. Leave out `as {written}`"
+                            ),
+                            span,
+                        ));
+                    }
+                    fields.push(field);
                     if !self.eat(TokenKind::Comma) {
                         break;
                     }
@@ -2225,6 +2256,23 @@ mod tests {
 
     fn error(source: &str) -> String {
         parse_source(source).unwrap_err().message
+    }
+
+    /// `as u2` is read after the type of any field, and taken only on
+    /// a field of a packed class (decision 121.7).
+    #[test]
+    fn as_after_a_field_is_for_a_packed_class() {
+        assert!(parse_source("packed class A low first {\n    m: Mode as u2 = Off\n    s: u6\n}\n").is_ok());
+        assert_eq!(
+            error("class A {\n    m: Mode as u2\n}\n"),
+            "`as u2` says how many bits an enum takes in a packed class, and `A` is not packed: an enum field of a class \
+             takes what it takes. Leave out `as u2`, or write `packed class A low first` or `high first`"
+        );
+        assert_eq!(
+            error("enum C {\n    D(x: int as u8)\n}\n"),
+            "`as u8` says how many bits an enum takes in a packed class, and a case's value is not laid out in bits. \
+             Leave out `as u8`"
+        );
     }
 
     // ----- Expressions -----

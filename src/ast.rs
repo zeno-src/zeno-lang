@@ -2040,6 +2040,9 @@ pub struct Field {
     pub default: Option<Arc<Expr>>,
     /// Where `name` is written.
     pub at: At,
+    /// `mode: Mode as u2`: the bits an enum field of a packed class takes
+    /// (decision 121.1). Only a field of a packed class has one.
+    pub width: Option<Type>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

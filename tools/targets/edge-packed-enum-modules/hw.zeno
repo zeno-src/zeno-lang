@@ -1,0 +1,6 @@
+# The enum of another file, kept in a packed class (decisions chapter 121).
+enum Mode {
+    Off = 0
+    Slow = 1
+    Fast = 3
+}

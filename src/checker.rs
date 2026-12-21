@@ -1698,6 +1698,9 @@ struct ClassInfo {
     packed: Option<ast::Order>,
     layout: RefCell<Option<Rc<crate::packed::Layout>>>,
     statics: RefCell<HashMap<String, Rc<FunctionInfo>>>,
+    /// `mode: Mode as u2`: each field written with `as`, and the type
+    /// after it (decision 121.1).
+    widths: Vec<(String, ast::Type)>,
 }
 
 struct EnumInfo {
@@ -1719,6 +1722,10 @@ struct EnumInfo {
     /// `Ack = 6`: the number of each case, in order, when the enum has
     /// them (decision 35.1).
     numbers: Option<Vec<i64>>,
+    /// The names of its cases, in order, known before the cases are
+    /// worked out: what a packed class names when a number does not fit
+    /// its field (decision 121.2).
+    names: Vec<String>,
     /// For a copy of a generic enum, the generic and the types this copy
     /// was made for: `Maybe` and `[int]` (decision 58.1).
     origin: Option<(Rc<Generic>, Vec<Ty>)>,
@@ -5910,6 +5917,7 @@ impl Checker {
                         owned: Cell::new(carries && self.one_owner),
                         plain: Cell::new(false),
                         numbers,
+                        names: decl.variants.iter().map(|case| case.name.clone()).collect(),
                         origin: None,
                     });
                     self.declare(env, &decl.name, Ty::Enum(info.clone()), false, statement.span);
@@ -6136,14 +6144,18 @@ impl Checker {
             let number = match &default.kind {
                 // A float written out, for an `f32` or a `float` (120.6).
                 ExprKind::Int(_) | ExprKind::Float(_) => true,
+                // A case written out, for an enum field: `= Off`, or
+                // `= Mode.Off` (121.6). That it is a case of the field's
+                // enum is checked as any default is.
+                ExprKind::Name(_) | ExprKind::Field { .. } if field.width.is_some() => true,
                 ExprKind::Unary { op: ast::UnaryOp::Neg, operand } => matches!(operand.kind, ExprKind::Int(_) | ExprKind::Float(_)),
                 _ => false,
             };
             if !number {
                 self.error(
                     format!(
-                        "a field of a packed class has no default but a number written out, as in `{}: u4 = 0`. \
-                         Give `{}` its value where the object is made",
+                        "a field of a packed class has no default but a number written out, as in `{}: u4 = 0`, \
+                         or a case of an enum field's enum. Give `{}` its value where the object is made",
                         field.name, field.name
                     ),
                     default.span,
@@ -6215,11 +6227,35 @@ impl Checker {
         let mut bits: u64 = 0;
         let mut sound = true;
         let kinds = "a whole number of a size (`u1` to `u64`, `i8`, `i16`, `i32`), a `bool`, an `f32`, a `float`, a \
-                     `list[u8, N]` or another packed class";
+                     case of an enum with its bits said (`mode: Mode as u2`), a `list[u8, N]` or another packed class";
         for slot in &fields {
             let at = slot.at.unwrap_or(span);
             let name = &slot.name;
-            let part = match slot.ty.clone().looked_at() {
+            // `mode: Mode as u2` (decision 121.1).
+            let width = info.widths.iter().find(|(field, _)| field == name).map(|(_, ty)| ty.clone());
+            let ty = slot.ty.clone().looked_at();
+            if let Some(width) = &width {
+                if !matches!(ty, Ty::EnumValue(_) | Ty::Invalid) {
+                    let written = crate::printer::type_(width);
+                    self.error(
+                        format!(
+                            "`as {written}` gives an enum field its bits, and `{name}` is {ty}, whose bits its type says \
+                             already. Leave out `as {written}`"
+                        ),
+                        at,
+                    );
+                    sound = false;
+                    continue;
+                }
+            }
+            let part = match ty {
+                Ty::EnumValue(found) => match self.case_part(name, &found, width.as_ref(), at) {
+                    Some(part) => Some(part),
+                    None => {
+                        sound = false;
+                        None
+                    }
+                },
                 Ty::Sized(width) => Some(Part::Number { bits: width.bits, signed: width.signed, of: width.name.to_string() }),
                 Ty::U64 => Some(Part::Wide),
                 Ty::Bool => Some(Part::Bool),
@@ -6232,7 +6268,7 @@ impl Checker {
                     // A class inside is laid out first; a mistake in it is
                     // said once, at the class.
                     match self.layout_of(&inner, span, inside) {
-                        Some(layout) => Some(Part::Class(inner.name.clone(), layout.size())),
+                        Some(layout) => Some(Part::Class(inner.name.clone(), layout.size(), layout.fallible())),
                         None => {
                             sound = false;
                             None
@@ -6251,7 +6287,6 @@ impl Checker {
                         Ty::List(_) => format!("`{name}` is a list that can grow, and a packed class has a size known before the program runs. Write `list[u8, N]` with its length"),
                         Ty::Fixed(..) => format!("`{name}` is {other}, and the only list a packed class holds is one of bytes, `list[u8, N]`"),
                         Ty::Optional(_) => format!("`{name}` may be `none`, and no pattern of bits says `none`. Keep a `bool` that says whether it is there"),
-                        Ty::EnumValue(_) | Ty::Enum(_) => format!("`{name}` is an enum, which is not a field of a packed class in this version. Keep its number in a field of a size, as `{name}: u8`, and make the case from it"),
                         Ty::Instance(inner) => format!("`{name}` is a `{0}`, which is not a packed class, so its bytes are not promised. Write `packed class {0} low first` or `high first`", inner.name),
                         _ => format!("`{name}` is {other}, which a packed class cannot hold"),
                     };
@@ -6300,6 +6335,66 @@ impl Checker {
         let layout = Rc::new(Layout { name: info.name.clone(), order, fields: parts });
         *info.layout.borrow_mut() = Some(layout.clone());
         Some(layout)
+    }
+
+    /// An enum field of a packed class, `mode: Mode as u2` (decision
+    /// 121): its part, or `None` when it cannot be one (and that is said).
+    fn case_part(&mut self, name: &str, found: &Rc<EnumInfo>, width: Option<&ast::Type>, at: Span) -> Option<crate::packed::Part> {
+        let enum_name = &found.name;
+        let Some(numbers) = &found.numbers else {
+            self.error(
+                format!(
+                    "`{name}` is a `{enum_name}`, whose cases have no numbers, so it has no bits to keep. Give each case \
+                     the number the frame gives it, as `Off = 0`, and say the field's bits, as `{name}: {enum_name} as u8`"
+                ),
+                at,
+            );
+            return None;
+        };
+        let Some(width) = width else {
+            let largest = numbers.iter().map(|n| n.unsigned_abs()).max().unwrap_or(0);
+            let fits = (64 - largest.leading_zeros()).max(1);
+            self.error(
+                format!(
+                    "`{name}` is a `{enum_name}`, and a packed class keeps a case as its number in the bits the field \
+                     says. Say how many, as the frame does: `{name}: {enum_name} as u8`, or `as u{fits}`, the fewest its \
+                     numbers fit in"
+                ),
+                at,
+            );
+            return None;
+        };
+        let written = crate::printer::type_(width);
+        let size = match width {
+            ast::Type::Named { name, args, .. } if args.is_empty() => crate::ints::width(name).filter(|size| size.bits <= 32),
+            _ => None,
+        };
+        let Some(size) = size else {
+            self.error(
+                format!(
+                    "`as {written}` is not a size an enum field can take. Write a whole type of a size, `u1` to `u32`, \
+                     `i8`, `i16` or `i32`: a case's number is an int written in the program, and 32 bits hold any a \
+                     frame gives"
+                ),
+                at,
+            );
+            return None;
+        };
+        for (case, number) in found.names.iter().zip(numbers.iter()) {
+            if !size.holds(*number) {
+                self.error(
+                    format!(
+                        "`{case}` of `{enum_name}` is {number}, which does not fit in `{name}`'s {written} ({} to {}). Give \
+                         `{name}` more bits, or the case another number",
+                        size.min(),
+                        size.max()
+                    ),
+                    at,
+                );
+                return None;
+            }
+        }
+        Some(crate::packed::Part::Case { bits: size.bits, signed: size.signed, of: size.name.to_string(), name: enum_name.clone() })
     }
 
     fn fill_class(&mut self, decl: &ast::Class, info: &Rc<ClassInfo>, env: &Env, span: Span) {
@@ -18293,6 +18388,7 @@ impl Checker {
             owned: Cell::new(carries && self.one_owner),
             plain: Cell::new(false),
             numbers: None,
+            names: decl.variants.iter().map(|case| case.name.clone()).collect(),
             origin: (!alone).then(|| (generic.clone(), types)),
         });
         // Noted before its cases are worked out: an enum may mention
@@ -20821,6 +20917,7 @@ fn class_info(
         packed: decl.packed,
         layout: RefCell::new(None),
         statics: RefCell::new(HashMap::new()),
+        widths: decl.fields.iter().filter_map(|field| Some((field.name.clone(), field.width.clone()?))).collect(),
     })
 }
 
@@ -21466,6 +21563,36 @@ try {
         assert_eq!(error("let n: u16 = 3\nprint(f32.from_bits(n))\n"), "`f32.from_bits` takes the 32 bits as a u32, but this is u16. Say that it is 32 bits, as in `f32.from_bits(u32(n))`");
         // A name the program gives a number written out is that number (108.2).
         ok("let half = 0.5\nlet bits = 0x3f000000\nprint(f32.bits(half), f32.from_bits(bits))\n");
+    }
+
+    /// An enum as a field of a packed class, its bits said with `as`
+    /// (decisions 121.1 to 121.7): what is taken, and each refusal.
+    #[test]
+    fn an_enum_is_a_field_of_a_packed_class() {
+        let start = "enum Mode {\n    Off = 0\n    Slow = 1\n    Fast = 3\n}\nenum Plain {\n    X\n    Y\n}\nenum Level {\n    Cold = -40\n    Hot = 85\n}\n";
+        ok(&format!(
+            "{start}packed class A low first {{\n    on: bool\n    m: Mode as u2 = Off\n    s: u5 = 0\n}}\n\
+             packed class B high first {{\n    level: Level as i8\n    a: A\n    m: Mode as u8 = Mode.Fast\n}}\n\
+             let a = A(on = true)\nlet n: u8 = a.number()\nlet back: A or none = A.from_number(n)\n\
+             let b: B or none = B.from_bytes([0xd8, 1, 3])\nprint(back, b, B.size)\n"
+        ));
+        for (class, said) in [
+            ("packed class A low first {\n    n: u8 as u2\n}", "`as u2` gives an enum field its bits, and `n` is u8, whose bits its type says already. Leave out `as u2`"),
+            ("packed class A low first {\n    m: Mode\n    s: u6\n}", "`m` is a `Mode`, and a packed class keeps a case as its number in the bits the field says. Say how many, as the frame does: `m: Mode as u8`, or `as u2`, the fewest its numbers fit in"),
+            ("packed class A low first {\n    m: Plain as u8\n}", "`m` is a `Plain`, whose cases have no numbers, so it has no bits to keep. Give each case the number the frame gives it, as `Off = 0`, and say the field's bits, as `m: Plain as u8`"),
+            ("packed class A low first {\n    m: Mode as u1\n    s: u7\n}", "`Fast` of `Mode` is 3, which does not fit in `m`'s u1 (0 to 1). Give `m` more bits, or the case another number"),
+            ("packed class A low first {\n    m: Level as u8\n}", "`Cold` of `Level` is -40, which does not fit in `m`'s u8 (0 to 255). Give `m` more bits, or the case another number"),
+            ("packed class A low first {\n    m: Mode as u64\n}", "`as u64` is not a size an enum field can take. Write a whole type of a size, `u1` to `u32`, `i8`, `i16` or `i32`: a case's number is an int written in the program, and 32 bits hold any a frame gives"),
+            ("packed class A low first {\n    m: Mode as int\n}", "`as int` is not a size an enum field can take. Write a whole type of a size, `u1` to `u32`, `i8`, `i16` or `i32`: a case's number is an int written in the program, and 32 bits hold any a frame gives"),
+            ("packed class A low first {\n    m: Mode as u8 = 3\n}", "`m` should be Mode, but this is int"),
+        ] {
+            assert_eq!(error(&format!("{start}{class}\n")), said, "{class}");
+        }
+        // `from_number` of a class with a case is `X or none`.
+        assert_eq!(
+            error(&format!("{start}packed class A low first {{\n    m: Mode as u8\n}}\nlet a: A = A.from_number(1)\n")),
+            "`a` should be A, but this is A or none. Check it with `is not none` first"
+        );
     }
 
     #[test]

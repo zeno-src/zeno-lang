@@ -352,8 +352,8 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
     };
     let class_name = format!("{}..task", function.name);
     let mut class_fields: Vec<Field> =
-        fields.iter().map(|(name, ty, _)| Field { name: name.clone(), ty: Some(ty.clone()), default: None, at: At::default() }).collect();
-    class_fields.push(Field { name: at.clone(), ty: Some(named("int", span)), default: None, at: At::default() });
+        fields.iter().map(|(name, ty, _)| Field { name: name.clone(), ty: Some(ty.clone()), default: None, at: At::default(), width: None }).collect();
+    class_fields.push(Field { name: at.clone(), ty: Some(named("int", span)), default: None, at: At::default(), width: None });
     let class = Class {
         name: class_name.clone(),
         type_params: Vec::new(),
