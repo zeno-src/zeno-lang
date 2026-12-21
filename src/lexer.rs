@@ -1547,4 +1547,104 @@ mod tests {
             }
         }
     }
+
+    /// The value of the one text in `source`, a `"""` text.
+    fn long(source: &str) -> String {
+        match &kinds(source)[3] {
+            Str { value, lines: true, .. } => value.clone(),
+            other => panic!("not a text over lines: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_text_between_three_quotes_is_its_lines_without_the_margin() {
+        // 119.1: the margin is the closing line's; one `\n` between lines.
+        assert_eq!(long("let t = \"\"\"\n    one\n      two\n\n    three\n    \"\"\"\n"), "one\n  two\n\nthree");
+        // No margin, and the closing line going on.
+        assert_eq!(long("let t = \"\"\"\nleft\n\"\"\".upper()\n"), "left");
+        assert_eq!(kinds("let t = \"\"\"\nleft\n\"\"\".upper()\n")[4], Dot);
+        // Nothing between is the empty text; a blank line before the end
+        // is a line end after the last line.
+        assert_eq!(long("let t = \"\"\"\n    \"\"\"\n"), "");
+        assert_eq!(long("let t = \"\"\"\n    a\n\n    \"\"\"\n"), "a\n");
+        // Spaces and tabs at a line's end are not text, and taken off
+        // before an escape is read; a blank line is an empty line.
+        assert_eq!(long("let t = \"\"\"\n    a  \t\n     \n    b\\x20\\t  \n    \"\"\"\n"), "a\n\nb \t");
+        // Every escape of a text is read; `"` and `""` stand for
+        // themselves, and three are written with a backslash.
+        assert_eq!(long("let t = \"\"\"\n    \\n\\t\\\"\\x41\\u{E9} \"a\" \"\" \\\"\"\"\n    \"\"\"\n"), "\n\t\"A\u{e9} \"a\" \"\" \"\"\"");
+        // `#`, `{` and `}` are characters of a text that is not an f-string.
+        assert_eq!(long("let t = \"\"\"\n    # {x} }\n    \"\"\"\n"), "# {x} }");
+        // A `\` at a line's end joins the next line to it, spaces after
+        // it aside; `\\` there is a backslash, and the line ends.
+        assert_eq!(long("let t = \"\"\"\n    one \\   \n    two\n    \"\"\"\n"), "one two");
+        assert_eq!(long("let t = \"\"\"\n    one \\\\\n    two\n    \"\"\"\n"), "one \\\ntwo");
+        // A tab as the margin, compared character for character.
+        assert_eq!(long("let t = \"\"\"\n\tone\n\t  two\n\t\"\"\"\n"), "one\n  two");
+        // A lone carriage return is a character; one before a line end
+        // is part of the line end, so a CRLF file gives the same text.
+        assert_eq!(long("let t = \"\"\"\n    a\rb\n    \"\"\"\n"), "a\rb");
+        let lf = "let t = \"\"\"\n    one \\\n    two\n      three\n\n    \"\"\"\nprint(t)\n";
+        assert_eq!(long(&lf.replace('\n', "\r\n")), long(lf));
+        assert_eq!(long(lf), "one two\n  three\n");
+        // Three single quotes are what they were: texts in a row.
+        assert!(matches!(kinds("let x = '''a'''\n")[3], Str { lines: false, .. }));
+    }
+
+    #[test]
+    fn what_a_text_between_three_quotes_refuses_is_told_at_its_place() {
+        let at = |source: &str| errors(source).into_iter().next().expect("an error");
+        assert_eq!(
+            at("let t = \"\"\" # note\n    a\n    \"\"\"\n"),
+            ("the text begins on the next line: nothing may follow `\"\"\"` on its line, not even a comment".to_string(), 1, 13)
+        );
+        assert_eq!(
+            at("let t = \"\"\"\n    a\n  b\n    \"\"\"\n"),
+            ("this line begins left of the closing `\"\"\"`: every line of the text begins with the spaces before it".to_string(), 3, 3)
+        );
+        assert!(at("let t = \"\"\"\n\ta\n    \"\"\"\n").0.starts_with("this line has a tab where the closing `\"\"\"` has a space"));
+        assert!(at("let t = \"\"\"\n    a\n\t\"\"\"\n").0.starts_with("this line has a space where the closing `\"\"\"` has a tab"));
+        assert_eq!(
+            at("let t = \"\"\"\n    a \\\n    \"\"\"\n"),
+            ("a `\\` at the end of the last line joins it to nothing: the text ends on this line, so take the `\\` away".to_string(), 2, 7)
+        );
+        assert_eq!(
+            at("let t = \"\"\"\n    a\"\"\"b\n    \"\"\"\n"),
+            ("three quotes in a row inside a text are written `\\\"\"\"`: the text ends on a line of its own".to_string(), 2, 6)
+        );
+        assert_eq!(
+            at("let t = \"\"\"\n    a\n"),
+            ("this text has no closing line: it ends at a line that holds only spaces and `\"\"\"`, as far in as its lines".to_string(), 1, 9)
+        );
+        // An escape that is not one is told where it is, on its line.
+        let (_, line, col) = at("let t = \"\"\"\n    a\n    b \\q\n    \"\"\"\n");
+        assert_eq!((line, col), (3, 7));
+        // A brace of an `f"""` closes on its line.
+        assert!(at("let t = f\"\"\"\n    {1 +\n    2}\n    \"\"\"\n").0.starts_with("a `{` of an `f\"\"\"` closes on the line it opens on"));
+    }
+
+    #[test]
+    fn an_f_string_over_lines_keeps_where_each_brace_stands() {
+        // 119.2, 119.4, 119.11: a `"` inside the braces opens a text of
+        // the expression, kept as written, read once by it; `{{` and `}}`
+        // are braces of the text.
+        let tokens = lex("let t = f\"\"\"\n    {a} {{b}}\n      {d[\"k\\n\"]:>4}\n    \"\"\"\n").unwrap();
+        let Str { value, formatted: true, lines: true, braces } = &tokens[3].kind else { panic!("{:?}", tokens[3]) };
+        assert_eq!(value, "{a} {{b}}\n  {d[\"k\\n\"]:>4}");
+        assert_eq!(braces, &[Span { line: 2, col: 5 }, Span { line: 3, col: 7 }]);
+        // A one-line f-string has none, as before.
+        assert!(matches!(&kinds("let t = f\"{a}\"\n")[3], Str { braces, .. } if braces.is_empty()));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_program_refuses_a_text_over_lines() {
+        // 119.1: `zeno.board`, `zeno.package`, the lock and the index.
+        let refused = lex_words("flags \"\"\"\n    -O2\n    \"\"\"\n", 0).unwrap_err();
+        assert!(refused[0].message.starts_with("a text in this file is a word on its line"), "{}", refused[0].message);
+        assert_eq!(
+            lex_words("flags \"\"\"-O2\"\"\"\n", 0).unwrap_err()[0].message,
+            "the text begins on the next line: nothing may follow `\"\"\"` on its line, not even a comment"
+        );
+        assert!(lex_words("flags \"-O2\"\n", 0).is_ok());
+    }
 }

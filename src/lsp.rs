@@ -1861,4 +1861,33 @@ print(f\"{x} and {p.x}\")
             assert_ne!(made, Ok(true), "{text}");
         }
     }
+
+    #[test]
+    fn a_name_inside_an_f_string_over_lines_is_renamed_where_it_stands() {
+        // 119.6: a name in the braces of an `f"""`, on its third line, is
+        // found and renamed there, and the text keeps its lines.
+        let mut server = Server::default();
+        open(&mut server, "main.zeno", "let total = 3\nlet page = f\"\"\"\n    first\n    {total} and {total + 1}\n    \"\"\"\nprint(page, total)\n");
+        let before = printed(&server);
+        let uses = uses_of(&mut server, "main.zeno", 0, "total");
+        assert_eq!(uses, [("main.zeno".to_string(), 0, 4), ("main.zeno".to_string(), 3, 5), ("main.zeno".to_string(), 3, 17), ("main.zeno".to_string(), 5, 12)]);
+        let texts = rename(&mut server, "main.zeno", 3, "total", "sum").unwrap();
+        assert_eq!(texts["main.zeno"], "let sum = 3\nlet page = f\"\"\"\n    first\n    {sum} and {sum + 1}\n    \"\"\"\nprint(page, sum)\n");
+        assert_eq!(printed(&server), before);
+    }
+
+    #[test]
+    fn what_can_stand_after_a_text_over_lines_is_offered() {
+        // 119.6: the lines after the cursor are read as they are, and a
+        // text between `"""` above or below the cursor is one token.
+        let mut server = Server::default();
+        let class = "class Point {\n    x: int\n}\nlet p = Point(x = 1)\n";
+        let text = "let page = \"\"\"\n    one\n    two\n    \"\"\"\n";
+        assert_eq!(names(&complete(&mut server, "main.zeno", &format!("{class}{text}print(p.|\n{text}"))), ["x"]);
+        assert_eq!(names(&complete(&mut server, "main.zeno", &format!("{class}{text}let q = \"\"\"\n    {{\n    \"\"\"\nprint(p.|\n"))), ["x"]);
+        // Inside the text there is no Zeno to offer anything for, and
+        // the server still answers.
+        let inside = complete(&mut server, "main.zeno", &format!("{class}let page = \"\"\"\n    one p.|\n    \"\"\"\n"));
+        assert!(!names(&inside).contains(&"x"), "{inside:?}");
+    }
 }

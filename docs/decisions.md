@@ -30627,3 +30627,245 @@ refuses, and as one that says nothing.
 - `f32` and `u64` in what is recorded of a name with no type (118.4).
 - A generic function's parameter named like its type parameter is said
   twice: as a name (118.12) and as "cannot tell what `T` is".
+
+## 119. A text over several lines
+
+Part AV, planned in `plan-lines.md` (2026-12-20), version 0.58.0. A
+trial program, a bench supply's serial console (`help`, `status`,
+`set v 5`, `json`), showed two things on 0.56. Its help page, its status
+and its JSON answer could not be written as they look: a text ended on
+its line, so each was one long line of `\n`, or a chain of `"..\n" +`,
+with every quote of the JSON written `\"`. And the chain cost the board
+its text room: a build with no collector stopped at `help` with "a
+statement built more text than there is room for: the room is 1024
+bytes", for a page of 242 bytes. Nine texts joined with `+` took 1,233
+bytes of text room, and one text on one line took 4. A text the
+compiler could read whole was put together by the board, every time the
+line ran.
+
+One sentence: **a text that takes several lines is written as it looks,
+and is one text in the built program.**
+
+### 119.1 A text between `"""`
+
+```zeno
+let help = """
+    Commands
+      help            this page
+      set v <volts>   0.00 to 30.00
+
+    A line ends with Enter. "quit" leaves.
+    """
+```
+
+- It opens with `"""`, and its line ends there; anything after it, a
+  comment too, is refused: "the text begins on the next line".
+- A line that holds only spaces and `"""` closes it, and the statement
+  goes on after it on that line (`)`, `.upper()`, `,`, `+`). The spaces
+  before the closing `"""` are **the margin**: they are taken off every
+  line. A line that is not blank and does not begin with the margin,
+  character for character, is refused at that line: "this line begins
+  left of the closing `"""`", or, where a tab stands against a space,
+  "this line has a tab where the closing `"""` has a space".
+- The text is the lines between, with one `\n` between two lines,
+  whatever the file's own line ends are: a file with CRLF gives the same
+  text. No line end follows the last line; a text that ends with one has
+  an empty line before the closing `"""`. Nothing between the two is the
+  empty text.
+- Spaces and tabs at the end of a line are not text; a blank line is an
+  empty line. A space wanted there is written `\x20` or `\t`.
+- Every escape of a text on one line is read. `"` and `""` stand for
+  themselves; three in a row inside a line are refused: "three quotes in
+  a row inside a text are written `\"""`".
+- A `\` at the end of a line, spaces after it aside, joins the next
+  line to this one: no line end there. On the last line it joins
+  nothing, and is refused. `\\` before the line end is a backslash, and
+  the line ends.
+- A lone `\r` is a character, as in any text; `\r` before a line end is
+  part of the line end.
+- It is a text like any other: the same token, so a `const`, a default,
+  an argument, a field's default, a `case`, an item of a list, a sum
+  take it. Where a text NAMES something, it is refused: a test's name
+  ("the name of a test is written on one line, between `"`"), the file
+  of a table. The files that are not programs (`zeno.board`,
+  `zeno.package`, the lock file, the registry's index) refuse it too.
+- "No closing line" is told where the text opens.
+
+Why Swift's shape, and not Python's or Java's: the margin is the closing
+line's, so the text sits indented in its block and `zeno format` can move
+it with the block (119.7); Python keeps the indentation in the text, so
+a text inside a function is written against the left edge. Java's
+margin is the least indentation of the lines and the closing one, which
+is one more rule to know; here the closing `"""` stands alone, always,
+and says where the margin is.
+
+Why spaces at a line's end are not text (Java's rule): `zeno format`
+and every editor take them away; a text that hangs on what cannot be
+seen is a trap.
+
+No flag and no new word: `"""` was refused everywhere before ("expected
+the end of the line, found a string", in each of the 31 places tried),
+so no program changes meaning. `'''` is not a text over lines; it stays
+what it was, and a test says so.
+
+The token is the text's token with a mark (`Str { lines, .. }`), not a
+new kind, so every place that takes a text takes this one, with no arm
+to forget, and only the places that name something look at the mark.
+
+### 119.2 `f"""`
+
+An `f"""` is the same with braces. The braces follow chapter 118's
+rules, with two differences:
+
+- Inside the braces a text is written with `"`: a `"` no longer ends
+  anything there, so `{names["a"]}` is taken.
+- A brace closes on the line it opens on: "a `{` of an `f"""` closes
+  on the line it opens on". No `"""` inside braces, no expression over
+  two lines; a long one is given a name with `let` before the text.
+
+`{{` and `}}` are braces of the text, as in an f-string; in a `"""`
+that is not an f-string `{` and `}` are characters.
+
+### 119.3 An `inline` block
+
+An `inline` block is not read as Zeno, so a `"""` of Python, or a
+template of JavaScript over lines, inside one is untouched; and a
+`"""` text that holds the line `x = inline c {` is a text, since the
+text is read first. Neither needed a change.
+
+### 119.4 Where each brace stands
+
+An f-string on one line names its own place in every message about what
+is inside its braces (104.7). For an `f"""` that would always be the
+opening line. So the lexer records, for each `{` of an expression in an
+`f"""`, its line and column in the file, and the parser gives that
+brace's place to the tokens inside it. Every message about them, when
+checked and when the program runs, in every engine, names that line and
+that brace's column: a name not known, a format the table refuses, a
+type that does not fit, an index out of range on the fourth line. An
+f-string on one line is as before: no old message moves.
+
+### 119.5 Texts known before the program runs are one text
+
+Where both sides of a `+` are texts the checker knows before the program
+runs, the program holds the one text. Known: a written text, a `"""`
+text, a `const` that is a text (of this file, of a module of the program,
+typed with an alias of `str`), and a `+` of such. And where an f-string
+stands beside an f-string or such a text, they are one f-string, its
+parts in their order.
+
+A chain of `+` on texts is flattened, and each run of neighbours that
+are known is joined: `g() + "a" + "b"` is `g() + "ab"`. Nothing joins
+across a piece that runs, so each piece that runs runs once, and in its
+order, and a raise between pieces stops the line where it did. Left as
+written: a value chosen by `if`, a call (`str(3)`, `"ab".upper()`), a
+`var`, a `let`, a parameter, an index, a value of `any` or `str or none`,
+a text that comes through a type parameter, `*`.
+
+The checker notes each `+` that changes, by the file, line and column of
+its two sides, and `Program::with_joins` writes it before the second
+check, as AT's patterns are written (117): every engine and target runs
+the joined tree, and the texts the checker reads as values (the
+declarations of `c.library`) are read after it. A `+` made of joined
+pieces is known by the places of the last piece of each run, so that
+meeting one again finds the same chain, and changes nothing.
+
+**A bound.** A join is made only while the joined text is at most 65,535
+bytes; a longer one is left to the running program, which makes the same
+text. Without one, `const b = a + a`, thirty times over, would have the
+compiler write a gigabyte. A `const` whose text passes the bound is not
+known.
+
+No flag (as 106 and 113): no program prints otherwise; what changes is
+the text room a program takes (`memory.text_most()`) and its size, and
+a program that stopped with "more text than there is room for" may now
+run. The trial's table becomes 4 / 4 / 4 / 192 / 192.
+
+### 119.6 The tools
+
+- `zeno repl`: an entry with a `"""` open stays open until its closing
+  line, as an `inline` block does.
+- The language server reads the lines around the cursor as before; a
+  text over lines above or below the cursor is one token, and inside one
+  there is nothing to offer. Rename and find uses count the lines of an
+  `f"""`, so a name in its braces on the third line is found there.
+- `editors/vim` and `editors/vscode` colour a `"""` text before the one-
+  line ones; the playground, the book's listings (`zeno-book.sty`) and
+  its HTML (`book/tools/zeno.xml`) do too. The site's colouring
+  (zeno-lang.org, `assets/main.js`) takes the playground's pattern when
+  the site is next built.
+
+### 119.7 `zeno format`
+
+`zeno format` never changes the value of a text. It treats a `"""` text
+as it treats an `inline` block: its lines move with the line that opens
+it, by the same number of columns, never past the first column of the
+margin; nothing after the margin changes but spaces at a line's end,
+which are not text; what follows the closing `"""` goes on after it.
+Formatting twice is formatting once. The formatter's own check compares
+the tokens without where the braces of an `f"""` stand, which moves with
+the text.
+
+### 119.8 The `\` at a line's end
+
+Spaces at the end are taken off before escapes are read, so `\x20` and
+`\t` written there are kept, and `abc\   ` still joins. Escapes are read
+left to right, so `\\` before the line end is one backslash, and the
+line ends. On the last line a `\` would join the text to its closing
+line: refused (Swift does too).
+
+### 119.9 Long texts in C and Java
+
+A text on one line had two old limits, which AV makes easy to meet: a C
+build wrote a text over 4,095 bytes as a literal, which C99 does not ask
+a compiler to take (`tools/plain.py`'s strict flags refuse it); and
+javac refuses a constant text of 65,535 bytes of Java's own UTF-8 or
+more ("constant string too long": tried; the class file has room for
+65,535, and javac stops one short).
+
+- A C build writes a text over 4,095 bytes as a `static const char[]`
+  of its bytes, ending in a zero. Shorter ones are as before, so no old
+  program's C moves.
+- The Java target writes a text over 65,534 bytes as a field of the
+  program, made once when it starts from pieces of at most 65,534 bytes
+  each (`String.join`). Kotlin, on the same machine, is left as it is:
+  its compiler is not on the computers this part was tried on.
+
+Tests at each limit and one above, with the strict flags and with
+javac; the long text is made by the test.
+
+### 119.10 The converters
+
+`zeno convert` writes `"""` (or `f"""`) where the source had a text over
+several lines (Python's `"""`, a JavaScript template over lines, Java's
+text block, C's texts side by side each ending in `\n`), and the text can
+be written so: it holds a line end, no `\r`, and no line of it ends in a
+space. Else it writes the one line, as before. Java's text blocks were
+kept as Java until now; they are read by Java's rules (the indentation
+the lines and the closing line share taken off, spaces at the ends taken
+off, then the escapes, `\s` and the `\` at a line's end). The margin is
+one step in from the line where the text opens.
+
+### 119.11 A text inside the braces of an `f"""` is read once
+
+In an `f"""`, a text inside the braces is read once, by the expression,
+and nothing of 118.8's is refused there: `{"a\\nb"}` is a backslash and
+an `n`. The refusal of 0.57 protects what 0.56 read otherwise in an
+f-string on one line; no program of 0.56 holds an `f"""`, so there is
+nothing to protect, and the rule is the plain one.
+
+### 119.12 examples/supply_console
+
+The trial, written as it looks: the help page, the status and the JSON
+as `"""` texts, the status and the JSON `f"""`. On a computer it reads
+what is typed; on the lm3s board it reads UART1's lines, and
+`tools/board.py` holds what it prints with the default text room. Its
+tests run with `zeno test`, and with `--build --no-collector` in the
+default text room, which the chain of 0.56 could not.
+
+### 119.13 Rows kept
+
+- `print` with no line end on the computer (a port has `write`).
+- A text from a file at build time (98.7); raw texts (`r"..."`); a text
+  that repeats (`"-" * 20`).
+- Kotlin's own limit on a constant text, which was not tried (119.9).

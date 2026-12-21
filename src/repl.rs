@@ -1013,6 +1013,10 @@ print(\"still\")
         assert!(complete("let s = \"{\"\n"));
         assert!(!complete("let lib = inline c {\n    int f(void) { return 1; }\n"));
         assert!(complete("let lib = inline c {\n    int f(void) { return 1; }\n}\n"));
+        // A text between `"""` is open until its closing line (119.6).
+        assert!(!complete("let page = \"\"\"\n    one\n"));
+        assert!(!complete("let page = f\"\"\"\n"));
+        assert!(complete("let page = \"\"\"\n    one\n    \"\"\"\n"));
         // A mistake is whole: it is shown at once.
         assert!(complete("let s = \"open\n"));
         assert!(complete(")\n"));

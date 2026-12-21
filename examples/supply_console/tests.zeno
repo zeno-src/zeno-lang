@@ -1,0 +1,33 @@
+# The console's answers, on a computer.
+#
+#     zeno test .
+#     zeno test --build --no-collector .
+import psu
+
+test "the help page is nine lines as written" {
+    let page = psu.answer(psu.Supply(), "help")
+    assert len(page.split("\n")) == 9
+    assert page.starts_with("Commands\n  help            this page\n")
+    assert page.ends_with("\n\nA line ends with Enter. \"quit\" leaves.")
+}
+
+test "the status follows what is set" {
+    let supply = psu.Supply()
+    assert psu.answer(supply, "set v 5") == "ok"
+    assert psu.answer(supply, "set i 0.25") == "ok"
+    assert psu.answer(supply, "on") == "ok"
+    assert psu.answer(supply, "status") == "PSU-3005\n  output         ON\n  voltage      5.00 V\n  current     0.250 A\n  limit       3.000 A\n  power         1.2 W"
+}
+
+test "the JSON is JSON" {
+    let supply = psu.Supply()
+    assert psu.answer(supply, "json") == "{\n  \"name\": \"PSU-3005\",\n  \"on\": false,\n  \"volts\": 12.00,\n  \"amps\": 1.500\n}"
+}
+
+test "a mistake is told in one line" {
+    let supply = psu.Supply()
+    assert psu.answer(supply, "set x 1") == "error: set v takes 0.00 to 30.00 volts, set i 0.000 to 5.000 amps"
+    assert psu.answer(supply, "set v 31") == "error: set v takes 0.00 to 30.00 volts, set i 0.000 to 5.000 amps"
+    assert psu.answer(supply, "set v abc") == "error: `abc` is not a number"
+    assert psu.answer(supply, "blink") == "error: no command `blink`. Try `help`"
+}

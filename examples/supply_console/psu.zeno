@@ -1,0 +1,87 @@
+# A bench supply's console: what a person types, what the supply
+# answers. Each answer is written as it looks, between `"""`, and is one
+# text in the program that is built (decisions chapter 119).
+
+class Supply {
+    volts: float = 12.0
+    amps: float = 1.5
+    limit: float = 3.0
+    on: bool = false
+    name: str = "PSU-3005"
+}
+
+# The help page, nine lines.
+const HELP = """
+    Commands
+      help            this page
+      status          what the supply is doing
+      set v <volts>   0.00 to 30.00
+      set i <amps>    0.000 to 5.000
+      on | off        the output
+      json            the status for a program
+
+    A line ends with Enter. "quit" leaves.
+    """
+
+function status(s: Supply) -> str {
+    let state = if s.on { "ON" } else { "off" }
+    return f"""
+        {s.name}
+          output   {state:>8}
+          voltage  {s.volts:>8.2f} V
+          current  {s.amps:>8.3f} A
+          limit    {s.limit:>8.3f} A
+          power    {s.volts * s.amps:>8.1f} W
+        """
+}
+
+# The status for a program: JSON, its braces written `{{` and `}}`.
+function as_json(s: Supply) -> str {
+    return f"""
+        {{
+          "name": "{s.name}",
+          "on": {s.on},
+          "volts": {s.volts:.2f},
+          "amps": {s.amps:.3f}
+        }}
+        """
+}
+
+function answer(s: Supply, line: str) -> str {
+    let words = line.strip().split(" ")
+    match words[0] {
+        case "help" { return HELP }
+        case "status" { return status(s) }
+        case "json" { return as_json(s) }
+        case "on" {
+            s.on = true
+            return "ok"
+        }
+        case "off" {
+            s.on = false
+            return "ok"
+        }
+        case "set" {
+            if len(words) != 3 {
+                return "error: write `set v 5.0` or `set i 1.2`"
+            }
+            let value = float.read(words[2])
+            if value is none {
+                return f"error: `{words[2]}` is not a number"
+            }
+            if words[1] == "v" and value >= 0.0 and value <= 30.0 {
+                s.volts = value
+                return "ok"
+            }
+            if words[1] == "i" and value >= 0.0 and value <= 5.0 {
+                s.amps = value
+                return "ok"
+            }
+            return "error: " + """
+                set v takes 0.00 to 30.00 volts, \
+                set i 0.000 to 5.000 amps
+                """
+        }
+        case _ { return f"error: no command `{words[0]}`. Try `help`" }
+    }
+}

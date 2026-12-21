@@ -1,0 +1,36 @@
+# The console of a bench supply on a line of text: UART1 on the board,
+# what is typed on a computer. Its help page, its status and its JSON
+# are texts over several lines (docs/long-text.md).
+#
+#     zeno run main.zeno
+#     zeno build --board ../../boards/lm3s6965evb main.zeno
+#     python3 tools/board.py --only examples/supply_console
+import psu
+from board import serial
+
+let port = serial(1, 115200 baud)
+let supply = psu.Supply()
+print("ready")
+
+var line: list[u8] = []
+var going = true
+while going {
+    let byte = port.read_byte()
+    if byte is none {
+        going = false
+    } else if byte == 0x0D {
+    } else if byte != 0x0A {
+        line.append(byte)
+    } else {
+        let said = str.from_bytes(line)
+        line.clear()
+        if said is none {
+            print("error: not text")
+        } else if said == "quit" {
+            going = false
+        } else {
+            print(psu.answer(supply, said))
+        }
+    }
+}
+print("done")

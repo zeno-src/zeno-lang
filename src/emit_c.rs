@@ -21233,6 +21233,18 @@ if volume is not none {
     }
 
     #[test]
+    fn a_text_over_lines_does_what_the_interpreter_does() {
+        // Decision 119: every program of tests/lines (texts between
+        // `"""` in each place a text goes, `f"""`, texts joined before
+        // the program runs, with what runs kept in its order), in C and
+        // LLVM, `--firmware` and with no collector.
+        for (name, source) in programs_of("lines") {
+            same_as_interpreter(&format!("lines-{name}"), &source);
+            no_collector_as_interpreter(&format!("lines-{name}"), &source);
+        }
+    }
+
+    #[test]
     fn a_name_in_a_case_means_what_it_names_in_every_build() {
         // Decision 117: every program of tests/case (a `const` in each
         // place a `match` stands, ranges, a task function, cases of

@@ -2910,6 +2910,85 @@ def menu_check(scratch):
     return None
 
 
+SUPPLY_CONSOLE = targets.REPO / "examples" / "supply_console"
+
+# What examples/supply_console is sent once it says `ready`, and all it
+# prints but its blank lines (decision 119): the help page, the status
+# and the JSON are texts over several lines, each one text in the built
+# program, so the default text room holds them.
+SUPPLY_CONSOLE_SENT = b"help\nset v 5\nset i 0.25\non\nstatus\njson\nset x 1\nblink\nquit\n"
+SUPPLY_CONSOLE_SAID = [
+    "ready",
+    "Commands", "  help            this page", "  status          what the supply is doing",
+    "  set v <volts>   0.00 to 30.00", "  set i <amps>    0.000 to 5.000", "  on | off        the output",
+    "  json            the status for a program", "A line ends with Enter. \"quit\" leaves.",
+    "ok", "ok", "ok",
+    "PSU-3005", "  output         ON", "  voltage      5.00 V", "  current     0.250 A", "  limit       3.000 A",
+    "  power         1.2 W",
+    "{", '  "name": "PSU-3005",', '  "on": true,', '  "volts": 5.00,', '  "amps": 0.250', "}",
+    "error: set v takes 0.00 to 30.00 volts, set i 0.000 to 5.000 amps",
+    "error: no command `blink`. Try `help`",
+    "done",
+]
+
+
+def supply_console_check(scratch):
+    """examples/supply_console on lm3s6965evb, built with the default
+    text room: None, or what is wrong. It is sent its lines on UART1 once
+    it says `ready`, and what it prints is what `zeno run` prints."""
+    program = targets.Program("examples/supply_console", SUPPLY_CONSOLE, "main.zeno")
+    binary, said = built(program, scratch / "supply_console", ["--board", str(BOARDS / "lm3s6965evb")])
+    if binary is None:
+        return "`zeno build --board` refused it:\n" + said
+    path = scratch / "supply_console.sock"
+    if path.exists():
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(1)
+    talk = []
+    taker = threading.Thread(target=lambda: talk.append(server.accept()[0]), daemon=True)
+    taker.start()
+    said_file = open(scratch / "qemu-said.txt", "wb")
+    qemu = subprocess.Popen(["qemu-system-arm", "-M", "lm3s6965evb", "-display", "none", "-monitor", "none", "-semihosting",
+                             "-kernel", str(binary), "-serial", "stdio", "-serial", f"unix:{path}"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said_file)
+    got, printed, rest = [], "", b""
+    try:
+        os.set_blocking(qemu.stdout.fileno(), False)
+        start = time.time()
+        while "done" not in got:
+            ended = qemu.poll() is not None
+            if time.time() - start > LONGEST_ON_BOARD:
+                return f"the program did not print `done` in {LONGEST_ON_BOARD} s; it printed:\n" + printed
+            more = qemu.stdout.read()
+            if not more:
+                if ended:
+                    return f"the program did not print `done` before QEMU ended with {qemu.returncode}; it printed:\n" + printed
+                time.sleep(0.01)
+                continue
+            rest += more
+            printed += more.decode(errors="replace").replace("\r", "")
+            while b"\n" in rest:
+                line, rest = rest.split(b"\n", 1)
+                line = line.decode(errors="replace").replace("\r", "")
+                if not line:
+                    continue
+                got.append(line)
+                if line == "ready":
+                    while not talk and time.time() - start < LONGEST_ON_BOARD:
+                        time.sleep(0.01)
+                    talk[0].sendall(SUPPLY_CONSOLE_SENT)
+    finally:
+        qemu.kill()
+        qemu.wait()
+        said_file.close()
+        server.close()
+    if got != SUPPLY_CONSOLE_SAID:
+        return "it should print:\n" + "\n".join(SUPPLY_CONSOLE_SAID) + "\nit printed:\n" + printed
+    return None
+
+
 CHARGER = targets.REPO / "examples" / "charger"
 
 # All examples/charger prints (decisions 111 and 112): the journal of a
@@ -3428,6 +3507,14 @@ def main():
         else:
             failed_any = True
             print("\n  FAILED the menu of examples/menu\n    " + why.replace("\n", "\n    "))
+    if "lm3s6965evb" in boards and (only is None or only in "examples/supply_console"):
+        why = supply_console_check(scratch)
+        if why is None:
+            print("lm3s6965evb, the console: examples/supply_console answers UART1's lines with its help page, status and JSON, "
+                  "texts over several lines, in the default text room")
+        else:
+            failed_any = True
+            print("\n  FAILED the console of examples/supply_console\n    " + why.replace("\n", "\n    "))
     if "lm3s6965evb" in boards and (only is None or only in "examples/charger"):
         why = charger_check(scratch)
         if why is None:

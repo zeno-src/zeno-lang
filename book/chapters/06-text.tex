@@ -10,7 +10,9 @@ let quote = 'She said "hello"'
 print(name, quote, "it's fine")
 \end{zeno}
 
-A string must close on the line it opens on.
+A string between one pair of quotes closes on the line it opens on. A
+text over several lines is written between three
+(section~\ref{sec-long-text}).
 
 \section{Characters that cannot be typed}
 
@@ -49,6 +51,47 @@ Any other letter after a backslash is a mistake, so a slip such as
 and a line end. There is no \verb|\0| either, nor \verb|\x00|: a text
 never holds a zero byte, since a text of a built program ends at one.
 Bytes with a zero among them are a list of \verb|u8|.
+
+\section{Text over several lines}\label{sec-long-text}
+
+A text that takes several lines is written as it looks, between
+\verb|"""|. The opening \verb|"""| ends its line, and a line that holds
+only spaces and \verb|"""| closes the text. The spaces before the
+closing \verb|"""| are the \emph{margin}: they are taken off every
+line, so the text sits indented in its block.
+
+\begin{zeno}
+function help() -> str {
+    return """
+        Commands
+          help    this page
+          status  what the supply is doing
+
+        A line ends with Enter. "quit" leaves.
+        """
+}
+print(help())
+\end{zeno}
+
+\begin{output}
+Commands
+  help    this page
+  status  what the supply is doing
+
+A line ends with Enter. "quit" leaves.
+\end{output}
+
+One line end stands between two lines, and none after the last. Spaces
+at the end of a line are not part of the text, and a \verb|\| at the end
+of a line joins the next one to it. Every escape is read; quotes are
+written as they are, but three in a row are written \verb|\"""|. An
+\verb|f"""| is an f-string over lines (section~\ref{sec-fstrings}): a
+brace closes on the line it opens on, and a text inside the braces is
+written with \verb|"|.
+
+Texts the build knows before the program runs, joined with \verb|+|, are
+one text in the program, so a page written as a sum costs a board no
+more than one written whole.
 
 \section{Characters, not bytes}
 
@@ -99,7 +142,7 @@ Text is ordered character by character, by the number Unicode gives
 each character, so every capital comes before every small letter.
 \verb|in| asks whether one piece of text is found in another.
 
-\section{Formatted strings}
+\section{Formatted strings}\label{sec-fstrings}
 
 An \verb|f| in front of a string lets it hold expressions in braces.
 Each one is worked out and its value put into the text, as

@@ -61,9 +61,10 @@ struct Printer<'a> {
     temps: usize,
 }
 
-/// The most bytes Java keeps of a constant text: 65,535 of its own UTF-8
-/// (119.9).
-const LONGEST_CONSTANT: usize = 65_535;
+/// The most bytes javac takes in a constant text: 65,534 of Java's own
+/// UTF-8 (119.9). A class file has room for 65,535, and javac refuses
+/// that many, "constant string too long": tried.
+const LONGEST_CONSTANT: usize = 65_534;
 
 thread_local! {
     /// The texts longer than `LONGEST_CONSTANT` met in the program being
