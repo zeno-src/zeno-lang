@@ -9163,6 +9163,30 @@ impl Emitter<'_> {
                 let flagged = self.set(format!("insertvalue {{ i1, double }} undef, i1 {read}, 0"));
                 Val::new(self.set(format!("insertvalue {{ i1, double }} {flagged}, double {value}, 1")), Kind::Optional(Box::new(Kind::Float)))
             }
+            // `f32.bits(x)` and its kin, as `checked` writes them (120):
+            // the plain instructions. An f32 is kept as a double here, so
+            // it is cut to a float first, which is exact. Every NaN gives
+            // the one quiet NaN (120.3).
+            ("f32..bits", [val]) if val.kind == Kind::F32 => {
+                let single = self.set(format!("fptrunc double {} to float", val.code));
+                let bits = self.set(format!("bitcast float {single} to i32"));
+                let wide = self.set(format!("zext i32 {bits} to i64"));
+                let nan = self.set(format!("fcmp uno double {}, 0.0", val.code));
+                Val::new(self.set(format!("select i1 {nan}, i64 2143289344, i64 {wide}")), Kind::Int)
+            }
+            ("f32..from_bits", [val]) if val.kind == Kind::Int => {
+                let bits = self.set(format!("trunc i64 {} to i32", val.code));
+                let single = self.set(format!("bitcast i32 {bits} to float"));
+                Val::new(self.set(format!("fpext float {single} to double")), Kind::F32)
+            }
+            ("float..bits", [val]) if val.kind == Kind::Float => {
+                let bits = self.set(format!("bitcast double {} to i64", val.code));
+                let nan = self.set(format!("fcmp uno double {}, 0.0", val.code));
+                Val::new(self.set(format!("select i1 {nan}, i64 9221120237041090560, i64 {bits}")), Kind::U64)
+            }
+            ("float..from_bits", [val]) if matches!(val.kind, Kind::U64 | Kind::Int) => {
+                Val::new(self.set(format!("bitcast i64 {} to double", val.code)), Kind::Float)
+            }
             ("input", []) | ("input", [Val { kind: Kind::Str, .. }]) => {
                 let question = vals.first().map_or("null", |val| val.code.as_str());
                 self.code.built = !self.collector;

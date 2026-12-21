@@ -1,0 +1,26 @@
+# `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and `float.from_bits(n)`: a number as the bits IEEE 754 keeps it in, and back (decision 120).
+let singles: list[f32] = [0.0, -0.0, 1.0, -2.5, 3.1415927, 1.0e-45, 1.1754944e-38, 3.4028235e38, -3.4028235e38]
+for x in singles {
+    let n = f32.bits(x)
+    print(x, n, f"{n:08x}", f32.from_bits(n), f32.from_bits(n) == x)
+}
+let doubles = [0.0, -0.0, 1.0, -2.5, 0.1, 5.0e-324, 2.2250738585072014e-308, 1.7976931348623157e308]
+for x in doubles {
+    let n = float.bits(x)
+    print(x, n, float.from_bits(n), float.from_bits(n) == x)
+}
+let huge = 1.0e300
+let infinity = huge * huge
+print(f32.bits(f32(infinity)), f32.bits(f32(-infinity)), float.bits(infinity), float.bits(-infinity))
+let nan = infinity - infinity
+print(f32.bits(f32(nan)), float.bits(nan), float.bits(-nan))
+print(f32.from_bits(0x7f800000), f32.from_bits(0xff800000), float.from_bits(0x7ff0000000000000))
+let odd = f32.from_bits(0xffffffff)
+print(odd == odd, f32.bits(odd))
+let wide = float.from_bits(0xfff0000000000001)
+print(wide == wide, float.bits(wide))
+const ONE = f32.bits(1.0)
+const HALF = float.bits(0.5)
+print(ONE, HALF, f32.from_bits(ONE), float.from_bits(HALF))
+let keep: u32 = f32.bits(f32(0.15625))
+print(keep >> 23 & 0xff, keep & 0x7fffff, f32.from_bits(u32(keep + 1)) > f32(0.15625))

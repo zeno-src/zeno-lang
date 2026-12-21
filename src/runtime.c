@@ -8924,6 +8924,39 @@ static zeno_opt_float zeno_float_read(const char *text) {
     return (zeno_opt_float){read, x};
 }
 #endif /* ZENO_FLOAT_READ */
+#ifdef ZENO_FLOAT_BITS
+
+/* `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+ * `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in,
+ * and back, through `memcpy`, which is the one way C promises. Every NaN's
+ * bits are the one quiet NaN, as in every engine (120.3). */
+static int64_t zeno_f32_bits(float x) {
+    uint32_t n;
+    if (x != x) return INT64_C(0x7fc00000);
+    memcpy(&n, &x, sizeof n);
+    return (int64_t)n;
+}
+
+static float zeno_f32_from_bits(int64_t n) {
+    uint32_t bits = (uint32_t)n;
+    float x;
+    memcpy(&x, &bits, sizeof x);
+    return x;
+}
+
+static uint64_t zeno_float_bits(double x) {
+    uint64_t n;
+    if (x != x) return UINT64_C(0x7ff8000000000000);
+    memcpy(&n, &x, sizeof n);
+    return n;
+}
+
+static double zeno_float_from_bits(uint64_t n) {
+    double x;
+    memcpy(&x, &n, sizeof x);
+    return x;
+}
+#endif /* ZENO_FLOAT_BITS */
 #ifdef ZENO_INT_READ
 
 /* `int.read(text)` and `int.read(text, base = 16)` (113): the number, or

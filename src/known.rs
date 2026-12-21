@@ -145,6 +145,11 @@ pub fn work_out(expr: &Expr, names: Names) -> Result<Value, Unknown> {
                     ExprKind::Name(name) => format!("{name}.wrap"),
                     _ => return Err(Unknown::Runs(span)),
                 },
+                // `f32.bits(1.0)` and its kin (120).
+                ExprKind::Field { object, name: bits, .. } if bits == "bits" || bits == "from_bits" => match &object.kind {
+                    ExprKind::Name(of) if of == "f32" || of == "float" => format!("{of}..{bits}"),
+                    _ => return Err(Unknown::Runs(span)),
+                },
                 _ => return Err(Unknown::Runs(span)),
             };
             let values = args.iter().map(|arg| work_out(&arg.value, names)).collect::<Result<Vec<_>, _>>()?;
@@ -204,6 +209,15 @@ fn converted(name: &str, values: &[Value], span: Span) -> Option<Result<Value, C
             Err(_) => raise("OverflowError", format!("{n} does not fit in a u64 (0 to {})", u64::MAX), span),
         },
         ("u64..of" | "u64.wrap", Value::Int(n)) => Ok(Value::U64(*n as u64)),
+        // A float written out is the f32 nearest it, as the checker made
+        // it where an f32 is wanted.
+        ("f32..bits", Value::F32(x)) => Ok(Value::Int(i64::from(crate::value::f32_bits(*x)))),
+        ("f32..bits", Value::Float(x)) => Ok(Value::Int(i64::from(crate::value::f32_bits(crate::value::to_f32(*x)?)))),
+        ("f32..from_bits", Value::Int(n)) if (0..=i64::from(u32::MAX)).contains(n) => Ok(Value::F32(f32::from_bits(*n as u32))),
+        ("float..bits", Value::Float(x)) => Ok(Value::U64(crate::value::float_bits(*x))),
+        ("float..from_bits", Value::U64(n)) => Ok(Value::Float(f64::from_bits(*n))),
+        ("float..from_bits", Value::Int(n)) if *n >= 0 => Ok(Value::Float(f64::from_bits(*n as u64))),
+        ("f32..bits" | "f32..from_bits" | "float..bits" | "float..from_bits", _) => return None,
         (_, Value::Int(n)) => {
             let (sized, wrap) = match name.strip_suffix(".wrap") {
                 Some(sized) => (sized, true),

@@ -137,6 +137,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_INT_BASE", "zeno_parse_int_base"),
     ("ZENO_INT_READ", "zeno_int_read_at"),
     ("ZENO_FLOAT_READ", "zeno_float_read_at"),
+    ("ZENO_FLOAT_BITS", "zeno_f32_bits"),
     ("ZENO_MEMORY_READINGS", "zeno_memory_reading"),
     ("ZENO_STACK_PIECE", "zeno_stack_reading"),
     ("ZENO_JSON_READ", "zeno_json_scan"),
@@ -11054,6 +11055,25 @@ impl Emitter<'_> {
                 self.built = !self.collector;
                 let call = format!("zeno_float_read({})", vals[0].code);
                 return Ok(self.called(call, &vals, Kind::Optional(Box::new(Kind::Float))));
+            }
+            // `f32.bits(x)` and its kin, as `checked` writes them (120):
+            // `memcpy` in the runtime's piece, nothing raised.
+            "f32..bits" | "f32..from_bits" | "float..bits" | "float..from_bits" if vals.len() == 1 => {
+                let val = &vals[0];
+                let (function, wants, gives) = match name {
+                    "f32..bits" => ("zeno_f32_bits", Kind::F32, Kind::Int),
+                    "f32..from_bits" => ("zeno_f32_from_bits", Kind::Int, Kind::F32),
+                    "float..bits" => ("zeno_float_bits", Kind::Float, Kind::U64),
+                    _ => ("zeno_float_from_bits", Kind::U64, Kind::Float),
+                };
+                let code = match (&val.kind, &wants) {
+                    (given, wants) if given == wants => val.code.clone(),
+                    // A u64 written out below the largest int comes as an int.
+                    (Kind::Int, Kind::U64) => format!("((uint64_t)({}))", val.code),
+                    _ => return Err(cannot(format!("`{}` called this way", name.replacen("..", ".", 1)), span)),
+                };
+                self.uses_piece("ZENO_FLOAT_BITS");
+                Val::from(format!("{function}({code})"), gives, &parts)
             }
             // `input()`, `input("Name: ")`: the runtime reads a line, and
             // gives NULL, which is `none`, when there are no more.

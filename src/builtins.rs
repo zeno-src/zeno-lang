@@ -58,6 +58,10 @@ pub fn all() -> Vec<(&'static str, Value)> {
         Builtin { name: "int..base", call: int_base },
         Builtin { name: "int..read", call: int_read },
         Builtin { name: "float..read", call: float_read },
+        Builtin { name: "f32..bits", call: f32_bits },
+        Builtin { name: "f32..from_bits", call: f32_from_bits },
+        Builtin { name: "float..bits", call: float_bits },
+        Builtin { name: "float..from_bits", call: float_from_bits },
         Builtin { name: "json..fit", call: json_fit },
         Builtin { name: "json..scan", call: json_scan },
         Builtin { name: "json..object", call: json_object },
@@ -629,6 +633,46 @@ fn f32_of(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
             None => raise("OverflowError", crate::value::too_big_for_f32(*x), span),
         },
         other => wrong_type("f32", "a number", other, span),
+    }
+}
+
+/// `f32.bits(x)`, which the checker names `f32..bits` (120): the 32 bits
+/// IEEE 754 keeps an f32 in, as a u32. Every NaN gives the one quiet NaN,
+/// so that every engine gives the same (120.3).
+fn f32_bits(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("f32.bits", &args, 1, 1, span)?;
+    match &args[0] {
+        Value::F32(x) => Ok(Value::Int(i64::from(crate::value::f32_bits(*x)))),
+        other => wrong_type("f32.bits", "an f32", other, span),
+    }
+}
+
+/// `f32.from_bits(n)`: the f32 those 32 bits are (120).
+fn f32_from_bits(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("f32.from_bits", &args, 1, 1, span)?;
+    match &args[0] {
+        Value::Int(n) if (0..=i64::from(u32::MAX)).contains(n) => Ok(Value::F32(f32::from_bits(*n as u32))),
+        other => wrong_type("f32.from_bits", "a u32", other, span),
+    }
+}
+
+/// `float.bits(x)`: the 64 bits of a float, as a u64 (120).
+fn float_bits(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("float.bits", &args, 1, 1, span)?;
+    match &args[0] {
+        Value::Float(x) => Ok(Value::U64(crate::value::float_bits(*x))),
+        other => wrong_type("float.bits", "a float", other, span),
+    }
+}
+
+/// `float.from_bits(n)`: the float those 64 bits are (120). A u64 written
+/// out below the largest int comes as an int.
+fn float_from_bits(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("float.from_bits", &args, 1, 1, span)?;
+    match &args[0] {
+        Value::U64(n) => Ok(Value::Float(f64::from_bits(*n))),
+        Value::Int(n) if *n >= 0 => Ok(Value::Float(f64::from_bits(*n as u64))),
+        other => wrong_type("float.from_bits", "a u64", other, span),
     }
 }
 

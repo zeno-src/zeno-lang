@@ -3129,6 +3129,11 @@ fn globals() -> Env {
     // And for `int.read` and `float.read` (113).
     env.declare("int..read", Ty::Builtin("int..read"), false);
     env.declare("float..read", Ty::Builtin("float..read"), false);
+    // And for `f32.bits`, `f32.from_bits`, `float.bits` and
+    // `float.from_bits` (120).
+    for name in FLOAT_BITS {
+        env.declare(name, Ty::Builtin(name), false);
+    }
     // And for `json.parse(text, Class)` and its readers (decision 97).
     for name in crate::json_fit::BUILT_INS {
         env.declare(name, Ty::Builtin(name), false);
@@ -4178,6 +4183,13 @@ impl Checker {
                 }
                 if *of == "float" {
                     noted.push(("read".to_string(), Ty::Builtin("float..read"), ItemKind::Function));
+                }
+                if *of == "f32" || *of == "float" {
+                    for (short, full) in [("bits", float_bits_name(of, "bits")), ("from_bits", float_bits_name(of, "from_bits"))] {
+                        if let Some(full) = full {
+                            noted.push((short.to_string(), Ty::Builtin(full), ItemKind::Function));
+                        }
+                    }
                 }
                 noted
             }
@@ -6695,10 +6707,14 @@ impl Checker {
                     // `f32(0.1)` and `u64..of(n)` are what the checker
                     // writes for an f32 and a u64 written out.
                     ExprKind::Name(name) => {
-                        crate::ints::width(name).is_some() || matches!(name.as_str(), "int" | "float" | "f32" | "u64" | "u64..of")
+                        crate::ints::width(name).is_some()
+                            || matches!(name.as_str(), "int" | "float" | "f32" | "u64" | "u64..of")
+                            || FLOAT_BITS.contains(&name.as_str())
                     }
                     ExprKind::Field { object, name, .. } => {
-                        name == "wrap" && matches!(&object.kind, ExprKind::Name(of) if crate::ints::width(of).is_some())
+                        (name == "wrap" && matches!(&object.kind, ExprKind::Name(of) if crate::ints::width(of).is_some()))
+                            // `f32.bits(1.0)` and its kin (120).
+                            || matches!(&object.kind, ExprKind::Name(of) if float_bits_name(of, name).is_some())
                     }
                     _ => false,
                 };
@@ -14193,6 +14209,16 @@ impl Checker {
                 self.types.limits.insert((span.line, span.col), callee);
                 Ty::Builtin("float..read")
             }
+            // `f32.bits(x)`, `f32.from_bits(n)` and the same of `float`:
+            // a number as the bits IEEE 754 keeps it in, and back (120).
+            // They become `f32..bits` and its kin, as `str.from_bytes`
+            // does.
+            Ty::Builtin(of @ ("f32" | "float")) if float_bits_name(of, name).is_some() => {
+                let full = float_bits_name(of, name).unwrap_or("f32..bits");
+                let callee = Expr { kind: ExprKind::Name(full.to_string()), span };
+                self.types.limits.insert((span.line, span.col), callee);
+                Ty::Builtin(full)
+            }
             // `u8.wrap`: the conversion that keeps the low bits.
             Ty::Builtin(sized) if name == "wrap" && ints::width(sized).is_some() => {
                 ints::width(sized).map_or(Ty::Invalid, |width| Ty::Builtin(width.wrap))
@@ -15039,6 +15065,58 @@ impl Checker {
         maybe
     }
 
+    /// `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+    /// `float.from_bits(n)`, as `checked` names them (120). Each takes
+    /// exactly its type: rounding a float to an f32, or dropping the bits
+    /// of an int above 32, is a step the program writes (120.2). A number
+    /// written out is made the type when it fits, as anywhere.
+    fn float_bits(&mut self, name: &'static str, arguments: &[Argument], span: Span) -> Ty {
+        let shown = name.replacen("..", ".", 1);
+        let single = name.starts_with("f32");
+        let reads_bits = name.ends_with("from_bits");
+        let u32 = ints::width("u32").map_or(Ty::Int, Ty::Sized);
+        let (wanted, gives) = match (single, reads_bits) {
+            (true, false) => (Ty::F32, u32.clone()),
+            (false, false) => (Ty::Float, Ty::U64),
+            (true, true) => (u32.clone(), Ty::F32),
+            (false, true) => (Ty::U64, Ty::Float),
+        };
+        if !self.arity(&shown, arguments, 1, 1, span) {
+            return gives;
+        }
+        let given = &arguments[0];
+        let ty = self.adapted(given.written.clone(), given.place, given.ty.clone(), &wanted, given.span);
+        let looked = ty.clone().looked_at();
+        if matches!(looked, Ty::Invalid | Ty::Dynamic) || fits(&ty, &wanted) {
+            return gives;
+        }
+        let message = match (single, reads_bits, &looked) {
+            (true, false, Ty::Float) => {
+                "`f32.bits` takes an f32, but this is a float. Round it to 32 bits first, as in `f32.bits(f32(x))`".to_string()
+            }
+            (false, false, Ty::F32) => {
+                "`float.bits` takes a float, but this is an f32. Widen it first, as in `float.bits(float(x))`, or take its \
+                 32 bits with `f32.bits(x)`"
+                    .to_string()
+            }
+            (_, false, Ty::Quantity(unit)) => format!(
+                "`{shown}` takes a number, but this is a quantity in {unit}. Take the number in the unit the bits are in, \
+                 as in `{shown}(x / 1 {unit})`"
+            ),
+            (true, true, Ty::Int | Ty::Sized(_) | Ty::U64) => format!(
+                "`f32.from_bits` takes the 32 bits as a u32, but this is {looked}. Say that it is 32 bits, as in \
+                 `f32.from_bits(u32(n))`"
+            ),
+            (false, true, Ty::Int | Ty::Sized(_)) => format!(
+                "`float.from_bits` takes the 64 bits as a u64, but this is {looked}. Say that it is 64 bits, as in \
+                 `float.from_bits(u64.wrap(n))`"
+            ),
+            _ => format!("`{shown}` takes {}, but this is {looked}", if reads_bits { format!("its bits as {wanted}") } else { format!("{wanted}") }),
+        };
+        self.error(message, given.span);
+        gives
+    }
+
     /// Check the arguments of a call against the slots they are for. This
     /// follows the interpreter's `bind`, with types added.
     fn arguments(&mut self, what: &str, slots: &[Slot], arguments: &[Argument], span: Span) {
@@ -15460,6 +15538,12 @@ impl Checker {
                     }
                 }
                 if name == "int" { Ty::Int } else { Ty::Float }
+            }
+            // `f32.bits(x)` and its kin (120): exactly the type in, the
+            // bits or the number out, and nothing raised.
+            "f32..bits" | "float..bits" | "f32..from_bits" | "float..from_bits" => {
+                let name = FLOAT_BITS.into_iter().find(|full| *full == name).unwrap_or("f32..bits");
+                self.float_bits(name, arguments, span)
             }
             // The `files` module. Every argument is text, and all but
             // `exists` can fail in a way no program can rule out: the
@@ -18671,6 +18755,21 @@ fn made_ty(made: units::Made) -> Ty {
     match made {
         units::Made::Unit(unit) => Ty::Quantity(Rc::from(unit)),
         units::Made::Number => Ty::Float,
+    }
+}
+
+/// The names `checked` writes for `f32.bits` and its kin (120).
+const FLOAT_BITS: [&str; 4] = ["f32..bits", "f32..from_bits", "float..bits", "float..from_bits"];
+
+/// The name `checked` writes for `f32.bits`, `float.from_bits` and the
+/// rest (120), or `None` for any other name after `f32.` or `float.`.
+fn float_bits_name(of: &str, name: &str) -> Option<&'static str> {
+    match (of, name) {
+        ("f32", "bits") => Some("f32..bits"),
+        ("f32", "from_bits") => Some("f32..from_bits"),
+        ("float", "bits") => Some("float..bits"),
+        ("float", "from_bits") => Some("float..from_bits"),
+        _ => None,
     }
 }
 

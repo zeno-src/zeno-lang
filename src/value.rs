@@ -1323,3 +1323,15 @@ impl fmt::Display for Value {
         }
     }
 }
+
+/// The bits of an f32, with every NaN the one quiet NaN (decision 120.3):
+/// JavaScript, Lua and PHP keep no NaN's sign or payload, so this is the
+/// answer every engine and target can give.
+pub fn f32_bits(x: f32) -> u32 {
+    if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() }
+}
+
+/// The bits of a float, with every NaN the one quiet NaN (120.3).
+pub fn float_bits(x: f64) -> u64 {
+    if x.is_nan() { 0x7ff8_0000_0000_0000 } else { x.to_bits() }
+}
