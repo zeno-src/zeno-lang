@@ -31124,6 +31124,15 @@ browser could be installed. Checker and parser tests hold each refusal.
 `examples/bms` reads a battery pack's CAN status (a state as `u3`, a
 problem code as `u8`) and writes its one-byte command.
 
+`zeno repl` had a fault of its own, older than this part, that the
+session test met here: the functions written for an enum whose numbers
+a line asks for (`int(hw.Mode.Fast)`, 35.2) are written at the enum's
+place, and for an enum of another file that place had already run with
+the `import`, so the function was never declared. Such a function of a
+module whose lines ran is now declared with the entry that asks for it,
+as one of the first file's is, and one that ran with its module is
+noted, so that it is declared once.
+
 Left: a case that stands for every number the others do not (`Other`),
 so that a reader may keep an unknown code rather than drop the frame;
 an enum of 64 bits; an enum whose cases carry values; a list of cases

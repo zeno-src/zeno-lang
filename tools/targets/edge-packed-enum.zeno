@@ -39,6 +39,10 @@ packed class Wide low first {
     count: u62
 }
 
+function refill(x: Control, b: list[u8]) -> bool {
+    return x.set_bytes(b)
+}
+
 let c = Control(enable=true, mode=Fast)
 print(c.bytes(), c.number(), Control.size)
 print(Control.from_bytes([7]), Control.from_bytes([5]))
@@ -54,8 +58,8 @@ print(Frame.from_bytes(f.bytes()))
 print(Frame.from_bytes([0x86, 5, 0xd8, 0, 2, 1]), Frame.from_bytes([0x85, 7, 0xd8, 0, 2, 1]))
 print(Frame.from_bytes([9, 9, 6, 7, 0x19, 0, 0, 1], at=2), Frame.from_bytes([9, 9, 6, 7, 0x18, 0, 0, 1], at=2))
 var g = Control(enable=false)
-print(g.set_bytes([5]), g)
-print(g.set_bytes([3]), g)
+print(refill(g, [5]), g)
+print(refill(g, [3]), g)
 let w = Wide(mode=Slow, count=12345)
 print(w.number(), Wide.from_number(w.number()), Wide.from_number(u64(2)))
 for level in Level.cases {

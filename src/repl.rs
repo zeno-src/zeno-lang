@@ -329,10 +329,16 @@ impl Repl {
             .filter(|statement| match &statement.kind {
                 StmtKind::Function(function) => {
                     // One in a module's file runs with the module's other
-                    // statements, as any of its lines not run yet.
+                    // statements, as any of its lines not run yet; once
+                    // they ran, it is declared here, as one of the first
+                    // file's is (`int(hw.Mode.Fast)` typed after `import
+                    // hw`, decision 121.8). It is written at its enum's
+                    // place, which ran.
                     function.name.contains("..")
-                        && statement.span.file() == 0
-                        && !is_new(statement)
+                        && match statement.span.file() {
+                            0 => !is_new(statement),
+                            _ => self.ran.contains(&key(statement)),
+                        }
                         && !self.made.contains(&(function.name.clone(), statement.span.line, statement.span.col))
                 }
                 _ => false,
@@ -366,6 +372,14 @@ impl Repl {
             }
         }
         self.ran.extend(files);
+        // The functions written for a module's enums ran with it.
+        for statement in &modules {
+            if let StmtKind::Function(function) = &statement.kind {
+                if function.name.contains("..") {
+                    self.made.insert((function.name.clone(), statement.span.line, statement.span.col));
+                }
+            }
+        }
         self.imported.extend(given);
         self.made.extend(own);
         // The readers of JSON (97.1) and the copies (110) name their
