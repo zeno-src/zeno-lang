@@ -39,27 +39,27 @@ packed class Wide low first {
     count: u62
 }
 
-let c = Control(enable = true, mode = Fast)
+let c = Control(enable=true, mode=Fast)
 print(c.bytes(), c.number(), Control.size)
 print(Control.from_bytes([7]), Control.from_bytes([5]))
 print(Control.from_number(3), Control.from_number(5))
-print(Control(enable = false))
-let r = Reading(level = Cold, raw = 513)
+print(Control(enable=false))
+let r = Reading(level=Cold, raw=513)
 print(r.bytes(), r.number())
 print(Reading.from_bytes(r.bytes()), Reading.from_bytes([1, 0, 0, 0]))
 print(Reading.from_number(0x55000001), Reading.from_number(0x01000201))
-let f = Frame(code = Fault, control = c, reading = r)
+let f = Frame(code=Fault, control=c, reading=r)
 print(f.bytes())
 print(Frame.from_bytes(f.bytes()))
 print(Frame.from_bytes([0x86, 5, 0xd8, 0, 2, 1]), Frame.from_bytes([0x85, 7, 0xd8, 0, 2, 1]))
-print(Frame.from_bytes([9, 9, 6, 7, 0x19, 0, 0, 1], at = 2), Frame.from_bytes([9, 9, 6, 7, 0x18, 0, 0, 1], at = 2))
-var g = Control(enable = false)
+print(Frame.from_bytes([9, 9, 6, 7, 0x19, 0, 0, 1], at=2), Frame.from_bytes([9, 9, 6, 7, 0x18, 0, 0, 1], at=2))
+var g = Control(enable=false)
 print(g.set_bytes([5]), g)
 print(g.set_bytes([3]), g)
-let w = Wide(mode = Slow, count = 12345)
+let w = Wide(mode=Slow, count=12345)
 print(w.number(), Wide.from_number(w.number()), Wide.from_number(u64(2)))
 for level in Level.cases {
-    let back = Reading.from_bytes(Reading(level = level, raw = 0).bytes())
+    let back = Reading.from_bytes(Reading(level=level, raw=0).bytes())
     if back is not none {
         print(back.level, int(back.level))
     }
