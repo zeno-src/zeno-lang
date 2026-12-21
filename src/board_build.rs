@@ -86,7 +86,7 @@ const LINES: &str = "A line of `zeno.board` is one of:\n    \
 /// `zeno.package` is, so a comment starts with `#` and a string is
 /// written as in a program.
 pub fn parse(source: &str) -> Result<Board, Vec<Error>> {
-    let tokens = lexer::lex_in(source, 0)?;
+    let tokens = lexer::lex_words(source, 0)?;
     let mut errors = Vec::new();
     let mut board = Board::default();
     let mut compiler: Option<String> = None;
@@ -104,7 +104,7 @@ pub fn parse(source: &str) -> Result<Board, Vec<Error>> {
         let words: Vec<String> = rest
             .iter()
             .filter_map(|token| match &token.kind {
-                TokenKind::Str { value, formatted: false } => Some(value.clone()),
+                TokenKind::Str { value, formatted: false, .. } => Some(value.clone()),
                 _ => None,
             })
             .collect();

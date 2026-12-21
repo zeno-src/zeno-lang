@@ -266,7 +266,19 @@ impl Record {
         let path = place.path.clone();
         let written = self.written(loaded, &path)?;
         let at = |index: usize| Place { path: path.clone(), line: written.tokens[index].span.line, col: written.tokens[index].span.col };
-        let here = written.tokens.iter().position(|token| token.span.line == place.line && token.span.col == place.col)?;
+        let Some(here) = written.tokens.iter().position(|token| token.span.line == place.line && token.span.col == place.col) else {
+            // A name inside an `f"""` is placed at its brace (119.4):
+            // the uses are the text's, found by where it stands.
+            let index = (0..written.tokens.len()).find(|&index| {
+                let token = &written.tokens[index];
+                let chars: Vec<char> = written.texts[index].chars().collect();
+                let start = Place { path: path.clone(), line: token.span.line, col: token.span.col };
+                matches!(token.kind, TokenKind::Str { formatted: true, lines: true, .. })
+                    && (token.span.line, token.span.col) <= (place.line, place.col)
+                    && (place.line, place.col) < place_in(&chars, &start, chars.len())
+            })?;
+            return Some(Named::InString(at(index)));
+        };
         let is = |index: usize, name: &str| matches!(&written.tokens.get(index).map(|token| &token.kind), Some(TokenKind::Ident(word)) if word == name);
         let dot_after = |index: usize| written.tokens.get(index + 1).map(|token| &token.kind) == Some(&TokenKind::Dot);
         match &written.tokens[here].kind {
@@ -311,9 +323,11 @@ enum Named {
 /// written text is not the text the parser reads.
 fn names_in_string(written: &str, at: &Place) -> Option<Vec<(String, Place)>> {
     let chars: Vec<char> = written.chars().collect();
-    // `f"` in front, and the closing quote.
-    let start = chars.iter().position(|c| *c == '"' || *c == '\'')? + 1;
-    let end = chars.len().checked_sub(1)?;
+    // `f"` in front, and the closing quote; an `f"""` has three of each
+    // (119.6), and its places count its lines.
+    let long = written.starts_with("f\"\"\"");
+    let start = chars.iter().position(|c| *c == '"' || *c == '\'')? + if long { 3 } else { 1 };
+    let end = chars.len().checked_sub(if long { 3 } else { 1 })?;
     let mut names = Vec::new();
     let mut i = start;
     while i < end {
@@ -356,12 +370,22 @@ fn names_in_string(written: &str, at: &Place) -> Option<Vec<(String, Place)>> {
         }
         for token in lexer::lex(&part).ok()? {
             if let TokenKind::Ident(name) = token.kind {
-                names.push((name, Place { path: at.path.clone(), line: at.line, col: at.col + from + token.span.col - 1 }));
+                let (line, col) = place_in(&chars, at, from + token.span.col - 1);
+                names.push((name, Place { path: at.path.clone(), line, col }));
             }
         }
         i = close + 1;
     }
     Some(names)
+}
+
+/// The line and column of the character `index` places into a token's
+/// written text, which begins at `at`: a text between `"""` holds lines.
+fn place_in(chars: &[char], at: &Place, index: usize) -> (usize, usize) {
+    match chars[..index.min(chars.len())].iter().rposition(|&c| c == '\n') {
+        None => (at.line, at.col + index),
+        Some(line_end) => (at.line + chars[..line_end].iter().filter(|&&c| c == '\n').count() + 1, index - line_end),
+    }
 }
 
 /// What a rename or a request for references is about: the declarations
@@ -438,7 +462,10 @@ impl Record {
         (0..written.tokens.len()).find_map(|index| {
             let token = &written.tokens[index];
             let text = &written.texts[index];
-            let inside = token.span.line == place.line && token.span.col <= place.col && place.col < token.span.col + text.chars().count();
+            let chars: Vec<char> = text.chars().collect();
+            let start = Place { path: place.path.clone(), line: token.span.line, col: token.span.col };
+            let ends = place_in(&chars, &start, chars.len());
+            let inside = (token.span.line, token.span.col) <= (place.line, place.col) && (place.line, place.col) < ends;
             match (&token.kind, inside) {
                 (TokenKind::Str { formatted: true, .. }, true) => {
                     Some((Place { path: place.path.clone(), line: token.span.line, col: token.span.col }, text.clone()))

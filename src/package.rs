@@ -120,7 +120,7 @@ const LINES: &str = "A line of `zeno.package` is one of:\n    \
 /// The words are split by Zeno's own lexer, so a comment starts with `#`
 /// and a string is written as in a program.
 pub fn parse(source: &str, file: usize) -> Result<Manifest, Vec<Error>> {
-    let tokens = lexer::lex_in(source, file)?;
+    let tokens = lexer::lex_words(source, file)?;
     let mut errors = Vec::new();
     let mut name: Option<String> = None;
     let mut needs: Vec<Need> = Vec::new();
@@ -168,7 +168,7 @@ pub fn parse(source: &str, file: usize) -> Result<Manifest, Vec<Error>> {
                 }
                 memory.get_or_insert(said);
             }
-            [_, TokenKind::Str { value, formatted: false }] if word(0, "about") => {
+            [_, TokenKind::Str { value, formatted: false, .. }] if word(0, "about") => {
                 if about.is_some() {
                     errors.push(Error::new("a `zeno.package` says `about` once", span));
                 } else if let Err(why) = registry::about_fits(value) {
@@ -176,7 +176,7 @@ pub fn parse(source: &str, file: usize) -> Result<Manifest, Vec<Error>> {
                 }
                 about.get_or_insert(value.clone());
             }
-            [_, TokenKind::Str { value, formatted: false }] if word(0, "registry") => {
+            [_, TokenKind::Str { value, formatted: false, .. }] if word(0, "registry") => {
                 if registry.is_some() {
                     errors.push(Error::new("a `zeno.package` says `registry` once", span));
                 } else if value.trim().is_empty() || value.contains(char::is_whitespace) {
@@ -190,8 +190,8 @@ pub fn parse(source: &str, file: usize) -> Result<Manifest, Vec<Error>> {
             }
             [_, TokenKind::Ident(need), rest @ ..] if word(0, "needs") => {
                 let source = match rest {
-                    [TokenKind::In, TokenKind::Str { value, formatted: false }] => Source::Folder(value.clone()),
-                    [_, TokenKind::Str { value: at, formatted: false }] if word(2, "at") => {
+                    [TokenKind::In, TokenKind::Str { value, formatted: false, .. }] => Source::Folder(value.clone()),
+                    [_, TokenKind::Str { value: at, formatted: false, .. }] if word(2, "at") => {
                         if !registry::is_version(at) {
                             errors.push(Error::new(
                                 format!(
@@ -217,7 +217,7 @@ pub fn parse(source: &str, file: usize) -> Result<Manifest, Vec<Error>> {
                         ));
                         continue;
                     }
-                    [TokenKind::From, TokenKind::Str { value: url, formatted: false }, _, TokenKind::Str { value: at, formatted: false }]
+                    [TokenKind::From, TokenKind::Str { value: url, formatted: false, .. }, _, TokenKind::Str { value: at, formatted: false, .. }]
                         if word(4, "at") =>
                     {
                         Source::Git { url: url.clone(), at: at.clone() }
@@ -296,7 +296,7 @@ pub struct Pinned {
 /// The second is for `needs crc at "v2.0.1"`: the address is something
 /// the registry said, so it stands with what was found.
 pub fn parse_lock(source: &str) -> Vec<Pinned> {
-    let Ok(tokens) = lexer::lex(source) else { return Vec::new() };
+    let Ok(tokens) = lexer::lex_words(source, 0) else { return Vec::new() };
     let text = |token: &Token| match &token.kind {
         TokenKind::Str { value, .. } => Some(value.clone()),
         _ => None,

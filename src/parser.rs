@@ -468,7 +468,10 @@ impl Parser {
         }
         self.advance();
         let span = self.span();
-        let TokenKind::Str { value: path, formatted: false } = self.peek().clone() else {
+        if matches!(self.peek(), TokenKind::Str { lines: true, .. }) {
+            return self.error("the file of a table is written on one line, between `\"`, as in `from \"page.html\"`");
+        }
+        let TokenKind::Str { value: path, formatted: false, .. } = self.peek().clone() else {
             return self.error(
                 "the file of a table is written there as a plain text, as in `from \"page.html\"`: it is read before \
                  the program runs",
@@ -868,7 +871,10 @@ impl Parser {
         self.advance(); // test
         let named = self.span();
         let name = match self.advance() {
-            TokenKind::Str { value, formatted: false } => value,
+            TokenKind::Str { lines: true, .. } => {
+                return Err(Error::new("the name of a test is written on one line, between `\"`", named));
+            }
+            TokenKind::Str { value, formatted: false, .. } => value,
             _ => {
                 return Err(Error::new(
                     "the name of a test is plain text, with nothing worked out in it. Take the `f` away",
@@ -1908,13 +1914,13 @@ impl Parser {
                 self.advance();
                 return Ok(self.maybe_unit(Expr { kind: ExprKind::Float(x), span }));
             }
-            TokenKind::Str { value, formatted: false } => {
+            TokenKind::Str { value, formatted: false, .. } => {
                 self.advance();
                 ExprKind::Str(value)
             }
-            TokenKind::Str { value, formatted: true } => {
+            TokenKind::Str { value, formatted: true, braces, .. } => {
                 self.advance();
-                ExprKind::FormatStr(format_parts(&value, span)?)
+                ExprKind::FormatStr(format_parts(&value, span, &braces)?)
             }
             TokenKind::Inline { language, .. } => {
                 return self.error(format!(
@@ -2056,7 +2062,11 @@ const CHOICE_ENDS: &str = "a value chosen by `if` stands alone and ends at its l
 const MATCH_ENDS: &str = "a value chosen by `match` stands alone and ends at its last `}`: to use it in a longer \
                           expression, put it in `( )`, as in `(match x { ... }) + 1`";
 
-fn format_parts(text: &str, span: Span) -> Result<Vec<FormatPart>, Error> {
+/// `braces` is, for an `f"""`, where in the file each `{` of an
+/// expression stands (119.4): the expression's places are then that
+/// brace's, and what is said about it names its line and column. For an
+/// f-string on one line it is empty, and every place is the f-string's.
+fn format_parts(text: &str, span: Span, braces: &[Span]) -> Result<Vec<FormatPart>, Error> {
     let fail = |message: &str| Err(Error::new(format!("in f-string: {message}"), span));
 
     let chars: Vec<char> = text.chars().collect();
@@ -2120,7 +2130,11 @@ fn format_parts(text: &str, span: Span) -> Result<Vec<FormatPart>, Error> {
             if !plain.is_empty() {
                 parts.push(FormatPart::Text(std::mem::take(&mut plain)));
             }
-            parts.push(FormatPart::Value { value: embedded_expression(&source, span, start)?, format });
+            let value = match braces.get(parts.iter().filter(|part| matches!(part, FormatPart::Value { .. })).count()) {
+                Some(&brace) => embedded_expression(&source, brace, 0)?,
+                None => embedded_expression(&source, span, start)?,
+            };
+            parts.push(FormatPart::Value { value, format });
             i = end + 1;
         } else {
             plain.push(c);

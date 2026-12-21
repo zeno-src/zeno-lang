@@ -617,7 +617,9 @@ impl Repl {
 /// another language (`inline c {`) has not reached its `}`.
 fn complete(text: &str) -> bool {
     match lexer::lex(text) {
-        Err(errors) => !errors.iter().any(|error| error.message.contains("block has no end")),
+        // An `inline` block, or a text between `"""`, open at the end of
+        // the entry leaves it open (119.6).
+        Err(errors) => !errors.iter().any(|error| error.message.contains("block has no end") || error.message.contains("has no closing line")),
         Ok(tokens) => {
             let depth: isize = tokens
                 .iter()

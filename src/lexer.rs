@@ -30,6 +30,28 @@ pub fn lex_in(source: &str, file: usize) -> Result<Vec<Token>, Vec<Error>> {
     }
 }
 
+/// The same for a file that is not a program (`zeno.board`,
+/// `zeno.package`, the lock file, the registry's index): a text there is
+/// a word on its line, so one between `"""` is refused (119.1).
+pub fn lex_words(source: &str, file: usize) -> Result<Vec<Token>, Vec<Error>> {
+    let tokens = lex_in(source, file)?;
+    let long: Vec<Error> = tokens
+        .iter()
+        .filter(|token| matches!(token.kind, TokenKind::Str { lines: true, .. }))
+        .map(|token| {
+            Error::new(
+                "a text in this file is a word on its line, written between `\"`: a text over several lines, between `\"\"\"`, is for a program",
+                token.span,
+            )
+        })
+        .collect();
+    if long.is_empty() {
+        Ok(tokens)
+    } else {
+        Err(long)
+    }
+}
+
 /// The lines of the first file of a program from line `first` + 1 on,
 /// with `source` holding only those lines: each token has the line it
 /// has in the whole file. The language server reads the lines after the
@@ -219,6 +241,11 @@ impl Lexer {
                     self.end_statement(span);
                 }
                 '#' => self.comment(span),
+                '"' if self.peek_at(1) == Some('"') && self.peek_at(2) == Some('"') => self.long_string(false, span),
+                'f' if self.peek_at(1) == Some('"') && self.peek_at(2) == Some('"') && self.peek_at(3) == Some('"') => {
+                    self.advance(); // the f
+                    self.long_string(true, span);
+                }
                 '"' | '\'' => self.string(false, span),
                 'f' if matches!(self.peek_at(1), Some('"' | '\'')) => {
                     self.advance(); // the f
@@ -627,7 +654,219 @@ impl Lexer {
             }
         }
 
-        self.push(TokenKind::Str { value, formatted }, span);
+        self.push(TokenKind::Str { value, formatted, lines: false, braces: Vec::new() }, span);
+    }
+
+    /// A text over several lines, between `"""` (decision 119.1): the
+    /// opening `"""` ends its line, and a line that holds only spaces and
+    /// `"""` closes it. The spaces before the closing `"""` are the margin,
+    /// taken off every line; the lines are joined with one `\n` between
+    /// two, whatever the file's own line ends are. Spaces and tabs at the
+    /// end of a line are not text. A `\` at the end of a line joins the
+    /// next one to it. An `f"""` is read as an f-string is, with two
+    /// differences (119.2): a `"` inside its braces opens a text of the
+    /// expression, read once there, and a brace closes on its own line.
+    /// Where each `{` stands in the file is kept for the parser (119.4).
+    fn long_string(&mut self, formatted: bool, span: Span) {
+        let blank = |c: char| c == ' ' || c == '\t';
+        for _ in 0..3 {
+            self.advance();
+        }
+        // The opening line ends at the `"""`.
+        while self.peek().is_some_and(blank) {
+            self.advance();
+        }
+        if self.peek() == Some('\r') && self.peek_at(1) == Some('\n') {
+            self.advance();
+        }
+        match self.peek() {
+            Some('\n') => {
+                self.advance();
+            }
+            None => {}
+            Some(_) => {
+                let here = Span { line: self.line, col: self.col };
+                self.error(
+                    "the text begins on the next line: nothing may follow `\"\"\"` on its line, not even a comment",
+                    here,
+                );
+                while self.peek().is_some_and(|c| c != '\n') {
+                    self.advance();
+                }
+                self.advance();
+            }
+        }
+
+        // The lines, up to the closing one: where each begins and ends.
+        let mut lines = Vec::new();
+        let mut at = self.pos;
+        let closing = loop {
+            if at >= self.chars.len() {
+                break None;
+            }
+            let end = self.chars[at..].iter().position(|&c| c == '\n').map_or(self.chars.len(), |n| at + n);
+            let lead = self.chars[at..end].iter().take_while(|&&c| blank(c)).count();
+            if self.chars[at + lead..end].starts_with(&['"', '"', '"']) {
+                break Some((at, lead));
+            }
+            lines.push((at, end));
+            at = end + 1;
+        };
+        let Some((closing, margin)) = closing else {
+            self.error(
+                "this text has no closing line: it ends at a line that holds only spaces and `\"\"\"`, \
+                 as far in as its lines",
+                span,
+            );
+            while self.advance().is_some() {}
+            return;
+        };
+        let margin: Vec<char> = self.chars[closing..closing + margin].to_vec();
+
+        let mut value = String::new();
+        let mut braces = Vec::new();
+        let count = lines.len();
+        for (index, &(start, end)) in lines.iter().enumerate() {
+            let last = index + 1 == count;
+            // Spaces at the end of a line are not text: taken off before
+            // any escape is read (119.1, 119.8).
+            let mut trimmed = end;
+            if trimmed > start && self.chars[trimmed - 1] == '\r' {
+                trimmed -= 1;
+            }
+            while trimmed > start && blank(self.chars[trimmed - 1]) {
+                trimmed -= 1;
+            }
+            let mut joins = false;
+            if trimmed > start {
+                if !self.chars[start..trimmed].starts_with(&margin) {
+                    let wrong = (0..margin.len()).find(|&n| start + n >= trimmed || self.chars[start + n] != margin[n]).unwrap_or(0);
+                    let here = Span { line: self.line, col: self.col + wrong };
+                    let message = match self.chars.get(start + wrong) {
+                        Some('\t') if start + wrong < trimmed && margin[wrong] == ' ' => {
+                            "this line has a tab where the closing `\"\"\"` has a space: the margin is the closing line's, \
+                             character for character"
+                        }
+                        Some(' ') if start + wrong < trimmed && margin[wrong] == '\t' => {
+                            "this line has a space where the closing `\"\"\"` has a tab: the margin is the closing line's, \
+                             character for character"
+                        }
+                        _ => {
+                            "this line begins left of the closing `\"\"\"`: every line of the text begins with the \
+                             spaces before it"
+                        }
+                    };
+                    self.error(message, here);
+                } else {
+                    for _ in 0..margin.len() {
+                        self.advance();
+                    }
+                    let backslashes = self.chars[self.pos..trimmed].iter().rev().take_while(|&&c| c == '\\').count();
+                    joins = backslashes % 2 == 1;
+                    let ends = if joins { trimmed - 1 } else { trimmed };
+                    if joins && last {
+                        let here = Span { line: self.line, col: self.col + (ends - self.pos) };
+                        self.error(
+                            "a `\\` at the end of the last line joins it to nothing: the text ends on this line, \
+                             so take the `\\` away",
+                            here,
+                        );
+                    }
+                    self.long_line(formatted, ends, &mut value, &mut braces);
+                }
+            }
+            while self.pos < end {
+                self.advance();
+            }
+            self.advance(); // the line end
+            if !last && !joins {
+                value.push('\n');
+            }
+        }
+        for _ in 0..margin.len() + 3 {
+            self.advance();
+        }
+        self.push(TokenKind::Str { value, formatted, lines: true, braces }, span);
+    }
+
+    /// One line of a `"""` text, after its margin, up to `ends`: its
+    /// characters and escapes into `value`, and for an `f"""` the place of
+    /// each `{` of an expression into `braces`.
+    fn long_line(&mut self, formatted: bool, ends: usize, value: &mut String, braces: &mut Vec<Span>) {
+        let mut place = Place::Outside;
+        while self.pos < ends {
+            let here = Span { line: self.line, col: self.col };
+            let c = match self.peek() {
+                // In a text inside the braces, the escape is the text's
+                // own, read once by the expression (119.11).
+                Some('\\') if formatted && matches!(place, Place::Text(..)) => {
+                    self.advance();
+                    if self.pos < ends {
+                        let c = self.advance().unwrap_or('\\');
+                        value.push('\\');
+                        value.push(c);
+                    }
+                    continue;
+                }
+                Some('\\') if formatted && matches!(place, Place::Inside(_)) && matches!(self.peek_at(1), Some('x' | 'u')) => {
+                    self.error("an escape stands in a text: inside the braces of an f-string, write the character itself", here);
+                    self.advance();
+                    continue;
+                }
+                Some('\\') => {
+                    self.advance();
+                    match self.escape(here) {
+                        Some(c @ ('{' | '}')) if formatted && place == Place::Outside => {
+                            value.push(c);
+                            value.push(c);
+                            continue;
+                        }
+                        Some(c) => c,
+                        None => continue,
+                    }
+                }
+                Some('\0') => {
+                    self.error(ZERO_IN_TEXT, here);
+                    self.advance();
+                    continue;
+                }
+                Some('"') if self.peek_at(1) == Some('"') && self.peek_at(2) == Some('"') => {
+                    self.error(
+                        "three quotes in a row inside a text are written `\\\"\"\"`: the text ends on a line of its own",
+                        here,
+                    );
+                    for _ in 0..3 {
+                        self.advance();
+                    }
+                    continue;
+                }
+                Some(c) => {
+                    self.advance();
+                    if formatted && place == Place::Outside && matches!(c, '{' | '}') && self.peek() == Some(c) && self.pos < ends {
+                        self.advance();
+                        value.push(c);
+                        value.push(c);
+                        continue;
+                    }
+                    if formatted && place == Place::Outside && c == '{' {
+                        braces.push(here);
+                    }
+                    c
+                }
+                None => break,
+            };
+            value.push(c);
+            if formatted {
+                place = place.after(c);
+            }
+        }
+        if place != Place::Outside {
+            let here = Span { line: self.line, col: self.col };
+            self.error(
+                "a `{` of an `f\"\"\"` closes on the line it opens on: give a long expression a name with `let` before the text",
+                here,
+            );
+        }
     }
 
     /// In a text inside the braces of an f-string, after a `\` that has
@@ -896,7 +1135,7 @@ mod tests {
     }
 
     fn string(value: &str) -> TokenKind {
-        Str { value: value.to_string(), formatted: false }
+        Str { value: value.to_string(), formatted: false, lines: false, braces: Vec::new() }
     }
 
     #[test]
@@ -950,7 +1189,7 @@ mod tests {
     fn formatted_strings() {
         assert_eq!(
             kinds(r#"f"Hello, {who}!""#),
-            vec![Str { value: "Hello, {who}!".to_string(), formatted: true }, Newline]
+            vec![Str { value: "Hello, {who}!".to_string(), formatted: true, lines: false, braces: Vec::new() }, Newline]
         );
         // A name that merely starts with f is still a name.
         assert_eq!(kinds("f foo"), vec![ident("f"), ident("foo"), Newline]);
@@ -1118,7 +1357,7 @@ mod tests {
     }
 
     fn formatted(value: &str) -> TokenKind {
-        Str { value: value.to_string(), formatted: true }
+        Str { value: value.to_string(), formatted: true, lines: false, braces: Vec::new() }
     }
 
     #[test]

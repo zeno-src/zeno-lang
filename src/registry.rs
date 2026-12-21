@@ -186,9 +186,9 @@ pub struct Version {
 
 /// Read a file of the index. `None` if it is not one.
 pub fn parse_entry(source: &str) -> Option<Entry> {
-    let tokens = lexer::lex(source).ok()?;
+    let tokens = lexer::lex_words(source, 0).ok()?;
     let text = |token: &Token| match &token.kind {
-        TokenKind::Str { value, formatted: false } => Some(value.clone()),
+        TokenKind::Str { value, formatted: false, .. } => Some(value.clone()),
         _ => None,
     };
     let word = |token: &Token, wanted: &str| matches!(&token.kind, TokenKind::Ident(found) if found == wanted);

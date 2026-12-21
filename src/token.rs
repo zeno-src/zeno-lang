@@ -82,7 +82,11 @@ pub enum TokenKind {
     Float(f64),
     /// A string. `formatted` is true for f"..." strings; the `{...}` parts
     /// inside are left as plain text here and picked apart by the parser.
-    Str { value: String, formatted: bool },
+    /// `lines` is true for a text written between `"""` over several lines
+    /// (decision 119.1); `braces` is then, for an `f"""`, where in the file
+    /// each `{` of an expression stands (119.4), in their order. A text on
+    /// one line has none.
+    Str { value: String, formatted: bool, lines: bool, braces: Vec<Span> },
     /// A name chosen by the programmer: a variable, function, type, ...
     Ident(String),
     /// `inline c {` and every line after it, up to the `}` that ends the
