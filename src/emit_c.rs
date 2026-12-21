@@ -20998,7 +20998,8 @@ if volume is not none {
                         assert!(!message.contains(word), "{build:?}: a message of the made code: {message}");
                     }
                 }
-                if says.starts_with("`x` is") || says.starts_with("`x` may") {
+                // An enum's messages say what to write for an enum (121.3).
+                if (says.starts_with("`x` is") || says.starts_with("`x` may")) && !says.starts_with("`x` is a `K`") {
                     assert!(errors[0].message.contains(fields), "{}", errors[0].message);
                 }
             }
