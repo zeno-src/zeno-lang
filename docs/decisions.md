@@ -30869,3 +30869,141 @@ default text room, which the chain of 0.56 could not.
 - A text from a file at build time (98.7); raw texts (`r"..."`); a text
   that repeats (`"-" * 20`).
 - Kotlin's own limit on a constant text, which was not tried (119.9).
+
+## 120. A float as its bits
+
+Part AW, planned in `plan-bits.md` (2026-12-21), version 0.59.0. A
+meter on a Modbus line, a CAN signal, a sensor's calibration in flash
+and most frames of a modern instrument carry a number as the four bytes
+of an IEEE 754 single or the eight of a double. Zeno read those bytes
+and could not make the number of them: no function gave the bits of an
+`f32` or a `float`, none gave the number some bits are, and a packed
+class refused a float field with "keep its bits in a `u32`", bits no
+program could then turn into the number. A driver for a power meter had
+`inline c` as its only way.
+
+One sentence: **a float is its bits and back, in four functions, and a
+packed class holds a float as those bits.**
+
+### 120.1 Four functions, named after their type
+
+```zeno
+let n: u32 = f32.bits(x)          # x: f32
+let y: f32 = f32.from_bits(n)
+let m: u64 = float.bits(z)        # z: float
+let w: float = float.from_bits(m)
+```
+
+A name after the type, as `u8.wrap`, `int.read` and `str.from_bytes` are,
+because the width is the point: `x.bits()` on a written `1.5` would not
+say which. `bits` and `from_bits` are Rust's `to_bits` and `from_bits`
+without the `to_`, and pair with `from_bytes`. No word is reserved: a
+program's own function `bits` is untouched. The checker writes them
+`f32..bits`, `f32..from_bits`, `float..bits` and `float..from_bits`,
+names no program can write, as it writes `str..from_bytes`.
+
+### 120.2 Exactly the type, in
+
+`f32.bits` takes an `f32`, `float.bits` a `float`, `f32.from_bits` a
+`u32` and `float.from_bits` a `u64`; nothing else, though elsewhere an
+`f32` goes where a `float` is wanted and a `u16` where a `u32` is.
+Rounding a double to a single, widening a single to a double, or taking
+16 bits or 64 for 32, is a step a reader must see, and here it would
+be silent and always a mistake of width. Each refusal says what to
+write: `f32.bits(f32(x))`, `float.bits(float(x))` (or `f32.bits(x)`),
+`f32.from_bits(u32(n))`, `float.from_bits(u64.wrap(n))`. A number
+written out, or a name the program gives one (108.2), is made the type
+when it fits, as anywhere: `f32.from_bits(0x3fc00000)`. A quantity is
+refused with `f32.bits(x / 1 V)`: the bits are of a number in a unit
+the frame says, and the program says which.
+
+### 120.3 One NaN
+
+`f32.bits` of any NaN is `0x7fc00000`, `float.bits` of any NaN
+`0x7ff8000000000000`; `from_bits` of any NaN pattern is a NaN. Every
+other pattern goes there and back exact: `-0.0`, the infinities, the
+numbers below the normal ones. Why: JavaScript, Lua and PHP keep no
+NaN's sign or payload, and a hardware unit may quiet a signalling NaN
+on a load, so the one answer that is the same in every engine, build
+and target is one NaN. A program that must keep a NaN's payload keeps
+the `u32`.
+
+### 120.4 Nothing raised
+
+Every pattern is a number, and every number has bits, so the four raise
+nothing and ask no `raises`, in an ordinary build, a firmware build,
+with no collector and with `--minimal`. On a board with no float unit
+they are copies of bits, not arithmetic: no soft-float routine is
+linked for them.
+
+### 120.5 Each runtime does it natively
+
+The interpreter and the VM with Rust's `to_bits` and `from_bits`
+(`builtins.rs`); C with `memcpy`, the one way C promises, in the piece
+`ZENO_FLOAT_BITS` of `runtime.c`, which only a program that uses them
+gets; LLVM with `bitcast`, an `f32` there being kept as the double it
+is exactly and cut to a float first, which is exact; Go's
+`math.Float32bits`, Java's `floatToRawIntBits`, Kotlin's `toRawBits`,
+C#'s `BitConverter`, C++'s `memcpy`, Python's, Ruby's, PHP's and Lua's
+pack, JavaScript's and TypeScript's `DataView`, Dart's `ByteData`, the
+Rust target's own. Written in Zeno over `math` it would take a float
+apart with `log2` and divisions: slow, wrong at the edges, and paying
+the soft float on a board.
+
+### 120.6 A packed class holds an `f32` and a `float`
+
+```zeno
+packed class Readings high first {
+    volts: f32
+    amps: f32
+}
+```
+
+An `f32` field is 32 bits, a `float` 64, the bits the functions give,
+in the class's order like a `u32` and a `u64`. A float field may lie
+wherever a `u32` or `u64` could, and may have a float written out as its
+default (`scale: f32 = 1.0`). The code a packed class is given (72) is
+still plain Zeno: a float field goes through `f32.bits` and
+`f32.from_bits` there, so no engine learns more than the four
+functions. `number()` and `from_number` work for a class of 32 or 64
+bits that holds one. A quantity is still refused, in words of its own:
+keep the number in the unit the frame says, as `volts: f32`.
+
+### 120.7 Known before the program runs
+
+`const ONE = f32.bits(1.0)` is a number, worked out when the program is
+checked (`known.rs`), so a table of bits may be written from floats. A
+float written out inside `f32.bits` is the `f32` nearest it, as the
+checker makes it where an `f32` is wanted.
+
+### 120.8 Kept as a value
+
+`let f = f32.bits` is what `int.read` kept as a value is (113.6): `zeno
+run` calls it, a build says it cannot.
+
+### 120.9 How it was tried
+
+`tools/targets/edge-bits.zeno` (zero, `-0.0`, one, `pi`, the smallest
+number below the normal ones and the smallest normal one, the largest,
+the infinities, a NaN of each sign and a NaN with a payload, a `const`,
+a round trip of each) and `tools/targets/edge-bits-packed.zeno` (both
+orders, a float beside a bool and a default, `number()` and
+`from_number`) print the same under `zeno run`, `--vm`, C, LLVM and with
+no collector, and in all 13 target languages and WebAssembly; Dart,
+Kotlin and C# were installed for the trial. The page target, run in a
+browser, was not tried: no browser could be installed. Checker tests
+hold each refusal's words.
+
+### 120.10 examples/power_meter
+
+A meter's reply to "read input registers", as it came down the wire,
+checked by its CRC and read with `Readings.from_bytes(frame, at = 3)`;
+one reading from a meter that swaps its words ("CDAB"); a calibration
+kept as two doubles, low byte first. The same in every build and
+target; its tests run with `zeno test` and `--build --no-collector`.
+
+### 120.11 Rows kept
+
+- An `f16`, and a field of one in a packed class.
+- A NaN's payload (120.3).
+- An enum as a field of a packed class, with its size said.

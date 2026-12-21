@@ -91,6 +91,8 @@ any `u3`.
 |---|---|
 | `u1` to `u64`, `i8`, `i16`, `i32` | that many |
 | `bool` | one |
+| `f32` | 32, as `f32.bits` gives them ([`float-bits.md`](float-bits.md), 0.59.0) |
+| `float` | 64, as `float.bits` gives them |
 | `list[u8, N]` | N bytes, in the order of the list, in both orders |
 | another packed class | its own bytes, in **its own** order |
 
@@ -116,8 +118,9 @@ print(frame.bytes())                   # [1, 3, 0, 0, 0, 10, 197, 205]
 ```
 
 A list or a class inside begins at a whole byte. A field may have a
-default only if it is a number written out, as `spare: u28 = 0`, so
-that the padding need not be said where an object is made.
+default only if it is a number written out, as `spare: u28 = 0` or
+`scale: f32 = 1.0`, so that the padding need not be said where an
+object is made.
 
 ## What a packed class is given
 
@@ -190,8 +193,8 @@ Each in words of its own, in every build:
   4 bits, and a packed class is a whole number of bytes. Write the 4
   bits that are left as a field of their own, as `spare: u4 = 0` at
   the end``. Padding is written, never guessed;
-- an `int` (say how many bits), a `float`, a `str`, a list that can
-  grow, a `list` of anything but `u8`, `or none`, an enum (keep its
+- an `int` (say how many bits), a quantity (keep the number, as
+  `volts: f32`), a `str`, a list that can grow, a `list` of anything but `u8`, `or none`, an enum (keep its
   number, and make the case with `Kind(frame.kind)`), a class that is
   not packed;
 - a list or class inside that does not begin at a whole byte;
@@ -220,6 +223,6 @@ dot with the other five, before a line calls it.
 ## Left for later
 
 A register that reads and writes a class directly; an enum as a field,
-with its size said; `f32` and `float` as their bits; a field that is
-there only when another says so; a check or a length worked out by the
-class; signed numbers of any size.
+with its size said; a field that is there only when another says so; a
+check or a length worked out by the class; signed numbers of any size;
+an `f16`. (`f32` and `float` fields came in 0.59.0.)

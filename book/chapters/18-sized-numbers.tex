@@ -369,6 +369,27 @@ digits instead. Either guess can be the wrong one, so Zeno asks.
 (Decision 41.)
 \end{why}
 
+\subsection{The bits of a float}
+
+A meter on a Modbus line or a CAN signal sends a reading as the four
+bytes IEEE 754 keeps an \verb|f32| in. \verb|f32.bits(x)| gives those
+32 bits as a \verb|u32|, and \verb|f32.from_bits(n)| the \verb|f32| they
+are; \verb|float.bits| and \verb|float.from_bits| do the same with 64
+bits and a \verb|u64|.
+
+\begin{zeno}
+let volts = f32.from_bits(0x4365cccd)
+print(volts)                          # 229.8
+print(f32.bits(f32(1.0)))             # 1065353216
+print(float.bits(-0.0))               # 9223372036854775808
+\end{zeno}
+
+Each takes exactly its type: \verb|f32.bits| of a \verb|float| is
+refused, and says to write \verb|f32.bits(f32(x))|, since rounding to
+32 bits is a step to see. They raise nothing. Every NaN's bits are the
+one quiet NaN, so that every engine and target gives the same.
+(Decision 120.)
+
 \section{A whole number of 64 bits with no sign: u64}
 
 A hash, a random generator, a 64-bit register or a count of
@@ -510,8 +531,9 @@ which is \verb|none| when the list is not \verb|X.size| bytes long,
 \verb|X.size|, and for a class of 8, 16, 32 or 64 bits \verb|number()|
 and \verb|X.from_number|, which is what a register reads and writes.
 
-A field is a whole number of a size, a \verb|bool| (one bit), a
-\verb|list[u8, N]|, or another packed class, which keeps its own
+A field is a whole number of a size, a \verb|bool| (one bit), an
+\verb|f32| or a \verb|float| (its bits, as \verb|f32.bits| gives them),
+a \verb|list[u8, N]|, or another packed class, which keeps its own
 order: a frame high first can carry a check low first. Bits that are
 not a whole number of bytes are refused, with the number of bits left
 over, and a field for them is written by hand: padding is never
@@ -543,7 +565,9 @@ an \verb|int|; \verb|u8(n)| puts it back with a check, and
 \verb|u8.wrap(n)| by cutting. A sized number is an \verb|int| for free;
 the other way is written. \verb|f32| is a float of 32 bits whose sums
 stay \verb|f32|; it goes where a \verb|float| is wanted, and never
-meets a \verb|float| value without \verb|f32( )| or \verb|float( )|.
+meets a \verb|float| value without \verb|f32( )| or \verb|float( )|;
+\verb|f32.bits| and \verb|f32.from_bits| turn it into its bits and
+back.
 \verb|u64| holds 64 bits with no sign; its sums stay \verb|u64| and
 are checked, \verb|u64.wrap| cuts them instead, and it meets only a
 \verb|u64| or a written number. \verb|u8.max|, \verb|int.min| and
