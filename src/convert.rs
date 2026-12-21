@@ -324,6 +324,80 @@ pub fn zeno_text(value: &str, quote: char) -> Option<String> {
     Some(out)
 }
 
+/// Where the margin of a text over several lines goes, in what a
+/// converter writes: each line of such a text begins with it, and
+/// `margins` puts the margin there once the lines are joined (119, AV4).
+pub const MARGIN: char = '\u{1}';
+
+/// A text written on one line by `zeno_text`, `"..."` or `f"..."`, as a
+/// text over several lines between `"""` (119, AV4), when the source
+/// had one over several lines and it can be written so: it holds a line
+/// end, no `\r`, and no line of it ends in a space, which is not text
+/// at a line's end. `None` otherwise, and it stays on one line.
+pub fn long_text(code: &str) -> Option<String> {
+    let (front, body) = match code.strip_prefix("f\"") {
+        Some(body) => ("f\"\"\"", body),
+        None => ("\"\"\"", code.strip_prefix('"')?),
+    };
+    let body = body.strip_suffix('"')?;
+    let mut lines = vec![String::new()];
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                'n' => lines.push(String::new()),
+                'r' => return None,
+                other => {
+                    let line = lines.last_mut()?;
+                    line.push('\\');
+                    line.push(other);
+                }
+            },
+            // Three quotes in a row are written `\"""`; `zeno_text`
+            // writes every quote of a `"` text with its backslash.
+            c => lines.last_mut()?.push(c),
+        }
+    }
+    if lines.len() < 2 || lines.iter().any(|line| line.ends_with([' ', '\t'])) {
+        return None;
+    }
+    let mut out = format!("{front}\n");
+    for line in &lines {
+        if !line.is_empty() {
+            out.push(MARGIN);
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push(MARGIN);
+    out.push_str("\"\"\"");
+    Some(out)
+}
+
+/// The margin of each text over several lines, put in: one step further
+/// in than the line where the text opens.
+pub fn margins(joined: &str) -> String {
+    if !joined.contains(MARGIN) {
+        return joined.to_string();
+    }
+    let mut out = String::new();
+    let mut margin = String::new();
+    for line in joined.split_inclusive('\n') {
+        match line.strip_prefix(MARGIN) {
+            Some(rest) => {
+                out.push_str(&margin);
+                out.push_str(rest);
+            }
+            None if line.trim().is_empty() => out.push_str(line),
+            None => {
+                margin = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect::<String>() + "    ";
+                out.push_str(line);
+            }
+        }
+    }
+    out
+}
+
 fn usage() {
     eprintln!("zeno: `convert` needs a file of Python, C, JavaScript, TypeScript or Java, e.g. `zeno convert report.py`");
     eprintln!("      It writes `report.zeno` beside it, and says what it did with each piece.");

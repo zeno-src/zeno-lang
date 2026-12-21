@@ -595,12 +595,16 @@ impl<'a> W<'a> {
                     None => keep(line, "a letter that is a zero, which no text of Zeno holds"),
                 }
             }
-            E::Str(text) => {
+            E::Str(text, block) => {
                 if text.chars().any(|c| c as u32 > 0xFFFF) {
                     return keep(line, "a text with a letter past U+FFFF, which Java counts as two");
                 }
                 match zeno_text(text, '"') {
-                    Some(code) => Ok(Val { text: Some(text.clone()), ..Val::new(code, ATOM, JTy::Str) }),
+                    // A text block is a text over several lines (119).
+                    Some(code) => {
+                        let code = if *block { crate::convert::long_text(&code).unwrap_or(code) } else { code };
+                        Ok(Val { text: Some(text.clone()), ..Val::new(code, ATOM, JTy::Str) })
+                    }
                     None => keep(line, "a text with a zero in it, which no text of Zeno holds"),
                 }
             }
@@ -1061,7 +1065,7 @@ impl<'a> W<'a> {
                 let case = self.expr(label)?;
                 let same = match (&v.ty, &case.ty) {
                     (JTy::Int | JTy::Long, JTy::Int | JTy::Long | JTy::Char) => Some(self.number(case, label.line)?.code),
-                    (JTy::Char, JTy::Char) | (JTy::Str, JTy::Str) if case.literal || matches!(label.kind, E::Str(_) | E::Char(_)) => Some(case.code),
+                    (JTy::Char, JTy::Char) | (JTy::Str, JTy::Str) if case.literal || matches!(label.kind, E::Str(..) | E::Char(_)) => Some(case.code),
                     _ => None,
                 };
                 let Some(case) = same else { return keep(label.line, "a `case` of another type than the `switch`") };
@@ -1345,7 +1349,7 @@ impl<'a> W<'a> {
                 Ok(Val::new(format!("{}.join({})", paren(&l, ATOM), s.code), ATOM, JTy::Str))
             })(),
             ("String", "format") => (|| {
-                let Some(Expr { kind: E::Str(format), .. }) = args.first() else {
+                let Some(Expr { kind: E::Str(format, _), .. }) = args.first() else {
                     return keep(line, "`String.format` whose format is not a text written out");
                 };
                 let parts = self.format(format, &args[1..], line)?;
@@ -2185,7 +2189,7 @@ impl<'a> W<'a> {
                 self.text_of(v, line)?
             }
             ("printf" | "format", [first, rest @ ..]) => {
-                let E::Str(format) = &first.kind else {
+                let E::Str(format, _) = &first.kind else {
                     return keep(line, format!("`{name}` whose format is not a text written out"));
                 };
                 self.format(format, rest, line)?
@@ -2950,7 +2954,7 @@ fn simple_name(e: &Expr) -> bool {
 /// which is made anew for each object.
 fn simple(e: &Expr) -> bool {
     match &e.kind {
-        E::Int { .. } | E::Float { .. } | E::Char(_) | E::Str(_) | E::Bool(_) => true,
+        E::Int { .. } | E::Float { .. } | E::Char(_) | E::Str(..) | E::Bool(_) => true,
         E::Unary("-", inner) => simple(inner),
         E::New(JTy::List(_) | JTy::Map(..), args) => args.is_empty(),
         E::NewArray(_, sizes, 0) => sizes.iter().all(|size| matches!(size.kind, E::Int { .. })),

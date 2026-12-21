@@ -27,6 +27,8 @@
     <contexts>
       <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
         <DetectChar attribute="Comment" context="Comment" char="#"/>
+        <StringDetect attribute="String" context="LongString" String="f&quot;&quot;&quot;"/>
+        <StringDetect attribute="String" context="LongString" String="&quot;&quot;&quot;"/>
         <Detect2Chars attribute="String" context="String" char="f" char1="&quot;"/>
         <DetectChar attribute="String" context="String" char="&quot;"/>
         <keyword attribute="Keyword" context="#stay" String="keywords"/>
@@ -38,6 +40,12 @@
       <context name="String" attribute="String" lineEndContext="#pop">
         <DetectChar attribute="String" context="StringEscape" char="\"/>
         <DetectChar attribute="String" context="#pop" char="&quot;"/>
+      </context>
+      <!-- A text over several lines (decision 119): to a line that holds
+           only spaces and three quotes. -->
+      <context name="LongString" attribute="String" lineEndContext="#stay">
+        <RegExpr attribute="String" context="#pop" String="^\s*&quot;&quot;&quot;" column="0"/>
+        <DetectChar attribute="String" context="StringEscape" char="\"/>
       </context>
       <context name="StringEscape" attribute="String" lineEndContext="#pop">
         <RegExpr attribute="String" context="#pop" String="."/>

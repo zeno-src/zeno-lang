@@ -641,12 +641,17 @@ impl<'a> W<'a> {
                     None => Ok(Val { code: code.to_string(), literal: true, ..base }),
                 }
             }
-            E::Str(text) => {
+            E::Str(text, lines) => {
                 if !text.is_ascii() {
                     return keep(line, "a text with letters outside ASCII, whose length C counts in bytes");
                 }
                 match zeno_text(text, '"') {
-                    Some(code) => Ok(Val::new(code, ATOM, CTy::Ptr(Box::new(CTy::Int(IntTy::CHAR)), true))),
+                    // Texts side by side, each a line, are one text over
+                    // several lines (119).
+                    Some(code) => {
+                        let code = if *lines { crate::convert::long_text(&code).unwrap_or(code) } else { code };
+                        Ok(Val::new(code, ATOM, CTy::Ptr(Box::new(CTy::Int(IntTy::CHAR)), true)))
+                    }
                     None => keep(line, "a text with a zero in it, which no text of Zeno holds"),
                 }
             }
@@ -2152,7 +2157,7 @@ impl<'a> W<'a> {
                 } else {
                     ("stdout", args)
                 };
-                let Some(Expr { kind: E::Str(format), .. }) = args.first() else {
+                let Some(Expr { kind: E::Str(format, _), .. }) = args.first() else {
                     return keep(line, format!("`{name}` whose format is not a text written out"));
                 };
                 let mut parts = self.format(format, &args[1..], line)?;
@@ -2404,7 +2409,7 @@ impl<'a> W<'a> {
                     if !v.ty.is_text() {
                         return keep(line, "`%s` of a value that is not a text");
                     }
-                    if let E::Str(literal) = &arg.kind {
+                    if let E::Str(literal, _) = &arg.kind {
                         if width.is_empty() {
                             text.push_str(literal);
                             continue;

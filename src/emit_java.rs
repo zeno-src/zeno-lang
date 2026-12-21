@@ -35,12 +35,17 @@ pub fn emit(program: &Program, source: &str) -> String {
     let _ = writeln!(out, "// {}, written in Java by `zeno build --target java`.", source.replace("\\u", "\\ u"));
     let _ = writeln!(out, "// Run it with `java`. What it prints is what `zeno run` prints.");
     let _ = writeln!(out);
+    long_texts();
     let files: Vec<String> = program.files.iter().map(|file| string(file)).collect();
-    out.push_str("// The program.\nclass ZenoProgram {\n    public static void main(String[] args) {\n");
-    let _ = writeln!(out, "        Z.start(new String[] {{{}}}, args, () -> {{", files.join(", "));
     let mut printer = Printer { program, out: String::new(), depth: 3, temps: 0 };
     printer.block_body(&program.main.body);
     printer.line("return null;");
+    out.push_str("// The program.\nclass ZenoProgram {\n");
+    for (number, pieces) in long_texts().iter().enumerate() {
+        let _ = writeln!(out, "    static final java.lang.String LONG_{number} = java.lang.String.join(\"\", {});", pieces.join(", "));
+    }
+    out.push_str("    public static void main(String[] args) {\n");
+    let _ = writeln!(out, "        Z.start(new String[] {{{}}}, args, () -> {{", files.join(", "));
     out.push_str(&printer.out);
     out.push_str("        });\n    }\n}\n\n");
     out.push_str(RUNTIME);
@@ -56,8 +61,57 @@ struct Printer<'a> {
     temps: usize,
 }
 
-/// A Java string literal.
+/// The most bytes Java keeps of a constant text: 65,535 of its own UTF-8
+/// (119.9).
+const LONGEST_CONSTANT: usize = 65_535;
+
+thread_local! {
+    /// The texts longer than `LONGEST_CONSTANT` met in the program being
+    /// written: the literals of each one's pieces.
+    static LONG_TEXTS: std::cell::RefCell<Vec<Vec<String>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn long_texts() -> Vec<Vec<String>> {
+    LONG_TEXTS.with(|texts| std::mem::take(&mut *texts.borrow_mut()))
+}
+
+/// How many bytes a character takes in a class file: Java's own UTF-8
+/// writes a zero in two, and a character past U+FFFF as two halves of
+/// three each.
+fn class_bytes(c: char) -> usize {
+    match c as u32 {
+        0 => 2,
+        1..=0x7f => 1,
+        0x80..=0x7ff => 2,
+        0x800..=0xffff => 3,
+        _ => 6,
+    }
+}
+
+/// A Java string literal. A text longer than Java keeps in one is a
+/// field of the program, made once from pieces when it starts (119.9).
 fn string(text: &str) -> String {
+    if text.chars().map(class_bytes).sum::<usize>() > LONGEST_CONSTANT {
+        let mut pieces = vec![String::new()];
+        let mut size = 0;
+        for c in text.chars() {
+            if size + class_bytes(c) > LONGEST_CONSTANT {
+                pieces.push(String::new());
+                size = 0;
+            }
+            size += class_bytes(c);
+            pieces.last_mut().map(|piece| piece.push(c));
+        }
+        return LONG_TEXTS.with(|texts| {
+            let mut texts = texts.borrow_mut();
+            texts.push(pieces.iter().map(|piece| literal(piece)).collect());
+            format!("ZenoProgram.LONG_{}", texts.len() - 1)
+        });
+    }
+    literal(text)
+}
+
+fn literal(text: &str) -> String {
     lower::quoted(text, |code| if code < 0x100 { format!("\\{code:03o}") } else { format!("\\u{code:04x}") })
 }
 

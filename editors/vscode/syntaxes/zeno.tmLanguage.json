@@ -82,6 +82,12 @@
     "formatted": {
       "patterns": [
         {
+          "name": "string.quoted.triple.formatted.zeno",
+          "begin": "\\bf\"\"\"",
+          "end": "^\\s*\"\"\"",
+          "patterns": [{ "include": "#escape" }, { "include": "#placeholder" }]
+        },
+        {
           "name": "string.quoted.double.formatted.zeno",
           "begin": "\\bf\"",
           "end": "\"|$",
@@ -111,6 +117,12 @@
     },
     "text": {
       "patterns": [
+        {
+          "name": "string.quoted.triple.zeno",
+          "begin": "\"\"\"",
+          "end": "^\\s*\"\"\"",
+          "patterns": [{ "include": "#escape" }]
+        },
         {
           "name": "string.quoted.double.zeno",
           "begin": "\"",

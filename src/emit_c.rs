@@ -615,6 +615,7 @@ fn marked_name(path: &str) -> String {
 fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, options: Options, tests: Option<&TestBuild>) -> Result<String, Error> {
     let firmware = build != Build::Ordinary;
     let collector = build != Build::NoCollector;
+    long_texts();
     let mut emitter = Emitter {
         release: options.release || options.fast || options.minimal,
         fast: options.fast || options.minimal,
@@ -848,6 +849,7 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
     }
 
     emitter.write_drops(Span { line: 0, col: 0 })?;
+    emitter.globals.extend(long_texts());
 
     // A list of a sized number at its size calls the functions stamped
     // for it, in a piece of their own for each (decision 113).
@@ -2811,7 +2813,40 @@ fn json_c_type(kind: &Kind, span: Span) -> Result<String, Error> {
 }
 
 /// A Zeno string as a C string literal.
+/// The longest text a C build writes as a string literal: C99 asks a
+/// compiler to take one of 4,095 bytes, and no more (119.9).
+const LONGEST_LITERAL: usize = 4_095;
+
+thread_local! {
+    /// The texts longer than `LONGEST_LITERAL` met in the program being
+    /// built, each written as an array of its bytes (119.9).
+    static LONG_TEXTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The arrays of the long texts met so far, and none kept after.
+fn long_texts() -> Vec<String> {
+    LONG_TEXTS.with(|texts| std::mem::take(&mut *texts.borrow_mut()))
+}
+
 fn c_string(text: &str) -> String {
+    if text.len() > LONGEST_LITERAL {
+        // A text longer than C99 asks a compiler to take, as a `static
+        // const char[]` of its bytes, ending in the zero a text ends in.
+        return LONG_TEXTS.with(|texts| {
+            let mut texts = texts.borrow_mut();
+            let name = format!("zeno_long_text_{}", texts.len());
+            let mut array = format!("static const char {name}[] = {{");
+            for (at, byte) in text.bytes().enumerate() {
+                if at % 24 == 0 {
+                    array.push_str("\n    ");
+                }
+                array.push_str(&format!("{}, ", byte as i8));
+            }
+            array.push_str("0\n};");
+            texts.push(array);
+            name
+        });
+    }
     let mut out = String::from("\"");
     for byte in text.bytes() {
         match byte {

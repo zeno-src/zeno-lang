@@ -1,0 +1,66 @@
+# A text between """ wherever a text goes (119.1): a const, an argument,
+# a default, a field's default, a case, an item of a list, a method, a
+# table of texts, a sum.
+const BANNER = """
+    === supply ===
+    ready
+    """
+
+function framed(text: str, edge: str = """
+    --
+    """) -> str {
+    return edge + "\n" + text + "\n" + edge
+}
+
+class Page {
+    title: str = """
+        untitled
+        page
+        """
+
+    function shown(self) -> str {
+        return """
+            <h1>
+            """ + self.title + """
+            </h1>
+            """
+    }
+}
+
+function kind(text: str) -> str {
+    match text {
+        case """
+            a
+            b
+            """ { return "two lines" }
+        case _ { return "other" }
+    }
+}
+
+print(BANNER)
+print(framed("""
+    middle
+    """))
+print(framed("x", edge = """
+    ==
+    ==
+    """))
+let page = Page()
+print(page.shown())
+print(kind("a\nb"), kind("a"))
+let items = [
+    """
+    first
+    item
+    """,
+    "second",
+]
+print(len(items), items[0] == "first\nitem")
+var total = 0
+for item in items {
+    total += len(item)
+}
+print(total)
+print(len("""
+    abc
+    """) + 1)

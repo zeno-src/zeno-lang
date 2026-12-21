@@ -28,6 +28,11 @@ syntax region zenoText start=+"+ skip=+\\.+ end=+"+ oneline contains=zenoEscape
 syntax region zenoText start=+'+ skip=+\\.+ end=+'+ oneline contains=zenoEscape
 syntax region zenoText start=+\<f"+ skip=+\\.+ end=+"+ oneline contains=zenoEscape,zenoPlaceholder
 syntax region zenoText start=+\<f'+ skip=+\\.+ end=+'+ oneline contains=zenoEscape,zenoPlaceholder
+" A text over several lines (decision 119): from `"""` to a line that
+" holds only spaces and `"""`. After the one-line texts, so it wins where
+" both begin.
+syntax region zenoText start=+\<f"""+ end=+^\s*"""+ contains=zenoEscape,zenoPlaceholder
+syntax region zenoText start=+"""+ end=+^\s*"""+ contains=zenoEscape
 syntax match zenoComment "#.*$" contains=@Spell
 
 " `let lib = inline c {` to the `}` under the first letter of that line:

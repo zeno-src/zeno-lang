@@ -2534,7 +2534,7 @@ pub fn convert(source: &str, file: &str) -> Converted {
             continue;
         }
         let text = assemble(&units, &lexed, &source_lines, &tables, &last, &block, file);
-        let joined = format!("{}\n", text.lines.join("\n"));
+        let joined = crate::convert::margins(&format!("{}\n", text.lines.join("\n")));
         let found = mistakes(&joined);
         if !found.is_empty() {
             let mut failed: Vec<(usize, String)> = Vec::new();

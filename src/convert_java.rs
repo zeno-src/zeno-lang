@@ -28,8 +28,8 @@ pub enum T {
     Float { text: String, single: bool },
     Char(u32),
     Str(String),
-    /// A text block between `"""`, which is kept.
-    TextBlock,
+    /// A text block between `"""`: the text it stands for.
+    TextBlock(String),
     Punct(&'static str),
 }
 
@@ -145,7 +145,8 @@ pub fn lex(source: &str) -> Kept<Lexed> {
             if j + 2 >= chars.len() {
                 return keep(start_line, "a text block `\"\"\"` that is never closed");
             }
-            toks.push(Tok { kind: T::TextBlock, line: start_line, end_line: line, start, end: j + 3 });
+            let value = text_block(&chars[i + 3..j], start_line)?;
+            toks.push(Tok { kind: T::TextBlock(value), line: start_line, end_line: line, start, end: j + 3 });
             i = j + 3;
             continue;
         }
@@ -253,6 +254,65 @@ fn number(chars: &[char], start: usize, line: usize) -> Kept<(T, usize)> {
         return keep(line, format!("the number `{text}`, too big for a `{}`", if long { "long" } else { "int" }));
     }
     Ok((T::Int { text: plain.trim_end_matches(['l', 'L']).to_string(), value, long }, i))
+}
+
+/// The text a text block stands for, from what is between its `"""`
+/// (Java's rules): the line of the opening `"""` is not text; the
+/// indentation all its lines share, the closing line's with them when the
+/// `"""` stands alone there, is taken off; spaces at a line's end go;
+/// then the escapes are read, and a `\` at a line's end joins it to the
+/// next.
+fn text_block(between: &[char], line: usize) -> Kept<String> {
+    let text: String = between.iter().collect();
+    let text = text.replace("\r\n", "\n");
+    let Some((opening, rest)) = text.split_once('\n') else {
+        return keep(line, "a text block whose text is on the line of its `\"\"\"`");
+    };
+    if !opening.trim().is_empty() {
+        return keep(line, "a text block whose text is on the line of its `\"\"\"`");
+    }
+    let mut lines: Vec<&str> = rest.split('\n').collect();
+    let closing = lines.pop().unwrap_or("");
+    let alone = closing.trim().is_empty();
+    if !alone {
+        lines.push(closing);
+    }
+    let blank = |line: &&str| line.trim().is_empty();
+    let lead = |line: &&str| line.chars().take_while(|c| c.is_whitespace()).count();
+    let shared = lines.iter().filter(|line| !blank(line)).map(lead).chain(alone.then(|| closing.chars().count())).min().unwrap_or(0);
+    let mut stripped: Vec<String> = lines
+        .iter()
+        .map(|line| if blank(line) { String::new() } else { line.chars().skip(shared).collect::<String>().trim_end().to_string() })
+        .collect();
+    if alone {
+        stripped.push(String::new());
+    }
+    let chars: Vec<char> = stripped.join("\n").chars().collect();
+    let mut out = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        at += 1;
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(&e) = chars.get(at) else { return keep(line, "a text block that ends in a `\\`") };
+        at += 1;
+        out.push(match e {
+            '\n' => continue,
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'b' => '\x08',
+            'f' => '\x0c',
+            's' => ' ',
+            '\\' | '\'' | '"' => e,
+            '0' if !chars.get(at).is_some_and(|d| d.is_digit(8)) => '\0',
+            _ => return keep(line, "a text block with an escape the converter does not read"),
+        });
+    }
+    Ok(out)
 }
 
 fn quoted(chars: &[char], start: usize, quote: char, line: usize) -> Kept<(String, usize)> {
@@ -485,7 +545,9 @@ pub enum E {
     Int { text: String, value: u64, long: bool },
     Float { text: String, single: bool },
     Char(u32),
-    Str(String),
+    /// A text, and whether it was a text block over several lines: one
+    /// text over several lines in Zeno (119).
+    Str(String, bool),
     Bool(bool),
     Null,
     Name(String),
@@ -1652,8 +1714,8 @@ impl<'a> Parser<'a> {
             }
             T::Float { text, single } => E::Float { text, single },
             T::Char(code) => E::Char(code),
-            T::Str(text) => E::Str(text),
-            T::TextBlock => return keep(line, "a text block (`\"\"\"`)"),
+            T::Str(text) => E::Str(text, false),
+            T::TextBlock(text) => E::Str(text, true),
             T::Punct("(") => {
                 let inner = self.expression()?;
                 self.expect(")")?;
@@ -1789,7 +1851,7 @@ pub fn describe(kind: &T) -> String {
         T::Float { text, .. } => format!("the number `{text}`"),
         T::Char(_) => "a character".to_string(),
         T::Str(_) => "a text".to_string(),
-        T::TextBlock => "a text block".to_string(),
+        T::TextBlock(_) => "a text block".to_string(),
         T::Punct(punct) => format!("`{punct}`"),
     }
 }

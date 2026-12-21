@@ -762,11 +762,15 @@ impl<'a> W<'a> {
             }
         }
         out.push('"');
+        // A template over several lines is a text between `"""` (119).
+        let long = |code: String| crate::convert::long_text(&code).unwrap_or(code);
         if plain {
             let text: String = parts.iter().map(|part| if let TPartE::Text(text) = part { text.as_str() } else { "" }).collect();
-            return self.string(&text, line);
+            let mut value = self.string(&text, line)?;
+            value.code = long(value.code);
+            return Ok(value);
         }
-        Ok(val(out, Ty::Str, ATOM))
+        Ok(val(long(out), Ty::Str, ATOM))
     }
 
     // -------------------------------------------------------------- Conditions

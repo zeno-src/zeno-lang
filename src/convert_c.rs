@@ -558,7 +558,9 @@ pub enum E {
     Int { text: String, value: u64, ty: IntTy },
     Float { text: String, single: bool },
     Char(u32),
-    Str(String),
+    /// A text, and whether it was written as texts side by side, each
+    /// ending in `\n`: one text over several lines in Zeno (119).
+    Str(String, bool),
     Name(String),
     /// `-x`, `+x`, `!x`, `~x`, `&x`, `*x`.
     Unary(&'static str, Box<Expr>),
@@ -1460,19 +1462,24 @@ impl<'a> Parser<'a> {
             }
             T::Str(text) => {
                 self.at += 1;
+                let mut lines = text.ends_with('\n');
                 let mut text = text;
+                let mut pieces = 1;
                 // "two " "parts" is one text, as C joins them.
                 while let Some(T::Str(more)) = self.peek().cloned() {
+                    lines &= more.ends_with('\n');
+                    pieces += 1;
                     text.push_str(&more);
                     self.at += 1;
                 }
+                let lines = lines && pieces > 1;
                 // C reads a text up to its first zero, and a text of Zeno
                 // holds none (98.1): what is after it is never read as
                 // text. A `char` array made of one is kept as C.
                 if let Some(zero) = text.find('\0') {
                     text.truncate(zero);
                 }
-                expr(E::Str(text))
+                expr(E::Str(text, lines))
             }
             T::Name(name) => {
                 if let Some(why) = not_read(&name) {
@@ -1562,7 +1569,7 @@ fn directive(text: &str, line: usize, names: &mut Names) -> Kept<Item> {
 /// and the operators between them, nothing that does something.
 fn simple_value(expr: &Expr) -> bool {
     match &expr.kind {
-        E::Int { .. } | E::Float { .. } | E::Char(_) | E::Str(_) | E::Name(_) => true,
+        E::Int { .. } | E::Float { .. } | E::Char(_) | E::Str(..) | E::Name(_) => true,
         E::Unary(op, operand) => matches!(*op, "-" | "+" | "~" | "!") && simple_value(operand),
         E::Binary(_, left, right) => simple_value(left) && simple_value(right),
         E::Cast(_, operand) => simple_value(operand),

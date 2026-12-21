@@ -1,0 +1,36 @@
+# Texts known before the program runs, joined with `+` (119.5): what
+# the program prints is the same; each piece that runs runs once, in its
+# order, and a raise in the middle stops the line where it did.
+const HEAD = "head "
+const BOTH = HEAD + "tail "
+var calls = 0
+
+function said(word: str) -> str {
+    calls += 1
+    print(f"said {word} ({calls})")
+    return word
+}
+
+function fails(word: str) -> str raises ValueError {
+    print(f"fails at {word}")
+    raise ValueError(f"no {word}")
+}
+
+print(said("first") + "a" + "b" + BOTH + "c")
+print("a" + said("middle") + "b" + "c" + said("again") + HEAD + "d")
+print("a" + "b" + HEAD + said("last"))
+let formatted = f"<{said('f1')}>" + "mid" + f"[{said('f2')}]" + BOTH + f"{calls}"
+print(formatted)
+try {
+    print("x" + "y" + said("before") + "z" + fails("middle") + "w" + said("never"))
+} except ValueError as e {
+    print(f"stopped: {e}")
+}
+print(calls)
+let chain = "one\n" + "two\n" + "three\n" + "four\n" + "five\n" + "six\n" + "seven\n" + "eight\n" + "nine\n"
+print(chain)
+let page = """
+    nine
+    lines
+    """ + "\n" + BOTH
+print(page)

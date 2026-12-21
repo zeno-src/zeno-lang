@@ -702,7 +702,7 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
                 continue;
             }
         };
-        let joined = format!("{}\n", zeno_lines.join("\n"));
+        let joined = crate::convert::margins(&format!("{}\n", zeno_lines.join("\n")));
         let found = mistakes(&joined);
         if !found.is_empty() {
             let mut failed: Vec<(usize, String)> = Vec::new();

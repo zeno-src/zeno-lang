@@ -1,0 +1,130 @@
+# Texts between """ (decision 119.1), each held to the same text on one
+# line: the program prints `go`, then whether the two are equal, then the
+# text itself.
+print("go")
+var n = 0
+# plain
+let long1 = """
+    Commands
+      help   this page
+
+    A line ends with Enter.
+    """
+let short1 = "Commands\n  help   this page\n\nA line ends with Enter."
+print(f"plain: {long1 == short1} {len(long1)}")
+print(long1)
+# deeper
+let long2 = """
+        a
+            b
+                c
+        """
+let short2 = "a\n    b\n        c"
+print(f"deeper: {long2 == short2} {len(long2)}")
+print(long2)
+# no margin
+let long3 = """
+left
+  in
+"""
+let short3 = "left\n  in"
+print(f"no margin: {long3 == short3} {len(long3)}")
+print(long3)
+# quotes
+let long4 = """
+    say "hi" and ""
+    three \"""
+    """
+let short4 = "say \"hi\" and \"\"\nthree \"\"\""
+print(f"quotes: {long4 == short4} {len(long4)}")
+print(long4)
+# hash and braces
+let long5 = """
+    # not a comment
+    { not a brace }
+    """
+let short5 = "# not a comment\n{ not a brace }"
+print(f"hash and braces: {long5 == short5} {len(long5)}")
+print(long5)
+# escapes
+let long6 = """
+    tab\there \x41\u{E9}
+    end\n
+    last
+    """
+let short6 = "tab\there A\u{E9}\nend\n\nlast"
+print(f"escapes: {long6 == short6} {len(long6)}")
+print(long6)
+# joined
+let long7 = """
+    one \
+    line
+    two
+    """
+let short7 = "one line\ntwo"
+print(f"joined: {long7 == short7} {len(long7)}")
+print(long7)
+# backslashes
+let long8 = """
+    a \\
+    b
+    """
+let short8 = "a \\\nb"
+print(f"backslashes: {long8 == short8} {len(long8)}")
+print(long8)
+# ends in a line end
+let long9 = """
+    x
+
+    """
+let short9 = "x\n"
+print(f"ends in a line end: {long9 == short9} {len(long9)}")
+print(long9)
+# blank inside
+let long10 = """
+    x
+
+
+    y
+    """
+let short10 = "x\n\n\ny"
+print(f"blank inside: {long10 == short10} {len(long10)}")
+print(long10)
+# one line
+let long11 = """
+    only
+    """
+let short11 = "only"
+print(f"one line: {long11 == short11} {len(long11)}")
+print(long11)
+# kept end space
+let long12 = """
+    a\x20
+    b\t
+    """
+let short12 = "a \nb\t"
+print(f"kept end space: {long12 == short12} {len(long12)}")
+print(long12)
+# Spaces at the end of a line are not text.
+let trailed = """
+    a   
+    b	
+    	 
+    c
+    """
+print(trailed == "a\nb\n\nc")
+# Nothing between the two is the empty text.
+let empty = """
+    """
+print(empty == "", len(empty))
+# The closing line goes on with the statement.
+let upper = """
+    shout
+    """.upper()
+print(upper)
+# A tab as the margin, matched character for character.
+let tabbed = """
+	one
+	  two
+	"""
+print(tabbed == "one\n  two")

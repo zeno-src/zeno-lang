@@ -574,6 +574,17 @@ impl Writer<'_> {
     }
 
     fn text(&mut self, lit: &StrLit, line: usize) -> Kept<Val> {
+        let mut value = self.text_as_written(lit, line)?;
+        // A text between `"""` over several lines is one in Zeno (119).
+        if lit.triple && self.quote == '"' {
+            if let Some(long) = crate::convert::long_text(&value.text) {
+                value.text = long;
+            }
+        }
+        Ok(value)
+    }
+
+    fn text_as_written(&mut self, lit: &StrLit, line: usize) -> Kept<Val> {
         match lit.prefix.as_str() {
             "" | "u" => {
                 let value = unescaped(&lit.body, line)?;

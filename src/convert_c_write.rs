@@ -273,7 +273,7 @@ fn writes_parts(f: &Function) -> bool {
                     }
                     _ => return,
                 };
-                if let Some(Expr { kind: E::Str(text), .. }) = format {
+                if let Some(Expr { kind: E::Str(text, _), .. }) = format {
                     if !text.ends_with('\n') {
                         parts = true;
                     }
@@ -568,7 +568,7 @@ pub fn convert(source: &str, file: &str) -> Converted {
                 continue;
             }
         };
-        let joined = format!("{}\n", text.join("\n"));
+        let joined = crate::convert::margins(&format!("{}\n", text.join("\n")));
         let found = mistakes(&joined);
         if !found.is_empty() {
             let mut failed: Vec<(usize, String)> = Vec::new();

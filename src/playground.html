@@ -445,7 +445,7 @@ function escaped(s) {
 }
 
 // Zeno, one line at a time: no token goes past the end of a line.
-const ZENO = /(#.*)|(f?"(?:\\.|[^"\\])*"?)|(\b0[xb][0-9a-fA-F_]+\b|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|([A-Za-z_]\w*)(\s*\()?/g;
+const ZENO = /(#.*)|(f?"""[\s\S]*?(?:\n[ \t]*"""|$)|f?"(?:\\.|[^"\\])*"?)|(\b0[xb][0-9a-fA-F_]+\b|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|([A-Za-z_]\w*)(\s*\()?/g;
 function zenoLine(line) {
   let out = "", last = 0, m;
   ZENO.lastIndex = 0;

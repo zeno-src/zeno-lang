@@ -1,0 +1,36 @@
+# An f""" (119.2): braces as in an f-string, a text inside them written
+# with ", a brace closes on its own line, {{ and }} are braces of the text.
+let name = "supply"
+let volts = 12.5
+let names: dict[str, str] = ["a": "alpha", "b": "beta"]
+let xs = [10, 20, 30]
+
+function status(on: bool) -> str {
+    let state = if on { "on" } else { "off" }
+    return f"""
+        {name}: {state}
+          volts {volts:.2f}
+          {names["a"]} and {names["b"]}
+          item {xs[1]:>5}|
+        {{"json": true}}
+        """
+}
+
+print(status(true))
+print(status(false))
+# Inside the braces a text is read once: a backslash and an n.
+let raw = f"""
+    {"a\\nb"}
+    """
+print(raw, len(raw))
+# A one-line f-string beside it is as it was.
+print(f"{name}" + f"""
+    !{len(name)}
+    """)
+let json = f"""
+    {{
+      "name": "{name}",
+      "volts": {volts}
+    }}
+    """
+print(json)

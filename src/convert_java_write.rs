@@ -276,7 +276,7 @@ fn given_fields(class: &Class) -> Result<Vec<String>, Keep> {
 /// Whether a value is written out: a constant the block is given too.
 fn written_out(e: &Expr) -> bool {
     match &e.kind {
-        E::Int { .. } | E::Char(_) | E::Str(_) | E::Bool(_) => true,
+        E::Int { .. } | E::Char(_) | E::Str(..) | E::Bool(_) => true,
         E::Float { single, .. } => !single,
         E::Unary("-", inner) => matches!(inner.kind, E::Int { .. } | E::Float { single: false, .. }),
         _ => false,
@@ -309,7 +309,7 @@ fn writes_parts(m: &Method) -> bool {
             match name.as_str() {
                 "print" => parts = true,
                 "printf" | "format" => {
-                    if !matches!(args.first().map(|arg| &arg.kind), Some(E::Str(text)) if text.ends_with('\n') || text.ends_with("%n")) {
+                    if !matches!(args.first().map(|arg| &arg.kind), Some(E::Str(text, _)) if text.ends_with('\n') || text.ends_with("%n")) {
                         parts = true;
                     }
                 }
@@ -664,7 +664,7 @@ pub fn convert(source: &str, _file: &str) -> Converted {
             continue;
         }
         let (text, owners, notes) = assemble(&units, &written, &world, &lexed, &source_lines, header_end);
-        let joined = format!("{}\n", text.join("\n"));
+        let joined = crate::convert::margins(&format!("{}\n", text.join("\n")));
         let found = mistakes(&joined);
         if !found.is_empty() {
             let mut failed: Vec<(usize, String)> = Vec::new();
