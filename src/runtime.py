@@ -2230,6 +2230,35 @@ def _b_str_from_bytes(args, line):
         return None
 
 
+def _b_f32_bits(args, line):
+    """`f32.bits(x)` (120): the 32 bits IEEE 754 keeps an f32 in. Every NaN
+    gives the one quiet NaN, as in every engine (120.3)."""
+    x = args[0].v
+    if x != x:
+        return 0x7FC00000
+    return _struct.unpack("<I", _struct.pack("<f", x))[0]
+
+
+def _b_f32_from_bits(args, line):
+    """`f32.from_bits(n)` (120): the f32 those 32 bits are."""
+    return F32(_struct.unpack("<f", _struct.pack("<I", args[0] & 0xFFFFFFFF))[0])
+
+
+def _b_float_bits(args, line):
+    """`float.bits(x)` (120): the 64 bits of a float, as a u64."""
+    x = args[0]
+    if x != x:
+        return U64(0x7FF8000000000000)
+    return U64(_struct.unpack("<Q", _struct.pack("<d", x))[0])
+
+
+def _b_float_from_bits(args, line):
+    """`float.from_bits(n)` (120): the float those 64 bits are."""
+    v = args[0]
+    n = v.v if type(v) is U64 else v
+    return _struct.unpack("<d", _struct.pack("<Q", n & U64_MAX))[0]
+
+
 def _b_u64_bits(args, line):
     """`u64.wrap(n)`: the 64 bits of an int read with no sign (42.6)."""
     _arity("u64.wrap", args, 1, 1, line)
@@ -2868,6 +2897,10 @@ BUILTINS = {
     "str..from_bytes": _b_str_from_bytes,
     "int..read": _b_int_read,
     "float..read": _b_float_read,
+    "f32..bits": _b_f32_bits,
+    "f32..from_bits": _b_f32_from_bits,
+    "float..bits": _b_float_bits,
+    "float..from_bits": _b_float_from_bits,
     "int..base": _b_int_base,
     "u64..add": _u64_wrapping("+"),
     "u64..sub": _u64_wrapping("-"),

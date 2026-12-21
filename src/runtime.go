@@ -393,6 +393,40 @@ func Zb_str__from_bytes(args []ZV, line int) ZV {
 	return string(data)
 }
 
+// `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+// `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in.
+// Every NaN gives the one quiet NaN (120.3).
+func Zb_f32__bits(args []ZV, line int) ZV {
+	x := args[0].(float32)
+	if x != x {
+		return int64(0x7FC00000)
+	}
+	return int64(math.Float32bits(x))
+}
+
+func Zb_f32__from_bits(args []ZV, line int) ZV {
+	return math.Float32frombits(uint32(args[0].(int64)))
+}
+
+func Zb_float__bits(args []ZV, line int) ZV {
+	x := args[0].(float64)
+	if x != x {
+		return uint64(0x7FF8000000000000)
+	}
+	return math.Float64bits(x)
+}
+
+func Zb_float__from_bits(args []ZV, line int) ZV {
+	switch v := args[0].(type) {
+	case uint64:
+		return math.Float64frombits(v)
+	case int64:
+		return math.Float64frombits(uint64(v))
+	}
+	zWrongType("float.from_bits", "a u64", args[0], line)
+	return nil
+}
+
 func Zb_u64__of(args []ZV, line int) ZV {
 	zArity("u64.wrap", args, 1, 1, line)
 	switch v := args[0].(type) {
@@ -4214,7 +4248,7 @@ var zBuiltins map[string]func([]ZV, int) ZV
 func init() {
 	zBuiltins = map[string]func([]ZV, int) ZV{
 		"print": Zb_print, "input": Zb_input, "len": Zb_len, "range": Zb_range, "int": Zb_int,
-		"float": Zb_float, "f32": Zb_f32, "u64": Zb_u64, "u64..of": Zb_u64__of, "str..from_bytes": Zb_str__from_bytes, "int..base": Zb_int__base, "int..read": Zb_int__read, "float..read": Zb_float__read, "u64..add": Zb_u64__add, "u64..sub": Zb_u64__sub, "u64..mul": Zb_u64__mul, "u64..shl": Zb_u64__shl, "str": Zb_str, "abs": Zb_abs, "min": Zb_min, "max": Zb_max, "sum": Zb_sum,
+		"float": Zb_float, "f32": Zb_f32, "u64": Zb_u64, "u64..of": Zb_u64__of, "str..from_bytes": Zb_str__from_bytes, "int..base": Zb_int__base, "int..read": Zb_int__read, "float..read": Zb_float__read, "f32..bits": Zb_f32__bits, "f32..from_bits": Zb_f32__from_bits, "float..bits": Zb_float__bits, "float..from_bits": Zb_float__from_bits, "u64..add": Zb_u64__add, "u64..sub": Zb_u64__sub, "u64..mul": Zb_u64__mul, "u64..shl": Zb_u64__shl, "str": Zb_str, "abs": Zb_abs, "min": Zb_min, "max": Zb_max, "sum": Zb_sum,
 		"char": Zb_char, "allocate": Zb_allocate, "free": Zb_free,
 		"math.sqrt": Zb_math_sqrt, "math.floor": Zb_math_floor, "math.ceil": Zb_math_ceil,
 		"math.round": Zb_math_round, "math.sin": Zb_math_sin, "math.cos": Zb_math_cos,

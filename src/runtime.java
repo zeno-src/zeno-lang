@@ -371,6 +371,31 @@ final class Z {
         return s.indexOf('\0') >= 0 ? null : s;
     }
 
+    // `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+    // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in.
+    // Every NaN gives the one quiet NaN (120.3).
+    static Object b_f32__bits(Object[] args, int line) {
+        float x = (Float) args[0];
+        if (Float.isNaN(x)) return 0x7FC00000L;
+        return Integer.toUnsignedLong(Float.floatToRawIntBits(x));
+    }
+
+    static Object b_f32__from_bits(Object[] args, int line) {
+        return Float.intBitsToFloat((int) (long) (Long) args[0]);
+    }
+
+    static Object b_float__bits(Object[] args, int line) {
+        double x = (Double) args[0];
+        if (Double.isNaN(x)) return new U64(0x7FF8000000000000L);
+        return new U64(Double.doubleToRawLongBits(x));
+    }
+
+    static Object b_float__from_bits(Object[] args, int line) {
+        Object v = args[0];
+        long n = v instanceof U64 u ? u.v() : (Long) v;
+        return Double.longBitsToDouble(n);
+    }
+
     static Object b_u64__of(Object[] args, int line) {
         arity("u64.wrap", args, 1, 1, line);
         Object v = args[0];
@@ -2991,6 +3016,10 @@ final class Z {
         BUILTINS.put("int..base", Z::b_int__base);
         BUILTINS.put("int..read", Z::b_int__read);
         BUILTINS.put("float..read", Z::b_float__read);
+        BUILTINS.put("f32..bits", Z::b_f32__bits);
+        BUILTINS.put("f32..from_bits", Z::b_f32__from_bits);
+        BUILTINS.put("float..bits", Z::b_float__bits);
+        BUILTINS.put("float..from_bits", Z::b_float__from_bits);
         BUILTINS.put("u64..add", Z::b_u64__add);
         BUILTINS.put("u64..sub", Z::b_u64__sub);
         BUILTINS.put("u64..mul", Z::b_u64__mul);

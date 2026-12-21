@@ -470,6 +470,40 @@ mod z {
     }
 
     /// `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+    /// `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+    /// `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it
+    /// in. Every NaN gives the one quiet NaN (120.3).
+    pub fn b_f32__bits(args: Vec<V>, line: usize) -> R {
+        match &args[0] {
+            V::F32(x) if x.is_nan() => Ok(V::Int(0x7fc0_0000)),
+            V::F32(x) => Ok(V::Int(i64::from(x.to_bits()))),
+            other => wrong_type("f32.bits", "an f32", other, line),
+        }
+    }
+
+    pub fn b_f32__from_bits(args: Vec<V>, line: usize) -> R {
+        match &args[0] {
+            V::Int(n) => Ok(V::F32(f32::from_bits(*n as u32))),
+            other => wrong_type("f32.from_bits", "a u32", other, line),
+        }
+    }
+
+    pub fn b_float__bits(args: Vec<V>, line: usize) -> R {
+        match &args[0] {
+            V::Float(x) if x.is_nan() => Ok(V::U64(0x7ff8_0000_0000_0000)),
+            V::Float(x) => Ok(V::U64(x.to_bits())),
+            other => wrong_type("float.bits", "a float", other, line),
+        }
+    }
+
+    pub fn b_float__from_bits(args: Vec<V>, line: usize) -> R {
+        match &args[0] {
+            V::U64(n) => Ok(V::Float(f64::from_bits(*n))),
+            V::Int(n) => Ok(V::Float(f64::from_bits(*n as u64))),
+            other => wrong_type("float.from_bits", "a u64", other, line),
+        }
+    }
+
     pub fn b_u64__of(args: Vec<V>, line: usize) -> R {
         arity("u64.wrap", &args, 1, 1, line)?;
         match &args[0] {
@@ -3677,6 +3711,10 @@ mod z {
             "int..base" => b_int__base,
             "int..read" => b_int__read,
             "float..read" => b_float__read,
+            "f32..bits" => b_f32__bits,
+            "f32..from_bits" => b_f32__from_bits,
+            "float..bits" => b_float__bits,
+            "float..from_bits" => b_float__from_bits,
             "u64..add" => b_u64__add,
             "u64..sub" => b_u64__sub,
             "u64..mul" => b_u64__mul,

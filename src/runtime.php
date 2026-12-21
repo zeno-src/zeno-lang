@@ -294,6 +294,28 @@ final class Z {
         if (preg_match('//u', $s) !== 1 || strpos($s, "\0") !== false) return null;
         return $s;
     }
+    // `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+    // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in,
+    // through `pack`. A u64 keeps its 64 bits in an int. Every NaN gives the
+    // one quiet NaN (120.3).
+    static function b_f32__bits(array $args, int $line) {
+        $x = $args[0]->v;
+        if (is_nan($x)) return 0x7FC00000;
+        return unpack("V", pack("g", $x))[1];
+    }
+    static function b_f32__from_bits(array $args, int $line) {
+        return new ZF32(unpack("g", pack("V", $args[0] & 0xFFFFFFFF))[1]);
+    }
+    static function b_float__bits(array $args, int $line) {
+        $x = $args[0];
+        if (is_nan($x)) return new ZU64(0x7FF8000000000000);
+        return new ZU64(unpack("P", pack("e", $x))[1]);
+    }
+    static function b_float__from_bits(array $args, int $line) {
+        $v = $args[0];
+        $n = $v instanceof ZU64 ? $v->v : $v;
+        return unpack("e", pack("P", $n))[1];
+    }
     static function b_u64__of(array $args, int $line) {
         self::arity("u64.wrap", $args, 1, 1, $line);
         $v = $args[0];

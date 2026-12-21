@@ -2541,6 +2541,41 @@ V b_str__from_bytes(const Args& args, int line) {
 }
 
 // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
+// `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+// `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in,
+// through `memcpy`. An f32 is kept as the double it is exactly, so it is
+// made a float first, which is exact. Every NaN gives the one quiet NaN
+// (120.3).
+V b_f32__bits(const Args& args, int line) {
+    float x = (float)args[0].f;
+    if (x != x) return I(0x7FC00000);
+    uint32_t n;
+    std::memcpy(&n, &x, sizeof n);
+    return I((int64_t)n);
+}
+
+V b_f32__from_bits(const Args& args, int line) {
+    uint32_t n = (uint32_t)args[0].i;
+    float x;
+    std::memcpy(&x, &n, sizeof x);
+    return F32V((double)x);
+}
+
+V b_float__bits(const Args& args, int line) {
+    double x = args[0].f;
+    if (x != x) return U64V(UINT64_C(0x7FF8000000000000));
+    uint64_t n;
+    std::memcpy(&n, &x, sizeof n);
+    return U64V(n);
+}
+
+V b_float__from_bits(const Args& args, int line) {
+    uint64_t n = (uint64_t)args[0].i;
+    double x;
+    std::memcpy(&x, &n, sizeof x);
+    return F(x);
+}
+
 V b_u64__of(const Args& args, int line) {
     arity("u64.wrap", args, 1, 1, line);
     const V& v = args[0];
@@ -3407,7 +3442,7 @@ const std::unordered_map<string, BuiltinBody>& builtins() {
     static const std::unordered_map<string, BuiltinBody> b = [] {
         std::unordered_map<string, BuiltinBody> b = {
             {"print", b_print}, {"input", b_input}, {"len", b_len}, {"range", b_range}, {"int", b_int},
-            {"float", b_float}, {"f32", b_f32}, {"u64", b_u64}, {"u64..of", b_u64__of}, {"str..from_bytes", b_str__from_bytes}, {"int..base", b_int__base}, {"int..read", b_int__read}, {"float..read", b_float__read}, {"u64..add", b_u64__add}, {"u64..sub", b_u64__sub}, {"u64..mul", b_u64__mul}, {"u64..shl", b_u64__shl}, {"str", b_str}, {"abs", b_abs}, {"min", b_min}, {"max", b_max}, {"sum", b_sum},
+            {"float", b_float}, {"f32", b_f32}, {"u64", b_u64}, {"u64..of", b_u64__of}, {"str..from_bytes", b_str__from_bytes}, {"int..base", b_int__base}, {"int..read", b_int__read}, {"float..read", b_float__read}, {"f32..bits", b_f32__bits}, {"f32..from_bits", b_f32__from_bits}, {"float..bits", b_float__bits}, {"float..from_bits", b_float__from_bits}, {"u64..add", b_u64__add}, {"u64..sub", b_u64__sub}, {"u64..mul", b_u64__mul}, {"u64..shl", b_u64__shl}, {"str", b_str}, {"abs", b_abs}, {"min", b_min}, {"max", b_max}, {"sum", b_sum},
             {"char", b_char}, {"allocate", b_allocate}, {"free", b_free},
             {"math.sqrt", b_math_sqrt}, {"math.floor", b_math_floor}, {"math.ceil", b_math_ceil},
             {"math.round", b_math_round}, {"math.sin", b_math_sin}, {"math.cos", b_math_cos}, {"math.tan", b_math_tan},

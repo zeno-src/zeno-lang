@@ -127,6 +127,8 @@ const Z = (function () {
     return f32(Math.fround(r));
   }
 
+  // The bytes `f32.bits` and its kin go through (120).
+  const BITS = new DataView(new ArrayBuffer(8));
   class U64 { constructor(v) { this.v = v; } }
   const U64_MAX = 18446744073709551615n;
   const U64_TOO_BIG = "the result is too big for a u64";
@@ -1927,6 +1929,29 @@ const Z = (function () {
       const bytes = Uint8Array.from(items, Number);
       if (bytes.includes(0)) return null;
       try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch (e) { return null; }
+    },
+    // `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+    // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it
+    // in, through a DataView. Every NaN gives the one quiet NaN (120.3).
+    "f32..bits"(args, line) {
+      const x = args[0].v;
+      if (Number.isNaN(x)) return 2143289344;
+      BITS.setFloat32(0, x);
+      return BITS.getUint32(0);
+    },
+    "f32..from_bits"(args, line) {
+      BITS.setUint32(0, Number(args[0]));
+      return f32(BITS.getFloat32(0));
+    },
+    "float..bits"(args, line) {
+      const x = args[0].v;
+      if (Number.isNaN(x)) return new U64(0x7ff8000000000000n);
+      BITS.setFloat64(0, x);
+      return new U64(BITS.getBigUint64(0));
+    },
+    "float..from_bits"(args, line) {
+      BITS.setBigUint64(0, BigInt.asUintN(64, unsigned(args[0])));
+      return float(BITS.getFloat64(0));
     },
     "u64..of"(args, line) {
       arity("u64.wrap", args, 1, 1, line);

@@ -379,6 +379,34 @@ static class Z
         return s.IndexOf('\0') >= 0 ? null : s;
     }
 
+    // `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+    // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in.
+    // Every NaN gives the one quiet NaN (120.3).
+    public static object b_f32__bits(object[] args, int line)
+    {
+        float x = (float)args[0];
+        if (float.IsNaN(x)) return 0x7FC00000L;
+        return (long)unchecked((uint)System.BitConverter.SingleToInt32Bits(x));
+    }
+
+    public static object b_f32__from_bits(object[] args, int line)
+    {
+        return System.BitConverter.Int32BitsToSingle(unchecked((int)(long)args[0]));
+    }
+
+    public static object b_float__bits(object[] args, int line)
+    {
+        double x = (double)args[0];
+        if (double.IsNaN(x)) return 0x7FF8000000000000UL;
+        return unchecked((ulong)System.BitConverter.DoubleToInt64Bits(x));
+    }
+
+    public static object b_float__from_bits(object[] args, int line)
+    {
+        long n = args[0] is ulong u ? unchecked((long)u) : (long)args[0];
+        return System.BitConverter.Int64BitsToDouble(n);
+    }
+
     public static object b_u64__of(object[] args, int line)
     {
         arity("u64.wrap", args, 1, 1, line);
@@ -3303,7 +3331,7 @@ static class Z
         var b = new System.Collections.Generic.Dictionary<string, BuiltinBody>
         {
             ["print"] = b_print, ["input"] = b_input, ["len"] = b_len, ["range"] = b_range, ["int"] = b_int,
-            ["float"] = b_float, ["f32"] = b_f32, ["u64"] = b_u64, ["u64..of"] = b_u64__of, ["str..from_bytes"] = b_str__from_bytes, ["int..base"] = b_int__base, ["int..read"] = b_int__read, ["float..read"] = b_float__read, ["u64..add"] = b_u64__add, ["u64..sub"] = b_u64__sub, ["u64..mul"] = b_u64__mul, ["u64..shl"] = b_u64__shl, ["str"] = b_str, ["abs"] = b_abs, ["min"] = b_min, ["max"] = b_max, ["sum"] = b_sum,
+            ["float"] = b_float, ["f32"] = b_f32, ["u64"] = b_u64, ["u64..of"] = b_u64__of, ["str..from_bytes"] = b_str__from_bytes, ["int..base"] = b_int__base, ["int..read"] = b_int__read, ["float..read"] = b_float__read, ["f32..bits"] = b_f32__bits, ["f32..from_bits"] = b_f32__from_bits, ["float..bits"] = b_float__bits, ["float..from_bits"] = b_float__from_bits, ["u64..add"] = b_u64__add, ["u64..sub"] = b_u64__sub, ["u64..mul"] = b_u64__mul, ["u64..shl"] = b_u64__shl, ["str"] = b_str, ["abs"] = b_abs, ["min"] = b_min, ["max"] = b_max, ["sum"] = b_sum,
             ["char"] = b_char, ["allocate"] = b_allocate, ["free"] = b_free,
             ["math.sqrt"] = b_math_sqrt, ["math.floor"] = b_math_floor, ["math.ceil"] = b_math_ceil,
             ["math.round"] = b_math_round, ["math.sin"] = b_math_sin, ["math.cos"] = b_math_cos, ["math.tan"] = b_math_tan,

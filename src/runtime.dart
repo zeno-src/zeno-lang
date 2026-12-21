@@ -528,6 +528,40 @@ class Z {
     return s;
   }
 
+  // `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+  // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in,
+  // through eight bytes. A u64 is read and written as two halves of 32
+  // bits, since an int of Dart is signed. Every NaN gives the one quiet
+  // NaN (120.3).
+  static final ByteData floatBytes = ByteData(8);
+
+  static Object? b_f32__bits(List<Object?> args, int line) {
+    final x = (args[0] as ZF32).v;
+    if (x.isNaN) return 0x7FC00000;
+    floatBytes.setFloat32(0, x);
+    return floatBytes.getUint32(0);
+  }
+
+  static Object? b_f32__from_bits(List<Object?> args, int line) {
+    floatBytes.setUint32(0, (args[0] as int) & 0xFFFFFFFF);
+    return ZF32(floatBytes.getFloat32(0));
+  }
+
+  static Object? b_float__bits(List<Object?> args, int line) {
+    final x = args[0] as double;
+    if (x.isNaN) return ZU64(BigInt.from(0x7FF80000) << 32);
+    floatBytes.setFloat64(0, x);
+    return ZU64((BigInt.from(floatBytes.getUint32(0)) << 32) | BigInt.from(floatBytes.getUint32(4)));
+  }
+
+  static Object? b_float__from_bits(List<Object?> args, int line) {
+    final v = args[0];
+    final n = v is ZU64 ? v.v : BigInt.from(v as int) & U64_MAX;
+    floatBytes.setUint32(0, (n >> 32).toInt());
+    floatBytes.setUint32(4, (n & BigInt.from(0xFFFFFFFF)).toInt());
+    return floatBytes.getFloat64(0);
+  }
+
   static Object? b_u64__of(List<Object?> args, int line) {
     arity("u64.wrap", args, 1, 1, line);
     final v = args[0];
@@ -3263,6 +3297,10 @@ class Z {
     "int..base": b_int__base,
     "int..read": b_int__read,
     "float..read": b_float__read,
+    "f32..bits": b_f32__bits,
+    "f32..from_bits": b_f32__from_bits,
+    "float..bits": b_float__bits,
+    "float..from_bits": b_float__from_bits,
     "u64..add": b_u64__add,
     "u64..sub": b_u64__sub,
     "u64..mul": b_u64__mul,

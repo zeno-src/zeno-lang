@@ -2284,6 +2284,28 @@ function Z.b_str__from_bytes(args, line)
   if not utf8.len(s) or s:find("\0", 1, true) then return NONE end
   return s
 end
+-- `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+-- `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in,
+-- through `string.pack`. A u64 keeps its 64 bits in an integer. Every NaN
+-- gives the one quiet NaN (120.3).
+function Z.b_f32__bits(args, line)
+  local x = args[1].v
+  if x ~= x then return 0x7FC00000 end
+  return (string.unpack("<I4", string.pack("<f", x)))
+end
+function Z.b_f32__from_bits(args, line)
+  return f32((string.unpack("<f", string.pack("<I4", args[1] & 0xFFFFFFFF))))
+end
+function Z.b_float__bits(args, line)
+  local x = args[1]
+  if x ~= x then return u64(0x7FF8000000000000) end
+  return u64((string.unpack("<i8", string.pack("<d", x))))
+end
+function Z.b_float__from_bits(args, line)
+  local v = args[1]
+  local n = is(v, U64) and v.v or v
+  return (string.unpack("<d", string.pack("<i8", n)))
+end
 function Z.b_u64__of(args, line)
   arity("u64.wrap", args, 1, 1, line)
   local v = args[1]

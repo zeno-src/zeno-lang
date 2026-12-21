@@ -2222,6 +2222,31 @@ module Z
       s
     end
 
+    # `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+    # `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in,
+    # through `pack`. Every NaN gives the one quiet NaN (120.3).
+    def b_f32__bits(args, line)
+      x = args[0].v
+      return 0x7FC00000 if x.nan?
+      [x].pack("e").unpack1("V")
+    end
+
+    def b_f32__from_bits(args, line)
+      ZF32.new([args[0] & 0xFFFFFFFF].pack("V").unpack1("e"))
+    end
+
+    def b_float__bits(args, line)
+      x = args[0]
+      return ZU64.new(0x7FF8000000000000) if x.nan?
+      ZU64.new([x].pack("E").unpack1("Q<"))
+    end
+
+    def b_float__from_bits(args, line)
+      v = args[0]
+      n = v.is_a?(ZU64) ? v.v : v
+      [n & U64_MAX].pack("Q<").unpack1("E")
+    end
+
     def b_u64__of(args, line)
       arity("u64.wrap", args, 1, 1, line)
       v = args[0]

@@ -403,6 +403,29 @@ object Z {
         return if (s.indexOf('\u0000') >= 0) null else s
     }
 
+    // `f32.bits(x)`, `f32.from_bits(n)`, `float.bits(x)` and
+    // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in.
+    // Every NaN gives the one quiet NaN (120.3).
+    fun b_f32__bits(args: Array<Any?>, line: Int): Any? {
+        val x = args[0] as Float
+        if (x.isNaN()) return 0x7FC00000L
+        return x.toRawBits().toLong() and 0xFFFFFFFFL
+    }
+
+    fun b_f32__from_bits(args: Array<Any?>, line: Int): Any? = Float.fromBits((args[0] as Long).toInt())
+
+    fun b_float__bits(args: Array<Any?>, line: Int): Any? {
+        val x = args[0] as Double
+        if (x.isNaN()) return 0x7FF8000000000000UL
+        return x.toRawBits().toULong()
+    }
+
+    fun b_float__from_bits(args: Array<Any?>, line: Int): Any? {
+        val v = args[0]
+        val n = if (v is ULong) v.toLong() else v as Long
+        return Double.fromBits(n)
+    }
+
     fun b_u64__of(args: Array<Any?>, line: Int): Any? {
         arity("u64.wrap", args, 1, 1, line)
         val v = args[0]
@@ -3018,6 +3041,10 @@ object Z {
         BUILTINS["int..base"] = ::b_int__base
         BUILTINS["int..read"] = ::b_int__read
         BUILTINS["float..read"] = ::b_float__read
+        BUILTINS["f32..bits"] = ::b_f32__bits
+        BUILTINS["f32..from_bits"] = ::b_f32__from_bits
+        BUILTINS["float..bits"] = ::b_float__bits
+        BUILTINS["float..from_bits"] = ::b_float__from_bits
         BUILTINS["u64..add"] = ::b_u64__add
         BUILTINS["u64..sub"] = ::b_u64__sub
         BUILTINS["u64..mul"] = ::b_u64__mul
