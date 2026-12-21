@@ -51,7 +51,20 @@ pub fn format(source: &str) -> Result<String, Vec<Error>> {
     // The promise of this file, checked: the same tokens, the same
     // comments, in the same order.
     let again = lexer::lex_written(&formatted)?;
-    let kinds = |written: &Written| -> Vec<TokenKind> { written.tokens.iter().map(|token| token.kind.clone()).collect() };
+    // Where the braces of an `f\"\"\"` stand moves with the text (119.4);
+    // what it holds does not.
+    let kinds = |written: &Written| -> Vec<TokenKind> {
+        written
+            .tokens
+            .iter()
+            .map(|token| match &token.kind {
+                TokenKind::Str { value, formatted, lines, .. } => {
+                    TokenKind::Str { value: value.clone(), formatted: *formatted, lines: *lines, braces: Vec::new() }
+                }
+                kind => kind.clone(),
+            })
+            .collect()
+    };
     let comments = |written: &Written| -> Vec<String> { written.comments.iter().map(|(_, text)| comment(text)).collect() };
     if kinds(&again) != kinds(&written) || comments(&again) != comments(&written) {
         let at = again
@@ -108,14 +121,32 @@ fn layout(written: &Written) -> String {
     for (span, text) in &written.comments {
         commented.push((line_of(span.line), span.col, text.as_str()));
     }
+    // What follows a text between `"""` on its closing line goes on
+    // after the text, on the line where the text opens (119.7).
+    let mut moved_to: Vec<Option<usize>> = Vec::new();
+    for (place, token) in tokens.iter().enumerate() {
+        if let TokenKind::Str { lines: true, .. } = token.kind {
+            let opens = token.span.line - 1;
+            let closes = opens + written.texts[place].matches('\n').count();
+            if moved_to.len() <= closes {
+                moved_to.resize(closes + 1, None);
+            }
+            let to = moved_to[opens].unwrap_or(opens);
+            moved_to[closes] = Some(to);
+        }
+    }
     for (line, place) in on_line {
+        let line = moved_to.get(line).copied().flatten().unwrap_or(line);
         lines[line].tokens.push(place);
     }
     for (line, col, text) in commented {
-        let line = &mut lines[line];
+        let line = &mut lines[moved_to.get(line).copied().flatten().unwrap_or(line)];
         line.comment = Some(text);
         if let Some(&last) = line.tokens.last() {
-            let end = tokens[last].span.col + written.texts[last].chars().count();
+            let end = match written.texts[last].rsplit_once('\n') {
+                Some((_, closing)) => closing.chars().count() + 1,
+                None => tokens[last].span.col + written.texts[last].chars().count(),
+            };
             line.before_comment = col.saturating_sub(end);
         }
     }
@@ -189,6 +220,18 @@ fn layout(written: &Written) -> String {
                 width += 1;
                 continue;
             }
+            if let TokenKind::Str { lines: true, .. } = kind {
+                // The lines of a text between `"""` move with the line
+                // that opens it, and nothing in them changes but spaces
+                // at their ends (119.7).
+                let text = &written.texts[place];
+                let first = line.tokens.first().map_or(1, |&first| tokens[first].span.col);
+                let moved = long_text(text, (indent * STEP) as isize - (first as isize - 1));
+                width = moved.rsplit_once('\n').map_or(moved.chars().count(), |(_, closing)| closing.chars().count());
+                out.push_str(&moved);
+                block_until = block_until.max(tokens[place].span.line + text.matches('\n').count());
+                continue;
+            }
             out.push_str(&written.texts[place]);
             width += written.texts[place].chars().count();
             match kind {
@@ -244,6 +287,37 @@ fn block(language: &str, text: &str, indent: usize) -> String {
     }
     out.push_str(&" ".repeat(indent));
     out.push('}');
+    out
+}
+
+/// A text between `"""` as it is written out (119.7): its lines and its
+/// closing line `by` columns further in, or out, but never past the
+/// first column of its margin; spaces at the end of each line taken
+/// away, as they are not text. Its value is the same: every line keeps
+/// what follows the margin.
+fn long_text(text: &str, by: isize) -> String {
+    let lines: Vec<&str> = text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
+    let closing = lines.last().copied().unwrap_or("");
+    let margin = closing.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let out_by = by.unsigned_abs().min(margin);
+    let mut out = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        let line = line.trim_end_matches([' ', '\t']);
+        if at > 0 {
+            out.push('\n');
+            if line.is_empty() {
+                continue;
+            }
+            if by >= 0 {
+                out.push_str(&" ".repeat(by as usize));
+                out.push_str(line);
+            } else {
+                out.extend(line.chars().skip(out_by));
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
     out
 }
 

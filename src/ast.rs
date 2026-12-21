@@ -826,6 +826,29 @@ impl Program {
     ///
     /// So does `int.read(text, base = 16)` become `int..read(text, 16)`, and
     /// `int.read(text)` `int..read(text)` (113): the calls in `reads`.
+    /// Each `+` of texts the checker noted becomes the chain it worked
+    /// out, with the texts known before running joined (119.5). A `+` is
+    /// known by the file, line and column of its two sides; a `+` that the
+    /// chain is made of is known by the same places as the `+` of the
+    /// program that adds the same pieces, so meeting one again changes
+    /// nothing.
+    pub fn with_joins(mut self, mut joins: HashMap<(usize, usize, usize, usize, usize), Expr>) -> Program {
+        if joins.is_empty() {
+            return self;
+        }
+        let mut visit = |node: Node| {
+            let Node::Expr(expr) = node else { return };
+            let ExprKind::Binary { op: BinaryOp::Add, right, .. } = &expr.kind else { return };
+            let key = (expr.span.file(), expr.span.line, expr.span.col, right.span.line, right.span.col);
+            if let Some(chain) = joins.remove(&key) {
+                *expr = chain;
+            }
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self.rewritten = true;
+        self
+    }
+
     pub fn with_int_bases(mut self, mut calls: HashSet<(usize, usize, usize)>, mut reads: HashSet<(usize, usize, usize)>) -> Program {
         if calls.is_empty() && reads.is_empty() {
             return self;

@@ -416,6 +416,11 @@ pub struct Types {
     /// call, with what it reads: it becomes `json..fit(...)`, and the
     /// readers are added (decision 97).
     pub json_fits: HashMap<(usize, usize, usize), crate::json_fit::Read>,
+    /// Each `+` of texts that the build can do before the program runs,
+    /// by the file, line and column of its two sides: the chain it
+    /// becomes, with each run of texts known before running joined into
+    /// one text, or one f-string (119.5).
+    pub joins: HashMap<(usize, usize, usize, usize, usize), Expr>,
     /// Each `x.copy()` of a value that is not a list of plain values
     /// (decision 110), by the file, line and column of the call: the
     /// function written in Zeno it becomes a call of, or `None` where the
@@ -1146,11 +1151,12 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.int_bases.is_empty()
             || !types.int_reads.is_empty()
             || !types.json_fits.is_empty()
+            || !types.joins.is_empty()
             || !types.object_copies.is_empty())
     {
         true => {
             let program =
-                program.with_patterns(&types.patterns).with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
+                program.with_joins(types.joins).with_patterns(&types.patterns).with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
                     .with_packed_at(types.packed_at)
                     .with_copies(types.copies)
                     .with_object_copies(types.object_copies, types.copy_pieces, types.copy_names)
@@ -3692,6 +3698,9 @@ struct Checker {
     /// The value of each `const` that is a number the compiler knows,
     /// by its variable's number: an item of a table may name one (83.2).
     const_numbers: HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
+    /// The value of each `const` that is a text known before the program
+    /// runs, by its variable's number (119.5).
+    const_texts: HashMap<usize, String>,
     /// The value of each top-of-file `let` that is not `var` and is a
     /// number the compiler knows, by its variable's number (104.1): a sum
     /// may name one (104.4). Only sums look here; a table or a bound does
@@ -3932,6 +3941,7 @@ impl Checker {
             rewritten: false,
             case_owners: HashSet::new(),
             const_numbers: HashMap::new(),
+            const_texts: HashMap::new(),
             let_numbers: HashMap::new(),
             typed_numbers: HashSet::new(),
             sums: HashMap::new(),
@@ -4617,6 +4627,84 @@ impl Checker {
 
     /// A whole number of at least 0 known as the program is built: one
     /// written out, or a `const` that is one.
+    /// A text the build knows before the program runs (119.5): a written
+    /// text, a text `const`, and a `+` of such, while it is no longer than
+    /// `MOST_JOINED`.
+    fn known_text(&self, expr: &Expr, env: &Env) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Str(text) => Some(text.clone()),
+            ExprKind::Name(name) => self.const_texts.get(&env.get(name)?.id).cloned(),
+            ExprKind::Binary { op: BinaryOp::Add, left, right } => {
+                let text = self.known_text(left, env)? + &self.known_text(right, env)?;
+                (text.len() <= MOST_JOINED).then_some(text)
+            }
+            _ => None,
+        }
+    }
+
+    /// The pieces of a chain of `+` on texts, in their order.
+    fn pieces(&self, expr: &Expr, env: &Env, into: &mut Vec<(Piece, Expr)>) {
+        if let ExprKind::Binary { op: BinaryOp::Add, left, right } = &expr.kind {
+            self.pieces(left, env, into);
+            self.pieces(right, env, into);
+            return;
+        }
+        let piece = match (&expr.kind, self.known_text(expr, env)) {
+            (_, Some(text)) => Piece::Known(text, expr.span),
+            (ExprKind::FormatStr(parts), None) => Piece::Formatted(parts.clone(), expr.span),
+            _ => Piece::Runs(expr.clone()),
+        };
+        into.push((piece, expr.clone()));
+    }
+
+    /// A `+` of texts (119.5): each run of neighbours known before the
+    /// program runs is one text, or one f-string, in the program that is
+    /// built. Nothing joins across a piece that runs, and the pieces that
+    /// run keep their order. Noted when something joins.
+    fn note_join(&mut self, expr: &Expr, env: &Env) {
+        let ExprKind::Binary { right, .. } = &expr.kind else { return };
+        let mut pieces = Vec::new();
+        self.pieces(expr, env, &mut pieces);
+        let mut made: Vec<Expr> = Vec::new();
+        let mut changed = false;
+        let mut run: Vec<(Piece, Expr)> = Vec::new();
+        let flush = |run: &mut Vec<(Piece, Expr)>, made: &mut Vec<Expr>, changed: &mut bool| {
+            let taken = std::mem::take(run);
+            let only: Vec<Piece> = taken.iter().map(|(piece, _)| match piece {
+                Piece::Known(text, span) => Piece::Known(text.clone(), *span),
+                Piece::Formatted(parts, span) => Piece::Formatted(parts.clone(), *span),
+                Piece::Runs(expr) => Piece::Runs(expr.clone()),
+            }).collect();
+            match (taken.len() > 1).then(|| joined(&only)).flatten() {
+                Some(piece) => {
+                    *changed = true;
+                    made.push(piece.expr());
+                }
+                None => made.extend(taken.into_iter().map(|(_, written)| written)),
+            }
+        };
+        for (piece, written) in pieces {
+            if piece.joins() {
+                run.push((piece, written));
+            } else {
+                flush(&mut run, &mut made, &mut changed);
+                made.push(written);
+            }
+        }
+        flush(&mut run, &mut made, &mut changed);
+        if !changed {
+            return;
+        }
+        let mut made = made.into_iter();
+        let Some(first) = made.next() else { return };
+        let chain = made.fold(first, |left, right| {
+            let span = left.span;
+            Expr { kind: ExprKind::Binary { op: BinaryOp::Add, left: Box::new(left), right: Box::new(right) }, span }
+        });
+        let at = expr.span;
+        self.types.joins.insert((at.file(), at.line, at.col, right.span.line, right.span.col), chain);
+    }
+
     fn known_number(&self, side: &Expr, env: &Env) -> Option<u64> {
         match &side.kind {
             ExprKind::Int(n) => i64::try_from(*n).is_ok().then_some(*n),
@@ -6703,6 +6791,11 @@ impl Checker {
                     self.consts.insert(variable.id);
                     if ty.is_some() {
                         self.typed_numbers.insert(variable.id);
+                    }
+                    if matches!(variable.ty, Ty::Str) && self.errors.len() == mistakes {
+                        if let Some(text) = self.known_text(value, env) {
+                            self.const_texts.insert(variable.id, text);
+                        }
                     }
                     match variable.ty.clone() {
                         Ty::Table(item) if env.top && self.errors.len() == mistakes => {
@@ -13140,6 +13233,9 @@ impl Checker {
                     // `a + b` on two lists makes a third, and `a * 3` a second.
                     self.types.made.insert(expr as *const Expr as usize);
                 }
+                if *op == BinaryOp::Add && matches!(ty, Ty::Str) && matches!(left_type, Ty::Str) && matches!(right_type, Ty::Str) {
+                    self.note_join(expr, env);
+                }
                 ty
             }
             ExprKind::Compare { first, rest } => {
@@ -19125,6 +19221,83 @@ fn read_table(ty: Ty) -> Ty {
 /// A type without the `owned` in front or the look around it.
 /// What the checker knows `name` stands for when the program is built:
 /// a `const` it worked out, or `math.pi` and `math.e` (83.2).
+/// The most bytes a text joined before the program runs may have
+/// (119.5): a longer one is left to the running program, so that
+/// `const b = a + a`, thirty times over, does not make the build write a
+/// gigabyte.
+pub const MOST_JOINED: usize = 65_535;
+
+/// A piece of a chain of `+` on texts (119.5): a text known before the
+/// program runs, an f-string, or anything else, which runs.
+enum Piece {
+    Known(String, Span),
+    Formatted(Vec<FormatPart>, Span),
+    Runs(Expr),
+}
+
+impl Piece {
+    fn expr(self) -> Expr {
+        match self {
+            Piece::Known(text, span) => Expr { kind: ExprKind::Str(text), span },
+            Piece::Formatted(parts, span) => Expr { kind: ExprKind::FormatStr(parts), span },
+            Piece::Runs(expr) => expr,
+        }
+    }
+
+    fn joins(&self) -> bool {
+        !matches!(self, Piece::Runs(_))
+    }
+}
+
+/// A run of neighbours that join, as one piece: one text, or one f-string
+/// when an f-string is among them, its parts in their order. Its place is
+/// the place of its last neighbour, so that a `+` made of it is known by
+/// the same places as the `+` of the program that adds the same pieces
+/// (119.5). `None` when the text would pass `MOST_JOINED`.
+fn joined(run: &[Piece]) -> Option<Piece> {
+    let span = match run.last() {
+        Some(Piece::Known(_, span) | Piece::Formatted(_, span)) => *span,
+        _ => return None,
+    };
+    let bytes: usize = run
+        .iter()
+        .map(|piece| match piece {
+            Piece::Known(text, _) => text.len(),
+            Piece::Formatted(parts, _) => parts.iter().map(|part| if let FormatPart::Text(text) = part { text.len() } else { 0 }).sum(),
+            Piece::Runs(_) => 0,
+        })
+        .sum();
+    if bytes > MOST_JOINED {
+        return None;
+    }
+    let mut parts: Vec<FormatPart> = Vec::new();
+    let mut formatted = false;
+    for piece in run {
+        let more = match piece {
+            Piece::Known(text, _) => vec![FormatPart::Text(text.clone())],
+            Piece::Formatted(more, _) => {
+                formatted = true;
+                more.clone()
+            }
+            Piece::Runs(_) => return None,
+        };
+        for part in more {
+            match (parts.last_mut(), part) {
+                (Some(FormatPart::Text(text)), FormatPart::Text(more)) => text.push_str(&more),
+                (_, FormatPart::Text(more)) if more.is_empty() => {}
+                (_, part) => parts.push(part),
+            }
+        }
+    }
+    Some(match formatted {
+        true => Piece::Formatted(parts, span),
+        false => {
+            let text = parts.into_iter().map(|part| if let FormatPart::Text(text) = part { text } else { String::new() }).collect();
+            Piece::Known(text, span)
+        }
+    })
+}
+
 fn const_value(
     numbers: &HashMap<usize, Result<crate::value::Value, crate::known::Unknown>>,
     env: &Env,
