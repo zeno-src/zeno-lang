@@ -1,0 +1,35 @@
+# f32 and float fields of a packed class: their bits, as f32.bits and float.bits give them (decision 120.6).
+packed class Reading high first {
+    volts: f32
+    amps: f32
+}
+
+packed class Calibration low first {
+    gain: float
+}
+
+packed class Mixed high first {
+    flag: bool
+    spare: u7 = 0
+    level: f32
+    total: float
+    scale: f32 = 1.5
+}
+
+let r = Reading(volts = 230.5, amps = 1.25)
+print(r.bytes())
+print(Reading.from_bytes([0x43, 0x66, 0x80, 0x00, 0x3f, 0xa0, 0x00, 0x00]))
+let c = Calibration(gain = 0.1)
+print(c.bytes(), c.number())
+print(Calibration.from_number(c.number()).gain, Calibration.from_bytes(c.bytes()))
+let m = Mixed(flag = true, level = -2.5, total = 1.0e10)
+print(m.bytes(), Mixed.size)
+let back = Mixed.from_bytes(m.bytes())
+print(back)
+if back is not none {
+    print(back.level, back.total, back.scale, back == m)
+}
+packed class Word low first {
+    x: f32
+}
+print(Word(x = 1.0).number(), Word.from_number(0x40490fdb).x)

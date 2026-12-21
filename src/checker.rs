@@ -6134,8 +6134,9 @@ impl Checker {
         for field in &decl.fields {
             let Some(default) = &field.default else { continue };
             let number = match &default.kind {
-                ExprKind::Int(_) => true,
-                ExprKind::Unary { op: ast::UnaryOp::Neg, operand } => matches!(operand.kind, ExprKind::Int(_)),
+                // A float written out, for an `f32` or a `float` (120.6).
+                ExprKind::Int(_) | ExprKind::Float(_) => true,
+                ExprKind::Unary { op: ast::UnaryOp::Neg, operand } => matches!(operand.kind, ExprKind::Int(_) | ExprKind::Float(_)),
                 _ => false,
             };
             if !number {
@@ -6213,8 +6214,8 @@ impl Checker {
         let mut parts = Vec::new();
         let mut bits: u64 = 0;
         let mut sound = true;
-        let kinds = "a whole number of a size (`u1` to `u64`, `i8`, `i16`, `i32`), a `bool`, a `list[u8, N]` or \
-                     another packed class";
+        let kinds = "a whole number of a size (`u1` to `u64`, `i8`, `i16`, `i32`), a `bool`, an `f32`, a `float`, a \
+                     `list[u8, N]` or another packed class";
         for slot in &fields {
             let at = slot.at.unwrap_or(span);
             let name = &slot.name;
@@ -6222,6 +6223,10 @@ impl Checker {
                 Ty::Sized(width) => Some(Part::Number { bits: width.bits, signed: width.signed, of: width.name.to_string() }),
                 Ty::U64 => Some(Part::Wide),
                 Ty::Bool => Some(Part::Bool),
+                // An f32 and a float as the bits IEEE 754 keeps them in
+                // (decision 120.6).
+                Ty::F32 => Some(Part::Single),
+                Ty::Float => Some(Part::Double),
                 Ty::Fixed(item, n) if matches!(*item, Ty::Sized(width) if width.name == "u8") => Some(Part::Bytes(n as usize)),
                 Ty::Instance(inner) if inner.packed.is_some() => {
                     // A class inside is laid out first; a mistake in it is
@@ -6241,7 +6246,7 @@ impl Checker {
                 other => {
                     let why = match &other {
                         Ty::Int => format!("`{name}` is an int, which has no size of its own. Say how many bits, as in `{name}: u16`, or `u3` for three"),
-                        Ty::Float | Ty::F32 => format!("`{name}` is a {other}, and a packed class holds no floats in this version. Keep its bits in a `u32` or a `u64`"),
+                        Ty::Quantity(unit) => format!("`{name}` is a quantity in {unit}, whose bits a packed class does not keep. Keep the number in the unit the frame says, as `{name}: f32`, and make the quantity from it"),
                         Ty::Str => format!("`{name}` is a str, whose length is not fixed. Keep its bytes in a `list[u8, N]`"),
                         Ty::List(_) => format!("`{name}` is a list that can grow, and a packed class has a size known before the program runs. Write `list[u8, N]` with its length"),
                         Ty::Fixed(..) => format!("`{name}` is {other}, and the only list a packed class holds is one of bytes, `list[u8, N]`"),

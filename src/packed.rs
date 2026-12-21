@@ -33,6 +33,10 @@ pub enum Part {
     Wide,
     /// A `bool`: one bit.
     Bool,
+    /// An `f32`: its 32 bits, as `f32.bits` gives them (decision 120.6).
+    Single,
+    /// A `float`: its 64 bits, as `float.bits` gives them, worked in u64s.
+    Double,
     /// A `list[u8, N]`: N bytes, in the order of the list.
     Bytes(usize),
     /// Another packed class, by its name, and how many bytes it has. Its
@@ -44,7 +48,8 @@ impl Part {
     pub fn bits(&self) -> u64 {
         match self {
             Part::Number { bits, .. } => u64::from(*bits),
-            Part::Wide => 64,
+            Part::Wide | Part::Double => 64,
+            Part::Single => 32,
             Part::Bool => 1,
             Part::Bytes(n) | Part::Class(_, n) => 8 * *n as u64,
         }
@@ -155,7 +160,17 @@ fn mask(bits: u64) -> String {
 fn as_int(name: &str, part: &Part) -> String {
     match part {
         Part::Bool => format!("f_{name}"),
-        _ => format!("x.{name}"),
+        _ => bits_of(&format!("x.{name}"), part),
+    }
+}
+
+/// A field's value as bits: an `f32` or a `float` through `bits`, which
+/// makes them a `u32` and a `u64` (decision 120.6); any other as it is.
+fn bits_of(value: &str, part: &Part) -> String {
+    match part {
+        Part::Single => format!("f32.bits({value})"),
+        Part::Double => format!("float.bits({value})"),
+        _ => value.to_string(),
     }
 }
 
@@ -257,7 +272,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
             pieces.push(match part {
                 // A u64 is worked in u64s, and its run of at most eight
                 // bits made an int (decision 72.1: it cannot fail).
-                Part::Wide => {
+                Part::Wide | Part::Double => {
                     let cut = piece(&value, down, run, 0, true);
                     let cut = cut.trim_start_matches('(').trim_end_matches(')').to_string();
                     let int = format!("int({cut})");
@@ -307,7 +322,7 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                     let (down, up, run) = (from - low, from - field_low, to - from);
                     let byte = format!("b[at + {k}]");
                     pieces.push(match part {
-                        Part::Wide => {
+                        Part::Wide | Part::Double => {
                             let cut = piece(&byte, down, run, 0, down + run < 8);
                             let wide = format!("u64.wrap({cut})");
                             if up > 0 { format!("{wide} << {up}") } else { wide }
@@ -319,6 +334,8 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                 let value = match part {
                     Part::Bool => format!("{joined} != 0"),
                     Part::Wide => joined,
+                    Part::Double => format!("float.from_bits({joined})"),
+                    Part::Single => format!("f32.from_bits(u32.wrap({joined}))"),
                     Part::Number { of, .. } => format!("{of}.wrap({joined})"),
                     _ => unreachable!("lists and classes are above"),
                 };
@@ -417,16 +434,16 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                 }
                 let value = match part {
                     Part::Bool => format!("f_{name}"),
-                    _ => format!("self.{name}"),
+                    _ => bits_of(&format!("self.{name}"), part),
                 };
                 let low = lows[index];
                 let value = match part {
-                    Part::Wide => value,
+                    Part::Wide | Part::Double => value,
                     Part::Number { signed: true, bits, .. } => format!("({value} & {})", mask(u64::from(*bits))),
                     _ => value,
                 };
                 pieces.push(match (wide, part) {
-                    (true, Part::Wide) => value,
+                    (true, Part::Wide | Part::Double) => value,
                     (true, _) if low > 0 => format!("u64.wrap({value}) << {low}"),
                     (true, _) => format!("u64.wrap({value})"),
                     (false, _) if low > 0 => format!("{value} << {low}"),
@@ -460,6 +477,10 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                 let shifted = if low > 0 { format!("n >> {low}") } else { "n".to_string() };
                 let value = match (wide, part) {
                     (_, Part::Wide) => "n".to_string(),
+                    // A float fills a class of 64 bits alone.
+                    (_, Part::Double) => "float.from_bits(n)".to_string(),
+                    (true, Part::Single) => format!("f32.from_bits(u32.wrap(int({shifted} & {})))", mask(bits)),
+                    (false, Part::Single) => format!("f32.from_bits(u32.wrap({shifted}))"),
                     (true, Part::Bool) => format!("{shifted} & 1 != 0"),
                     (false, Part::Bool) => format!("{shifted} & 1 != 0"),
                     // A run of at most 63 bits of a u64, made an int: it
