@@ -1,0 +1,41 @@
+# A day of a charging station: the energy each session gave, kept in
+# whole watt-hours, and the minute each one started. The same generic
+# functions of tally.zeno sum and rank the sessions' minutes as ints and
+# their energy as a class.
+#
+#     zeno run examples/tally/main.zeno
+#     zeno build --board boards/lm3s6965evb examples/tally/main.zeno
+import tally
+
+class Energy is Addable, Subtractable, Ordered {
+    wh: int
+
+    function add(self, other: Energy) -> Energy {
+        return Energy(wh=self.wh + other.wh)
+    }
+
+    function subtract(self, other: Energy) -> Energy {
+        return Energy(wh=self.wh - other.wh)
+    }
+
+    function compare(self, other: Energy) -> int {
+        return self.wh - other.wh
+    }
+
+    function text(self) -> str {
+        return f"{self.wh // 1000}.{self.wh % 1000:03} kWh"
+    }
+}
+
+let given = [Energy(wh=11250), Energy(wh=420), Energy(wh=30500), Energy(wh=7800), Energy(wh=95)]
+let minutes = [42, 17, 95, 61, 3]
+
+print(f"sessions: {len(given)}")
+print(f"energy: {tally.total(given, Energy(wh=0)).text()}")
+print(f"minutes charging: {tally.total(minutes, 0)}")
+let most = tally.peak_at(given)
+print(f"largest: session {most + 1}, {given[most].text()} in {minutes[most]} min")
+print(f"longest: session {tally.peak_at(minutes) + 1}")
+print(f"spread: {tally.spread(given).text()}, {tally.spread(minutes)} min")
+# A session under half a kWh or over 25 kWh is worth a look.
+print(f"unusual: {tally.outside(given, Energy(wh=500), Energy(wh=25000))}")

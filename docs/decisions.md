@@ -31443,3 +31443,92 @@ keeps a shunt's readings as whole thousandths.
 
 Left: an operator in a generic and a class for `[T is Ordered]`; `%`,
 `**` and the bit operators; an object on the right.
+
+## 125. Operators of a class in a generic function
+
+Part BB, planned in `plan-generic-operators.md` (2026-12-22), version
+0.64.0. Part BA (124.5) left a class's operators out of generics: `sum +
+item` in `function total[T]` was refused for a `Money`, and a class that
+is `Ordered` was not taken for `[T is Ordered]`. A library of sums, peaks
+and bands written once, for ints and for a program's own classes, is
+what the operators were for.
+
+One sentence: **the copy of a generic function for a class is written
+as a function of its own, whose operators call the class's methods.**
+
+### 125.1 What was found
+
+C and LLVM write a copy of a generic for each set of types. Every other
+build runs the generic's own lines for every type: the interpreter and
+the VM call `ops::binary` on the values, and each target language its
+runtime's `Z.add(a, b)`. So `x + x` cannot be written `x.add(x)` in the
+generic (the copy for an int would call `add` on an int), and writing it
+in the checker's copies reaches C and LLVM only.
+
+| | How | Verdict |
+|---|---|---|
+| A | Each runtime calls a class's method when `+` meets an object | Sixteen runtimes learn the same thing; a C build of a generic for ints would carry the test |
+| B | Write the copy that needs it as a function of its own, and call that | **Chosen.** No engine learns anything, as in 124.6, and a program with no such copy is the same byte for byte |
+| C | Refuse, as 0.63 did | What a generic library of a class's numbers needs is the one thing left out |
+
+### 125.2 The copy written again, and the calls of it
+
+After the first check the program is written again: beside the generic,
+a generic function named as the copy is (`total[Money]`), its lines the
+generic's with each operator between objects written as its method's
+call, and each call that made the copy made a call of it. A name with
+`[` is one no program can write, so it meets nothing of the program's;
+it is what the copy was already called in C. The copy for ints stays the
+generic's lines. A function written inside the generic is part of its
+copy.
+
+*A generic that calls one is one too*: `spread[T]` calls `peak_at`, and
+its copy for `Energy` must call `peak_at[Energy]` while its copy for an
+int calls `peak_at`. So a copy that calls a written copy is written
+again too, as far as the chain reaches.
+
+*Which copy is known by its generic's file, line and column and its
+types*, not by where the generic sits in memory: the program is written
+and checked again, and the place in the file stays where memory does
+not.
+
+### 125.3 Five more bounds
+
+`Addable`, `Subtractable`, `Multipliable`, `Divisible` and `Negatable`
+are bounds, as `Ordered` is (58.3), and a class meets one when it says
+it is it. Every kind of number meets all six. A quantity meets
+`Addable`, `Subtractable`, `Negatable` and `Ordered`: the product of two
+is of another unit (43), not one of the same. Text meets `Addable` and
+`Ordered`. The message names what to write: "`Volts` is not `Addable`,
+which `total` asks of `T`. It is one if it says so: `class Volts is
+Addable`, with its `add`, which `+` calls". A program that declares its
+own interface of one of these names has its own, as for `Ordered`.
+
+A bound does not limit the body: a generic is checked in each copy, so
+`[T is Ordered]` that writes `a - b` works for any type with `-`. The
+bound moves an error from inside the generic to the call.
+
+### 125.4 Not in a generic class yet
+
+A method of a copy of a generic class that meets an operator between
+objects is refused, saying to call the method by name, and so is one
+that calls a written copy. A generic class would be written again as a
+class of its own, and every type written `Box[Money]`, every
+constructor and every field made that class: a part of its own.
+
+### 125.5 How it was tried
+
+`tools/targets/edge-generic-operators.zeno` (sums with `+` and `+=`,
+peaks and bands with `<` and `>`, unary `-`, a generic calling a
+generic, a function written inside one, for a class, ints, floats and
+text) and `edge-generic-operators-modules` (the generic in another file)
+in every engine and build and in 14 languages with WebAssembly; the
+page target was not run, as no browser could be installed. The C tests
+hold it to the interpreter with no collector, freeing all it made.
+Checker tests hold the bounds and the refusals. `tools/board.py` runs
+them and `examples/tally` on QEMU's two boards. `examples/tally` sums
+and ranks a charging station's minutes as ints and its energy as a
+class with one set of generic functions.
+
+Left: operators in a generic class; `%`, `**` and the bit operators; an
+object on the right.

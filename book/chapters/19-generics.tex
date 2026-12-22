@@ -294,8 +294,46 @@ a reader looks first. It is written with \verb|is| because a class
 already says what it is that way, and an interface already names a set
 of functions, so nothing new had to be learnt. A class that says it is
 \verb|Ordered| has \verb|<| through its \verb|compare|
-(\hyperref[ch-interfaces]{Interfaces}), but a generic does not call it
-yet. (Decisions 58.3 to 58.5, 124.)
+(\hyperref[ch-interfaces]{Interfaces}), and the copy of a generic
+function for it calls that method. (Decisions 58.3 to 58.5, 124, 125.)
+\end{why}
+
+\verb|Addable|, \verb|Subtractable|, \verb|Multipliable|,
+\verb|Divisible| and \verb|Negatable| are bounds too, one for each
+operator. Every kind of number is all six, and a class is what it says
+it is:
+
+\begin{lstlisting}
+class Money is Addable {
+    cents: int
+
+    function add(self, other: Money) -> Money {
+        return Money(cents=self.cents + other.cents)
+    }
+}
+
+function total[T is Addable](items: list[T], start: take T) -> T {
+    var sum = start
+    for item in items {
+        sum += item
+    }
+    return sum
+}
+
+print(total([Money(cents=250), Money(cents=75)], Money(cents=0)).cents)
+print(total([1, 2, 3], 0))
+\end{lstlisting}
+
+\noindent prints \verb|325| and \verb|6|.
+
+\begin{why}
+Every build but C and LLVM runs a generic's own lines for every type,
+so \verb|sum += item| cannot be a call of \verb|add| for one type and
+an addition for another. The copy for \verb|Money| is written as a
+function of its own, \verb|total[Money]|, whose \verb|+=| calls
+\verb|add|, and the call is made a call of it: no engine learns
+anything. A method of a generic class does not do this yet.
+(Decision 125.)
 \end{why}
 
 \section{A generic enum}

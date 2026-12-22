@@ -1,0 +1,51 @@
+# Generic functions over anything with the operators they ask for. Each
+# is written once; for a class its copy calls the class's methods, for
+# numbers it adds and compares them (decision 125).
+
+# The sum of the items, from `start`, which is given over.
+function total[T is Addable](items: list[T], start: take T) -> T {
+    var sum = start
+    for item in items {
+        sum += item
+    }
+    return sum
+}
+
+# Where the largest item is: the first of them if two are.
+function peak_at[T is Ordered](items: list[T]) -> int {
+    var best = 0
+    for at in range(1, len(items)) {
+        if items[at] > items[best] {
+            best = at
+        }
+    }
+    return best
+}
+
+# Where the smallest item is.
+function low_at[T is Ordered](items: list[T]) -> int {
+    var best = 0
+    for at in range(1, len(items)) {
+        if items[at] < items[best] {
+            best = at
+        }
+    }
+    return best
+}
+
+# How many items lie outside `low` to `high`, both ends inside.
+function outside[T is Ordered](items: list[T], low: T, high: T) -> int {
+    var count = 0
+    for item in items {
+        if item < low or item > high {
+            count += 1
+        }
+    }
+    return count
+}
+
+# The largest item less the smallest: a generic that calls the two
+# above, so its copy for a class is written again too.
+function spread[T is Ordered](items: list[T]) -> T {
+    return items[peak_at(items)] - items[low_at(items)]
+}

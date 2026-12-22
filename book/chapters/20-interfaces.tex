@@ -516,8 +516,9 @@ A class with a method called \verb|add| that puts an item in a bag
 must not find \verb|bag + item| taking it, so a class says which
 operators it has, on its first line, where a reader sees them. The
 checker writes each operator as the call of its method, so no engine
-learns anything new. A generic does not call these methods yet: it is
-written once for every type it is given. (Decision 124.)
+learns anything new. A generic function calls them in its copy for the
+class (\hyperref[ch-generics]{Generics}); a generic class does not yet.
+(Decisions 124, 125.)
 \end{why}
 
 \section{No parent classes}

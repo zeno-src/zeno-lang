@@ -1,0 +1,48 @@
+# Each function, for ints and for a class.
+#
+#     zeno test .
+#     zeno test --build --no-collector .
+import tally
+
+class Volts is Addable, Subtractable, Ordered {
+    mv: int
+
+    function add(self, other: Volts) -> Volts {
+        return Volts(mv=self.mv + other.mv)
+    }
+
+    function subtract(self, other: Volts) -> Volts {
+        return Volts(mv=self.mv - other.mv)
+    }
+
+    function compare(self, other: Volts) -> int {
+        return self.mv - other.mv
+    }
+}
+
+test "a total adds ints, texts and objects" {
+    assert tally.total([1, 2, 3], 10) == 16
+    assert tally.total(["a", "b"], "") == "ab"
+    assert tally.total([Volts(mv=3300), Volts(mv=1200)], Volts(mv=0)).mv == 4500
+}
+
+test "the peak and the low are the first of equals" {
+    assert tally.peak_at([4, 9, 9, 1]) == 1
+    assert tally.low_at([4, 1, 9, 1]) == 1
+    let cells = [Volts(mv=3410), Volts(mv=3395), Volts(mv=3422)]
+    assert tally.peak_at(cells) == 2
+    assert tally.low_at(cells) == 1
+}
+
+test "outside counts what is past either end" {
+    assert tally.outside([1, 5, 9], 2, 8) == 2
+    assert tally.outside([2, 8], 2, 8) == 0
+    let cells = [Volts(mv=3410), Volts(mv=2900), Volts(mv=4300)]
+    assert tally.outside(cells, Volts(mv=3000), Volts(mv=4200)) == 2
+}
+
+test "the spread is the largest less the smallest" {
+    assert tally.spread([3, 10, 7]) == 7
+    let cells = [Volts(mv=3410), Volts(mv=3395), Volts(mv=3422)]
+    assert tally.spread(cells).mv == 27
+}

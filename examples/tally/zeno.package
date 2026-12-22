@@ -1,0 +1,3 @@
+# One set of generic functions that sums, ranks and bands any type with
+# the operators: whole numbers, and classes that say they have them.
+package tally

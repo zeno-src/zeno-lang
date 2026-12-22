@@ -85,10 +85,43 @@ the same under `zeno run`, `--vm`, C, LLVM, `--firmware`,
 `--no-collector`, `--minimal`, on a board and in every target language.
 A program with no such operator is the same, byte for byte.
 
+## In a generic function
+
+Since 0.64 (decision 125) a generic function uses a class's operators
+in its copy for that class, and its copy for numbers adds them. A type
+parameter may ask for any of the six, as for `Ordered`:
+
+```zeno
+function total[T is Addable](items: list[T], start: take T) -> T {
+    var sum = start
+    for item in items {
+        sum += item
+    }
+    return sum
+}
+
+print(total([Money(cents=250), Money(cents=75)], Money(cents=0)).cents)
+print(total([1, 2, 3], 0))
+```
+
+A class meets a bound when it says it is it. Every kind of number meets
+all six; a quantity meets `Addable`, `Subtractable`, `Negatable` and
+`Ordered`; text meets `Addable` and `Ordered`. Given something else, the
+call is refused and says what to write:
+
+```text
+`Volts` is not `Addable`, which `total` asks of `T`. It is one if it
+says so: `class Volts is Addable`, with its `add`, which `+` calls
+```
+
+The copy for the class is written as a function of its own, named as
+the copy is (`total[Money]`), with each operator written as its method's
+call, and the call is made a call of it; a generic that calls such a
+copy is written again too. So, as above, no engine learns anything.
+
 ## Not yet
 
-- **In a generic.** A generic is checked once for every type it is
-  given, and written once: `x + x` in `function twice[T]` cannot be
-  `x.add(x)` for a `Vector` and `x + x` for an int. It is refused there,
-  and a class that is `Ordered` cannot be given for `[T is Ordered]`.
+- **In a generic class.** A generic function may use them since 0.64
+  (below); a method of a generic class may not yet, and is told to call
+  the method by name.
 - `%`, `**` and the bit operators; an object on the right.

@@ -223,11 +223,13 @@ is refused at the call, which names both:
 error: `Task` is not `Shape`, which `total` asks of `S`. It is one if it says so: `class Task is Shape`, with what `Shape` lists
 ```
 
-- **`Ordered` comes with Zeno.** A type is `Ordered` when `<` works on
-  two of it: every kind of number, a quantity, and text. A class that
-  says it is `Ordered` has `<` through its `compare`
-  ([`operators.md`](operators.md)), but cannot be given for `[T is
-  Ordered]` yet. A program that declares its own `Ordered` has its own.
+- **`Ordered` comes with Zeno**, and so do `Addable`, `Subtractable`,
+  `Multipliable`, `Divisible` and `Negatable`, one for each operator. A
+  type is `Ordered` when `<` works on two of it: every kind of number, a
+  quantity, text, and a class that says it is `Ordered` and has `<`
+  through its `compare` ([`operators.md`](operators.md)). Since 0.64 the
+  copy of a generic function for such a class calls its methods
+  (decision 125). A program that declares its own `Ordered` has its own.
 - **A bound of the program's own** takes a class that says it is the
   interface, or the interface itself. `total` takes a `list[Circle]`
   as one, which `shapes: list[Shape]` would not, and a `list[Shape]`
@@ -470,8 +472,9 @@ define internal double @"z_Cell[float].get"(ptr %arg.self) {
 ## What it does not do yet
 
 - **A bound is one interface.** `[T is Ordered]` or `[S is Shape]`,
-  not two at once, and a class that is `Ordered` cannot be given for
-  it yet.
+  not two at once.
+- **A generic class does not call a class's operators** (125.4): a
+  method of one calls the method by name.
 - **A case of a generic enum cannot be written after the enum's
   name**, as `Maybe.Just(3)`, and cannot be kept as a value: `let f =
   Just` is refused, as `let f = first` is.
