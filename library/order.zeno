@@ -2,9 +2,9 @@
 # and a search in a list that is already in order.
 #
 # Both are for any type `<` compares (`Ordered`): every kind of number,
-# a quantity, and text. A class cannot be `Ordered` yet, so a heap of
-# objects is kept as a heap of their keys, each beside the object in a
-# dict or a list.
+# a quantity, text, and a class that says it is `Ordered` (132). With no
+# collector a heap of objects is refused, since it swaps the items its
+# list owns: there a heap of their keys stands beside the objects.
 #
 # Written in Zeno and nothing else, so it runs the same way under
 # `zeno run`, in a compiled program, on a board, and in every language

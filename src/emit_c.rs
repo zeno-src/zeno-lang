@@ -13917,6 +13917,16 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
     }
 
     #[test]
+    fn the_remainder_of_a_class_and_a_heap_of_objects_are_the_same_in_every_build() {
+        // Decision 132: `%` calls `remainder`, and `order.heap()` holds
+        // objects of an `Ordered` class (the heap with a collector only).
+        let source = include_str!("../tools/targets/edge-class-remainder.zeno");
+        same_as_interpreter("class_remainder", source);
+        no_collector_as_interpreter("class_remainder", source);
+        same_as_interpreter("order_objects", include_str!("../tools/targets/edge-order-objects.zeno"));
+    }
+
+    #[test]
     fn an_operator_of_a_class_in_a_generic_class_calls_its_method_in_every_build() {
         // Decision 129: the copy of a generic class for a class is a class
         // of its own, named by every call and type that names the copy.

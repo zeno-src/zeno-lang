@@ -1,0 +1,35 @@
+# A heap of objects and a search in a list of them, for a class that is
+# `Ordered` (chapter 132).
+import order
+
+class Job is Ordered {
+    due: int
+    name: str
+
+    function compare(self, other: Job) -> int {
+        return self.due - other.due
+    }
+}
+
+let jobs: order.Heap[Job] = order.heap()
+for job in [Job(due=40, name="report"), Job(due=5, name="backup"), Job(due=12, name="mail"), Job(due=5, name="sync")] {
+    jobs.put(job)
+}
+let next = jobs.smallest()
+if next is not none {
+    print("next:", next.name, next.due)
+}
+print(jobs.count())
+while jobs.count() > 0 {
+    let job = jobs.get()
+    if job is not none {
+        print(job.due, job.name)
+    }
+}
+print(jobs.get() is none)
+
+# A list in order, searched. `place` goes by the order alone; `has`
+# asks for an item equal in every field, as `==` does.
+let times = [Job(due=1, name="a"), Job(due=4, name="b"), Job(due=9, name="c")]
+print(order.place(times, Job(due=5, name="?")), order.place(times, Job(due=4, name="?")))
+print(order.has(times, Job(due=4, name="b")), order.has(times, Job(due=4, name="other")), order.has(times, Job(due=2, name="x")))

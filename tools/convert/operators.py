@@ -37,6 +37,9 @@ class Money:
     def __lt__(self, other):
         return self.cents < other.cents
 
+    def __mod__(self, other):
+        return Money(self.cents % other.cents)
+
 
 a = Vector(1.0, 2.0)
 b = Vector(0.5, -1.0)
@@ -49,6 +52,7 @@ total = Money(0)
 for m in pay:
     total = total + m
 print(total.cents)
+print((total % Money(100)).cents)
 print(pay[0] < pay[1], pay[1] > pay[2], pay[0] < pay[2])
 first = sorted(pay)
 print([m.cents for m in first])

@@ -1054,11 +1054,12 @@ struct Shape<'a> {
 
 /// The methods Python calls for an operator that a class of Zeno has
 /// (126.1): the Python name, the Zeno name, and what the class says.
-pub(super) const OPERATOR_METHODS: [(&str, &str, &str); 6] = [
+pub(super) const OPERATOR_METHODS: [(&str, &str, &str); 7] = [
     ("__add__", "add", "Addable"),
     ("__sub__", "subtract", "Subtractable"),
     ("__mul__", "multiply", "Multipliable"),
     ("__truediv__", "divide", "Divisible"),
+    ("__mod__", "remainder", "Remainderable"),
     ("__neg__", "negate", "Negatable"),
     ("__lt__", "before", "Ordered"),
 ];

@@ -1800,11 +1800,13 @@ struct ClassInfo {
 
 /// What a class says it is to have an operator (decision 124): the name,
 /// the method the operator calls, and the operator.
-const OPERATORS: [(&str, &str, &str); 6] = [
+const OPERATORS: [(&str, &str, &str); 7] = [
     ("Addable", "add", "+"),
     ("Subtractable", "subtract", "-"),
     ("Multipliable", "multiply", "*"),
     ("Divisible", "divide", "/"),
+    // `%` since 0.71 (132.1).
+    ("Remainderable", "remainder", "%"),
     ("Negatable", "negate", "-"),
     ("Ordered", "compare", "<"),
 ];
@@ -8579,6 +8581,7 @@ impl Checker {
             BinaryOp::Sub => "Subtractable",
             BinaryOp::Mul => "Multipliable",
             BinaryOp::Div => "Divisible",
+            BinaryOp::Mod => "Remainderable",
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => "Ordered",
             _ => return None,
         };
@@ -23952,6 +23955,19 @@ try {
             error("function most[T is Negatable](a: T) -> T {\n    return -a\n}\nprint(most(\"a\"))"),
             "`str` is not `Negatable`, which `most` asks of `T`. `Negatable` is what `-` before a value works on: a number, \
              a quantity, or a class that says it is"
+        );
+        // `%` since 0.71 (132.1).
+        ok("class R is Remainderable {\n    n: int\n    function remainder(self, other: R) -> R {\n        return R(n=self.n % other.n)\n    }\n}\n\
+            function wrap[T is Remainderable](a: T, b: T) -> T {\n    return a % b\n}\nprint(wrap(R(n=7), R(n=3)).n, wrap(7, 3), wrap(7.5, 2.0))");
+        assert_eq!(
+            error("function wrap[T is Remainderable](a: T, b: T) -> T {\n    return a % b\n}\nprint(wrap(\"a\", \"b\"))"),
+            "`str` is not `Remainderable`, which `wrap` asks of `T`. `Remainderable` is what `%` works on: a number, or a \
+             class that says it is"
+        );
+        assert_eq!(
+            error("class B {\n    n: int\n}\nprint(B(n=1) % B(n=2))"),
+            "`%` does not work between B and B. `B` has it if it says so: `class B is Remainderable`, with \
+             `function remainder(self, other: B) -> B`"
         );
     }
 

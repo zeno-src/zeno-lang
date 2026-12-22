@@ -772,6 +772,7 @@ impl Writer<'_> {
                 "-" => Some("__sub__"),
                 "*" => Some("__mul__"),
                 "/" => Some("__truediv__"),
+                "%" => Some("__mod__"),
                 _ => None,
             };
             if let Some(python) = python.filter(|python| self.has_method(class, python)) {

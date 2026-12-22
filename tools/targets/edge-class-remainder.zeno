@@ -1,0 +1,50 @@
+# `%` of a class: `class Ticks is Remainderable`, with its `remainder`
+# (chapter 132).
+
+class Ticks is Remainderable, Addable, Ordered {
+    count: int
+
+    function remainder(self, other: Ticks) -> Ticks {
+        return Ticks(count=self.count % other.count)
+    }
+
+    function add(self, other: Ticks) -> Ticks {
+        return Ticks(count=self.count + other.count)
+    }
+
+    function compare(self, other: Ticks) -> int {
+        return self.count - other.count
+    }
+}
+
+let period = Ticks(count=360)
+var at = Ticks(count=350)
+at = (at + Ticks(count=25)) % period
+print(at.count)
+at %= Ticks(count=7)
+print(at.count)
+
+# In a generic function, for a class and for numbers.
+function wrapped[T is Remainderable](value: T, every: T) -> T {
+    return value % every
+}
+print(wrapped(Ticks(count=1000), period).count, wrapped(1000, 360), wrapped(7.5, 2.0), wrapped(-7, 3))
+
+# In a generic class.
+class Ring[T is Remainderable] {
+    at: T
+    size: T
+
+    function step(self, by: T) {
+        self.at = (self.at + by) % self.size
+    }
+}
+let ring = Ring(at=Ticks(count=0), size=Ticks(count=5))
+ring.step(Ticks(count=3))
+print(ring.at.count)
+ring.step(Ticks(count=3))
+print(ring.at.count)
+let small = Ring(at=0, size=5)
+small.step(3)
+small.step(3)
+print(small.at)
