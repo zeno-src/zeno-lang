@@ -31490,7 +31490,10 @@ again too, as far as the chain reaches.
 *Which copy is known by its generic's file, line and column and its
 types*, not by where the generic sits in memory: the program is written
 and checked again, and the place in the file stays where memory does
-not.
+not. The copies are written in that order, and by their names, so that
+a program is written the same each time it is built (a first build
+took them as a table of names gave them, and `tools/same.py` saw the C
+differ between two builds of one program).
 
 ### 125.3 Five more bounds
 

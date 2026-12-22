@@ -814,7 +814,11 @@ impl Types {
                 names.insert(called.clone(), name.clone());
             }
         }
-        for (key, name) in &names {
+        // In the order of the file and then the name, so that a program
+        // is written the same each time it is built.
+        let mut ordered: Vec<(&CopyKey, &String)> = names.iter().collect();
+        ordered.sort();
+        for (key, name) in ordered {
             specials.copies.push(ast::SpecialCopy {
                 at: (key.0, key.1, key.2),
                 name: name.clone(),
