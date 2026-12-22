@@ -31528,7 +31528,10 @@ hold it to the interpreter with no collector, freeing all it made.
 Checker tests hold the bounds and the refusals. `tools/board.py` runs
 them and `examples/tally` on QEMU's two boards. `examples/tally` sums
 and ranks a charging station's minutes as ints and its energy as a
-class with one set of generic functions.
+class with one set of generic functions. `zeno repl` declares a copy
+written as a function of its own with the entry that asks for it, as it
+declares the functions written for an enum's numbers (121.8): it is
+written at its generic's place, which may have run already.
 
 Left: operators in a generic class; `%`, `**` and the bit operators; an
 object on the right.
