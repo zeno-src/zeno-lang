@@ -1,30 +1,48 @@
-# A battery monitor: the LED comes on when the battery is low.
+# How long a battery pack lasts at each draw, and the energy it holds:
+# the first sums a battery's firmware does.
 #
-# A lithium cell gives up to 4.2 V, and the converter of this board
-# reads up to 3.3 V. So two equal resistors halve the battery's voltage
-# on its way to pin 0, and the program doubles what it reads.
+#     zeno run examples/battery.zeno
 #
-# On a computer nothing is wired to the pin, so it reads 0 V and the
-# battery is always low. On a board, wire one. See docs/analog.md.
-from board import analog_pin, led
-from time import sleep
+# A pack is sized in `mAh` and a draw in `mA`, and Zeno works out the
+# time between them: `2000 mAh / 150 mA` is a time, so `.h` gives it in
+# hours, and nothing is divided by 1000 or 3600 by hand.
 
-let sense = analog_pin(0)
-let low = 3.4 V
-
-# The battery's voltage, from the half of it that reaches the pin.
-function battery(half: AnalogPin) -> V {
-    return half.voltage() * 2
+class Pack {
+    name: str
+    capacity: mAh
+    cell: V
+    cells: int
 }
 
-# Firmware would watch for ever. This looks three times.
-for look in range(3) {
-    let level = battery(sense)
-    print(f"battery: {level:.2f}, count {sense.count()} of {sense.max_count}")
-    if level < low {
-        led.on()
+class Draw {
+    what: str
+    current: mA
+}
+
+let pack = Pack("2S Li-ion", 3400 mAh, 3.6 V, 2)
+let voltage = pack.cell * pack.cells
+
+let draws = [
+    Draw("asleep", 0.05 mA),
+    Draw("idle, radio off", 12 mA),
+    Draw("measuring", 85 mA),
+    Draw("sending", 240 mA),
+]
+
+print(f"{pack.name}: {pack.capacity}, {voltage}")
+print(f"it holds {(pack.capacity * voltage).Wh:.1f}")
+
+for draw in draws {
+    let life = pack.capacity / draw.current
+    if life > 48 h {
+        print(f"{draw.what}: {life / 24 h:.0f} days")
     } else {
-        led.off()
+        print(f"{draw.what}: {life.h:.1f}")
     }
-    sleep(10 ms)
 }
+
+# A day of a sensor: mostly asleep, a little of everything else. A
+# coulomb counter adds current over time, and what is left is `mAh`.
+let day = 0.05 mA * 23.5 h + 12 mA * 20 min + 85 mA * 8 min + 240 mA * 2 min
+print(f"a day takes {day.mAh:.1f}")
+print(f"the pack lasts {pack.capacity / day:.0f} days")

@@ -971,6 +971,7 @@ class Z {
     units("resistance", ["mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6]);
     units("power", ["mW", 1, "W", 1e3, "kW", 1e6]);
     units("energy", ["J", 1, "Wh", 3600, "kWh", 3600e3]);
+    units("charge", ["uAh", 3600, "mAh", 3.6e6, "Ah", 3.6e9, "C", 1e6]);
     units("temperature in Celsius", ["degC", 1]);
     units("temperature in kelvin", ["K", 1]);
     units("length", ["mm", 1, "cm", 10, "m", 1e3, "km", 1e6]);
@@ -1011,10 +1012,14 @@ class Z {
     "/ power voltage": "current", "/ power current": "voltage",
     "/ voltage current": "resistance", "/ voltage resistance": "current",
     "/ energy time": "power", "/ energy power": "time",
+    "* current time": "charge", "* time current": "charge",
+    "* charge voltage": "energy", "* voltage charge": "energy",
+    "/ charge time": "current", "/ charge current": "time",
+    "/ energy voltage": "charge", "/ energy charge": "voltage",
     "/  time": "frequency", "/  frequency": "time",
   };
 
-  static const Map<String, String> PLAIN = {"time": "s", "frequency": "Hz", "voltage": "V", "current": "A", "resistance": "ohm", "power": "W", "energy": "J"};
+  static const Map<String, String> PLAIN = {"time": "s", "frequency": "Hz", "voltage": "V", "current": "A", "resistance": "ohm", "power": "W", "energy": "J", "charge": "C"};
 
   // `a op b` for two quantities, or a number over a quantity.
   static Object? made(String op, Object? a, ZQuantity b, int line) {

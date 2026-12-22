@@ -42,6 +42,12 @@ pub const UNITS: &[(&str, &str, f64)] = &[
     ("J", "energy", 1.0),
     ("Wh", "energy", 3600.0),
     ("kWh", "energy", 3600e3),
+    // Charge, in microcoulombs: the largest size that holds both the
+    // coulomb and `uAh` whole (130.2).
+    ("uAh", "charge", 3600.0),
+    ("mAh", "charge", 3.6e6),
+    ("Ah", "charge", 3.6e9),
+    ("C", "charge", 1e6),
     ("degC", "temperature in Celsius", 1.0),
     ("K", "temperature in kelvin", 1.0),
     ("mm", "length", 1.0),
@@ -157,6 +163,14 @@ pub const MADE: &[(&str, &str, &str, &str)] = &[
     ("/", "voltage", "resistance", "current"),
     ("/", "energy", "time", "power"),
     ("/", "energy", "power", "time"),
+    ("*", "current", "time", "charge"),
+    ("*", "time", "current", "charge"),
+    ("*", "charge", "voltage", "energy"),
+    ("*", "voltage", "charge", "energy"),
+    ("/", "charge", "time", "current"),
+    ("/", "charge", "current", "time"),
+    ("/", "energy", "voltage", "charge"),
+    ("/", "energy", "charge", "voltage"),
     ("/", "", "time", "frequency"),
     ("/", "", "frequency", "time"),
 ];
@@ -171,6 +185,7 @@ pub const PLAIN: &[(&str, &str)] = &[
     ("resistance", "ohm"),
     ("power", "W"),
     ("energy", "J"),
+    ("charge", "C"),
 ];
 
 /// What an answer made by `*` or `/` is.
@@ -207,7 +222,7 @@ pub fn to_plain(unit: &str) -> Option<Scale> {
 
 /// For a message: the sums `made` knows, as `V * A is W`.
 pub fn made_list() -> &'static str {
-    "V * A is W, A * ohm is V, W * s is J, V / A is ohm, V / ohm is A, W / V is A, J / s is W, 1 / s is Hz"
+    "V * A is W, A * ohm is V, W * s is J, V / A is ohm, V / ohm is A, W / V is A, J / s is W, A * h is C, C / A is s, C * V is J, 1 / s is Hz"
 }
 
 #[cfg(test)]
@@ -234,6 +249,19 @@ mod tests {
         assert!(common("deg", "rad").is_none());
         assert!(common("rad", "deg").is_none());
         assert_eq!(common("deg", "deg").map(|(unit, _, _)| unit), Some("deg"));
+    }
+
+    #[test]
+    fn charge_is_counted_in_microcoulombs() {
+        // 130.2: every unit of charge is a whole number of the finest.
+        assert_eq!(convert("Ah", "mAh").map(|scale| scale.apply(2.0)), Some(2000.0));
+        assert_eq!(convert("mAh", "C").map(|scale| scale.apply(1.0)), Some(3.6));
+        assert_eq!(common("Ah", "uAh").map(|(unit, _, _)| unit), Some("uAh"));
+        assert_eq!(made("/", Some("mAh"), "mA"), Some(Made::Unit("s")));
+        assert_eq!(made("*", Some("mA"), "h"), Some(Made::Unit("C")));
+        assert_eq!(made("*", Some("Ah"), "V"), Some(Made::Unit("J")));
+        assert_eq!(made("/", Some("Wh"), "mAh"), Some(Made::Unit("V")));
+        assert_eq!(made("*", Some("mAh"), "mAh"), None);
     }
 
     #[test]

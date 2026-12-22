@@ -23230,6 +23230,11 @@ print(m)
     }
 
     #[test]
+    fn charge_is_the_same_in_every_build() {
+        same_as_interpreter("charge", include_str!("../tools/targets/edge-charge.zeno"));
+    }
+
+    #[test]
     fn what_is_text_is_the_same_in_every_build() {
         // The interpreter asks Rust whether the bytes are UTF-8, and the
         // runtime has a test of its own. They must draw the same line.

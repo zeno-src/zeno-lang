@@ -862,6 +862,7 @@ var zUnits = map[string]zUnit{
 	"mohm": {"resistance", 1e-3}, "ohm": {"resistance", 1}, "kohm": {"resistance", 1e3}, "Mohm": {"resistance", 1e6},
 	"mW": {"power", 1}, "W": {"power", 1e3}, "kW": {"power", 1e6},
 	"J": {"energy", 1}, "Wh": {"energy", 3600}, "kWh": {"energy", 3600e3},
+	"uAh": {"charge", 3600}, "mAh": {"charge", 3.6e6}, "Ah": {"charge", 3.6e9}, "C": {"charge", 1e6},
 	"degC": {"temperature in Celsius", 1}, "K": {"temperature in kelvin", 1},
 	"mm": {"length", 1}, "cm": {"length", 10}, "m": {"length", 1e3}, "km": {"length", 1e6},
 	"mg": {"mass", 1}, "g": {"mass", 1e3}, "kg": {"mass", 1e6},
@@ -918,10 +919,14 @@ var zMade = map[string]string{
 	"/ power voltage": "current", "/ power current": "voltage",
 	"/ voltage current": "resistance", "/ voltage resistance": "current",
 	"/ energy time": "power", "/ energy power": "time",
+	"* current time": "charge", "* time current": "charge",
+	"* charge voltage": "energy", "* voltage charge": "energy",
+	"/ charge time": "current", "/ charge current": "time",
+	"/ energy voltage": "charge", "/ energy charge": "voltage",
 	"/  time": "frequency", "/  frequency": "time",
 }
 
-var zPlain = map[string]string{"time": "s", "frequency": "Hz", "voltage": "V", "current": "A", "resistance": "ohm", "power": "W", "energy": "J"}
+var zPlain = map[string]string{"time": "s", "frequency": "Hz", "voltage": "V", "current": "A", "resistance": "ohm", "power": "W", "energy": "J", "charge": "C"}
 
 // `a op b` for two quantities, or a number over a quantity.
 func zMadeOf(op string, a ZV, b *ZQuantity, line int) ZV {

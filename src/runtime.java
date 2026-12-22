@@ -672,6 +672,7 @@ final class Z {
         units("resistance", "mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6);
         units("power", "mW", 1, "W", 1e3, "kW", 1e6);
         units("energy", "J", 1, "Wh", 3600, "kWh", 3600e3);
+        units("charge", "uAh", 3600, "mAh", 3.6e6, "Ah", 3.6e9, "C", 1e6);
         units("temperature in Celsius", "degC", 1);
         units("temperature in kelvin", "K", 1);
         units("length", "mm", 1, "cm", 10, "m", 1e3, "km", 1e6);
@@ -711,10 +712,14 @@ final class Z {
         java.util.Map.entry("/ power voltage", "current"), java.util.Map.entry("/ power current", "voltage"),
         java.util.Map.entry("/ voltage current", "resistance"), java.util.Map.entry("/ voltage resistance", "current"),
         java.util.Map.entry("/ energy time", "power"), java.util.Map.entry("/ energy power", "time"),
+        java.util.Map.entry("* current time", "charge"), java.util.Map.entry("* time current", "charge"),
+        java.util.Map.entry("* charge voltage", "energy"), java.util.Map.entry("* voltage charge", "energy"),
+        java.util.Map.entry("/ charge time", "current"), java.util.Map.entry("/ charge current", "time"),
+        java.util.Map.entry("/ energy voltage", "charge"), java.util.Map.entry("/ energy charge", "voltage"),
         java.util.Map.entry("/  time", "frequency"), java.util.Map.entry("/  frequency", "time"));
 
     static final java.util.Map<String, String> PLAIN = java.util.Map.of(
-        "time", "s", "frequency", "Hz", "voltage", "V", "current", "A", "resistance", "ohm", "power", "W", "energy", "J");
+        "time", "s", "frequency", "Hz", "voltage", "V", "current", "A", "resistance", "ohm", "power", "W", "energy", "J", "charge", "C");
 
     // `a op b` for two quantities, or a number over a quantity.
     static Object made(String op, Object a, Quantity b, int line) {

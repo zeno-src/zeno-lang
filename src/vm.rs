@@ -107,8 +107,15 @@ pub fn run_both(program: &Program, source: &str) -> (String, Result<(), Error>) 
     // What is typed at the program, and the words it is started with,
     // are the test's to say (`with_outside`). By default nothing is.
     let outside = crate::value::testing::outside();
-    let interpreted = crate::interpreter::run_with(program, true, outside.clone());
-    let on_vm = run_with(program, true, outside);
+    let mut interpreted = crate::interpreter::run_with(program, true, outside.clone());
+    let mut on_vm = run_with(program, true, outside.clone());
+    // A program that prints the clock can see the minute turn between the
+    // two runs (examples/clock). Such a program is run once more, and the
+    // second pair is the one held to agree.
+    if interpreted != on_vm && (source.contains("now()") || source.contains("UtcNow")) {
+        interpreted = crate::interpreter::run_with(program, true, outside.clone());
+        on_vm = run_with(program, true, outside);
+    }
     assert_eq!(
         interpreted, on_vm,
         "the interpreter (left) and the VM (right) disagree about this program:\n{source}"

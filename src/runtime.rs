@@ -761,6 +761,10 @@ mod z {
             "J" => ("energy", 1.0),
             "Wh" => ("energy", 3600.0),
             "kWh" => ("energy", 3600e3),
+            "uAh" => ("charge", 3600.0),
+            "mAh" => ("charge", 3.6e6),
+            "Ah" => ("charge", 3.6e9),
+            "C" => ("charge", 1e6),
             "degC" => ("temperature in Celsius", 1.0),
             "K" => ("temperature in kelvin", 1.0),
             "mm" => ("length", 1.0),
@@ -830,6 +834,14 @@ mod z {
         ("/", "voltage", "resistance", "current"),
         ("/", "energy", "time", "power"),
         ("/", "energy", "power", "time"),
+        ("*", "current", "time", "charge"),
+        ("*", "time", "current", "charge"),
+        ("*", "charge", "voltage", "energy"),
+        ("*", "voltage", "charge", "energy"),
+        ("/", "charge", "time", "current"),
+        ("/", "charge", "current", "time"),
+        ("/", "energy", "voltage", "charge"),
+        ("/", "energy", "charge", "voltage"),
         ("/", "", "time", "frequency"),
         ("/", "", "frequency", "time"),
     ];
@@ -842,6 +854,7 @@ mod z {
             "current" => "A",
             "resistance" => "ohm",
             "power" => "W",
+            "charge" => "C",
             _ => "J",
         }
     }

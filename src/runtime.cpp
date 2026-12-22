@@ -651,6 +651,7 @@ const std::unordered_map<string, Unit>& units() {
         add("resistance", {{"mohm", 1e-3}, {"ohm", 1}, {"kohm", 1e3}, {"Mohm", 1e6}});
         add("power", {{"mW", 1}, {"W", 1e3}, {"kW", 1e6}});
         add("energy", {{"J", 1}, {"Wh", 3600}, {"kWh", 3600e3}});
+        add("charge", {{"uAh", 3600}, {"mAh", 3.6e6}, {"Ah", 3.6e9}, {"C", 1e6}});
         add("temperature in Celsius", {{"degC", 1}});
         add("temperature in kelvin", {{"K", 1}});
         add("length", {{"mm", 1}, {"cm", 10}, {"m", 1e3}, {"km", 1e6}});
@@ -868,6 +869,10 @@ const std::unordered_map<string, string>& madeUnits() {
         {"/ power voltage", "current"}, {"/ power current", "voltage"},
         {"/ voltage current", "resistance"}, {"/ voltage resistance", "current"},
         {"/ energy time", "power"}, {"/ energy power", "time"},
+        {"* current time", "charge"}, {"* time current", "charge"},
+        {"* charge voltage", "energy"}, {"* voltage charge", "energy"},
+        {"/ charge time", "current"}, {"/ charge current", "time"},
+        {"/ energy voltage", "charge"}, {"/ energy charge", "voltage"},
         {"/  time", "frequency"}, {"/  frequency", "time"},
     };
     return m;
@@ -875,7 +880,7 @@ const std::unordered_map<string, string>& madeUnits() {
 
 const std::unordered_map<string, string>& plainUnits() {
     static const std::unordered_map<string, string> m = {
-        {"time", "s"}, {"frequency", "Hz"}, {"voltage", "V"}, {"current", "A"}, {"resistance", "ohm"}, {"power", "W"}, {"energy", "J"},
+        {"time", "s"}, {"frequency", "Hz"}, {"voltage", "V"}, {"current", "A"}, {"resistance", "ohm"}, {"power", "W"}, {"energy", "J"}, {"charge", "C"},
     };
     return m;
 }

@@ -743,6 +743,7 @@ object Z {
         units("resistance", "mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6)
         units("power", "mW", 1, "W", 1e3, "kW", 1e6)
         units("energy", "J", 1, "Wh", 3600, "kWh", 3600e3)
+        units("charge", "uAh", 3600, "mAh", 3.6e6, "Ah", 3.6e9, "C", 1e6)
         units("temperature in Celsius", "degC", 1)
         units("temperature in kelvin", "K", 1)
         units("length", "mm", 1, "cm", 10, "m", 1e3, "km", 1e6)
@@ -787,10 +788,14 @@ object Z {
         "/ power voltage" to "current", "/ power current" to "voltage",
         "/ voltage current" to "resistance", "/ voltage resistance" to "current",
         "/ energy time" to "power", "/ energy power" to "time",
+        "* current time" to "charge", "* time current" to "charge",
+        "* charge voltage" to "energy", "* voltage charge" to "energy",
+        "/ charge time" to "current", "/ charge current" to "time",
+        "/ energy voltage" to "charge", "/ energy charge" to "voltage",
         "/  time" to "frequency", "/  frequency" to "time",
     )
 
-    val PLAIN = mapOf("time" to "s", "frequency" to "Hz", "voltage" to "V", "current" to "A", "resistance" to "ohm", "power" to "W", "energy" to "J")
+    val PLAIN = mapOf("time" to "s", "frequency" to "Hz", "voltage" to "V", "current" to "A", "resistance" to "ohm", "power" to "W", "energy" to "J", "charge" to "C")
 
     // `a op b` for two quantities, or a number over a quantity.
     fun made(op: String, a: Any?, b: ZQuantity, line: Int): Any? {
