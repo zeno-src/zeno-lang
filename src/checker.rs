@@ -405,6 +405,12 @@ pub struct Types {
     /// Each `xs.copy()` of a list, by the file, line and column of the
     /// call: it becomes `xs.slice(0)` (92.4).
     pub copies: HashSet<(usize, usize, usize)>,
+    /// Each operator between objects of a class that has it, by where its
+    /// two sides are, with the method it calls (decision 124). `a + b`
+    /// becomes `a.add(b)`, `a < b` `a.compare(b) < 0`, `-a` `a.negate()`
+    /// (keyed by the operand alone), `x += b` `x = x.add(b)` (keyed by
+    /// the statement and its value).
+    pub operators: HashMap<((usize, usize, usize), (usize, usize, usize)), &'static str>,
     /// Each `int(text, base = b)`, by the file, line and column of the
     /// call: it becomes `int..base(text, b)` (92.6).
     pub int_bases: HashSet<(usize, usize, usize)>,
@@ -1148,6 +1154,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.modes.is_empty()
             || !types.packed_at.is_empty()
             || !types.copies.is_empty()
+            || !types.operators.is_empty()
             || !types.int_bases.is_empty()
             || !types.int_reads.is_empty()
             || !types.json_fits.is_empty()
@@ -1159,6 +1166,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
                 program.with_joins(types.joins).with_patterns(&types.patterns).with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
                     .with_packed_at(types.packed_at)
                     .with_copies(types.copies)
+                    .with_operators(types.operators)
                     .with_object_copies(types.object_copies, types.copy_pieces, types.copy_names)
                     .with_int_bases(types.int_bases, types.int_reads)
                     .with_json_fits(types.json_fits)
@@ -1701,7 +1709,21 @@ struct ClassInfo {
     /// `mode: Mode as u2`: each field written with `as`, and the type
     /// after it (decision 121.1).
     widths: Vec<(String, ast::Type)>,
+    /// `class Vector is Addable`: the operators the class says it has,
+    /// by the name of what it says it is (decision 124).
+    operators: RefCell<Vec<&'static str>>,
 }
+
+/// What a class says it is to have an operator (decision 124): the name,
+/// the method the operator calls, and the operator.
+const OPERATORS: [(&str, &str, &str); 6] = [
+    ("Addable", "add", "+"),
+    ("Subtractable", "subtract", "-"),
+    ("Multipliable", "multiply", "*"),
+    ("Divisible", "divide", "/"),
+    ("Negatable", "negate", "-"),
+    ("Ordered", "compare", "<"),
+];
 
 struct EnumInfo {
     id: DeclId,
@@ -6600,17 +6622,18 @@ impl Checker {
                 Some(_) => {
                     self.error(format!("`{name}` is not an interface"), span);
                 }
-                // 58.3: a class cannot be `Ordered` until a class can say
-                // what `<` means for its objects.
-                None if name == "Ordered" => {
-                    self.error(
-                        format!(
-                            "`{}` cannot be `Ordered` yet: `Ordered` is what `<` works on, numbers, quantities and \
-                             text, and `<` between objects of a class comes with operators for a class",
-                            decl.name
-                        ),
-                        span,
-                    );
+                // `class Vector is Addable`: the class has an operator,
+                // which calls a method it writes (decision 124).
+                None if args.is_empty() && OPERATORS.iter().any(|(said, _, _)| said == name) => {
+                    let said = OPERATORS.iter().find(|(said, _, _)| said == name).map(|(said, _, _)| *said).expect("found");
+                    if decl.interface {
+                        self.error(
+                            format!("`{name}` is said by a class that has its operator, and `{}` is an interface", decl.name),
+                            span,
+                        );
+                    } else if !info.operators.borrow().contains(&said) {
+                        info.operators.borrow_mut().push(said);
+                    }
                 }
                 None => {
                     self.error(
@@ -6987,9 +7010,15 @@ impl Checker {
                         }
                         let given = self.look(value, env);
                         let given = self.real_beside(given, &holds.clone().looked_at(), value);
+                        // `x += b` of an object of a class that has `+` is
+                        // `x = x.add(b)` (124).
+                        let by_class = match self.class_operator(*op, &holds.clone().looked_at(), &given, span, value.span, span) {
+                            Some(made) => Some(made),
+                            None => None,
+                        };
                         // `xs += [4]` is `xs = xs + [4]`. On an owned list,
                         // the list that `+` makes takes the old one's place.
-                        match (&wanted, self.binary(*op, &holds.looked_at(), &given, span)) {
+                        match (&wanted, by_class.map_or_else(|| self.binary(*op, &holds.looked_at(), &given, span), |made| made)) {
                             // `count += 1` on a `u8` is `count = u8(count + 1)`:
                             // the sum is an int, and it is checked to fit as
                             // it is stored. `checked` rewrites the statement.
@@ -8377,11 +8406,152 @@ impl Checker {
         self.stands_for(class);
     }
 
+    /// The method an operator calls on an object of `ty`, if `ty` is an
+    /// object of a class that says it is `said` (decision 124).
+    fn operator_of(&self, ty: &Ty, said: &str) -> Option<Rc<FunctionInfo>> {
+        let Ty::Instance(info) = bare_object(ty) else {
+            return None;
+        };
+        if !info.operators.borrow().contains(&said) {
+            return None;
+        }
+        let method = OPERATORS.iter().find(|(name, _, _)| *name == said).map(|(_, method, _)| *method)?;
+        let found = info.methods.borrow().get(method).cloned();
+        found
+    }
+
+    /// The type of a call of an operator's method: what it returns, or for
+    /// `compare` a `bool`. `None` if the method is not written as the
+    /// operator calls it (which is said).
+    fn operator_call(&mut self, method: &Rc<FunctionInfo>, right: Option<(&Ty, Span)>, op: &str, span: Span) -> Option<Ty> {
+        let signature = self.signature(method);
+        let name = &method.decl.name;
+        let wanted = if right.is_some() { 2 } else { 1 };
+        if signature.params.len() != wanted {
+            let shape = if right.is_some() { "self, other" } else { "self" };
+            self.error(
+                format!("`{op}` calls `{name}({shape})`, and this `{name}` takes {} values", signature.params.len()),
+                span,
+            );
+            return None;
+        }
+        if let Some((given, at)) = right {
+            // Who owns it is judged when the call it becomes is checked.
+            let wanted = signature.params[1].ty.clone().looked_at();
+            let mistakes = self.errors.len();
+            self.expect(&given.clone().looked_at(), &wanted, &format!("the value on the right of `{op}`"), at);
+            if self.errors.len() != mistakes {
+                return None;
+            }
+        }
+        if name == "compare" {
+            if !fits(&signature.returns, &Ty::Int) {
+                self.error(
+                    format!(
+                        "`{op}` calls `compare`, which says how two objects are ordered with an int: below 0, 0 or \
+                         above 0. This `compare` gives {}",
+                        signature.returns
+                    ),
+                    span,
+                );
+                return None;
+            }
+            return Some(Ty::Bool);
+        }
+        Some(signature.returns.clone())
+    }
+
+    /// `a + b`, `a < b` between objects of a class that has the operator
+    /// (124): the type of the call it becomes, noted to be written so.
+    /// `None` when neither side is an object, which `binary` then judges.
+    fn class_operator(&mut self, op: BinaryOp, left: &Ty, right: &Ty, left_at: Span, right_at: Span, span: Span) -> Option<Ty> {
+        let said = match op {
+            BinaryOp::Add => "Addable",
+            BinaryOp::Sub => "Subtractable",
+            BinaryOp::Mul => "Multipliable",
+            BinaryOp::Div => "Divisible",
+            BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => "Ordered",
+            _ => return None,
+        };
+        let (_, method, _) = *OPERATORS.iter().find(|(name, _, _)| *name == said).expect("an operator");
+        let object = |ty: &Ty| matches!(bare_object(ty), Ty::Instance(info) if !info.interface);
+        if !object(left) {
+            if object(right) && self.operator_of(right, said).is_some() {
+                return Some(self.error(
+                    format!("`{}` calls a method of the object on its left, and here the object is on the right. Write it first", op.text()),
+                    span,
+                ));
+            }
+            return None;
+        }
+        let Some(found) = self.operator_of(left, said) else {
+            // It says so, and has no method: that was said at the class.
+            if matches!(bare_object(left), Ty::Instance(info) if info.operators.borrow().contains(&said)) {
+                return Some(Ty::Invalid);
+            }
+            let class = class_name(left);
+            let example = match said {
+                "Ordered" => format!("function compare(self, other: {class}) -> int"),
+                _ => format!("function {method}(self, other: {class}) -> {class}"),
+            };
+            return Some(self.error(
+                format!(
+                    "`{}` does not work between {left} and {right}. `{class}` has it if it says so: \
+                     `class {class} is {said}`, with `{example}`",
+                    op.text()
+                ),
+                span,
+            ));
+        };
+        // A generic is checked once for every type it is given, and its
+        // lines are written once: an operator cannot call a method there.
+        if matches!(self.copy_notes.last(), Some(Some(_))) {
+            return Some(self.error(
+                format!(
+                    "`{}` between objects of `{}` calls `{method}`, and a generic is written once for every type it \
+                     is given. Call `{method}` by name here, or write the function for `{}` alone",
+                    op.text(),
+                    class_name(left),
+                    class_name(left)
+                ),
+                span,
+            ));
+        }
+        let Some(ty) = self.operator_call(&found, Some((right, right_at)), op.text(), span) else {
+            return Some(Ty::Invalid);
+        };
+        self.types.operators.insert((spot3(left_at), spot3(right_at)), method);
+        Some(ty)
+    }
+
     /// `class Circle is Shape`: the class must have every function that
     /// `Shape` lists, written the way `Shape` writes it. Whoever calls
     /// `shape.area()` has only the interface to go by.
     fn stands_for(&mut self, class: &Rc<ClassInfo>) {
         let span = Span { line: class.id.0, col: class.id.1 };
+        // `class Vector is Addable`: the method its operator calls (124).
+        let operators = class.operators.borrow().clone();
+        for said in operators {
+            let (_, method, op) = *OPERATORS.iter().find(|(name, _, _)| *name == said).expect("an operator");
+            if class.methods.borrow().contains_key(method) {
+                continue;
+            }
+            let shape = match said {
+                "Ordered" => format!("function compare(self, other: {}) -> int", class.name),
+                "Negatable" => format!("function negate(self) -> {}", class.name),
+                _ => format!("function {method}(self, other: {0}) -> {0}", class.name),
+            };
+            let article = if said.starts_with(['A', 'O']) { "an" } else { "a" };
+            let shown = if said == "Negatable" { "`-` before an object" } else { op };
+            let shown = if said == "Negatable" { shown.to_string() } else { format!("`{shown}`") };
+            self.error(
+                format!(
+                    "`{0}` says it is `{said}`, and {article} `{said}` class has `{shape}`, which {shown} calls. Give `{0}` that function",
+                    class.name
+                ),
+                span,
+            );
+        }
         let interfaces = class.is.borrow().clone();
         for interface in interfaces {
             let mut asked: Vec<Rc<FunctionInfo>> = interface.methods.borrow().values().cloned().collect();
@@ -13278,6 +13448,24 @@ impl Checker {
 
             ExprKind::Unary { op, operand } => {
                 let ty = self.look(operand, env).widened();
+                // `-a` of an object of a class that is `Negatable` (124).
+                if *op == UnaryOp::Neg {
+                    if matches!(bare_object(&ty), Ty::Instance(info) if info.operators.borrow().contains(&"Negatable"))
+                        && self.operator_of(&ty, "Negatable").is_none()
+                    {
+                        return Ty::Invalid;
+                    }
+                    if let Some(method) = self.operator_of(&ty, "Negatable") {
+                        let key = (spot3(operand.span), spot3(operand.span));
+                        return match self.operator_call(&method, None, "-", span) {
+                            Some(returns) => {
+                                self.types.operators.insert(key, "negate");
+                                returns
+                            }
+                            None => Ty::Invalid,
+                        };
+                    }
+                }
                 match (op, &ty) {
                     (_, ty) if ty.is_loose() => ty.clone(),
                     (UnaryOp::Neg, Ty::Int | Ty::Float | Ty::F32 | Ty::Quantity(_)) => ty,
@@ -13369,6 +13557,10 @@ impl Checker {
                 if let Some(field) = self.maybe_fields.get(&(right_side.span.line, right_side.span.col)).cloned() {
                     self.maybe_fields.entry((span.line, span.col)).or_insert(field);
                 }
+                // `a + b` between objects of a class that has `+` (124).
+                if let Some(ty) = self.class_operator(*op, &left, &right, tested.span, right_side.span, span) {
+                    return ty;
+                }
                 let ty = self.binary(*op, &left, &right, span);
                 if matches!(ty, Ty::Int) {
                     let (low, high) = (self.bound_of(tested, &left_type, env), self.bound_of(right_side, &right_type, env));
@@ -13424,7 +13616,24 @@ impl Checker {
                     let right = self.look(operand, env);
                     let (left_type, right_type) =
                         (self.real_beside(left.clone(), &right, left_expr), self.real_beside(right.clone(), &left, operand));
-                    self.binary(*op, &left_type, &right_type, span);
+                    // `a < b` between objects of a class that is `Ordered`
+                    // (124): one comparison at a time.
+                    if rest.len() > 1 && self.operator_of(&left_type, "Ordered").is_some() {
+                        if !std::ptr::eq(operand, &rest[0].1) {
+                            continue;
+                        }
+                        self.error(
+                            format!(
+                                "`{}` compares two objects of `{}` at a time: write each comparison on its own, with \
+                                 `and` between them",
+                                op.text(),
+                                class_name(&left_type)
+                            ),
+                            operand.span,
+                        );
+                    } else if self.class_operator(*op, &left_type, &right_type, left_expr.span, operand.span, span).is_none() {
+                        self.binary(*op, &left_type, &right_type, span);
+                    }
                     left = right_type;
                     left_expr = operand;
                 }
@@ -18257,8 +18466,8 @@ impl Checker {
                     Ty::Invalid | Ty::Dynamic => None,
                     Ty::Instance(_) => Some(format!(
                         "`{shown}` is not `Ordered`, which `{}` asks of `{param}`. `Ordered` is what `<` works \
-                         on: a number, a quantity or text. A class cannot be `Ordered` yet, since `<` between \
-                         its objects comes with operators for a class",
+                         on: a number, a quantity or text. A class that says it is `Ordered` has `<` through its \
+                         `compare`, which a generic does not call yet: write the function for `{shown}` itself",
                         generic.name
                     )),
                     _ => Some(format!(
@@ -20993,7 +21202,29 @@ fn class_info(
         layout: RefCell::new(None),
         statics: RefCell::new(HashMap::new()),
         widths: decl.fields.iter().filter_map(|field| Some((field.name.clone(), field.width.clone()?))).collect(),
+        operators: RefCell::new(Vec::new()),
     })
+}
+
+/// The file, line and column of a place.
+fn spot3(span: Span) -> (usize, usize, usize) {
+    (span.file(), span.line, span.col)
+}
+
+/// An object's type with what says who owns it, or lends it, taken off.
+fn bare_object(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Owned(inner) | Ty::Borrowed(inner) => bare_object(inner),
+        other => other.clone(),
+    }
+}
+
+/// The name of the class of an object, for a message.
+fn class_name(ty: &Ty) -> String {
+    match bare_object(ty) {
+        Ty::Instance(info) => info.name.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn decl_id(span: Span, name: &str) -> DeclId {
@@ -23481,12 +23712,58 @@ try {
         ok("function smaller[T is Ordered](a: T, b: T) -> T {\n    if a < b { return a }\n    return b\n}\nprint(smaller(2, 1))");
     }
 
+    /// Operators for a class (decision 124): what is taken, and each
+    /// refusal in its own words.
+    #[test]
+    fn a_class_has_the_operators_it_says_it_has() {
+        let vector = "class V is Addable, Negatable {\n    x: int\n    function add(self, other: V) -> V {\n        \
+                      return V(x=self.x + other.x)\n    }\n    function negate(self) -> V {\n        return V(x=-self.x)\n    }\n}\n";
+        let order = "class W is Ordered {\n    n: int\n    function compare(self, other: W) -> int {\n        return self.n - other.n\n    }\n}\n";
+        ok(&format!("{vector}let a = V(x=1)\nvar b: V = a + a\nb += -a\nprint(b)\n"));
+        ok(&format!("{order}let ok: bool = W(n=1) < W(n=2) and W(n=3) >= W(n=2)\nprint(ok)\n"));
+        assert_eq!(
+            error("class P {\n    x: int\n}\nprint(P(x=1) + P(x=2))"),
+            "`+` does not work between P and P. `P` has it if it says so: `class P is Addable`, with \
+             `function add(self, other: P) -> P`"
+        );
+        assert_eq!(
+            error("class P is Multipliable {\n    x: int\n}"),
+            "`P` says it is `Multipliable`, and a `Multipliable` class has `function multiply(self, other: P) -> P`, \
+             which `*` calls. Give `P` that function"
+        );
+        assert_eq!(
+            error("class P is Negatable {\n    x: int\n}"),
+            "`P` says it is `Negatable`, and a `Negatable` class has `function negate(self) -> P`, which `-` before \
+             an object calls. Give `P` that function"
+        );
+        assert_eq!(error(&format!("{vector}print(V(x=1) + 2)")), "the value on the right of `+` should be V, but this is int");
+        assert_eq!(
+            error(&format!("{vector}print(2 + V(x=1))")),
+            "`+` calls a method of the object on its left, and here the object is on the right. Write it first"
+        );
+        assert_eq!(
+            error("class W is Ordered {\n    n: int\n    function compare(self, other: W) -> bool {\n        return true\n    }\n}\nprint(W(n=1) < W(n=2))"),
+            "`<` calls `compare`, which says how two objects are ordered with an int: below 0, 0 or above 0. This \
+             `compare` gives bool"
+        );
+        assert_eq!(
+            error(&format!("{order}let a = W(n=1)\nprint(a < a < a)")),
+            "`<` compares two objects of `W` at a time: write each comparison on its own, with `and` between them"
+        );
+        assert_eq!(
+            error(&format!("{vector}function twice[T](x: T) -> T {{\n    return x + x\n}}\nprint(twice(V(x=1)))")),
+            "`+` between objects of `V` calls `add`, and a generic is written once for every type it is given. Call \
+             `add` by name here, or write the function for `V` alone"
+        );
+    }
+
     #[test]
     fn a_type_that_lacks_what_is_asked_is_refused_at_the_call() {
         assert_eq!(
             error(&format!("{BOUNDS}print(largest([Task(1)]))")),
             "`Task` is not `Ordered`, which `largest` asks of `T`. `Ordered` is what `<` works on: a number, a quantity \
-             or text. A class cannot be `Ordered` yet, since `<` between its objects comes with operators for a class"
+             or text. A class that says it is `Ordered` has `<` through its `compare`, which a generic does not call yet: \
+             write the function for `Task` itself"
         );
         assert_eq!(
             error(&format!("{BOUNDS}print(largest([true]))")),
@@ -23552,8 +23829,8 @@ try {
         );
         assert_eq!(
             error("class Task is Ordered {\n    n: int\n}"),
-            "`Task` cannot be `Ordered` yet: `Ordered` is what `<` works on, numbers, quantities and text, \
-             and `<` between objects of a class comes with operators for a class"
+            "`Task` says it is `Ordered`, and an `Ordered` class has `function compare(self, other: Task) -> int`, \
+             which `<` calls. Give `Task` that function"
         );
         assert_eq!(
             error("let x: Ordered = 3"),

@@ -1,0 +1,115 @@
+# Operators for a class (decision 124): a class that says it is
+# `Addable`, `Subtractable`, `Multipliable`, `Divisible`, `Negatable` or
+# `Ordered` has the operator, which calls the method it writes.
+
+class Vector is Addable, Subtractable, Multipliable, Divisible, Negatable {
+    x: float
+    y: float
+
+    function add(self, other: Vector) -> Vector {
+        return Vector(x=self.x + other.x, y=self.y + other.y)
+    }
+
+    function subtract(self, other: Vector) -> Vector {
+        return Vector(x=self.x - other.x, y=self.y - other.y)
+    }
+
+    function multiply(self, by: float) -> Vector {
+        return Vector(x=self.x * by, y=self.y * by)
+    }
+
+    function divide(self, by: float) -> Vector {
+        return Vector(x=self.x / by, y=self.y / by)
+    }
+
+    function negate(self) -> Vector {
+        return Vector(x=-self.x, y=-self.y)
+    }
+}
+
+# What `-` gives need not be what it is given: two points make a vector.
+class Point is Subtractable {
+    x: float
+    y: float
+
+    function subtract(self, other: Point) -> Vector {
+        return Vector(x=self.x - other.x, y=self.y - other.y)
+    }
+}
+
+class Version is Ordered {
+    major: int
+    minor: int
+
+    function compare(self, other: Version) -> int {
+        if self.major != other.major {
+            return self.major - other.major
+        }
+        return self.minor - other.minor
+    }
+}
+
+# Money in cents, with a count of how many times `+` was called.
+var adds = 0
+
+class Money is Addable, Multipliable, Ordered {
+    cents: int
+
+    function add(self, other: Money) -> Money {
+        adds += 1
+        return Money(cents=self.cents + other.cents)
+    }
+
+    function multiply(self, times: int) -> Money {
+        return Money(cents=self.cents * times)
+    }
+
+    function compare(self, other: Money) -> int {
+        return self.cents - other.cents
+    }
+}
+
+function newest(versions: list[Version]) -> Version {
+    var best = versions[0].copy()
+    for v in versions {
+        if v > best {
+            best = v.copy()
+        }
+    }
+    return best
+}
+
+let a = Vector(x=1.0, y=2.0)
+let b = Vector(x=0.5, y=-1.0)
+print(a + b, a - b, a * 3.0, a / 2.0, -a)
+print(a + b * 2.0 - -a)
+print(-(a + b))
+let p = Point(x=3.0, y=4.0)
+let q = Point(x=1.0, y=1.0)
+print(p - q)
+
+var total = Vector(x=0.0, y=0.0)
+let steps = [Vector(x=1.0, y=2.0), Vector(x=0.5, y=-1.0), Vector(x=1.0, y=2.0)]
+for step in steps {
+    total += step
+}
+total -= Vector(x=0.5, y=0.0)
+total *= 2.0
+total /= 4.0
+print(total)
+
+let old = Version(major=1, minor=9)
+let new = Version(major=2, minor=0)
+print(old < new, old > new, old <= old, new >= old, old < old)
+print(newest([old.copy(), new.copy(), Version(major=1, minor=12)]))
+if new > old and not (old > new) {
+    print("newer")
+}
+let chosen = if old < new { "new" } else { "old" }
+print(chosen)
+
+let price = Money(cents=250)
+var bill = Money(cents=0)
+bill += price * 3
+bill = bill + Money(cents=99)
+print(bill, bill > price * 3, adds)

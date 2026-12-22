@@ -1831,6 +1831,11 @@ struct Once {
     written: HashSet<String>,
     /// The locals made so far: (parameter, field) to the local and its kind.
     made: HashMap<(String, String), (String, Kind)>,
+    /// The lines that read them, put at the top of the function once its
+    /// body is written: put there while it is written, each would move
+    /// down by one every place an expression had marked to put a
+    /// temporary at, and a temporary was then read before it was set.
+    lines: Vec<(usize, String)>,
 }
 
 /// A number known as the program is built, as C writes it where a value
@@ -4401,11 +4406,13 @@ impl Emitter<'_> {
             |name: &str| matches!(self.scopes.iter().rev().find_map(|scope| scope.get(name)), Some(Variable { kind: Kind::Optional(_), .. }));
         let params = decl.params.iter().map(|param| param.name.as_str()).filter(|name| !may_be_none(name));
         let once = crate::ast::fields_read_once(params, &decl.body, &built_in)
-            .map(|(params, written)| Once { params: params.into_iter().collect(), written, made: HashMap::new() });
+            .map(|(params, written)| Once { params: params.into_iter().collect(), written, made: HashMap::new(), lines: Vec::new() });
         let once = std::mem::replace(&mut self.once, once);
 
         let mut result = self.statements(&decl.body);
-        self.once = once;
+        if let Some(done) = std::mem::replace(&mut self.once, once) {
+            self.lines.splice(0..0, done.lines);
+        }
         let ends = ends(decl.body.last());
         // Reaching the end of the body: free what its owners still hold.
         if result.is_ok() && !ends {
@@ -10573,11 +10580,11 @@ impl Emitter<'_> {
             return Ok(val);
         }
         let local = self.new_temp();
-        // At the top, after the ones before it.
-        let at = self.once.as_ref().map_or(0, |once| once.made.len());
-        self.lines.insert(at, (1, format!("{}{local} = {};", c_type(&val.kind, span)?, val.code)));
+        // At the top, after the ones before it, once the body is written.
+        let line = (1, format!("{}{local} = {};", c_type(&val.kind, span)?, val.code));
         if let Some(once) = self.once.as_mut() {
             once.made.insert(key, (local.clone(), val.kind.clone()));
+            once.lines.push(line);
         }
         Ok(Val::plain(local, val.kind))
     }
@@ -13887,6 +13894,30 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
         assert!(c.contains("#ifndef ZENO_UNCHECKED\n    if (i < 0 || i >= list->len) {"), "the check is there to leave out");
         let Some((printed, _, _)) = build_and_run("fast-index", &c, &["-O3"]) else { return };
         assert_eq!(printed, "2\n");
+    }
+
+    #[test]
+    fn an_operator_of_a_class_calls_its_method_in_every_build() {
+        // Decision 124: `a + b`, `a < b`, `-a` and `x += b` between objects
+        // of a class that says it has them, in C and LLVM, `--firmware`
+        // and with no collector, which frees all it made.
+        let source = include_str!("../tools/targets/edge-operators.zeno");
+        same_as_interpreter("operators", source);
+        no_collector_as_interpreter("operators", source);
+    }
+
+    #[test]
+    fn a_field_read_once_is_set_before_a_temporary_reads_it() {
+        // Each field read once was put at the top of the function as it
+        // was met, and a temporary an expression had marked a place for
+        // then went in one line too high: `t9 = zeno_add(t5,
+        // zeno_mul(t4, t4))` came before `t4 = z_self->z_y`, which the C
+        // compiler refused (found with operators for a class, 124.7).
+        let source = "class V {\n    x: int\n    y: int\n    function c(self, other: V) -> int {\n        \
+                      return self.x * self.x + self.y * self.y - (other.x * other.x + other.y * other.y)\n    }\n}\n\
+                      print(V(x=3, y=4).c(V(x=1, y=1)))\n";
+        same_as_interpreter("read-once-order", source);
+        no_collector_as_interpreter("read-once-order", source);
     }
 
     #[test]

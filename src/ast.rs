@@ -650,6 +650,73 @@ impl Program {
         self
     }
 
+    /// An operator between objects of a class that has it becomes a call
+    /// of the method it stands for (decision 124): `a + b` is `a.add(b)`,
+    /// `a < b` is `a.compare(b) < 0`, `-a` is `a.negate()` and `x += b` is
+    /// `x = x.add(b)`. The checker noted each by where its sides are;
+    /// what is made has places of its own, past any column written.
+    pub fn with_operators(mut self, mut noted: HashMap<((usize, usize, usize), (usize, usize, usize)), &'static str>) -> Program {
+        if noted.is_empty() {
+            return self;
+        }
+        let spot = |span: Span| (span.file(), span.line, span.col);
+        let made = |span: Span, k: usize| Span { line: span.line, col: MADE_COLUMN + span.col * 64 + 50 + k };
+        let call = |object: Expr, method: &str, given: Option<Expr>, at: Span| {
+            let callee = Expr {
+                kind: ExprKind::Field { object: Box::new(object), name: method.to_string(), at: made(at, 1) },
+                span: made(at, 2),
+            };
+            let args = given.into_iter().map(|value| Arg { name: None, value, at: At::default() }).collect();
+            Expr { kind: ExprKind::Call { callee: Box::new(callee), args }, span: made(at, 3) }
+        };
+        let mut visit = |node: Node| match node {
+            Node::Stmt(Stmt { kind: StmtKind::Assign { target, op, value }, span }) if op.is_some() => {
+                let Some(method) = noted.remove(&(spot(*span), spot(value.span))) else { return };
+                let given = std::mem::replace(value, Expr { kind: ExprKind::None, span: value.span });
+                *value = call(target.clone(), method, Some(given), *span);
+                *op = None;
+            }
+            Node::Expr(expr) => {
+                let at = expr.span;
+                match &mut expr.kind {
+                    ExprKind::Binary { left, right, .. } => {
+                        let Some(method) = noted.remove(&(spot(left.span), spot(right.span))) else { return };
+                        let ExprKind::Binary { op, left, right } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a binary") };
+                        let made_call = call(*left, method, Some(*right), at);
+                        *expr = match method {
+                            // `a < b` is `a.compare(b) < 0`.
+                            "compare" => Expr {
+                                kind: ExprKind::Binary {
+                                    op,
+                                    left: Box::new(made_call),
+                                    right: Box::new(Expr { kind: ExprKind::Int(0), span: made(at, 4) }),
+                                },
+                                span: at,
+                            },
+                            _ => made_call,
+                        };
+                    }
+                    ExprKind::Compare { first, rest } if rest.len() == 1 => {
+                        let Some(method) = noted.remove(&(spot(first.span), spot(rest[0].1.span))) else { return };
+                        let (op, other) = rest.pop().expect("one");
+                        let object = std::mem::replace(&mut **first, Expr { kind: ExprKind::None, span: at });
+                        **first = call(object, method, Some(other), at);
+                        rest.push((op, Expr { kind: ExprKind::Int(0), span: made(at, 4) }));
+                    }
+                    ExprKind::Unary { op: UnaryOp::Neg, operand } => {
+                        let Some(method) = noted.remove(&(spot(operand.span), spot(operand.span))) else { return };
+                        let object = std::mem::replace(&mut **operand, Expr { kind: ExprKind::None, span: at });
+                        *expr = call(object, method, None, at);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
     /// `xs.copy()` of a list becomes `xs.slice(0)` (decision 92.4): the
     /// calls the checker noted, by the place of the name `copy`. The `0`
     /// has a place past any column written, which tells the checker that

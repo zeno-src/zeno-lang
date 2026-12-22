@@ -1,0 +1,7 @@
+import geo
+
+let a = geo.Vector(x=3, y=4)
+let b = geo.Vector(x=1, y=1)
+var sum = a + b
+sum += b
+print(sum, a > b, b < a, a + b >= a)

@@ -1,0 +1,15 @@
+# A class of another file with its operators (decision 124).
+
+class Vector is Addable, Ordered {
+    x: int
+    y: int
+
+    function add(self, other: Vector) -> Vector {
+        return Vector(x=self.x + other.x, y=self.y + other.y)
+    }
+
+    # Ordered by length, as its square.
+    function compare(self, other: Vector) -> int {
+        return self.x * self.x + self.y * self.y - (other.x * other.x + other.y * other.y)
+    }
+}
