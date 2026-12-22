@@ -1047,6 +1047,26 @@ struct Shape<'a> {
     lines: HashMap<String, usize>,
     /// A `@dataclass`: two objects of it are equal when their fields are.
     data: bool,
+    /// What it says it is, for the operators its methods give (126):
+    /// `Addable` for an `__add__`.
+    says: Vec<&'static str>,
+}
+
+/// The methods Python calls for an operator that a class of Zeno has
+/// (126.1): the Python name, the Zeno name, and what the class says.
+pub(super) const OPERATOR_METHODS: [(&str, &str, &str); 6] = [
+    ("__add__", "add", "Addable"),
+    ("__sub__", "subtract", "Subtractable"),
+    ("__mul__", "multiply", "Multipliable"),
+    ("__truediv__", "divide", "Divisible"),
+    ("__neg__", "negate", "Negatable"),
+    ("__lt__", "before", "Ordered"),
+];
+
+/// The name a method of Python is written with in Zeno: its own, or for
+/// an operator's, the name `OPERATOR_METHODS` gives.
+pub(super) fn zeno_method(name: &str) -> &str {
+    OPERATOR_METHODS.iter().find(|(python, _, _)| *python == name).map_or(name, |(_, zeno, _)| zeno)
 }
 
 /// An empty list or dict, or one of fixed values: what a field may have
@@ -1066,7 +1086,7 @@ fn shape_of<'a>(stmt: &'a Stmt, is_dataclass: &dyn Fn(&Expr) -> bool) -> Kept<Sh
     if bases.iter().any(|base| !matches!(&base.kind, E::Name(base) if base == "object")) {
         return keep(stmt.line, format!("the class `{name}` is made from another class, which Zeno does not have"));
     }
-    let mut shape = Shape { fields: Vec::new(), methods: HashMap::new(), order: Vec::new(), lines: HashMap::new(), data: false };
+    let mut shape = Shape { fields: Vec::new(), methods: HashMap::new(), order: Vec::new(), lines: HashMap::new(), data: false, says: Vec::new() };
     for decorator in decorators {
         if !is_dataclass(decorator) {
             return keep(stmt.line, format!("a decorator on the class `{name}` other than a plain `@dataclass`"));
@@ -1089,6 +1109,17 @@ fn shape_of<'a>(stmt: &'a Stmt, is_dataclass: &dyn Fn(&Expr) -> bool) -> Kept<Sh
                 }
                 if def.name == "__init__" && !shape.data {
                     shape.fields = fields_of(def, name, part.line)?;
+                } else if let Some((_, zeno, said)) = OPERATOR_METHODS.iter().find(|(python, _, _)| *python == def.name) {
+                    // `__add__` is the `add` of a class that is `Addable`
+                    // (126.1).
+                    let wanted = if *said == "Negatable" { 1 } else { 2 };
+                    if def.params.len() != wanted || def.params.iter().any(|param| param.default.is_some()) {
+                        return keep(part.line, format!("`{}` of `{name}` does not take what Zeno's `{zeno}` takes", def.name));
+                    }
+                    shape.says.push(said);
+                    shape.methods.insert(def.name.clone(), def);
+                    shape.order.push(def.name.clone());
+                    shape.lines.insert(def.name.clone(), part.line);
                 } else if def.name.starts_with("__") && def.name.ends_with("__") {
                     return keep(part.line, format!("`{}`: a method that Python calls by itself, which Zeno has no match for", def.name));
                 } else {
@@ -1098,6 +1129,14 @@ fn shape_of<'a>(stmt: &'a Stmt, is_dataclass: &dyn Fn(&Expr) -> bool) -> Kept<Sh
                 }
             }
             _ => return keep(part.line, format!("a line in the class `{name}` that is not a method: Zeno has no values that belong to the class itself")),
+        }
+    }
+    // A method of its own with the name an operator's would be written
+    // with, or `compare` beside `__lt__` (126.3).
+    for (python, zeno, said) in OPERATOR_METHODS {
+        let taken = shape.methods.contains_key(zeno) || (said == "Ordered" && shape.methods.contains_key("compare"));
+        if shape.methods.contains_key(python) && taken {
+            return keep(stmt.line, format!("`{name}` has a method of its own called `{zeno}` or `compare`, which its `{python}` would be written as in Zeno"));
         }
     }
     Ok(shape)
@@ -2063,6 +2102,9 @@ pub(super) enum Helper {
     SplitAtMost,
     /// `text * count`.
     Repeated,
+    /// `sorted(xs)` of objects whose class has `__lt__` (126.2): a list
+    /// of Zeno sorts numbers and texts, and these by their `<`.
+    SortedObjects,
 }
 
 impl Helper {
@@ -2072,6 +2114,7 @@ impl Helper {
             Helper::Remove => "remove_item",
             Helper::SplitAtMost => "split_at_most",
             Helper::Repeated => "repeated",
+            Helper::SortedObjects => "sorted_objects",
         }
     }
 
@@ -2083,6 +2126,21 @@ impl Helper {
                 "    let copy = items.slice(0)",
                 "    copy.sort()",
                 "    return copy",
+                "}",
+            ],
+            Helper::SortedObjects => &[
+                "# convert: Python's `sorted` of objects, which asks their `__lt__`: here their `<`, which",
+                "# calls `compare`. Equal ones stay in the order they came, as in Python.",
+                "function sorted_objects[T is Ordered](items: list[T]) -> list[T] {",
+                "    var done: list[T] = []",
+                "    for item in items {",
+                "        var at = len(done)",
+                "        while at > 0 and item < done[at - 1] {",
+                "            at -= 1",
+                "        }",
+                "        done.insert(at, item)",
+                "    }",
+                "    return done",
                 "}",
             ],
             Helper::Remove => &[
@@ -2604,6 +2662,37 @@ mod tests {
         assert!(done.zeno.contains("    match m {\n        case 0, 1 {\n            return 5\n        }\n"), "{}", done.zeno);
         assert_eq!(kept_lines(&done), vec![9]);
         assert!(done.report.kept[0].why.contains("`case`"), "{:?}", done.report.kept);
+    }
+
+    #[test]
+    fn a_test_after_a_pattern_is_zeno_s_and_a_capture_is_kept() {
+        let done = converted("def f(m, busy):\n    match m:\n        case 0 | 1 if busy:\n            return 5\n        case _ if m > 9:\n            return 9\n        case _:\n            return 0\n\n\ndef g(v):\n    match v:\n        case n if n > 2:\n            return n\n    return 0\n\n\nprint(f(1, True), g(3))\n");
+        assert!(done.zeno.contains("        case 0, 1 if busy {\n"), "{}", done.zeno);
+        assert!(done.zeno.contains("        case _ if m > 9 {\n"), "{}", done.zeno);
+        assert_eq!(kept_lines(&done), vec![11]);
+    }
+
+    #[test]
+    fn python_s_operator_methods_are_a_class_s_operators() {
+        let vector = "class V:\n    def __init__(self, x):\n        self.x = x\n\n    def __add__(self, other):\n        return V(self.x + other.x)\n\n    def __neg__(self):\n        return V(-self.x)\n\n    def __lt__(self, other):\n        return self.x < other.x\n\n\n";
+        let done = converted(&format!("{vector}a = V(1)\nb = -(a + V(2))\nprint(b.x, a < b, a > b, [v.x for v in sorted([a, b])])\n"));
+        assert!(done.report.kept.is_empty(), "{:?}", done.report.kept);
+        assert!(done.zeno.contains("class V is Addable, Negatable, Ordered {"), "{}", done.zeno);
+        assert!(done.zeno.contains("    function add(self, other: V) -> V {"), "{}", done.zeno);
+        assert!(done.zeno.contains("    function before(self, other: V) -> bool {"), "{}", done.zeno);
+        assert!(done.zeno.contains("    function compare(self, other: V) -> int {"), "{}", done.zeno);
+        assert!(done.zeno.contains("let b = -(a + V(2))"), "{}", done.zeno);
+        assert!(done.zeno.contains("sorted_objects([a, b])"), "{}", done.zeno);
+        // What Zeno's operators do not do keeps the class.
+        for (method, why) in [
+            ("def __radd__(self, other):\n        return self", "calls by itself"),
+            ("def __le__(self, other):\n        return True", "calls by itself"),
+            ("def add(self, other):\n        return self", "a method of its own called `add`"),
+        ] {
+            let done = converted(&format!("{vector}    {method}\n\n\nprint(V(1).x)\n").replacen("\n\n\n    ", "\n\n    ", 1));
+            assert_eq!(kept_lines(&done), vec![1], "{method}");
+            assert!(done.report.kept[0].why.contains(why), "{:?}", done.report.kept);
+        }
     }
 
     #[test]

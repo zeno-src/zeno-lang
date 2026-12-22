@@ -227,6 +227,27 @@ make Zeno stop with \verb|OverflowError|, so that is never silent, but
 \verb|int()| of a float past 64 bits gives the largest whole number
 Zeno has. The rest is rare, and is listed in \verb|docs/convert.md|.
 
+\section{Operators and tests}
+
+A class whose \verb|__add__|, \verb|__sub__|, \verb|__mul__|,
+\verb|__truediv__| or \verb|__neg__| Python calls for an operator is
+written with \verb|add|, \verb|subtract|, \verb|multiply|,
+\verb|divide| or \verb|negate|, and says on its first line that it is
+\verb|Addable| and the rest (\hyperref[ch-interfaces]{Interfaces}), so
+\verb|a + b| stays \verb|a + b|. Its \verb|__lt__| is written
+\verb|before|, with a \verb|compare| that asks it both ways, and the
+class is \verb|Ordered|; \verb|sorted| of its objects is a function the
+converter writes in the file. A \verb!case 1 | 2 if busy:! keeps its
+test, as \verb|case 1, 2 if busy {|.
+
+\begin{why}
+Each of these means in Python what its word means in Zeno. What does
+not, such as \verb|__radd__|, where Python calls the method of the
+value on the right, or \verb|__le__| beside \verb|__lt__|, whose
+answers could differ from those \verb|compare| gives, keeps the class
+as Python. (Decision 126.)
+\end{why}
+
 \section{How it is checked}
 
 Every rule is held to its word by programs of Python in

@@ -31538,3 +31538,73 @@ written at its generic's place, which may have run already.
 
 Left: operators in a generic class; `%`, `**` and the bit operators; an
 object on the right.
+
+## 126. `zeno convert` writes a class's operators and a case's test
+
+Part BC, planned in `plan-convert-operators.md` (2026-12-22), version
+0.65.0. Parts AY (122), BA (124) and BB (125) gave Zeno a test after a
+pattern and a class's operators, and `zeno convert` still kept a Python
+class with `__add__` or `__lt__` ("a method that Python calls by
+itself, which Zeno has no match for"), and a `match` with `case 1 | 2
+if busy:` ("a `case` with an `if`"), as Python. Only the converter
+changes: no engine, checker rule or runtime does.
+
+One sentence: **what Zeno now has words for, the converter writes in
+them.**
+
+### 126.1 Five methods become the operators' own
+
+`__add__`, `__sub__`, `__mul__`, `__truediv__` and `__neg__` are written
+`add`, `subtract`, `multiply`, `divide` and `negate`, and the class says
+it is `Addable`, `Subtractable`, `Multipliable`, `Divisible` and
+`Negatable`. Each means in Python what its word means in Zeno: the
+object on the left, one value on the right, a value given back. `a + b`
+stays `a + b`, and what `other` is comes from what `+` is given, as a
+call's parameter does. A method that takes another number of values, or
+has a default, is kept.
+
+### 126.2 `__lt__` becomes `before` and a `compare`
+
+Python's `a > b` with only `__lt__` asks `b.__lt__(a)`. So `__lt__` is
+written `before`, and `compare` asks it both ways: `-1` when
+`self.before(other)`, `1` when `other.before(self)`, else `0`. `<` and
+`>` then ask what Python asks. `sorted` of such objects is written
+`sorted_objects`, a function the converter puts in the file: equal
+objects stay in the order they came, as Python's `sorted` keeps them,
+and a list of Zeno's `sort` takes numbers and texts only. `__lt__` whose
+`other` is not of the class is kept: `compare` takes one of the class.
+
+| | Written | Verdict |
+|---|---|---|
+| A | `before` and a `compare` that asks it both ways | **Chosen.** What Python's `<` and `>` ask, and nothing more |
+| B | `compare` alone, from `__lt__` and `==` | `==` in Zeno compares the fields, and a class whose `__lt__` looks at one field would say two objects are not equal where Python says neither is less |
+
+### 126.3 Kept, as before
+
+`__radd__` and the other right-hand ones (Zeno calls the method of the
+object on the left), `__iadd__` and the in-place ones, `__floordiv__`,
+`__mod__`, `__pow__` and the bit operators (a class of Zeno has none),
+and `__le__`, `__gt__`, `__ge__` or `__eq__` beside `__lt__`, whose own
+answers could differ from those `compare` gives. A class with a method
+of its own called `add`, `before` or `compare` beside the one it would
+get is kept too, saying so.
+
+### 126.4 A test after a pattern
+
+`case 1 | 2 if busy:` is written `case 1, 2 if busy {`, the test as any
+`if`'s is written, and `case _ if busy:` is `case _ if busy {`, which,
+unlike `case _:`, lets the cases after it be tried, as in Python. The
+pattern is read without the `x if c else y` of a value, which would
+take the `if`. A case that takes a name (`case n if n > 5:`) is still
+kept: Python keeps `n` after the `match`, and Zeno's name ends with the
+case.
+
+### 126.5 How it was tried
+
+`tools/convert/operators.py` (a vector with all five, money with
+`__add__` and `__lt__`, `+=`, `<` and `>`, `sorted`, and a `match` with
+tests) and `matching.py`, given a function of tests, print in Zeno what
+they print in Python; all 58 programs of `tools/convert` do as before.
+The converter's tests hold each rule and each refusal, and check the
+Zeno written with Zeno's checker. The written Zeno of `operators.py`
+does the same in `zeno run`, the VM, a C build and LLVM.

@@ -177,9 +177,11 @@ named `kept`, or `python_part`.
 | A parameter given a new value in the function | `function f(n_given: int)` and `var n = n_given`, since a parameter of Zeno cannot change |
 | `class` whose `__init__` only puts its parameters and fixed values into fields, and its methods | `class` with fields and methods |
 | `@dataclass` | `class`; a field with a default is still given a value by `Point(1, 2)` |
+| `__add__`, `__sub__`, `__mul__`, `__truediv__`, `__neg__` | `add`, `subtract`, `multiply`, `divide`, `negate`, and `class Vector is Addable, ...` ([`operators.md`](operators.md)); `a + b` stays `a + b` |
+| `__lt__` | `before`, and a `compare` that asks it both ways, in a class that is `Ordered`; `sorted` of such objects is `sorted_objects`, written in the file. A class with `__le__`, `__gt__`, `__ge__` or `__eq__` too is kept |
 | `True`, `False`, `None` | `true`, `false`, `none` |
 | `if x:` | The question asked out: `x != 0`, `x != ""`, `len(x) > 0`, `x is not none` |
-| `match x:` whose cases are written numbers, texts, `True`, `False`, `None`, `_` and `a \| b` | `match x {` with `case a, b {` ([`match.md`](match.md)), and a `case _ { }` where Python has none. A case with any other pattern (a name taken, a list, a class, an `if`) keeps the function |
+| `match x:` whose cases are written numbers, texts, `True`, `False`, `None`, `_` and `a \| b` | `match x {` with `case a, b {` ([`match.md`](match.md)), and a `case _ { }` where Python has none. `case 1 \| 2 if busy:` is `case 1, 2 if busy {`, and `case _ if busy:` is `case _ if busy {`. A case with any other pattern (a name taken, a list, a class) keeps the function |
 | `x if c else y` | `if c { x } else { y }`, in place ([`choice.md`](choice.md)); kept when one is a whole number and the other a float |
 | `a and b` as a value, between bools | `a and b` |
 | f-strings, with `:<6`, `:6.2f`, `:x`, `:08b` | f-strings of Zeno, which take the same |
@@ -225,7 +227,8 @@ it is on. The usual ones:
 - **What Zeno does not have yet**: `lambda`, a function inside a
   function, a generator (`yield`), a decorator other than `@dataclass`,
   `*args`, a class with a base, a method with two underscores at each
-  end, a tuple kept as a value, `%` formatting, `print(..., end="")`,
+  end other than the operators above (`__radd__`, `__iadd__`, `__mod__`,
+  `__eq__`, `__str__`, ...), a tuple kept as a value, `%` formatting, `print(..., end="")`,
   `with` and `open`, `input`.
 - **What Zeno would do otherwise**: `==` between objects that are not
   dataclasses, printing an object that is not a dataclass, a default

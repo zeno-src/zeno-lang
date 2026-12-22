@@ -209,13 +209,20 @@ impl Writer<'_> {
                 self.put(format!("match {} {{", subject.text));
                 self.indent += 1;
                 let done = (|| -> Kept<()> {
-                    for ((_, body, branch_line), values) in branches.iter().zip(&matched.cases) {
+                    for (((_, body, branch_line), values), guard) in branches.iter().zip(&matched.cases).zip(&matched.guards) {
                         self.comments_before(*branch_line);
                         let mut texts = Vec::new();
                         for value in values {
                             texts.push(self.expr(value)?.text);
                         }
-                        self.put(format!("case {} {{", texts.join(", ")));
+                        if texts.is_empty() {
+                            texts.push("_".to_string());
+                        }
+                        let test = match guard {
+                            Some(guard) => format!(" if {}", self.truth(guard)?.text),
+                            None => String::new(),
+                        };
+                        self.put(format!("case {}{test} {{", texts.join(", ")));
                         self.inner(body)?;
                         self.put("}");
                     }
@@ -797,7 +804,7 @@ impl Writer<'_> {
     /// A function at the left margin of the file, or a method of a
     /// class there.
     pub(super) fn function(&mut self, def: &Def, class: Option<&str>, line: usize) -> Kept<()> {
-        self.zeno_name(&def.name, line)?;
+        self.zeno_name(zeno_method(&def.name), line)?;
         if let Some(inner) = has_inner_function(&def.body) {
             return keep(inner, "a function written inside a function, which is not translated yet");
         }
@@ -905,7 +912,7 @@ impl Writer<'_> {
             ret if env.last && value && always && !ret.loose && !matches!(ret.ty, Ty::NoneT) => zeno_type(&ret.ty).map(|ty| format!(" -> {ty}")),
             _ => None,
         };
-        self.put(format!("function {}({}){} {{", def.name, written.join(", "), gives.unwrap_or_default()));
+        self.put(format!("function {}({}){} {{", zeno_method(&def.name), written.join(", "), gives.unwrap_or_default()));
         self.indent += 1;
         for name in renamed {
             self.put(format!("var {name} = {name}_given"));
@@ -916,10 +923,40 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The `compare` of a class whose `__lt__` is written as `before`
+    /// (126.2): what Python's `<` and `>` ask of `__lt__`, as one int.
+    fn compare_from_before(&mut self, class: &str, line: usize) -> Kept<()> {
+        let env = self.env;
+        let other = env.known.functions.get(&format!("{class}.__lt__")).and_then(|sig| sig.params.first()).map(|param| param.ty.clone());
+        match other.map(|ty| self.settled(ty)) {
+            Some(Ty::Object(of)) if of == class => {}
+            Some(Ty::Unset) | None if !env.last => {}
+            _ => return keep(line, format!("`__lt__` of `{class}` compares with something that is not a `{class}`, and Zeno's `compare` takes one")),
+        }
+        self.put("");
+        self.put(format!("function compare(self, other: {class}) -> int {{"));
+        self.indent += 1;
+        for (test, gives) in [("self.before(other)", "-1"), ("other.before(self)", "1")] {
+            self.put(format!("if {test} {{"));
+            self.indent += 1;
+            self.put(format!("return {gives}"));
+            self.indent -= 1;
+            self.put("}");
+        }
+        self.put("return 0");
+        self.indent -= 1;
+        self.put("}");
+        Ok(())
+    }
+
     pub(super) fn class(&mut self, name: &str, shape: &Shape, line: usize) -> Kept<()> {
         self.zeno_name(name, line)?;
         let env = self.env;
-        self.put(format!("class {name} {{"));
+        // `class Vector is Addable`, for its `__add__` (126.1).
+        match shape.says.as_slice() {
+            [] => self.put(format!("class {name} {{")),
+            says => self.put(format!("class {name} is {} {{", says.join(", "))),
+        }
         self.indent += 1;
         for field in &shape.fields {
             self.zeno_name(&field.name, line)?;
@@ -959,6 +996,9 @@ impl Writer<'_> {
             self.comments_before(shape.lines.get(&def.name).copied().unwrap_or(line));
             self.indent += 1;
             self.function(def, Some(name), shape.lines.get(&def.name).copied().unwrap_or(line))?;
+            if def.name == "__lt__" {
+                self.compare_from_before(name, line)?;
+            }
         }
         self.indent -= 1;
         self.put("}");

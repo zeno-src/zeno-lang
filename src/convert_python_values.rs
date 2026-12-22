@@ -323,6 +323,11 @@ impl Writer<'_> {
 
     /// Whether the name is a variable here: of this function, of a list
     /// made from a loop, or of the file.
+    /// Whether the class of the file has this method, as Python names it.
+    pub(super) fn has_method(&self, class: &str, method: &str) -> bool {
+        self.env.shapes.get(class).is_some_and(|shape| shape.methods.contains_key(method))
+    }
+
     pub(super) fn is_var(&self, name: &str) -> bool {
         self.temps.iter().any(|(temp, _)| temp == name) || self.is_local(name) || self.env.module_vars.contains(name)
     }
@@ -729,6 +734,11 @@ impl Writer<'_> {
             ("+", Ty::Int | Ty::Float) => Ok(value),
             ("-", Ty::Int | Ty::Float) => Ok(Val { text: format!("-{}", value.at(NEG)), ty: value.ty.clone(), prec: NEG }),
             ("~", Ty::Int) => Ok(Val { text: format!("~{}", value.at(NEG)), ty: Ty::Int, prec: NEG }),
+            // `-v` of an object whose class has `__neg__`: its `negate` (126.1).
+            ("-", Ty::Object(class)) if self.has_method(class, "__neg__") => {
+                let ret = self.env.known.functions.get(&format!("{class}.__neg__")).map_or(Ty::Unset, |sig| sig.ret.ty.clone());
+                Ok(Val { text: format!("-{}", value.at(NEG)), ty: self.settled(ret), prec: NEG })
+            }
             (_, Ty::Dyn) => self.unknown(line, &format!("what `{op}` is in front of")),
             (_, other) => keep(line, format!("`{op}` in front of {}", described(other))),
         }
@@ -752,6 +762,25 @@ impl Writer<'_> {
             self.helper(Helper::Repeated, line)?;
             let (text, count) = if left.ty == Ty::Str { (left, right) } else { (right, left) };
             return Ok(atom(format!("repeated({}, {})", text.text, count.text), Ty::Str));
+        }
+        // `a + b` of an object whose class has `__add__`: its `add`, which
+        // the class says it has (126.1). What `other` is comes from here,
+        // as a call's parameter does.
+        if let Ty::Object(class) = &left.ty {
+            let python = match op {
+                "+" => Some("__add__"),
+                "-" => Some("__sub__"),
+                "*" => Some("__mul__"),
+                "/" => Some("__truediv__"),
+                _ => None,
+            };
+            if let Some(python) = python.filter(|python| self.has_method(class, python)) {
+                let key = format!("{class}.{python}");
+                self.given(&key, 1, 0, &right.ty);
+                let ret = self.env.known.functions.get(&key).map_or(Ty::Unset, |sig| sig.ret.ty.clone());
+                let text = format!("{} {op} {}", left.at(level), right.at(level + 1));
+                return Ok(Val { text, ty: self.settled(ret), prec: level });
+            }
         }
         let both_numbers = is_number(&left.ty) && is_number(&right.ty);
         let both_ints = left.ty == Ty::Int && right.ty == Ty::Int;
@@ -821,9 +850,16 @@ impl Writer<'_> {
         Ok(Val { text, ty: Ty::Bool, prec: CMP })
     }
 
-    fn ordered(&self, op: &str, a: &Ty, b: &Ty, line: usize) -> Kept<()> {
+    fn ordered(&mut self, op: &str, a: &Ty, b: &Ty, line: usize) -> Kept<()> {
         if matches!(op, "==" | "!=") {
             return self.equal_ok(a, b, line);
+        }
+        // Two objects of a class with `__lt__`: its `compare` (126.2).
+        if let (Ty::Object(class), Ty::Object(other)) = (a, b) {
+            if class == other && self.has_method(class, "__lt__") {
+                self.given(&format!("{class}.__lt__"), 1, 0, b);
+                return Ok(());
+            }
         }
         match (a, b) {
             (Ty::Unset, _) | (_, Ty::Unset) => Ok(()),
@@ -1232,6 +1268,15 @@ impl Writer<'_> {
                 }
                 let [value] = self.args_exactly::<1>(name, args, named, line)?;
                 let ordered = |item: &Ty| matches!(item, Ty::Int | Ty::Float | Ty::Str | Ty::Unset);
+                // Objects of a class with `__lt__`, by their `<` (126.2).
+                if let Ty::List(item) = &value.ty {
+                    if let Ty::Object(class) = &**item {
+                        if self.has_method(class, "__lt__") {
+                            self.helper(Helper::SortedObjects, line)?;
+                            return Ok(atom(format!("sorted_objects({})", value.text), value.ty.clone()));
+                        }
+                    }
+                }
                 self.helper(Helper::Sorted, line)?;
                 match &value.ty {
                     Ty::Unset => Ok(later()),

@@ -48,4 +48,6 @@ program written in Zeno is the same byte for byte.
   printing what Python prints; the converter's own tests for each rule
   and each refusal; every program of `tools/convert` as before.
 - The written Zeno checked by Zeno's checker in the tests, and run in
-  `zeno run`, a C build and with no collector.
+  `zeno run`, the VM, a C build and LLVM. A build with no collector is
+  no promise of the converter's (`sorted_objects` keeps what its list
+  gives it), as before.

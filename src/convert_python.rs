@@ -449,6 +449,9 @@ pub enum S {
 pub struct Matched {
     pub subject: Expr,
     pub cases: Vec<Vec<Expr>>,
+    /// The test after each case's pattern, if it has one: `case 1 | 2 if
+    /// busy:` (126.4). A case of `_` with a test has no values.
+    pub guards: Vec<Option<Expr>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -690,6 +693,7 @@ impl<'a> Parser<'a> {
         self.at += 1;
         let mut branches = Vec::new();
         let mut cases = Vec::new();
+        let mut guards = Vec::new();
         let mut otherwise = None;
         while !matches!(self.peek(), T::Dedent | T::End) {
             let at = self.line();
@@ -699,16 +703,17 @@ impl<'a> Parser<'a> {
             if otherwise.is_some() {
                 return keep(at, "a `case` after `case _`");
             }
-            let pattern = self.expression()?;
-            if self.is_word("if") {
-                return keep(at, "a `case` with an `if`");
-            }
+            // Not `expression`, which would take `if` for the start of
+            // `x if c else y`.
+            let pattern = self.or()?;
             let mut values = Vec::new();
             if !written_values(&pattern, &mut values) {
                 return keep(at, "a `case` that is not written values or `_`");
             }
+            // `case 1 | 2 if busy:`: Zeno's test after a pattern (126.4).
+            let guard = if self.take_word("if") { Some(self.expression()?) } else { None };
             let body = self.block()?;
-            if values.is_empty() {
+            if values.is_empty() && guard.is_none() {
                 otherwise = Some(body);
                 continue;
             }
@@ -721,8 +726,16 @@ impl<'a> Parser<'a> {
                     None => same,
                 });
             }
-            branches.push((test.expect("a value"), body, at));
+            // The test as the `if` chain asks it, for what reads the tree.
+            let test = match (test, &guard) {
+                (Some(test), Some(guard)) => Expr { kind: E::Logic("and", Box::new(test), Box::new(guard.clone())), line: at },
+                (Some(test), None) => test,
+                (None, Some(guard)) => guard.clone(),
+                (None, None) => unreachable!("a case of `_` with no test is the last"),
+            };
+            branches.push((test, body, at));
             cases.push(values);
+            guards.push(guard);
         }
         if matches!(self.peek(), T::Dedent) {
             self.at += 1;
@@ -730,7 +743,7 @@ impl<'a> Parser<'a> {
         if branches.is_empty() {
             return keep(line, "a `match` with only `case _`");
         }
-        Ok(S::If { branches, otherwise, matched: Some(Matched { subject, cases }) })
+        Ok(S::If { branches, otherwise, matched: Some(Matched { subject, cases, guards }) })
     }
 
     fn for_name(&mut self) -> Kept<String> {
