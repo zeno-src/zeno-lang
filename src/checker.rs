@@ -2783,7 +2783,14 @@ fn limit_of(type_name: &str, name: &str, span: Span) -> Option<Expr> {
     if !max && name != "min" {
         return None;
     }
+    // `float.max`, the largest finite float, and `float.min`, the same
+    // below 0, as an int's are; `f32.max` and `f32.min` the same in 32
+    // bits (128.1).
+    let float = |x: f64| Expr { kind: ExprKind::Float(x), span };
+    let signed = |x: f64| if max { float(x) } else { Expr { kind: ExprKind::Unary { op: UnaryOp::Neg, operand: Box::new(float(x)) }, span } };
     Some(match type_name {
+        "float" => signed(f64::MAX),
+        "f32" => call("f32", signed(f64::from(f32::MAX))),
         "int" if max => number(i64::MAX as u64),
         // -9223372036854775808 is past the largest int written out, so
         // it is written as the int it is: the largest, negated, less one.
@@ -14670,6 +14677,8 @@ impl Checker {
                 match *of {
                     "int" => Ty::Int,
                     "u64" => Ty::U64,
+                    "float" => Ty::Float,
+                    "f32" => Ty::F32,
                     sized => ints::width(sized).map_or(Ty::Invalid, Ty::Sized),
                 }
             }
