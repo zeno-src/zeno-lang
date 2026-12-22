@@ -21,6 +21,12 @@ packed class Floats low first {
     count: list[u64, 1]
 }
 
+# Written with the classes, so that `zeno repl` has the class's
+# `set_bytes` when it reads them.
+function refill(x: Block, b: list[u8]) -> bool {
+    return x.set_bytes(b)
+}
+
 let a = Block(count=3, regs=[1, 0x1234, 0xFFFF], signed=[-2, 300])
 print(a.bytes())
 let back = Block.from_bytes(a.bytes())
@@ -32,7 +38,7 @@ let f = Floats(set=[f32(1.5), f32(-2.0)], big=[3.25], count=[u64(0x0102030405060
 print(f.bytes())
 print(Floats.from_bytes(f.bytes()))
 var b2 = Block(count=0, regs=[0, 0, 0], signed=[0, 0])
-print(b2.set_bytes(a.bytes()), b2)
+print(refill(b2, a.bytes()), b2)
 let pre: list[u8] = [9, 9]
 print(Block.from_bytes(pre + a.bytes(), at=2))
 packed class Small high first {
