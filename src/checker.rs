@@ -18593,7 +18593,7 @@ impl Checker {
             let message = match ask {
                 Bound::Says(said) => {
                     let (_, method, op) = OPERATORS.iter().find(|(name, _, _)| name == said).expect("an operator");
-                    let op = if *said == "Negatable" { "`-` before it" } else { op };
+                    let op = if *said == "Negatable" { "`-` before a value".to_string() } else { format!("`{op}`") };
                     let works = match bare {
                         Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) => true,
                         // A sum of two quantities is one; a product is
@@ -18608,11 +18608,11 @@ impl Checker {
                         (true, _) => None,
                         (false, Ty::Instance(class)) if !class.interface => Some(format!(
                             "`{shown}` is not `{said}`, which `{}` asks of `{param}`. It is one if it says so: \
-                             `class {shown} is {said}`, with its `{method}`, which `{op}` calls",
+                             `class {shown} is {said}`, with its `{method}`, which {op} calls",
                             generic.name
                         )),
                         (false, _) => Some(format!(
-                            "`{shown}` is not `{said}`, which `{}` asks of `{param}`. `{said}` is what `{op}` works \
+                            "`{shown}` is not `{said}`, which `{}` asks of `{param}`. `{said}` is what {op} works \
                              on: {}",
                             generic.name,
                             match *said {
@@ -23944,7 +23944,7 @@ try {
         );
         assert_eq!(
             error("function most[T is Negatable](a: T) -> T {\n    return -a\n}\nprint(most(\"a\"))"),
-            "`str` is not `Negatable`, which `most` asks of `T`. `Negatable` is what `-` before it works on: a number, \
+            "`str` is not `Negatable`, which `most` asks of `T`. `Negatable` is what `-` before a value works on: a number, \
              a quantity, or a class that says it is"
         );
     }

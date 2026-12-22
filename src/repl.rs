@@ -333,8 +333,10 @@ impl Repl {
                     // they ran, it is declared here, as one of the first
                     // file's is (`int(hw.Mode.Fast)` typed after `import
                     // hw`, decision 121.8). It is written at its enum's
-                    // place, which ran.
-                    function.name.contains("..")
+                    // place, which ran. So is the copy of a generic written
+                    // as a function of its own (`total[Money]`, 125.2),
+                    // at its generic's place.
+                    is_made(&function.name)
                         && match statement.span.file() {
                             0 => !is_new(statement),
                             _ => self.ran.contains(&key(statement)),
@@ -349,7 +351,7 @@ impl Repl {
         let own: Vec<(String, usize, usize)> = statements
             .iter()
             .filter_map(|statement| match &statement.kind {
-                StmtKind::Function(function) if function.name.contains("..") => Some((function.name.clone(), statement.span.line, statement.span.col)),
+                StmtKind::Function(function) if is_made(&function.name) => Some((function.name.clone(), statement.span.line, statement.span.col)),
                 _ => None,
             })
             .collect();
@@ -375,7 +377,7 @@ impl Repl {
         // The functions written for a module's enums ran with it.
         for statement in &modules {
             if let StmtKind::Function(function) = &statement.kind {
-                if function.name.contains("..") {
+                if is_made(&function.name) {
                     self.made.insert((function.name.clone(), statement.span.line, statement.span.col));
                 }
             }
@@ -1175,4 +1177,11 @@ print(\"still\")
         }
         Some(entries)
     }
+}
+
+/// A function the checker writes, named as no program can name one: one
+/// for an enum's numbers (`Mode..number`) or a copy of a generic written
+/// as a function of its own (`total[Money]`, 125.2).
+fn is_made(name: &str) -> bool {
+    name.contains("..") || name.contains('[')
 }
