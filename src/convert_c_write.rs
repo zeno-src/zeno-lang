@@ -251,6 +251,89 @@ fn mentions(f: &Function) -> (HashSet<String>, HashSet<String>) {
     (names, called)
 }
 
+/// The globals that can be tables (131.1): `const`, an array of
+/// numbers or `bool`, given its items as literals in `{ }`, and named
+/// only as `name[i]` or inside `sizeof` by every function and global.
+fn tables_of(units: &[Unit], globals: &HashSet<String>) -> HashSet<String> {
+    let literal = |e: &Expr| match &e.kind {
+        E::Int { .. } | E::Float { .. } | E::Char(_) => true,
+        E::Unary("-" | "+", inner) => matches!(inner.kind, E::Int { .. } | E::Float { .. }),
+        _ => false,
+    };
+    let mut found = HashSet::new();
+    for unit in units {
+        let Ok(Item::Globals(vars)) = &unit.item else { continue };
+        for var in vars {
+            let CTy::Array(item, size) = &var.ty else { continue };
+            let numbers = matches!(**item, CTy::Int(_) | CTy::Float(_) | CTy::Bool);
+            let Some(Expr { kind: E::List(items), .. }) = &var.init else { continue };
+            if var.constant && numbers && !items.is_empty() && items.iter().all(literal) && size.is_none_or(|size| items.len() <= size) {
+                found.insert(var.name.clone());
+            }
+        }
+    }
+    // Every other way of naming one keeps it a list.
+    let mut other = HashSet::new();
+    let look = |e: &Expr, other: &mut HashSet<String>| {
+        walk_names(e, false, &mut |name, read| {
+            if !read && globals.contains(name) {
+                other.insert(name.to_string());
+            }
+        })
+    };
+    for unit in units {
+        match &unit.item {
+            Ok(Item::Function(f)) => {
+                for stmt in &f.body {
+                    each_top_expr(stmt, &mut |e| look(e, &mut other));
+                }
+            }
+            Ok(Item::Globals(vars)) => {
+                for var in vars {
+                    if let Some(init) = &var.init {
+                        look(init, &mut other);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found.retain(|name| !other.contains(name));
+    found
+}
+
+/// Calls `found` with each name in `e` and whether it is read as a
+/// table is: the array of `name[i]`, or inside `sizeof`.
+fn walk_names(e: &Expr, read: bool, found: &mut dyn FnMut(&str, bool)) {
+    match &e.kind {
+        E::Name(name) => found(name, read),
+        E::Index(base, index) => {
+            match &base.kind {
+                E::Name(name) => found(name, true),
+                _ => walk_names(base, false, found),
+            }
+            walk_names(index, false, found);
+        }
+        E::SizeofExpr(inner) => walk_names(inner, true, found),
+        E::Unary(_, a) | E::Pre(_, a) | E::Post(_, a) | E::Cast(_, a) | E::Member(a, _, _) | E::Field(_, a) => walk_names(a, false, found),
+        E::Binary(_, a, b) | E::Assign(_, a, b) | E::Comma(a, b) => {
+            walk_names(a, false, found);
+            walk_names(b, false, found);
+        }
+        E::Cond(a, b, c) => {
+            walk_names(a, false, found);
+            walk_names(b, false, found);
+            walk_names(c, false, found);
+        }
+        E::Call(_, args) | E::List(args) => {
+            for arg in args {
+                walk_names(arg, false, found);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Whether a function writes part of a line: a `printf` whose text does
 /// not end its line, a `putchar` of something other than `'\n'`.
 fn writes_parts(f: &Function) -> bool {
@@ -422,7 +505,13 @@ pub fn convert(source: &str, file: &str) -> Converted {
             }
             Ok(Item::Globals(vars)) => {
                 for var in vars {
-                    world.globals.insert(var.name.clone(), GlobalInfo { unit: at, ty: var.ty.clone(), constant: var.constant });
+                    // `int a[] = {1, 2, 3}` has as many items as it is given,
+                    // which `sizeof a` then counts.
+                    let ty = match (&var.ty, &var.init) {
+                        (CTy::Array(item, None), Some(Expr { kind: E::List(items), .. })) => CTy::Array(item.clone(), Some(items.len())),
+                        _ => var.ty.clone(),
+                    };
+                    world.globals.insert(var.name.clone(), GlobalInfo { unit: at, ty, constant: var.constant });
                 }
             }
             Ok(Item::Define(name, value)) => {
@@ -497,6 +586,12 @@ pub fn convert(source: &str, file: &str) -> Converted {
             world.changed.extend(assigned_names(&f.body).intersection(&global_names).cloned());
         }
     }
+    // An array of numbers that C says is `const`, written out item by
+    // item and only ever read as `name[i]` or measured with `sizeof`, is
+    // a table in Zeno: written into the program, in flash on a board
+    // (131.1). One that is handed to a function, or that C kept as C
+    // reads, stays a list, as before.
+    let table_candidates = tables_of(&units, &global_names);
     // Macros are C's own: they stay in the block.
     for unit in units.iter_mut() {
         if let Ok(Item::Macro(name)) = &unit.item {
@@ -538,6 +633,16 @@ pub fn convert(source: &str, file: &str) -> Converted {
             }
         }
 
+        let in_c: HashSet<String> = units
+            .iter()
+            .filter(|unit| unit.kept.is_some())
+            .flat_map(|unit| lexed.toks[unit.piece.from..unit.piece.to].iter())
+            .filter_map(|tok| match &tok.kind {
+                T::Name(word) => Some(word.clone()),
+                _ => None,
+            })
+            .collect();
+        world.tables = table_candidates.iter().filter(|name| !in_c.contains(*name)).cloned().collect();
         let mut written: Vec<Option<Written>> = Vec::new();
         let mut failed: Vec<(usize, Keep)> = Vec::new();
         for (at, unit) in units.iter().enumerate() {
@@ -1047,6 +1152,23 @@ mod tests {
         // the line is kept as C.
         let kept = converted("#include <stdio.h>\n\nint main(void) {\n    unsigned u = 5;\n    printf(\"%+x % d\\n\", u, 3);\n    return 0;\n}\n");
         assert_eq!(kept_lines(&kept), vec![3]);
+    }
+
+    #[test]
+    fn a_const_array_read_item_by_item_is_a_table() {
+        // 131.1: read only as `name[i]` and by `sizeof`, a `const` array
+        // is a table; handed to a function, or not `const`, a list.
+        let done = converted(
+            "#include <stdint.h>\n\nstatic const uint8_t crc[4] = {0x00, 0x07, 0x0E};\nconst int steps[] = {-1, 2};\nstatic const uint16_t sent[] = {5, 6};\n\
+             static uint8_t seen[2] = {1, 2};\n\nint first(const uint16_t *v) {\n    return v[0];\n}\n\n\
+             int main(void) {\n    int n = crc[1] + steps[1] + (int)(sizeof steps / sizeof steps[0]) + first(sent) + seen[0];\n    return n;\n}\n",
+        );
+        assert!(done.report.kept.is_empty(), "{:?}", done.report.kept);
+        assert!(done.zeno.contains("const crc: table[u8] = [0x00, 0x07, 0x0E, 0]"), "{}", done.zeno);
+        assert!(done.zeno.contains("const steps: table[int] = [-1, 2]"), "{}", done.zeno);
+        assert!(done.zeno.contains("let sent: list[u16] = [5, 6]"), "{}", done.zeno);
+        assert!(done.zeno.contains("seen: list[u8]"), "{}", done.zeno);
+        assert!(done.zeno.contains("len(steps)"), "{}", done.zeno);
     }
 
     #[test]

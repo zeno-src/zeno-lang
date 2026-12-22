@@ -259,6 +259,8 @@ pub struct World {
     pub changed: HashSet<String>,
     /// Every name in the file, so that a new one is never one of them.
     pub used: HashSet<String>,
+    /// The `const` arrays written as tables (131.1).
+    pub tables: HashSet<String>,
 }
 
 impl World {
@@ -1844,7 +1846,33 @@ impl<'a> W<'a> {
         if !var.constant {
             self.assigned.insert(var.name.clone());
         }
+        if self.world.tables.contains(&var.name) {
+            return self.table(var);
+        }
         self.declaration(var)
+    }
+
+    /// `static const uint8_t crc[] = {...}`: a table, each item written
+    /// out, the ones C leaves out as 0 (131.1).
+    fn table(&mut self, var: &Var) -> Kept<()> {
+        let line = var.line;
+        let (CTy::Array(item, size), Some(Expr { kind: E::List(items), .. })) = (&var.ty, &var.init) else {
+            return keep(line, "a table that is not an array given its items");
+        };
+        let mut codes = Vec::new();
+        for value in items {
+            let v = self.expr(value)?;
+            codes.push(self.store(v, item, value.line)?);
+        }
+        let count = size.unwrap_or(items.len());
+        let filler = zero(item, &self.world.names, line)?;
+        codes.resize(count, filler);
+        let zeno = self.world.zeno_name(&var.name);
+        let ty = CTy::Array(item.clone(), Some(count));
+        self.flush_pre();
+        self.line(format!("const {zeno}: table[{}] = [{}]", zeno_type(item, line)?, codes.join(", ")));
+        self.declare(&var.name, Local { zeno, ty, kind: Kind::Array, nonneg: false });
+        Ok(())
     }
 
     fn declaration(&mut self, var: &Var) -> Kept<()> {
@@ -2949,7 +2977,18 @@ fn known_constant(name: &str) -> Option<(i128, IntTy)> {
 
 /// Calls `found` for every expression in a statement, and those in it.
 pub fn each_expr(stmt: &Stmt, found: &mut dyn FnMut(&Expr)) {
-    let expr = |e: &Expr, found: &mut dyn FnMut(&Expr)| walk_expr(e, found);
+    each_in(stmt, true, found)
+}
+
+/// Calls `found` for each whole expression of a statement, and not for
+/// the expressions inside it.
+pub fn each_top_expr(stmt: &Stmt, found: &mut dyn FnMut(&Expr)) {
+    each_in(stmt, false, found)
+}
+
+fn each_in(stmt: &Stmt, deep: bool, found: &mut dyn FnMut(&Expr)) {
+    let each_expr = |stmt: &Stmt, found: &mut dyn FnMut(&Expr)| each_in(stmt, deep, found);
+    let expr = |e: &Expr, found: &mut dyn FnMut(&Expr)| if deep { walk_expr(e, found) } else { found(e) };
     match &stmt.kind {
         S::Decl(vars) => {
             for var in vars {
