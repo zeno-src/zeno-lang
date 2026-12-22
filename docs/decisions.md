@@ -31982,11 +31982,12 @@ engine and build, with no collector too (no block left at the end), in
 was not run, as no browser could be installed. A C test holds it to the
 interpreter, and a position out of range stops each build with the
 interpreter's message. Checker tests hold the method's positions.
-`tools/same.py` against 0.71.0: every program prints what it printed.
-The C of each differs by the runtime's three new functions; the
-program the heap is joined into, and its bytecode, differ by the
-heap's new `swap`; and a heap of objects with no collector is refused
-in fewer words, now only for `smallest()`.
+The two new functions of the runtime of C are pieces (56.19), written
+only into a program that swaps, so the runtime of every other program
+is the one it was, to the byte. `tools/same.py` against 0.71.0: every
+program prints what it printed; the heap's C, joined program and
+bytecode differ by its new `swap`; and a heap of objects with no
+collector is refused in fewer words, now only for `smallest()`.
 
 Left: `a, b = b, a` of two items with one owner, and `smallest()` of a
 heap of objects with no collector.

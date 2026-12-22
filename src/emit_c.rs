@@ -143,6 +143,8 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_JSON_READ", "zeno_json_scan"),
     ("ZENO_JSON_WRITE", "zeno_json_room"),
     ("ZENO_LIST_PUT", "zeno_list_put"),
+    ("ZENO_LIST_SWAP", "zeno_list_swap"),
+    ("ZENO_BYTES_SWAP", "zeno_bytes_swap"),
     ("ZENO_BYTES_PUT", "zeno_bytes_put"),
     ("ZENO_LIST_CUT", "zeno_list_cut"),
     ("ZENO_BYTES_CUT", "zeno_bytes_cut"),
@@ -10320,6 +10322,11 @@ impl Emitter<'_> {
                     // Two slots change places: nothing is copied, kept or
                     // freed, with or without a collector (133.1).
                     ("swap", [list, a, b]) if a.kind == Kind::Int && b.kind == Kind::Int => {
+                        match &*item {
+                            Kind::Byte => self.uses_piece("ZENO_BYTES_SWAP"),
+                            Kind::Small(_) => self.uses_piece("ZENO_SMALL"),
+                            _ => self.uses_piece("ZENO_LIST_SWAP"),
+                        }
                         let call = format!("{}({}, {}, {}, {})", list_fn(&item, "swap"), list.code, a.code, b.code, self.at(span));
                         let mut val = self.called(call, &vals, Kind::None);
                         val.pre_fails = !self.minimal;

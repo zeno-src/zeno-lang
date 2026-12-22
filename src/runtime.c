@@ -4596,6 +4596,7 @@ static zeno_slot zeno_list_pop_at(zeno_list *list, int64_t at, int line, int col
     memset(&list->items[list->len], 0, sizeof(zeno_slot));
     return item;
 }
+#ifdef ZENO_LIST_SWAP
 
 /* `list.swap(i, j)`: the two items change places, each checked to be
  * in the list first (133.1). */
@@ -4606,6 +4607,7 @@ static void zeno_list_swap(zeno_list *list, int64_t i, int64_t j, int line, int 
     *a = *b;
     *b = kept;
 }
+#endif /* ZENO_LIST_SWAP */
 
 static void zeno_list_reverse(zeno_list *list) {
     for (int64_t i = 0, j = list->len - 1; i < j; i++, j--) {
@@ -5187,6 +5189,7 @@ static int64_t zeno_bytes_find(zeno_list *list, int64_t item) {
 static bool zeno_bytes_contains(zeno_list *list, int64_t item) {
     return zeno_bytes_find(list, item) >= 0;
 }
+#ifdef ZENO_BYTES_SWAP
 
 static void zeno_bytes_swap(zeno_list *list, int64_t i, int64_t j, int line, int col) {
     uint8_t *a = zeno_bytes_at(list, i, line, col);
@@ -5195,6 +5198,7 @@ static void zeno_bytes_swap(zeno_list *list, int64_t i, int64_t j, int line, int
     *a = *b;
     *b = kept;
 }
+#endif /* ZENO_BYTES_SWAP */
 
 static void zeno_bytes_reverse(zeno_list *list) {
     for (int64_t i = 0, j = list->len - 1; i < j; i++, j--) {
