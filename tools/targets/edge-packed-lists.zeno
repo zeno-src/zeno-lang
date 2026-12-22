@@ -1,0 +1,57 @@
+# A list of sized numbers in a packed class (decision 123): each item
+# in the class's order, item 0 first.
+
+packed class Block low first {
+    count: u8
+    regs: list[u16, 3]
+    signed: list[i16, 2]
+}
+
+packed class Wire high first {
+    flags: u4
+    spare: u4 = 0
+    regs: list[u16, 2]
+    wide: list[u32, 1]
+    tiny: list[i8, 2]
+}
+
+packed class Floats low first {
+    set: list[f32, 2]
+    big: list[float, 1]
+    count: list[u64, 1]
+}
+
+let a = Block(count=3, regs=[1, 0x1234, 0xFFFF], signed=[-2, 300])
+print(a.bytes())
+let back = Block.from_bytes(a.bytes())
+print(back)
+let w = Wire(flags=5, regs=[0x0102, 0xA0B0], wide=[0xDEADBEEF], tiny=[-1, 7])
+print(w.bytes(), Wire.size)
+print(Wire.from_bytes(w.bytes()))
+let f = Floats(set=[f32(1.5), f32(-2.0)], big=[3.25], count=[u64(0x0102030405060708)])
+print(f.bytes())
+print(Floats.from_bytes(f.bytes()))
+var b2 = Block(count=0, regs=[0, 0, 0], signed=[0, 0])
+print(b2.set_bytes(a.bytes()), b2)
+let pre: list[u8] = [9, 9]
+print(Block.from_bytes(pre + a.bytes(), at=2))
+packed class Small high first {
+    regs: list[u16, 2]
+}
+print(Small(regs=[0x0102, 0x0304]).number())
+print(Small.from_number(0x0A0B0C0D))
+
+# A class inside that holds a list, and a list after bit fields.
+packed class Frame low first {
+    kind: u3
+    urgent: bool
+    spare: u4 = 0
+    block: Block
+    tail: list[i32, 2]
+}
+
+let frame = Frame(kind=6, urgent=true, block=a, tail=[-100000, 7])
+let bytes = frame.bytes()
+print(bytes, Frame.size)
+print(Frame.from_bytes(bytes))
+print(Frame.from_bytes([0, 1, 2]))

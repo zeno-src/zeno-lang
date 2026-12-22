@@ -39,6 +39,10 @@ pub enum Part {
     Double,
     /// A `list[u8, N]`: N bytes, in the order of the list.
     Bytes(usize),
+    /// A list of `n` numbers of whole bytes of the type named `of`
+    /// (`i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `f32`, `float`): item 0
+    /// first, each item's bytes in the class's order (decision 123.2).
+    Items { n: usize, of: String },
     /// A case of an enum whose cases stand for numbers, kept as a whole
     /// number of `bits` bits of the type named `of` (`mode: Mode as u2`,
     /// decision 121.1). `name` is the enum as the program writes it.
@@ -57,12 +61,34 @@ impl Part {
             Part::Single => 32,
             Part::Bool => 1,
             Part::Bytes(n) | Part::Class(_, n, _) => 8 * *n as u64,
+            Part::Items { n, of } => *n as u64 * item_bits(of).unwrap_or(0),
         }
     }
 
     /// A list or a class inside: a run of whole bytes, not bits.
     fn whole_bytes(&self) -> bool {
-        matches!(self, Part::Bytes(_) | Part::Class(..))
+        matches!(self, Part::Bytes(_) | Part::Items { .. } | Part::Class(..))
+    }
+}
+
+/// The bits of an item of a list a packed class holds, other than a
+/// byte's (decision 123.1): `None` for a type it does not hold.
+pub fn item_bits(of: &str) -> Option<u64> {
+    match of {
+        "i8" => Some(8),
+        "u16" | "i16" => Some(16),
+        "u32" | "i32" | "f32" => Some(32),
+        "u64" | "float" => Some(64),
+        _ => None,
+    }
+}
+
+/// Byte `i` of an item of `width` bytes, as it lies in the class: the
+/// lowest first or the highest first.
+fn item_byte(order: Order, width: usize, i: usize) -> usize {
+    match order {
+        Order::LowFirst => i,
+        Order::HighFirst => width - 1 - i,
     }
 }
 
@@ -265,6 +291,28 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                 Part::Bytes(n) => {
                     let _ = writeln!(text, "    for j in range({n}) {{\n        out[at + {k} + j] = x.{name}[j]\n    }}");
                 }
+                // Each item's bytes, as a field of its size would be
+                // (decision 123.2): an int, or a u64, cut into bytes.
+                Part::Items { n, of } => {
+                    let width = (part.bits() / 8) as usize / n.max(&1);
+                    let (value, wide) = match of.as_str() {
+                        "u64" => (format!("x.{name}[j]"), true),
+                        "float" => (format!("float.bits(x.{name}[j])"), true),
+                        "f32" => (format!("int(f32.bits(x.{name}[j]))"), false),
+                        _ => (format!("int(x.{name}[j])"), false),
+                    };
+                    let _ = writeln!(text, "    for j in range({n}) {{\n        let v = {value}");
+                    for i in 0..width {
+                        let byte = piece("v", 8 * i as u64, 8, 0, true);
+                        let byte = match wide {
+                            true => format!("int({})", byte.trim_start_matches('(').trim_end_matches(')')),
+                            false => byte,
+                        };
+                        let place = item_byte(layout.order, width, i);
+                        let _ = writeln!(text, "        out[at + {k} + {width} * j + {place}] = u8.wrap({byte})");
+                    }
+                    text.push_str("    }\n");
+                }
                 Part::Class(inner, _, _) => {
                     let inner_put = names.of(&format!("{inner}..put"));
                     let _ = writeln!(text, "    {inner_put}(x.{name}, out, at + {k})");
@@ -324,6 +372,39 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                         "    var {local}: list[u8, {n}] = [0] * {n}\n    for j in range({n}) {{\n        {local}[j] = b[at + {k} + j]\n    }}"
                     );
                 }
+            }
+            Part::Items { n, of } => {
+                let k = layout.first_byte(index);
+                let width = (part.bits() / 8) as usize / n.max(&1);
+                let zero = match of.as_str() {
+                    "f32" => "f32(0.0)",
+                    "float" => "0.0",
+                    "u64" => "u64(0)",
+                    _ => "0",
+                };
+                let wide = matches!(of.as_str(), "u64" | "float");
+                let mut pieces = Vec::new();
+                for i in 0..width {
+                    let byte = format!("b[at + {k} + {width} * j + {}]", item_byte(layout.order, width, i));
+                    let up = 8 * i as u64;
+                    pieces.push(match (wide, up) {
+                        (true, 0) => format!("u64.wrap({byte})"),
+                        (true, _) => format!("u64.wrap({byte}) << {up}"),
+                        (false, 0) => byte,
+                        (false, _) => format!("{byte} << {up}"),
+                    });
+                }
+                let joined = pieces.join(" | ");
+                let value = match of.as_str() {
+                    "u64" => joined,
+                    "float" => format!("float.from_bits({joined})"),
+                    "f32" => format!("f32.from_bits(u32.wrap({joined}))"),
+                    _ => format!("{of}.wrap({joined})"),
+                };
+                let _ = writeln!(
+                    text,
+                    "    var {local}: list[{of}, {n}] = [{zero}] * {n}\n    for j in range({n}) {{\n        {local}[j] = {value}\n    }}"
+                );
             }
             Part::Class(inner, _, inner_fallible) => {
                 let inner_at = names.of(&format!("{inner}..at"));
@@ -405,6 +486,9 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                 Part::Bytes(_) => {
                     let _ = writeln!(text, "    x.{name}.put(0, v.{name})");
                 }
+                Part::Items { n, .. } => {
+                    let _ = writeln!(text, "    for j in range({n}) {{\n        x.{name}[j] = v.{name}[j]\n    }}");
+                }
                 Part::Class(..) => {
                     let _ = writeln!(text, "    x.{name}.set_bytes(v.{name}.bytes())");
                 }
@@ -444,6 +528,9 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
                     for k in 0..*count {
                         let _ = writeln!(methods, "        self.{name}[{k}] = v.{name}[{k}]");
                     }
+                }
+                Part::Items { n, .. } => {
+                    let _ = writeln!(methods, "        for j in range({n}) {{\n            self.{name}[j] = v.{name}[j]\n        }}");
                 }
                 Part::Class(..) => {
                     let _ = writeln!(methods, "        self.{name}.set_bytes(v.{name}.bytes())");

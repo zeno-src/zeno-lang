@@ -6232,7 +6232,8 @@ impl Checker {
         let mut bits: u64 = 0;
         let mut sound = true;
         let kinds = "a whole number of a size (`u1` to `u64`, `i8`, `i16`, `i32`), a `bool`, an `f32`, a `float`, a \
-                     case of an enum with its bits said (`mode: Mode as u2`), a `list[u8, N]` or another packed class";
+                     case of an enum with its bits said (`mode: Mode as u2`), a list of numbers of whole bytes (`list[u8, N]`, \
+                     `list[u16, N]`) or another packed class";
         for slot in &fields {
             let at = slot.at.unwrap_or(span);
             let name = &slot.name;
@@ -6269,6 +6270,11 @@ impl Checker {
                 Ty::F32 => Some(Part::Single),
                 Ty::Float => Some(Part::Double),
                 Ty::Fixed(item, n) if matches!(*item, Ty::Sized(width) if width.name == "u8") => Some(Part::Bytes(n as usize)),
+                // A list of numbers of whole bytes, each in the class's
+                // order (decision 123.1).
+                Ty::Fixed(item, n) if crate::packed::item_bits(&item.to_string()).is_some() => {
+                    Some(Part::Items { n: n as usize, of: item.to_string() })
+                }
                 Ty::Instance(inner) if inner.packed.is_some() => {
                     // A class inside is laid out first; a mistake in it is
                     // said once, at the class.
@@ -6290,7 +6296,10 @@ impl Checker {
                         Ty::Quantity(unit) => format!("`{name}` is a quantity in {unit}, whose bits a packed class does not keep. Keep the number in the unit the frame says, as `{name}: f32`, and make the quantity from it"),
                         Ty::Str => format!("`{name}` is a str, whose length is not fixed. Keep its bytes in a `list[u8, N]`"),
                         Ty::List(_) => format!("`{name}` is a list that can grow, and a packed class has a size known before the program runs. Write `list[u8, N]` with its length"),
-                        Ty::Fixed(..) => format!("`{name}` is {other}, and the only list a packed class holds is one of bytes, `list[u8, N]`"),
+                        Ty::Fixed(..) => format!(
+                            "`{name}` is {other}, and a list in a packed class holds numbers of whole bytes, each in the \
+                             class's order: `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `f32` or `float`"
+                        ),
                         Ty::Optional(_) => format!("`{name}` may be `none`, and no pattern of bits says `none`. Keep a `bool` that says whether it is there"),
                         Ty::Instance(inner) => format!("`{name}` is a `{0}`, which is not a packed class, so its bytes are not promised. Write `packed class {0} low first` or `high first`", inner.name),
                         _ => format!("`{name}` is {other}, which a packed class cannot hold"),
@@ -6301,7 +6310,7 @@ impl Checker {
                 }
             };
             if let Some(part) = part {
-                if matches!(part, Part::Bytes(_) | Part::Class(..)) && bits % 8 != 0 {
+                if matches!(part, Part::Bytes(_) | Part::Items { .. } | Part::Class(..)) && bits % 8 != 0 {
                     self.error(
                         format!(
                             "`{name}` begins {} bits into a byte. A list or a class inside a packed class begins at a \

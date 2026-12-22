@@ -21064,6 +21064,14 @@ if volume is not none {
         );
         resources_as_interpreter("packed-places", places);
         no_collector_as_interpreter("packed-places", places);
+        // A list of sized numbers, each in the class's order (123).
+        let lists = include_str!("../tools/targets/edge-packed-lists.zeno");
+        let printed = interpreted(lists);
+        for known in ["[3, 1, 0, 52, 18, 255, 255, 254, 255, 44, 1]\n", "[80, 1, 2, 160, 176, 222, 173, 190, 239, 255, 7] 11\n", "16909060\n"] {
+            assert!(printed.contains(known), "{known}\n{printed}");
+        }
+        resources_as_interpreter("packed-lists", lists);
+        no_collector_as_interpreter("packed-lists", lists);
         let largest = largest_of_each_size();
         assert_eq!(interpreted(&largest).matches(" true ").count(), 128);
         resources_as_interpreter("packed-largest", &largest);
@@ -21087,7 +21095,9 @@ if volume is not none {
             ("packed class A low first {\n    x: V\n}\n", "2:5", "`x` is a quantity in V, whose bits a packed class does not keep"),
             ("packed class A low first {\n    x: str\n}\n", "2:5", "`x` is a str, whose length is not fixed"),
             ("packed class A low first {\n    x: list[u8]\n}\n", "2:5", "`x` is a list that can grow"),
-            ("packed class A low first {\n    x: list[u16, 2]\n}\n", "2:5", "`x` is list[u16, 2], and the only list"),
+            ("packed class A low first {\n    x: list[u12, 2]\n}\n", "2:5", "`x` is list[u12, 2], and a list in a packed class holds numbers of whole bytes"),
+            ("packed class A low first {\n    x: list[bool, 2]\n}\n", "2:5", "`x` is list[bool, 2], and a list in a packed class holds numbers of whole bytes"),
+            ("packed class A low first {\n    f: u4\n    x: list[u16, 2]\n    g: u4\n}\n", "3:5", "`x` begins 4 bits into a byte"),
             ("packed class A low first {\n    x: u8 or none\n}\n", "2:5", "`x` may be `none`"),
             ("enum K {\n    One\n}\npacked class A low first {\n    x: K as u8\n}\n", "5:5", "`x` is a `K`, whose cases have no numbers"),
             ("enum K {\n    One = 1\n}\npacked class A low first {\n    x: K\n}\n", "5:5", "`x` is a `K`, and a packed class keeps a case as its number"),
