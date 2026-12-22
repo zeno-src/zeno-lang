@@ -14291,8 +14291,8 @@ except where a build has no checks.
 
 ### 43.6 Left for later
 
-- More pairs: charge (`mAh`, for battery life), speed (`m / s`),
-  `rpm` and `Hz`.
+- More pairs: charge (`mAh`, for battery life; **done** in 0.69,
+  chapter 130), speed (`m / s`), `rpm` and `Hz`.
 - A unit a program names itself.
 - `sum` of quantities, which still wants `+` in a loop (1.15).
 
@@ -31752,3 +31752,73 @@ program built three times is written the same each time.
 
 Left: `%`, `**` and the bit operators of a class; an object on the
 right.
+
+## 130. Charge: `mAh` and `Ah`
+
+A battery is sized in `mAh`, and the first sum about one is how long
+it lasts at a draw. Chapter 43 made units of units from a closed list
+and left charge out (43.6), so `2000 mAh / 150 mA` was written with the
+units taken off and put back on by hand, where a factor of 1000 or 3600
+goes wrong. Charge is now a kind of its own, with six pairs more in the
+list of what `*` and `/` make. [`docs/units-made.md`](units-made.md)
+has the table, and [`examples/battery.zeno`](../examples/battery.zeno)
+the sums.
+
+### 130.1 The units
+
+`uAh`, `mAh`, `Ah` and `C`. `mAh` and `Ah` are what a battery's label
+and a charger's counter say; `uAh` is what a board asleep for a day
+uses; `C`, the coulomb, is the unit with no prefix, which a made charge
+is in, as `J` is for energy and `W` for power.
+
+| | Units | Verdict |
+|---|---|---|
+| A | `uAh mAh Ah C` | **Chosen** |
+| B | `mAh Ah` only | A made charge needs a unit with no prefix, and it is `C` on paper |
+| C | `uC mC C` too | No firmware program counts in them; a unit nobody writes is one more name a slip can land on |
+
+A class of the program's own called `C` keeps meaning the class: a
+type the program names comes before a unit of the same spelling (118.12),
+as `class K` does beside the kelvin. A test holds it.
+
+### 130.2 Their sizes
+
+Every unit's size is a whole number of the finest of its kind, so that
+going to a finer unit is a multiplication that loses nothing (1.15).
+Charge is counted in microcoulombs: `C` is 1,000,000 of them, `uAh`
+3,600, `mAh` 3,600,000 and `Ah` 3,600,000,000. A microcoulomb is the
+largest size that holds both the coulomb and `uAh` whole. Two charges
+meet in the finer unit, as other quantities do: `1 Ah + 250 mAh` is
+`1250 mAh`, and `1 C + 1 mAh` is in `C`.
+
+### 130.3 What `*` and `/` make
+
+Current `*` time is charge, either way round; charge `/` time is
+current and charge `/` current is time; charge `*` voltage is energy,
+either way round; energy `/` voltage is charge and energy `/` charge is
+voltage. These are a battery's life, a coulomb counter's reading and
+the energy a cell holds. Every other pair stays refused, as in chapter
+43: `mAh * mAh` is a slip, not a sum.
+
+The list is kept twice over in the runtimes of the target languages, as
+every unit is: the twelve runtimes and Rust's each learnt the four units
+and the eight rows.
+
+### 130.4 How it was tried
+
+`tools/targets/edge-charge.zeno` (each pair both ways round, `+`, `-`
+and a comparison across units, a function that takes `mAh` and `uA`
+and gives `h`, and a class called `C`) and `examples/battery.zeno` in
+every engine and build, in 14 languages with WebAssembly and on QEMU's
+two boards; the page target was not run, as no browser could be
+installed. A C test holds the program to the interpreter, and checker
+and unit tests hold the rows and a refused pair. `tools/same.py`
+against 0.68.0: only the new programs differ.
+
+The same part makes the test that runs every example in both engines
+run a program that prints the clock (`examples/clock.zeno`) a second
+time when the two disagree: once in a full run of the tests the minute
+turned between them.
+
+Left: speed (`m / s`), a unit a program names itself, and `sum` of
+quantities (43.6).

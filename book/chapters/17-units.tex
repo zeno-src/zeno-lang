@@ -33,6 +33,7 @@ current & \verb|uA mA A| \\
 resistance & \verb|mohm ohm kohm Mohm| \\
 power & \verb|mW W kW| \\
 energy & \verb|J Wh kWh| \\
+charge & \verb|uAh mAh Ah C| \\
 temperature & \verb|degC|, and \verb|K| apart from it \\
 length & \verb|mm cm m km| \\
 mass & \verb|mg g kg| \\
@@ -223,6 +224,16 @@ cycles. The answer is in the unit of its kind with no prefix:
 \verb|W|, \verb|A|, \verb|V|, \verb|ohm|, \verb|J|, \verb|s| or
 \verb|Hz|, and \verb|.mW| or \verb|.Wh| changes it, as for any
 quantity.
+
+A battery is counted in charge: current times time is charge, charge
+over current is how long it lasts, and charge times voltage is the
+energy it holds. A made charge is in coulombs, \verb|C|:
+
+\begin{zeno}
+let pack = 2000 mAh
+print((pack / 150 mA).h)
+print((1.5 A * 20 min).mAh, (pack * 3.7 V).Wh)
+\end{zeno}
 
 Any other pair is refused, with the list of what works:
 

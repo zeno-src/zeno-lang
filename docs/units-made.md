@@ -30,6 +30,10 @@ The reasons for each choice are in chapter 43 of
 | energy `/` time, energy `/` power | power, time | `1 kWh / 1 h` is `1000 W` |
 | a number `/` time | frequency | `1 / 2 ms` is `500 Hz` |
 | a number `/` frequency | time | `1 / 1 kHz` is `0.001 s` |
+| current `*` time | charge | `1.5 A * 20 min` is `1800 C` |
+| charge `/` time, charge `/` current | current, time | `2000 mAh / 150 mA` is `48000 s` |
+| charge `*` voltage | energy | `2000 mAh * 3.7 V` is `26640 J` |
+| energy `/` voltage, energy `/` charge | charge, voltage | `1 Wh / 3.7 V` is about `973 C` |
 | time `*` frequency | a plain number | `10 ms * 1 kHz` is `10.0` |
 
 A product works either way round: `20 mA * 3.3 V` is also `0.066 W`.
@@ -37,7 +41,7 @@ A product works either way round: `20 mA * 3.3 V` is also `0.066 W`.
 ## The unit of the answer
 
 The answer is in the unit of its kind with no prefix: `W`, `A`, `V`,
-`ohm`, `J`, `s` or `Hz`. Change it with a dot, as for any quantity:
+`ohm`, `J`, `C`, `s` or `Hz`. Change it with a dot, as for any quantity:
 
 ```zeno
 let energy = 5 W * 2 h
@@ -75,6 +79,23 @@ the same digits.
 
 ## Not yet
 
-Charge (`mAh`, for battery life), speed (`m / s`), units a program
-names itself, and `sum` of quantities. See 43.6 in
-[`decisions.md`](decisions.md).
+Speed (`m / s`), units a program names itself, and `sum` of
+quantities. See 43.6 in [`decisions.md`](decisions.md).
+
+## Charge
+
+Since 0.69 a battery is counted in `uAh`, `mAh`, `Ah` and `C`
+(chapter 130 of [`decisions.md`](decisions.md)):
+
+```zeno
+let pack = 2000 mAh
+let life = pack / 150 mA
+print(life.h)              # 13.333333333333334 h
+print((1.5 A * 20 min).mAh) # 500 mAh
+print((pack * 3.7 V).Wh)   # 7.4 Wh
+```
+
+A made charge is in `C`. Charge over charge is a plain number, as for
+any two quantities of one kind, so `pack / used` is how many times
+over the pack covers what was used. [`examples/battery.zeno`](../examples/battery.zeno)
+works out how long a pack lasts at each draw.
