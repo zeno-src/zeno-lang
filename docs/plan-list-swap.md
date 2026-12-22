@@ -41,4 +41,6 @@ and ring of objects on a board needs this.
   function, in every engine and build, with no collector too, the 14
   targets and both QEMU boards; a C test of a position out of range.
 - Checker tests of the method and its positions.
-- `tools/same.py` against 0.71: only the new program.
+- `tools/same.py` against 0.71: every program prints the same; the C
+  differs by the runtime's new functions, and the heap's joined program
+  by its `swap`.
