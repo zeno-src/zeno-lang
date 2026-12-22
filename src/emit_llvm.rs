@@ -421,6 +421,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_bytes_find", "declare i64 @zeno_bytes_find(ptr, i64)"),
     ("zeno_bytes_contains", "declare zeroext i1 @zeno_bytes_contains(ptr, i64)"),
     ("zeno_bytes_reverse", "declare void @zeno_bytes_reverse(ptr)"),
+    ("zeno_bytes_swap", "declare void @zeno_bytes_swap(ptr, i64, i64, i32 signext, i32 signext)"),
     ("zeno_bytes_clear", "declare void @zeno_bytes_clear(ptr)"),
     ("zeno_bytes_sort", "declare void @zeno_bytes_sort(ptr)"),
     ("zeno_bytes_sort_by", "declare void @zeno_bytes_sort_by(ptr, ptr, i32 signext, i32 signext, i32 signext)"),
@@ -456,6 +457,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_list_insert", "declare void @zeno_list_insert(ptr, i64, i64, i32 signext, i32 signext)"),
     ("zeno_list_pop_at", "declare i64 @zeno_list_pop_at(ptr, i64, i32 signext, i32 signext)"),
     ("zeno_list_reverse", "declare void @zeno_list_reverse(ptr)"),
+    ("zeno_list_swap", "declare void @zeno_list_swap(ptr, i64, i64, i32 signext, i32 signext)"),
     ("zeno_list_clear", "declare void @zeno_list_clear(ptr)"),
     ("zeno_list_sort", "declare void @zeno_list_sort(ptr, i32 signext)"),
     ("zeno_list_sort_by", "declare void @zeno_list_sort_by(ptr, ptr, i32 signext, i32 signext, i32 signext)"),
@@ -1515,6 +1517,7 @@ fn small_declared() -> &'static [(&'static str, &'static str)] {
                 ("find", "i64", format!("ptr, {v}")),
                 ("contains", "zeroext i1", format!("ptr, {v}")),
                 ("reverse", "void", "ptr".to_string()),
+                ("swap", "void", format!("ptr, i64, i64, {at}")),
                 ("clear", "void", "ptr".to_string()),
                 ("sort", "void", "ptr, i32 signext".to_string()),
                 ("sort_by", "void", format!("ptr, ptr, i32 signext, {at}")),
@@ -1833,6 +1836,8 @@ fn list_fn(item: &Kind, what: &'static str) -> &'static str {
         ("insert", false) => "zeno_list_insert",
         ("reverse", true) => "zeno_bytes_reverse",
         ("reverse", false) => "zeno_list_reverse",
+        ("swap", true) => "zeno_bytes_swap",
+        ("swap", false) => "zeno_list_swap",
         ("clear", true) => "zeno_bytes_clear",
         ("clear", false) => "zeno_list_clear",
         ("slice", true) => "zeno_bytes_slice",
@@ -9802,6 +9807,16 @@ impl Emitter<'_> {
                 }
                 ("reverse", []) => {
                     self.run(list_fn(&item, "reverse"), format!("ptr {}", receiver.code));
+                    Ok(Val::nothing())
+                }
+                ("swap", [Arg { name: None, value: a, .. }, Arg { name: None, value: b, .. }]) => {
+                    let a = self.expr(a)?;
+                    let b = self.expr(b)?;
+                    if a.kind != Kind::Int || b.kind != Kind::Int {
+                        return Err(cannot("`swap` of positions that are not ints", span));
+                    }
+                    let swap = format!("ptr {}, i64 {}, i64 {}, {}", receiver.code, a.code, b.code, at(span));
+                    self.run(list_fn(&item, "swap"), swap);
                     Ok(Val::nothing())
                 }
                 // The runtime compares two slots, and has to be told how

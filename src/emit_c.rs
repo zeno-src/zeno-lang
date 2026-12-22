@@ -10317,6 +10317,14 @@ impl Emitter<'_> {
                         let call = format!("{}({})", list_fn(&item, "reverse"), list.code);
                         Ok(self.called(call, &vals, Kind::None))
                     }
+                    // Two slots change places: nothing is copied, kept or
+                    // freed, with or without a collector (133.1).
+                    ("swap", [list, a, b]) if a.kind == Kind::Int && b.kind == Kind::Int => {
+                        let call = format!("{}({}, {}, {}, {})", list_fn(&item, "swap"), list.code, a.code, b.code, self.at(span));
+                        let mut val = self.called(call, &vals, Kind::None);
+                        val.pre_fails = !self.minimal;
+                        Ok(val)
+                    }
                     // The runtime compares two slots, and has to be told
                     // which member of the slot to read.
                     ("sort", [list]) if *item == Kind::Byte => {
@@ -13914,6 +13922,15 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
         let source = include_str!("../tools/targets/edge-generic-operators.zeno");
         same_as_interpreter("generic_operators", source);
         no_collector_as_interpreter("generic_operators", source);
+    }
+
+    #[test]
+    fn a_swap_is_the_same_in_every_build_and_with_one_owner() {
+        // Decision 133: two slots change places, in a list of each kind.
+        let source = include_str!("../tools/targets/edge-list-swap.zeno");
+        same_as_interpreter("list_swap", source);
+        no_collector_as_interpreter("list_swap", source);
+        same_as_interpreter("list_swap_out", "var xs = [1, 2]\nxs.swap(0, 2)\n");
     }
 
     #[test]

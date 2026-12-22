@@ -2077,7 +2077,7 @@ mod z {
     }
 
     const STR_METHODS: &[&str] = &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-    const LIST_METHODS: &[&str] = &["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"];
+    const LIST_METHODS: &[&str] = &["append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut"];
     const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 
     fn has_method(v: &V, name: &str) -> bool {
@@ -2278,6 +2278,14 @@ mod z {
                 "reverse" => {
                     arity(name, &args, 0, 0, line)?;
                     l.borrow_mut().reverse();
+                    Ok(V::None)
+                }
+                "swap" => {
+                    arity(name, &args, 2, 2, line)?;
+                    let len = l.borrow().len();
+                    let a = position(&args[0], len, "list", line)?;
+                    let b = position(&args[1], len, "list", line)?;
+                    l.borrow_mut().swap(a, b);
                     Ok(V::None)
                 }
                 "clear" => {

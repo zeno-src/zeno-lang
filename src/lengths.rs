@@ -24,7 +24,7 @@ pub const GROWS: &[&str] = &["append", "extend", "pop", "insert", "clear", "cut"
 /// The methods that change a list in any way: those that change how
 /// many items it has, and those that give its items new values. A table
 /// has none of them (83.2).
-pub const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "put", "cut"];
+pub const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "swap", "put", "cut"];
 
 /// What a reading of a function asks about its list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

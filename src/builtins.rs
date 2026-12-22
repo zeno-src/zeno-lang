@@ -1091,7 +1091,7 @@ fn strip(text: &str) -> &str {
 const STR_METHODS: &[&str] =
     &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
-    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut",
+    "append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -1454,6 +1454,14 @@ pub fn call_method(
             "reverse" => {
                 arity(name, &args, 0, 0, span)?;
                 items.borrow_mut().reverse();
+                Ok(Value::None)
+            }
+            "swap" => {
+                arity(name, &args, 2, 2, span)?;
+                let len = items.borrow().len();
+                let a = ops::position(&args[0], len, "list", span)?;
+                let b = ops::position(&args[1], len, "list", span)?;
+                items.borrow_mut().swap(a, b);
                 Ok(Value::None)
             }
             "clear" => {

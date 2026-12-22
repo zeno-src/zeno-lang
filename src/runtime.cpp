@@ -1804,7 +1804,7 @@ std::pair<int64_t, int64_t> slice(const Args& args, int64_t length, const string
 }
 
 const Names STR_METHODS = {"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"};
-const Names LIST_METHODS = {"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"};
+const Names LIST_METHODS = {"append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut"};
 const Names DICT_METHODS = {"get", "pop", "keys", "values", "clear"};
 
 bool hasMethod(const V& v, const string& name) {
@@ -2018,6 +2018,13 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
         if (name == "reverse") {
             arity(name, args, 0, 0, line);
             std::reverse(l.items.begin(), l.items.end());
+            return V();
+        }
+        if (name == "swap") {
+            arity(name, args, 2, 2, line);
+            size_t a = position(args[0], l.items.size(), "list", line);
+            size_t b = position(args[1], l.items.size(), "list", line);
+            std::swap(l.items[a], l.items[b]);
             return V();
         }
         if (name == "clear") {

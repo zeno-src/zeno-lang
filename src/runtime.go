@@ -2403,7 +2403,7 @@ func zEnds(method string, args []ZV, length int, what string, line int) (int, in
 }
 
 var zStrMethods = []string{"upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"}
-var zListMethods = []string{"append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"}
+var zListMethods = []string{"append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut"}
 var zDictMethods = []string{"get", "pop", "keys", "values", "clear"}
 
 func zHasMethod(v ZV, name string) bool {
@@ -2604,6 +2604,12 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			for i, j := 0, len(l.items)-1; i < j; i, j = i+1, j-1 {
 				l.items[i], l.items[j] = l.items[j], l.items[i]
 			}
+			return nil
+		case "swap":
+			zArity(name, args, 2, 2, line)
+			a := zPosition(args[0], len(l.items), "list", line)
+			b := zPosition(args[1], len(l.items), "list", line)
+			l.items[a], l.items[b] = l.items[b], l.items[a]
 			return nil
 		case "clear":
 			zArity(name, args, 0, 0, line)

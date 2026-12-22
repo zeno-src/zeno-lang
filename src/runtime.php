@@ -1441,7 +1441,7 @@ final class Z {
     }
 
     const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-    const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"];
+    const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut"];
     const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
     static function hasMethod($v, string $name): bool {
         if (is_string($v)) return in_array($name, self::STR_METHODS, true);
@@ -1589,6 +1589,13 @@ final class Z {
                     return null;
                 }
                 case "reverse": self::arity($name, $args, 0, 0, $line); $xs->v = array_reverse($xs->v); return null;
+                case "swap": {
+                    self::arity($name, $args, 2, 2, $line);
+                    $a = self::position($args[0], count($xs->v), "list", $line);
+                    $b = self::position($args[1], count($xs->v), "list", $line);
+                    [$xs->v[$a], $xs->v[$b]] = [$xs->v[$b], $xs->v[$a]];
+                    return null;
+                }
                 case "clear": self::arity($name, $args, 0, 0, $line); $xs->v = []; return null;
                 case "sort":
                     if (count($args) === 1) { self::sortBy($xs, $args[0], $line); return null; }

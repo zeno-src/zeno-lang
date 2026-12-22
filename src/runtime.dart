@@ -1924,7 +1924,7 @@ class Z {
   }
 
   static const List<String> STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-  static const List<String> LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"];
+  static const List<String> LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut"];
   static const List<String> DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
 
   static bool hasMethod(Object? v, String name) {
@@ -2096,6 +2096,14 @@ class Z {
           l
             ..clear()
             ..addAll(turned);
+          return null;
+        case "swap":
+          arity(name, args, 2, 2, line);
+          final a = position(args[0], l.length, "list", line);
+          final b = position(args[1], l.length, "list", line);
+          final kept = l[a];
+          l[a] = l[b];
+          l[b] = kept;
           return null;
         case "clear":
           arity(name, args, 0, 0, line);

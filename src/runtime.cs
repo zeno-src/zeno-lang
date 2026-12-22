@@ -1795,7 +1795,7 @@ static class Z
     }
 
     static readonly string[] STR_METHODS = { "upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes" };
-    static readonly string[] LIST_METHODS = { "append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut" };
+    static readonly string[] LIST_METHODS = { "append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut" };
     static readonly string[] DICT_METHODS = { "get", "pop", "keys", "values", "clear" };
 
     static bool hasMethod(object v, string name) => v switch
@@ -2003,6 +2003,14 @@ static class Z
                     arity(name, args, 0, 0, line);
                     l.items.Reverse();
                     return null;
+                case "swap":
+                    {
+                        arity(name, args, 2, 2, line);
+                        int a = position(args[0], l.items.Count, "list", line);
+                        int b = position(args[1], l.items.Count, "list", line);
+                        (l.items[a], l.items[b]) = (l.items[b], l.items[a]);
+                        return null;
+                    }
                 case "clear":
                     arity(name, args, 0, 0, line);
                     l.items.Clear();

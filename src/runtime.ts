@@ -1196,7 +1196,7 @@ const Z = (function () {
   }
 
   const STR_METHODS = ["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
-  const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut"];
+  const LIST_METHODS = ["append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut"];
   const DICT_METHODS = ["get", "pop", "keys", "values", "clear"];
   function hasMethod(v: any, name: any) {
     if (typeof v === "string") return STR_METHODS.includes(name);
@@ -1317,6 +1317,15 @@ const Z = (function () {
           return null;
         }
         case "reverse": arity(name, args, 0, 0, line); xs.reverse(); return null;
+        case "swap": {
+          arity(name, args, 2, 2, line);
+          const a = position(args[0], xs.length, "list", line);
+          const b = position(args[1], xs.length, "list", line);
+          const kept = xs[a];
+          xs[a] = xs[b];
+          xs[b] = kept;
+          return null;
+        }
         case "clear": arity(name, args, 0, 0, line); xs.length = 0; return null;
         case "sort":
           if (args.length === 1) { sortBy(xs, args[0], line); return null; }

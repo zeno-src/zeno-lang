@@ -1573,7 +1573,7 @@ def _slice(args, length, what, line, method="slice"):
 
 
 _STR_METHODS = ("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes")
-_LIST_METHODS = ("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut")
+_LIST_METHODS = ("append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut")
 _DICT_METHODS = ("get", "pop", "keys", "values", "clear")
 
 
@@ -1707,6 +1707,12 @@ def _call_method_of(receiver, name, args, line):
         if name == "reverse":
             _arity(name, args, 0, 0, line)
             xs.reverse()
+            return None
+        if name == "swap":
+            _arity(name, args, 2, 2, line)
+            a = _position(args[0], len(xs), "list", line)
+            b = _position(args[1], len(xs), "list", line)
+            xs[a], xs[b] = xs[b], xs[a]
             return None
         if name == "clear":
             _arity(name, args, 0, 0, line)

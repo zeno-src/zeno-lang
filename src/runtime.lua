@@ -1110,7 +1110,7 @@ local WIDTHS = {
 }
 
 local STR_METHODS = {upper = true, lower = true, strip = true, split = true, lines = true, replace = true, starts_with = true, ends_with = true, find = true, slice = true, code = true, bytes = true}
-local LIST_METHODS = {append = true, pop = true, map = true, filter = true, reduce = true, insert = true, reverse = true, sort = true, clear = true, find = true, slice = true, join = true, put = true, cut = true}
+local LIST_METHODS = {append = true, pop = true, map = true, filter = true, reduce = true, insert = true, reverse = true, swap = true, sort = true, clear = true, find = true, slice = true, join = true, put = true, cut = true}
 local DICT_METHODS = {get = true, pop = true, keys = true, values = true, clear = true}
 local function has_method(v, name)
   if type(v) == "string" then return STR_METHODS[name] == true end
@@ -1732,6 +1732,13 @@ function LIST.reverse(xs, args, line)
     xs[i], xs[j] = xs[j], xs[i]
     i, j = i + 1, j - 1
   end
+  return NONE
+end
+function LIST.swap(xs, args, line)
+  arity("swap", args, 2, 2, line)
+  local a = position(args[1], #xs, "list", line) + 1
+  local b = position(args[2], #xs, "list", line) + 1
+  xs[a], xs[b] = xs[b], xs[a]
   return NONE
 end
 function LIST.clear(xs, args, line)

@@ -1,0 +1,47 @@
+# `xs.swap(i, j)`: two items of a list change places, in every kind of
+# list, and in a list that owns its items with no collector (chapter 133).
+
+class Job {
+    due: int
+    name: str
+}
+
+var numbers = [5, 3, 9, 1]
+numbers.swap(0, 3)
+print(numbers)
+
+var bytes: list[u8] = [1, 2, 3]
+bytes.swap(0, 2)
+print(bytes)
+
+var small: list[i16] = [-4, 7]
+small.swap(1, 0)
+print(small)
+
+var words = ["a", "b", "c"]
+words.swap(2, 0)
+words.swap(1, 1)
+print(words)
+
+var jobs = [Job(due=5, name="sync"), Job(due=2, name="mail")]
+jobs.swap(0, 1)
+print(jobs[0].name, jobs[1].name)
+
+# Smallest first, by swapping: a sort a heap of objects can use.
+function sort_jobs(items: list[Job]) {
+    var i = 1
+    while i < len(items) {
+        var j = i
+        while j > 0 and items[j].due < items[j - 1].due {
+            items.swap(j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+}
+var more = [Job(due=40, name="report"), Job(due=5, name="backup"), Job(due=12, name="mail")]
+sort_jobs(more)
+for job in more {
+    print(job.due, job.name)
+}
+

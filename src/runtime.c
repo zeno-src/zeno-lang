@@ -4597,6 +4597,16 @@ static zeno_slot zeno_list_pop_at(zeno_list *list, int64_t at, int line, int col
     return item;
 }
 
+/* `list.swap(i, j)`: the two items change places, each checked to be
+ * in the list first (133.1). */
+static void zeno_list_swap(zeno_list *list, int64_t i, int64_t j, int line, int col) {
+    zeno_slot *a = zeno_list_at(list, i, line, col);
+    zeno_slot *b = zeno_list_at(list, j, line, col);
+    zeno_slot kept = *a;
+    *a = *b;
+    *b = kept;
+}
+
 static void zeno_list_reverse(zeno_list *list) {
     for (int64_t i = 0, j = list->len - 1; i < j; i++, j--) {
         zeno_slot item = list->items[i];
@@ -5176,6 +5186,14 @@ static int64_t zeno_bytes_find(zeno_list *list, int64_t item) {
 
 static bool zeno_bytes_contains(zeno_list *list, int64_t item) {
     return zeno_bytes_find(list, item) >= 0;
+}
+
+static void zeno_bytes_swap(zeno_list *list, int64_t i, int64_t j, int line, int col) {
+    uint8_t *a = zeno_bytes_at(list, i, line, col);
+    uint8_t *b = zeno_bytes_at(list, j, line, col);
+    uint8_t kept = *a;
+    *a = *b;
+    *b = kept;
 }
 
 static void zeno_bytes_reverse(zeno_list *list) {
@@ -5782,6 +5800,15 @@ static int64_t zeno_small_find_ZENO_T(zeno_list *list, ZENO_T_VALUE item) {
 
 static bool zeno_small_contains_ZENO_T(zeno_list *list, ZENO_T_VALUE item) {
     return zeno_small_find_ZENO_T(list, item) >= 0;
+}
+
+static void zeno_small_swap_ZENO_T(zeno_list *list, int64_t i, int64_t j, int line, int col) {
+    zeno_small_check(list, i, line, col);
+    zeno_small_check(list, j, line, col);
+    ZENO_T_TYPE *items = (ZENO_T_TYPE *)list->items;
+    ZENO_T_TYPE kept = items[i];
+    items[i] = items[j];
+    items[j] = kept;
 }
 
 static void zeno_small_reverse_ZENO_T(zeno_list *list) {

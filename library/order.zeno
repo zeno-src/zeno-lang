@@ -75,9 +75,7 @@ class Heap[T is Ordered] {
     }
 
     private function swap(self, a: int, b: int) {
-        let kept = self.items[a]
-        self.items[a] = self.items[b]
-        self.items[b] = kept
+        self.items.swap(a, b)
     }
 }
 

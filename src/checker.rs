@@ -17574,6 +17574,16 @@ impl Checker {
                 self.arity(name, arguments, 0, 0, span);
                 Ty::None
             }
+            // `xs.swap(i, j)`: the two items change places, and the list
+            // still owns both, so one owner swaps what it owns (133.1).
+            (Ty::List(_), "swap") => {
+                if self.arity(name, arguments, 2, 2, span) {
+                    for at in arguments {
+                        self.expect(&at.ty, &Ty::Int, "a position given to `swap`", at.span);
+                    }
+                }
+                Ty::None
+            }
             // `sort` puts the smallest first, with `<`. So the items must
             // be something `<` has an answer for.
             // `people.sort(age_of)`: the function gives what each item
@@ -19330,7 +19340,7 @@ fn float_bits_name(of: &str, name: &str) -> Option<&'static str> {
 const STR_METHODS: &[&str] =
     &["upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes"];
 const LIST_METHODS: &[&str] = &[
-    "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut",
+    "append", "extend", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut",
 ];
 const DICT_METHODS: &[&str] = &["get", "pop", "keys", "values", "clear"];
 const PIN_METHODS: &[&str] = &["on", "off", "toggle", "is_on"];
@@ -20087,7 +20097,7 @@ const NOT_IN_ANOTHER: &str = "for now a table is the whole type of a `const`, a 
                               or `list[table[u8]]`, is not in Zeno yet";
 
 /// The methods of a list that change it, which a table has none of (83.2).
-const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "put", "cut"];
+const CHANGES_A_LIST: &[&str] = &["append", "extend", "pop", "insert", "clear", "sort", "reverse", "swap", "put", "cut"];
 
 /// What a value of this type is, as the rule of formats sees it
 /// (`layout`). `None` for a type known only when the program runs, or
@@ -20712,7 +20722,7 @@ fn frees_held(place: Option<&Ty>, value: Option<&Ty>) -> bool {
 /// or the items put in another order (116). `pop`, `clear`, `cut`, `put`,
 /// `extend` of owned items (refused) and an item given a value free one.
 fn only_adds(name: &str, args: &[ast::Arg]) -> bool {
-    matches!(name, "append" | "insert" | "reverse") || (name == "sort" && args.is_empty())
+    matches!(name, "append" | "insert" | "reverse" | "swap") || (name == "sort" && args.is_empty())
 }
 
 /// The key a class's effect is kept by: making an object of it (116).
@@ -23955,6 +23965,12 @@ try {
             error("function most[T is Negatable](a: T) -> T {\n    return -a\n}\nprint(most(\"a\"))"),
             "`str` is not `Negatable`, which `most` asks of `T`. `Negatable` is what `-` before a value works on: a number, \
              a quantity, or a class that says it is"
+        );
+        // `swap` takes two positions (133.1).
+        ok("var xs = [1, 2]\nxs.swap(0, 1)");
+        assert_eq!(
+            error("var xs = [1, 2]\nxs.swap(0, \"1\")"),
+            "a position given to `swap` should be int, but this is str"
         );
         // `%` since 0.71 (132.1).
         ok("class R is Remainderable {\n    n: int\n    function remainder(self, other: R) -> R {\n        return R(n=self.n % other.n)\n    }\n}\n\

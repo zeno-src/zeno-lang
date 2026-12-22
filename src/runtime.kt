@@ -1705,7 +1705,7 @@ object Z {
     }
 
     val STR_METHODS = listOf("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes")
-    val LIST_METHODS = listOf("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut")
+    val LIST_METHODS = listOf("append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut")
     val DICT_METHODS = listOf("get", "pop", "keys", "values", "clear")
 
     fun hasMethod(v: Any?, name: String): Boolean {
@@ -1887,6 +1887,13 @@ object Z {
             "reverse" -> {
                 arity(name, args, 0, 0, line)
                 java.util.Collections.reverse(l)
+                return null
+            }
+            "swap" -> {
+                arity(name, args, 2, 2, line)
+                val a = position(args[0], l.size, "list", line)
+                val b = position(args[1], l.size, "list", line)
+                java.util.Collections.swap(l, a, b)
                 return null
             }
             "clear" -> {

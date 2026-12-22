@@ -1131,7 +1131,7 @@ module Z
     end
 
     STR_METHODS = %w[upper lower strip split lines replace starts_with ends_with find slice code bytes].freeze
-    LIST_METHODS = %w[append pop map filter reduce insert reverse sort clear find slice join put cut].freeze
+    LIST_METHODS = %w[append pop map filter reduce insert reverse swap sort clear find slice join put cut].freeze
     DICT_METHODS = %w[get pop keys values clear].freeze
 
     def method?(v, name)
@@ -1700,6 +1700,12 @@ module Z
       when "reverse"
         arity(name, args, 0, 0, line)
         xs.reverse!
+        nil
+      when "swap"
+        arity(name, args, 2, 2, line)
+        a = position(args[0], xs.length, "list", line)
+        b = position(args[1], xs.length, "list", line)
+        xs[a], xs[b] = xs[b], xs[a]
         nil
       when "clear"
         arity(name, args, 0, 0, line)

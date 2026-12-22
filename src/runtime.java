@@ -1592,7 +1592,7 @@ final class Z {
     }
 
     static final java.util.List<String> STR_METHODS = java.util.List.of("upper", "lower", "strip", "split", "lines", "replace", "starts_with", "ends_with", "find", "slice", "code", "bytes");
-    static final java.util.List<String> LIST_METHODS = java.util.List.of("append", "pop", "map", "filter", "reduce", "insert", "reverse", "sort", "clear", "find", "slice", "join", "put", "cut");
+    static final java.util.List<String> LIST_METHODS = java.util.List.of("append", "pop", "map", "filter", "reduce", "insert", "reverse", "swap", "sort", "clear", "find", "slice", "join", "put", "cut");
     static final java.util.List<String> DICT_METHODS = java.util.List.of("get", "pop", "keys", "values", "clear");
 
     static boolean hasMethod(Object v, String name) {
@@ -1770,6 +1770,13 @@ final class Z {
                     arity(name, args, 0, 0, line);
                     java.util.Collections.reverse(l.items);
                     return null;
+                case "swap": {
+                    arity(name, args, 2, 2, line);
+                    int a = position(args[0], l.items.size(), "list", line);
+                    int b = position(args[1], l.items.size(), "list", line);
+                    java.util.Collections.swap(l.items, a, b);
+                    return null;
+                }
                 case "clear":
                     arity(name, args, 0, 0, line);
                     l.items.clear();
