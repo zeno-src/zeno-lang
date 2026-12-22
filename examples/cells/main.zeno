@@ -1,0 +1,24 @@
+# A cell monitor's block read at once, the cells balanced, and the same
+# cells read from a Modbus reply (docs/cells.md).
+#
+#     zeno run main.zeno
+#     zeno test .
+import cells
+
+let frame: list[u8] = [0x68, 0x10, 0x7A, 0x10, 0x54, 0x10, 0x9E, 0x10, 0x68, 0x10, 0x5E, 0x10,
+    0xF5, 0x00, 0xE2, 0xFF, 0x01, 0x00]
+let block = cells.Block.from_bytes(frame)
+if block is not none {
+    print("cells:", block.cells)
+    print(f"lowest {cells.lowest(block.cells)} mV, highest {cells.highest(block.cells)} mV")
+    print(f"temperatures: {block.temperatures[0] / 10} C, {block.temperatures[1] / 10} C")
+    let balance = cells.balance(block.cells)
+    print(f"drain: {balance.drain:06b}, sent as {balance.bytes()}")
+    print("the same frame back:", block.bytes() == frame)
+}
+
+let reply: list[u8] = [0x11, 0x03, 0x0C, 0x10, 0x68, 0x10, 0x7A, 0x10, 0x54, 0x10, 0x9E, 0x10, 0x68, 0x10, 0x5E]
+print("from Modbus:", cells.from_reply(reply))
+var other = reply.copy()
+other[1] = 0x04
+print("another function:", cells.from_reply(other))

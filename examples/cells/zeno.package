@@ -1,0 +1,3 @@
+# A cell monitor's block of readings, six cells and two temperatures in
+# one frame, and the same readings asked for over Modbus.
+package cells

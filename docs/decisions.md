@@ -31273,3 +31273,74 @@ cell, a temperature, the current, a fault code) to its limits.
   the function as Python, as before.
 - A test that changes what it looks at, in a build with a collector,
   where it would be safe.
+
+
+## 123. A list of sized numbers in a packed class
+
+Part AZ, planned in `plan-list-fields.md` (2026-12-22), version 0.62.0.
+A frame or a register map very often holds a run of numbers of one
+size: a meter's registers of 16 bits, an ADC frame's channels, a
+battery monitor's cells, a table of `f32` set points. A packed class
+held a `list[u8, N]` (72) and since 0.52 a list of any sized number
+keeps its items at their size (113), but a packed class refused a
+`list[u16, N]`: a program kept the bytes and wrote `u16.wrap(raw[2 * i]
+| raw[2 * i + 1] << 8)` for each item, saying again at each read the
+order the class says once for every other field. It was the row left
+in `missing.md` and in 113.
+
+One sentence: **a list of numbers of whole bytes is a field of a packed
+class, item 0 first, each item in the class's order.**
+
+### 123.1 Numbers of whole bytes
+
+`i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `f32` and `float`, beside
+`u8`. *Why whole bytes:* a list of `u12` cuts items across bytes,
+which no sheet Zeno has met asks for, and a run of whole items is what
+a C array and every protocol's table are. A list of a size that is not
+whole bytes, and a list of `bool`, are refused: "`x` is list[u12, 2],
+and a list in a packed class holds numbers of whole bytes, each in the
+class's order: `u8`, `i8`, ...". An `f32` and a `float` are their bits,
+as fields of them are (120.6).
+
+### 123.2 Each item in the class's order
+
+In a `low first` class each item is lowest byte first, in a `high
+first` class highest first, and the items go out in the order of the
+list, item 0 first. *Why:* the class says its order once, for every
+field of more than a byte; a list is many such fields in a row, as a C
+array of `uint16_t` in a struct is. *Why not an order of the list's own, as
+a class inside has:* a class inside is a type of its own, which
+another class holds, and says its order where it is written (72.3); a list has
+nowhere to say one, and a sheet that mixes orders is written with a
+class inside for each.
+
+### 123.3 Everything a packed class is given
+
+`bytes()`, `X.from_bytes` (with `at =` too), `set_bytes`, and
+`number()` and `X.from_number` for a class of 8 to 64 bits, which go
+through the bytes, as a class with a list of bytes does. A list begins
+at a whole byte, as a list of bytes does.
+
+### 123.4 How it is built, and what is left
+
+Only `packed.rs` learns it: a field is `Part::Items`, written in a loop
+over the items, each item made an int (or a `u64`) and cut into bytes
+with shifts, masks and `u8.wrap`, and read with `T.wrap`,
+`f32.from_bits` or `float.from_bits` from its bytes in the class's
+order. No engine, target or runtime learns anything. A `list[u8, N]` is
+made as it was, byte for byte (`Part::Bytes`), so every program of
+0.61 is the same: `tools/same.py` holds it.
+
+Tried: `tools/targets/edge-packed-lists.zeno` (each type of item in
+both orders, negative items, an `f32`, a `float` and a `u64` list, a
+list between bit fields, a class inside that holds lists, `at =`,
+`set_bytes`, `number()` and `from_number` of a class of 32 bits) in
+every engine and build and in 14 target languages with WebAssembly; the
+page target was not run, as no browser could be installed. The C
+tests hold it to the interpreter with no collector, freeing all it
+made. `tools/board.py` runs it and `examples/cells` on QEMU's two
+boards. `examples/cells` reads a cell monitor's block and a Modbus
+reply of the same cells.
+
+Left: a list of numbers that are not whole bytes; a list of enum cases;
+a list of packed classes.

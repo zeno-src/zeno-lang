@@ -579,6 +579,26 @@ Bits that hold a number no case stands for are no object of the class:
 \verb|from_bytes| gives \verb|none| for them, and \verb|from_number| of
 a class with an enum field is an \verb|X or none|. (Decision 121.)
 
+A run of numbers of one size, a meter's registers or a monitor's
+cells, is a list of that size. Its items go out item 0 first, and each
+item's bytes in the class's order, as a field of that size would:
+
+\begin{zeno}
+packed class Reply high first {
+    address: u8
+    code: u8
+    count: u8
+    registers: list[u16, 2]
+}
+
+print(Reply.from_bytes([0x11, 3, 4, 0x10, 0x68, 0xFF, 0xFE]))
+print(Reply(address=1, code=3, count=4, registers=[1, 2]).bytes())
+\end{zeno}
+
+The items are numbers of whole bytes: \verb|u8|, \verb|i8|,
+\verb|u16|, \verb|i16|, \verb|u32|, \verb|i32|, \verb|u64|,
+\verb|f32| or \verb|float|. (Decision 123.)
+
 \begin{summary}
 Whole numbers can be written in \verb|0x|, \verb|0b| and \verb|0o|.
 \verb|&|, \verb!|!, \verb|^|, \verb|~|, \verb|<<| and \verb|>>| work

@@ -1,0 +1,72 @@
+# A cell monitor's readings, read as lists of numbers of a size
+# (docs/cells.md). The chip sends one block, lowest byte of each reading
+# first; a Modbus reply holds the same readings as registers, highest
+# byte first. Each class says its order once, for every item.
+
+# What the chip sends: six cells in millivolts, two temperatures in
+# tenths of a degree (below zero too), and its status.
+packed class Block low first {
+    cells: list[u16, 6]
+    temperatures: list[i16, 2]
+    status: u8
+    spare: u8 = 0
+}
+
+# Modbus function 3, "read holding registers": an address, the function,
+# a count of bytes, then the registers, highest byte first.
+packed class Reply high first {
+    address: u8
+    code: u8
+    count: u8
+    registers: list[u16, 6]
+}
+
+# Which cells the chip is to drain a little, one bit a cell.
+packed class Balance low first {
+    drain: u6
+    spare: u2 = 0
+}
+
+const DRAIN_ABOVE = 25
+
+function lowest(cells: list[u16, 6]) -> int {
+    var low = int(cells[0])
+    for mv in cells {
+        if int(mv) < low {
+            low = int(mv)
+        }
+    }
+    return low
+}
+
+function highest(cells: list[u16, 6]) -> int {
+    var high = int(cells[0])
+    for mv in cells {
+        if int(mv) > high {
+            high = int(mv)
+        }
+    }
+    return high
+}
+
+# Each cell more than DRAIN_ABOVE millivolts over the lowest is drained.
+function balance(cells: list[u16, 6]) -> Balance {
+    let low = lowest(cells)
+    var drain = 0
+    for i in range(6) {
+        if int(cells[i]) - low > DRAIN_ABOVE {
+            drain = drain | 1 << i
+        }
+    }
+    return Balance(drain=u6.wrap(drain))
+}
+
+# The registers of a reply, as a block's cells: none for a reply that is
+# not to function 3, or not of twelve bytes.
+function from_reply(bytes: list[u8]) -> list[u16, 6] or none {
+    let reply = Reply.from_bytes(bytes)
+    if reply is none or reply.code != 3 or reply.count != 12 {
+        return none
+    }
+    return reply.registers.copy()
+}
