@@ -971,7 +971,8 @@ class Z {
     units("resistance", ["mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6]);
     units("power", ["mW", 1, "W", 1e3, "kW", 1e6]);
     units("energy", ["J", 1, "Wh", 3600, "kWh", 3600e3]);
-    units("charge", ["uAh", 3600, "mAh", 3.6e6, "Ah", 3.6e9, "C", 1e6]);
+    units("charge", ["uAh", 1, "mAh", 1e3, "Ah", 1e6]);
+    units("charge in coulombs", ["C", 1]);
     units("temperature in Celsius", ["degC", 1]);
     units("temperature in kelvin", ["K", 1]);
     units("length", ["mm", 1, "cm", 10, "m", 1e3, "km", 1e6]);
@@ -986,6 +987,12 @@ class Z {
   static List<double>? convert(String from, String to) {
     if (from == "deg" && to == "rad") return [math.pi / 180, 1];
     if (from == "rad" && to == "deg") return [180 / math.pi, 1];
+    if (from == "C" && to == "uAh") return [1.0, 0.0036];
+    if (from == "C" && to == "mAh") return [1.0, 3.6];
+    if (from == "C" && to == "Ah") return [1.0, 3600.0];
+    if (from == "uAh" && to == "C") return [0.0036, 1.0];
+    if (from == "mAh" && to == "C") return [3.6, 1.0];
+    if (from == "Ah" && to == "C") return [3600.0, 1.0];
     final f = UNITS[from], t = UNITS[to];
     if (f == null || t == null || f.kind != t.kind) return null;
     return f.size >= t.size ? [f.size / t.size, 1] : [1, t.size / f.size];
@@ -1016,10 +1023,13 @@ class Z {
     "* charge voltage": "energy", "* voltage charge": "energy",
     "/ charge time": "current", "/ charge current": "time",
     "/ energy voltage": "charge", "/ energy charge": "voltage",
+    "* charge in coulombs voltage": "energy", "* voltage charge in coulombs": "energy",
+    "/ charge in coulombs time": "current", "/ charge in coulombs current": "time",
+    "/ energy charge in coulombs": "voltage",
     "/  time": "frequency", "/  frequency": "time",
   };
 
-  static const Map<String, String> PLAIN = {"time": "s", "frequency": "Hz", "voltage": "V", "current": "A", "resistance": "ohm", "power": "W", "energy": "J", "charge": "C"};
+  static const Map<String, String> PLAIN = {"time": "s", "frequency": "Hz", "voltage": "V", "current": "A", "resistance": "ohm", "power": "W", "energy": "J", "charge": "C", "charge in coulombs": "C"};
 
   // `a op b` for two quantities, or a number over a quantity.
   static Object? made(String op, Object? a, ZQuantity b, int line) {

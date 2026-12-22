@@ -651,7 +651,8 @@ const std::unordered_map<string, Unit>& units() {
         add("resistance", {{"mohm", 1e-3}, {"ohm", 1}, {"kohm", 1e3}, {"Mohm", 1e6}});
         add("power", {{"mW", 1}, {"W", 1e3}, {"kW", 1e6}});
         add("energy", {{"J", 1}, {"Wh", 3600}, {"kWh", 3600e3}});
-        add("charge", {{"uAh", 3600}, {"mAh", 3.6e6}, {"Ah", 3.6e9}, {"C", 1e6}});
+        add("charge", {{"uAh", 1}, {"mAh", 1e3}, {"Ah", 1e6}});
+        add("charge in coulombs", {{"C", 1}});
         add("temperature in Celsius", {{"degC", 1}});
         add("temperature in kelvin", {{"K", 1}});
         add("length", {{"mm", 1}, {"cm", 10}, {"m", 1e3}, {"km", 1e6}});
@@ -673,6 +674,12 @@ struct Scale {
 Scale convert(const string& from, const string& to) {
     if (from == "deg" && to == "rad") return {true, M_PI / 180, 1};
     if (from == "rad" && to == "deg") return {true, 180 / M_PI, 1};
+    if (from == "C" && to == "uAh") return {true, 1.0, 0.0036};
+    if (from == "C" && to == "mAh") return {true, 1.0, 3.6};
+    if (from == "C" && to == "Ah") return {true, 1.0, 3600.0};
+    if (from == "uAh" && to == "C") return {true, 0.0036, 1.0};
+    if (from == "mAh" && to == "C") return {true, 3.6, 1.0};
+    if (from == "Ah" && to == "C") return {true, 3600.0, 1.0};
     auto f = units().find(from), t = units().find(to);
     if (f == units().end() || t == units().end() || f->second.kind != t->second.kind) return {false, 0, 0};
     return f->second.size >= t->second.size ? Scale{true, f->second.size / t->second.size, 1} : Scale{true, 1, t->second.size / f->second.size};
@@ -873,6 +880,9 @@ const std::unordered_map<string, string>& madeUnits() {
         {"* charge voltage", "energy"}, {"* voltage charge", "energy"},
         {"/ charge time", "current"}, {"/ charge current", "time"},
         {"/ energy voltage", "charge"}, {"/ energy charge", "voltage"},
+        {"* charge in coulombs voltage", "energy"}, {"* voltage charge in coulombs", "energy"},
+        {"/ charge in coulombs time", "current"}, {"/ charge in coulombs current", "time"},
+        {"/ energy charge in coulombs", "voltage"},
         {"/  time", "frequency"}, {"/  frequency", "time"},
     };
     return m;
@@ -880,7 +890,7 @@ const std::unordered_map<string, string>& madeUnits() {
 
 const std::unordered_map<string, string>& plainUnits() {
     static const std::unordered_map<string, string> m = {
-        {"time", "s"}, {"frequency", "Hz"}, {"voltage", "V"}, {"current", "A"}, {"resistance", "ohm"}, {"power", "W"}, {"energy", "J"}, {"charge", "C"},
+        {"time", "s"}, {"frequency", "Hz"}, {"voltage", "V"}, {"current", "A"}, {"resistance", "ohm"}, {"power", "W"}, {"energy", "J"}, {"charge", "C"}, {"charge in coulombs", "C"},
     };
     return m;
 }

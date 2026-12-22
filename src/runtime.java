@@ -672,7 +672,8 @@ final class Z {
         units("resistance", "mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6);
         units("power", "mW", 1, "W", 1e3, "kW", 1e6);
         units("energy", "J", 1, "Wh", 3600, "kWh", 3600e3);
-        units("charge", "uAh", 3600, "mAh", 3.6e6, "Ah", 3.6e9, "C", 1e6);
+        units("charge", "uAh", 1, "mAh", 1e3, "Ah", 1e6);
+        units("charge in coulombs", "C", 1);
         units("temperature in Celsius", "degC", 1);
         units("temperature in kelvin", "K", 1);
         units("length", "mm", 1, "cm", 10, "m", 1e3, "km", 1e6);
@@ -686,6 +687,12 @@ final class Z {
     static double[] convert(String from, String to) {
         if (from.equals("deg") && to.equals("rad")) return new double[] {Math.PI / 180, 1};
         if (from.equals("rad") && to.equals("deg")) return new double[] {180 / Math.PI, 1};
+        if (from.equals("C") && to.equals("uAh")) return new double[] {1.0, 0.0036};
+        if (from.equals("C") && to.equals("mAh")) return new double[] {1.0, 3.6};
+        if (from.equals("C") && to.equals("Ah")) return new double[] {1.0, 3600.0};
+        if (from.equals("uAh") && to.equals("C")) return new double[] {0.0036, 1.0};
+        if (from.equals("mAh") && to.equals("C")) return new double[] {3.6, 1.0};
+        if (from.equals("Ah") && to.equals("C")) return new double[] {3600.0, 1.0};
         UnitInfo f = UNITS.get(from), t = UNITS.get(to);
         if (f == null || t == null || !f.kind.equals(t.kind)) return null;
         return f.size >= t.size ? new double[] {f.size / t.size, 1} : new double[] {1, t.size / f.size};
@@ -716,10 +723,13 @@ final class Z {
         java.util.Map.entry("* charge voltage", "energy"), java.util.Map.entry("* voltage charge", "energy"),
         java.util.Map.entry("/ charge time", "current"), java.util.Map.entry("/ charge current", "time"),
         java.util.Map.entry("/ energy voltage", "charge"), java.util.Map.entry("/ energy charge", "voltage"),
+        java.util.Map.entry("* charge in coulombs voltage", "energy"), java.util.Map.entry("* voltage charge in coulombs", "energy"),
+        java.util.Map.entry("/ charge in coulombs time", "current"), java.util.Map.entry("/ charge in coulombs current", "time"),
+        java.util.Map.entry("/ energy charge in coulombs", "voltage"),
         java.util.Map.entry("/  time", "frequency"), java.util.Map.entry("/  frequency", "time"));
 
     static final java.util.Map<String, String> PLAIN = java.util.Map.of(
-        "time", "s", "frequency", "Hz", "voltage", "V", "current", "A", "resistance", "ohm", "power", "W", "energy", "J", "charge", "C");
+        "time", "s", "frequency", "Hz", "voltage", "V", "current", "A", "resistance", "ohm", "power", "W", "energy", "J", "charge", "C", "charge in coulombs", "C");
 
     // `a op b` for two quantities, or a number over a quantity.
     static Object made(String op, Object a, Quantity b, int line) {

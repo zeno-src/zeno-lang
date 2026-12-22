@@ -45,4 +45,4 @@ for draw in draws {
 # coulomb counter adds current over time, and what is left is `mAh`.
 let day = 0.05 mA * 23.5 h + 12 mA * 20 min + 85 mA * 8 min + 240 mA * 2 min
 print(f"a day takes {day.mAh:.1f}")
-print(f"the pack lasts {pack.capacity / day:.0f} days")
+print(f"the pack lasts {pack.capacity / day.mAh:.0f} days")

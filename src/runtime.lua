@@ -431,7 +431,8 @@ local UNITS = {
   mohm = {"resistance", 1e-3}, ohm = {"resistance", 1.0}, kohm = {"resistance", 1e3}, Mohm = {"resistance", 1e6},
   mW = {"power", 1.0}, W = {"power", 1e3}, kW = {"power", 1e6},
   J = {"energy", 1.0}, Wh = {"energy", 3600.0}, kWh = {"energy", 3600e3},
-  uAh = {"charge", 3600}, mAh = {"charge", 3.6e6}, Ah = {"charge", 3.6e9}, C = {"charge", 1e6},
+  uAh = {"charge", 1}, mAh = {"charge", 1e3}, Ah = {"charge", 1e6},
+  C = {"charge in coulombs", 1.0},
   degC = {"temperature in Celsius", 1.0}, K = {"temperature in kelvin", 1.0},
   mm = {"length", 1.0}, cm = {"length", 10.0}, m = {"length", 1e3}, km = {"length", 1e6},
   mg = {"mass", 1.0}, g = {"mass", 1e3}, kg = {"mass", 1e6},
@@ -442,6 +443,12 @@ local UNITS = {
 local function convert(from, to)
   if from == "deg" and to == "rad" then return {math.pi / 180, 1.0} end
   if from == "rad" and to == "deg" then return {180 / math.pi, 1.0} end
+  if from == "C" and to == "uAh" then return {1.0, 0.0036} end
+  if from == "C" and to == "mAh" then return {1.0, 3.6} end
+  if from == "C" and to == "Ah" then return {1.0, 3600.0} end
+  if from == "uAh" and to == "C" then return {0.0036, 1.0} end
+  if from == "mAh" and to == "C" then return {3.6, 1.0} end
+  if from == "Ah" and to == "C" then return {3600.0, 1.0} end
   local a, b = UNITS[from], UNITS[to]
   if not a or not b or a[1] ~= b[1] then return nil end
   if a[2] >= b[2] then return {a[2] / b[2], 1.0} end
@@ -573,10 +580,13 @@ local MADE = {
   ["* charge voltage"] = "energy", ["* voltage charge"] = "energy",
   ["/ charge time"] = "current", ["/ charge current"] = "time",
   ["/ energy voltage"] = "charge", ["/ energy charge"] = "voltage",
+  ["* charge in coulombs voltage"] = "energy", ["* voltage charge in coulombs"] = "energy",
+  ["/ charge in coulombs time"] = "current", ["/ charge in coulombs current"] = "time",
+  ["/ energy charge in coulombs"] = "voltage",
   ["/  time"] = "frequency", ["/  frequency"] = "time",
 }
 
-local PLAIN = {time = "s", frequency = "Hz", voltage = "V", current = "A", resistance = "ohm", power = "W", energy = "J", charge = "C"}
+local PLAIN = {time = "s", frequency = "Hz", voltage = "V", current = "A", resistance = "ohm", power = "W", energy = "J", charge = "C", ["charge in coulombs"] = "C"}
 
 -- `a op b` for two quantities, or a number over a quantity.
 local function made(op, a, b, line)

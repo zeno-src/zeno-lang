@@ -761,10 +761,10 @@ mod z {
             "J" => ("energy", 1.0),
             "Wh" => ("energy", 3600.0),
             "kWh" => ("energy", 3600e3),
-            "uAh" => ("charge", 3600.0),
-            "mAh" => ("charge", 3.6e6),
-            "Ah" => ("charge", 3.6e9),
-            "C" => ("charge", 1e6),
+            "uAh" => ("charge", 1.0),
+            "mAh" => ("charge", 1e3),
+            "Ah" => ("charge", 1e6),
+            "C" => ("charge in coulombs", 1.0),
             "degC" => ("temperature in Celsius", 1.0),
             "K" => ("temperature in kelvin", 1.0),
             "mm" => ("length", 1.0),
@@ -788,6 +788,24 @@ mod z {
         }
         if from == "rad" && to == "deg" {
             return Some((180.0 / std::f64::consts::PI, 1.0));
+        }
+        if from == "C" && to == "uAh" {
+            return Some((1.0, 0.0036));
+        }
+        if from == "C" && to == "mAh" {
+            return Some((1.0, 3.6));
+        }
+        if from == "C" && to == "Ah" {
+            return Some((1.0, 3600.0));
+        }
+        if from == "uAh" && to == "C" {
+            return Some((0.0036, 1.0));
+        }
+        if from == "mAh" && to == "C" {
+            return Some((3.6, 1.0));
+        }
+        if from == "Ah" && to == "C" {
+            return Some((3600.0, 1.0));
         }
         let (fk, fs) = unit_of(from)?;
         let (tk, ts) = unit_of(to)?;
@@ -842,6 +860,11 @@ mod z {
         ("/", "charge", "current", "time"),
         ("/", "energy", "voltage", "charge"),
         ("/", "energy", "charge", "voltage"),
+        ("*", "charge in coulombs", "voltage", "energy"),
+        ("*", "voltage", "charge in coulombs", "energy"),
+        ("/", "charge in coulombs", "time", "current"),
+        ("/", "charge in coulombs", "current", "time"),
+        ("/", "energy", "charge in coulombs", "voltage"),
         ("/", "", "time", "frequency"),
         ("/", "", "frequency", "time"),
     ];
@@ -854,7 +877,7 @@ mod z {
             "current" => "A",
             "resistance" => "ohm",
             "power" => "W",
-            "charge" => "C",
+            "charge" | "charge in coulombs" => "C",
             _ => "J",
         }
     }

@@ -33,7 +33,7 @@ current & \verb|uA mA A| \\
 resistance & \verb|mohm ohm kohm Mohm| \\
 power & \verb|mW W kW| \\
 energy & \verb|J Wh kWh| \\
-charge & \verb|uAh mAh Ah C| \\
+charge & \verb|uAh mAh Ah|, and \verb|C| apart from them \\
 temperature & \verb|degC|, and \verb|K| apart from it \\
 length & \verb|mm cm m km| \\
 mass & \verb|mg g kg| \\
@@ -227,7 +227,9 @@ quantity.
 
 A battery is counted in charge: current times time is charge, charge
 over current is how long it lasts, and charge times voltage is the
-energy it holds. A made charge is in coulombs, \verb|C|:
+energy it holds. A made charge is in coulombs, \verb|C|, which is
+kept apart from \verb|mAh| as \verb|rad| is from \verb|deg|, since
+an \verb|mAh| is 3.6 of them; \verb|.mAh| changes it:
 
 \begin{zeno}
 let pack = 2000 mAh

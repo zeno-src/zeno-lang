@@ -1,4 +1,4 @@
-# Charge: `uAh`, `mAh`, `Ah` and `C`, and what `*` and `/` make of it
+# Charge: `uAh`, `mAh` and `Ah`, and what `*` and `/` make of it
 # (chapter 130).
 
 let pack = 2000 mAh
@@ -28,7 +28,12 @@ let used = 1 Ah + 250 mAh
 print(used)
 print(used - 50 mAh)
 print(pack > 1.9 Ah, 500 uAh < 1 mAh)
-print((1 Ah).C, (1 C).uAh)
+print((1 Ah).uAh, (250 uAh).mAh)
+
+# A coulomb is kept apart, as a radian is from a degree: `.C` and
+# `.mAh` change one into the other when asked.
+print((1 Ah).C, (7200 C).mAh, (1 C).uAh)
+print(taken.mAh + 100 mAh)
 
 # A function says which unit it gives.
 function hours_left(left: mAh, sleeping: uA) -> h {
@@ -36,9 +41,3 @@ function hours_left(left: mAh, sleeping: uA) -> h {
 }
 print(hours_left(220 mAh, 18 uA))
 
-# A class of the program's own called `C` is the class.
-class C {
-    n: int
-}
-let c = C(4)
-print(c.n)

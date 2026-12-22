@@ -19,11 +19,16 @@ more in the list of units and six rows more in the list of what `*` and
    coulomb, is the unit with no prefix, which a made quantity is in, as
    `J` is for energy. Not `mC` and `uC`: no part of a firmware program
    counts in them.
-2. **Sizes are whole numbers of a microcoulomb**: `C` is 1,000,000,
-   `uAh` 3,600, `mAh` 3,600,000, `Ah` 3,600,000,000. *Why:* every unit's
-   size is a whole number of the finest of its kind, so that going to a
-   finer unit loses nothing; a microcoulomb is the largest size that
-   holds both the coulomb and `uAh` whole.
+2. **`uAh`, `mAh` and `Ah` are a thousand apart, and `C` is kept
+   apart from them**, as `rad` is from `deg`: two charges in those
+   units do not meet in `+`, `-` or a comparison by themselves, and
+   `.C` and `.mAh` change one into the other when asked. *Why:* every
+   unit of a kind is a whole number of each finer one, so that going to
+   a finer unit loses nothing (1.15), and an `mAh` is 3.6 coulombs. A
+   first try put all four in one kind counted in microcoulombs, and the
+   test of that rule refused it: `mAh` to `C` is 3.6. A made charge is
+   still in `C`, because the sums in chapter 43 are done in the units
+   with no prefix, and `A * s` is `C`, not `Ah`.
 3. **What `*` and `/` make**: current `*` time is charge (both ways
    round), charge `/` time is current, charge `/` current is time,
    charge `*` voltage is energy (both ways round), energy `/` voltage
@@ -33,8 +38,7 @@ more in the list of units and six rows more in the list of what `*` and
    refused, as in chapter 43.
 4. **A unit's name stays a type of the program's own when it is one**:
    a `class C` keeps meaning the class, as `class K` does next to the
-   kelvin since 118.12. Nothing about that rule changes; a test holds
-   it for `C`.
+   kelvin since 118.12. Nothing about that rule changes.
 5. **Not now:** speed (`m / s`), units a program names itself, and
    `sum` of quantities.
 

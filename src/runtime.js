@@ -371,7 +371,8 @@ const Z = (function () {
     mohm: ["resistance", 1e-3], ohm: ["resistance", 1], kohm: ["resistance", 1e3], Mohm: ["resistance", 1e6],
     mW: ["power", 1], W: ["power", 1e3], kW: ["power", 1e6],
     J: ["energy", 1], Wh: ["energy", 3600], kWh: ["energy", 3600e3],
-    uAh: ["charge", 3600], mAh: ["charge", 3.6e6], Ah: ["charge", 3.6e9], C: ["charge", 1e6],
+    uAh: ["charge", 1], mAh: ["charge", 1e3], Ah: ["charge", 1e6],
+    C: ["charge in coulombs", 1],
     degC: ["temperature in Celsius", 1], K: ["temperature in kelvin", 1],
     mm: ["length", 1], cm: ["length", 10], m: ["length", 1e3], km: ["length", 1e6],
     mg: ["mass", 1], g: ["mass", 1e3], kg: ["mass", 1e6],
@@ -383,6 +384,12 @@ const Z = (function () {
   function convert(from, to) {
     if (from === "deg" && to === "rad") return [Math.PI / 180, 1];
     if (from === "rad" && to === "deg") return [180 / Math.PI, 1];
+    if (from === "C" && to === "uAh") return [1.0, 0.0036];
+    if (from === "C" && to === "mAh") return [1.0, 3.6];
+    if (from === "C" && to === "Ah") return [1.0, 3600.0];
+    if (from === "uAh" && to === "C") return [0.0036, 1.0];
+    if (from === "mAh" && to === "C") return [3.6, 1.0];
+    if (from === "Ah" && to === "C") return [3600.0, 1.0];
     if (!isUnit(from) || !isUnit(to)) return null;
     const [fromKind, fromSize] = UNITS[from];
     const [toKind, toSize] = UNITS[to];
@@ -415,9 +422,12 @@ const Z = (function () {
     "* charge voltage": "energy", "* voltage charge": "energy",
     "/ charge time": "current", "/ charge current": "time",
     "/ energy voltage": "charge", "/ energy charge": "voltage",
+    "* charge in coulombs voltage": "energy", "* voltage charge in coulombs": "energy",
+    "/ charge in coulombs time": "current", "/ charge in coulombs current": "time",
+    "/ energy charge in coulombs": "voltage",
     "/  time": "frequency", "/  frequency": "time",
   };
-  const PLAIN = { time: "s", frequency: "Hz", voltage: "V", current: "A", resistance: "ohm", power: "W", energy: "J", charge: "C" };
+  const PLAIN = { time: "s", frequency: "Hz", voltage: "V", current: "A", resistance: "ohm", power: "W", energy: "J", charge: "C", "charge in coulombs": "C" };
 
   // `a op b` for two quantities, or a number over a quantity.
   function made(op, a, b, line) {

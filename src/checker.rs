@@ -24705,9 +24705,9 @@ try {
         ok("let cycles: float = 10 ms * 1 kHz\nlet mw: mW = (3.3 V * 20 mA).mW");
         // Charge (chapter 130): a battery's life, a counter's reading and
         // the energy a cell holds.
-        ok("let q: C = 1.5 A * 20 min\nlet q2: C = 20 min * 1.5 A\nlet t: s = 2000 mAh / 150 mA\nlet i: A = 500 mAh / 2 h");
+        ok("let q: C = 1.5 A * 20 min\nlet q2: mAh = (20 min * 1.5 A).mAh\nlet t: s = 2000 mAh / 150 mA\nlet i: A = 500 mAh / 2 h");
         ok("let e: J = 2000 mAh * 3.7 V\nlet e2: J = 3.7 V * 1 Ah\nlet q: C = 1 Wh / 3.7 V\nlet v: V = 1 Wh / 1 Ah");
-        ok("let used = 1 Ah + 250 mAh\nlet more: bool = used > 1 C\nlet c: uAh = (1 C).uAh");
+        ok("let used = 1 Ah + 250 mAh\nlet more: bool = used > 900 mAh\nlet c: uAh = (1 mAh).uAh");
         let list = "V * A is W, A * ohm is V, W * s is J, V / A is ohm, V / ohm is A, W / V is A, J / s is W, A * h is C, C / A is s, C * V is J, 1 / s is Hz";
         assert_eq!(
             error("let a = 2 m * 3 m"),

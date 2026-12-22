@@ -31768,8 +31768,9 @@ the sums.
 
 `uAh`, `mAh`, `Ah` and `C`. `mAh` and `Ah` are what a battery's label
 and a charger's counter say; `uAh` is what a board asleep for a day
-uses; `C`, the coulomb, is the unit with no prefix, which a made charge
-is in, as `J` is for energy and `W` for power.
+uses; `C`, the coulomb, is the unit the sums of chapter 43 make a
+charge in, as they make energy in `J`: those sums are done in the units
+with no prefix, and an ampere for a second is a coulomb.
 
 | | Units | Verdict |
 |---|---|---|
@@ -31779,17 +31780,25 @@ is in, as `J` is for energy and `W` for power.
 
 A class of the program's own called `C` keeps meaning the class: a
 type the program names comes before a unit of the same spelling (118.12),
-as `class K` does beside the kelvin. A test holds it.
+as `class K` does beside the kelvin.
 
-### 130.2 Their sizes
+### 130.2 The coulomb kept apart
 
-Every unit's size is a whole number of the finest of its kind, so that
-going to a finer unit is a multiplication that loses nothing (1.15).
-Charge is counted in microcoulombs: `C` is 1,000,000 of them, `uAh`
-3,600, `mAh` 3,600,000 and `Ah` 3,600,000,000. A microcoulomb is the
-largest size that holds both the coulomb and `uAh` whole. Two charges
-meet in the finer unit, as other quantities do: `1 Ah + 250 mAh` is
-`1250 mAh`, and `1 C + 1 mAh` is in `C`.
+Every unit of a kind is a whole number of each finer one, so that going
+to a finer unit is a multiplication that loses nothing (1.15). `uAh`,
+`mAh` and `Ah` are a thousand apart, and two of them meet in the finer:
+`1 Ah + 250 mAh` is `1250 mAh`. An `mAh` is 3.6 coulombs, which no
+whole number turns into the other, so `C` is kept apart, as `rad` is
+from `deg` (43): `1 C + 1 mAh` is refused, with the message to write
+`.C` or `.mAh`, which change one into the other when asked.
+
+| | How | Verdict |
+|---|---|---|
+| A | `C` apart, changed when asked | **Chosen.** As degrees and radians |
+| B | All four in one kind, counted in microcoulombs | Tried first. The test that every unit is a whole number of each finer one refused it: `mAh` to `C` is 3.6 |
+| C | No `C`, a made charge in `Ah` | The sums are done in the units with no prefix, and `A * s` is not `Ah`: each would need a factor of 3600 of its own |
+
+The sums of 130.3 take a charge in `C` as they take one in `mAh`.
 
 ### 130.3 What `*` and `/` make
 
@@ -31800,15 +31809,15 @@ voltage. These are a battery's life, a coulomb counter's reading and
 the energy a cell holds. Every other pair stays refused, as in chapter
 43: `mAh * mAh` is a slip, not a sum.
 
-The list is kept twice over in the runtimes of the target languages, as
-every unit is: the twelve runtimes and Rust's each learnt the four units
-and the eight rows.
+The list is kept again in the runtimes of the target languages, as
+every unit is: the twelve runtimes and Rust's each learnt the four units,
+the rows, and how `C` and the others change into each other.
 
 ### 130.4 How it was tried
 
 `tools/targets/edge-charge.zeno` (each pair both ways round, `+`, `-`
 and a comparison across units, a function that takes `mAh` and `uA`
-and gives `h`, and a class called `C`) and `examples/battery.zeno` in
+and gives `h`, and `.C` and `.mAh`) and `examples/battery.zeno` in
 every engine and build, in 14 languages with WebAssembly and on QEMU's
 two boards; the page target was not run, as no browser could be
 installed. A C test holds the program to the interpreter, and checker

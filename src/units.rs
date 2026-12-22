@@ -42,12 +42,14 @@ pub const UNITS: &[(&str, &str, f64)] = &[
     ("J", "energy", 1.0),
     ("Wh", "energy", 3600.0),
     ("kWh", "energy", 3600e3),
-    // Charge, in microcoulombs: the largest size that holds both the
-    // coulomb and `uAh` whole (130.2).
-    ("uAh", "charge", 3600.0),
-    ("mAh", "charge", 3.6e6),
-    ("Ah", "charge", 3.6e9),
-    ("C", "charge", 1e6),
+    // Charge, as a battery's label counts it (130.2). The coulomb is kept
+    // apart, as radians are from degrees: an `mAh` is 3.6 of them, which
+    // no whole number turns into the other. `.C` and `.mAh` change one
+    // into the other when the program asks (see `convert`).
+    ("uAh", "charge", 1.0),
+    ("mAh", "charge", 1e3),
+    ("Ah", "charge", 1e6),
+    ("C", "charge in coulombs", 1.0),
     ("degC", "temperature in Celsius", 1.0),
     ("K", "temperature in kelvin", 1.0),
     ("mm", "length", 1.0),
@@ -115,6 +117,13 @@ pub fn convert(from: &str, to: &str) -> Option<Scale> {
     match (from, to) {
         ("deg", "rad") => return Some(Scale { times: std::f64::consts::PI / 180.0, over: 1.0 }),
         ("rad", "deg") => return Some(Scale { times: 180.0 / std::f64::consts::PI, over: 1.0 }),
+        // A coulomb is a thousandth of an `mAh` over 3.6 (130.2).
+        ("C", "uAh") => return Some(Scale { times: 1.0, over: 0.0036 }),
+        ("C", "mAh") => return Some(Scale { times: 1.0, over: 3.6 }),
+        ("C", "Ah") => return Some(Scale { times: 1.0, over: 3600.0 }),
+        ("uAh", "C") => return Some(Scale { times: 0.0036, over: 1.0 }),
+        ("mAh", "C") => return Some(Scale { times: 3.6, over: 1.0 }),
+        ("Ah", "C") => return Some(Scale { times: 3600.0, over: 1.0 }),
         _ => {}
     }
     let ((_, from_kind, from_size), (_, to_kind, to_size)) = (find(from)?, find(to)?);
@@ -171,6 +180,11 @@ pub const MADE: &[(&str, &str, &str, &str)] = &[
     ("/", "charge", "current", "time"),
     ("/", "energy", "voltage", "charge"),
     ("/", "energy", "charge", "voltage"),
+    ("*", "charge in coulombs", "voltage", "energy"),
+    ("*", "voltage", "charge in coulombs", "energy"),
+    ("/", "charge in coulombs", "time", "current"),
+    ("/", "charge in coulombs", "current", "time"),
+    ("/", "energy", "charge in coulombs", "voltage"),
     ("/", "", "time", "frequency"),
     ("/", "", "frequency", "time"),
 ];
@@ -186,6 +200,7 @@ pub const PLAIN: &[(&str, &str)] = &[
     ("power", "W"),
     ("energy", "J"),
     ("charge", "C"),
+    ("charge in coulombs", "C"),
 ];
 
 /// What an answer made by `*` or `/` is.
@@ -253,12 +268,14 @@ mod tests {
 
     #[test]
     fn charge_is_counted_in_microcoulombs() {
-        // 130.2: every unit of charge is a whole number of the finest.
+        // 130.2: a battery's units, a thousand apart.
         assert_eq!(convert("Ah", "mAh").map(|scale| scale.apply(2.0)), Some(2000.0));
-        assert_eq!(convert("mAh", "C").map(|scale| scale.apply(1.0)), Some(3.6));
+        assert_eq!(convert("mAh", "C").map(|scale| scale.apply(2000.0)), Some(7200.0));
+        assert!(common("C", "mAh").is_none());
         assert_eq!(common("Ah", "uAh").map(|(unit, _, _)| unit), Some("uAh"));
         assert_eq!(made("/", Some("mAh"), "mA"), Some(Made::Unit("s")));
         assert_eq!(made("*", Some("mA"), "h"), Some(Made::Unit("C")));
+        assert_eq!(made("/", Some("C"), "s"), Some(Made::Unit("A")));
         assert_eq!(made("*", Some("Ah"), "V"), Some(Made::Unit("J")));
         assert_eq!(made("/", Some("Wh"), "mAh"), Some(Made::Unit("V")));
         assert_eq!(made("*", Some("mAh"), "mAh"), None);

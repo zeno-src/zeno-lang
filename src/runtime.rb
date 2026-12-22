@@ -558,7 +558,8 @@ module Z
       "mohm" => ["resistance", 1e-3], "ohm" => ["resistance", 1.0], "kohm" => ["resistance", 1e3], "Mohm" => ["resistance", 1e6],
       "mW" => ["power", 1.0], "W" => ["power", 1e3], "kW" => ["power", 1e6],
       "J" => ["energy", 1.0], "Wh" => ["energy", 3600.0], "kWh" => ["energy", 3600e3],
-      "uAh" => ["charge", 3600], "mAh" => ["charge", 3.6e6], "Ah" => ["charge", 3.6e9], "C" => ["charge", 1e6],
+      "uAh" => ["charge", 1.0], "mAh" => ["charge", 1e3], "Ah" => ["charge", 1e6],
+      "C" => ["charge in coulombs", 1.0],
       "degC" => ["temperature in Celsius", 1.0], "K" => ["temperature in kelvin", 1.0],
       "mm" => ["length", 1.0], "cm" => ["length", 10.0], "m" => ["length", 1e3], "km" => ["length", 1e6],
       "mg" => ["mass", 1.0], "g" => ["mass", 1e3], "kg" => ["mass", 1e6],
@@ -573,6 +574,12 @@ module Z
     def convert(from, to)
       return [Math::PI / 180, 1.0] if from == "deg" && to == "rad"
       return [180 / Math::PI, 1.0] if from == "rad" && to == "deg"
+      return [1.0, 0.0036] if from == "C" && to == "uAh"
+      return [1.0, 3.6] if from == "C" && to == "mAh"
+      return [1.0, 3600.0] if from == "C" && to == "Ah"
+      return [0.0036, 1.0] if from == "uAh" && to == "C"
+      return [3.6, 1.0] if from == "mAh" && to == "C"
+      return [3600.0, 1.0] if from == "Ah" && to == "C"
       return nil unless unit?(from) && unit?(to)
       from_kind, from_size = UNITS[from]
       to_kind, to_size = UNITS[to]
@@ -608,10 +615,13 @@ module Z
       ["*", "charge", "voltage"] => "energy", ["*", "voltage", "charge"] => "energy",
       ["/", "charge", "time"] => "current", ["/", "charge", "current"] => "time",
       ["/", "energy", "voltage"] => "charge", ["/", "energy", "charge"] => "voltage",
+      ["*", "charge in coulombs", "voltage"] => "energy", ["*", "voltage", "charge in coulombs"] => "energy",
+      ["/", "charge in coulombs", "time"] => "current", ["/", "charge in coulombs", "current"] => "time",
+      ["/", "energy", "charge in coulombs"] => "voltage",
       ["/", "", "time"] => "frequency", ["/", "", "frequency"] => "time",
     }.freeze
 
-    PLAIN = { "time" => "s", "frequency" => "Hz", "voltage" => "V", "current" => "A", "resistance" => "ohm", "power" => "W", "energy" => "J", "charge" => "C" }.freeze
+    PLAIN = { "time" => "s", "frequency" => "Hz", "voltage" => "V", "current" => "A", "resistance" => "ohm", "power" => "W", "energy" => "J", "charge" => "C", "charge in coulombs" => "C" }.freeze
 
     # `a op b` for two quantities, or a number over a quantity.
     def made(op, a, b, line)

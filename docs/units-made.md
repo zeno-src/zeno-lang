@@ -95,7 +95,10 @@ print((1.5 A * 20 min).mAh) # 500 mAh
 print((pack * 3.7 V).Wh)   # 7.4 Wh
 ```
 
-A made charge is in `C`. Charge over charge is a plain number, as for
-any two quantities of one kind, so `pack / used` is how many times
-over the pack covers what was used. [`examples/battery.zeno`](../examples/battery.zeno)
+A made charge is in `C`, the coulomb, as a made energy is in `J`. The
+coulomb is kept apart from the others, as `rad` is from `deg`: an `mAh`
+is 3.6 coulombs, which is not a whole number, so `1 C + 1 mAh` is
+refused and `.mAh` or `.C` changes one into the other. Charge over
+charge of one unit is a plain number, so `pack / used.mAh` is how many
+times over the pack covers what was used. [`examples/battery.zeno`](../examples/battery.zeno)
 works out how long a pack lasts at each draw.

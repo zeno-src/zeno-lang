@@ -743,7 +743,8 @@ object Z {
         units("resistance", "mohm", 1e-3, "ohm", 1, "kohm", 1e3, "Mohm", 1e6)
         units("power", "mW", 1, "W", 1e3, "kW", 1e6)
         units("energy", "J", 1, "Wh", 3600, "kWh", 3600e3)
-        units("charge", "uAh", 3600, "mAh", 3.6e6, "Ah", 3.6e9, "C", 1e6)
+        units("charge", "uAh", 1, "mAh", 1e3, "Ah", 1e6)
+        units("charge in coulombs", "C", 1)
         units("temperature in Celsius", "degC", 1)
         units("temperature in kelvin", "K", 1)
         units("length", "mm", 1, "cm", 10, "m", 1e3, "km", 1e6)
@@ -757,6 +758,12 @@ object Z {
     fun convert(from: String, to: String): DoubleArray? {
         if (from == "deg" && to == "rad") return doubleArrayOf(Math.PI / 180, 1.0)
         if (from == "rad" && to == "deg") return doubleArrayOf(180 / Math.PI, 1.0)
+        if (from == "C" && to == "uAh") return doubleArrayOf(1.0, 0.0036)
+        if (from == "C" && to == "mAh") return doubleArrayOf(1.0, 3.6)
+        if (from == "C" && to == "Ah") return doubleArrayOf(1.0, 3600.0)
+        if (from == "uAh" && to == "C") return doubleArrayOf(0.0036, 1.0)
+        if (from == "mAh" && to == "C") return doubleArrayOf(3.6, 1.0)
+        if (from == "Ah" && to == "C") return doubleArrayOf(3600.0, 1.0)
         val f = UNITS[from]
         val t = UNITS[to]
         if (f == null || t == null || f.kind != t.kind) return null
@@ -792,10 +799,13 @@ object Z {
         "* charge voltage" to "energy", "* voltage charge" to "energy",
         "/ charge time" to "current", "/ charge current" to "time",
         "/ energy voltage" to "charge", "/ energy charge" to "voltage",
+        "* charge in coulombs voltage" to "energy", "* voltage charge in coulombs" to "energy",
+        "/ charge in coulombs time" to "current", "/ charge in coulombs current" to "time",
+        "/ energy charge in coulombs" to "voltage",
         "/  time" to "frequency", "/  frequency" to "time",
     )
 
-    val PLAIN = mapOf("time" to "s", "frequency" to "Hz", "voltage" to "V", "current" to "A", "resistance" to "ohm", "power" to "W", "energy" to "J", "charge" to "C")
+    val PLAIN = mapOf("time" to "s", "frequency" to "Hz", "voltage" to "V", "current" to "A", "resistance" to "ohm", "power" to "W", "energy" to "J", "charge" to "C", "charge in coulombs" to "C")
 
     // `a op b` for two quantities, or a number over a quantity.
     fun made(op: String, a: Any?, b: ZQuantity, line: Int): Any? {

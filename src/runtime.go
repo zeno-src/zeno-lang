@@ -862,7 +862,8 @@ var zUnits = map[string]zUnit{
 	"mohm": {"resistance", 1e-3}, "ohm": {"resistance", 1}, "kohm": {"resistance", 1e3}, "Mohm": {"resistance", 1e6},
 	"mW": {"power", 1}, "W": {"power", 1e3}, "kW": {"power", 1e6},
 	"J": {"energy", 1}, "Wh": {"energy", 3600}, "kWh": {"energy", 3600e3},
-	"uAh": {"charge", 3600}, "mAh": {"charge", 3.6e6}, "Ah": {"charge", 3.6e9}, "C": {"charge", 1e6},
+	"uAh": {"charge", 1}, "mAh": {"charge", 1e3}, "Ah": {"charge", 1e6},
+	"C": {"charge in coulombs", 1},
 	"degC": {"temperature in Celsius", 1}, "K": {"temperature in kelvin", 1},
 	"mm": {"length", 1}, "cm": {"length", 10}, "m": {"length", 1e3}, "km": {"length", 1e6},
 	"mg": {"mass", 1}, "g": {"mass", 1e3}, "kg": {"mass", 1e6},
@@ -877,6 +878,24 @@ func zConvert(from, to string) (zScale, bool) {
 	}
 	if from == "rad" && to == "deg" {
 		return zScale{180 / math.Pi, 1}, true
+	}
+	if from == "C" && to == "uAh" {
+		return zScale{1.0, 0.0036}, true
+	}
+	if from == "C" && to == "mAh" {
+		return zScale{1.0, 3.6}, true
+	}
+	if from == "C" && to == "Ah" {
+		return zScale{1.0, 3600.0}, true
+	}
+	if from == "uAh" && to == "C" {
+		return zScale{0.0036, 1.0}, true
+	}
+	if from == "mAh" && to == "C" {
+		return zScale{3.6, 1.0}, true
+	}
+	if from == "Ah" && to == "C" {
+		return zScale{3600.0, 1.0}, true
 	}
 	f, ok1 := zUnits[from]
 	t, ok2 := zUnits[to]
@@ -923,10 +942,13 @@ var zMade = map[string]string{
 	"* charge voltage": "energy", "* voltage charge": "energy",
 	"/ charge time": "current", "/ charge current": "time",
 	"/ energy voltage": "charge", "/ energy charge": "voltage",
+	"* charge in coulombs voltage": "energy", "* voltage charge in coulombs": "energy",
+	"/ charge in coulombs time": "current", "/ charge in coulombs current": "time",
+	"/ energy charge in coulombs": "voltage",
 	"/  time": "frequency", "/  frequency": "time",
 }
 
-var zPlain = map[string]string{"time": "s", "frequency": "Hz", "voltage": "V", "current": "A", "resistance": "ohm", "power": "W", "energy": "J", "charge": "C"}
+var zPlain = map[string]string{"time": "s", "frequency": "Hz", "voltage": "V", "current": "A", "resistance": "ohm", "power": "W", "energy": "J", "charge": "C", "charge in coulombs": "C"}
 
 // `a op b` for two quantities, or a number over a quantity.
 func zMadeOf(op string, a ZV, b *ZQuantity, line int) ZV {
