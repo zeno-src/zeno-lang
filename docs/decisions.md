@@ -31650,3 +31650,41 @@ Zeno what it prints in Java, and all 59 programs of `tools/convert` do
 as before. The converter's tests hold the rule and each refusal, and
 check the Zeno written with Zeno's checker. The written Zeno does the
 same in `zeno run`, the VM, a C build and LLVM.
+
+## 128. `float.max`, `float.min`, `f32.max` and `f32.min`
+
+Part BE, planned in `plan-float-limits.md` (2026-12-22), version 0.67.0.
+Every whole type has had `.max` and `.min` since 42.7, and 42.10 left
+the floats' for later. A search for the smallest reading starts at
+`float.max` in most languages; in Zeno it started at 1.7976931348623157e308
+written by hand.
+
+One sentence: **`float.max` is the largest finite float, and `.min` the
+same below 0, as for a whole type.**
+
+### 128.1 Which numbers
+
+| | `float.min` is | Verdict |
+|---|---|---|
+| A | The most negative finite float, `-float.max` | **Chosen.** What `int.min` and `i8.min` are, and Rust's `f64::MIN` |
+| B | The smallest normal number above 0 | C's `DBL_MIN` and Python's `sys.float_info.min`, which a reader of `float.min` beside `int.min` would not expect |
+
+`f32.max` is 3.4028235e38 and `f32.min` its negative. The checker writes
+each as the number, as it writes `u8.max`: `float.max` is the float
+written out, and `f32.max` is `f32(3.4028234663852886e38)`, the f32
+exactly. No engine, target or runtime learns anything.
+
+### 128.2 Not now
+
+An infinity, a NaN, the smallest number above 0, and the difference
+between 1 and the next float: each has a use, none was asked for, and
+`math` can make the first two where a program needs them.
+
+### 128.3 How it was tried
+
+`tools/targets/edge-float-limits.zeno` (each of the four printed, used
+as the start of a search for the smallest and largest reading, compared,
+widened from f32 to float and divided) in every engine and build, in 14
+target languages with WebAssembly, and on QEMU's two boards; a C test
+holds it to the interpreter, with no collector too. `tools/same.py`
+against 0.66.0: only the new program differs.

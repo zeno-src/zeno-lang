@@ -131,7 +131,9 @@ Type & Bits & Holds \\
 Each type, and \verb|int|, knows its ends: \verb|u8.max| is 255,
 \verb|i16.min| is $-32\,768$, and \verb|int.max| is
 9\,223\,372\,036\,854\,775\,807. Each is a number of its type, so
-\verb|let top: u8 = u8.max| needs nothing more.
+\verb|let top: u8 = u8.max| needs nothing more. \verb|float.max| and
+\verb|f32.max| are the largest finite numbers of the two, and their
+\verb|.min| the same below 0. (Decisions 42.7, 128.)
 
 They are for where the size is real: a byte in a frame, a field of an
 object on a board with 2\,KB of memory, a register. With the size in
