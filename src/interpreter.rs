@@ -931,7 +931,11 @@ impl Interpreter {
                 for arm in arms {
                     // The pattern's variables live in the arm's own scope.
                     let scope = Scope::child(env);
-                    if self.matches(&arm.pattern, &value, &scope, span)? {
+                    // A test after the pattern is worked out only when the
+                    // pattern fits, with the names it gave (122).
+                    if self.matches(&arm.pattern, &value, &scope, span)?
+                        && arm.guard.as_ref().map_or(Ok(true), |guard| self.condition(guard, &scope))?
+                    {
                         return self.run_statements(&arm.body, &scope);
                     }
                 }
@@ -1238,7 +1242,9 @@ impl Interpreter {
                 let value = self.eval(subject, env)?;
                 for arm in arms {
                     let scope = Scope::child(env);
-                    if self.matches(&arm.pattern, &value, &scope, expr.span)? {
+                    if self.matches(&arm.pattern, &value, &scope, expr.span)?
+                        && arm.guard.as_ref().map_or(Ok(true), |guard| self.condition(guard, &scope))?
+                    {
                         return self.eval(&arm.value, &scope);
                     }
                 }

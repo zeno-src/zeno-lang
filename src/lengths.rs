@@ -209,6 +209,7 @@ impl Reader<'_> {
             StmtKind::Match { subject, arms } => {
                 self.kept(subject, "matches");
                 for arm in arms {
+                    arm.guard.iter().for_each(|guard| self.expr(guard));
                     self.block(&arm.body);
                 }
             }
@@ -336,6 +337,7 @@ impl Reader<'_> {
                     false => self.look(subject),
                 }
                 for arm in arms {
+                    arm.guard.iter().for_each(|guard| self.expr(guard));
                     match self.is_param(&arm.value) {
                         true => self.report(
                             format!("it writes `{}` as a value chosen by `match`, which may keep it", self.param),

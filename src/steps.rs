@@ -642,7 +642,7 @@ impl Steps {
                         body.push(Stmt { kind: StmtKind::Expr(name(&format!("{BINDS}{binding}"), span)), span });
                     }
                     body.extend(self.branch(&arm.body, after, span)?);
-                    made.push(Arm { pattern: arm.pattern.clone(), body });
+                    made.push(Arm { pattern: arm.pattern.clone(), guard: arm.guard.clone(), body });
                 }
                 out.push(Stmt { kind: StmtKind::Match { subject: subject.clone(), arms: made }, span });
             }
@@ -753,7 +753,7 @@ impl Steps {
             }
             StmtKind::Match { subject, arms } => StmtKind::Match {
                 subject,
-                arms: arms.into_iter().map(|arm| Arm { pattern: arm.pattern, body: block(self, arm.body, loops) }).collect(),
+                arms: arms.into_iter().map(|arm| Arm { pattern: arm.pattern, guard: arm.guard, body: block(self, arm.body, loops) }).collect(),
             },
             StmtKind::Try { body, handlers } => StmtKind::Try {
                 body: block(self, body, loops),
@@ -789,6 +789,27 @@ fn keep(statements: &mut Block, kept: &HashSet<String>, optional: &HashSet<Strin
         let StmtKind::Match { arms, .. } = &mut statement.kind else { continue };
         for arm in arms.iter_mut() {
             keep(&mut arm.body, kept, optional);
+            // A test after the pattern (122) runs before the case sets the
+            // fields of the names it binds: it reads the names the
+            // pattern gave.
+            if let Some(guard) = &mut arm.guard {
+                let mut bound = Vec::new();
+                binds(&arm.pattern, &mut bound);
+                bound.retain(|binding| kept.contains(binding));
+                if !bound.is_empty() {
+                    let mut block = vec![Stmt { kind: StmtKind::Expr(guard.clone()), span }];
+                    crate::ast::visit_with_patterns(&mut block, &mut |node| {
+                        if let crate::ast::Node::Expr(Expr { kind: ExprKind::Name(name), .. }) = node {
+                            if bound.contains(name) {
+                                *name = format!("{GIVEN}{name}");
+                            }
+                        }
+                    });
+                    if let Some(Stmt { kind: StmtKind::Expr(given), .. }) = block.pop() {
+                        *guard = given;
+                    }
+                }
+            }
         }
         for arm in arms {
             arm.body = std::mem::take(&mut arm.body)
@@ -887,6 +908,9 @@ fn before_wait(statement: &Stmt, parts: &mut Block, bound: &mut Vec<String>) {
             parts.push(Stmt { kind: StmtKind::Expr(subject.clone()), span });
             for arm in arms {
                 binds(&arm.pattern, bound);
+                if let Some(guard) = &arm.guard {
+                    parts.push(Stmt { kind: StmtKind::Expr(guard.clone()), span });
+                }
                 branch(&arm.body, parts, bound);
             }
         }

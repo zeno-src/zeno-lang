@@ -1659,6 +1659,9 @@ impl<'a> Renamer<'a> {
                 for arm in arms {
                     self.scopes.push(HashSet::new());
                     self.pattern(&mut arm.pattern, span);
+                    if let Some(guard) = &mut arm.guard {
+                        self.expr(guard);
+                    }
                     self.block(&mut arm.body);
                     self.scopes.pop();
                 }
@@ -1998,6 +2001,9 @@ impl<'a> Renamer<'a> {
                 for arm in arms {
                     self.scopes.push(HashSet::new());
                     self.pattern(&mut arm.pattern, span);
+                    if let Some(guard) = &mut arm.guard {
+                        self.expr(guard);
+                    }
                     self.expr(&mut arm.value);
                     self.scopes.pop();
                 }

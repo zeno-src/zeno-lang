@@ -1,0 +1,168 @@
+# A test after a pattern (decision 122): `case pattern if test`.
+
+const ACK = 6
+const LIMIT = 40
+
+enum Frame {
+    Data(address: int, payload: list[u8])
+    Error(code: int)
+    Idle
+}
+
+enum Level {
+    Low = 1
+    High = 2
+}
+
+class Reading {
+    volts: float
+    name: str
+}
+
+function big(x: float) -> bool {
+    return x > 10.0
+}
+
+# A statement, with a test that calls a function and one that reads
+# what is around the `match`.
+function describe(frame: Frame, mine: int) -> str {
+    match frame {
+        case Data(address, payload) if address == mine and len(payload) > 2 {
+            return f"mine, {len(payload)} bytes"
+        }
+        case Data(address, _) if address == mine {
+            return "mine, short"
+        }
+        case Data(address, payload) {
+            return f"for {address}"
+        }
+        case Error(code) if code >= LIMIT {
+            return "fatal"
+        }
+        case Error(_) {
+            return "error"
+        }
+        case Idle {
+            return "idle"
+        }
+    }
+}
+
+# A value, on a number: a `const`, a range and several patterns, each
+# with a test, and a name with a test.
+function byte(b: int, exact: bool) -> str {
+    return match b {
+        case ACK if exact { "ack!" }
+        case ACK { "ack" }
+        case 0x30 to 0x39 if exact { "digit!" }
+        case 1, 2, 3 if not exact { "low" }
+        case n if n % 2 == 0 { f"even {n}" }
+        case _ if exact { "odd!" }
+        case _ { "odd" }
+    }
+}
+
+# `none` with a test does not tell the cases below that the value is
+# there.
+function maybe(n: int or none, loud: bool) -> str {
+    return match n {
+        case none if loud { "NOTHING" }
+        case none { "nothing" }
+        case x if x > 100 { "a lot" }
+        case x { f"{x}" }
+    }
+}
+
+# A text named by the pattern and read by the test.
+function greet(r: Reading) -> str {
+    return match r.name {
+        case "" { "nobody" }
+        case name if name.upper() == "ADA" { f"hello {name}, {r.volts} V" }
+        case name if big(r.volts) { f"{name} is high" }
+        case name { name }
+    }
+}
+
+# A test inside a loop: `continue` and `break` in a case.
+function first_even(xs: list[int]) -> int {
+    var found = -1
+    for x in xs {
+        match x {
+            case n if n < 0 {
+                continue
+            }
+            case n if n % 2 == 0 {
+                found = n
+                break
+            }
+            case _ { }
+        }
+    }
+    return found
+}
+
+# An enum with numbers, every case written, and one with a test.
+function level(l: Level, warm: bool) -> str {
+    return match l {
+        case Low if warm { "low and warm" }
+        case Low { "low" }
+        case High { "high" }
+    }
+}
+
+# A `bool`: `true` with a test, then both.
+function switch(on: bool, armed: bool) -> str {
+    return match on {
+        case true if armed { "fire" }
+        case true { "on" }
+        case false { "off" }
+    }
+}
+
+# Tests that are false, one after another, until one is true: each is
+# worked out only when its pattern fits.
+var tried = 0
+
+function count(ok: bool) -> bool {
+    tried += 1
+    return ok
+}
+
+function counted(n: int) -> str {
+    return match n {
+        case 1 if count(false) { "one" }
+        case 2 if count(false) { "two a" }
+        case 2 if count(true) { "two b" }
+        case _ { "other" }
+    }
+}
+
+print(describe(Data(7, [1, 2, 3]), 7))
+print(describe(Data(7, [1]), 7))
+print(describe(Data(9, [1]), 7))
+print(describe(Error(41), 7))
+print(describe(Error(3), 7))
+print(describe(Idle, 7))
+for b in [6, 0x35, 2, 8, 9] {
+    print(f"{byte(b, true)} {byte(b, false)}")
+}
+print(maybe(none, true))
+print(maybe(none, false))
+print(maybe(500, true))
+print(maybe(5, true))
+print(greet(Reading(volts=3.3, name="ada")))
+print(greet(Reading(volts=12.0, name="bob")))
+print(greet(Reading(volts=1.0, name="cy")))
+print(greet(Reading(volts=1.0, name="")))
+print(first_even([-4, 3, 7, 8, 10]))
+print(first_even([1, 3]))
+print(level(Low, true))
+print(level(Low, false))
+print(level(High, true))
+print(switch(true, true))
+print(switch(true, false))
+print(switch(false, true))
+print(counted(1))
+print(counted(2))
+print(counted(3))
+print(tried)

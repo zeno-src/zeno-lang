@@ -6251,7 +6251,18 @@ impl Emitter<'_> {
         let subject = self.expr(subject)?;
         let release = self.text_end(begin);
         let subject = self.temp(subject, span)?;
+        // A case with a test after its pattern (122) ends the chain of
+        // `else if`s: the cases after it are in `if (!taken)`, which the
+        // case sets when its test is true. A `match` with no such case
+        // is written as it always was.
+        let taken = arms.iter().any(|arm| arm.guard.is_some()).then(|| self.new_temp());
+        if let Some(taken) = &taken {
+            self.line(format!("bool {taken} = false;"));
+        }
         let mut chosen = arms.is_empty();
+        // Where the chain is: how many cases it has, and how many
+        // `if (!taken)` are open around it.
+        let (mut at, mut opened) = (0, 0);
         for (index, arm) in arms.iter().enumerate() {
             let mut tests = Vec::new();
             let mut names = Vec::new();
@@ -6260,20 +6271,21 @@ impl Emitter<'_> {
             // covered. So if the last `case` only asks "is it this case?",
             // the answer is already yes, and it can be a plain `else`.
             let last = index + 1 == arms.len();
-            if last && matches!(subject.kind, Kind::Enum(..)) && tests.len() == 1 {
+            if last && matches!(subject.kind, Kind::Enum(..)) && tests.len() == 1 && arm.guard.is_none() {
                 tests.clear();
             }
             // So it is when `true` and `false` both have a case (111).
-            if last && subject.kind == Kind::Bool && crate::ast::every_bool(arms) {
+            if last && subject.kind == Kind::Bool && crate::ast::every_bool(arms) && arm.guard.is_none() {
                 tests.clear();
             }
             let test = tests.join(" && ");
-            self.line(match (index, tests.is_empty()) {
+            self.line(match (at, tests.is_empty()) {
                 (0, true) => "if (true) {".to_string(),
                 (0, false) => format!("if ({test}) {{"),
                 (_, true) => "} else {".to_string(),
                 (_, false) => format!("}} else if ({test}) {{"),
             });
+            at += 1;
             self.scopes.push(HashMap::new());
             self.indent += 1;
             for (name, code, kind) in names {
@@ -6288,17 +6300,59 @@ impl Emitter<'_> {
                     self.line(format!("{c_type}{c_name} = {code};"));
                 }
             }
-            if let Some(release) = &release {
-                self.line(release.clone());
-            }
-            let result = arm.body.iter().try_for_each(|statement| self.stmt(statement));
-            if result.is_ok() {
-                self.end_of_block(&arm.body);
-            }
+            let result = match (&arm.guard, &taken) {
+                // The body in a block of its own, inside the test: what the
+                // pattern named is given back after it, whether the test
+                // was true or not.
+                (Some(guard), Some(taken)) => (|| -> Result<(), Error> {
+                    let test = self.condition(guard)?;
+                    self.line(format!("if ({}) {{", bare(&test.code)));
+                    self.indent += 1;
+                    self.line(format!("{taken} = true;"));
+                    if let Some(release) = &release {
+                        self.line(release.clone());
+                    }
+                    self.scopes.push(HashMap::new());
+                    let body = arm.body.iter().try_for_each(|statement| self.stmt(statement));
+                    if body.is_ok() {
+                        self.end_of_block(&arm.body);
+                    }
+                    self.scopes.pop();
+                    body?;
+                    self.indent -= 1;
+                    self.line("}");
+                    self.free_owned(self.scopes.len() - 1);
+                    Ok(())
+                })(),
+                // A case with no test, in a `match` that has one: taken
+                // as soon as its pattern fits, so that no `if (!taken)`
+                // after it runs.
+                _ => {
+                    if let Some(taken) = &taken {
+                        self.line(format!("{taken} = true;"));
+                    }
+                    if let Some(release) = &release {
+                        self.line(release.clone());
+                    }
+                    let result = arm.body.iter().try_for_each(|statement| self.stmt(statement));
+                    if result.is_ok() {
+                        self.end_of_block(&arm.body);
+                    }
+                    result
+                }
+            };
             self.indent -= 1;
             self.scopes.pop();
             result?;
-            if tests.is_empty() {
+            if arm.guard.is_some() {
+                if !last || release.is_some() {
+                    self.line("}");
+                    self.line(format!("if (!{}) {{", taken.as_deref().unwrap_or("true")));
+                    self.indent += 1;
+                    opened += 1;
+                    at = 0;
+                }
+            } else if tests.is_empty() {
                 chosen = true;
                 break; // nothing after a pattern that takes everything can run
             }
@@ -6306,15 +6360,23 @@ impl Emitter<'_> {
         match release {
             // No case was chosen: the text is given back all the same.
             Some(release) if !chosen => {
-                self.line("} else {");
-                self.indent += 1;
-                self.line(release);
-                self.indent -= 1;
-                self.line("}");
+                if at > 0 {
+                    self.line("} else {");
+                    self.indent += 1;
+                    self.line(release);
+                    self.indent -= 1;
+                    self.line("}");
+                } else {
+                    self.line(release);
+                }
             }
             Some(release) if arms.is_empty() => self.line(release),
-            _ if !arms.is_empty() => self.line("}"),
+            _ if at > 0 => self.line("}"),
             _ => {}
+        }
+        for _ in 0..opened {
+            self.indent -= 1;
+            self.line("}");
         }
         Ok(())
     }
@@ -8405,6 +8467,13 @@ impl Emitter<'_> {
         self.line(format!("{}{result};", c_type(&kind, span)?));
         let every_bool = subject.kind == Kind::Bool && crate::ast::every_bool_value(arms);
         let (mut made, mut fixed, mut any) = (true, true, false);
+        // A case with a test after its pattern ends the chain, as in the
+        // statement (122).
+        let taken = arms.iter().any(|arm| arm.guard.is_some()).then(|| self.new_temp());
+        if let Some(taken) = &taken {
+            self.line(format!("bool {taken} = false;"));
+        }
+        let (mut at, mut opened) = (0, 0);
         for (index, arm) in arms.iter().enumerate() {
             let mut tests = Vec::new();
             let mut names = Vec::new();
@@ -8412,11 +8481,11 @@ impl Emitter<'_> {
             // The checker has made sure every value has a case: the last
             // one needs no test (as in the statement).
             let last = index + 1 == arms.len();
-            if last && ((matches!(subject.kind, Kind::Enum(..)) && tests.len() == 1) || every_bool) {
+            if last && ((matches!(subject.kind, Kind::Enum(..)) && tests.len() == 1) || every_bool) && arm.guard.is_none() {
                 tests.clear();
             }
             let test = tests.join(" && ");
-            self.line(match (index, tests.is_empty()) {
+            self.line(match (at, tests.is_empty()) {
                 (0, true) => "if (true) {".to_string(),
                 (0, false) => format!("if ({test}) {{"),
                 (_, true) => "} else {".to_string(),
@@ -8424,11 +8493,22 @@ impl Emitter<'_> {
             });
             self.scopes.push(HashMap::new());
             self.indent += 1;
+            at += 1;
             let given = (|| -> Result<(), Error> {
                 for (name, code, kind) in names {
                     let c_type = c_type(&kind, span)?;
                     let c_name = self.declare(&name, kind);
                     self.line(format!("{c_type}{c_name} = {code};"));
+                }
+                match (&arm.guard, &taken) {
+                    (Some(guard), Some(taken)) => {
+                        let test = self.condition(guard)?;
+                        self.line(format!("if ({}) {{", bare(&test.code)));
+                        self.indent += 1;
+                        self.line(format!("{taken} = true;"));
+                    }
+                    (None, Some(taken)) => self.line(format!("{taken} = true;")),
+                    _ => {}
                 }
                 let value = self.value(&arm.value)?;
                 let mut value = self.coerce(value, &kind, span)?;
@@ -8447,16 +8527,34 @@ impl Emitter<'_> {
                     fixed &= value.fixed;
                     any = true;
                 }
+                if arm.guard.is_some() {
+                    self.indent -= 1;
+                    self.line("}");
+                }
                 Ok(())
             })();
             self.indent -= 1;
             self.scopes.pop();
             given?;
-            if tests.is_empty() {
+            if arm.guard.is_some() {
+                if !last {
+                    self.line("}");
+                    self.line(format!("if (!{}) {{", taken.as_deref().unwrap_or("true")));
+                    self.indent += 1;
+                    opened += 1;
+                    at = 0;
+                }
+            } else if tests.is_empty() {
                 break;
             }
         }
-        self.line("}");
+        if at > 0 {
+            self.line("}");
+        }
+        for _ in 0..opened {
+            self.indent -= 1;
+            self.line("}");
+        }
         let mut val = Val::plain(result, kind);
         val.pre_fails = true;
         val.pre_calls = true;
@@ -11535,6 +11633,7 @@ pub fn names_in_functions(statement: &Stmt, inside: bool, names: &mut HashSet<St
             for arm in arms {
                 // `case ACK`, `case 0 to HIGH`: names read (117).
                 crate::ast::pattern_values(&arm.pattern).into_iter().for_each(|value| names_in_expr(value, inside, names));
+                arm.guard.iter().for_each(|guard| names_in_expr(guard, inside, names));
                 block(&arm.body, inside, names);
             }
         }
@@ -11808,6 +11907,7 @@ fn declared_in(statements: &[Stmt], names: &mut HashSet<String>) {
                 exprs.push(subject);
                 for arm in arms {
                     pattern(&arm.pattern, names);
+                    exprs.extend(arm.guard.iter());
                     declared_in(&arm.body, names);
                 }
             }
@@ -11847,6 +11947,7 @@ fn declared_in_expr(expr: &Expr, names: &mut HashSet<String>) {
         declared_in_expr(subject, names);
         for arm in arms {
             pattern(&arm.pattern, names);
+            arm.guard.iter().for_each(|guard| declared_in_expr(guard, names));
             declared_in_expr(&arm.value, names);
         }
         return;
@@ -11916,6 +12017,7 @@ fn names_in_expr(expr: &Expr, inside: bool, names: &mut HashSet<String>) {
         names_in_expr(subject, inside, names);
         for arm in arms {
             crate::ast::pattern_values(&arm.pattern).into_iter().for_each(|value| names_in_expr(value, inside, names));
+            arm.guard.iter().for_each(|guard| names_in_expr(guard, inside, names));
             names_in_expr(&arm.value, inside, names);
         }
         return;
@@ -21277,6 +21379,19 @@ if volume is not none {
         for (name, source) in programs_of("case") {
             same_as_interpreter(&format!("case-{name}"), &source);
             no_collector_as_interpreter(&format!("case-{name}"), &source);
+        }
+    }
+
+    #[test]
+    fn a_test_after_a_pattern_does_what_the_interpreter_does() {
+        // Decision 122: every program of tests/guards (a test after each
+        // kind of pattern, in a statement and a value, tests false one
+        // after another, what one owner lends a test, a task function
+        // that waits in a case with a test), in C and LLVM, `--firmware`
+        // and with no collector, which frees all it made.
+        for (name, source) in programs_of("guards") {
+            same_as_interpreter(&format!("guards-{name}"), &source);
+            no_collector_as_interpreter(&format!("guards-{name}"), &source);
         }
     }
 

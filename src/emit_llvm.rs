@@ -5428,7 +5428,10 @@ impl Emitter<'_> {
             // The names the pattern gives are variables of this case.
             self.scopes.push(HashMap::new());
             let result = match self.pattern(&arm.pattern, &subject, &next, span) {
-                Ok(tested) => self.arm(&arm.body, mark.as_deref()).map(|()| tested),
+                Ok(tested) => self
+                    .guard(arm.guard.as_ref(), &next)
+                    .and_then(|()| self.arm(&arm.body, mark.as_deref()))
+                    .map(|()| tested || arm.guard.is_some()),
                 Err(error) => Err(error),
             };
             self.scopes.pop();
@@ -5445,6 +5448,18 @@ impl Emitter<'_> {
             self.text_back(mark);
         }
         self.place(&end);
+        Ok(())
+    }
+
+    /// A test after a pattern (122): once the pattern has fitted, the
+    /// case goes on when the test is true and to `next` when it is not.
+    fn guard(&mut self, guard: Option<&Expr>, next: &str) -> Result<(), Error> {
+        if let Some(guard) = guard {
+            let test = self.condition(guard)?;
+            let taken = format!("taken{}", self.number());
+            self.jump_if(&test, &taken, next);
+            self.place(&taken);
+        }
         Ok(())
     }
 
@@ -7063,7 +7078,8 @@ impl Emitter<'_> {
             let next = format!("value{n}.{}", index + 1);
             self.scopes.push(HashMap::new());
             let given = (|| -> Result<bool, Error> {
-                let tested = self.pattern(&arm.pattern, &subject, &next, span)?;
+                let tested = self.pattern(&arm.pattern, &subject, &next, span)? || arm.guard.is_some();
+                self.guard(arm.guard.as_ref(), &next)?;
                 let val = self.value(&arm.value)?;
                 let mut val = self.coerce(val, &kind, arm.value.span)?;
                 // A text a pattern named is the matched value's own kept

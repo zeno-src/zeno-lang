@@ -1,0 +1,45 @@
+# What a pattern names and a test reads, with one owner: texts, objects
+# and lists, given back whichever case is taken.
+
+owned class Job {
+    name: str
+    tries: int
+}
+
+function pick(jobs: owned list[Job], at: int) -> str {
+    return match jobs[at] {
+        case job if job.tries > 2 { f"{job.name}: give up" }
+        case job if job.name.starts_with("x") { f"{job.name}: skip" }
+        case job { f"{job.name}: run" }
+    }
+}
+
+function say(word: str, loud: bool) -> str {
+    match word.upper() {
+        case w if loud and len(w) > 3 {
+            return w + "!"
+        }
+        case w if w == "NO" {
+            return "no."
+        }
+        case w {
+            return w.lower()
+        }
+    }
+}
+
+var jobs: owned list[Job] = [Job(name="a", tries=3), Job(name="xb", tries=0), Job(name="c", tries=1)]
+for i in range(len(jobs)) {
+    print(pick(jobs, i))
+}
+print(say("hello", true))
+print(say("hello", false))
+print(say("no", true))
+var total = 0
+for word in ["one", "three", "four"] {
+    total += match len(word) {
+        case n if n > 3 { n * 2 }
+        case n { n }
+    }
+}
+print(total)

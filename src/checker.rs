@@ -2785,7 +2785,9 @@ fn call_in(place: &Expr) -> Option<&Expr> {
         }
         ExprKind::Compare { first, rest } => call_in(first).or_else(|| rest.iter().find_map(|(_, operand)| call_in(operand))),
         ExprKind::Choice { test, yes, no } => call_in(test).or_else(|| call_in(yes)).or_else(|| call_in(no)),
-        ExprKind::Match { subject, arms } => call_in(subject).or_else(|| arms.iter().find_map(|arm| call_in(&arm.value))),
+        ExprKind::Match { subject, arms } => {
+            call_in(subject).or_else(|| arms.iter().find_map(|arm| arm.guard.as_ref().and_then(call_in).or_else(|| call_in(&arm.value))))
+        }
         ExprKind::List(items) | ExprKind::Several(items) => items.iter().find_map(call_in),
         ExprKind::FormatStr(parts) => parts.iter().find_map(|part| match part {
             FormatPart::Value { value, .. } => call_in(value),
@@ -2895,7 +2897,10 @@ fn names_in(expr: &Expr, names: &mut Vec<String>) {
         }
         ExprKind::Match { subject, arms } => {
             names_in(subject, names);
-            arms.iter().for_each(|arm| names_in(&arm.value, names));
+            for arm in arms {
+                arm.guard.iter().for_each(|guard| names_in(guard, names));
+                names_in(&arm.value, names);
+            }
         }
         ExprKind::Binary { left, right, .. } => {
             names_in(left, names);
@@ -6787,7 +6792,9 @@ impl Checker {
             }
             ExprKind::Compare { first, rest } => all(&mut std::iter::once(&**first).chain(rest.iter().map(|(_, operand)| operand))),
             ExprKind::Choice { test, yes, no } => all(&mut [&**test, &**yes, &**no].into_iter()),
-            ExprKind::Match { subject, arms } => all(&mut std::iter::once(&**subject).chain(arms.iter().map(|arm| &arm.value))),
+            ExprKind::Match { subject, arms } => {
+                all(&mut std::iter::once(&**subject).chain(arms.iter().flat_map(|arm| arm.guard.iter().chain([&arm.value]))))
+            }
             ExprKind::List(items) => all(&mut items.iter()),
             ExprKind::Dict(pairs) => all(&mut pairs.iter().flat_map(|(key, item)| [key, item])),
             ExprKind::FormatStr(parts) => all(&mut parts.iter().filter_map(|part| match part {
@@ -8565,7 +8572,8 @@ impl Checker {
 
     fn match_statement(&mut self, subject: &Expr, arms: &[Arm], env: &Env, span: Span) -> bool {
         let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
-        self.match_arms(subject, &patterns, env, span, &mut |checker, index, scope| checker.statements(&arms[index].body, scope))
+        let guards: Vec<Option<&Expr>> = arms.iter().map(|arm| arm.guard.as_ref()).collect();
+        self.match_arms(subject, &patterns, &guards, env, span, &mut |checker, index, scope| checker.statements(&arms[index].body, scope))
     }
 
     /// The cases of a `match`, the statement's or a value's (111): each
@@ -8576,6 +8584,7 @@ impl Checker {
         &mut self,
         subject: &Expr,
         patterns: &[&Pattern],
+        guards: &[Option<&Expr>],
         env: &Env,
         span: Span,
         body: &mut dyn FnMut(&mut Self, usize, &Env) -> bool,
@@ -8662,7 +8671,11 @@ impl Checker {
             };
             let against = if named.is_some() { &subject_type } else { &remaining };
             let mistakes = self.errors.len();
+            let guard = guards.get(index).copied().flatten();
             let covers = self.pattern(pattern, against, look, &mut looks, &scope, span);
+            // Whether a test after the pattern is true is known only when
+            // the program runs: the case covers nothing (122).
+            let covers = if guard.is_some() { Covers::Some } else { covers };
             if matches!(covers, Covers::Everything) && taken_by.is_none() && self.errors.len() == mistakes {
                 let name = match pattern {
                     Pattern::Name(name, _) => Some(name.clone()),
@@ -8674,6 +8687,46 @@ impl Checker {
             if let Some(Variable { ty: Ty::Optional(inner), .. }) = named.and_then(|name| scope.get_here(name)) {
                 scope.narrow(named.expect("a name"), *inner);
             }
+            // A test after the pattern only looks (122): when it is
+            // false the next case reads the value, and the names around
+            // the `match`, as they were. While it runs the matched value
+            // is looked at, whether or not the pattern named it.
+            let scope = match guard {
+                Some(guard) => {
+                    let walks = self.owned.walked.len();
+                    for owner in &owners {
+                        self.owned.walked.push((*owner, subject.span.line_in_file(), Looking::Case));
+                    }
+                    let given: HashSet<usize> = self.owned.moved.keys().copied().collect();
+                    let looked_before = self.owned.looking.len();
+                    let ty = self.look(guard, &scope);
+                    if !fits(&ty, &Ty::Bool) {
+                        self.error(
+                            format!("the test after a pattern must be true or false, as an `if`'s is, but this is {ty}"),
+                            guard.span,
+                        );
+                    }
+                    self.owned.looking.truncate(looked_before);
+                    let gave: Vec<usize> = self.owned.moved.keys().filter(|id| !given.contains(id)).copied().collect();
+                    for id in gave {
+                        if let Some((name, _)) = self.owned.moved.remove(&id) {
+                            self.error(
+                                format!(
+                                    "a test after a pattern only looks, and this one gives `{name}` away: when it is false, \
+                                     the next case would find `{name}` gone. Give it away inside the case"
+                                ),
+                                guard.span,
+                            );
+                        }
+                    }
+                    self.owned.walked.truncate(walks);
+                    let (when_true, _) = self.narrowings(guard, &scope);
+                    let inner = Scope::child(&scope);
+                    narrow_all(&inner, &when_true);
+                    inner
+                }
+                None => scope,
+            };
             // While a name looks into the owner's value, the owner must
             // leave that value where it is.
             let walks = self.owned.walked.len();
@@ -8689,7 +8742,7 @@ impl Checker {
             if !exits {
                 after.get_or_insert_with(HashMap::new).extend(moved);
             }
-            match (&remaining, is_none) {
+            match (&remaining, is_none && guard.is_none()) {
                 (Ty::Optional(inner), true) => {
                     remaining = (**inner).clone();
                     none_gone = true;
@@ -11176,6 +11229,7 @@ impl Checker {
         let taken = self.receiving.contains(&place);
         let looked_before = self.owned.looking.len();
         let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
+        let guards: Vec<Option<&Expr>> = arms.iter().map(|arm| arm.guard.as_ref()).collect();
         let mut types = Vec::new();
         let mut looked = Vec::new();
         // The matched value is over before a case runs, as the choice's
@@ -11189,7 +11243,7 @@ impl Checker {
         // value, at any depth.
         let mut subject_looks: Option<Vec<usize>> = None;
         let mut looks_into = false;
-        self.match_arms(subject, &patterns, env, expr.span, &mut |checker, index, scope| {
+        self.match_arms(subject, &patterns, &guards, env, expr.span, &mut |checker, index, scope| {
             let from = looked_before.min(checker.owned.looking.len());
             subject_looks.get_or_insert_with(|| checker.owned.looking[from..].to_vec());
             checker.owned.looking.truncate(looked_before);
@@ -20015,7 +20069,10 @@ impl InPlace<'_> {
             }
             StmtKind::Match { subject, arms } => {
                 let root = format!("{:?}", self.root);
-                self.expr(subject) && arms.iter().all(|arm| !format!("{:?}", arm.pattern).contains(&root) && self.block(&arm.body))
+                self.expr(subject)
+                    && arms.iter().all(|arm| {
+                        !format!("{:?}", arm.pattern).contains(&root) && arm.guard.as_ref().is_none_or(|guard| self.expr(guard)) && self.block(&arm.body)
+                    })
             }
             StmtKind::Break | StmtKind::Continue => true,
             _ => false,
@@ -20098,7 +20155,10 @@ impl InPlace<'_> {
             // A value `match` is read as the statement is (115).
             ExprKind::Match { subject, arms } => {
                 let root = format!("{:?}", self.root);
-                go(subject) && arms.iter().all(|arm| !format!("{:?}", arm.pattern).contains(&root) && go(&arm.value))
+                go(subject)
+                    && arms.iter().all(|arm| {
+                        !format!("{:?}", arm.pattern).contains(&root) && arm.guard.as_ref().is_none_or(|guard| go(guard)) && go(&arm.value)
+                    })
             }
             // A comprehension makes a list, and walks one it cannot change.
             ExprKind::ListComp { element, variable, iterable, condition } => {
@@ -20444,7 +20504,10 @@ impl Reading<'_> {
             }
             StmtKind::Match { subject, arms } => {
                 self.expr(subject);
-                arms.iter().for_each(|arm| self.block(&arm.body));
+                for arm in arms {
+                    arm.guard.iter().for_each(|guard| self.expr(guard));
+                    self.block(&arm.body);
+                }
             }
             StmtKind::Test { body, .. } | StmtKind::AssertRaises { body, .. } | StmtKind::Scoped { body, .. } => self.block(body),
             StmtKind::Break | StmtKind::Continue | StmtKind::Import { .. } => {}
@@ -20563,7 +20626,10 @@ impl Reading<'_> {
             }
             ExprKind::Match { subject, arms } => {
                 go(subject);
-                arms.iter().for_each(|arm| go(&arm.value));
+                for arm in arms {
+                    arm.guard.iter().for_each(|guard| go(guard));
+                    go(&arm.value);
+                }
             }
             // A function written here is a value: who calls it is read.
             ExprKind::Function(_) => {}
@@ -23875,6 +23941,48 @@ try {
         assert_eq!(
             error(&format!("{SHAPE}match Dot {{\n case Circle(r) {{ let s: str = r }}\n case _ {{ }}\n}}")),
             "`s` should be str, but this is float"
+        );
+    }
+
+    #[test]
+    fn tests_after_patterns_are_checked() {
+        // A test after a pattern is a `bool`, and sees the names the
+        // pattern gave (122).
+        assert_eq!(
+            error("match 5 {\n case x if x { }\n case _ { }\n}"),
+            "the test after a pattern must be true or false, as an `if`'s is, but this is int"
+        );
+        ok(&format!("{SHAPE}match Dot {{\n case Circle(r) if r > 1.0 {{ }}\n case _ {{ }}\n}}"));
+        // A case with a test covers nothing: not every value, not an
+        // enum's case, not `true`, and not `none`.
+        assert_eq!(error("let k = true\nmatch 5 {\n case _ if k { }\n}"), "this `match` needs a final `case _` to handle every other value");
+        ok("let k = true\nmatch 5 {\n case _ if k { }\n case _ { }\n}");
+        ok("let k = true\nmatch 5 {\n case n if k { }\n case 3 { }\n case _ { }\n}");
+        assert_eq!(
+            error(&format!("{SHAPE}let k = true\nmatch Dot {{\n case Dot {{ }}\n case Circle(r) {{ }}\n case Rect(w, h) if k {{ }}\n}}")),
+            "this `match` does not handle Rect. Add a `case` for it, or a final `case _`"
+        );
+        assert_eq!(
+            error("let k = true\nlet b = false\nmatch b {\n case true if k { }\n case false { }\n}"),
+            "this `match` does not handle `true`. Add a `case` for it, or a final `case _`"
+        );
+        let find = "function find(id: int) -> int or none {\n if id == 1 { return 7 }\n return none\n}\nlet k = true\n";
+        assert_eq!(
+            error(&format!("{find}match find(1) {{\n case none if k {{ }}\n case n {{ print(n + 1) }}\n}}")),
+            "`+` does not work between int or none and int. Check for `none` first"
+        );
+        // What the test says holds in the case, as an `if`'s does.
+        ok(&format!("{find}let m = find(2)\nmatch 1 {{\n case 1 if m is not none {{ print(m + 1) }}\n case _ {{ }}\n}}"));
+        // A case after one with a test is not a case that can never be taken;
+        // after one with none it still is.
+        assert_eq!(
+            error("let k = true\nmatch 5 {\n case _ if k { }\n case _ { }\n case 3 { }\n}"),
+            "this case can never be taken: the case on line 4 takes every value first"
+        );
+        // The test only looks: it gives nothing away.
+        assert_eq!(
+            error("owned class Buf {\n n: int\n}\nfunction eat(b: take Buf) -> bool {\n return b.n > 1\n}\nfunction f(b: take Buf, k: int) -> int {\n match k {\n case 1 if eat(b) { return 1 }\n case _ { return b.n }\n }\n}"),
+            "a test after a pattern only looks, and this one gives `b` away: when it is false, the next case would find `b` gone. Give it away inside the case"
         );
     }
 

@@ -776,6 +776,11 @@ impl Compiler {
                     self.open();
                     let mut fails = Vec::new();
                     self.pattern(&arm.pattern, Source::Slot(subject), span, &mut fails);
+                    // A test after the pattern fails as the pattern does (122).
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                        fails.push(self.emit(Op::JumpIfFalse(0), guard.span));
+                    }
                     self.statements(&arm.body);
                     self.close(span);
                     ends.push(self.emit(Op::Jump(0), span));
@@ -1385,6 +1390,10 @@ impl Compiler {
                     self.open();
                     let mut fails = Vec::new();
                     self.pattern(&arm.pattern, Source::Slot(subject), span, &mut fails);
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                        fails.push(self.emit(Op::JumpIfFalse(0), guard.span));
+                    }
                     self.expr(&arm.value);
                     self.emit(Op::SetLocal(result), span);
                     self.close(span);
@@ -1608,6 +1617,9 @@ impl Names {
                 self.expr(subject);
                 for arm in arms {
                     self.pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                    }
                     self.block(&arm.body);
                 }
             }
@@ -1677,6 +1689,9 @@ impl Names {
                 self.expr(subject);
                 for arm in arms {
                     self.pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                    }
                     self.expr(&arm.value);
                 }
             }

@@ -1299,7 +1299,7 @@ fn number_functions(decl: &Enum, span: Span) -> Vec<Stmt> {
     let cases = decl.variants.iter().filter_map(|case| case.number.map(|(n, _)| (case.name.as_str(), n)));
     let arms = cases
         .clone()
-        .map(|(case, n)| Arm { pattern: Pattern::Name(case.to_string(), At::default()), body: vec![give(number(n))] })
+        .map(|(case, n)| Arm { pattern: Pattern::Name(case.to_string(), At::default()), guard: None, body: vec![give(number(n))] })
         .collect();
     let match_ = Stmt { kind: StmtKind::Match { subject: expr(ExprKind::Name("value".to_string())), arms }, span };
     let mut tests: Block = cases
@@ -1727,12 +1727,12 @@ pub fn whole_extend<'a>(variable: &str, iterable: &'a Expr, body: &'a [Stmt]) ->
 /// Whether the cases of a `match` name both `true` and `false`, so a
 /// `bool` has a case whichever it is (111).
 pub fn every_bool(arms: &[Arm]) -> bool {
-    every_bool_of(arms.iter().map(|arm| &arm.pattern))
+    every_bool_of(arms.iter().filter(|arm| arm.guard.is_none()).map(|arm| &arm.pattern))
 }
 
 /// The same for a value chosen by `match`.
 pub fn every_bool_value(arms: &[ValueArm]) -> bool {
-    every_bool_of(arms.iter().map(|arm| &arm.pattern))
+    every_bool_of(arms.iter().filter(|arm| arm.guard.is_none()).map(|arm| &arm.pattern))
 }
 
 fn every_bool_of<'a>(patterns: impl Iterator<Item = &'a Pattern>) -> bool {
@@ -1948,7 +1948,10 @@ fn fresh_block(block: &mut Block, visit: &mut dyn FnMut(Node)) {
                 if PATTERNS_TOO.with(|too| too.get()) {
                     arms.iter_mut().for_each(|arm| pattern_exprs(&mut arm.pattern, visit));
                 }
-                arms.iter_mut().for_each(|arm| fresh_block(&mut arm.body, visit));
+                for arm in arms {
+                    arm.guard.iter_mut().for_each(|guard| fresh_expr(guard, visit));
+                    fresh_block(&mut arm.body, visit);
+                }
             }
             StmtKind::Try { body, handlers } => {
                 fresh_block(body, visit);
@@ -2000,7 +2003,10 @@ fn fresh_expr(expr: &mut Expr, visit: &mut dyn FnMut(Node)) {
             if PATTERNS_TOO.with(|too| too.get()) {
                 arms.iter_mut().for_each(|arm| pattern_exprs(&mut arm.pattern, visit));
             }
-            arms.iter_mut().for_each(|arm| fresh_expr(&mut arm.value, visit));
+            for arm in arms {
+                arm.guard.iter_mut().for_each(|guard| fresh_expr(guard, visit));
+                fresh_expr(&mut arm.value, visit);
+            }
         }
         ExprKind::Binary { left, right, .. } => {
             fresh_expr(left, visit);
@@ -2071,6 +2077,9 @@ pub struct Variant {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arm {
     pub pattern: Pattern,
+    /// `case n if n > 5`: a test after the pattern (decision 122). The
+    /// case is taken when the pattern fits and the test is true.
+    pub guard: Option<Expr>,
     pub body: Block,
 }
 
@@ -2078,6 +2087,8 @@ pub struct Arm {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValueArm {
     pub pattern: Pattern,
+    /// A test after the pattern, as in the statement (122).
+    pub guard: Option<Expr>,
     pub value: Expr,
 }
 
@@ -2420,7 +2431,7 @@ fn expr_leaves(e: &Expr, root: &str, built_in: &dyn Fn(&str) -> bool) -> bool {
         ExprKind::Unary { operand, .. } => go(operand),
         ExprKind::Binary { left, right, .. } => go(left) && go(right),
         ExprKind::Choice { test, yes, no } => go(test) && go(yes) && go(no),
-        ExprKind::Match { subject, arms } => go(subject) && arms.iter().all(|arm| go(&arm.value)),
+        ExprKind::Match { subject, arms } => go(subject) && arms.iter().all(|arm| arm.guard.as_ref().is_none_or(|guard| go(guard)) && go(&arm.value)),
         ExprKind::Compare { first, rest } => go(first) && rest.iter().all(|(_, e)| go(e)),
         ExprKind::Field { object, .. } => go(object),
         ExprKind::Index { object, index } => go(object) && go(index),

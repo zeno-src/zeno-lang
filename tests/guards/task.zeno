@@ -1,0 +1,34 @@
+import tasks
+
+enum Step {
+    Go(n: int)
+    Stop
+}
+
+task function worker(steps: int, slow: int) {
+    var total = 0
+    for k in range(steps) {
+        let s: Step = match k {
+            case n if n == steps - 1 { Stop }
+            case _ { Go(k) }
+        }
+        match s {
+            case Go(n) if n >= slow {
+                print("slow", n)
+                wait 2 ms
+                total += n * 10
+            }
+            case Go(n) {
+                total += n
+                wait 1 ms
+            }
+            case Stop {
+                print("stop", total)
+            }
+        }
+    }
+    tasks.stop()
+}
+
+worker(5, 2)
+tasks.run()

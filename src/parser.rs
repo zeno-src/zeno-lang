@@ -715,12 +715,25 @@ impl Parser {
         while !self.check(TokenKind::RBrace) {
             self.expect(TokenKind::Case)?;
             let pattern = self.patterns()?;
+            let guard = self.guard()?;
             let body = self.block()?;
-            arms.push(Arm { pattern, body });
+            arms.push(Arm { pattern, guard, body });
             self.end_of_statement()?;
         }
         self.advance(); // the }
         Ok(StmtKind::Match { subject, arms })
+    }
+
+    /// `if test` after the patterns of a case, if it is written
+    /// (decision 122).
+    fn guard(&mut self) -> Result<Option<Expr>, Error> {
+        if !self.eat(TokenKind::If) {
+            return Ok(None);
+        }
+        if self.check(TokenKind::LBrace) {
+            return self.error("a test after a pattern is written between `if` and the case's `{`, and this one is empty");
+        }
+        Ok(Some(self.expression()?))
     }
 
     /// What comes after `case`: a pattern, or several with `,` between
@@ -1579,8 +1592,9 @@ impl Parser {
         while !self.check(TokenKind::RBrace) {
             self.expect(TokenKind::Case)?;
             let pattern = self.patterns()?;
+            let guard = self.guard()?;
             let value = self.matched()?;
-            arms.push(ValueArm { pattern, value });
+            arms.push(ValueArm { pattern, guard, value });
             self.end_of_statement()?;
         }
         if arms.is_empty() {

@@ -864,6 +864,7 @@ impl Lowerer {
                         t
                     }
                 };
+                let taken = self.taken(arms.iter().any(|arm| arm.guard.is_some()), out);
                 // From the last arm back: each `else` holds the arms after it.
                 let mut otherwise =
                     Block { decls: Vec::new(), stmts: vec![Stmt::NoMatch { value: self.read(subject_var), line: at }] };
@@ -876,15 +877,13 @@ impl Lowerer {
                         for (id, value) in bindings {
                             stmts.push(this.set(id, value));
                         }
-                        let rest = this.statements(&arm.body)?;
-                        stmts.extend(rest);
-                        Ok(())
+                        this.guarded(arm.guard.as_ref(), taken, stmts, |this, stmts| {
+                            let rest = this.statements(&arm.body)?;
+                            stmts.extend(rest);
+                            Ok(())
+                        })
                     })?;
-                    otherwise = match test {
-                        // A pattern that always matches: the arms after it are never reached.
-                        Cond::True => then,
-                        test => Block { decls: Vec::new(), stmts: vec![Stmt::If { condition: test, then, otherwise: Some(otherwise) }] },
-                    };
+                    otherwise = self.case(test, then, otherwise, arm.guard.is_some().then_some(taken).flatten());
                 }
                 out.push(Stmt::Block(otherwise));
             }
@@ -1217,6 +1216,55 @@ impl Lowerer {
 
     /// A `match` pattern, tried on `value`: the test, with the variables
     /// it gives a value to when it matches added to `bindings`.
+    /// A `match` with a test after a pattern (122) keeps, in a variable
+    /// of its own set to `false` before the cases, whether a case has
+    /// been taken.
+    fn taken(&mut self, guarded: bool, out: &mut Vec<Stmt>) -> Option<VarId> {
+        guarded.then(|| {
+            let taken = self.temp(VarKind::Value);
+            out.push(self.set(taken, Expr::Bool(false)));
+            taken
+        })
+    }
+
+    /// The rest of a case once its pattern has fitted: with a test after
+    /// the pattern, inside an `if` of the test, which says the case was
+    /// taken; with none, as it is.
+    fn guarded(
+        &mut self,
+        guard: Option<&ast::Expr>,
+        taken: Option<VarId>,
+        stmts: &mut Vec<Stmt>,
+        rest: impl FnOnce(&mut Self, &mut Vec<Stmt>) -> Result<()>,
+    ) -> Result<()> {
+        let (Some(guard), Some(taken)) = (guard, taken) else {
+            return rest(self, stmts);
+        };
+        let test = self.cond(guard, stmts)?;
+        let mut then = vec![self.set(taken, Expr::Bool(true))];
+        rest(self, &mut then)?;
+        stmts.push(Stmt::If { condition: test, then: Block { decls: Vec::new(), stmts: then }, otherwise: None });
+        Ok(())
+    }
+
+    /// One case in front of the cases after it (`otherwise`). A case with
+    /// a test is followed by the others when it was not taken.
+    fn case(&mut self, test: Cond, then: Block, otherwise: Block, taken: Option<VarId>) -> Block {
+        match (test, taken) {
+            // A pattern that always matches: the arms after it are never reached.
+            (Cond::True, None) => then,
+            (test, None) => Block { decls: Vec::new(), stmts: vec![Stmt::If { condition: test, then, otherwise: Some(otherwise) }] },
+            (test, Some(taken)) => {
+                let not_taken = Cond::Not(Box::new(Cond::Truth(self.read(taken), 0)));
+                let first = match test {
+                    Cond::True => Stmt::Block(then),
+                    test => Stmt::If { condition: test, then, otherwise: None },
+                };
+                Block { decls: Vec::new(), stmts: vec![first, Stmt::If { condition: not_taken, then: otherwise, otherwise: None }] }
+            }
+        }
+    }
+
     fn pattern(&mut self, pattern: &Pattern, value: Expr, bindings: &mut Vec<(VarId, Expr)>, at: usize) -> Result<Cond> {
         Ok(match pattern {
             Pattern::Wildcard(_) => Cond::True,
@@ -1548,6 +1596,7 @@ impl Lowerer {
                     }
                 };
                 let result = self.temp(VarKind::Value);
+                let taken = self.taken(arms.iter().any(|arm| arm.guard.is_some()), out);
                 let mut otherwise =
                     Block { decls: Vec::new(), stmts: vec![Stmt::NoMatch { value: self.read(subject_var), line: at }] };
                 for arm in arms.iter().rev() {
@@ -1559,14 +1608,13 @@ impl Lowerer {
                         for (id, value) in bindings {
                             stmts.push(this.set(id, value));
                         }
-                        let value = this.expr(&arm.value, stmts)?;
-                        stmts.push(this.set(result, value));
-                        Ok(())
+                        this.guarded(arm.guard.as_ref(), taken, stmts, |this, stmts| {
+                            let value = this.expr(&arm.value, stmts)?;
+                            stmts.push(this.set(result, value));
+                            Ok(())
+                        })
                     })?;
-                    otherwise = match test {
-                        Cond::True => then,
-                        test => Block { decls: Vec::new(), stmts: vec![Stmt::If { condition: test, then, otherwise: Some(otherwise) }] },
-                    };
+                    otherwise = self.case(test, then, otherwise, arm.guard.is_some().then_some(taken).flatten());
                 }
                 out.push(Stmt::Block(otherwise));
                 self.read(result)

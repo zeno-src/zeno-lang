@@ -145,7 +145,8 @@ fn stmt(statement: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Match { subject, arms } => {
             line(&format!("match {}", expr(subject)), depth, out);
             for arm in arms {
-                line(&format!("case {}", pattern(&arm.pattern)), depth + 1, out);
+                let guard = arm.guard.as_ref().map(|guard| format!(" if {}", expr(guard))).unwrap_or_default();
+                line(&format!("case {}{guard}", pattern(&arm.pattern)), depth + 1, out);
                 block(&arm.body, depth + 2, out);
             }
         }
@@ -321,7 +322,12 @@ pub fn expr(e: &Expr) -> String {
         // A case a line (111).
         ExprKind::Match { subject, arms } => {
             let cases: Vec<String> =
-                arms.iter().map(|arm| format!("    case {} {{ {} }}\n", pattern(&arm.pattern), expr(&arm.value))).collect();
+                arms.iter()
+                .map(|arm| {
+                    let guard = arm.guard.as_ref().map(|guard| format!(" if {}", expr(guard))).unwrap_or_default();
+                    format!("    case {}{guard} {{ {} }}\n", pattern(&arm.pattern), expr(&arm.value))
+                })
+                .collect();
             format!("(match {} {{\n{}}})", expr(subject), cases.concat())
         }
         ExprKind::Int(n) => n.to_string(),
