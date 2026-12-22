@@ -31608,3 +31608,45 @@ they print in Python; all 58 programs of `tools/convert` do as before.
 The converter's tests hold each rule and each refusal, and check the
 Zeno written with Zeno's checker. The written Zeno of `operators.py`
 does the same in `zeno run`, the VM, a C build and LLVM.
+
+## 127. `zeno convert` writes Java's `Comparable` as `Ordered`
+
+Part BD, planned in `plan-convert-comparable.md` (2026-12-22), version
+0.66.0. Java says a class has an order with `implements
+Comparable<Version>` and `int compareTo(Version other)`, which is the
+shape of Zeno's `compare` (124.3): below 0, 0 or above 0. The Java
+converter kept every class that implements an interface, and with it
+every line that used the class. Only the converter changes.
+
+One sentence: **a class that is `Comparable` of itself is a class that
+is `Ordered`, its `compareTo` its `compare`.**
+
+### 127.1 `Comparable` of the class itself, and no more
+
+`class Version implements Comparable<Version>`, with nothing after it,
+is `class Version is Ordered`, its `compareTo` written `compare`, and
+every call of it (`a.compareTo(b) > 0` is `a.compare(b) > 0`). The calls
+are not written `a > b`: they are kept as the program wrote them, and
+`compare` gives what `compareTo` gave. A `Comparable` of another class
+(`Comparable<Integer>`), a second interface, a `compareTo` that does not
+take the class and give an `int`, a class that says `Comparable` and has
+no `compareTo`, or one with a `compare` of its own beside it is kept, as
+any class that implements an interface was.
+
+### 127.2 `Collections.sort` of such objects
+
+A list of Zeno's `sort` takes numbers and texts. `Collections.sort(list)`
+of objects of an `Ordered` class is written `sort_objects(list)`, a
+function the converter puts in the file: an insertion sort by `<`, which
+calls `compare`, in place, keeping equal objects in the order they came
+as Java's sort keeps them. It is a generic of `T is Ordered`, so its copy
+for the class is written as a function of its own (125.2).
+
+### 127.3 How it was tried
+
+`tools/convert/Versions.java` (a `Comparable` class inside the main
+class, `Collections.sort`, `compareTo` called and compared) prints in
+Zeno what it prints in Java, and all 59 programs of `tools/convert` do
+as before. The converter's tests hold the rule and each refusal, and
+check the Zeno written with Zeno's checker. The written Zeno does the
+same in `zeno run`, the VM, a C build and LLVM.

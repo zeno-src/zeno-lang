@@ -653,6 +653,9 @@ pub struct Class {
     pub ctor: Option<(Vec<Param>, Vec<Stmt>, usize)>,
     pub methods: Vec<Method>,
     pub line: usize,
+    /// `implements Comparable<Version>`: a class of Zeno that is
+    /// `Ordered`, whose `compareTo` is written `compare` (127).
+    pub ordered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1100,6 +1103,19 @@ impl<'a> Parser<'a> {
         if self.is("<") {
             return keep(line, format!("the class `{name}` has types of its own (`<T>`)"));
         }
+        // `implements Comparable<Version>` of the class itself, and no
+        // more: what `Ordered` says in Zeno (127.1).
+        let mut ordered = false;
+        if self.is_word("implements")
+            && matches!(self.peek_at(1), Some(T::Name(word)) if word == "Comparable")
+            && matches!(self.peek_at(2), Some(T::Punct("<")))
+            && matches!(self.peek_at(3), Some(T::Name(of)) if *of == name)
+            && matches!(self.peek_at(4), Some(T::Punct(">")))
+            && matches!(self.peek_at(5), Some(T::Punct("{")))
+        {
+            self.at += 5;
+            ordered = true;
+        }
         if self.is_word("extends") || self.is_word("implements") || self.is_word("permits") {
             return keep(line, format!("the class `{name}` extends a class or implements an interface"));
         }
@@ -1161,7 +1177,20 @@ impl<'a> Parser<'a> {
         if !self.done() {
             return keep(self.line(), "more after the end of the class");
         }
-        Ok(Class { name, fields, ctor, methods, line })
+        if ordered {
+            // `int compareTo(Version other)`, and no `compare` beside it.
+            let Some(method) = methods.iter_mut().find(|method| method.name == "compareTo") else {
+                return keep(line, format!("the class `{name}` is `Comparable` with no `compareTo`"));
+            };
+            if method.ret != JTy::Int || !matches!(method.params.as_slice(), [param] if param.ty == JTy::Class(name.clone())) {
+                return keep(method.line, format!("`compareTo` of `{name}` does not take a `{name}` and give an `int`, as Zeno's `compare` does"));
+            }
+            method.name = "compare".to_string();
+            if methods.iter().filter(|method| method.name == "compare").count() > 1 {
+                return keep(line, format!("the class `{name}` has a method `compare` of its own, which its `compareTo` would be written as"));
+            }
+        }
+        Ok(Class { name, fields, ctor, methods, line, ordered })
     }
 
     // ---------------------------------------------------------- Statements

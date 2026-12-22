@@ -217,7 +217,8 @@ pieces: each method, each field, each class or interface beside it.
 | `static int count = 0;` | `var count = 0` |
 | `public static void main(String[] args)` | `function main(args: list[str])`, called at the end with `program.arguments()`; `function main()` when it does not read `args` |
 | A class with fields and a constructor that sets them | `class K { ... }`, a field for each field, a method for each method. `new K(1, 2)` is `K(x=1, y=2)`, the fields named from the constructor |
-| `interface`, `enum`, `record`, a class that extends another | Kept |
+| `class V implements Comparable<V>` with `int compareTo(V other)` | `class V is Ordered`, its `compareTo` written `compare` ([`operators.md`](operators.md)), and every call of it too; `Collections.sort(list)` of such objects is `sort_objects(list)`, written in the file |
+| `interface`, `enum`, `record`, a class that extends another, any other `implements` | Kept |
 | `import java.util.*;` | Nothing in the Zeno; it goes to the top of the block, where kept code needs it |
 | `package` | Nothing |
 
@@ -346,7 +347,8 @@ Things the converter keeps, most often:
 - A `char` that starts as zero (a field or a variable with no value,
   or `'\0'`): a text of Zeno cannot hold a zero byte
   (`tools/convert/Letters.java`).
-- `interface`, `enum`, `record`, a class that extends another, a class
+- `interface`, `enum`, `record`, a class that extends another or
+  implements an interface other than `Comparable` of itself, a class
   declared inside a method.
 - A `HashMap` or `TreeMap` gone through, an object or an array printed
   as it is (Java prints its place in memory), `==` of two objects.
@@ -447,7 +449,8 @@ above (`Words.java`), `try`, a stream and a kept field (`Ledger.java`),
 output written in parts (`Gauge.java`), a file kept whole
 (`Counter.java`), and arrays of arrays, `do`, a `switch` on letters and
 a kept interface with its classes (`Grid.java`), and a `switch` that gives
-a value, on numbers and on texts, with one kept (`Modes.java`). The GitHub workflow
+a value, on numbers and on texts, with one kept (`Modes.java`), and a
+`Comparable` class sorted with `Collections.sort` (`Versions.java`). The GitHub workflow
 `convert.yml` sets up Java for them and runs them on every push that
 changes the converter.
 

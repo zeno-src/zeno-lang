@@ -987,6 +987,29 @@ mod tests {
     }
 
     #[test]
+    fn a_comparable_class_is_ordered() {
+        let version = |implements: &str, compare_to: &str| {
+            format!(
+                "import java.util.ArrayList;\nimport java.util.Collections;\nimport java.util.List;\n\nclass V {implements}{{\n    int n;\n    V(int n) {{\n        this.n = n;\n    }}\n    {compare_to}\n}}\npublic class Main {{\n    public static void main(String[] args) {{\n        List<V> vs = new ArrayList<>();\n        vs.add(new V(2));\n        vs.add(new V(1));\n        Collections.sort(vs);\n        System.out.println(vs.get(0).n);\n    }}\n}}\n"
+            )
+        };
+        let done = converted(&version("implements Comparable<V> ", "public int compareTo(V other) {\n        return n - other.n;\n    }"));
+        assert!(done.report.kept.is_empty(), "{:?}", done.report.kept);
+        assert!(done.zeno.contains("class V is Ordered {"), "{}", done.zeno);
+        assert!(done.zeno.contains("    function compare(self, other: V) -> int {"), "{}", done.zeno);
+        assert!(done.zeno.contains("sort_objects(vs)"), "{}", done.zeno);
+        // What Zeno's `Ordered` does not say keeps the class.
+        for (implements, compare_to, why) in [
+            ("implements Comparable<Integer> ", "public int compareTo(Integer other) {\n        return 0;\n    }", "implements an interface"),
+            ("implements Comparable<V> ", "public boolean compareTo(V other) {\n        return true;\n    }", "does not take a `V` and give an `int`"),
+            ("implements Comparable<V> ", "int size() {\n        return 0;\n    }", "with no `compareTo`"),
+        ] {
+            let done = convert(&version(implements, compare_to), "Main.java");
+            assert!(done.report.kept.iter().any(|piece| piece.why.contains(why)), "{why}: {:?}", done.report.kept);
+        }
+    }
+
+    #[test]
     fn a_kept_method_keeps_what_it_calls_and_the_variables_it_uses() {
         let done = converted(
             "public class Main {\n    static int count = 0;\n    static int bump() {\n        count++;\n        return count;\n    }\n    static int twice() {\n        try { return bump() * 2; } finally { }\n    }\n    public static void main(String[] args) {\n        System.out.println(twice());\n    }\n}\n",

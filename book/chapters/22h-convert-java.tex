@@ -78,7 +78,12 @@ are \verb|//| and \verb|%|.
 The block is the inside of a class, so a kept method or field is copied
 as it was, and the Zeno calls it as \verb|java_part.counts(text)|.
 \verb|try|, a lambda, a stream, an \verb|interface|, an \verb|enum| and
-a class that extends another are kept, and so is what uses them. A file
+a class that extends another are kept, and so is what uses them. A
+class that \verb|implements Comparable| of itself is not: it is a class
+of Zeno that is \verb|Ordered| (\hyperref[ch-interfaces]{Interfaces}),
+its \verb|compareTo| written \verb|compare|, and
+\verb|Collections.sort| of its objects is a function the converter
+writes in the file. (Decision 127.) A file
 that is not one class of \verb|static| members is kept whole, and the
 Zeno is one line that calls its \verb|main|.
 

@@ -63,6 +63,9 @@ pub enum Helper {
     /// `System.out.print`, which writes part of a line: the line waits
     /// until it ends.
     Text,
+    /// `Collections.sort` of a list of a class that is `Comparable`
+    /// (127.2).
+    SortObjects,
 }
 
 impl Helper {
@@ -134,6 +137,21 @@ impl Helper {
                 "        return char(letter.code() + 32)",
                 "    }",
                 "    return letter",
+                "}",
+            ],
+            Helper::SortObjects => vec![
+                "# Java's `Collections.sort` of objects that are `Comparable`: by their `<`, which",
+                "# calls `compare`. Equal ones stay in the order they came, as in Java.",
+                "function sort_objects[T is Ordered](items: list[T]) {",
+                "    for at in range(1, len(items)) {",
+                "        var back = at",
+                "        while back > 0 and items[back] < items[back - 1] {",
+                "            let held = items[back - 1]",
+                "            items[back - 1] = items[back]",
+                "            items[back] = held",
+                "            back -= 1",
+                "        }",
+                "    }",
                 "}",
             ],
             Helper::Text => vec![
@@ -1256,6 +1274,7 @@ impl<'a> W<'a> {
         let world = self.world;
         let Some(target) = target else {
             if let Some(class) = self.this.clone() {
+                let name = method_of(world, &class, name);
                 if let Some(method) = world.classes.get(&class).and_then(|info| info.class.methods.iter().find(|method| method.name == name)) {
                     let (params, ret) = (method.params.clone(), method.ret.clone());
                     let args = self.args_for(args, &params, line)?;
@@ -1596,6 +1615,7 @@ impl<'a> W<'a> {
             },
             JTy::Class(class) => {
                 let world = self.world;
+                let name = method_of(world, &class, name);
                 let Some(method) = world.classes.get(&class).and_then(|info| info.class.methods.iter().find(|method| method.name == name)) else {
                     return keep(line, format!("the method `{name}` of `{class}`"));
                 };
@@ -1916,6 +1936,16 @@ impl<'a> W<'a> {
                             ("Collections" | "Arrays", "sort") => {
                                 let [arg] = args.as_slice() else { return keep(line, format!("`{owner}.sort` with other than one value")) };
                                 let v = self.expr(arg)?;
+                                // A list of a class that is `Comparable`, by
+                                // its `<` (127.2).
+                                if let JTy::List(item) = &v.ty {
+                                    if matches!(&**item, JTy::Class(class) if self.world.classes.get(class).is_some_and(|info| info.class.ordered)) {
+                                        self.helper(Helper::SortObjects);
+                                        self.flush_pre();
+                                        self.line(format!("sort_objects({})", v.code));
+                                        return Ok(());
+                                    }
+                                }
                                 match &v.ty {
                                     JTy::List(item) | JTy::Array(item) if matches!(**item, JTy::Int | JTy::Long | JTy::Str | JTy::Char) => {}
                                     _ => return keep(line, format!("`{owner}.sort` of a list the converter does not sort as Java does")),
@@ -2833,7 +2863,9 @@ impl<'a> W<'a> {
         let class = &info.class;
         let line = class.line;
         let world = self.world;
-        self.line(format!("class {} {{", world.zeno_name(&class.name)));
+        // `implements Comparable<Version>` is `is Ordered` (127.1).
+        let says = if class.ordered { " is Ordered" } else { "" };
+        self.line(format!("class {}{says} {{", world.zeno_name(&class.name)));
         self.depth += 1;
         for field in &class.fields {
             let zty = zeno_type(world, &field.ty, field.line)?;
@@ -3182,4 +3214,13 @@ pub fn mentions_name(body: &[Stmt], name: &str) -> bool {
         });
     }
     found
+}
+
+/// The name a method of a class of the file is written with: `compareTo`
+/// of a class that is `Comparable` is its `compare` (127.1).
+fn method_of<'a>(world: &World, class: &str, name: &'a str) -> &'a str {
+    match name {
+        "compareTo" if world.classes.get(class).is_some_and(|info| info.class.ordered) => "compare",
+        name => name,
+    }
 }
