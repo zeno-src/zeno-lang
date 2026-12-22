@@ -31137,3 +31137,139 @@ Left: a case that stands for every number the others do not (`Other`),
 so that a reader may keep an unknown code rather than drop the frame;
 an enum of 64 bits; an enum whose cases carry values; a list of cases
 in a packed class.
+
+
+## 122. A test after a pattern
+
+Part AY, planned in `plan-guards.md` (2026-12-22), version 0.61.0. A
+`case` said what a value looks like, and nothing else. A program that
+had to ask one more thing of it (is the reading over the limit, is the
+frame for this address) split the case in two: a case that gives the
+name, and an `if` inside it whose `else` said again what the cases below
+it say. Or it gave up the `match` for a chain of `if`s that named the
+value again on every line. It was the first row left in 117.10, and
+since 0.56, with ranges and `const`s in a case, the one thing a reader
+of a protocol still wrote twice.
+
+One sentence: **`case pattern if test` is taken when the pattern fits
+and the test is true; otherwise the next case is tried.**
+
+### 122.1 `if`, after the patterns
+
+```zeno
+return match reading {
+    case Cell(index, mv) if mv >= CELL_STOP { Stop(CellHigh, index) }
+    case Cell(index, mv) if charging and mv >= CELL_BALANCE { Balance(index) }
+    case Cell(_, _) { Carry }
+    ...
+}
+```
+
+*Why `if`:* it is a word already, read as it is read everywhere else,
+and it is what Python and Rust write after a pattern (Swift, Kotlin and
+C# write `where` or `when`, two words Zeno does not have). *Why after
+every pattern of the case, and not after one:* `case 1, 2 if busy`
+reads as one test of the case, which is what it is; a test for one
+pattern of several is a case of its own. In the statement and where a
+value is chosen alike, after a range and after `_`. An `if` with no
+test before the `{` is refused by the parser in words of its own.
+
+### 122.2 A `bool`, that sees the pattern's names
+
+The test is held to what an `if`'s condition is held to ("the test
+after a pattern must be true or false, as an `if`'s is, but this is
+int"). It sees the names the pattern gave and every name around the
+`match`, and what it says holds in its case as an `if`'s does in its
+block: after `case 1 if m is not none` the case knows `m` is there.
+
+### 122.3 Taken when both hold; worked out only when the pattern fits
+
+The cases are tried from the top. A test is worked out only once its
+pattern has fitted, with the names it gave, and when it is false the
+next case is tried, as if the pattern had not fitted. So a test may
+call a function that does something, and that happens once for each
+case tried (`tools/targets/edge-guards.zeno` counts the calls).
+
+### 122.4 A case with a test covers nothing
+
+Whether a test is true is known only when the program runs. So a case
+with one never counts as a case for every value, nor for an enum's
+case, `true`, `false` or `none`, and a `match` needs without it what it
+needed. *Why not count `case _ if a` and `case _ if not a` as every
+value:* the checker would have to read the tests, and a program that
+changed one test would find its `match` refused somewhere else. One
+rule: the cases that cover are the cases with no test.
+
+So `case _ if ready` above other cases is no case that takes every
+value, and the cases below it can be taken (117.5 is not met). And a
+`case none if quiet` does not tell the cases below it that the value is
+there: `case n { n + 1 }` after it is refused, as with no `case none`.
+
+### 122.5 The test only looks
+
+When the test is false, the next case reads the matched value, and the
+names around the `match`, as they were. So the test may not give a
+value away: "a test after a pattern only looks, and this one gives `b`
+away: when it is false, the next case would find `b` gone. Give it away
+inside the case". And with one owner the matched value is looked at
+while the test runs, whether or not the pattern gave it a name, so a
+test cannot take an item out of the matched list or give the matched
+object away, with the messages of a look still in use (114).
+What the test looked at is over before the case runs, as a choice's
+test is, so the case may give away what the test read.
+
+*Why refuse even with a collector:* the rule is the same in every
+build, as every rule of the checker is; with a collector too a name is
+refused after its value was given away, and the next case would read
+it.
+
+### 122.6 How each engine makes it
+
+The interpreter tests the pattern, then the test, in the case's scope.
+The VM and LLVM add the test's `false` to the jumps a pattern that did
+not fit makes, to the next case. A C build and the thirteen languages
+of `zeno build --target` write the cases as a chain of `else if`s,
+where a test inside a case cannot reach the cases after it; a `match`
+with a test keeps a `bool` set to `false` before the cases and to
+`true` by the case taken, and the cases after a case with a test stand
+inside `if (!taken)`. In C the body of a case with a test is a block of
+its own inside the test, and what the pattern named is given back
+after the test, whether it was true or not; with no collector, the
+text built to find the value is given back when a case is taken, or
+after the last case. A `match` with no test is made as it was, byte for
+byte: `tools/same.py` against 0.60.0 holds it.
+
+### 122.7 A fault found on the way: a task function's case that waits
+
+A task function whose `match` holds a `wait` is cut into states (71.4),
+and a name a pattern gave that is kept across the `wait` becomes a
+field, set from the pattern's own name as the case begins. The test
+runs before that, so at first it read the field, from the last time
+round (`tests/guards/task.zeno` printed `stop 6` in every engine, where
+it should print two slow steps and `stop 51`). The test now reads the
+names the pattern gave, as the line that sets the fields does.
+
+### 122.8 How it was tried
+
+`tools/targets/edge-guards.zeno` (a test after a variant with values, a
+`const`, a range, several patterns, `_`, `none`, an enum with numbers,
+a `bool`, a name of text read by the test, `break` and `continue` in a
+case, tests false one after another), `edge-guards-owned.zeno` (what
+one owner lends a test: a list's item, a text made for the match) and
+`edge-guards-task.zeno` (the task function of 122.7), in the
+interpreter, the VM, C and LLVM builds with and without a collector,
+`--firmware`, `--minimal`, and in 14 languages with WebAssembly; the
+page target was not run, as no browser could be installed. With no
+collector and `--memory`, no block is left at the end. The same three
+are `tests/guards`, which the C and LLVM tests hold to the interpreter.
+Checker tests hold each refusal and each case a test does not cover.
+`tools/board.py` runs them and `examples/limits` on QEMU's two boards,
+checked and minimal. `examples/limits` holds a charger's readings (a
+cell, a temperature, the current, a fault code) to its limits.
+
+### 122.9 Rows kept
+
+- `zeno convert` writes a Python `case` with `if` as Zeno's: it keeps
+  the function as Python, as before.
+- A test that changes what it looks at, in a build with a collector,
+  where it would be safe.

@@ -1,0 +1,4 @@
+# What a charger does with each reading it takes: a cell, a temperature,
+# the current or a fault, each held to its limits by a test after the
+# pattern.
+package limits

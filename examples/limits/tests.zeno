@@ -1,0 +1,47 @@
+# Each limit, on both sides of it.
+#
+#     zeno test .
+#     zeno test --build --no-collector .
+import limits
+
+test "a cell past its limit stops the charger, charging or not" {
+    assert limits.rank(limits.act(limits.Reading.Cell(3, 4250), true)) == 3
+    assert limits.rank(limits.act(limits.Reading.Cell(3, 4250), false)) == 3
+    assert limits.say(limits.act(limits.Reading.Cell(3, 4300), true)) == "stop: CellHigh at 3"
+}
+
+test "a full cell is balanced only while charging" {
+    assert limits.say(limits.act(limits.Reading.Cell(1, 4150), true)) == "balance cell 1"
+    assert limits.say(limits.act(limits.Reading.Cell(1, 4150), false)) == "carry on"
+    assert limits.say(limits.act(limits.Reading.Cell(1, 4149), true)) == "carry on"
+}
+
+test "an empty cell stops only what draws from it" {
+    assert limits.say(limits.act(limits.Reading.Cell(2, 3000), false)) == "stop: CellEmpty at 2"
+    assert limits.say(limits.act(limits.Reading.Cell(2, 3000), true)) == "carry on"
+}
+
+test "heat slows the charging, and too much stops it" {
+    assert limits.say(limits.act(limits.Reading.Temperature(0, 45), true)) == "slow down"
+    assert limits.say(limits.act(limits.Reading.Temperature(0, 45), false)) == "carry on"
+    assert limits.say(limits.act(limits.Reading.Temperature(0, 60), false)) == "stop: Heat at 0"
+    assert limits.say(limits.act(limits.Reading.Temperature(4, 0), true)) == "stop: Cold at 4"
+}
+
+test "the current" {
+    assert limits.say(limits.act(limits.Reading.Current(8001), true)) == "slow down"
+    assert limits.say(limits.act(limits.Reading.Current(8000), true)) == "carry on"
+    assert limits.say(limits.act(limits.Reading.Current(-20001), false)) == "stop: Draw at 20001"
+    assert limits.say(limits.act(limits.Reading.Current(-20001), true)) == "carry on"
+}
+
+test "a warning passes and a fault stops" {
+    assert limits.say(limits.act(limits.Reading.Fault(0x7F), true)) == "carry on"
+    assert limits.say(limits.act(limits.Reading.Fault(0x80), true)) == "stop: fault 0x80"
+}
+
+test "a round does the worst of what its readings ask" {
+    let readings: list[limits.Reading] = [limits.Reading.Current(9000), limits.Reading.Cell(0, 4200)]
+    assert limits.say(limits.round(readings, true)) == "slow down"
+    assert limits.say(limits.round(readings, false)) == "carry on"
+}

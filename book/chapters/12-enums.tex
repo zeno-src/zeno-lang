@@ -255,6 +255,46 @@ A \verb|bool| has two values, so \verb|case true| and
 \verb|case false| handle all of it, and with \verb|case none| all of a
 \verb|bool or none|.
 
+\section{A test after the pattern}
+
+A case may ask one more thing of the value: \verb|if| and a test after
+its patterns. The case is taken when the pattern fits and the test is
+true; when the test is false, the next case is tried, as if the pattern
+had not fitted:
+
+\begin{zeno}
+enum Reading {
+    Cell(index: int, millivolts: int)
+    Fault(code: int)
+}
+
+function act(reading: Reading, charging: bool) -> str {
+    match reading {
+        case Cell(index, mv) if mv >= 4250 { return f"stop: cell {index}" }
+        case Cell(index, mv) if charging and mv >= 4150 { return f"balance cell {index}" }
+        case Cell(_, _) { return "carry on" }
+        case Fault(code) if code < 0x80 { return "carry on" }
+        case Fault(code) { return f"stop: fault {code}" }
+    }
+}
+print(act(Cell(1, 4300), true))
+print(act(Cell(1, 4180), true))
+print(act(Cell(1, 4180), false))
+print(act(Fault(0x91), true))
+\end{zeno}
+
+The test is a \verb|bool|, as an \verb|if|'s is. It sees the names
+the pattern gave and every name around the \verb|match|, and it is
+worked out only when its pattern fits. It may follow any pattern: a
+number, a range, several patterns (\verb|case 1, 2 if busy|), or
+\verb|_|.
+
+Whether a test is true is known only when the program runs, so a case
+with a test covers nothing: above, \verb|case Cell(_, _)| is still
+needed for every cell the tests let by, and without it the checker
+says that \verb|Cell| is not handled. And a test only looks: one that
+gives a value away is refused, since the next case may still need it.
+
 \section{A value chosen by match}
 
 Where a value is written, \verb|match| gives one, with one value in

@@ -1,0 +1,93 @@
+# A charger's limits, read off each reading (docs/limits.md). Each
+# `case` says what a reading is, and the test after it which limit it is
+# past: the first case that fits, with its test true, says what to do.
+
+# A cell, in millivolts.
+const CELL_STOP = 4250
+const CELL_BALANCE = 4150
+const CELL_EMPTY = 3000
+
+# A temperature, in degrees.
+const HOT_STOP = 60
+const HOT_SLOW = 45
+const COLD_STOP = 0
+
+# The current, in milliamps: into the pack while it charges, out of it
+# (below 0) while it does not.
+const CHARGE_MOST = 8000
+const DRAW_MOST = 20000
+
+enum Reading {
+    Cell(index: int, millivolts: int)
+    Temperature(sensor: int, celsius: int)
+    Current(milliamps: int)
+    Fault(code: u8)
+}
+
+enum Cause {
+    CellHigh
+    CellEmpty
+    Heat
+    Cold
+    Draw
+    Failed
+}
+
+enum Action {
+    Carry
+    Slow
+    Balance(cell: int)
+    Stop(cause: Cause, at: int)
+}
+
+function act(reading: Reading, charging: bool) -> Action {
+    return match reading {
+        case Cell(index, mv) if mv >= CELL_STOP { Stop(CellHigh, index) }
+        case Cell(index, mv) if charging and mv >= CELL_BALANCE { Balance(index) }
+        case Cell(index, mv) if not charging and mv <= CELL_EMPTY { Stop(CellEmpty, index) }
+        case Cell(_, _) { Carry }
+        case Temperature(sensor, c) if c >= HOT_STOP { Stop(Heat, sensor) }
+        case Temperature(sensor, c) if c <= COLD_STOP { Stop(Cold, sensor) }
+        case Temperature(_, c) if charging and c >= HOT_SLOW { Slow }
+        case Temperature(_, _) { Carry }
+        case Current(ma) if charging and ma > CHARGE_MOST { Slow }
+        case Current(ma) if not charging and ma < -DRAW_MOST { Stop(Draw, -ma) }
+        case Current(_) { Carry }
+        # A code below 0x80 is a warning, which the charger lets pass.
+        case Fault(code) if code < 0x80 { Carry }
+        case Fault(code) { Stop(Failed, int(code)) }
+    }
+}
+
+# How bad an action is: the charger does the worst of what its readings
+# ask for.
+function rank(action: Action) -> int {
+    return match action {
+        case Carry { 0 }
+        case Balance(_) { 1 }
+        case Slow { 2 }
+        case Stop(_, _) { 3 }
+    }
+}
+
+function say(action: Action) -> str {
+    return match action {
+        case Carry { "carry on" }
+        case Slow { "slow down" }
+        case Balance(cell) { f"balance cell {cell}" }
+        case Stop(Failed, code) { f"stop: fault 0x{code:02x}" }
+        case Stop(cause, at) { f"stop: {cause} at {at}" }
+    }
+}
+
+# One round of readings: what each asks for, and what the charger does.
+function round(readings: list[Reading], charging: bool) -> Action {
+    var worst: Action = Carry
+    for reading in readings {
+        let action = act(reading, charging)
+        if rank(action) > rank(worst) {
+            worst = action
+        }
+    }
+    return worst
+}

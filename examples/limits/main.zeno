@@ -1,0 +1,34 @@
+# A charger's readings held to its limits, while it charges and while it
+# does not (docs/limits.md).
+#
+#     zeno run main.zeno
+#     zeno test .
+import limits
+
+let charging: list[limits.Reading] = [
+    limits.Reading.Cell(0, 4080),
+    limits.Reading.Cell(1, 4170),
+    limits.Reading.Temperature(0, 38),
+    limits.Reading.Current(7500),
+]
+let hot: list[limits.Reading] = [
+    limits.Reading.Cell(0, 4100),
+    limits.Reading.Temperature(1, 47),
+    limits.Reading.Fault(0x12),
+]
+let resting: list[limits.Reading] = [
+    limits.Reading.Cell(2, 2950),
+    limits.Reading.Current(-1200),
+]
+let failed: list[limits.Reading] = [
+    limits.Reading.Fault(0x12),
+    limits.Reading.Fault(0x91),
+]
+
+for reading in charging {
+    print(limits.say(limits.act(reading, true)))
+}
+print("charging:", limits.say(limits.round(charging, true)))
+print("hot:", limits.say(limits.round(hot, true)))
+print("resting:", limits.say(limits.round(resting, false)))
+print("failed:", limits.say(limits.round(failed, true)))

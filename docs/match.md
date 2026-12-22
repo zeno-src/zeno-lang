@@ -5,7 +5,9 @@ way to get at what an enum's case carries, and the plain way to say
 "one thing for each of these values". Since 0.50.0 it also gives a
 value where a value is written, and a case may take several patterns;
 since 0.56.0 a `const` in a case is its value, and a case may be a range
-of numbers ([`decisions.md`](decisions.md), chapters 13, 111 and 117).
+of numbers; since 0.61.0 a case may ask one more thing of the value
+after its pattern, `case n if n > 5` ([`decisions.md`](decisions.md),
+chapters 13, 111, 117 and 122).
 
 ```zeno
 match state {
@@ -116,8 +118,9 @@ function digit(c: u8) -> int {
 The smaller end comes first; `case 9 to 3` holds no number and is
 refused. An end outside the matched type is refused, as `case 300` is on
 a `u8`. A range is never every value: `case 0 to 255` on a `u8` still
-needs a final `case _`. Ranges of text or of floats, a range open at an
-end, and a test after a pattern (`case n if n > 5`) are not in Zeno.
+needs a final `case _`. Ranges of text or of floats, and a range open at
+an end, are not in Zeno; a test after the pattern does what they would
+(below).
 
 ## A case that can never be taken
 
@@ -175,6 +178,68 @@ of its own
 
 A pattern written twice, in one case or in two, is taken by the first
 case that has it, as two cases with one pattern always were.
+
+## A test after the pattern
+
+`if` and a test after the patterns of a case ask one more thing of the
+value: the case is taken when its pattern fits and the test is true.
+When the test is false the next case is tried, as if the pattern had
+not fitted.
+
+```zeno
+function act(reading: Reading, charging: bool) -> Action {
+    return match reading {
+        case Cell(index, mv) if mv >= CELL_STOP { Stop(CellHigh, index) }
+        case Cell(index, mv) if charging and mv >= CELL_BALANCE { Balance(index) }
+        case Cell(_, _) { Carry }
+        case Fault(code) if code < 0x80 { Carry }
+        case Fault(code) { Stop(Failed, int(code)) }
+        ...
+    }
+}
+```
+
+The test is a `bool`, as an `if`'s is, and it sees the names the
+pattern gave, and every name around the `match`. It comes after every
+pattern of the case (`case 1, 2 if busy`), after a range (`case 0x30
+to 0x39 if strict`) and after `_`, which makes `case _ if ready` an
+`else if` among the cases. The cases are tried from the top, and a test
+is worked out only when its pattern fitted, so a test may call a
+function that does something, which happens once for each case tried.
+What a test says holds in its case, as an `if`'s does: after `case 1 if
+m is not none` the case knows `m` is there.
+
+**A case with a test covers nothing.** Whether a test is true is known
+only when the program runs, so the case never counts as one for every
+value, nor for an enum's case, `true`, `false` or `none`. A `match` with
+such cases needs what it needed without them:
+
+```zeno
+return match level {
+    case Low if warm { "low and warm" }
+    case Low { "low" }
+    case High { "high" }
+}
+```
+
+Without `case Low` the checker says that `Low` is not handled. For the
+same reason `case _ if ready` above other cases is no case that takes
+every value, and a `case none if quiet` does not tell the cases below it
+that the value is there.
+
+**The test only looks.** It may not give a value away; a test that
+does is refused, and the message says to give it away inside the case:
+
+```text
+a test after a pattern only looks, and this one gives `job` away: when
+it is false, the next case would find `job` gone. Give it away inside
+the case
+```
+
+With one owner, the matched value is looked at while the test runs,
+whether or not the pattern gave it a name, so a test cannot take an
+item out of the list that is matched or give the matched object away.
+When the test is false, the next case reads the value as it was.
 
 ## `match` where a value is written
 
@@ -278,7 +343,12 @@ build gives a `match` as a value a name of its own before the
 statement, set in the case taken, so that what the statement does
 before the `match` still runs first; LLVM a block for each case; each
 of the thirteen targets the statement's tests in front of the
-statement. A case of several patterns is one test with `or`, and a
+statement. A test after a pattern is a second test inside the case,
+whose `false` goes where a pattern that did not fit goes: in the VM and
+LLVM the jump to the next case; in C and the targets, where the cases
+are a chain of `else if`s, a `bool` set to `true` by the case taken,
+and the cases after a case with a test inside `if (!taken)`. A `match`
+with no test is made as it was, byte for byte. A case of several patterns is one test with `or`, and a
 range two comparisons. The checker writes each `const` in a pattern as
 the comparison it is, and each case of another file's enum by its full
 name, before any engine sees the program, so that every engine reads a
@@ -290,7 +360,7 @@ name in a case as the checker does.
 `True`, `False`, `None`, `_` and `a | b` as Zeno's `match` (`|` as `,`),
 with a `case _` where Python has none. A pattern with anything else (a
 name taken, a list, a class, an `if` after it) keeps the whole function
-as Python. Java's `switch` that gives a value, with `case a, b ->` and
+as Python, for now even an `if` after a pattern Zeno could write. Java's `switch` that gives a value, with `case a, b ->` and
 one value each and a `default`, is written as a `match` that gives a
 value; one with a block, `yield` or no `default` is kept as Java. C's
 and JavaScript's `switch` stay `if` chains.
