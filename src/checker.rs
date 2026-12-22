@@ -411,6 +411,13 @@ pub struct Types {
     /// (keyed by the operand alone), `x += b` `x = x.add(b)` (keyed by
     /// the statement and its value).
     pub operators: HashMap<((usize, usize, usize), (usize, usize, usize)), &'static str>,
+    /// The same, for each copy of a generic function that has one
+    /// (125.2).
+    copy_operators: HashMap<CopyKey, CopyOperators>,
+    /// Each call of a copy of a generic function: the copy the call is
+    /// written in, if it is in one, the call's place, and the copy called,
+    /// with its name and the generic's (125.2).
+    copy_calls: Vec<(Option<CopyKey>, (usize, usize, usize), CopyKey, String)>,
     /// Each `int(text, base = b)`, by the file, line and column of the
     /// call: it becomes `int..base(text, b)` (92.6).
     pub int_bases: HashSet<(usize, usize, usize)>,
@@ -776,6 +783,61 @@ impl Types {
     /// If `call` calls a generic function or builds an object of a generic
     /// class, the name of the copy it means: `first[int]`. If it is a case
     /// of a generic enum, called or bare, the copy of the enum: `Maybe[int]`.
+    /// The copies of generic functions written again as functions of
+    /// their own (125.2): those with an operator between objects of a
+    /// class, and those that call one of these.
+    fn special_keys(&self) -> HashSet<CopyKey> {
+        let mut special: HashSet<CopyKey> = self.copy_operators.keys().cloned().collect();
+        loop {
+            let more: Vec<CopyKey> = self
+                .copy_calls
+                .iter()
+                .filter(|(within, _, called, _)| special.contains(called) && within.as_ref().is_some_and(|key| !special.contains(key)))
+                .filter_map(|(within, ..)| within.clone())
+                .collect();
+            if more.is_empty() {
+                return special;
+            }
+            special.extend(more);
+        }
+    }
+
+    /// What `Program::with_generic_operators` writes: each copy in
+    /// `special_keys` as a generic function of its own, beside its
+    /// generic, and each call of one made a call of that (125.2).
+    pub fn copy_specials(&self) -> ast::GenericSpecials {
+        let special = self.special_keys();
+        let mut specials = ast::GenericSpecials::default();
+        let mut names: HashMap<CopyKey, String> = HashMap::new();
+        for (_, _, called, name) in &self.copy_calls {
+            if special.contains(called) {
+                names.insert(called.clone(), name.clone());
+            }
+        }
+        for (key, name) in &names {
+            specials.copies.push(ast::SpecialCopy {
+                at: (key.0, key.1, key.2),
+                name: name.clone(),
+                operators: self.copy_operators.get(key).cloned().unwrap_or_default(),
+                calls: HashMap::new(),
+            });
+        }
+        for (within, call, called, _) in &self.copy_calls {
+            let Some(name) = names.get(called) else { continue };
+            match within {
+                None => {
+                    specials.calls.insert(*call, name.clone());
+                }
+                Some(key) => {
+                    if let Some(copy) = specials.copies.iter_mut().find(|copy| names.get(key) == Some(&copy.name)) {
+                        copy.calls.insert(*call, name.clone());
+                    }
+                }
+            }
+        }
+        specials
+    }
+
     pub fn copy_called(&self, call: &ast::Expr) -> Option<&str> {
         self.copy_called.get(&(call as *const ast::Expr as usize)).map(String::as_str)
     }
@@ -1155,6 +1217,7 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.packed_at.is_empty()
             || !types.copies.is_empty()
             || !types.operators.is_empty()
+            || !types.copy_operators.is_empty()
             || !types.int_bases.is_empty()
             || !types.int_reads.is_empty()
             || !types.json_fits.is_empty()
@@ -1162,11 +1225,13 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
             || !types.object_copies.is_empty())
     {
         true => {
+            let specials = types.copy_specials();
             let program =
                 program.with_joins(types.joins).with_patterns(&types.patterns).with_steps(types.steps).with_packed(types.packed, types.packed_names).with_times(types.times)
                     .with_packed_at(types.packed_at)
                     .with_copies(types.copies)
                     .with_operators(types.operators)
+                    .with_generic_operators(&specials)
                     .with_object_copies(types.object_copies, types.copy_pieces, types.copy_names)
                     .with_int_bases(types.int_bases, types.int_reads)
                     .with_json_fits(types.json_fits)
@@ -1217,6 +1282,10 @@ pub fn checked(program: Program, rules: Rules) -> (Program, Vec<Error>, Types) {
     ASKED_RAISES.with(|asked| asked.borrow_mut().clear());
     (program, errors, types)
 }
+
+/// An operator between objects of a class, by the places of its two
+/// sides, and the method it calls.
+type CopyOperators = HashMap<((usize, usize, usize), (usize, usize, usize)), &'static str>;
 
 thread_local! {
     /// `Types::asked_raises` of the check before the rewrite, for the
@@ -1585,9 +1654,10 @@ struct Generic {
 /// What a type parameter asks of the type it stands for (decision 58.3).
 #[derive(Clone)]
 enum Bound {
-    /// `[T is Ordered]`: that `<` works on two of it. Every kind of
-    /// number, a quantity and text are; no class is yet.
-    Ordered,
+    /// `[T is Ordered]`, `[T is Addable]` and the rest of the six an
+    /// operator stands for: that the operator works on two of it. A
+    /// number is all six; a class is what it says it is (124, 125.3).
+    Says(&'static str),
     /// `[S is Shape]`: a class that says it is the interface, or the
     /// interface itself.
     Interface(Rc<ClassInfo>),
@@ -1700,6 +1770,9 @@ struct ClassInfo {
     origin: Option<(Rc<Generic>, Vec<Ty>)>,
     /// For a copy, the words that say so under an error found inside it.
     copy_note: Option<String>,
+    /// For a copy, which: the generic's place and the types it was
+    /// made for, the same in every check of the program (125.2).
+    copy_key: Option<CopyKey>,
     /// `packed class X low first`: its order, and once its fields are
     /// known its layout and what the class itself gives: `from_bytes`,
     /// `from_number` (decision 72).
@@ -1879,6 +1952,8 @@ struct FunctionInfo {
     /// For a copy of a generic function, or a method of a copy of a
     /// generic class, the words that say so under an error found inside it.
     copy_note: Option<String>,
+    /// For a copy, or a method of a copy of a class, which copy (125.2).
+    copy_key: Option<CopyKey>,
 }
 
 /// A function whose body is being checked, for catching a call that
@@ -3895,6 +3970,11 @@ struct Checker {
     /// For each function body being checked, innermost last: if it is a
     /// copy of a generic, the words that say which.
     copy_notes: Vec<Option<String>>,
+    /// Beside each of `copy_notes`: which copy, if it is one (125.2).
+    copy_keys: Vec<Option<CopyKey>>,
+    /// The copies of generic classes made, with the generic's place: an
+    /// operator of a class is not written as its call in one (125.4).
+    class_copy_keys: HashMap<CopyKey, Span>,
 }
 
 /// What the checker tracks about owned values in one function body.
@@ -4033,6 +4113,8 @@ impl Checker {
             told_lists: HashSet::new(),
             bounds: HashMap::new(),
             copy_notes: Vec::new(),
+            copy_keys: Vec::new(),
+            class_copy_keys: HashMap::new(),
             functions_used: Vec::new(),
             noted_scope: None,
             noted_members: None,
@@ -4079,6 +4161,7 @@ impl Checker {
         }
         self.statements(&program.statements, &env);
         self.finish_generics();
+        self.special_copies_in_classes();
         self.check_lengths();
         self.say_reached();
         // Say what each function that was used takes and gives back, as
@@ -5923,7 +6006,7 @@ impl Checker {
                     self.generics.push(generic);
                 }
                 StmtKind::Class(decl) => {
-                    let info = class_info(decl, self.one_owner, env, above, statement.span, None, None);
+                    let info = class_info(decl, self.one_owner, env, above, statement.span, None, None, None);
                     // The `Resource` that comes with Zeno is written at no
                     // line of any file (`Program::with_resource`).
                     if statement.span.line == 0 && decl.interface && decl.name == "Resource" {
@@ -6113,6 +6196,7 @@ impl Checker {
                     state: RefCell::new(State::NotChecked),
                     above: above.clone(),
                     copy_note: None,
+                    copy_key: self.copy_keys.last().cloned().flatten(),
                 };
                 self.declare(env, &decl.name, Ty::Function(Rc::new(function)), false, decl.at.span().unwrap_or(statement.span));
                 if let Some(variable) = env.get_here(&decl.name) {
@@ -6209,6 +6293,7 @@ impl Checker {
                 state: RefCell::new(State::NotChecked),
                 above: info.above.clone(),
                 copy_note: None,
+                copy_key: None,
             };
             info.methods.borrow_mut().insert(method.name.clone(), Rc::new(function));
         }
@@ -6227,6 +6312,7 @@ impl Checker {
                     state: RefCell::new(State::NotChecked),
                     above: info.above.clone(),
                     copy_note: None,
+                    copy_key: None,
                 };
                 info.statics.borrow_mut().insert(own.to_string(), Rc::new(made));
             }
@@ -6526,6 +6612,7 @@ impl Checker {
                     state: RefCell::new(State::NotChecked),
                     above: info.above.clone(),
                     copy_note: info.copy_note.clone(),
+                    copy_key: info.copy_key.clone(),
                 };
                 info.methods.borrow_mut().insert(method.name.clone(), Rc::new(function));
             }
@@ -8476,7 +8563,7 @@ impl Checker {
         let (_, method, _) = *OPERATORS.iter().find(|(name, _, _)| *name == said).expect("an operator");
         let object = |ty: &Ty| matches!(bare_object(ty), Ty::Instance(info) if !info.interface);
         if !object(left) {
-            if object(right) && self.operator_of(right, said).is_some() {
+            if object(right) && !matches!(left, Ty::Invalid) && self.operator_of(right, said).is_some() {
                 return Some(self.error(
                     format!("`{}` calls a method of the object on its left, and here the object is on the right. Write it first", op.text()),
                     span,
@@ -8503,25 +8590,53 @@ impl Checker {
                 span,
             ));
         };
-        // A generic is checked once for every type it is given, and its
-        // lines are written once: an operator cannot call a method there.
-        if matches!(self.copy_notes.last(), Some(Some(_))) {
-            return Some(self.error(
-                format!(
-                    "`{}` between objects of `{}` calls `{method}`, and a generic is written once for every type it \
-                     is given. Call `{method}` by name here, or write the function for `{}` alone",
-                    op.text(),
-                    class_name(left),
-                    class_name(left)
-                ),
-                span,
-            ));
-        }
         let Some(ty) = self.operator_call(&found, Some((right, right_at)), op.text(), span) else {
             return Some(Ty::Invalid);
         };
-        self.types.operators.insert((spot3(left_at), spot3(right_at)), method);
+        self.note_operator((spot3(left_at), spot3(right_at)), method, span);
         Some(ty)
+    }
+
+    /// A method of a copy of a generic class that calls a copy of a
+    /// generic function written again for its operators (125.4): the
+    /// method would call the generic's own lines. Said, for now.
+    fn special_copies_in_classes(&mut self) {
+        let special = self.types.special_keys();
+        let calls: Vec<_> = self.types.copy_calls.iter().filter(|(within, _, called, _)| special.contains(called) && within.as_ref().is_some_and(|key| self.class_copy_keys.contains_key(key))).map(|(within, _, _, name)| (within.clone().expect("in a copy"), name.clone())).collect();
+        for (within, name) in calls {
+            let at = self.class_copy_keys[&within];
+            self.error(
+                format!(
+                    "a method of this generic class calls `{name}`, whose operators call methods of a class, and a \
+                     generic class cannot call such a copy yet. Call it from a function outside the class, or call \
+                     the methods by name in the generic it is a copy of"
+                ),
+                at,
+            );
+        }
+    }
+
+    /// An operator that calls `method`, to be written as the call. In a
+    /// copy of a generic it is noted for that copy alone: the generic's
+    /// own lines stay as they are, for its other copies (125.2).
+    fn note_operator(&mut self, at: ((usize, usize, usize), (usize, usize, usize)), method: &'static str, span: Span) {
+        match self.copy_keys.last().cloned().flatten() {
+            Some(key) if self.class_copy_keys.contains_key(&key) => {
+                self.error(
+                    format!(
+                        "an operator between objects of a class calls its `{method}`, and in a generic class that \
+                         is not done yet: call `{method}` by name here"
+                    ),
+                    span,
+                );
+            }
+            Some(key) => {
+                self.types.copy_operators.entry(key).or_default().insert(at, method);
+            }
+            None => {
+                self.types.operators.insert(at, method);
+            }
+        }
     }
 
     /// `class Circle is Shape`: the class must have every function that
@@ -12617,6 +12732,7 @@ impl Checker {
         // A mistake in a copy of a generic, in its first line as much
         // as in its body, says which copy it is in.
         self.copy_notes.push(function.copy_note.clone());
+        self.copy_keys.push(function.copy_key.clone());
 
         let mut params = Vec::new();
         for (index, param) in decl.params.iter().enumerate() {
@@ -12710,6 +12826,7 @@ impl Checker {
             let signature = Rc::new(Signature { name, params, returns, raises: decl.raises.clone(), takes_out: false });
             *function.state.borrow_mut() = State::Checked(signature.clone());
             self.copy_notes.pop();
+            self.copy_keys.pop();
             return signature;
         }
 
@@ -12863,6 +12980,7 @@ impl Checker {
         // understood. It gets no second complaint about what it raises.
         let sound = self.errors.len() == mistakes;
         self.copy_notes.pop();
+        self.copy_keys.pop();
         self.captured = self.early.pop().map(|early| early.captures).unwrap_or_default();
         self.worked_out.pop();
         self.touched = touched;
@@ -13459,7 +13577,7 @@ impl Checker {
                         let key = (spot3(operand.span), spot3(operand.span));
                         return match self.operator_call(&method, None, "-", span) {
                             Some(returns) => {
-                                self.types.operators.insert(key, "negate");
+                                self.note_operator(key, "negate", span);
                                 returns
                             }
                             None => Ty::Invalid,
@@ -13651,6 +13769,8 @@ impl Checker {
                     // see is still to come.
                     above: Rc::from(Vec::new()),
                     copy_note: None,
+                    // Written inside a copy, it is part of that copy.
+                    copy_key: self.copy_keys.last().cloned().flatten(),
                 });
                 let kept = self.keeping.take() == Some(expr as *const Expr as usize);
                 self.signature(&function);
@@ -17805,6 +17925,10 @@ impl Checker {
         }
         let copy = match &generic.template {
             Template::Function(_) => self.copy_function(generic, types, Some(span)).map(|copy| {
+                if let Some(called) = &copy.copy_key {
+                    let within = self.copy_keys.last().cloned().flatten();
+                    self.types.copy_calls.push((within, spot3(call.span), called.clone(), copy.decl.name.clone()));
+                }
                 self.types.copy_called.insert(call as *const Expr as usize, copy.decl.name.clone());
                 Ty::Function(copy)
             }),
@@ -18403,10 +18527,16 @@ impl Checker {
                 asks.push(None);
                 continue;
             };
-            let is_ordered = matches!(bound, ast::Type::Named { name, args, .. } if name == "Ordered" && args.is_empty());
-            // `Ordered` comes with Zeno, unless the program has its own.
-            if is_ordered && generic.env.get("Ordered").is_none() {
-                asks.push(Some(Bound::Ordered));
+            let says = match bound {
+                ast::Type::Named { name, args, .. } if args.is_empty() => {
+                    OPERATORS.iter().map(|(said, _, _)| *said).find(|said| said == name)
+                }
+                _ => None,
+            };
+            // `Ordered`, `Addable` and the rest come with Zeno, unless the
+            // program has its own.
+            if let Some(said) = says.filter(|said| generic.env.get(said).is_none()) {
+                asks.push(Some(Bound::Says(said)));
                 continue;
             }
             let written = crate::printer::type_(bound);
@@ -18461,21 +18591,38 @@ impl Checker {
             let param = &generic.params[index];
             let shown = self.spelled(bare);
             let message = match ask {
-                Bound::Ordered => match bare {
-                    Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) | Ty::Quantity(_) | Ty::Str => None,
-                    Ty::Invalid | Ty::Dynamic => None,
-                    Ty::Instance(_) => Some(format!(
-                        "`{shown}` is not `Ordered`, which `{}` asks of `{param}`. `Ordered` is what `<` works \
-                         on: a number, a quantity or text. A class that says it is `Ordered` has `<` through its \
-                         `compare`, which a generic does not call yet: write the function for `{shown}` itself",
-                        generic.name
-                    )),
-                    _ => Some(format!(
-                        "`{shown}` is not `Ordered`, which `{}` asks of `{param}`. `Ordered` is what `<` works \
-                         on: a number, a quantity or text",
-                        generic.name
-                    )),
-                },
+                Bound::Says(said) => {
+                    let (_, method, op) = OPERATORS.iter().find(|(name, _, _)| name == said).expect("an operator");
+                    let op = if *said == "Negatable" { "`-` before it" } else { op };
+                    let works = match bare {
+                        Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) => true,
+                        // A sum of two quantities is one; a product is
+                        // of another unit (43).
+                        Ty::Quantity(_) => matches!(*said, "Addable" | "Subtractable" | "Negatable" | "Ordered"),
+                        Ty::Str => matches!(*said, "Addable" | "Ordered"),
+                        Ty::Invalid | Ty::Dynamic => true,
+                        Ty::Instance(class) => class.operators.borrow().contains(said),
+                        _ => false,
+                    };
+                    match (works, bare) {
+                        (true, _) => None,
+                        (false, Ty::Instance(class)) if !class.interface => Some(format!(
+                            "`{shown}` is not `{said}`, which `{}` asks of `{param}`. It is one if it says so: \
+                             `class {shown} is {said}`, with its `{method}`, which `{op}` calls",
+                            generic.name
+                        )),
+                        (false, _) => Some(format!(
+                            "`{shown}` is not `{said}`, which `{}` asks of `{param}`. `{said}` is what `{op}` works \
+                             on: {}",
+                            generic.name,
+                            match *said {
+                                "Ordered" | "Addable" => "a number, a quantity, text, or a class that says it is",
+                                "Subtractable" | "Negatable" => "a number, a quantity, or a class that says it is",
+                                _ => "a number, or a class that says it is",
+                            }
+                        )),
+                    }
+                }
                 Bound::Interface(interface) => match bare {
                     Ty::Invalid | Ty::Dynamic => None,
                     Ty::Instance(class) if Rc::ptr_eq(class, interface) || is_one(bare, &Ty::Instance(interface.clone())) => None,
@@ -18578,6 +18725,7 @@ impl Checker {
             state: RefCell::new(State::NotChecked),
             above: generic.above.clone(),
             copy_note: (!alone).then_some(note),
+            copy_key: (!alone).then(|| copy_key(generic, &key.1)),
         });
         self.copies.insert(key, Made::Function(copy.clone()));
         if !alone {
@@ -18612,8 +18760,20 @@ impl Checker {
         let decl = Arc::new(decl);
         let origin = (!alone).then(|| (generic.clone(), types));
         let copy =
-            class_info(&decl, self.one_owner, &env, &generic.above, generic.span, origin, (!alone).then_some(note));
+            class_info(
+                &decl,
+                self.one_owner,
+                &env,
+                &generic.above,
+                generic.span,
+                origin,
+                (!alone).then_some(note),
+                (!alone).then(|| copy_key(generic, &key.1)),
+            );
         // Noted before its fields are worked out: a class may mention itself.
+        if !alone {
+            self.class_copy_keys.insert(copy_key(generic, &key.1), generic.span);
+        }
         self.copies.insert(key, Made::Class(copy.clone()));
         if !alone {
             self.used.insert(generic.at);
@@ -18623,8 +18783,10 @@ impl Checker {
         // A mistake in the fields of a copy says which copy it is in, as
         // one in its methods does.
         self.copy_notes.push(copy.copy_note.clone());
+        self.copy_keys.push(copy.copy_key.clone());
         self.fill_class(&decl, &copy, &env, generic.span);
         self.copy_notes.pop();
+        self.copy_keys.pop();
         self.pending.push((decl, copy.clone()));
         Some(copy)
     }
@@ -18667,6 +18829,7 @@ impl Checker {
         // itself, as `enum Chain[T] { End; Link(item: T, rest: Chain[T]) }`.
         self.copies.insert(key, Made::Enum(copy.clone()));
         self.copy_notes.push((!alone).then_some(note));
+        self.copy_keys.push(None);
         let span = generic.span;
         let cases: Vec<CaseInfo> = decl
             .variants
@@ -18691,6 +18854,7 @@ impl Checker {
             self.error(format!("a case of the enum `{}` cannot carry an owned value yet", decl.name), asked.unwrap_or(span));
         }
         self.copy_notes.pop();
+        self.copy_keys.pop();
         if !alone {
             self.used.insert(generic.at);
             self.enums.insert(copy.id.clone(), copy.clone());
@@ -18795,9 +18959,11 @@ impl Checker {
         loop {
             if let Some((decl, class)) = self.pending.pop() {
                 self.copy_notes.push(class.copy_note.clone());
+                self.copy_keys.push(class.copy_key.clone());
                 let env = class.env.clone();
                 self.class_body(&decl, &class, &env);
                 self.copy_notes.pop();
+                self.copy_keys.pop();
                 continue;
             }
             // A generic nobody uses has no copy to check. So that a
@@ -21165,6 +21331,7 @@ fn article(ty: &Ty) -> String {
 }
 
 /// What the checker keeps about a class, before its fields are worked out.
+#[allow(clippy::too_many_arguments)]
 fn class_info(
     decl: &ast::Class,
     one_owner: bool,
@@ -21173,6 +21340,7 @@ fn class_info(
     span: Span,
     origin: Option<(Rc<Generic>, Vec<Ty>)>,
     copy_note: Option<String>,
+    copy_key: Option<CopyKey>,
 ) -> Rc<ClassInfo> {
     let defaults = decl
         .fields
@@ -21198,12 +21366,22 @@ fn class_info(
         defaults,
         origin,
         copy_note,
+        copy_key,
         packed: decl.packed,
         layout: RefCell::new(None),
         statics: RefCell::new(HashMap::new()),
         widths: decl.fields.iter().filter_map(|field| Some((field.name.clone(), field.width.clone()?))).collect(),
         operators: RefCell::new(Vec::new()),
     })
+}
+
+/// Which copy of a generic: the file, line and column of the generic,
+/// and the types the copy is for. Unlike the generic's place in memory,
+/// it is the same in each check of a program written again (125.2).
+type CopyKey = (usize, usize, usize, String);
+
+fn copy_key(generic: &Generic, types: &str) -> CopyKey {
+    (generic.span.file(), generic.span.line, generic.span.col, types.to_string())
 }
 
 /// The file, line and column of a place.
@@ -23750,10 +23928,24 @@ try {
             error(&format!("{order}let a = W(n=1)\nprint(a < a < a)")),
             "`<` compares two objects of `W` at a time: write each comparison on its own, with `and` between them"
         );
+        // In a generic function, the copy for a class calls its method
+        // and the copy for numbers adds (125).
+        ok(&format!("{vector}function twice[T is Addable](x: T) -> T {{\n    return x + x\n}}\nprint(twice(V(x=1)), twice(2))"));
+        ok(&format!("{order}function most[T is Ordered](a: T, b: T) -> bool {{\n    return a > b\n}}\nprint(most(W(n=1), W(n=2)), most(1, 2))"));
         assert_eq!(
-            error(&format!("{vector}function twice[T](x: T) -> T {{\n    return x + x\n}}\nprint(twice(V(x=1)))")),
-            "`+` between objects of `V` calls `add`, and a generic is written once for every type it is given. Call \
-             `add` by name here, or write the function for `V` alone"
+            error(&format!("{vector}class Box[T] {{\n    item: T\n    function twice(self) -> T {{\n        return self.item + self.item\n    }}\n}}\nprint(Box(item=V(x=1)).twice())")),
+            "an operator between objects of a class calls its `add`, and in a generic class that is not done yet: \
+             call `add` by name here"
+        );
+        assert_eq!(
+            error(&format!("{order}function most[T is Addable](a: T, b: T) -> T {{\n    return a + b\n}}\nprint(most(W(n=1), W(n=2)))")),
+            "`W` is not `Addable`, which `most` asks of `T`. It is one if it says so: `class W is Addable`, with its \
+             `add`, which `+` calls"
+        );
+        assert_eq!(
+            error("function most[T is Negatable](a: T) -> T {\n    return -a\n}\nprint(most(\"a\"))"),
+            "`str` is not `Negatable`, which `most` asks of `T`. `Negatable` is what `-` before it works on: a number, \
+             a quantity, or a class that says it is"
         );
     }
 
@@ -23761,13 +23953,13 @@ try {
     fn a_type_that_lacks_what_is_asked_is_refused_at_the_call() {
         assert_eq!(
             error(&format!("{BOUNDS}print(largest([Task(1)]))")),
-            "`Task` is not `Ordered`, which `largest` asks of `T`. `Ordered` is what `<` works on: a number, a quantity \
-             or text. A class that says it is `Ordered` has `<` through its `compare`, which a generic does not call yet: \
-             write the function for `Task` itself"
+            "`Task` is not `Ordered`, which `largest` asks of `T`. It is one if it says so: `class Task is Ordered`, with \
+             its `compare`, which `<` calls"
         );
         assert_eq!(
             error(&format!("{BOUNDS}print(largest([true]))")),
-            "`bool` is not `Ordered`, which `largest` asks of `T`. `Ordered` is what `<` works on: a number, a quantity or text"
+            "`bool` is not `Ordered`, which `largest` asks of `T`. `Ordered` is what `<` works on: a number, a quantity, \
+             text, or a class that says it is"
         );
         assert_eq!(
             error(&format!("{BOUNDS}print(total([Task(1)]))")),
@@ -23776,7 +23968,8 @@ try {
         // For a class too, and once though a line asks twice.
         assert_eq!(
             error(&format!("{BOUNDS}let r: Range[bool] = Range(true, false)")),
-            "`bool` is not `Ordered`, which `Range` asks of `T`. `Ordered` is what `<` works on: a number, a quantity or text"
+            "`bool` is not `Ordered`, which `Range` asks of `T`. `Ordered` is what `<` works on: a number, a quantity, \
+             text, or a class that says it is"
         );
         // Checked on its own, a generic sees `S` as a `Shape` (58.5).
         assert_eq!(

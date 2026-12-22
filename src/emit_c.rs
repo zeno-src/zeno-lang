@@ -13907,6 +13907,16 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
     }
 
     #[test]
+    fn an_operator_of_a_class_in_a_generic_calls_its_method_in_every_build() {
+        // Decision 125: the copy of a generic function for a class is a
+        // function of its own that calls the class's methods, and the
+        // copy for numbers adds; a generic that calls one is one too.
+        let source = include_str!("../tools/targets/edge-generic-operators.zeno");
+        same_as_interpreter("generic_operators", source);
+        no_collector_as_interpreter("generic_operators", source);
+    }
+
+    #[test]
     fn a_field_read_once_is_set_before_a_temporary_reads_it() {
         // Each field read once was put at the top of the function as it
         // was met, and a temporary an expression had marked a place for

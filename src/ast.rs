@@ -655,65 +655,55 @@ impl Program {
     /// `a < b` is `a.compare(b) < 0`, `-a` is `a.negate()` and `x += b` is
     /// `x = x.add(b)`. The checker noted each by where its sides are;
     /// what is made has places of its own, past any column written.
+    /// Each copy of a generic function that has an operator between
+    /// objects of a class, or calls such a copy, written as a generic
+    /// function of its own, named as the copy is (`total[Vector]`), beside
+    /// its generic, with the operators written as the calls of their
+    /// methods; and each call of such a copy made a call of that function
+    /// (125.2). Every build runs a generic's own lines for every type, so
+    /// the lines that call a class's method must be lines of their own.
+    pub fn with_generic_operators(mut self, specials: &GenericSpecials) -> Program {
+        if specials.copies.is_empty() {
+            return self;
+        }
+        let spot = |span: Span| (span.file(), span.line, span.col);
+        let mut visit = |node: Node| match node {
+            Node::Block(block) => {
+                let mut at = 0;
+                while at < block.len() {
+                    let made: Vec<Stmt> = match &block[at].kind {
+                        StmtKind::Function(function) if !function.type_params.is_empty() => specials
+                            .copies
+                            .iter()
+                            .filter(|copy| copy.at == spot(block[at].span))
+                            .map(|copy| {
+                                let mut noted = copy.operators.clone();
+                                let mut made = function.fresh_with(&mut |mut node| {
+                                    calls_made_to(&mut node, &copy.calls);
+                                    operator_as_call(node, &mut noted);
+                                });
+                                made.name = copy.name.clone();
+                                Stmt { kind: StmtKind::Function(Arc::new(made)), span: block[at].span }
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let count = made.len();
+                    block.splice(at + 1..at + 1, made);
+                    at += 1 + count;
+                }
+            }
+            mut node => calls_made_to(&mut node, &specials.calls),
+        };
+        fresh_block(&mut self.statements, &mut visit);
+        self
+    }
+
     pub fn with_operators(mut self, mut noted: HashMap<((usize, usize, usize), (usize, usize, usize)), &'static str>) -> Program {
         if noted.is_empty() {
             return self;
         }
-        let spot = |span: Span| (span.file(), span.line, span.col);
-        let made = |span: Span, k: usize| Span { line: span.line, col: MADE_COLUMN + span.col * 64 + 50 + k };
-        let call = |object: Expr, method: &str, given: Option<Expr>, at: Span| {
-            let callee = Expr {
-                kind: ExprKind::Field { object: Box::new(object), name: method.to_string(), at: made(at, 1) },
-                span: made(at, 2),
-            };
-            let args = given.into_iter().map(|value| Arg { name: None, value, at: At::default() }).collect();
-            Expr { kind: ExprKind::Call { callee: Box::new(callee), args }, span: made(at, 3) }
-        };
-        let mut visit = |node: Node| match node {
-            Node::Stmt(Stmt { kind: StmtKind::Assign { target, op, value }, span }) if op.is_some() => {
-                let Some(method) = noted.remove(&(spot(*span), spot(value.span))) else { return };
-                let given = std::mem::replace(value, Expr { kind: ExprKind::None, span: value.span });
-                *value = call(target.clone(), method, Some(given), *span);
-                *op = None;
-            }
-            Node::Expr(expr) => {
-                let at = expr.span;
-                match &mut expr.kind {
-                    ExprKind::Binary { left, right, .. } => {
-                        let Some(method) = noted.remove(&(spot(left.span), spot(right.span))) else { return };
-                        let ExprKind::Binary { op, left, right } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a binary") };
-                        let made_call = call(*left, method, Some(*right), at);
-                        *expr = match method {
-                            // `a < b` is `a.compare(b) < 0`.
-                            "compare" => Expr {
-                                kind: ExprKind::Binary {
-                                    op,
-                                    left: Box::new(made_call),
-                                    right: Box::new(Expr { kind: ExprKind::Int(0), span: made(at, 4) }),
-                                },
-                                span: at,
-                            },
-                            _ => made_call,
-                        };
-                    }
-                    ExprKind::Compare { first, rest } if rest.len() == 1 => {
-                        let Some(method) = noted.remove(&(spot(first.span), spot(rest[0].1.span))) else { return };
-                        let (op, other) = rest.pop().expect("one");
-                        let object = std::mem::replace(&mut **first, Expr { kind: ExprKind::None, span: at });
-                        **first = call(object, method, Some(other), at);
-                        rest.push((op, Expr { kind: ExprKind::Int(0), span: made(at, 4) }));
-                    }
-                    ExprKind::Unary { op: UnaryOp::Neg, operand } => {
-                        let Some(method) = noted.remove(&(spot(operand.span), spot(operand.span))) else { return };
-                        let object = std::mem::replace(&mut **operand, Expr { kind: ExprKind::None, span: at });
-                        *expr = call(object, method, None, at);
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        };
-        fresh_block(&mut self.statements, &mut visit);
+        fresh_block(&mut self.statements, &mut |node| operator_as_call(node, &mut noted));
         self
     }
 
@@ -2512,5 +2502,97 @@ fn expr_leaves(e: &Expr, root: &str, built_in: &dyn Fn(&str) -> bool) -> bool {
             looks && args.iter().all(|arg| go(&arg.value))
         }
         _ => false,
+    }
+}
+
+/// An operator the checker noted between objects of a class, by the
+/// places of its two sides, written as the call of its method (124):
+/// `a + b` is `a.add(b)`, `a < b` is `a.compare(b) < 0`, `-a` is
+/// `a.negate()`, `a += b` is `a = a.add(b)`.
+fn operator_as_call(node: Node, noted: &mut HashMap<((usize, usize, usize), (usize, usize, usize)), &'static str>) {
+    let spot = |span: Span| (span.file(), span.line, span.col);
+    let made = |span: Span, k: usize| Span { line: span.line, col: MADE_COLUMN + span.col * 64 + 50 + k };
+    let call = |object: Expr, method: &str, given: Option<Expr>, at: Span| {
+        let callee = Expr {
+            kind: ExprKind::Field { object: Box::new(object), name: method.to_string(), at: made(at, 1) },
+            span: made(at, 2),
+        };
+        let args = given.into_iter().map(|value| Arg { name: None, value, at: At::default() }).collect();
+        Expr { kind: ExprKind::Call { callee: Box::new(callee), args }, span: made(at, 3) }
+    };
+    match node {
+        Node::Stmt(Stmt { kind: StmtKind::Assign { target, op, value }, span }) if op.is_some() => {
+            let Some(method) = noted.remove(&(spot(*span), spot(value.span))) else { return };
+            let given = std::mem::replace(value, Expr { kind: ExprKind::None, span: value.span });
+            *value = call(target.clone(), method, Some(given), *span);
+            *op = None;
+        }
+        Node::Expr(expr) => {
+            let at = expr.span;
+            match &mut expr.kind {
+                ExprKind::Binary { left, right, .. } => {
+                    let Some(method) = noted.remove(&(spot(left.span), spot(right.span))) else { return };
+                    let ExprKind::Binary { op, left, right } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a binary") };
+                    let made_call = call(*left, method, Some(*right), at);
+                    *expr = match method {
+                        // `a < b` is `a.compare(b) < 0`.
+                        "compare" => Expr {
+                            kind: ExprKind::Binary {
+                                op,
+                                left: Box::new(made_call),
+                                right: Box::new(Expr { kind: ExprKind::Int(0), span: made(at, 4) }),
+                            },
+                            span: at,
+                        },
+                        _ => made_call,
+                    };
+                }
+                ExprKind::Compare { first, rest } if rest.len() == 1 => {
+                    let Some(method) = noted.remove(&(spot(first.span), spot(rest[0].1.span))) else { return };
+                    let (op, other) = rest.pop().expect("one");
+                    let object = std::mem::replace(&mut **first, Expr { kind: ExprKind::None, span: at });
+                    **first = call(object, method, Some(other), at);
+                    rest.push((op, Expr { kind: ExprKind::Int(0), span: made(at, 4) }));
+                }
+                ExprKind::Unary { op: UnaryOp::Neg, operand } => {
+                    let Some(method) = noted.remove(&(spot(operand.span), spot(operand.span))) else { return };
+                    let object = std::mem::replace(&mut **operand, Expr { kind: ExprKind::None, span: at });
+                    *expr = call(object, method, None, at);
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What `Program::with_generic_operators` writes (125.2): the copies of
+/// generic functions to write as functions of their own, and the calls
+/// outside them that call one.
+#[derive(Default)]
+pub struct GenericSpecials {
+    pub copies: Vec<SpecialCopy>,
+    /// A call by its file, line and column, and the function it calls.
+    pub calls: HashMap<(usize, usize, usize), String>,
+}
+
+/// One copy: the place of its generic, its name, its operators between
+/// objects of a class, and the calls in it of other such copies.
+pub struct SpecialCopy {
+    pub at: (usize, usize, usize),
+    pub name: String,
+    pub operators: HashMap<((usize, usize, usize), (usize, usize, usize)), &'static str>,
+    pub calls: HashMap<(usize, usize, usize), String>,
+}
+
+/// A call of a generic function by its own name, made a call of the
+/// function named in `calls` for its place.
+fn calls_made_to(node: &mut Node, calls: &HashMap<(usize, usize, usize), String>) {
+    let Node::Expr(expr) = node else { return };
+    let span = expr.span;
+    let ExprKind::Call { callee, .. } = &mut expr.kind else { return };
+    let Some(name) = calls.get(&(span.file(), span.line, span.col)) else { return };
+    if let ExprKind::Name(called) = &mut callee.kind {
+        *called = name.clone();
     }
 }

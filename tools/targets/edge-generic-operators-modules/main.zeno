@@ -1,0 +1,18 @@
+import stats
+from stats import top
+
+class Watts is Addable, Ordered {
+    w: int
+
+    function add(self, other: Watts) -> Watts {
+        return Watts(w=self.w + other.w)
+    }
+
+    function compare(self, other: Watts) -> int {
+        return self.w - other.w
+    }
+}
+
+let loads = [Watts(w=40), Watts(w=900), Watts(w=60)]
+print(stats.total(loads, Watts(w=0)).w, stats.total([1, 2], 0))
+print(top(loads), top([2, 1]))
