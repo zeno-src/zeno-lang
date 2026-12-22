@@ -31344,3 +31344,102 @@ reply of the same cells.
 
 Left: a list of numbers that are not whole bytes; a list of enum cases;
 a list of packed classes.
+
+
+## 124. Operators for a class
+
+Part BA, planned in `plan-operators.md` (2026-12-22), version 0.63.0.
+The README promised operators for a class for numeric work, and
+`missing.md` recommended them "as an interface the class says it is:
+`class Vector is Addable`". Chapter 58.3 held `class X is Ordered` back
+until a class could say what `<` means for its objects. A program of
+vectors, money, versions or fixed-point readings wrote
+`a.add(b.multiply(2.0))` where it meant `a + b * 2.0`.
+
+One sentence: **a class that says it is `Addable` has `+`, which calls
+its `add`; and so for five more.**
+
+### 124.1 Said by the class, written by the class
+
+`Addable` `+` `add`, `Subtractable` `-` `subtract`, `Multipliable` `*`
+`multiply`, `Divisible` `/` `divide`, `Negatable` `-a` `negate`,
+`Ordered` `<` `<=` `>` `>=` `compare`.
+
+| | Written | Verdict |
+|---|---|---|
+| A | `class Vector is Addable` and `function add(...)` | **Chosen.** The sentence a class already says of an interface (58.3), with the words `missing.md` and 58.3 had kept for it |
+| B | A method called `add` is enough | A class whose `add` puts an item in a bag would find `bag + item` taking it: something would kick in by itself, which no feature of Zeno does |
+| C | `operator +(self, other)` | A second way to write a function, and a word to reserve |
+
+*Why not one interface each with its functions listed:* an interface
+lists functions with their types, and `add` takes and gives what each
+class says (`Point - Point` is a `Vector`, `v * 2.0` takes a float).
+So these are words the checker knows, as `Ordered` is, not interfaces a
+program can see. A program that declares its own `Addable` has its
+own. A class that says one and lacks its method is told at the class
+("`Vector` says it is `Addable`, and an `Addable` class has `function
+add(self, other: Vector) -> Vector`, which `+` calls. Give `Vector` that
+function"), and one that does not say it and meets `+` is told how.
+
+### 124.2 The object on the left; the method says the rest
+
+The right side is whatever the method's one parameter takes, and the
+operator gives what the method gives. `2.0 * v` is refused, saying to
+write the object first. *Why not also `rmultiply`:* a second method for
+each operator, and a choice between two that a reader has to follow.
+
+### 124.3 `compare` gives an int, one comparison at a time
+
+Below 0, 0 or above 0, as C's `strcmp` and Java's `compareTo`: one
+method gives all four comparisons. `a < b` is `a.compare(b) < 0`. `a <
+b < c` of objects is refused, since `b` would be worked out twice. `==`
+and `!=` stay the fields compared one by one, as they always were.
+
+### 124.4 `+=` and its kin
+
+`x += b` is `x = x.add(b)`; a call in the place is refused as for any
+`+=` (it would run twice).
+
+### 124.5 Not in a generic yet
+
+A generic is checked once for every type it is given and its lines are
+written once, so `x + x` cannot be a call for one copy and `+` for
+another. An operator of a class in a generic is refused, saying to call
+the method by name or write the function for the class; a class that is
+`Ordered` is not taken for `[T is Ordered]`, and the message says why.
+
+### 124.6 How it is built
+
+The checker notes each operator between objects, by where its two sides
+are, with the method; `Program::with_operators` writes the call (the
+places it makes are past any column written), and the program is
+checked again, as a `const` in a `case` is written (117). No engine,
+target or runtime learns anything, and a program with no such operator
+is the same byte for byte (`tools/same.py` against 0.62.0).
+
+### 124.7 A fault found on the way: a field read once, set too late
+
+A function reads a number in an object a parameter holds once, at its
+start (22.8). Each such read was put at the top as it was met; an
+expression that had marked where to put a temporary then put it one
+line too high, and C met `t9 = zeno_add(t5, zeno_mul(t4, t4))` before
+`t4 = z_self->z_y` (`self.x * self.x + self.y * self.y - (other.x *
+other.x + other.y * other.y)`, which a `compare` wrote; 0.62 and
+before refused to compile it). The reads are now kept apart and put at
+the top once the body is written.
+
+### 124.8 How it was tried
+
+`tools/targets/edge-operators.zeno` (each of the six, a method that
+takes a float or an int, a `-` that gives another class, `+=`, `-=`,
+`*=`, `/=`, nested operators, `-(a + b)`, comparisons in an `if`, a
+choice and a loop, a counted `add`) and `edge-operators-modules` (a
+class of another file) in every engine and build and in 14 languages
+with WebAssembly; the page target was not run, as no browser could be
+installed. The C tests hold it to the interpreter with no collector,
+freeing all it made. Checker tests hold each refusal. `tools/board.py`
+runs them and `examples/fixed` on QEMU's two boards. `examples/fixed`
+keeps a shunt's readings as whole thousandths.
+
+Left: an operator in a generic and a class for `[T is Ordered]`; `%`,
+`**` and the bit operators; an object on the right.

@@ -458,6 +458,68 @@ every object has one owner already, so there the word is allowed and
 says nothing new. (Decision 58.22.)
 \end{why}
 
+\section{Operators for a class}
+
+A class can say that it has an operator, and write the method the
+operator calls. A vector that says it is \verb|Addable| has \verb|+|,
+which calls its \verb|add|:
+
+\begin{zeno}
+class Vector is Addable, Multipliable, Negatable {
+    x: float
+    y: float
+
+    function add(self, other: Vector) -> Vector {
+        return Vector(x=self.x + other.x, y=self.y + other.y)
+    }
+
+    function multiply(self, by: float) -> Vector {
+        return Vector(x=self.x * by, y=self.y * by)
+    }
+
+    function negate(self) -> Vector {
+        return Vector(x=-self.x, y=-self.y)
+    }
+}
+
+class Version is Ordered {
+    major: int
+    minor: int
+
+    function compare(self, other: Version) -> int {
+        if self.major != other.major {
+            return self.major - other.major
+        }
+        return self.minor - other.minor
+    }
+}
+
+let a = Vector(x=1.0, y=2.0)
+var b = a * 2.0 + -a
+b += a
+print(b)
+print(Version(major=1, minor=9) < Version(major=2, minor=0))
+\end{zeno}
+
+There are six: \verb|Addable| (\verb|+|, \verb|add|),
+\verb|Subtractable| (\verb|-|, \verb|subtract|), \verb|Multipliable|
+(\verb|*|, \verb|multiply|), \verb|Divisible| (\verb|/|,
+\verb|divide|), \verb|Negatable| (\verb|-| in front,
+\verb|negate|) and \verb|Ordered| (\verb|<|, \verb|<=|, \verb|>|,
+\verb|>=|, through \verb|compare|, which gives an \verb|int| below 0,
+0 or above 0). The object is on the left; on the right is whatever the
+method takes, and the operator gives what the method gives. \verb|+=|
+and its kin call the same method. \verb|==| still compares the fields.
+
+\begin{why}
+A class with a method called \verb|add| that puts an item in a bag
+must not find \verb|bag + item| taking it, so a class says which
+operators it has, on its first line, where a reader sees them. The
+checker writes each operator as the call of its method, so no engine
+learns anything new. A generic does not call these methods yet: it is
+written once for every type it is given. (Decision 124.)
+\end{why}
+
 \section{No parent classes}
 
 There is no inheritance in Zeno: a class cannot be another class, only

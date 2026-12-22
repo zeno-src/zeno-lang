@@ -124,7 +124,7 @@ piece of the compiler:
 | Several jobs at once, as firmware runs them | Tasks that take turns, with queues between them: `import tasks` ([`docs/tasks.md`](docs/tasks.md)) |
 | Trying firmware on a computer | The simulated board on a bench: a test says what the analog pins read, reads the PWM pins, and owns the clock, so 200 ms of a control loop take a moment and are the same every time: `import bench` ([`docs/bench.md`](docs/bench.md)) |
 | Web back ends, networking | A standard library for the network. For jobs that wait, Zeno has tasks that take turns, and a `task function` that can `wait` in the middle; `async` and `await` are not in it |
-| Data and numerics | Fast arrays and operator overloading |
+| Data and numerics | Fast arrays; operators for a class, `class Vector is Addable` (done, [`docs/operators.md`](docs/operators.md)) |
 | Mobile apps, games | Native code plus platform bindings |
 
 ## Install

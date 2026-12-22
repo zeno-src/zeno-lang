@@ -1,0 +1,21 @@
+# A shunt's readings in amps, kept to three decimals with no float: their
+# mean, how far they spread, and whether the charge drawn is over a
+# limit (docs/fixed.md).
+#
+#     zeno run main.zeno
+#     zeno test .
+import fixed
+
+let texts = ["1.250", "1.315", "0.987", "-0.020", "1.402"]
+var readings: list[fixed.Milli] = []
+for text in texts {
+    readings.append(fixed.of(text))
+}
+let mean, low, high = fixed.summary(readings)
+print(f"mean {mean.text()} A, from {low.text()} to {high.text()} A, a spread of {(high - low).text()} A")
+
+# The charge drawn over four seconds, and a limit of 5 A s.
+let drawn = mean * 4
+let limit = fixed.of("5")
+print(f"drawn {drawn.text()} A s, under the limit: {drawn < limit}")
+print(f"back the other way: {(-drawn).text()}")

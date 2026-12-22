@@ -224,9 +224,10 @@ error: `Task` is not `Shape`, which `total` asks of `S`. It is one if it says so
 ```
 
 - **`Ordered` comes with Zeno.** A type is `Ordered` when `<` works on
-  two of it: every kind of number, a quantity, and text. A class cannot
-  be `Ordered` yet; that comes with operators for a class. A program
-  that declares its own `Ordered` has its own.
+  two of it: every kind of number, a quantity, and text. A class that
+  says it is `Ordered` has `<` through its `compare`
+  ([`operators.md`](operators.md)), but cannot be given for `[T is
+  Ordered]` yet. A program that declares its own `Ordered` has its own.
 - **A bound of the program's own** takes a class that says it is the
   interface, or the interface itself. `total` takes a `list[Circle]`
   as one, which `shapes: list[Shape]` would not, and a `list[Shape]`
@@ -469,8 +470,8 @@ define internal double @"z_Cell[float].get"(ptr %arg.self) {
 ## What it does not do yet
 
 - **A bound is one interface.** `[T is Ordered]` or `[S is Shape]`,
-  not two at once, and a class cannot be `Ordered` until a class can
-  say what `<` means for its objects.
+  not two at once, and a class that is `Ordered` cannot be given for
+  it yet.
 - **A case of a generic enum cannot be written after the enum's
   name**, as `Maybe.Just(3)`, and cannot be kept as a value: `let f =
   Just` is refused, as `let f = first` is.

@@ -1,0 +1,77 @@
+# A number with three decimals, kept as a whole number of thousandths
+# (docs/fixed.md). A processor with no float unit adds and compares
+# these as fast as ints, and they never round where a float would. The
+# class says which operators it has, and writes the method each calls.
+
+class Milli is Addable, Subtractable, Multipliable, Divisible, Negatable, Ordered {
+    thousandths: int
+
+    function add(self, other: Milli) -> Milli {
+        return Milli(thousandths=self.thousandths + other.thousandths)
+    }
+
+    function subtract(self, other: Milli) -> Milli {
+        return Milli(thousandths=self.thousandths - other.thousandths)
+    }
+
+    # Scaled by a whole number: a reading times a count.
+    function multiply(self, by: int) -> Milli {
+        return Milli(thousandths=self.thousandths * by)
+    }
+
+    # Shared out by a whole number, rounded to the nearest thousandth.
+    function divide(self, by: int) -> Milli {
+        let half = by // 2
+        if self.thousandths >= 0 {
+            return Milli(thousandths=(self.thousandths + half) // by)
+        }
+        return Milli(thousandths=-((-self.thousandths + half) // by))
+    }
+
+    function negate(self) -> Milli {
+        return Milli(thousandths=-self.thousandths)
+    }
+
+    function compare(self, other: Milli) -> int {
+        return self.thousandths - other.thousandths
+    }
+
+    function text(self) -> str {
+        let sign = if self.thousandths < 0 { "-" } else { "" }
+        let whole = abs(self.thousandths)
+        return f"{sign}{whole // 1000}.{whole % 1000:03d}"
+    }
+}
+
+# `3.25` as text, read without a float: digits, a point, up to three more.
+function of(text: str) -> Milli raises ValueError {
+    let negative = text.starts_with("-")
+    let digits = if negative { text.slice(1, len(text)) } else { text }
+    let parts = digits.split(".")
+    var thousandths = int(parts[0]) * 1000
+    if len(parts) > 1 {
+        let fraction = (parts[1] + "000").slice(0, 3)
+        thousandths += int(fraction)
+    }
+    if negative {
+        return Milli(thousandths=-thousandths)
+    }
+    return Milli(thousandths=thousandths)
+}
+
+# The mean of some readings, and the lowest and highest of them.
+function summary(readings: list[Milli]) -> (Milli, Milli, Milli) {
+    var total = Milli(thousandths=0)
+    var low = readings[0].copy()
+    var high = readings[0].copy()
+    for reading in readings {
+        total += reading
+        if reading < low {
+            low = reading.copy()
+        }
+        if reading > high {
+            high = reading.copy()
+        }
+    }
+    return total / len(readings), low, high
+}

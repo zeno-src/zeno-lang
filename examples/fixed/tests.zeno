@@ -1,0 +1,39 @@
+# Each operator, and the rounding of a share.
+#
+#     zeno test .
+#     zeno test --build --no-collector .
+import fixed
+
+test "text is read and written to three places" {
+    assert fixed.of("1.25").thousandths == 1250
+    assert fixed.of("-0.5").thousandths == -500
+    assert fixed.of("7").text() == "7.000"
+    assert fixed.of("-0.020").text() == "-0.020"
+}
+
+test "the operators call the class's methods" {
+    let a = fixed.of("1.5")
+    let b = fixed.of("0.25")
+    assert (a + b).text() == "1.750"
+    assert (a - b).text() == "1.250"
+    assert (b - a).text() == "-1.250"
+    assert (a * 3).text() == "4.500"
+    assert (-a).text() == "-1.500"
+    assert a > b
+    assert b <= a
+    assert not (a < b)
+}
+
+test "a share is rounded to the nearest thousandth" {
+    assert (fixed.of("1") / 3).text() == "0.333"
+    assert (fixed.of("2") / 3).text() == "0.667"
+    assert (fixed.of("-2") / 3).text() == "-0.667"
+}
+
+test "a summary of readings" {
+    let readings = [fixed.of("1"), fixed.of("3"), fixed.of("2.5")]
+    let mean, low, high = fixed.summary(readings)
+    assert mean.text() == "2.167"
+    assert low.text() == "1.000"
+    assert high.text() == "3.000"
+}

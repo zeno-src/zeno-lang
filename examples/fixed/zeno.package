@@ -1,0 +1,3 @@
+# Numbers with three decimals kept as whole thousandths, for a processor
+# with no float unit: they add, scale and compare with the operators.
+package fixed

@@ -126,7 +126,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | ~~**The layout of an object**: no promise of the order or the gaps between fields, and no fields of a few bits~~ | C: structs and bit fields. Rust: `repr(C)` | **Done, for 0.13.0** (chapter 72): `packed class Request high first { ... }` gives `bytes()`, `X.from_bytes`, `X.size`, and `number()` for 8 to 64 bits; fields `u1` to `u64`, `bool`, `list[u8, N]`, another packed class ([`packed.md`](packed.md)). An enum as a field: **done** for 0.60.0 (chapter 121), `mode: Mode as u2`, `none` for a number no case stands for. Left: a register of a class, a case for every other number (121.8) |
 | **Pointers to more than numbers**, the address of a variable, `p - q`, a 64-bit register ([`unsafe.md`](unsafe.md)) | C, C++, Rust | Build as drivers ask. A pointer to an object first, since that is what a C library hands back |
 | ~~**Units made of units**~~, and a unit a program names itself (1.15) | None of the seven have units at all. F# does | **Done** (chapter 43): `V * A` is `W`, `V / A` is `ohm`, `W * h` is `J`, `1 / s` is `Hz`, from a closed list. Left: charge (`mAh`), speed, and a program's own units |
-| **Numbers of a fixed number of decimals**, for a processor with no float unit | None as part of the language | Leave for a package |
+| **Numbers of a fixed number of decimals**, for a processor with no float unit | None as part of the language | Leave for a package. Since 0.63 such a class has the operators ([`examples/fixed`](../examples/fixed/), [`fixed.md`](fixed.md)) |
 | **Code that is built only for one board** | C: `#if`. Rust: `cfg`. Go: build tags | A `const` and an `if` that the compiler drops when it can never be true. No second language inside the language |
 
 ## 3. The language
@@ -143,7 +143,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | ~~**Something that runs when a block ends**~~ | C++ destructors, Rust `Drop`, Go `defer`, Python `with`, Java `try` with resources | **Done** in 0.8.0 (59.1): `owned class X is Resource`, whose `release` the owner's end calls. Left: a resource in a field or a list |
 | **`finally`** | Python, Java, JavaScript | Leave. The item above does its work, and one way is the rule |
 | ~~**A value chosen by a condition** in one line (`x if c else y`)~~ | All but Go | **Done** in 0.47.0 (108): `if c { a } else { b }` where a value is written ([`choice.md`](choice.md)) |
-| **Operators for a class** (`a + b` for two vectors) | C++, Python, Rust | Build it late, as an interface the class says it is: `class Vector is Addable`. The README promises it for numerics |
+| ~~**Operators for a class** (`a + b` for two vectors)~~ | C++, Python, Rust | **Done** in 0.63 (chapter 124, [`operators.md`](operators.md)): `class Vector is Addable` with its `add`, and `Subtractable`, `Multipliable`, `Divisible`, `Negatable`, `Ordered`. Left: an operator in a generic, a class given for `[T is Ordered]`, `%` and the bit operators |
 | **Unions** other than `or none` (1.13) | Python, TypeScript | Leave. An enum that carries data is the one way |
 | ~~**Text over several lines**~~; text that repeats (`"-" * 20`), an item counted from the end (`xs[-1]`) | Python, mostly | Text over several lines: **Done** in 0.58 (chapter 119, [`long-text.md`](long-text.md)): `"""` and `f"""`, the margin the closing line's, texts known before running joined into one. The other two have a way already (`slice`, `len`) |
 | **A set** | Python, Java, Rust, C++, JavaScript | A dict of `true` does the work. Write it in Zeno once item 1 is done |
@@ -265,7 +265,7 @@ that comes with it.
 | Generics | no | yes | no | no | yes | yes | yes | yes, with bounds |
 | Several results from a function | no | yes | yes | yes | no | yes | yes | yes |
 | Cleaning up at the end of a block | no | yes | yes | yes | yes | yes | yes | freeing only |
-| Operators for a class | no | yes | yes | no | no | yes | no | no |
+| Operators for a class | no | yes | yes | no | no | yes | no | yes, said by the class (0.63.0) |
 | Threads or tasks | yes | yes | yes | yes | yes | yes | yes | tasks that take turns (0.11.0) |
 | Modules and packages | no | some | yes | yes | yes | yes | yes | yes |
 | A formatter with the language | no | no | no | no | no | yes | yes | yes |

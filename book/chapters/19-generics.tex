@@ -292,9 +292,10 @@ generic, in words about \verb|>| that the caller did not write. A bound
 moves the message to the call and puts the rule in the heading, where
 a reader looks first. It is written with \verb|is| because a class
 already says what it is that way, and an interface already names a set
-of functions, so nothing new had to be learnt. A class cannot be
-\verb|Ordered| yet: that waits for a class to say what \verb|<| means
-for its objects. (Decisions 58.3 to 58.5.)
+of functions, so nothing new had to be learnt. A class that says it is
+\verb|Ordered| has \verb|<| through its \verb|compare|
+(\hyperref[ch-interfaces]{Interfaces}), but a generic does not call it
+yet. (Decisions 58.3 to 58.5, 124.)
 \end{why}
 
 \section{A generic enum}
