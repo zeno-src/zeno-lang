@@ -6288,9 +6288,19 @@ impl Emitter<'_> {
             at += 1;
             self.scopes.push(HashMap::new());
             self.indent += 1;
+            // With a test after the pattern, a text it names is kept only
+            // once the test is true, under the same name, in the body's
+            // block: a case whose test is false keeps nothing.
+            let mut keep_later = Vec::new();
             for (name, code, kind) in names {
                 let c_type = c_type(&kind, span)?;
                 let kept = !self.collector && is_text(&kind);
+                if kept && arm.guard.is_some() {
+                    let c_name = self.declare(&name, kind.clone());
+                    self.line(format!("{c_type}{c_name} = {code};"));
+                    keep_later.push((name, c_name, kind));
+                    continue;
+                }
                 let c_name = self.declare(&name, kind);
                 if kept {
                     // The name outlives the text room's copy.
@@ -6309,10 +6319,16 @@ impl Emitter<'_> {
                     self.line(format!("if ({}) {{", bare(&test.code)));
                     self.indent += 1;
                     self.line(format!("{taken} = true;"));
+                    self.scopes.push(HashMap::new());
+                    for (name, given, kind) in &keep_later {
+                        let c_type = c_type(kind, span)?;
+                        let c_name = self.declare(name, kind.clone());
+                        self.line(format!("{c_type}{c_name} = zeno_text_keep({given});"));
+                        self.owns(name);
+                    }
                     if let Some(release) = &release {
                         self.line(release.clone());
                     }
-                    self.scopes.push(HashMap::new());
                     let body = arm.body.iter().try_for_each(|statement| self.stmt(statement));
                     if body.is_ok() {
                         self.end_of_block(&arm.body);
