@@ -18227,7 +18227,8 @@ of the plan's changes).
 - Swapping two items that have one owner: `xs[i], xs[j] = xs[j],
   xs[i]` reads each item as a look, and with no collector a list of
   objects or lists refuses it with the message any item that is only
-  looked at gets. A `swap(i, j)` method on a list would be the way in.
+  looked at gets. A `swap(i, j)` method on a list would be the way in
+  (**done** in 0.72, chapter 133).
 - Several values in a `for`: `for q, r in pairs()`.
 - A default for one of several results.
 
@@ -31936,3 +31937,52 @@ differs; `edge-order-objects` runs the same on 0.70.0, as 132.2 says.
 
 Left: `**` and the bit operators of a class, an object on the right of
 an operator, and a heap of objects with no collector.
+
+## 133. `xs.swap(i, j)`
+
+Chapter 57 left swapping two items of a list that owns them with no
+collector: `xs[i], xs[j] = xs[j], xs[i]` reads each item as a look, and
+a list of objects refuses it. 57.6 named the way in, a method. Chapter
+132 met the same wall: the heap of `order` swapped its items through a
+variable. [`library.md`](library.md) has the method.
+
+### 133.1 A method, and its name
+
+`xs.swap(i, j)` puts the item at `i` at `j` and the item at `j` at `i`,
+and gives nothing. Both positions are checked first, with the message
+an index gives (`index 4 is out of range for a list of length 4`), and
+`i == j` changes nothing.
+
+| | How | Verdict |
+|---|---|---|
+| A | A method of the list | **Chosen.** The list owns both items before and after, and one call says so; each runtime does it in place |
+| B | `xs[i], xs[j] = xs[j], xs[i]` taken with one owner | The checker would have to prove that the two looks end before the two stores, for this one shape of the line |
+| C | A function `swap(xs, i, j)` | A list's changes are its methods: `reverse`, `insert`, `pop` |
+
+The word is everyone's: C++'s `std::swap`, Rust's `slice::swap(a, b)`
+and Java's `Collections.swap(list, i, j)`, the last two with these two
+arguments.
+
+With one owner it frees and copies nothing, so the checker counts it as
+`reverse`: a change that only moves the list's items (116), which a loop
+over the list must still not see (115).
+
+### 133.2 The heap
+
+`order.Heap` swaps with it, two lines shorter. A heap of objects with no
+collector is still refused, now only by `smallest()`, which gives a look
+at an item the list owns.
+
+### 133.3 How it was tried
+
+`tools/targets/edge-list-swap.zeno` (lists of `int`, `u8`, `i16`, text
+and objects, and a sort that swaps objects in a function) in every
+engine and build, with no collector too (no block left at the end), in
+14 languages with WebAssembly and on QEMU's two boards; the page target
+was not run, as no browser could be installed. A C test holds it to the
+interpreter, and a position out of range stops each build with the
+interpreter's message. Checker tests hold the method's positions.
+`tools/same.py` against 0.71.0: only the new program differs.
+
+Left: `a, b = b, a` of two items with one owner, and `smallest()` of a
+heap of objects with no collector.

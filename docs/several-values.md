@@ -151,6 +151,7 @@ gives it back at once: a loop of a thousand calls leaves nothing.
 
 ## Left for later
 
-Swapping two items of a list that owns them with no collector
-(`xs[i], xs[j] = xs[j], xs[i]`), several names in a `for`, and a
-default for one of several results.
+Several names in a `for`, and a default for one of several results.
+Swapping two items of a list that owns them with no collector is
+`xs.swap(i, j)` since 0.72 (chapter 133); `xs[i], xs[j] = xs[j], xs[i]`
+still reads each item as a look there.

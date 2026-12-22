@@ -178,7 +178,9 @@ first by its `compare`, since a generic class takes a class's operators
 (0.68). `order.place` and `order.has` search a list of them in order;
 `has` asks for an item equal in every field, as `==` does
 ([`order.md`](order.md)). With no collector the heap of objects is
-refused, since the heap swaps the items its list owns.
+refused, since `smallest()` gives a look at an item the heap's list
+owns. Since 0.72 the heap swaps its items with `items.swap(i, j)`,
+which one owner may do.
 
 ## Not yet
 

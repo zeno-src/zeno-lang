@@ -58,6 +58,7 @@ Lists:
 | `xs.insert(0, x)` | puts `x` at position 0, and moves the rest up |
 | `xs.pop(2)` | takes out the item at position 2, and gives it |
 | `xs.reverse()` | turns the list round, where it is |
+| `xs.swap(i, j)` | the items at `i` and `j` change places (since 0.72) |
 | `xs.sort()` | smallest first, where it is. Numbers or text |
 | `xs.sort(by)` | in the order of what the function `by` gives for each item, smallest first. Any items |
 | `xs.clear()` | empties the list |
@@ -143,15 +144,20 @@ If you write Python's `xs[1:3]`, the parser says what Zeno's way is:
 error: a part of a list or a str is taken with `.slice(from, to)`, as in `xs.slice(1, 3)`
 ```
 
-## `insert`, `pop(at)`, `clear`, `reverse`
+## `insert`, `pop(at)`, `clear`, `reverse`, `swap`
 
 ```zeno
 let xs = [3, 1, 2]
 xs.insert(1, 9)         # [3, 9, 1, 2]
 print(xs.pop(0))        # 3, and xs is [9, 1, 2]
 xs.reverse()            # [2, 1, 9]
+xs.swap(0, 2)           # [9, 1, 2]
 xs.clear()              # []
 ```
+
+`swap(i, j)` checks both positions first, as `xs[i]` does. With no
+collector a list that owns its objects swaps them too: both stay the
+list's (chapter 133 of [`decisions.md`](decisions.md)).
 
 `insert(len(xs), x)` is allowed and is `append`. One past that is an
 `IndexError`.
@@ -529,7 +535,7 @@ and each new method has to say what it does with what it is handed.
 | `put(at, items)` | numbers and `bool` copied over the list's own; a list written out there is freed by the statement |
 | `find(item)` | only looked at. An item made in the brackets is freed by the statement |
 | `slice(from, to)` | numbers are copied, text is copied, objects are refused |
-| `reverse()`, `sort()` | nothing is made and nothing freed |
+| `reverse()`, `swap(i, j)`, `sort()` | nothing is made and nothing freed |
 | `join(sep)` | the text is built in the text room, like any built text |
 
 `pop(at)` and `clear()` take items out, so the checker holds them to

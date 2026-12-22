@@ -70,6 +70,7 @@ Method & Does \\
 \verb|pop(at)| & takes out the item at \verb|at|, and gives it \\
 \verb|clear()| & takes out every item \\
 \verb|reverse()| & turns the list round, where it is \\
+\verb|swap(i, j)| & the items at \verb|i| and \verb|j| change places \\
 \verb|sort()| & puts numbers or text in order, smallest first, where it is \\
 \verb|find(x)| & the position of the first item equal to \verb|x|, or \verb|none| \\
 \verb|slice(from, to)| & a new list of the items from \verb|from| up to, not including, \verb|to| \\
@@ -393,8 +394,8 @@ that changes it; give it a copy, \verb|frame.slice(0)|. (Decision
 \begin{summary}
 A list holds values of one type, in order, from position 0. It grows
 with \verb|append|, \verb|insert| and \verb|+=|, shrinks with
-\verb|pop| and \verb|clear|, and is ordered with \verb|sort| and
-\verb|reverse|, all in place. \verb|find|, \verb|slice|, \verb|join|,
+\verb|pop| and \verb|clear|, and is ordered with \verb|sort|,
+\verb|reverse| and \verb|swap|, all in place. \verb|find|, \verb|slice|, \verb|join|,
 \verb|map|, \verb|filter| and \verb|reduce| give new values.
 Comprehensions build lists in one line, and \verb|[0] * 64| repeats
 one. A list is shared, never copied without being asked. A

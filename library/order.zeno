@@ -3,8 +3,8 @@
 #
 # Both are for any type `<` compares (`Ordered`): every kind of number,
 # a quantity, text, and a class that says it is `Ordered` (132). With no
-# collector a heap of objects is refused, since it swaps the items its
-# list owns: there a heap of their keys stands beside the objects.
+# collector a heap of objects is refused, since `smallest` gives a look
+# at an item its list owns: there a heap of keys stands beside them.
 #
 # Written in Zeno and nothing else, so it runs the same way under
 # `zeno run`, in a compiled program, on a board, and in every language

@@ -42,7 +42,7 @@ the count has binary digits, and so does `place`.
   heap holds the objects of a class that says it is `Ordered`, smallest
   first by its `compare`, and `place` and `has` search a list of them
   (`has` asks for an item equal in every field, as `==` does). A build
-  with no collector refuses such a heap, since the heap swaps items its
+  with no collector refuses such a heap, since `smallest()` gives a look at an item its
   list owns; there it holds the keys, and the objects are found from
   them in a list.
 - **A queue** is `tasks.Queue` ([`tasks.md`](tasks.md)); `order` has
