@@ -31831,3 +31831,52 @@ turned between them.
 
 Left: speed (`m / s`), a unit a program names itself, and `sum` of
 quantities (43.6).
+
+## 131. `zeno convert` writes C's `const` arrays as tables
+
+Every firmware file has lists that never change: a CRC table, a curve,
+a font. C keeps them `static const`, in flash. `zeno convert` wrote each
+as a `let` list, which on a board is a block of memory that can change,
+filled when the program starts. Zeno has `const name: table[T]` for
+exactly this since 0.23 (chapter 83), and [`tables.md`](tables.md)
+listed the converter's part as left.
+
+### 131.1 When an array is a table
+
+When C says `const`, the array is at the top of the file, its items are
+numbers or `bool`s written out as literals in `{ }`, and every function
+and global names it only as `name[i]` or inside `sizeof`. Items C leaves
+out are written as 0, item by item, since a table is written out.
+
+| | When | Verdict |
+|---|---|---|
+| A | `const`, literals, read only by index and `sizeof` | **Chosen.** What C put in flash, and every use stays as it was written |
+| B | Every `const` array | One handed to a function would need the function to take `table[T]`, and every other caller with it |
+| C | Every array the program never changes | C did not put those in flash; a converted program would differ from its C in where its data lies |
+
+`const` is C's word for "nobody changes this", and the one that puts the
+array in flash in C. An item that is a `#define` or an enum value is
+not taken, because the converter writes those as `let`s, which a table
+cannot be made from (83). An array that C kept in the `inline c` block
+reads stays a list, so that what crosses between Zeno and the block is
+as before (chapter 63).
+
+### 131.2 An array with no size written
+
+`int a[] = {1, 2, 3}` at the top of a file now has three items when
+`sizeof a / sizeof a[0]` counts them, as it did inside a function. The
+first table tried, `const int16_t offsets[] = {...}`, was measured that
+way, and its function was kept as C for it.
+
+### 131.3 How it was tried
+
+`tools/convert/tables.c` (a CRC table read by index, a table of `int`
+measured with `sizeof`, a table of `double` with items left out, and a
+`const` array handed to a function, which stays a list) is converted,
+run and compared with the C program, and the converted file runs the
+same in every engine and build. A converter test holds each case. Every
+other program in `tools/convert` is written as 0.69 wrote it, and all
+60 print what their C prints.
+
+Left: a table inside a function, a table handed to a function, and
+items that are `#define`s.

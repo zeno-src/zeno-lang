@@ -215,6 +215,24 @@ of a function. Inside another type (`list[table[u8]]`,
 a packed class) it is refused, with a message that says it is not
 there yet ([`missing.md`](missing.md)).
 
+## From C
+
+`zeno convert` writes a `const` array of C as a table when its items
+are numbers written out and the program only reads it item by item
+(`crc[i]`, `sizeof crc`), since 0.70 (chapter 131 of
+[`decisions.md`](decisions.md)):
+
+```c
+static const uint8_t crc_table[4] = {0x00, 0x07, 0x0E};
+```
+
+```zeno
+const crc_table: table[u8] = [0x00, 0x07, 0x0E, 0]
+```
+
+One handed to a function stays a list, since the function would have to
+take a table ([`convert-c.md`](convert-c.md#types)).
+
 ## Where it is, and what it takes
 
 In a C build (`zeno build`, `--board`, `--firmware`, `--no-collector`,

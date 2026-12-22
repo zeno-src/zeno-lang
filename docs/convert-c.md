@@ -239,6 +239,7 @@ Windows, which it does not follow), pointers 64.
 | `char *`, `const char *` | `str` | When it holds a text. A `char` array that C writes into is kept |
 | `struct Name` | `Name`, a class | A copy where C copies (below) |
 | `int values[5]` | `list[int]` | `[0] * 5` when it is not given values, as C gives a global zeros |
+| `static const uint8_t crc[256] = {...}` | `const crc: table[u8]` | When it is at the top of the file, its items are numbers written out, and the program only reads `crc[i]` and `sizeof crc`: a [table](tables.md), in flash on a board, as in C (0.70, chapter 131). Handed to a function, or read by C that is kept, it is a list |
 | `int grid[3][4]` | `list[list[int]]` | |
 
 ### Sums
