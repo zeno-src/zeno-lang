@@ -473,8 +473,6 @@ define internal double @"z_Cell[float].get"(ptr %arg.self) {
 
 - **A bound is one interface.** `[T is Ordered]` or `[S is Shape]`,
   not two at once.
-- **A generic class does not call a class's operators** (125.4): a
-  method of one calls the method by name.
 - **A case of a generic enum cannot be written after the enum's
   name**, as `Maybe.Just(3)`, and cannot be kept as a value: `let f =
   Just` is refused, as `let f = first` is.

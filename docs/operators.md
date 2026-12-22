@@ -119,9 +119,31 @@ the copy is (`total[Money]`), with each operator written as its method's
 call, and the call is made a call of it; a generic that calls such a
 copy is written again too. So, as above, no engine learns anything.
 
+## In a generic class
+
+Since 0.68 (decision 129) a method of a generic class uses them too:
+
+```zeno
+class Pair[T] {
+    a: T
+    b: T
+
+    function sum(self) -> T {
+        return self.a + self.b
+    }
+}
+
+let m: Pair[Money] = Pair(a=Money(cents=5), b=Money(cents=7))
+print(m.sum().cents, Pair(a=3, b=4).sum())
+```
+
+The copy `Pair[Money]` is written as a generic class of its own beside
+`Pair`, its operators written as the calls, and every call that builds
+one and every type that names one (`let m: Pair[Money]`,
+`list[Pair[Money]]`, a field or a parameter) names it. A generic that
+holds or builds one is written again too. An object prints as `Pair(...)`
+as before.
+
 ## Not yet
 
-- **In a generic class.** A generic function may use them since 0.64
-  (below); a method of a generic class may not yet, and is told to call
-  the method by name.
 - `%`, `**` and the bit operators; an object on the right.

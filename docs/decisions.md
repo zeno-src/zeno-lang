@@ -31688,3 +31688,67 @@ widened from f32 to float and divided) in every engine and build, in 14
 target languages with WebAssembly, and on QEMU's two boards; a C test
 holds it to the interpreter, with no collector too. `tools/same.py`
 against 0.66.0: only the new program differs.
+
+## 129. Operators of a class in a generic class
+
+Part BF, planned in `plan-generic-class-operators.md` (2026-12-22),
+version 0.68.0, asked for by Paartha after part BE. Part BB (125) let a
+generic function use a class's operators, and refused them in a method
+of a generic class (125.4), since a copy of a class is named in more
+places than a copy of a function is called.
+
+One sentence: **the copy of a generic class for a class is written as a
+class of its own, and every call and type that names the copy names
+it.**
+
+### 129.1 The copy written again
+
+As 125.2 does for a function: beside the generic class, a generic class
+named as the copy is (`Pair[Money]`), its methods' operators between
+objects written as the calls of their methods. A name with `[` is one
+no program can write, and an object prints `Pair(a=..., b=...)` as
+before, since every engine prints a class's name up to its `[`. The
+copy for ints stays the generic's own lines.
+
+### 129.2 Every place that names it
+
+A copy of a class is named by a call that builds an object of it
+(`Pair(a=x, b=y)`) and by a type: in a `let`, a parameter, what a
+function gives, a field, inside `list[ ]` or `or none`. The checker
+notes each, by the place of the name, which the parser keeps, with the
+copy it is written in, if any. A call becomes a call of the class
+written again; a type `Pair[Money]` becomes `Pair[Money][Money]`, the
+generic of its own given the same types, so that nothing else about the
+type changes.
+
+| | How | Verdict |
+|---|---|---|
+| A | The copy written again as a generic of its own, and each place that names it | **Chosen.** As 125; no engine learns anything |
+| B | Each class's operator kept in a field of the object, given where it is built | Every object of the copy would carry it, the copy for ints too, and an owned object with no collector would hold a function |
+| C | Refuse, as 0.64 to 0.67 did | What a `Pair[T]` or a `Ledger[T]` of a class's numbers needs |
+
+*What names such a copy is written again too*: a generic function that
+builds or takes one, and a generic class with a field of one, as far as
+the chain reaches (125.2). A copy is known by its generic's place and
+its types (125.2), so a class's copy that names itself, as a method
+that gives a `Pair[T]` does, names the class written again.
+
+### 129.3 How it was tried
+
+`tools/targets/edge-generic-class-operators.zeno` (`+`, `-` and `>` in
+a generic class's methods, a method whose parameter and result name the
+copy itself, a class that holds a list of copies, a generic function
+that builds one, the same classes for ints) and
+`edge-generic-class-operators-modules` (the generic class of another
+file, named both bare and with its file's name) in every engine and
+build and in 14 languages with WebAssembly; the page target was not run,
+as no browser could be installed. The C tests hold it to the
+interpreter, with no collector freeing all it made. A checker test
+holds a generic class with an operator, and `tools/board.py` runs both
+on QEMU's two boards. `zeno repl` declares such a class with the entry
+that asks for it, as it does a function written for a copy (125.5). A
+program built three times is written the same each time.
+`tools/same.py` against 0.67.0: only the new programs differ.
+
+Left: `%`, `**` and the bit operators of a class; an object on the
+right.

@@ -332,7 +332,9 @@ so \verb|sum += item| cannot be a call of \verb|add| for one type and
 an addition for another. The copy for \verb|Money| is written as a
 function of its own, \verb|total[Money]|, whose \verb|+=| calls
 \verb|add|, and the call is made a call of it: no engine learns
-anything. A method of a generic class does not do this yet.
+anything. A generic class does the same since 0.68: its copy for
+\verb|Money| is a class of its own, and every type and call that names
+the copy names it. (Decision 129.)
 (Decision 125.)
 \end{why}
 
