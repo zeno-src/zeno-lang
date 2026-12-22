@@ -309,8 +309,13 @@ mod tests {
                 assert!(kind.is_empty() || PLAIN.iter().any(|(k, _)| k == kind), "{kind}");
             }
         }
+        // Each kind's unit with no prefix is one every unit of the kind
+        // changes into: its own, or the coulomb for charge (130.2).
         for (kind, unit) in PLAIN {
-            assert_eq!(find(unit).map(|(_, k, _)| k), Some(*kind));
+            assert!(is_unit(unit), "{unit}");
+            for (name, _, _) in UNITS.iter().filter(|(_, k, _)| k == kind) {
+                assert!(convert(name, unit).is_some(), "{name} into {unit}");
+            }
         }
     }
 
