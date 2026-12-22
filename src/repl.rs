@@ -326,8 +326,8 @@ impl Repl {
         // line asked; they are declared with the first entry that does.
         let made: Vec<Stmt> = ast::every_statement(&program.statements)
             .into_iter()
-            .filter(|statement| match &statement.kind {
-                StmtKind::Function(function) => {
+            .filter(|statement| match made_name(statement) {
+                Some(name) => {
                     // One in a module's file runs with the module's other
                     // statements, as any of its lines not run yet; once
                     // they ran, it is declared here, as one of the first
@@ -336,24 +336,20 @@ impl Repl {
                     // place, which ran. So is the copy of a generic written
                     // as a function of its own (`total[Money]`, 125.2),
                     // at its generic's place.
-                    is_made(&function.name)
-                        && match statement.span.file() {
-                            0 => !is_new(statement),
-                            _ => self.ran.contains(&key(statement)),
-                        }
-                        && !self.made.contains(&(function.name.clone(), statement.span.line, statement.span.col))
+                    let ran = match statement.span.file() {
+                        0 => !is_new(statement),
+                        _ => self.ran.contains(&key(statement)),
+                    };
+                    ran && !self.made.contains(&(name.to_string(), statement.span.line, statement.span.col))
                 }
-                _ => false,
+                None => false,
             })
             .cloned()
             .collect();
         // Those of an enum of this entry run with it, where it is written.
         let own: Vec<(String, usize, usize)> = statements
             .iter()
-            .filter_map(|statement| match &statement.kind {
-                StmtKind::Function(function) if is_made(&function.name) => Some((function.name.clone(), statement.span.line, statement.span.col)),
-                _ => None,
-            })
+            .filter_map(|statement| made_name(statement).map(|name| (name.to_string(), statement.span.line, statement.span.col)))
             .collect();
 
         if opens {
@@ -376,10 +372,8 @@ impl Repl {
         self.ran.extend(files);
         // The functions written for a module's enums ran with it.
         for statement in &modules {
-            if let StmtKind::Function(function) = &statement.kind {
-                if is_made(&function.name) {
-                    self.made.insert((function.name.clone(), statement.span.line, statement.span.col));
-                }
+            if let Some(name) = made_name(statement) {
+                self.made.insert((name.to_string(), statement.span.line, statement.span.col));
             }
         }
         self.imported.extend(given);
@@ -391,15 +385,15 @@ impl Repl {
             matches!(&statement.kind, StmtKind::Function(function) if function.name.starts_with("json..") || function.name.starts_with("copy.."))
         });
         for statement in &readers {
-            if let StmtKind::Function(function) = &statement.kind {
-                self.made.insert((function.name.clone(), statement.span.line, statement.span.col));
+            if let Some(name) = made_name(statement) {
+                self.made.insert((name.to_string(), statement.span.line, statement.span.col));
             }
         }
         let statements: Vec<Stmt> = readers.into_iter().chain(statements).collect();
         if !made.is_empty() {
             for statement in &made {
-                if let StmtKind::Function(function) = &statement.kind {
-                    self.made.insert((function.name.clone(), statement.span.line, statement.span.col));
+                if let Some(name) = made_name(statement) {
+                    self.made.insert((name.to_string(), statement.span.line, statement.span.col));
                 }
             }
             if let Entered::Exited(status) = self.session.enter(&made, false) {
@@ -1184,4 +1178,14 @@ print(\"still\")
 /// as a function of its own (`total[Money]`, 125.2).
 fn is_made(name: &str) -> bool {
     name.contains("..") || name.contains('[')
+}
+
+/// The name of a function, or of a copy of a generic class (129.4), that
+/// the checker wrote, if the statement is one.
+fn made_name(statement: &Stmt) -> Option<&str> {
+    match &statement.kind {
+        StmtKind::Function(function) if is_made(&function.name) => Some(&function.name),
+        StmtKind::Class(class) if class.name.contains('[') => Some(&class.name),
+        _ => None,
+    }
 }

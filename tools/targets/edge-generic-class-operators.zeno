@@ -1,0 +1,75 @@
+# Operators of a class in a generic class (decision 129): the copy of a
+# generic class for a class is written as a class of its own, whose
+# operators call the class's methods, and every call and type that
+# names the copy names it; the copy for ints adds.
+
+class Money is Addable, Subtractable, Ordered {
+    cents: int
+
+    function add(self, other: Money) -> Money {
+        return Money(cents=self.cents + other.cents)
+    }
+
+    function subtract(self, other: Money) -> Money {
+        return Money(cents=self.cents - other.cents)
+    }
+
+    function compare(self, other: Money) -> int {
+        return self.cents - other.cents
+    }
+}
+
+class Pair[T] {
+    a: T
+    b: T
+
+    function sum(self) -> T {
+        return self.a + self.b
+    }
+
+    function gap(self) -> T {
+        if self.a > self.b {
+            return self.a - self.b
+        }
+        return self.b - self.a
+    }
+
+    function first_is_larger(self) -> bool {
+        return self.a > self.b
+    }
+
+    # A type that names the copy itself, inside it.
+    function plus(self, other: Pair[T]) -> Pair[T] {
+        return Pair(a=self.a + other.a, b=self.b + other.b)
+    }
+}
+
+# A class that holds a copy, so that its own copy is written again too.
+class Ledger[T] {
+    pairs: list[Pair[T]]
+
+    function total(self, start: take T) -> T {
+        var sum = start
+        for p in self.pairs {
+            sum = sum + p.sum()
+        }
+        return sum
+    }
+}
+
+# A generic function that builds one.
+function pair_of[T](a: take T, b: take T) -> Pair[T] {
+    return Pair(a=a, b=b)
+}
+
+let m: Pair[Money] = Pair(a=Money(cents=5), b=Money(cents=7))
+print(m.sum().cents, m.gap().cents, m.first_is_larger())
+let both = m.plus(pair_of(Money(cents=1), Money(cents=2)))
+print(both.a.cents, both.b.cents)
+let i = Pair(a=3, b=4)
+print(i.sum(), i.gap(), i.first_is_larger(), i.plus(pair_of(10, 20)).b)
+let book = Ledger(pairs=[pair_of(Money(cents=100), Money(cents=20)), pair_of(Money(cents=3), Money(cents=4))])
+print(book.total(Money(cents=0)).cents)
+let counts: Ledger[int] = Ledger(pairs=[i, pair_of(1, 2)])
+print(counts.total(0))
+print(m)

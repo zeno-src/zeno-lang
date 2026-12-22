@@ -13917,6 +13917,15 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
     }
 
     #[test]
+    fn an_operator_of_a_class_in_a_generic_class_calls_its_method_in_every_build() {
+        // Decision 129: the copy of a generic class for a class is a class
+        // of its own, named by every call and type that names the copy.
+        let source = include_str!("../tools/targets/edge-generic-class-operators.zeno");
+        same_as_interpreter("generic_class_operators", source);
+        no_collector_as_interpreter("generic_class_operators", source);
+    }
+
+    #[test]
     fn the_largest_and_smallest_floats_are_the_same_in_every_build() {
         // Decision 128: `float.max`, `float.min`, `f32.max`, `f32.min`.
         let source = include_str!("../tools/targets/edge-float-limits.zeno");

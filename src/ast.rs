@@ -671,19 +671,35 @@ impl Program {
             Node::Block(block) => {
                 let mut at = 0;
                 while at < block.len() {
+                    let here = spot(block[at].span);
+                    let mine = || specials.copies.iter().filter(move |copy| copy.at == here);
                     let made: Vec<Stmt> = match &block[at].kind {
-                        StmtKind::Function(function) if !function.type_params.is_empty() => specials
-                            .copies
-                            .iter()
-                            .filter(|copy| copy.at == spot(block[at].span))
+                        StmtKind::Function(function) if !function.type_params.is_empty() => mine()
+                            .filter(|copy| !copy.class)
                             .map(|copy| {
                                 let mut noted = copy.operators.clone();
                                 let mut made = function.fresh_with(&mut |mut node| {
-                                    calls_made_to(&mut node, &copy.calls);
+                                    copies_named(&mut node, &copy.calls, &copy.types);
                                     operator_as_call(node, &mut noted);
                                 });
+                                retyped_function(&mut made, &copy.types);
                                 made.name = copy.name.clone();
                                 Stmt { kind: StmtKind::Function(Arc::new(made)), span: block[at].span }
+                            })
+                            .collect(),
+                        // A copy of a generic class written again (129.1):
+                        // its fields' types and its methods as above.
+                        StmtKind::Class(class) if !class.type_params.is_empty() => mine()
+                            .filter(|copy| copy.class)
+                            .map(|copy| {
+                                let mut noted = copy.operators.clone();
+                                let mut made = class.fresh_with(&mut |mut node| {
+                                    copies_named(&mut node, &copy.calls, &copy.types);
+                                    operator_as_call(node, &mut noted);
+                                });
+                                retyped_class(&mut made, &copy.types);
+                                made.name = copy.name.clone();
+                                Stmt { kind: StmtKind::Class(made), span: block[at].span }
                             })
                             .collect(),
                         _ => Vec::new(),
@@ -693,7 +709,7 @@ impl Program {
                     at += 1 + count;
                 }
             }
-            mut node => calls_made_to(&mut node, &specials.calls),
+            mut node => copies_named(&mut node, &specials.calls, &specials.types),
         };
         fresh_block(&mut self.statements, &mut visit);
         self
@@ -2574,25 +2590,102 @@ pub struct GenericSpecials {
     pub copies: Vec<SpecialCopy>,
     /// A call by its file, line and column, and the function it calls.
     pub calls: HashMap<(usize, usize, usize), String>,
+    /// A type that names a copy, by the place of its name, and the
+    /// class it names (129.2).
+    pub types: HashMap<(usize, usize, usize), String>,
 }
 
 /// One copy: the place of its generic, its name, its operators between
-/// objects of a class, and the calls in it of other such copies.
+/// objects of a class, the calls in it of other such copies and the
+/// types in it that name one, and whether it is a class's (129).
 pub struct SpecialCopy {
     pub at: (usize, usize, usize),
     pub name: String,
     pub operators: HashMap<((usize, usize, usize), (usize, usize, usize)), &'static str>,
     pub calls: HashMap<(usize, usize, usize), String>,
+    pub types: HashMap<(usize, usize, usize), String>,
+    pub class: bool,
 }
 
-/// A call of a generic function by its own name, made a call of the
-/// function named in `calls` for its place.
-fn calls_made_to(node: &mut Node, calls: &HashMap<(usize, usize, usize), String>) {
-    let Node::Expr(expr) = node else { return };
-    let span = expr.span;
-    let ExprKind::Call { callee, .. } = &mut expr.kind else { return };
-    let Some(name) = calls.get(&(span.file(), span.line, span.col)) else { return };
-    if let ExprKind::Name(called) = &mut callee.kind {
-        *called = name.clone();
+/// A call of a generic function or class by its own name, made a call
+/// of the one named in `calls` for its place; and the types written in a
+/// `let`, a parameter or what a function gives that name a copy, made to
+/// name the one in `types` (129.2).
+fn copies_named(node: &mut Node, calls: &HashMap<(usize, usize, usize), String>, types: &HashMap<(usize, usize, usize), String>) {
+    match node {
+        Node::Expr(expr) => {
+            let span = expr.span;
+            match &mut expr.kind {
+                ExprKind::Call { callee, .. } => {
+                    let Some(name) = calls.get(&(span.file(), span.line, span.col)) else { return };
+                    if let ExprKind::Name(called) = &mut callee.kind {
+                        *called = name.clone();
+                    }
+                }
+                ExprKind::Function(function) if !types.is_empty() => retyped_function(Arc::make_mut(function), types),
+                _ => {}
+            }
+        }
+        Node::Stmt(stmt) if !types.is_empty() => match &mut stmt.kind {
+            StmtKind::Let { ty: Some(ty), .. } | StmtKind::Const { ty: Some(ty), .. } => retyped(ty, types),
+            StmtKind::Receive { places, .. } => {
+                for place in places {
+                    if let Place::Name { ty: Some(ty), .. } = place {
+                        retyped(ty, types);
+                    }
+                }
+            }
+            StmtKind::Function(function) => retyped_function(Arc::make_mut(function), types),
+            StmtKind::Class(class) => retyped_class(class, types),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// A type that names a copy of a generic class written again, made to
+/// name it: `Box[Money]` is `Box[Money][Money]`, the generic of its own
+/// given the same types (129.2).
+fn retyped(ty: &mut Type, types: &HashMap<(usize, usize, usize), String>) {
+    match ty {
+        Type::Named { name, args, at } => {
+            if let Some(place) = at.span() {
+                if let Some(made) = types.get(&(place.file(), place.line, place.col)) {
+                    *name = made.clone();
+                }
+            }
+            args.iter_mut().for_each(|arg| retyped(arg, types));
+        }
+        Type::Optional(inner) | Type::Owned(inner) | Type::Take(inner) => retyped(inner, types),
+        Type::Function { params, returns, .. } => {
+            params.iter_mut().for_each(|param| retyped(param, types));
+            if let Some(returns) = returns {
+                retyped(returns, types);
+            }
+        }
+        Type::Several(all) => all.iter_mut().for_each(|one| retyped(one, types)),
+        Type::Length(_) => {}
+    }
+}
+
+fn retyped_function(function: &mut Function, types: &HashMap<(usize, usize, usize), String>) {
+    for param in &mut function.params {
+        if let Some(ty) = &mut param.ty {
+            retyped(ty, types);
+        }
+    }
+    if let Some(ty) = &mut function.return_type {
+        retyped(ty, types);
+    }
+}
+
+fn retyped_class(class: &mut Class, types: &HashMap<(usize, usize, usize), String>) {
+    for field in &mut class.fields {
+        if let Some(ty) = &mut field.ty {
+            retyped(ty, types);
+        }
+    }
+    for method in &mut class.methods {
+        retyped_function(Arc::make_mut(method), types);
     }
 }

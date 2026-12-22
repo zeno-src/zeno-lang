@@ -1,0 +1,19 @@
+import pairs
+from pairs import Pair
+
+class Watts is Addable, Ordered {
+    w: int
+
+    function add(self, other: Watts) -> Watts {
+        return Watts(w=self.w + other.w)
+    }
+
+    function compare(self, other: Watts) -> int {
+        return self.w - other.w
+    }
+}
+
+let load: Pair[Watts] = Pair(a=Watts(w=40), b=Watts(w=900))
+print(load.sum().w, load.a_is_less())
+let named: pairs.Pair[Watts] = pairs.pair_of(Watts(w=1), Watts(w=2))
+print(named.sum().w, pairs.Pair(a=5, b=2).a_is_less(), pairs.pair_of(3, 4).sum())

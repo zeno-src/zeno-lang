@@ -414,10 +414,14 @@ pub struct Types {
     /// The same, for each copy of a generic function that has one
     /// (125.2).
     copy_operators: HashMap<CopyKey, CopyOperators>,
-    /// Each call of a copy of a generic function: the copy the call is
-    /// written in, if it is in one, the call's place, and the copy called,
-    /// with its name and the generic's (125.2).
-    copy_calls: Vec<(Option<CopyKey>, (usize, usize, usize), CopyKey, String)>,
+    /// Each call of a copy of a generic function, and each call that
+    /// builds an object of a copy of a generic class or type that names
+    /// one: the copy it is written in, if it is in one, its place, the
+    /// copy it names with that copy's name, and which of the two it is
+    /// (125.2, 129.2).
+    copy_calls: Vec<(Option<CopyKey>, (usize, usize, usize), CopyKey, String, CopyRef)>,
+    /// The copies of generic classes (129).
+    class_keys: HashSet<CopyKey>,
     /// Each `int(text, base = b)`, by the file, line and column of the
     /// call: it becomes `int..base(text, b)` (92.6).
     pub int_bases: HashSet<(usize, usize, usize)>,
@@ -780,19 +784,16 @@ impl Types {
         self.enum_copies.get(&(decl as *const ast::Enum as usize)).map_or(&[], Vec::as_slice)
     }
 
-    /// If `call` calls a generic function or builds an object of a generic
-    /// class, the name of the copy it means: `first[int]`. If it is a case
-    /// of a generic enum, called or bare, the copy of the enum: `Maybe[int]`.
-    /// The copies of generic functions written again as functions of
-    /// their own (125.2): those with an operator between objects of a
-    /// class, and those that call one of these.
+    /// The copies of generics written again as generics of their own
+    /// (125.2, 129.1): those with an operator between objects of a class,
+    /// and those that call or name one of these.
     fn special_keys(&self) -> HashSet<CopyKey> {
         let mut special: HashSet<CopyKey> = self.copy_operators.keys().cloned().collect();
         loop {
             let more: Vec<CopyKey> = self
                 .copy_calls
                 .iter()
-                .filter(|(within, _, called, _)| special.contains(called) && within.as_ref().is_some_and(|key| !special.contains(key)))
+                .filter(|(within, _, called, ..)| special.contains(called) && within.as_ref().is_some_and(|key| !special.contains(key)))
                 .filter_map(|(within, ..)| within.clone())
                 .collect();
             if more.is_empty() {
@@ -809,7 +810,7 @@ impl Types {
         let special = self.special_keys();
         let mut specials = ast::GenericSpecials::default();
         let mut names: HashMap<CopyKey, String> = HashMap::new();
-        for (_, _, called, name) in &self.copy_calls {
+        for (_, _, called, name, _) in &self.copy_calls {
             if special.contains(called) {
                 names.insert(called.clone(), name.clone());
             }
@@ -824,24 +825,30 @@ impl Types {
                 name: name.clone(),
                 operators: self.copy_operators.get(key).cloned().unwrap_or_default(),
                 calls: HashMap::new(),
+                types: HashMap::new(),
+                class: self.class_keys.contains(key),
             });
         }
-        for (within, call, called, _) in &self.copy_calls {
+        for (within, at, called, _, kind) in &self.copy_calls {
             let Some(name) = names.get(called) else { continue };
-            match within {
-                None => {
-                    specials.calls.insert(*call, name.clone());
-                }
-                Some(key) => {
-                    if let Some(copy) = specials.copies.iter_mut().find(|copy| names.get(key) == Some(&copy.name)) {
-                        copy.calls.insert(*call, name.clone());
-                    }
-                }
-            }
+            let (calls, types) = match within {
+                None => (&mut specials.calls, &mut specials.types),
+                Some(key) => match specials.copies.iter_mut().find(|copy| names.get(key) == Some(&copy.name)) {
+                    Some(copy) => (&mut copy.calls, &mut copy.types),
+                    None => continue,
+                },
+            };
+            match kind {
+                CopyRef::Call => calls.insert(*at, name.clone()),
+                CopyRef::Type => types.insert(*at, name.clone()),
+            };
         }
         specials
     }
 
+    /// If `call` calls a generic function or builds an object of a generic
+    /// class, the name of the copy it means: `first[int]`. If it is a case
+    /// of a generic enum, called or bare, the copy of the enum: `Maybe[int]`.
     pub fn copy_called(&self, call: &ast::Expr) -> Option<&str> {
         self.copy_called.get(&(call as *const ast::Expr as usize)).map(String::as_str)
     }
@@ -3983,9 +3990,6 @@ struct Checker {
     copy_notes: Vec<Option<String>>,
     /// Beside each of `copy_notes`: which copy, if it is one (125.2).
     copy_keys: Vec<Option<CopyKey>>,
-    /// The copies of generic classes made, with the generic's place: an
-    /// operator of a class is not written as its call in one (125.4).
-    class_copy_keys: HashMap<CopyKey, Span>,
 }
 
 /// What the checker tracks about owned values in one function body.
@@ -4125,7 +4129,6 @@ impl Checker {
             bounds: HashMap::new(),
             copy_notes: Vec::new(),
             copy_keys: Vec::new(),
-            class_copy_keys: HashMap::new(),
             functions_used: Vec::new(),
             noted_scope: None,
             noted_members: None,
@@ -4172,7 +4175,6 @@ impl Checker {
         }
         self.statements(&program.statements, &env);
         self.finish_generics();
-        self.special_copies_in_classes();
         self.check_lengths();
         self.say_reached();
         // Say what each function that was used takes and gives back, as
@@ -5778,7 +5780,16 @@ impl Checker {
                         } else if types.iter().any(|ty| matches!(ty, Ty::Invalid)) {
                             Ty::Invalid
                         } else {
-                            self.copy_type(&generic, types, span).unwrap_or(Ty::Invalid)
+                            let made = self.copy_type(&generic, types, span).unwrap_or(Ty::Invalid);
+                            // Where a type names a copy of a generic class,
+                            // for a copy written again (129.2).
+                            if let (Ty::Instance(class), Some(place)) = (&made, at.span()) {
+                                if let Some(called) = &class.copy_key {
+                                    let within = self.copy_keys.last().cloned().flatten();
+                                    self.types.copy_calls.push((within, spot3(place), called.clone(), class.name.clone(), CopyRef::Type));
+                                }
+                            }
+                            made
                         }
                     }
                     (_, []) => match env.get(name).map(|variable| variable.ty) {
@@ -8604,43 +8615,15 @@ impl Checker {
         let Some(ty) = self.operator_call(&found, Some((right, right_at)), op.text(), span) else {
             return Some(Ty::Invalid);
         };
-        self.note_operator((spot3(left_at), spot3(right_at)), method, span);
+        self.note_operator((spot3(left_at), spot3(right_at)), method);
         Some(ty)
-    }
-
-    /// A method of a copy of a generic class that calls a copy of a
-    /// generic function written again for its operators (125.4): the
-    /// method would call the generic's own lines. Said, for now.
-    fn special_copies_in_classes(&mut self) {
-        let special = self.types.special_keys();
-        let calls: Vec<_> = self.types.copy_calls.iter().filter(|(within, _, called, _)| special.contains(called) && within.as_ref().is_some_and(|key| self.class_copy_keys.contains_key(key))).map(|(within, _, _, name)| (within.clone().expect("in a copy"), name.clone())).collect();
-        for (within, name) in calls {
-            let at = self.class_copy_keys[&within];
-            self.error(
-                format!(
-                    "a method of this generic class calls `{name}`, whose operators call methods of a class, and a \
-                     generic class cannot call such a copy yet. Call it from a function outside the class, or call \
-                     the methods by name in the generic it is a copy of"
-                ),
-                at,
-            );
-        }
     }
 
     /// An operator that calls `method`, to be written as the call. In a
     /// copy of a generic it is noted for that copy alone: the generic's
     /// own lines stay as they are, for its other copies (125.2).
-    fn note_operator(&mut self, at: ((usize, usize, usize), (usize, usize, usize)), method: &'static str, span: Span) {
+    fn note_operator(&mut self, at: ((usize, usize, usize), (usize, usize, usize)), method: &'static str) {
         match self.copy_keys.last().cloned().flatten() {
-            Some(key) if self.class_copy_keys.contains_key(&key) => {
-                self.error(
-                    format!(
-                        "an operator between objects of a class calls its `{method}`, and in a generic class that \
-                         is not done yet: call `{method}` by name here"
-                    ),
-                    span,
-                );
-            }
             Some(key) => {
                 self.types.copy_operators.entry(key).or_default().insert(at, method);
             }
@@ -13588,7 +13571,7 @@ impl Checker {
                         let key = (spot3(operand.span), spot3(operand.span));
                         return match self.operator_call(&method, None, "-", span) {
                             Some(returns) => {
-                                self.note_operator(key, "negate", span);
+                                self.note_operator(key, "negate");
                                 returns
                             }
                             None => Ty::Invalid,
@@ -17940,12 +17923,16 @@ impl Checker {
             Template::Function(_) => self.copy_function(generic, types, Some(span)).map(|copy| {
                 if let Some(called) = &copy.copy_key {
                     let within = self.copy_keys.last().cloned().flatten();
-                    self.types.copy_calls.push((within, spot3(call.span), called.clone(), copy.decl.name.clone()));
+                    self.types.copy_calls.push((within, spot3(call.span), called.clone(), copy.decl.name.clone(), CopyRef::Call));
                 }
                 self.types.copy_called.insert(call as *const Expr as usize, copy.decl.name.clone());
                 Ty::Function(copy)
             }),
             Template::Class(_) => self.copy_class(generic, types, Some(span)).map(|copy| {
+                if let Some(called) = &copy.copy_key {
+                    let within = self.copy_keys.last().cloned().flatten();
+                    self.types.copy_calls.push((within, spot3(call.span), called.clone(), copy.name.clone(), CopyRef::Call));
+                }
                 self.types.copy_called.insert(call as *const Expr as usize, copy.name.clone());
                 Ty::Class(copy)
             }),
@@ -18785,7 +18772,7 @@ impl Checker {
             );
         // Noted before its fields are worked out: a class may mention itself.
         if !alone {
-            self.class_copy_keys.insert(copy_key(generic, &key.1), generic.span);
+            self.types.class_keys.insert(copy_key(generic, &key.1));
         }
         self.copies.insert(key, Made::Class(copy.clone()));
         if !alone {
@@ -21393,6 +21380,14 @@ fn class_info(
 /// it is the same in each check of a program written again (125.2).
 type CopyKey = (usize, usize, usize, String);
 
+/// How a place names a copy of a generic: a call of it, or a type that
+/// is it (129.2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CopyRef {
+    Call,
+    Type,
+}
+
 fn copy_key(generic: &Generic, types: &str) -> CopyKey {
     (generic.span.file(), generic.span.line, generic.span.col, types.to_string())
 }
@@ -23945,11 +23940,9 @@ try {
         // and the copy for numbers adds (125).
         ok(&format!("{vector}function twice[T is Addable](x: T) -> T {{\n    return x + x\n}}\nprint(twice(V(x=1)), twice(2))"));
         ok(&format!("{order}function most[T is Ordered](a: T, b: T) -> bool {{\n    return a > b\n}}\nprint(most(W(n=1), W(n=2)), most(1, 2))"));
-        assert_eq!(
-            error(&format!("{vector}class Box[T] {{\n    item: T\n    function twice(self) -> T {{\n        return self.item + self.item\n    }}\n}}\nprint(Box(item=V(x=1)).twice())")),
-            "an operator between objects of a class calls its `add`, and in a generic class that is not done yet: \
-             call `add` by name here"
-        );
+        // And in a generic class, whose copy for a class is a class of its
+        // own (129).
+        ok(&format!("{vector}class Box[T] {{\n    item: T\n    function twice(self) -> T {{\n        return self.item + self.item\n    }}\n}}\nlet b: Box[V] = Box(item=V(x=1))\nprint(b.twice(), Box(item=2).twice())"));
         assert_eq!(
             error(&format!("{order}function most[T is Addable](a: T, b: T) -> T {{\n    return a + b\n}}\nprint(most(W(n=1), W(n=2)))")),
             "`W` is not `Addable`, which `most` asks of `T`. It is one if it says so: `class W is Addable`, with its \

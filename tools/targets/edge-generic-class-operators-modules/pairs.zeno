@@ -1,0 +1,18 @@
+# A generic class of another file, whose copy for a class of the first
+# file calls that class's methods for its operators (decision 129).
+class Pair[T] {
+    a: T
+    b: T
+
+    function sum(self) -> T {
+        return self.a + self.b
+    }
+
+    function a_is_less(self) -> bool {
+        return self.a < self.b
+    }
+}
+
+function pair_of[T](a: take T, b: take T) -> Pair[T] {
+    return Pair(a=a, b=b)
+}
