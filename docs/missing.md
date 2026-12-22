@@ -143,7 +143,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | ~~**Something that runs when a block ends**~~ | C++ destructors, Rust `Drop`, Go `defer`, Python `with`, Java `try` with resources | **Done** in 0.8.0 (59.1): `owned class X is Resource`, whose `release` the owner's end calls. Left: a resource in a field or a list |
 | **`finally`** | Python, Java, JavaScript | Leave. The item above does its work, and one way is the rule |
 | ~~**A value chosen by a condition** in one line (`x if c else y`)~~ | All but Go | **Done** in 0.47.0 (108): `if c { a } else { b }` where a value is written ([`choice.md`](choice.md)) |
-| ~~**Operators for a class** (`a + b` for two vectors)~~ | C++, Python, Rust | **Done** in 0.63 (chapter 124, [`operators.md`](operators.md)): `class Vector is Addable` with its `add`, and `Subtractable`, `Multipliable`, `Divisible`, `Negatable`, `Ordered`. An operator in a generic function, and a class given for `[T is Ordered]`: **done** in 0.64 (chapter 125). In a generic class: **done** in 0.68 (chapter 129). Left: `%` and the bit operators |
+| ~~**Operators for a class** (`a + b` for two vectors)~~ | C++, Python, Rust | **Done** in 0.63 (chapter 124, [`operators.md`](operators.md)): `class Vector is Addable` with its `add`, and `Subtractable`, `Multipliable`, `Divisible`, `Negatable`, `Ordered`. An operator in a generic function, and a class given for `[T is Ordered]`: **done** in 0.64 (chapter 125). In a generic class: **done** in 0.68 (chapter 129). `%`: **done** in 0.71 (chapter 132). Left: the bit operators |
 | **Unions** other than `or none` (1.13) | Python, TypeScript | Leave. An enum that carries data is the one way |
 | ~~**Text over several lines**~~; text that repeats (`"-" * 20`), an item counted from the end (`xs[-1]`) | Python, mostly | Text over several lines: **Done** in 0.58 (chapter 119, [`long-text.md`](long-text.md)): `"""` and `f"""`, the margin the closing line's, texts known before running joined into one. The other two have a way already (`slice`, `len`) |
 | **A set** | Python, Java, Rust, C++, JavaScript | A dict of `true` does the work. Write it in Zeno once item 1 is done |
@@ -194,7 +194,7 @@ class Range[T is Ordered] {
 | **Capital letters outside plain English** (3.14) | Settled for the language. A package for programs with the room |
 | **JSON in a compiled program, and straight into a class** (18.5) | Build the first once the library can be written in Zeno. The second waits for generic bounds |
 | **`program.run` in a build** (25.6) | Build as programs ask |
-| ~~**A queue, a heap, a search in a sorted list**~~ | **Done** (chapter 90, [`order.md`](order.md)): `order.heap()`, `order.place`, `order.has`. The queue is `tasks.Queue`. Left: a heap of objects, which waits for a class that is `Ordered` |
+| ~~**A queue, a heap, a search in a sorted list**~~ | **Done** (chapter 90, [`order.md`](order.md)): `order.heap()`, `order.place`, `order.has`. The queue is `tasks.Queue`. A heap of objects of an `Ordered` class: **done** with a collector (chapter 132). Left: the same with no collector |
 
 ## 5. Tools
 

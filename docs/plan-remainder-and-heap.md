@@ -35,9 +35,10 @@ it holds objects with a collector, and that is written down and tested.
    itself left (57). The comments of `library/order.zeno` and
    `order.md` say so.
 5. **`order.has` on objects asks for an item equal in every field**, as
-   `==` does (28.7), and `place` goes by the order alone. *Why not
-   change `has` to go by `compare`:* it has used `==` for every type
-   since 0.31, and a float that is not a number would then be found.
+   `==` does (the fields, one by one, as `operators.md` says), and
+   `place` goes by the order alone. *Why not change `has` to go by
+   `compare`:* it has used `==` for every type since chapter 90, and a
+   float that is not a number would then be found.
 6. **Not now:** `**` and the bit operators of a class; an object on the
    right of an operator.
 

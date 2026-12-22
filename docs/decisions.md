@@ -31880,3 +31880,58 @@ other program in `tools/convert` is written as 0.69 wrote it, and all
 
 Left: a table inside a function, a table handed to a function, and
 items that are `#define`s.
+
+## 132. `%` for a class, and a heap of objects
+
+Chapter 124 gave a class six operators and left `%`. A counter that
+goes round, an angle kept within a turn and a time of day are what `%`
+is for, and a class that holds one wants it as much as `+`.
+[`operators.md`](operators.md) has the walkthrough.
+
+### 132.1 `Remainderable` and `remainder`
+
+`class Ticks is Remainderable` has `a % b` and `a %= b`, which call
+`a.remainder(b)`. Each operator's method is the word for what it gives
+(`add`, `subtract`, `multiply`, `divide`), and `%` gives the remainder;
+the name a class says is that word made an adjective, as `Divisible`
+is. Rust's trait is `Rem`, the same word.
+
+| | Name | Verdict |
+|---|---|---|
+| A | `Remainderable`, `remainder` | **Chosen.** The word Zeno's own docs use for `%` |
+| B | `Modular`, `modulo` | Zeno's `%` takes the sign of the right side, which some languages call the modulo and others not; the word would say more than it means |
+| C | No name: any class with a `remainder` | Chapter 124's reason holds: nothing kicks in by itself |
+
+It is a bound too, `[T is Remainderable]`, met by every kind of number
+and by a class that says it. A quantity has no `%` (43), so it does not
+meet it, and text does not. Its messages are those of the six, with `%`.
+`zeno convert` writes Python's `__mod__` as `remainder` (126.1).
+
+### 132.2 A heap of objects
+
+`order.md` said a heap could not hold objects, as a class could not be
+`Ordered`. Since 0.63 one can, and since 0.68 a generic class calls its
+`compare`: `order.heap()` holds `Job`s, smallest first. Nothing was
+built; the comments of `library/order.zeno`, `order.md` and a test say
+so. With no collector the heap of objects stays refused, since the heap
+swaps items its list owns, and swapping two items a list owns is left
+(57). `order.has` on objects asks for an item equal in every field, as
+`==` does, and `place` goes by the order alone; `has` keeps `==` so that
+a float that is not a number is still never found (90).
+
+### 132.3 How it was tried
+
+`tools/targets/edge-class-remainder.zeno` (`%` and `%=` of a class, in
+a generic function for a class, an `int` and a `float`, in a generic
+class) in every engine and build, with no collector too (no block left
+at the end), in 14 languages with WebAssembly and on QEMU's two boards.
+`tools/targets/edge-order-objects.zeno` (a heap of objects, `place` and
+`has` on a list of them) in every engine and build with a collector and
+in the 14 languages. The page target was not run, as no browser could
+be installed. Checker tests hold the bound and its messages, a C test
+holds both programs to the interpreter, and `tools/convert/operators.py`
+has a `__mod__`; all 60 converted programs print what their source
+prints. `tools/same.py` against 0.70.0: only the new programs differ.
+
+Left: `**` and the bit operators of a class, an object on the right of
+an operator, and a heap of objects with no collector.

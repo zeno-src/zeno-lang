@@ -501,10 +501,11 @@ print(b)
 print(Version(major=1, minor=9) < Version(major=2, minor=0))
 \end{zeno}
 
-There are six: \verb|Addable| (\verb|+|, \verb|add|),
+There are seven: \verb|Addable| (\verb|+|, \verb|add|),
 \verb|Subtractable| (\verb|-|, \verb|subtract|), \verb|Multipliable|
 (\verb|*|, \verb|multiply|), \verb|Divisible| (\verb|/|,
-\verb|divide|), \verb|Negatable| (\verb|-| in front,
+\verb|divide|), \verb|Remainderable| (\verb|%|, \verb|remainder|),
+\verb|Negatable| (\verb|-| in front,
 \verb|negate|) and \verb|Ordered| (\verb|<|, \verb|<=|, \verb|>|,
 \verb|>=|, through \verb|compare|, which gives an \verb|int| below 0,
 0 or above 0). The object is on the left; on the right is whatever the

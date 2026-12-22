@@ -32,16 +32,19 @@ print(order.place(xs, 3), order.has(xs, 8), order.has(xs, 2))
 | `order.place(items, item)` | in a list in order from the smallest: the place of the first item that is not smaller than `item`, or `len(items)`. `items.insert(order.place(items, x), x)` keeps the list in order |
 | `order.has(items, item)` | true if a list in order holds `item` |
 
-`T` is any type `<` compares: every kind of number, a quantity, and
-text. Putting in and taking out each look at about as many items as
+`T` is any type `<` compares: every kind of number, a quantity, text,
+and a class that says it is `Ordered` (with a collector). Putting in and taking out each look at about as many items as
 the count has binary digits, and so does `place`.
 
 ## What it does not do yet
 
-- **A heap of objects.** A class cannot be `Ordered` until a class can
-  say what `<` means for its objects. Until then a heap holds the keys,
-  the times or the priorities, and the objects are found from them, in
-  a dict or a list.
+- **A heap of objects with no collector.** Since 0.71 (chapter 132) a
+  heap holds the objects of a class that says it is `Ordered`, smallest
+  first by its `compare`, and `place` and `has` search a list of them
+  (`has` asks for an item equal in every field, as `==` does). A build
+  with no collector refuses such a heap, since the heap swaps items its
+  list owns; there it holds the keys, and the objects are found from
+  them in a list.
 - **A queue** is `tasks.Queue` ([`tasks.md`](tasks.md)); `order` has
   none of its own.
 - **`place` does not check that the list is in order.** On a list that

@@ -31,7 +31,7 @@ let b = Vector(x=0.5, y=-1.0)
 print(a + b * 2.0 - -a)        # Vector(x=3.0, y=2.0)
 ```
 
-## The six
+## The seven
 
 | The class says it is | It has | Which calls |
 |---|---|---|
@@ -39,6 +39,7 @@ print(a + b * 2.0 - -a)        # Vector(x=3.0, y=2.0)
 | `Subtractable` | `a - b`, `a -= b` | `a.subtract(b)` |
 | `Multipliable` | `a * b`, `a *= b` | `a.multiply(b)` |
 | `Divisible` | `a / b`, `a /= b` | `a.divide(b)` |
+| `Remainderable` | `a % b`, `a %= b` | `a.remainder(b)` (since 0.71) |
 | `Negatable` | `-a` | `a.negate()` |
 | `Ordered` | `a < b`, `a <= b`, `a > b`, `a >= b` | `a.compare(b) < 0`, and so on |
 
@@ -144,6 +145,42 @@ one and every type that names one (`let m: Pair[Money]`,
 holds or builds one is written again too. An object prints as `Pair(...)`
 as before.
 
+## `%`
+
+Since 0.71 a class that says it is `Remainderable` has `%`, through its
+`remainder` (chapter 132 of [`decisions.md`](decisions.md)): a counter
+that goes round, an angle kept within a turn, a time of day.
+
+```zeno
+class Ticks is Remainderable, Addable {
+    count: int
+
+    function remainder(self, other: Ticks) -> Ticks {
+        return Ticks(count=self.count % other.count)
+    }
+
+    function add(self, other: Ticks) -> Ticks {
+        return Ticks(count=self.count + other.count)
+    }
+}
+
+let at = (Ticks(count=350) + Ticks(count=25)) % Ticks(count=360)
+print(at.count)                # 15
+```
+
+`Remainderable` is a bound too: `[T is Remainderable]` takes every kind
+of number and a class that says it is. A quantity has no `%`.
+
+## A heap of objects
+
+`order.heap()` holds the objects of a class that is `Ordered`, smallest
+first by its `compare`, since a generic class takes a class's operators
+(0.68). `order.place` and `order.has` search a list of them in order;
+`has` asks for an item equal in every field, as `==` does
+([`order.md`](order.md)). With no collector the heap of objects is
+refused, since the heap swaps the items its list owns.
+
 ## Not yet
 
-- `%`, `**` and the bit operators; an object on the right.
+- `**` and the bit operators; an object on the right.
+- A heap of objects with no collector.
