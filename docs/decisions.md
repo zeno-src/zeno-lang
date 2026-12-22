@@ -31931,7 +31931,8 @@ in the 14 languages. The page target was not run, as no browser could
 be installed. Checker tests hold the bound and its messages, a C test
 holds both programs to the interpreter, and `tools/convert/operators.py`
 has a `__mod__`; all 60 converted programs print what their source
-prints. `tools/same.py` against 0.70.0: only the new programs differ.
+prints. `tools/same.py` against 0.70.0: only `edge-class-remainder`
+differs; `edge-order-objects` runs the same on 0.70.0, as 132.2 says.
 
 Left: `**` and the bit operators of a class, an object on the right of
 an operator, and a heap of objects with no collector.

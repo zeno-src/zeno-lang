@@ -53,4 +53,4 @@ it holds objects with a collector, and that is written down and tested.
   collector and in the 14 targets.
 - Checker tests of the bound and its messages; `tools/convert/operators.py`
   with a `__mod__`.
-- `tools/same.py` against 0.70: only the new programs.
+- `tools/same.py` against 0.70: only `edge-class-remainder` differs.
