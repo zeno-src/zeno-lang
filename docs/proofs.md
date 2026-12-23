@@ -132,13 +132,13 @@ What it found on 0.93.0:
 
 ## Open points of the language
 
-The rules are silent or could be read two ways. None is settled here; the
-core takes the narrower reading and says so.
+Where the written rules are silent, or the engines do not follow them.
+None is settled here; what the core does is said each time.
 
 1. A `list[int]` is accepted where a `list[int or none]` is wanted, and
-   the two are the same list. The core refuses it, since a `none` can then
-   turn up in a `list[int]`. To be sound, Zeno has to refuse it, copy it,
-   or allow it only for a list just written.
+   the two are the same list, so a `none` can turn up in a `list[int]`.
+   Decision 10.7 refuses the like of it for a list of classes, and the
+   core refuses it here too. The compiler does not yet.
 2. A tested variable that is set back before use: decision 3.12 says the
    program stops. The interpreter and the VM go on. The core stops.
 3. Declaring a function that assigns a tested variable takes the test away
