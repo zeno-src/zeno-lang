@@ -82,6 +82,16 @@ fn has_unknown(ty: &Ty) -> bool {
     }
 }
 
+/// TypeScript's `number` inside an array, a `Map` or a `Set`.
+fn has_num(ty: &Ty) -> bool {
+    match ty {
+        Ty::Num => true,
+        Ty::List(item) | Ty::Set(item) => has_num(item),
+        Ty::Dict(key, value) => has_num(key) || has_num(value),
+        _ => false,
+    }
+}
+
 /// An empty array, `Map` or `Set`, whose type the lines after it say.
 fn is_empty_value(code: &str) -> bool {
     code == "[]" || code == "[:]" || code == "sets.empty()"
@@ -655,6 +665,11 @@ impl<'a> W<'a> {
     /// A value written where a value of `to` goes: a whole number where a
     /// float goes is made a float.
     pub fn store(&mut self, value: Val, to: &Ty, line: usize) -> Kept<String> {
+        // An array, a `Map` or a `Set` of TypeScript's `number` may yet turn
+        // out to hold whole numbers, as a `number` may (144.1).
+        if !matches!(to, Ty::Num) && has_num(to) && !self.world.final_round && value.ty != *to && join(&value.ty, to).is_some() {
+            return later(line, "a number that may yet be whole");
+        }
         let to = settled(to);
         match (&value.ty, &to) {
             (Ty::Int, Ty::Float) => {
@@ -667,6 +682,10 @@ impl<'a> W<'a> {
             // A `number` of TypeScript may yet turn out to be whole.
             (Ty::Num, Ty::Int) if !self.world.final_round => later(line, "a number that may yet be whole"),
             (from, to) if from == to => Ok(value.code),
+            // An array, a `Map` or a `Set` of TypeScript's `number`: a list
+            // of floats, or of whole numbers once that is known (144.1).
+            (from, to) if has_num(from) && settled(from) == *to => Ok(value.code),
+            (from, to) if has_num(from) && !self.world.final_round && join(from, to).as_ref() == Some(to) => later(line, "a number that may yet be whole"),
             // An empty array or `Map` is of whatever type it is given.
             (Ty::List(_), Ty::List(_)) if value.code == "[]" => Ok(value.code),
             (Ty::Dict(..), Ty::Dict(..)) if value.code == "[:]" => Ok(value.code),
@@ -674,6 +693,9 @@ impl<'a> W<'a> {
             (from, to) if has_unknown(from) && join(from, to).is_some() => Ok(value.code),
             (Ty::Foreign, _) => keep(line, "a value of the JavaScript that is kept, where Zeno needs to know its type"),
             (Ty::Unknown, _) => later(line, "a value whose type is not known yet"),
+            // An array of whole numbers where one of floats goes: the
+            // numbers that make it may yet be learned to be floats (144.1).
+            (from, to) if !self.world.final_round && join(from, to).as_ref() == Some(to) => later(line, "a number that may yet be whole"),
             (from, to) => keep(line, format!("{} where {} goes", described(from), described(to))),
         }
     }
@@ -1191,6 +1213,9 @@ impl<'a> W<'a> {
             }
             "%" => {
                 if a.ty != Ty::Int || b.ty != Ty::Int {
+                    if (a.ty == Ty::Num || b.ty == Ty::Num) && is_number(&a.ty) && is_number(&b.ty) && !self.world.final_round {
+                        return later(line, "a number that may yet be whole");
+                    }
                     if is_number(&a.ty) && is_number(&b.ty) {
                         return keep(line, "`%` of numbers that may not be whole");
                     }
@@ -2032,6 +2057,9 @@ impl<'a> W<'a> {
                 let x = self.expr_to(&args[0], &item)?;
                 if x.ty == Ty::Foreign {
                     return keep(line, "a value of the JavaScript that is kept, put in a `Set` of Zeno");
+                }
+                if x.ty == Ty::Num && !self.world.final_round {
+                    return later(line, "a number that may yet be whole");
                 }
                 if !matches!(x.ty, Ty::Int | Ty::Str) {
                     return keep(line, format!("a `Set` of {}", described(&x.ty)));

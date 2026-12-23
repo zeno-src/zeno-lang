@@ -1548,4 +1548,12 @@ mod tests {
         let done = converted("const s = new Set([1, 2])\nconsole.log(s)\n", false);
         assert!(!done.report.kept.is_empty(), "{}", done.zeno);
     }
+
+    #[test]
+    fn convert_js_an_array_of_typescript_numbers_is_written() {
+        let done = converted("function evens(xs: number[]): number[] {\n  const out: number[] = []\n  for (const x of xs) {\n    if (x % 2 === 0) {\n      out.push(x)\n    }\n  }\n  return out\n}\nfunction scale(xs: number[], k: number): number[] {\n  return xs.map((x) => x * k)\n}\nconsole.log(evens([1, 2, 4]).length, scale([1, 2], 0.5).length)\n", true);
+        assert!(done.report.kept.is_empty(), "{:?}\n{}", done.report.kept, done.zeno);
+        assert!(done.zeno.contains("function evens(xs: list[int]) -> list[int] {"), "{}", done.zeno);
+        assert!(done.zeno.contains("function scale(xs: list[int], k: float) -> list[float] {"), "{}", done.zeno);
+    }
 }

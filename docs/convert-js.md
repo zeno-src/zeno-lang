@@ -171,7 +171,7 @@ file until nothing new is learned, and writes each line from all of it.
 | An array | `list[...]`, of one type |
 | A `Map` | `dict[...]`, keys texts, whole numbers or bools |
 | An object of a class, an object in braces | An object of a class |
-| `number` of TypeScript | `int` when it only ever holds whole numbers, `float` otherwise |
+| `number` of TypeScript | `int` when it only ever holds whole numbers, `float` otherwise; inside `number[]`, `Map<K, number>` or `Set<number>` too, since 0.83 |
 | A `Set`, since 0.82 | `sets.Set[...]`, of texts or whole numbers |
 | `string`, `boolean`, `T[]`, `Array<T>`, `Map<K, V>`, `Set<T>`, an interface | The same as above |
 

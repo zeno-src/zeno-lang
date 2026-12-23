@@ -32470,3 +32470,40 @@ the same. `tools/same.py` against 0.81.0: nothing differs.
 
 Left: a `Set` of TypeScript's `number`, which, as an array of `number`
 given to a function, is not yet written; a `Set` in a field of a class.
+
+## 144. TypeScript arrays of `number`
+
+A `number` of TypeScript is learned to be whole or not over rounds, and
+written `int` or `float` (64). Inside an array, a `Map` or a `Set`
+(143) it was not: `number[]` was settled as `list[float]` in the first
+round, and a call with `[1, 2]` gave a list of whole numbers that did
+not fit, so a function with such a parameter or result was kept as
+TypeScript, with "an array where an array goes". It was found trying
+`Set<number>` for 0.82.
+
+### 144.1 Waiting as a `number` waits
+
+While rounds of learning are left, a value given where a type that holds
+a `number` goes, and that joins with it, waits a round in place of
+being kept; so does an array of whole numbers where one of floats goes,
+since what made it, a parameter that is a `number`, may yet be learned
+to be a float. In the last round each is settled as before: a `number`
+left is a float, and what does not fit is kept. `%` of a `number` waits
+a round as `+` does, where it kept its line at once.
+
+| | What stays kept | Why |
+|---|---|---|
+| A | A function called with whole numbers in one place and floats in another | Zeno gives a parameter one type, and a list of whole numbers is not one of floats |
+| B | A `Set` of `number` that holds floats | A set of Zeno holds what a dict's key may be |
+
+Waiting adds rounds only where a type was in doubt; a program whose
+types are known at once is written in the rounds it was before.
+
+### 144.2 How it was tried
+
+`tools/convert/readings.ts` (a sum, a mean of floats, `map` by a float
+factor, `%` in a filter, a `Set<number>`, a `Map<string, number[]>` and
+a loop over it) converts with nothing kept and prints what `node`
+prints; a converter test holds the types written; every program of
+`tools/convert`, 63 of 63, converts and prints the same.
+`tools/same.py` against 0.82.0: nothing differs.
