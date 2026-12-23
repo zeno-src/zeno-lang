@@ -55,6 +55,23 @@ class Flags:
         return Flags(self.bits ^ other.bits)
 
 
+class Bits:
+    def __init__(self, value):
+        self.value = value
+
+    def __lshift__(self, count):
+        return Bits(self.value << count)
+
+    def __rshift__(self, count):
+        return Bits(self.value >> count)
+
+    def __invert__(self):
+        return Bits(~self.value)
+
+    def __pow__(self, other):
+        return Bits(self.value ** other.value)
+
+
 a = Vector(1.0, 2.0)
 b = Vector(0.5, -1.0)
 print((a + b).text(), (a - b).text(), (a * 3.0).text(), (a / 2.0).text(), (-a).text())
@@ -92,3 +109,5 @@ for n in [0, 1, 5, 200, 7]:
 
 ready = Flags(1) | Flags(4)
 print(ready.bits, (ready & Flags(5)).bits, (ready ^ Flags(1)).bits)
+bits = Bits(3)
+print((bits << 4).value, (bits >> 1).value, (~bits).value, (bits ** Bits(3)).value)

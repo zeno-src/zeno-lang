@@ -1,0 +1,62 @@
+# `**`, `<<`, `>>` and `~` of a class: `class Mask is LeftShiftable,
+# RightShiftable, Invertible`, `class Gain is Powerable` (chapter 139).
+
+class Mask is LeftShiftable, RightShiftable, Invertible, BitAndable {
+    bits: u16
+
+    function shift_left(self, count: int) -> Mask {
+        return Mask(bits=u16.wrap(int(self.bits) << count))
+    }
+
+    function shift_right(self, count: int) -> Mask {
+        return Mask(bits=self.bits >> count)
+    }
+
+    function invert(self) -> Mask {
+        return Mask(bits=u16.wrap(~int(self.bits)))
+    }
+
+    function bit_and(self, other: Mask) -> Mask {
+        return Mask(bits=self.bits & other.bits)
+    }
+}
+
+# A gain in whole hundredths, raised to a whole power.
+class Gain is Powerable {
+    hundredths: int
+
+    function power(self, times: Gain) -> Gain {
+        var result = 100
+        for _ in range(times.hundredths // 100) {
+            result = result * self.hundredths // 100
+        }
+        return Gain(hundredths=result)
+    }
+}
+
+var mask = Mask(bits=0x0003)
+mask <<= 4
+print(mask.bits, (mask >> 2).bits, (~mask).bits, (~mask & Mask(bits=0x00FF)).bits)
+mask = mask << 12
+print(mask.bits)
+let doubled = Gain(hundredths=200) ** Gain(hundredths=300)
+print(doubled.hundredths)
+var g = Gain(hundredths=150)
+g **= Gain(hundredths=200)
+print(g.hundredths)
+
+# In generic functions, for a class and for numbers.
+function up[T is LeftShiftable](value: T, count: int) -> T {
+    return value << count
+}
+function down[T is RightShiftable](value: T, count: int) -> T {
+    return value >> count
+}
+function flip[T is Invertible](value: T) -> T {
+    return ~value
+}
+function raised[T is Powerable](value: T, by: T) -> T {
+    return value ** by
+}
+print(up(Mask(bits=1), 3).bits, up(1, 10), down(Mask(bits=0x80), 7).bits, down(1024, 3))
+print(flip(Mask(bits=0x0F0F)).bits, flip(5), raised(Gain(hundredths=110), Gain(hundredths=200)).hundredths, raised(3, 4), raised(2.0, 0.5))

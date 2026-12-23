@@ -13977,6 +13977,15 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
     }
 
     #[test]
+    fn power_shifts_and_invert_of_a_class_are_the_same_in_every_build() {
+        // Decision 139: `**`, `<<`, `>>` and `~` call `power`,
+        // `shift_left`, `shift_right` and `invert`.
+        let source = include_str!("../tools/targets/edge-class-power.zeno");
+        same_as_interpreter("class_power", source);
+        no_collector_as_interpreter("class_power", source);
+    }
+
+    #[test]
     fn the_date_of_the_computer_is_read_in_every_build() {
         // Decision 138: `date.now()` is a real stamp of this century, by
         // the computer's clock, in C as in the interpreter.

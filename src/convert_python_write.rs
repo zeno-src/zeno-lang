@@ -1054,7 +1054,7 @@ struct Shape<'a> {
 
 /// The methods Python calls for an operator that a class of Zeno has
 /// (126.1): the Python name, the Zeno name, and what the class says.
-pub(super) const OPERATOR_METHODS: [(&str, &str, &str); 10] = [
+pub(super) const OPERATOR_METHODS: [(&str, &str, &str); 14] = [
     ("__add__", "add", "Addable"),
     ("__sub__", "subtract", "Subtractable"),
     ("__mul__", "multiply", "Multipliable"),
@@ -1063,6 +1063,10 @@ pub(super) const OPERATOR_METHODS: [(&str, &str, &str); 10] = [
     ("__and__", "bit_and", "BitAndable"),
     ("__or__", "bit_or", "BitOrable"),
     ("__xor__", "bit_xor", "BitXorable"),
+    ("__pow__", "power", "Powerable"),
+    ("__lshift__", "shift_left", "LeftShiftable"),
+    ("__rshift__", "shift_right", "RightShiftable"),
+    ("__invert__", "invert", "Invertible"),
     ("__neg__", "negate", "Negatable"),
     ("__lt__", "before", "Ordered"),
 ];
@@ -1116,7 +1120,7 @@ fn shape_of<'a>(stmt: &'a Stmt, is_dataclass: &dyn Fn(&Expr) -> bool) -> Kept<Sh
                 } else if let Some((_, zeno, said)) = OPERATOR_METHODS.iter().find(|(python, _, _)| *python == def.name) {
                     // `__add__` is the `add` of a class that is `Addable`
                     // (126.1).
-                    let wanted = if *said == "Negatable" { 1 } else { 2 };
+                    let wanted = if matches!(*said, "Negatable" | "Invertible") { 1 } else { 2 };
                     if def.params.len() != wanted || def.params.iter().any(|param| param.default.is_some()) {
                         return keep(part.line, format!("`{}` of `{name}` does not take what Zeno's `{zeno}` takes", def.name));
                     }

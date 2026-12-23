@@ -1810,7 +1810,7 @@ struct ClassInfo {
 
 /// What a class says it is to have an operator (decision 124): the name,
 /// the method the operator calls, and the operator.
-const OPERATORS: [(&str, &str, &str); 10] = [
+const OPERATORS: [(&str, &str, &str); 14] = [
     ("Addable", "add", "+"),
     ("Subtractable", "subtract", "-"),
     ("Multipliable", "multiply", "*"),
@@ -1821,6 +1821,11 @@ const OPERATORS: [(&str, &str, &str); 10] = [
     ("BitAndable", "bit_and", "&"),
     ("BitOrable", "bit_or", "|"),
     ("BitXorable", "bit_xor", "^"),
+    // `**`, the shifts and `~` since 0.78 (139.1).
+    ("Powerable", "power", "**"),
+    ("LeftShiftable", "shift_left", "<<"),
+    ("RightShiftable", "shift_right", ">>"),
+    ("Invertible", "invert", "~"),
     ("Negatable", "negate", "-"),
     ("Ordered", "compare", "<"),
 ];
@@ -8613,6 +8618,9 @@ impl Checker {
             BinaryOp::BitAnd => "BitAndable",
             BinaryOp::BitOr => "BitOrable",
             BinaryOp::BitXor => "BitXorable",
+            BinaryOp::Pow => "Powerable",
+            BinaryOp::Shl => "LeftShiftable",
+            BinaryOp::Shr => "RightShiftable",
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => "Ordered",
             _ => return None,
         };
@@ -8635,6 +8643,7 @@ impl Checker {
             let class = class_name(left);
             let example = match said {
                 "Ordered" => format!("function compare(self, other: {class}) -> int"),
+                "LeftShiftable" | "RightShiftable" => format!("function {method}(self, count: int) -> {class}"),
                 _ => format!("function {method}(self, other: {class}) -> {class}"),
             };
             return Some(self.error(
@@ -8682,11 +8691,16 @@ impl Checker {
             let shape = match said {
                 "Ordered" => format!("function compare(self, other: {}) -> int", class.name),
                 "Negatable" => format!("function negate(self) -> {}", class.name),
+                "Invertible" => format!("function invert(self) -> {}", class.name),
+                "LeftShiftable" | "RightShiftable" => format!("function {method}(self, count: int) -> {}", class.name),
                 _ => format!("function {method}(self, other: {0}) -> {0}", class.name),
             };
-            let article = if said.starts_with(['A', 'O']) { "an" } else { "a" };
-            let shown = if said == "Negatable" { "`-` before an object" } else { op };
-            let shown = if said == "Negatable" { shown.to_string() } else { format!("`{shown}`") };
+            let article = if said.starts_with(['A', 'O', 'I']) { "an" } else { "a" };
+            let shown = match said {
+                "Negatable" => "`-` before an object".to_string(),
+                "Invertible" => "`~` before an object".to_string(),
+                _ => format!("`{op}`"),
+            };
             self.error(
                 format!(
                     "`{0}` says it is `{said}`, and {article} `{said}` class has `{shape}`, which {shown} calls. Give `{0}` that function",
@@ -13678,18 +13692,24 @@ impl Checker {
 
             ExprKind::Unary { op, operand } => {
                 let ty = self.look(operand, env).widened();
-                // `-a` of an object of a class that is `Negatable` (124).
-                if *op == UnaryOp::Neg {
-                    if matches!(bare_object(&ty), Ty::Instance(info) if info.operators.borrow().contains(&"Negatable"))
-                        && self.operator_of(&ty, "Negatable").is_none()
+                // `-a` of an object of a class that is `Negatable` (124),
+                // and `~a` of one that is `Invertible` (139.1).
+                let said = match op {
+                    UnaryOp::Neg => Some(("Negatable", "negate", "-")),
+                    UnaryOp::BitNot => Some(("Invertible", "invert", "~")),
+                    UnaryOp::Not => None,
+                };
+                if let Some((said, method_name, shown)) = said {
+                    if matches!(bare_object(&ty), Ty::Instance(info) if info.operators.borrow().contains(&said))
+                        && self.operator_of(&ty, said).is_none()
                     {
                         return Ty::Invalid;
                     }
-                    if let Some(method) = self.operator_of(&ty, "Negatable") {
+                    if let Some(method) = self.operator_of(&ty, said) {
                         let key = (spot3(operand.span), spot3(operand.span));
-                        return match self.operator_call(&method, None, "-", span) {
+                        return match self.operator_call(&method, None, shown, span) {
                             Some(returns) => {
-                                self.note_operator(key, "negate");
+                                self.note_operator(key, method_name);
                                 returns
                             }
                             None => Ty::Invalid,
@@ -18733,8 +18753,12 @@ impl Checker {
             let message = match ask {
                 Bound::Says(said) => {
                     let (_, method, op) = OPERATORS.iter().find(|(name, _, _)| name == said).expect("an operator");
-                    let op = if *said == "Negatable" { "`-` before a value".to_string() } else { format!("`{op}`") };
-                    let bits = matches!(*said, "BitAndable" | "BitOrable" | "BitXorable");
+                    let op = match *said {
+                        "Negatable" => "`-` before a value".to_string(),
+                        "Invertible" => "`~` before a value".to_string(),
+                        _ => format!("`{op}`"),
+                    };
+                    let bits = matches!(*said, "BitAndable" | "BitOrable" | "BitXorable" | "LeftShiftable" | "RightShiftable" | "Invertible");
                     let works = match bare {
                         // The bits of whole numbers only (136.1).
                         Ty::Int | Ty::U64 | Ty::Sized(_) => true,
@@ -18761,7 +18785,9 @@ impl Checker {
                             match *said {
                                 "Ordered" | "Addable" => "a number, a quantity, text, or a class that says it is",
                                 "Subtractable" | "Negatable" => "a number, a quantity, or a class that says it is",
-                                "BitAndable" | "BitOrable" | "BitXorable" => "a whole number, or a class that says it is",
+                                "BitAndable" | "BitOrable" | "BitXorable" | "LeftShiftable" | "RightShiftable" | "Invertible" => {
+                                    "a whole number, or a class that says it is"
+                                }
                                 _ => "a number, or a class that says it is",
                             }
                         )),
@@ -24148,6 +24174,25 @@ try {
             error("class B {\n    n: int\n}\nprint(B(n=1) | B(n=2))"),
             "`|` does not work between B and B. `B` has it if it says so: `class B is BitOrable`, with \
              `function bit_or(self, other: B) -> B`"
+        );
+        // `**`, the shifts and `~` since 0.78 (139.1).
+        ok("class M is LeftShiftable, RightShiftable, Invertible, Powerable {\n    n: int\n    function shift_left(self, count: int) -> M {\n        return M(n=self.n << count)\n    }\n\
+            function shift_right(self, count: int) -> M {\n        return M(n=self.n >> count)\n    }\n    function invert(self) -> M {\n        return M(n=~self.n)\n    }\n\
+            function power(self, other: M) -> M {\n        return M(n=self.n ** other.n)\n    }\n}\nprint((M(n=1) << 3).n, (M(n=8) >> 1).n, (~M(n=0)).n, (M(n=2) ** M(n=5)).n)");
+        assert_eq!(
+            error("class B {\n    n: int\n}\nprint(B(n=1) << 2)"),
+            "`<<` does not work between B and int. `B` has it if it says so: `class B is LeftShiftable`, with \
+             `function shift_left(self, count: int) -> B`"
+        );
+        assert_eq!(
+            error("class B is Invertible {\n    n: int\n}\n"),
+            "`B` says it is `Invertible`, and an `Invertible` class has `function invert(self) -> B`, which `~` before an object calls. \
+             Give `B` that function"
+        );
+        assert_eq!(
+            error("function flip[T is Invertible](a: T) -> T {\n    return ~a\n}\nprint(flip(1.5))"),
+            "`float` is not `Invertible`, which `flip` asks of `T`. `Invertible` is what `~` before a value works on: a whole \
+             number, or a class that says it is"
         );
         // A bit operator in a generic given two sized types (136.2).
         ok("function mix[T](a: T, b: T) -> T {\n    return a ^ b\n}\nlet wide: u64 = 5\nprint(mix(u8(15), u8(255)), mix(u16(1), u16(3)), mix(wide, 1))");

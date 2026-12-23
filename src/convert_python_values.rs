@@ -739,6 +739,11 @@ impl Writer<'_> {
                 let ret = self.env.known.functions.get(&format!("{class}.__neg__")).map_or(Ty::Unset, |sig| sig.ret.ty.clone());
                 Ok(Val { text: format!("-{}", value.at(NEG)), ty: self.settled(ret), prec: NEG })
             }
+            // `~v` of an object whose class has `__invert__`: its `invert` (139.1).
+            ("~", Ty::Object(class)) if self.has_method(class, "__invert__") => {
+                let ret = self.env.known.functions.get(&format!("{class}.__invert__")).map_or(Ty::Unset, |sig| sig.ret.ty.clone());
+                Ok(Val { text: format!("~{}", value.at(NEG)), ty: self.settled(ret), prec: NEG })
+            }
             (_, Ty::Dyn) => self.unknown(line, &format!("what `{op}` is in front of")),
             (_, other) => keep(line, format!("`{op}` in front of {}", described(other))),
         }
@@ -776,6 +781,9 @@ impl Writer<'_> {
                 "&" => Some("__and__"),
                 "|" => Some("__or__"),
                 "^" => Some("__xor__"),
+                "**" => Some("__pow__"),
+                "<<" => Some("__lshift__"),
+                ">>" => Some("__rshift__"),
                 _ => None,
             };
             if let Some(python) = python.filter(|python| self.has_method(class, python)) {

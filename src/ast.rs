@@ -2571,7 +2571,7 @@ fn operator_as_call(node: Node, noted: &mut HashMap<((usize, usize, usize), (usi
                     **first = call(object, method, Some(other), at);
                     rest.push((op, Expr { kind: ExprKind::Int(0), span: made(at, 4) }));
                 }
-                ExprKind::Unary { op: UnaryOp::Neg, operand } => {
+                ExprKind::Unary { op: UnaryOp::Neg | UnaryOp::BitNot, operand } => {
                     let Some(method) = noted.remove(&(spot(operand.span), spot(operand.span))) else { return };
                     let object = std::mem::replace(&mut **operand, Expr { kind: ExprKind::None, span: at });
                     *expr = call(object, method, None, at);
