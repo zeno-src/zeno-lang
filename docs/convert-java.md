@@ -245,6 +245,8 @@ Zeno calls its `main` (below).
 | `Map<K, V>` as `HashMap`, `LinkedHashMap`, `TreeMap` | `dict[...]` |
 | `Set<T>` as `HashSet`, `LinkedHashSet`, `TreeSet`, of texts, letters or whole numbers, since 0.84 | `sets.Set[...]`, of the module `sets` ([`sets.md`](sets.md)) |
 | `StringBuilder` | `str`, in a `var` |
+| An `interface` of the file with methods and nothing else, since 0.90 | An `interface` of Zeno |
+| `class C implements Shape` of an interface of the file, since 0.90 | `class C is Shape` |
 | `Integer`, `Double` and the other boxes | What they box |
 | `byte`, `short`, `float` | Kept: Zeno has no number of their size |
 

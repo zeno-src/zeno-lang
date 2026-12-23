@@ -32737,3 +32737,63 @@ converts with nothing kept and prints what `java` prints; a converter
 test holds the lines written and a `HashMap`'s entries kept; every
 program of `tools/convert`, 68 of 68, converts and prints the same.
 `tools/same.py` against 0.88.0: nothing differs.
+
+## 151. Java's interfaces
+
+The converter of Java (65) kept every `interface`, and every class that
+`implements` one other than `Comparable` of itself (127). Zeno has
+interfaces and `is` (10.4), so the two are now written. It was found in
+`Grid.java` of `tools/convert`, where one interface kept a method and
+three types.
+
+### 151.1 An interface of the file
+
+`interface Shape { double area(); }` is `interface Shape { function
+area(self) -> float }`: each method with no body, its parameters' types
+and what it gives. An interface with anything else, a constant, a
+`default`, `static` or `private` method, types of its own (`<T>`) or
+`extends`, is kept as Java, with that reason.
+
+### 151.2 `implements`, and an object where its interface is said
+
+`class Square implements Shape` is `class Square is Shape`; several
+interfaces are said in their order, after `Ordered` where the class is
+also `Comparable` of itself. Each method an interface says must be in
+the class with the same types, as Zeno's checker asks; one that is not
+keeps the class with the method named. An interface of Java's library,
+such as `Runnable`, keeps the class, as Zeno has no such interface.
+
+An object stored where its interface is said, in a variable, a
+parameter, a list or what a method gives, is written as it is; Zeno
+takes a `Square` where a `Shape` goes.
+
+`c ? new Circle(r) : new Square(s)` is kept with its own reason: Zeno's
+`if` gives one type whichever way the test goes, and the converter has
+no way to say "a `Shape`" there. Before, Zeno's checker refused what
+the converter wrote, and the piece was kept with the checker's words.
+This is what still keeps `area` of `Grid.java`.
+
+### 151.3 How it was tried
+
+`tools/convert/Figures.java` (an interface of three methods, two
+classes that implement it, a `List<Shape>` filled with both and with
+what a method that gives a `Shape` gives, a loop that calls each method
+on a `Shape`, and a `Shape` variable) converts with nothing kept and
+prints what `java` prints; a converter test holds the lines written and
+a class that implements `Runnable` kept; every program of
+`tools/convert`, 69 of 69, converts and prints the same.
+`tools/same.py` against 0.89.0: nothing differs.
+
+### 151.4 The version in `tools/install.sh`
+
+`tools/install.sh` has the version it installs written in it, and
+`tools/release-check.sh`, which the `trial` workflow runs, and
+`tools/try-install.sh`, which the `installer` workflow runs, both
+compare it with Cargo.toml's. From 0.82 the parts raised Cargo.toml's
+version and not the script's, so both workflows failed on every branch
+from `next-0.82.0`, at their first check. Each branch from 0.82 to 0.89
+has a commit that sets the script to its own version, and a test of the
+suite (`install_sh_installs_the_version_of_cargo_toml`) now fails when
+the two differ, so a part that misses one is stopped before it is
+pushed. The workflows run only when started by hand, not on a push, so
+a branch pushed does not start them.
