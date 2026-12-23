@@ -2530,6 +2530,12 @@ module Z
       nil
     end
 
+    # `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+    def b_time_wall(args, line)
+      arity("wall", args, 0, 0, line)
+      Time.now.to_i
+    end
+
     def b_time_now(args, line)
       arity("now", args, 0, 0, line)
       ZQuantity.new((clock - @started) * 1000, "ms")

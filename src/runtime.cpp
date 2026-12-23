@@ -2915,6 +2915,12 @@ V b_time_sleep(const Args& args, int line) {
     return V();
 }
 
+// `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+V b_time_wall(const Args& args, int line) {
+    arity("wall", args, 0, 0, line);
+    return I((int64_t)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
 V b_time_now(const Args& args, int line) {
     arity("now", args, 0, 0, line);
     return Q(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - STARTED).count(), "ms");
@@ -3470,7 +3476,7 @@ const std::unordered_map<string, BuiltinBody>& builtins() {
             {"math.round", b_math_round}, {"math.sin", b_math_sin}, {"math.cos", b_math_cos}, {"math.tan", b_math_tan},
             {"math.asin", b_math_asin}, {"math.acos", b_math_acos}, {"math.atan", b_math_atan}, {"math.atan2", b_math_atan2},
             {"math.exp", b_math_exp}, {"math.finite", b_math_finite}, {"math.isqrt", b_math_isqrt}, {"math.log", b_math_log}, {"math.log2", b_math_log2}, {"math.log10", b_math_log10},
-            {"time.sleep", b_time_sleep}, {"time.now", b_time_now},
+            {"time.sleep", b_time_sleep}, {"time.now", b_time_now}, {"time.wall", b_time_wall},
             {"files.read", b_files_read}, {"files.write", b_files_write}, {"files.read_bytes", b_files_read_bytes}, {"files.write_bytes", b_files_write_bytes}, {"files.append", b_files_append},
             {"files.exists", b_files_exists}, {"files.remove", b_files_remove}, {"files.list", b_files_list}, {"files.make_folder", b_files_make_folder},
             {"files.handle_open", b_files_handle_open}, {"files.handle_line", b_files_handle_line}, {"files.handle_bytes", b_files_handle_bytes},

@@ -2757,6 +2757,12 @@ class Z {
     return null;
   }
 
+  // `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+  static Object? b_time_wall(List<Object?> args, int line) {
+    arity("wall", args, 0, 0, line);
+    return DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  }
+
   static Object? b_time_now(List<Object?> args, int line) {
     arity("now", args, 0, 0, line);
     return ZQuantity(STARTED.elapsedMicroseconds / 1e3, "ms");
@@ -3355,6 +3361,7 @@ class Z {
     "math.log10": b_math_log10,
     "time.sleep": b_time_sleep,
     "time.now": b_time_now,
+    "time.wall": b_time_wall,
     "files.read": b_files_read,
     "files.write": b_files_write,
     "files.read_bytes": b_files_read_bytes,

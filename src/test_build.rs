@@ -839,6 +839,7 @@ test "a list of lists written out" {
                      out.write(\"one\\n\")\n    }}\n    let source = files.read_from(\"{at}/pieces.txt\")\n    \
                      assert source.read_line() == \"one\"\n}}\n"
                 ),
+                "ZENO_WALL" => "import date\ntest \"today\" {\n    let now = date.now()\n    assert now is none or now.real()\n}\n".to_string(),
                 "ZENO_WHOLE_CLOCK" => "import tasks\nfunction done() {\n}\ntest \"a task\" {\n    tasks.after(0 ms, done)\n    tasks.run()\n}\n".to_string(),
                 "ZENO_BENCH" => "import bench\nimport time\ntest \"on a bench\" {\n    bench.advance(2 ms)\n    time.sleep(1 ms)\n    \
                                  assert time.now() == 3 ms\n}\n".to_string(),

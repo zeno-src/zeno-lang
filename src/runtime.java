@@ -2470,6 +2470,12 @@ final class Z {
         return null;
     }
 
+    // `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+    static Object b_time_wall(Object[] args, int line) {
+        arity("wall", args, 0, 0, line);
+        return System.currentTimeMillis() / 1000L;
+    }
+
     static Object b_time_now(Object[] args, int line) {
         arity("now", args, 0, 0, line);
         return new Quantity((System.nanoTime() - STARTED) / 1e6, "ms");
@@ -3073,6 +3079,7 @@ final class Z {
         BUILTINS.put("math.log10", Z::b_math_log10);
         BUILTINS.put("time.sleep", Z::b_time_sleep);
         BUILTINS.put("time.now", Z::b_time_now);
+        BUILTINS.put("time.wall", Z::b_time_wall);
         BUILTINS.put("files.read", Z::b_files_read);
         BUILTINS.put("files.write", Z::b_files_write);
         BUILTINS.put("files.read_bytes", Z::b_files_read_bytes);

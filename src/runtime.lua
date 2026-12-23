@@ -2523,6 +2523,12 @@ function Z.b_time_sleep(args, line)
   end
   return NONE
 end
+-- `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+function Z.b_time_wall(args, line)
+  arity("wall", args, 0, 0, line)
+  return os.time()
+end
+
 function Z.b_time_now(args, line)
   arity("now", args, 0, 0, line)
   return quantity((clock() - started) * 1000, "ms")

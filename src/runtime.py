@@ -2508,6 +2508,12 @@ def _b_sleep(args, line):
     return None
 
 
+def _b_wall(args, line):
+    # `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+    _arity("wall", args, 0, 0, line)
+    return int(_time.time())
+
+
 def _b_now(args, line):
     _arity("now", args, 0, 0, line)
     return Quantity((_time.monotonic() - _started) * 1000.0, "ms")
@@ -2959,6 +2965,7 @@ BUILTINS = {
     "math.log10": lambda args, line: _math.log10(_above_zero("log10", args, line)),
     "time.sleep": _b_sleep,
     "time.now": _b_now,
+    "time.wall": _b_wall,
     "files.read": _b_files_read,
     "files.write": lambda args, line: _put("write", args, False, line),
     "files.read_bytes": _b_files_read_bytes,

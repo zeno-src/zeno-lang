@@ -2070,6 +2070,8 @@ const Z = (function () {
       return null;
     },
     "time.now"(args: any, line: any) { arity("now", args, 0, 0, line); return new Quantity(clock(), "ms"); },
+    // `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+    "time.wall"(args: any, line: any) { arity("wall", args, 0, 0, line); return Math.floor(Date.now() / 1000); },
 
     "files.read"(args: any, line: any) {
       const [path] = paths("read", args, 1, line);

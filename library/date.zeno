@@ -179,3 +179,17 @@ function read(written: str) -> Stamp or none {
     }
     return none
 }
+
+import time
+
+# The stamp of this second by the computer's clock, in UTC, as Unix
+# counts it: no time zone, no summer time (decision 138). None where the
+# program runs knows no date: a board, unless its header reads a clock
+# that does.
+function now() -> Stamp or none {
+    let seconds = time.wall()
+    if seconds is none {
+        return none
+    }
+    return from_seconds(seconds)
+}

@@ -2504,6 +2504,12 @@ object Z {
         return null
     }
 
+    // `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+    fun b_time_wall(args: Array<Any?>, line: Int): Any? {
+        arity("wall", args, 0, 0, line)
+        return System.currentTimeMillis() / 1000L
+    }
+
     fun b_time_now(args: Array<Any?>, line: Int): Any? {
         arity("now", args, 0, 0, line)
         return ZQuantity((System.nanoTime() - STARTED) / 1e6, "ms")
@@ -3098,6 +3104,7 @@ object Z {
         BUILTINS["math.log10"] = ::b_math_log10
         BUILTINS["time.sleep"] = ::b_time_sleep
         BUILTINS["time.now"] = ::b_time_now
+        BUILTINS["time.wall"] = ::b_time_wall
         BUILTINS["files.read"] = ::b_files_read
         BUILTINS["files.write"] = ::b_files_write
         BUILTINS["files.read_bytes"] = ::b_files_read_bytes

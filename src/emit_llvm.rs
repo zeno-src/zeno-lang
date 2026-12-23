@@ -268,6 +268,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_sleep", "declare void @zeno_sleep(double)"),
     ("zeno_now", "declare double @zeno_now()"),
     ("zeno_micros", "declare i64 @zeno_micros()"),
+    ("zeno_wall", "declare i64 @zeno_wall()"),
     // The readings of library/memory.zeno (decision 99.2).
     ("zeno_memory_reading", "declare i64 @zeno_memory_reading(i64)"),
     ("zeno_stack_reading", "declare i64 @zeno_stack_reading(i64)"),
@@ -8549,6 +8550,11 @@ impl Emitter<'_> {
             }
             ("time", "now", []) => Ok(Val::new(self.call("double", "zeno_now", ""), Kind::Quantity("ms".to_string()))),
             ("time", "micros", []) => Ok(Val::new(self.call("i64", "zeno_micros", ""), Kind::Int)),
+            // The runtime answers -1 for `none` (138.1).
+            ("time", "wall", []) => {
+                let at = self.call("i64", "zeno_wall", "");
+                Ok(self.found(&at))
+            }
             // The runtime answers -1 for `none`.
             ("program", reading, []) if crate::checker::MEMORY_READINGS.contains(&reading) => {
                 let which = crate::checker::MEMORY_READINGS.iter().position(|name| *name == reading).unwrap_or(0);

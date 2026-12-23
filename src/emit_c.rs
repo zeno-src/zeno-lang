@@ -120,6 +120,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_FILES_MAKE_FOLDER", "zeno_files_make_folder"),
     ("ZENO_FILES_PIECES", "zeno_files_handle_open"),
     ("ZENO_WHOLE_CLOCK", "zeno_micros"),
+    ("ZENO_WALL", "zeno_wall"),
     ("ZENO_BENCH", "zeno_bench_start"),
     ("ZENO_STORAGE_PIECE", "zeno_storage"),
     ("ZENO_RESTART_PIECE", "zeno_restart"),
@@ -8912,6 +8913,12 @@ impl Emitter<'_> {
                 self.uses_piece("ZENO_WHOLE_CLOCK");
                 Ok(self.called("zeno_micros()".to_string(), &vals, Kind::Int))
             }
+            // The date of library/date.zeno (decision 138.1): the runtime
+            // answers -1 for `none`, on a board with no such clock.
+            ("time", "wall", []) => {
+                self.uses_piece("ZENO_WALL");
+                Ok(self.called("zeno_found(zeno_wall())".to_string(), &vals, Kind::Optional(Box::new(Kind::Int))))
+            }
             ("time", "sleep_micros", [us]) if us.kind == Kind::Int => {
                 self.uses_piece("ZENO_WHOLE_CLOCK");
                 let call = format!("zeno_sleep_micros({})", us.code);
@@ -13967,6 +13974,15 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
         let source = include_str!("../tools/targets/edge-generic-class-operators.zeno");
         same_as_interpreter("generic_class_operators", source);
         no_collector_as_interpreter("generic_class_operators", source);
+    }
+
+    #[test]
+    fn the_date_of_the_computer_is_read_in_every_build() {
+        // Decision 138: `date.now()` is a real stamp of this century, by
+        // the computer's clock, in C as in the interpreter.
+        let source = include_str!("../tools/targets/edge-date-now.zeno");
+        same_as_interpreter("date_now", source);
+        no_collector_as_interpreter("date_now", source);
     }
 
     #[test]

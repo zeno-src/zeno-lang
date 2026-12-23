@@ -1999,6 +1999,7 @@ pub fn module(name: &str) -> Option<Rc<Module>> {
                 ("sleep", Value::Builtin(Builtin { name: "sleep", call: sleep })),
                 ("now", Value::Builtin(Builtin { name: "now", call: now })),
                 ("micros", Value::Builtin(Builtin { name: "micros", call: micros })),
+                ("wall", Value::Builtin(Builtin { name: "wall", call: wall })),
                 ("sleep_micros", Value::Builtin(Builtin { name: "sleep_micros", call: sleep_micros })),
                 ("bench_advance", Value::Builtin(Builtin { name: "bench_advance", call: bench_advance })),
             ],
@@ -2733,6 +2734,14 @@ fn now(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 fn micros(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("micros", &args, 0, 0, span)?;
     Ok(Value::Int(board::now_micros()))
+}
+
+/// `time.wall()`: the whole seconds since the start of 1970 by the
+/// computer's clock, for library/date.zeno's `now` (decision 138.1).
+fn wall(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    arity("wall", &args, 0, 0, span)?;
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    Ok(Value::Int(i64::try_from(since).unwrap_or(i64::MAX)))
 }
 
 /// `time.sleep_micros(n)`: `sleep` of `n` whole microseconds, for

@@ -2118,6 +2118,8 @@ final class Z {
         return null;
     }
     private static $started = 0;
+    // `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+    static function b_time_wall(array $args, int $line) { self::arity("wall", $args, 0, 0, $line); return time(); }
     static function b_time_now(array $args, int $line) { self::arity("now", $args, 0, 0, $line); return new ZQuantity((hrtime(true) - self::$started) / 1e6, "ms"); }
 
     static function b_files_read(array $args, int $line) {

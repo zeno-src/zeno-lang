@@ -3602,6 +3602,12 @@ func Zb_time_sleep(args []ZV, line int) ZV {
 	return nil
 }
 
+// `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+func Zb_time_wall(args []ZV, line int) ZV {
+	zArity("wall", args, 0, 0, line)
+	return time.Now().Unix()
+}
+
 func Zb_time_now(args []ZV, line int) ZV {
 	zArity("now", args, 0, 0, line)
 	return &ZQuantity{float64(time.Since(zStarted).Nanoseconds()) / 1e6, "ms"}
@@ -4288,7 +4294,7 @@ func init() {
 		"math.tan": Zb_math_tan, "math.asin": Zb_math_asin, "math.acos": Zb_math_acos,
 		"math.atan": Zb_math_atan, "math.atan2": Zb_math_atan2, "math.exp": Zb_math_exp, "math.finite": Zb_math_finite, "math.isqrt": Zb_math_isqrt,
 		"math.log": Zb_math_log, "math.log2": Zb_math_log2, "math.log10": Zb_math_log10,
-		"time.sleep": Zb_time_sleep, "time.now": Zb_time_now,
+		"time.sleep": Zb_time_sleep, "time.now": Zb_time_now, "time.wall": Zb_time_wall,
 		"files.read": Zb_files_read, "files.write": Zb_files_write, "files.read_bytes": Zb_files_read_bytes, "files.write_bytes": Zb_files_write_bytes, "files.append": Zb_files_append,
 		"files.exists": Zb_files_exists, "files.remove": Zb_files_remove, "files.list": Zb_files_list, "files.make_folder": Zb_files_make_folder,
 		"files.handle_open": Zb_files_handle_open, "files.handle_line": Zb_files_handle_line, "files.handle_bytes": Zb_files_handle_bytes,

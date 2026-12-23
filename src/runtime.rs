@@ -3091,6 +3091,13 @@ mod z {
         Ok(V::None)
     }
 
+    /// `date.now()`: whole seconds since 1970 by the computer's clock (138.1).
+    pub fn b_time_wall(args: Vec<V>, line: usize) -> R {
+        arity("wall", &args, 0, 0, line)?;
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        Ok(V::Int(since as i64))
+    }
+
     pub fn b_time_now(args: Vec<V>, line: usize) -> R {
         arity("now", &args, 0, 0, line)?;
         Ok(q(STARTED.with(|t| t.elapsed().as_secs_f64() * 1000.0), "ms"))
@@ -3790,6 +3797,7 @@ mod z {
             "math.log10" => b_math_log10,
             "time.sleep" => b_time_sleep,
             "time.now" => b_time_now,
+            "time.wall" => b_time_wall,
             "files.read" => b_files_read,
             "files.write" => b_files_write,
             "files.read_bytes" => b_files_read_bytes,

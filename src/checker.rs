@@ -1340,6 +1340,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     let tasks_part = program.modules.iter().position(|file| file.path == "library/tasks.zeno").map(|place| place + 1);
     let bench_part = program.modules.iter().position(|file| file.path == "library/bench.zeno").map(|place| place + 1);
     let memory_part = program.modules.iter().position(|file| file.path == "library/memory.zeno").map(|place| place + 1);
+    let date_part = program.modules.iter().position(|file| file.path == "library/date.zeno").map(|place| place + 1);
     // The files of Zeno's own library, which may mark a parameter that
     // only reads (83.6).
     let library_files: HashSet<usize> =
@@ -1378,6 +1379,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
         checker.memory_part = memory_part;
+        checker.date_part = date_part;
         checker.library_files = library_files.clone();
         checker.written_in_full = program.written_in_full.clone();
         checker.rewritten = program.rewritten;
@@ -1435,6 +1437,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.tasks_part = tasks_part;
         checker.bench_part = bench_part;
         checker.memory_part = memory_part;
+        checker.date_part = date_part;
         checker.library_files = library_files.clone();
         checker.written_in_full = program.written_in_full.clone();
         checker.rewritten = program.rewritten;
@@ -3437,6 +3440,9 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     // counts in, in microseconds, and no program can name (decision 73).
     ("time", "micros", Ty::Builtin("time.micros")),
     ("time", "sleep_micros", Ty::Builtin("time.sleep_micros")),
+    // The seconds since 1970 by the computer's clock, or none on a board
+    // with no such clock, for library/date.zeno alone (decision 138.1).
+    ("time", "wall", Ty::Builtin("time.wall")),
     // What library/bench.zeno is made of, and no program can name
     // (decision 78.1).
     ("time", "bench_advance", Ty::Builtin("time.bench_advance")),
@@ -3582,6 +3588,9 @@ impl Checker {
             return None;
         }
         if module == "time" && matches!(name, "micros" | "sleep_micros") && Some(span.file()) != self.tasks_part {
+            return None;
+        }
+        if module == "time" && name == "wall" && Some(span.file()) != self.date_part {
             return None;
         }
         if module == "program" && MEMORY_READINGS.contains(&name) && Some(span.file()) != self.memory_part {
@@ -3736,6 +3745,9 @@ struct Checker {
     /// program: the one file that may call the readings under `program`
     /// (decision 99.2).
     memory_part: Option<usize>,
+    /// The number of the file library/date.zeno: the one file that may
+    /// read the computer's date, `time.wall` (decision 138.1).
+    date_part: Option<usize>,
     /// The files of the library's parts, by the number a span gives.
     library_files: HashSet<usize>,
     /// The parameters of a function that may mark one `read_only[u8]`
@@ -4052,6 +4064,7 @@ impl Checker {
             tasks_part: None,
             bench_part: None,
             memory_part: None,
+            date_part: None,
             library_files: HashSet::new(),
             marking: false,
             written_lists: HashSet::new(),
@@ -16683,6 +16696,10 @@ impl Checker {
                 self.arity("micros", arguments, 0, 0, span);
                 Ty::Int
             }
+            "time.wall" => {
+                self.arity("wall", arguments, 0, 0, span);
+                Ty::Optional(Box::new(Ty::Int))
+            }
             "time.sleep_micros" => {
                 if self.arity("sleep_micros", arguments, 1, 1, span) {
                     self.expect(&first, &Ty::Int, "what `time.sleep_micros` is given", arguments[0].span);
@@ -20886,7 +20903,7 @@ fn works_out_only(name: &str) -> bool {
 fn harmless_member(module: &str, name: &str) -> bool {
     match module {
         "math" | "json" | "files" | "board" => true,
-        "time" => matches!(name, "now" | "micros" | "sleep" | "sleep_micros" | "bench_advance"),
+        "time" => matches!(name, "now" | "micros" | "wall" | "sleep" | "sleep_micros" | "bench_advance"),
         "program" => !matches!(name, "run"),
         _ => false,
     }
@@ -21324,7 +21341,7 @@ fn board_or_time(name: &str) -> Option<&'static str> {
     MODULE_MEMBERS
         .iter()
         .find(|(module, member, _)| {
-            matches!(*module, "board" | "time") && *member == name && !member.starts_with("bench_") && !matches!(*member, "micros" | "sleep_micros")
+            matches!(*module, "board" | "time") && *member == name && !member.starts_with("bench_") && !matches!(*member, "micros" | "sleep_micros" | "wall")
         })
         .map(|(module, _, _)| *module)
 }

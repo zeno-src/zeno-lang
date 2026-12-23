@@ -5079,6 +5079,8 @@ print(json.parse("\"" + bs + "u0041" + bs + "ud83d" + bs + "ude00\""))"#;
         // (decision 73.1).
         let refused = [
             ("import time\nprint(time.micros())\n", "module `time` has no `micros`"),
+            // Only library/date.zeno reads the computer's date (138.1).
+            ("import time\nprint(time.wall())\n", "module `time` has no `wall`"),
             ("import tasks\nimport time\ntime.sleep_micros(5)\n", "module `time` has no `sleep_micros`"),
             ("from time import micros\n", "module `time` has no `micros`"),
         ];

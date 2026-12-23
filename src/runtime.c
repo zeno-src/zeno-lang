@@ -4169,6 +4169,25 @@ static void zeno_sleep(double seconds) {
 static double zeno_now(void) {
     return zeno_board_now();
 }
+#ifdef ZENO_WALL
+
+/* `date.now()` (decision 138.1): the whole seconds since the start of
+ * 1970 by the computer's clock. A board knows the date only if its
+ * header gives `zeno_board_wall()`, with `ZENO_BOARD_WALL`, from a clock
+ * chip or the like; otherwise -1, which is `none`. So is a chip with no
+ * system under it that runs the simulated board, as QEMU's does: only
+ * a system keeps the date. */
+static int64_t zeno_wall(void) {
+#if defined(ZENO_BOARD) && defined(ZENO_BOARD_WALL)
+    return zeno_board_wall();
+#elif !defined(ZENO_BOARD) && (defined(__unix__) || defined(__APPLE__) || defined(_WIN32) || defined(__wasi__))
+    time_t now = time(NULL);
+    return now < 0 ? -1 : (int64_t)now;
+#else
+    return -1;
+#endif
+}
+#endif /* ZENO_WALL */
 #ifdef ZENO_WHOLE_CLOCK
 
 /* The clock and the sleep that `tasks` counts in, in whole microseconds,

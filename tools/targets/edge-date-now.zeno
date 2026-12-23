@@ -1,0 +1,12 @@
+# `date.now()`: the stamp of this second by the computer's clock, or none
+# where no clock knows the date (chapter 138). What it is changes; that
+# it is a real stamp of this century does not.
+
+import date
+
+let now = date.now()
+var sane = true
+if now is not none {
+    sane = now.real() and now.year >= 2026 and now.year < 2200 and now.seconds() == date.from_seconds(now.seconds()).seconds()
+}
+print(sane)
