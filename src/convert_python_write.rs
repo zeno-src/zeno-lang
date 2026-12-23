@@ -2707,6 +2707,20 @@ mod tests {
     }
 
     #[test]
+    fn zip_and_enumerate_from_a_number_are_written_in_a_for() {
+        // Decision 148: each list at one place, as far as the shortest
+        // goes; and the place counted from a number.
+        let done = converted("xs = [\"a\", \"b\", \"c\"]\nys = [1, 2]\nfor x, y in zip(xs, ys):\n    print(x, y)\nfor n, x in enumerate(xs, 1):\n    print(n, x)\nfor x, y in zip(xs, [4, 5, 6]):\n    print(x, y)\n");
+        assert!(done.report.kept.is_empty(), "{:?}", done.report.kept);
+        assert!(done.zeno.contains("for at_3 in range(0, min(len(xs), len(ys))) {\n    let x = xs[at_3]\n    let y = ys[at_3]\n"), "{}", done.zeno);
+        assert!(done.zeno.contains("for at_5, x in xs {\n    let n = at_5 + 1\n"), "{}", done.zeno);
+        assert!(done.zeno.contains("let zip_7_1 = [4, 5, 6]\n"), "{}", done.zeno);
+        // Two names over a `zip` of three lists is kept.
+        let kept = converted("xs = [1]\nfor a, b in zip(xs, xs, xs):\n    print(a, b)\n");
+        assert!(!kept.report.kept.is_empty(), "{}", kept.zeno);
+    }
+
+    #[test]
     fn a_set_written_out_is_written_with_the_module_sets() {
         // Decision 146: `{1, 2}` and `{x for x in xs}`, and a function of
         // the program's own named `set` is not what they call.

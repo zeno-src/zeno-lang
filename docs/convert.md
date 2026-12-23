@@ -188,6 +188,8 @@ named `kept`, or `python_part`.
 | `xs[-1]` | `xs[len(xs) - 1]` |
 | `xs[1:10]`, `s[-3:]` | `xs.slice(min(1, len(xs)), min(10, len(xs)))`, `s.slice(max(len(s) - 3, 0))`: an end past the end is cut as Python cuts it |
 | `for k, v in d.items():`, `for i, x in enumerate(xs):` | `for k, v in d {`, `for i, x in xs {` |
+| `for i, x in enumerate(xs, 1):`, also `start=1`, since 0.87 | `for at_3, x in xs {` with `let i = at_3 + 1` first in the loop |
+| `for a, b in zip(xs, ys):`, of two or more lists or texts, since 0.87 | `for at_3 in range(0, min(len(xs), len(ys))) {` with `let a = xs[at_3]` and `let b = ys[at_3]` first in the loop; a list that is not a name is held in a `let` before the loop |
 | `for name, age in [("ann", 30), ("bob", 41)]:` | `for row_1, name in ["ann", "bob"] {` and `let age = [30, 41][row_1]` |
 | A loop's variable read after the loop | The loop counts with `word_item`, and its first line gives `word` its value |
 | `[x * 2 for x in xs if x > 0]` | The same in Zeno |

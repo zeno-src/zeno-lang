@@ -28,6 +28,15 @@ fn pairs_of(expr: &Expr) -> Option<(&str, &Expr)> {
     }
 }
 
+/// A name, or a field of one: what can be read again each time round.
+fn is_name_or_field(expr: &Expr) -> bool {
+    match &expr.kind {
+        E::Name(_) => true,
+        E::Attr(of, _) => is_name_or_field(of),
+        _ => false,
+    }
+}
+
 /// `[("ann", 2019), ("bob", 2021)]`: rows of fixed values written out,
 /// each with this many.
 fn fixed_rows(items: &Expr, width: usize) -> bool {
@@ -649,7 +658,76 @@ impl Writer<'_> {
                 types = each;
                 format!("for {row}, {first} in {} {{", texts[0])
             }
-            _ => return keep(line, "a `for` with several names, over something other than `d.items()`, `enumerate(a_list)` or rows written out"),
+            // `for i, x in enumerate(xs, 1)`: the place, counted from
+            // `start` (148.1).
+            (None, [first, second]) if self.enumerate_from(items).is_some() => {
+                let Some((of, start)) = self.enumerate_from(items) else { unreachable!() };
+                let on = self.expr(of)?;
+                let item = match &on.ty {
+                    Ty::Unset => Ty::Unset,
+                    Ty::List(item) => (**item).clone(),
+                    Ty::Str => Ty::Str,
+                    other => return keep(line, format!("a loop over `enumerate` of {}", described(other))),
+                };
+                let start = self.expr(start)?;
+                match &start.ty {
+                    Ty::Int | Ty::Unset => {}
+                    other => return keep(line, format!("`enumerate` from {}", described(other))),
+                }
+                self.unchanged(of, body, false, line)?;
+                let at = format!("at_{line}");
+                if self.env.file_names.contains(&at) {
+                    return keep(line, format!("the converter counts this loop with a name `{at}`, and the file has that name already"));
+                }
+                columns.push(format!("let {first} = {at} + {}", start.at(values::SUM + 1)));
+                types = vec![Ty::Int, item];
+                format!("for {at}, {second} in {} {{", on.text)
+            }
+            // `for a, b in zip(xs, ys)`: each list at the same place, as
+            // far as the shortest goes (148.2).
+            (None, _) if self.zip_of(items).is_some_and(|lists| lists.len() == names.len()) => {
+                let lists = self.zip_of(items).unwrap_or_default();
+                let at = format!("at_{line}");
+                if self.env.file_names.contains(&at) {
+                    return keep(line, format!("the converter counts this loop with a name `{at}`, and the file has that name already"));
+                }
+                let mut held = Vec::new();
+                let mut each = Vec::new();
+                for (k, list) in lists.iter().enumerate() {
+                    let value = self.expr(list)?;
+                    let item = match &value.ty {
+                        Ty::Unset => Ty::Unset,
+                        Ty::List(item) => (**item).clone(),
+                        Ty::Str => Ty::Str,
+                        other => return keep(line, format!("a loop over `zip` of {}", described(other))),
+                    };
+                    self.unchanged(list, body, false, line)?;
+                    // What is not a name is worked out once, before the
+                    // loop, as Python works out what `zip` is given.
+                    let text = if is_name_or_field(list) {
+                        value.text.clone()
+                    } else {
+                        let name = format!("zip_{line}_{k}");
+                        if self.env.file_names.contains(&name) {
+                            return keep(line, format!("the converter holds what `zip` is given in `{name}`, and the file has that name already"));
+                        }
+                        self.put(format!("let {name} = {}", value.text));
+                        name
+                    };
+                    held.push(text);
+                    each.push(item);
+                }
+                for (name, text) in names.iter().zip(&held) {
+                    columns.push(format!("let {name} = {text}[{at}]"));
+                }
+                let mut count = format!("len({})", held[0]);
+                for text in &held[1..] {
+                    count = format!("min({count}, len({text}))");
+                }
+                types = each;
+                format!("for {at} in range(0, {count}) {{")
+            }
+            _ => return keep(line, "a `for` with several names, over something other than `d.items()`, `enumerate`, `zip` or rows written out"),
         };
         self.put(header);
         self.indent += 1;
@@ -670,6 +748,29 @@ impl Writer<'_> {
             return keep(line, "a loop over a value of Python whose block calls Python: Zeno takes the items when the loop begins, and Python as it goes");
         }
         Ok(())
+    }
+
+    /// `enumerate(xs, 1)` or `enumerate(xs, start=1)`: the list and the
+    /// number counted from.
+    fn enumerate_from<'e>(&self, items: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+        let E::Call { function, args, named } = &items.kind else { return None };
+        if !matches!(&function.kind, E::Name(name) if name == "enumerate" && !self.is_var(name)) {
+            return None;
+        }
+        match (args.as_slice(), named.as_slice()) {
+            ([of, start], []) => Some((of, start)),
+            ([of], [(word, start)]) if word == "start" => Some((of, start)),
+            _ => None,
+        }
+    }
+
+    /// `zip(xs, ys)`: the lists, two or more.
+    fn zip_of<'e>(&self, items: &'e Expr) -> Option<Vec<&'e Expr>> {
+        let E::Call { function, args, named } = &items.kind else { return None };
+        if !matches!(&function.kind, E::Name(name) if name == "zip" && !self.is_var(name)) || !named.is_empty() || args.len() < 2 {
+            return None;
+        }
+        Some(args.iter().collect())
     }
 
     /// A `for` of Zeno takes its items when the loop begins. Python

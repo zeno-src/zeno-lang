@@ -151,7 +151,8 @@ gives it back at once: a loop of a thousand calls leaves nothing.
 
 ## Left for later
 
-Several names in a `for`, and a default for one of several results.
+A default for one of several results. (Several names in a `for`,
+`for i, x in xs` and `for k, v in d`, are there: chapter 148.)
 Swapping two items of a list that owns them with no collector is
 `xs.swap(i, j)` since 0.72 (chapter 133); `xs[i], xs[j] = xs[j], xs[i]`
 still reads each item as a look there.

@@ -32622,3 +32622,48 @@ the new program, only `library-sets.zeno`, the one other program that
 imports `sets`, writes other C and LLVM and other join and bytecode
 listings, as a class's methods are written whether a program calls them
 or not; it prints and ends the same.
+
+## 148. `zip` and `enumerate` from a number
+
+[`missing.md`](missing.md) listed "several names in a `for`" as left of
+its item 10. Zeno has `for i, x in xs` and `for k, v in d` already, so
+that line was out of date, and is corrected. What the converter of
+Python kept was a `for` over `zip(...)` and over `enumerate(xs, 1)`,
+which Python programs write often; both are now written as Zeno.
+
+### 148.1 `enumerate` from a number
+
+`for i, x in enumerate(xs, 1)`, or with `start=1`, is `for at_N, x in
+xs`, and its first line is `let i = at_N + 1`. Zeno's place counts from
+0; the program's own name `i` is kept for the number it saw, so the
+rest of the loop reads as the Python did. The start is worked out once,
+as Python's is; it must be a whole number.
+
+### 148.2 `zip`
+
+`for a, b in zip(xs, ys)`, with one name for each list or text, is a
+loop over `range(0, min(len(xs), len(ys)))`, and its first lines are
+`let a = xs[at_N]` and `let b = ys[at_N]`. It goes as far as the
+shortest, as Python's `zip` does. A list that is not a name or a field
+(`[1, 2, 3]`, `xs[1:]`) is held in `let zip_N_k = ...` before the loop,
+as Python works out what `zip` is given once. As for any loop, a block
+that changes what is gone over keeps the loop as Python.
+
+The names `at_N` and `zip_N_k` are the converter's own, with the line
+in them, as `row_N` of rows written out is; a file that has one already
+keeps the loop and says why.
+
+| | What is kept as Python | Why |
+|---|---|---|
+| A | `zip` with a number of names other than its lists | Each name is one list's item; a name for a pair would be a tuple, which Zeno does not have |
+| B | `zip` of anything but lists and texts | A dict's order of keys and a generator's items are not reached by a place |
+
+### 148.3 How it was tried
+
+`tools/convert/zipped.py` (`zip` of two lists of different lengths, of
+a text, a list written out and a list, of a list and its own slice in a
+sum, `enumerate` from 1 and with `start=10`, and names used after a
+loop and after a `break`) converts with nothing kept and prints what
+Python prints; a converter test holds the lines written; every program
+of `tools/convert`, 66 of 66, converts and prints the same.
+`tools/same.py` against 0.86.0: nothing differs.
