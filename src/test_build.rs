@@ -884,6 +884,8 @@ test "a list of lists written out" {
                                     xs.put(0, xs.slice(2, 4))\n    assert xs == [9, 4, 9, 4]\n}\n".to_string(),
                 "ZENO_BYTES_PUT" => "test \"put\" {\n    var xs: list[u8] = [1, 2, 3, 4]\n    xs.put(2, [255])\n    \
                                      assert xs == [1, 2, 255, 4]\n    xs.put(4, [])\n    assert xs == [1, 2, 255, 4]\n}\n".to_string(),
+                "ZENO_LIST_SWAP" => "test \"swap\" {\n    var xs = [\"a\", \"b\", \"c\"]\n    xs.swap(0, 2)\n    assert xs == [\"c\", \"b\", \"a\"]\n}\n".to_string(),
+                "ZENO_BYTES_SWAP" => "test \"swap\" {\n    var xs: list[u8] = [1, 2, 3]\n    xs.swap(1, 2)\n    assert xs == [1, 3, 2]\n}\n".to_string(),
                 "ZENO_INT_BASE" => "test \"a base\" {\n    assert int(\"ff\", base = 16) == 255\n    assert int(\"-0b101\", base = 2) == -5\n    \
                                     assert raises ValueError {\n        let n = int(\"fg\", base = 16)\n    }\n}\n".to_string(),
                 "ZENO_LIST_CUT" => "test \"cut\" {\n    var xs = [1, 2, 3, 4]\n    assert xs.cut(1, 3) == [2, 3]\n    assert xs == [1, 4]\n    \
