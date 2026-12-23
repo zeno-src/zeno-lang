@@ -625,6 +625,7 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
     let collector = build != Build::NoCollector;
     long_texts();
     let mut emitter = Emitter {
+        moved_copies: HashSet::new(),
         release: options.release || options.fast || options.minimal,
         fast: options.fast || options.minimal,
         minimal: options.minimal,
@@ -1876,6 +1877,10 @@ pub(crate) fn power_of_two(code: &str) -> Option<u32> {
 
 struct Emitter<'a> {
     types: &'a Types,
+    /// Arguments that `in_order` copied, for a function inside a function,
+    /// whose first was given away (`take`): the copy is given away too
+    /// (decisions 156.6).
+    moved_copies: HashSet<usize>,
     /// `--release`: whole-number `+`, `-` and `*` wrap round, unchecked.
     release: bool,
     /// `--fast`: they are C's signed `+`, `-` and `*`, which the C
@@ -2880,6 +2885,12 @@ fn c_string(text: &str) -> String {
 }
 
 impl Emitter<'_> {
+    /// Whether this expression gives its value away: the checker says so
+    /// of what is written, and `moved_copies` of a copy `in_order` made.
+    fn moves(&self, expr: &Expr) -> bool {
+        self.types.moves(expr) || self.moved_copies.contains(&(expr as *const Expr as usize))
+    }
+
     // ------------------------------------------------------------- Plumbing
 
     fn line(&mut self, text: impl Into<String>) {
@@ -5535,6 +5546,9 @@ impl Emitter<'_> {
         if !self.minimal {
             kept.push("int zeno_kept_line = zeno_raised_line, zeno_kept_col = zeno_raised_col;".to_string());
         }
+        // While `release` runs, no error is on its way: a `try` in it whose
+        // body raised nothing must not find this one (156.7).
+        kept.push("zeno_raised = NULL;".to_string());
         kept.extend(lines);
         kept.push("zeno_raised = zeno_kept;".to_string());
         if !self.minimal {
@@ -6648,6 +6662,7 @@ impl Emitter<'_> {
         // Whether the list of values owns them: it does when the dict was
         // made right here and owns its values (decision 56.12).
         let mut values_owned = false;
+        let mut values_shared = false;
         self.walked = Some(iterable as *const Expr as usize);
         let list = self.expr(iterable);
         self.walked = None;
@@ -6696,6 +6711,8 @@ impl Emitter<'_> {
                         let keys = self.temp(keys, span)?;
                         let name = self.new_temp();
                         self.line(format!("zeno_list *{name} = zeno_dict_values({});", list.code));
+                        // Its values are the dict's, boxes and all (156.4).
+                        values_shared = true;
                         values = Some((name, value));
                         keys
                     }
@@ -6772,7 +6789,14 @@ impl Emitter<'_> {
         if let Some((list, value)) = &values {
             match values_owned {
                 true => drop(self.hold(Kind::List(Box::new(value.clone())), list)),
-                false => drop(self.hold_copy(value.clone(), list)),
+                false => {
+                    let key = self.hold_copy(value.clone(), list);
+                    if values_shared && is_boxed(value) {
+                        if let Some(variable) = self.scopes.last_mut().and_then(|scope| scope.get_mut(&key)) {
+                            variable.looks = true;
+                        }
+                    }
+                }
             }
         }
         let c_type_of_item = c_type(&read_kind(&item), span)?;
@@ -6811,6 +6835,9 @@ impl Emitter<'_> {
         if let Some((list, value)) = &values {
             drops.push(match values_owned {
                 true => self.drops.code(&Kind::List(Box::new(value.clone())), list),
+                // The values of a dict that is only looked at are the dict's,
+                // a plain enum's box too: the list alone is freed (156.4).
+                false if values_shared && is_boxed(value) => format!("zeno_list_drop({list});"),
                 false => self.drops.code_for_copy(value, list),
             });
         }
@@ -7004,7 +7031,7 @@ impl Emitter<'_> {
                 // The owner gives its value away here. Take the pointer
                 // out and leave NULL behind, so that the end of the owner's
                 // block finds nothing to free.
-                Some(variable) if self.types.moves(expr) => {
+                Some(variable) if self.moves(expr) => {
                     let (c_name, kind) = (variable.c_name.clone(), variable.kind.clone());
                     let taken = self.new_temp();
                     self.line(format!("{}{taken} = {c_name};", c_type(&kind, span)?));
@@ -7237,7 +7264,7 @@ impl Emitter<'_> {
                     self.settle(&mut vals, &next, mark, item.span)?;
                     let later_work = items[index + 1..].iter().any(|item| !is_plain(item));
                     if self.drops.owns(&next.kind) && !next.passing && later_work && self.firmware {
-                        if !self.types.moves(item) {
+                        if !self.moves(item) {
                             next = self.temp(next, item.span)?;
                         }
                         held.push(self.hold(next.kind.clone(), &next.code));
@@ -7379,6 +7406,11 @@ impl Emitter<'_> {
                 let item = self.expr(element)?;
                 self.stays(&item, element.span)?;
                 let item = self.keep(item, is_written(element));
+                // Each item as the place wants it: an `int or none` (156.2).
+                let item = match self.types.items(expr) {
+                    Some(wanted) => self.coerce(item, &disown(wanted.clone()).0, span)?,
+                    None => item,
+                };
                 let item = match small {
                     Some(small) => self.coerce(item, &Kind::Small(small), span)?,
                     None if bytes => self.coerce(item, &Kind::Byte, span)?,
@@ -8825,8 +8857,17 @@ impl Emitter<'_> {
                     return Err(inner_outlives(name, span));
                 }
                 let function = Val::plain(variable.c_name.clone(), variable.kind.clone());
-                let args = in_order(&decl, args, span, "`zeno build`")?;
-                self.call_value(function, &args, span)
+                let (ordered, from) = in_order(&decl, args, span, "`zeno build`")?;
+                for (copy, written) in ordered.iter().zip(&from) {
+                    if written.is_some_and(|at| self.moves(&args[at].value)) {
+                        self.moved_copies.insert(&copy.value as *const Expr as usize);
+                    }
+                }
+                let result = self.call_value(function, &ordered, span);
+                for copy in &ordered {
+                    self.moved_copies.remove(&(&copy.value as *const Expr as usize));
+                }
+                result
             }
             // Anything else that is called must be a function value.
             _ => {
@@ -9384,7 +9425,7 @@ impl Emitter<'_> {
             let later_work = args[index + 1..].iter().any(|arg| !is_plain(&arg.value));
             // `none` holds nothing to free.
             if taken && later_work && self.firmware && !matches!(next.kind, Kind::None) {
-                if !self.types.moves(&arg.value) {
+                if !self.moves(&arg.value) {
                     next = self.temp(next, arg.value.span)?;
                 }
                 held.push(self.hold(next.kind.clone(), &next.code));
@@ -11740,6 +11781,14 @@ pub(crate) fn inner_plan(statements: &[&Stmt], around: &HashSet<String>, build: 
                     declared.entry(name).or_insert(index);
                 }
             }
+            // `let q, r = f()` declares each name too (156.5).
+            StmtKind::Receive { declare: Some(_), places, .. } => {
+                for place in places {
+                    if let Place::Name { name, .. } = place {
+                        declared.entry(name).or_insert(index);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -11832,9 +11881,13 @@ pub(crate) fn inner_plan(statements: &[&Stmt], around: &HashSet<String>, build: 
     Ok(InnerPlan { plain, closures })
 }
 
-pub(crate) fn in_order(decl: &Function, args: &[Arg], span: Span, build: &str) -> Result<Vec<Arg>, Error> {
+/// The arguments of a call of a function inside a function, put in the
+/// order of its parameters, with each default left out filled in; and,
+/// for each, the argument written that it is a copy of, if any.
+pub(crate) fn in_order(decl: &Function, args: &[Arg], span: Span, build: &str) -> Result<(Vec<Arg>, Vec<Option<usize>>), Error> {
     let cannot = |what: &str, span: Span| cannot_in(build, what, span);
     let mut placed: Vec<Option<Expr>> = vec![None; decl.params.len()];
+    let mut from: Vec<Option<usize>> = vec![None; decl.params.len()];
     for (index, arg) in args.iter().enumerate() {
         let place = match &arg.name {
             None => index,
@@ -11847,6 +11900,7 @@ pub(crate) fn in_order(decl: &Function, args: &[Arg], span: Span, build: &str) -
             Some(slot) => *slot = Some(arg.value.clone()),
             None => return Err(cannot("this many arguments", span)),
         }
+        from[place] = Some(index);
     }
     let mut ordered = Vec::new();
     for (slot, param) in placed.into_iter().zip(&decl.params) {
@@ -11863,7 +11917,7 @@ pub(crate) fn in_order(decl: &Function, args: &[Arg], span: Span, build: &str) -
         };
         ordered.push(Arg { name: None, value, at: crate::ast::At::default() });
     }
-    Ok(ordered)
+    Ok((ordered, from))
 }
 
 /// The names a function uses that it does not declare itself: in its

@@ -2439,10 +2439,16 @@ fn fits(from: &Ty, to: &Ty) -> bool {
         // `none` and a plain T both fit `T or none`.
         (Ty::None, Ty::Optional(_)) => true,
         (from, Ty::Optional(inner)) => fits(from, inner),
-        // A `list[u8]` is not a `list[int]`: whoever holds it as a list of
-        // ints could append 300, and the first holder would then find a
-        // u8 that is not one.
-        (Ty::List(from), Ty::List(to)) => !sized_into_int(from, to) && !seen_as_interface(from, to) && fits(from, to),
+        // A list goes where a list of the same items is wanted, and no
+        // other: whoever holds a `list[int]` as a `list[int or none]`
+        // could put a `none` in it, and the first holder would then find a
+        // none where it reads an int; a `list[u8]` held as a `list[int]`
+        // could be given 300 (decisions 10.7, 156.2). `[]` holds nothing
+        // yet, and a list written out takes the items wanted where it goes.
+        // A list of nothing but `none` (`[none] * 2`) goes where a list of
+        // something or none is wanted: nobody can read an item of it as
+        // anything but `none`.
+        (Ty::List(from), Ty::List(to)) => from.is_loose() || to.is_loose() || same(from, to) || (matches!(**from, Ty::None) && matches!(**to, Ty::Optional(_))),
         // A dict goes where a dict with the same keys and the same values
         // is wanted. `[:]` holds nothing yet, and goes where any dict is.
         (Ty::Dict(from_key, from_value), Ty::Dict(to_key, to_value)) => {
@@ -2565,6 +2571,15 @@ fn first_line(signature: &Signature) -> String {
 
 /// Is this a sized number (perhaps inside lists) going where the same
 /// shape of `int` is wanted?
+/// Whether a list goes where another is wanted, as far as its items go:
+/// for a list written out, which nobody else holds (156.2).
+fn items_fit(from: &Ty, to: &Ty) -> bool {
+    match (from, to) {
+        (Ty::List(from), Ty::List(to)) => !sized_into_int(from, to) && !seen_as_interface(from, to) && fits(from, to),
+        _ => false,
+    }
+}
+
 fn sized_into_int(from: &Ty, to: &Ty) -> bool {
     match (from, to) {
         (Ty::Sized(_), Ty::Int) | (Ty::F32, Ty::Float) => true,
@@ -11542,8 +11557,9 @@ impl Checker {
                     key.span,
                 );
             }
-            for (known, found, what, at) in
-                [(&mut keys, key_type, "keys", key.span), (&mut values, value_type, "values", value.span)]
+            let written = matches!(value.kind, ExprKind::List(_));
+            for (known, found, what, at, at_list) in
+                [(&mut keys, key_type, "keys", key.span, None), (&mut values, value_type, "values", value.span, Some(written))]
             {
                 match known {
                     Some(known) if known.is_loose() || found.is_loose() || same(known, &found) => {}
@@ -11551,6 +11567,11 @@ impl Checker {
                     // beside an int: the one that says more stands.
                     Some(known) if fits(&found, known) => {}
                     Some(known) if fits(known, &found) => *known = found,
+                    // A list written out is held by nobody else, so its
+                    // items may be ones that fit those of the lists beside
+                    // it: `[1]` beside `[1, "x", none]` (156.2).
+                    Some(known) if matches!(&at_list, Some(true)) && items_fit(&found, known) => {}
+                    Some(known) if matches!(&at_list, Some(true)) && items_fit(known, &found) => *known = found,
                     Some(known) => {
                         return self.error(
                             format!(
@@ -13710,6 +13731,10 @@ impl Checker {
             }
             ExprKind::Dict(entries) => self.dict_written(expr, entries, env),
             ExprKind::ListComp { element, variable, iterable, condition } => {
+                // A place that says more about the items, as for a list
+                // written out: `[i for i in range(n)]` where a
+                // `list[int or none]` is wanted is one (156.2).
+                let told = self.expected_items.take().filter(|(place, _)| *place == expr as *const Expr as usize);
                 let iterable_type = self.look(iterable, env);
                 let item = self.item_type(&iterable_type, iterable.span);
                 let walks = self.walk(iterable, &iterable_type, &item, env);
@@ -13724,7 +13749,13 @@ impl Checker {
                 let element = self.item(element, &scope);
                 self.leave_loop(entry, false);
                 self.owned.walked.truncate(walks);
-                Ty::list(element)
+                match told {
+                    Some((_, wanted)) if matches!(wanted, Ty::Optional(_)) && !same(&element, &wanted) && fits(&element, &wanted) => {
+                        self.types.items.insert(expr as *const Expr as usize, kind(&wanted));
+                        Ty::list(wanted)
+                    }
+                    _ => Ty::list(element),
+                }
             }
 
             ExprKind::Unary { op, operand } => {
@@ -17955,7 +17986,7 @@ impl Checker {
         if matches!(value.kind, ExprKind::Choice { .. } | ExprKind::Match { .. }) && says_something {
             self.expected_choice = Some((value as *const Expr as usize, wanted.clone()));
         }
-        if matches!(value.kind, ExprKind::List(_)) && says_something {
+        if matches!(value.kind, ExprKind::List(_) | ExprKind::ListComp { .. }) && says_something {
             let wanted_item = match wanted.clone().looked_at() {
                 Ty::List(item) | Ty::Fixed(item, _) => Some(*item),
                 Ty::Optional(inner) => match inner.looked_at() {

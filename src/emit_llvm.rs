@@ -1370,6 +1370,10 @@ impl Code {
 
 struct Emitter<'a> {
     types: &'a Types,
+    /// Arguments that `in_order` copied, for a function inside a function,
+    /// whose first was given away (`take`): the copy is given away too
+    /// (decisions 156.6).
+    moved_copies: HashSet<usize>,
     /// `--release`: whole-number `+`, `-` and `*` wrap round, unchecked.
     release: bool,
     /// `--fast`: no index check on a list, and `/` and `math.sqrt` of
@@ -2145,6 +2149,7 @@ fn emit_all(
 ) -> Result<String, Error> {
     let (firmware, collector) = (build != Build::Ordinary, build != Build::NoCollector);
     let mut emitter = Emitter {
+        moved_copies: HashSet::new(),
         release: options.release || options.fast,
         fast: options.fast,
         never_here: false,
@@ -2265,6 +2270,12 @@ fn emit_all(
 }
 
 impl Emitter<'_> {
+    /// Whether this expression gives its value away: the checker says so
+    /// of what is written, and `moved_copies` of a copy `in_order` made.
+    fn moves(&self, expr: &Expr) -> bool {
+        self.types.moves(expr) || self.moved_copies.contains(&(expr as *const Expr as usize))
+    }
+
     /// Put the finished parts together.
     fn file(mut self, file: &str, modules: &[ModuleFile]) -> String {
         let name = self.string(file);
@@ -3422,6 +3433,9 @@ impl Emitter<'_> {
         let error = self.set("load ptr, ptr @zeno_raised");
         let line = self.set("load i32, ptr @zeno_raised_line");
         let col = self.set("load i32, ptr @zeno_raised_col");
+        // While `release` runs, no error is on its way: a `try` in it whose
+        // body raised nothing must not find this one (156.7).
+        self.ins("store ptr null, ptr @zeno_raised".to_string());
         (error, line, col)
     }
 
@@ -3958,12 +3972,11 @@ impl Emitter<'_> {
             _ => {
                 let n = self.number();
                 let slots: Vec<String> = (1..places.len()).map(|at| format!("%gives.{n}.{}", at + 1)).collect();
-                // The kinds are known once the call is written, and the
-                // slots are made before it: each holds 16 bytes, the most
-                // a value takes (a number that may be `none`, with its flag).
-                for slot in &slots {
-                    self.slot(slot.clone(), "[2 x i64]");
-                }
+                // The kinds are known once the call is written. A slot is
+                // an `alloca` at the start of the function whenever it is
+                // asked for, so each is asked for after the call, with the
+                // type of the value it holds: an enum value is its tag and
+                // all its fields, more than any fixed size (decisions 156.3).
                 // What was there is put back after: a function written among the
                 // arguments has `return`s of its own (decision 57).
                 let outer = self.outs.replace(slots.iter().map(|slot| format!("ptr {slot}")).collect());
@@ -3983,6 +3996,7 @@ impl Emitter<'_> {
                 // receives it.
                 for (slot, kind) in slots.iter().zip(&kinds[1..]) {
                     let ty = ir_type(kind, span)?;
+                    self.slot(slot.clone(), &ty);
                     let code = self.load(ty, slot);
                     vals.push((Val::new(code, kind.clone()).fixed(), true));
                 }
@@ -6598,7 +6612,9 @@ impl Emitter<'_> {
             ExprKind::ListComp { element, variable, iterable, condition } => {
                 let made_as = match self.types.makes_small(expr) {
                     Some(small) => Some(Kind::Small(small)),
-                    None => self.types.makes_bytes(expr).then_some(Kind::Byte),
+                    None if self.types.makes_bytes(expr) => Some(Kind::Byte),
+                    // Each item as the place wants it: an `int or none` (156.2).
+                    None => self.types.items(expr).map(shared),
                 };
                 self.comprehension(element, variable, iterable, condition.as_deref(), made_as, span)?.made()
             }
@@ -6652,7 +6668,7 @@ impl Emitter<'_> {
             // The owner gives its value away here. Take the address out
             // and leave null behind, so that the end of the owner's block
             // finds nothing to free.
-            Place::Slot(slot) if self.types.moves(expr) => {
+            Place::Slot(slot) if self.moves(expr) => {
                 let ty = ir_type(&variable.kind, span)?;
                 let taken = self.load(ty, slot);
                 self.store(ty, "null", slot);
@@ -8196,8 +8212,17 @@ impl Emitter<'_> {
                         Val::new(self.load(ty, slot), variable.kind.clone())
                     }
                 };
-                let args = emit_c::in_order(&decl, args, span, "`zeno build --llvm`")?;
-                self.call_value(function.fixed(), &args, span)
+                let (ordered, from) = emit_c::in_order(&decl, args, span, "`zeno build --llvm`")?;
+                for (copy, written) in ordered.iter().zip(&from) {
+                    if written.is_some_and(|at| self.moves(&args[at].value)) {
+                        self.moved_copies.insert(&copy.value as *const Expr as usize);
+                    }
+                }
+                let result = self.call_value(function.fixed(), &ordered, span);
+                for copy in &ordered {
+                    self.moved_copies.remove(&(&copy.value as *const Expr as usize));
+                }
+                result
             }
             // Anything else that is called must be a function value.
             _ => {

@@ -607,6 +607,9 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         };
         let lacked = lacked_on(&program, folder, board, &c);
         let c_file = format!("{name}.c");
+        if refuse_theirs(&[&c_file]) {
+            return None;
+        }
         if let Err(err) = fs::write(&c_file, c) {
             eprintln!("zeno: cannot write `{c_file}`: {err}");
             return None;
@@ -1031,6 +1034,9 @@ fn build(
         (Some((folder, board)), Some(asked)) => lacked_on(asked, folder, board, &c),
         _ => Vec::new(),
     };
+    if refuse_theirs(&[&c_file]) {
+        return None;
+    }
     if let Err(err) = fs::write(&c_file, c) {
         eprintln!("zeno: cannot write `{c_file}`: {err}");
         return None;
@@ -1335,6 +1341,35 @@ fn how_to_run(name: &str) -> String {
     }
 }
 
+/// Whether a build may write `file`: it is not there, or it is one that
+/// a build wrote, whose first lines say so. A file of the user's of the
+/// same name, such as the `prog.c` or `prog.py` that `zeno convert` read
+/// to write `prog.zeno`, is never written over (decisions 156.1).
+fn ours_to_write(file: &str) -> bool {
+    let Ok(mut opened) = fs::File::open(file) else { return true };
+    let mut start = vec![0u8; 600];
+    let read = std::io::Read::read(&mut opened, &mut start).unwrap_or(0);
+    let start = String::from_utf8_lossy(&start[..read]);
+    start.contains("/* ---------------------------------------------------------------- Runtime")
+        || start.contains("`zeno build")
+        || start.contains("id=\"zeno-output\"")
+}
+
+/// Refuse, with its reason, a build that would write over a file the user
+/// wrote.
+fn refuse_theirs(files: &[&str]) -> bool {
+    for file in files {
+        if !ours_to_write(file) {
+            eprintln!(
+                "zeno: `zeno build` writes `{file}`, and `{file}` is there already and was not written by a build. \
+                 Nothing was written. Move it, or build with `-o` and another name"
+            );
+            return true;
+        }
+    }
+    false
+}
+
 /// The names a build writes: the one it says it built, and the name
 /// the others it writes beside it are made from. Without `-o`, the
 /// file's own name, in the folder `zeno` is run in. With `-o P`, `P` as
@@ -1444,6 +1479,9 @@ fn build_llvm(
     let mut runtime = emit_c::with_board_parts(&runtime, &emit_c::board_parts_in_ir(&ir));
     if options.fast {
         runtime.insert_str(0, "#define ZENO_UNCHECKED 1\n");
+    }
+    if refuse_theirs(&[&ir_file, &runtime_file]) {
+        return None;
     }
     for (file, text) in [(&ir_file, ir), (&runtime_file, runtime)] {
         if let Err(err) = fs::write(file, text) {
@@ -1717,6 +1755,9 @@ fn build_target(path: &str, target: &str, output: Option<&str>) -> Option<()> {
         "wasm" => return build_wasm(&emit_rust::emit(&tree, source), name, &file, how),
         _ => emit_js::emit(&tree, source),
     };
+    if refuse_theirs(&[&file]) {
+        return None;
+    }
     if let Err(err) = fs::write(&file, text) {
         eprintln!("zeno: cannot write `{file}`: {err}");
         return None;
@@ -1822,6 +1863,9 @@ fn build_web(path: &str, output: Option<&str>) -> Option<()> {
     let html_file = output.map(str::to_string).unwrap_or_else(|| format!("{name}.web.html"));
     if output.is_some() && fs::canonicalize(&own_page).ok().is_some_and(|own| fs::canonicalize(&html_file).ok() == Some(own)) {
         eprintln!("zeno: `-o {html_file}` is the page written for {path}, which the build reads. Name another file");
+        return None;
+    }
+    if refuse_theirs(&[&html_file]) {
         return None;
     }
     if let Err(err) = fs::write(&html_file, with_program(&page, &files_of(path)?, &wasm)) {
