@@ -98,7 +98,7 @@ pub const PARTS: &[Part] = &[
         module: "date",
         path: "library/date.zeno",
         source: include_str!("../library/date.zeno"),
-        names: &["leap", "days_in", "Stamp", "from_seconds", "read"],
+        names: &["leap", "days_in", "Stamp", "from_seconds", "read", "now"],
         built_in_too: false,
     },
     Part {
