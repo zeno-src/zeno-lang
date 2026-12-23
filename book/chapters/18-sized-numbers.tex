@@ -347,7 +347,8 @@ print(gain + offset)
 The message says to write \verb|f32(offset)| to work in 32 bits or
 \verb|float(gain)| to work in 64. \verb|f32(x)| rounds a float to the
 nearest \verb|f32|, and one too big for an \verb|f32|, past about
-$3.4 \times 10^{38}$, is an \verb|OverflowError|.
+$3.4 \times 10^{38}$, is an \verb|OverflowError|. \verb|f32("0.5")|
+reads text as \verb|float( )| does and rounds what it reads (134).
 
 A sum of numbers known before the program runs is one written number
 where an \verb|f32| is wanted, rounded once; and the root of an

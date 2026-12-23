@@ -31993,3 +31993,45 @@ collector is refused in fewer words, now only for `smallest()`.
 
 Left: `a, b = b, a` of two items with one owner, and `smallest()` of a
 heap of objects with no collector.
+
+## 134. `f32("0.5")` from text
+
+A line read from a serial port, a file or a setting is text, and a
+board that keeps its numbers as `f32` wrote `f32(float(word))`:
+`f32(word)` was refused with "needs a number". [`f32.md`](f32.md) has
+the walkthrough.
+
+### 134.1 Through the float
+
+`f32(text)` is the f32 nearest the float that `float(text)` reads, and
+the checker writes it so, as it writes an f32 that goes where a float is
+wanted (41). No engine, runtime or target learns anything, and a
+firmware build catches its `ValueError` as it catches `float`'s.
+
+| | How | Verdict |
+|---|---|---|
+| A | The f32 nearest the float the text reads as | **Chosen.** Every engine and target reads a float the same way already |
+| B | The f32 nearest the decimal, as C's `strtof` | Python, JavaScript, PHP, Ruby and Lua have no reader of 32 bits; each would need one written, and the two can differ only in the last bit of a number written with more digits than an f32 keeps |
+
+Reading twice rounds twice, as `f32(x)` of any float does, and as the
+sums of 0.43 do (104.4). Text that is no number raises `float`'s
+`ValueError` in its words; too big for an f32 raises what `f32(x)`
+raises.
+
+### 134.2 What `f32.md` listed
+
+It listed `json.write` of an f32 as not yet. That has worked in every
+engine and target since the commit that gave the targets `json.parse`
+of a class (1059790), and `edge-json-write` holds it; the line is gone.
+
+### 134.3 How it was tried
+
+`tools/targets/edge-f32-text.zeno` (a written text, words from a split,
+a sum, a `ValueError` caught) in every engine and build, with no
+collector too, in 14 languages with WebAssembly and on QEMU's two
+boards; the page target was not run, as no browser could be installed.
+A checker test holds the call and its message, a C test holds the
+program to the interpreter. `tools/same.py` against 0.72.0: only the
+new program differs.
+
+Left: `f32.read` at a place in text, and `math` in 32 bits.
