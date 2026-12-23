@@ -488,6 +488,9 @@ pub enum JTy {
     /// `List`, `ArrayList`.
     List(Box<JTy>),
     Map(Box<JTy>, Box<JTy>, MapKind),
+    /// `Set`, `HashSet`, `LinkedHashSet`, `TreeSet`, written with the module
+    /// `sets` (145.1); the kind says the order, as a map's does.
+    Set(Box<JTy>, MapKind),
     /// `StringBuilder`, which is a text that is changed in place.
     Builder,
     /// A class of the file.
@@ -516,6 +519,14 @@ impl JTy {
                     MapKind::Tree => "TreeMap",
                 };
                 format!("{word}<{}, {}>", key.boxed_name(), value.boxed_name())
+            }
+            JTy::Set(item, kind) => {
+                let word = match kind {
+                    MapKind::Hash => "HashSet",
+                    MapKind::Linked => "LinkedHashSet",
+                    MapKind::Tree => "TreeSet",
+                };
+                format!("{word}<{}>", item.boxed_name())
             }
             JTy::Builder => "StringBuilder".into(),
             JTy::Class(name) => name.clone(),
@@ -944,6 +955,8 @@ impl<'a> Parser<'a> {
             ("LinkedHashMap", [key, value]) => (JTy::Map(Box::new(key.clone()), Box::new(value.clone()), MapKind::Linked), false),
             ("TreeMap", [key, value]) => (JTy::Map(Box::new(key.clone()), Box::new(value.clone()), MapKind::Tree), false),
             ("HashMap" | "Map" | "LinkedHashMap" | "TreeMap", []) => (JTy::Map(Box::new(JTy::Void), Box::new(JTy::Void), map_kind(&short)), false),
+            ("HashSet" | "Set" | "LinkedHashSet" | "TreeSet", [item]) => (JTy::Set(Box::new(item.clone()), map_kind(&short)), false),
+            ("HashSet" | "Set" | "LinkedHashSet" | "TreeSet", []) => (JTy::Set(Box::new(JTy::Void), map_kind(&short)), false),
             ("Object", _) => return keep(line, "a value of type `Object`, which may be anything"),
             (_, []) if short.starts_with(|c: char| c.is_ascii_uppercase()) && !is_library_type(&short) => (JTy::Class(short.clone()), false),
             _ => return keep(line, format!("the type `{name}`{}", if args.is_empty() { String::new() } else { "<...>".to_string() })),
@@ -1843,6 +1856,8 @@ impl<'a> Parser<'a> {
             ("ArrayList", []) => JTy::List(Box::new(JTy::Void)),
             ("HashMap" | "LinkedHashMap" | "TreeMap", [key, value]) => JTy::Map(Box::new(key.clone()), Box::new(value.clone()), map_kind(&name)),
             ("HashMap" | "LinkedHashMap" | "TreeMap", []) => JTy::Map(Box::new(JTy::Void), Box::new(JTy::Void), map_kind(&name)),
+            ("HashSet" | "LinkedHashSet" | "TreeSet", [item]) => JTy::Set(Box::new(item.clone()), map_kind(&name)),
+            ("HashSet" | "LinkedHashSet" | "TreeSet", []) => JTy::Set(Box::new(JTy::Void), map_kind(&name)),
             ("StringBuilder", []) => JTy::Builder,
             (_, []) if name.starts_with(|c: char| c.is_ascii_uppercase()) && !is_library_type(&name) => JTy::Class(name),
             _ => return keep(line, format!("`new {name}`")),
@@ -1853,8 +1868,8 @@ impl<'a> Parser<'a> {
 
 fn map_kind(name: &str) -> MapKind {
     match name {
-        "LinkedHashMap" => MapKind::Linked,
-        "TreeMap" => MapKind::Tree,
+        "LinkedHashMap" | "LinkedHashSet" => MapKind::Linked,
+        "TreeMap" | "TreeSet" => MapKind::Tree,
         _ => MapKind::Hash,
     }
 }

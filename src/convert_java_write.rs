@@ -27,7 +27,7 @@ const ZENO_NAMES: &[&str] = &[
     "let", "var", "const", "function", "return", "if", "else", "for", "in", "while", "unsafe", "private", "interface", "owned", "take", "strict",
     "break", "continue", "match", "case", "class", "enum", "try", "except", "raise", "raises", "assert", "as", "from", "import", "and", "or", "not",
     "is", "true", "false", "none", "self", "test", "inline", "print", "len", "range", "int", "float", "str", "abs", "min", "max", "sum", "allocate",
-    "free", "char", "input", "list", "dict", "bool", "math", "program", "java", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "copy",
+    "free", "char", "input", "list", "dict", "bool", "math", "program", "java", "sets", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "copy",
     "java_divide", "java_remainder", "index_of", "is_digit", "is_upper", "is_lower", "is_letter", "is_space", "to_upper", "to_lower", "write_text",
     "finish_text", "line_so_far",
 ];
@@ -747,7 +747,10 @@ fn assemble(units: &[Unit], written: &[Option<Written>], world: &World, lexed: &
     if !header.is_empty() {
         push(&mut text, &mut owners, String::new(), None);
     }
-    for name in ["java", "math", "program"] {
+    if written.iter().flatten().any(|done| done.lines.iter().any(|line| line.contains("sets.Set["))) {
+        imports.insert("sets");
+    }
+    for name in ["java", "math", "program", "sets"] {
         if imports.contains(name) {
             push(&mut text, &mut owners, format!("import {name}"), None);
         }
@@ -1043,5 +1046,18 @@ mod tests {
     fn a_name_of_the_main_class_is_taken_off_in_the_block() {
         assert_eq!(unqualified("return Main.f(x) + \"Main.g\";", "Main"), "return f(x) + \"Main.g\";");
         assert_eq!(unqualified("NotMain.f()", "Main"), "NotMain.f()");
+    }
+
+    #[test]
+    fn a_set_of_java_is_written_with_the_module_sets() {
+        let done = converted("import java.util.*;\npublic class Main {\n    static int count(Set<Integer> a, List<Integer> xs) {\n        int n = 0;\n        for (int x : xs) {\n            if (a.contains(x)) {\n                n++;\n            }\n        }\n        return n;\n    }\n    public static void main(String[] args) {\n        List<Integer> xs = new ArrayList<>();\n        xs.add(2);\n        Set<Integer> s = new HashSet<>(xs);\n        s.add(5);\n        s.remove(2);\n        System.out.println(s.size() + count(s, xs));\n        LinkedHashSet<String> t = new LinkedHashSet<>();\n        t.add(\"a\");\n        for (String w : t) {\n            System.out.println(w);\n        }\n    }\n}\n");
+        assert!(done.zeno.contains("import sets"), "{}", done.zeno);
+        assert!(done.zeno.contains("function count(a: sets.Set[int], xs: list[int]) -> int {"), "{}", done.zeno);
+        assert!(done.zeno.contains("let s = sets.of(xs)"), "{}", done.zeno);
+        assert!(done.zeno.contains("for w in t.items() {"), "{}", done.zeno);
+        assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
+        // A `HashSet` gone through is kept: its order is its hashes'.
+        let done = converted("import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n        Set<Integer> s = new HashSet<>();\n        s.add(5);\n        for (int x : s) {\n            System.out.println(x);\n        }\n    }\n}\n");
+        assert_eq!(kept_lines(&done), vec![3]);
     }
 }

@@ -32507,3 +32507,50 @@ a loop over it) converts with nothing kept and prints what `node`
 prints; a converter test holds the types written; every program of
 `tools/convert`, 63 of 63, converts and prints the same.
 `tools/same.py` against 0.82.0: nothing differs.
+
+## 145. `zeno convert` writes Java's `Set`
+
+Python's sets (142) and JavaScript's (143) are written with the module
+`sets`. The converter of Java (65) wrote maps as dicts but kept every
+`Set`; with this part the three converters that have a map type also
+have a set type.
+
+### 145.1 A `Set`, with the order of its kind
+
+The converter's types of Java have `Set(item, kind)`, with the kind of
+order a map has: `HashSet` and `Set` in the order of hashes,
+`LinkedHashSet` in the order added, `TreeSet` sorted. It is written
+`sets.Set[T]` for texts, letters (a `char` is a text of one letter) and
+whole numbers. `new ...Set<>()` is `sets.empty()`, `new
+HashSet<>(list)` is `sets.of(list)`, and `add`, `remove`, `contains`,
+`size` and `isEmpty` are `add`, `remove`, `has`, `size()` and
+`size() == 0`. Java's `remove`, as JavaScript's `delete`, does nothing
+when the item is not there, as Zeno's does.
+
+The module keeps the order items were added in. So a loop over a
+`LinkedHashSet` goes over `items()`, and a loop over a `HashSet` or a
+`TreeSet` is kept, as one over a `HashMap` or a `TreeMap` already is
+(65). The type said decides: `Set<String> s = unique(...)` is read as a
+`HashSet` even where the method makes a `LinkedHashSet`, as the
+converter does not follow values between methods; a program that wants
+its loop written says `LinkedHashSet` in the type.
+
+| | What is kept as Java | Why |
+|---|---|---|
+| A | A loop over a `HashSet` or a `TreeSet` | Its order is the hashes' or the items', and the module's is the order added |
+| B | A set printed whole | Java writes `[a, b]` in its own order |
+| C | `add` or `remove` used for what it gives back | Java's give back whether the set changed; Zeno's give back nothing |
+| D | A set of anything else | A set of Zeno holds what a dict's key may be |
+
+`sets` joins the names the converter renames a Java name from.
+
+### 145.2 How it was tried
+
+`tools/convert/Tags.java` (a `LinkedHashSet` filled in a method and
+given back, a `Set<Integer>` given to a method and asked with
+`contains`, `new HashSet<>(list)`, `remove` of an item there and one
+not there, `isEmpty`, a `TreeSet` of letters, a loop over the
+`LinkedHashSet`) converts with nothing kept and prints what `java`
+prints; a converter test holds the lines written and a loop over a
+`HashSet` kept; every program of `tools/convert`, 64 of 64, converts
+and prints the same. `tools/same.py` against 0.83.0: nothing differs.

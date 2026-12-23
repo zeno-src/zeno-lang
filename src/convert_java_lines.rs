@@ -330,6 +330,12 @@ pub fn zeno_type(world: &World, ty: &JTy, line: usize) -> Kept<String> {
             }
             format!("dict[{}, {}]", zeno_type(world, key, line)?, zeno_type(world, value, line)?)
         }
+        JTy::Set(item, _) => {
+            if !matches!(**item, JTy::Int | JTy::Long | JTy::Str | JTy::Char) {
+                return keep(line, format!("a set of `{}`, where a set of Zeno holds texts or whole numbers", item.java_name()));
+            }
+            format!("sets.Set[{}]", zeno_type(world, item, line)?)
+        }
         JTy::Class(name) => {
             if world.class_kept(name) || !world.classes.contains_key(name) {
                 return keep(line, format!("it uses the class `{name}`, which is kept as Java"));
@@ -348,6 +354,7 @@ fn unknown(ty: &JTy) -> bool {
         JTy::Void => true,
         JTy::Array(item) | JTy::List(item) => unknown(item),
         JTy::Map(key, value, _) => unknown(key) || unknown(value),
+        JTy::Set(item, _) => unknown(item),
         _ => false,
     }
 }
@@ -357,6 +364,7 @@ fn unknown(ty: &JTy) -> bool {
 pub fn with_kind(declared: JTy, value: &JTy) -> JTy {
     match (declared, value) {
         (JTy::Map(key, item, _), JTy::Map(_, _, kind)) => JTy::Map(key, item, *kind),
+        (JTy::Set(item, _), JTy::Set(_, kind)) => JTy::Set(item, *kind),
         (declared, _) => declared,
     }
 }
@@ -369,6 +377,7 @@ fn fits(from: &JTy, to: &JTy) -> bool {
         (JTy::Array(a), JTy::Array(b)) => fits(a, b) && **a != JTy::Void || **a == JTy::Void,
         (JTy::List(a), JTy::List(b)) => fits(a, b),
         (JTy::Map(k1, v1, _), JTy::Map(k2, v2, _)) => fits(k1, k2) && fits(v1, v2),
+        (JTy::Set(a, _), JTy::Set(b, _)) => fits(a, b),
         (a, b) => a == b,
     }
 }
@@ -382,7 +391,7 @@ pub fn zero(world: &World, ty: &JTy, line: usize) -> Kept<String> {
         JTy::Bool => "false".into(),
         // A `char` starts as zero, which no text of Zeno holds (98.1).
         JTy::Char => return keep(line, "a `char` that starts as zero, which a text of Zeno cannot hold"),
-        JTy::Str | JTy::Class(_) | JTy::Array(_) | JTy::List(_) | JTy::Map(..) | JTy::Builder => {
+        JTy::Str | JTy::Class(_) | JTy::Array(_) | JTy::List(_) | JTy::Map(..) | JTy::Set(..) | JTy::Builder => {
             return keep(line, format!("a `{}` that starts as `null`", ty.java_name()))
         }
         _ => {
@@ -1131,7 +1140,7 @@ impl<'a> W<'a> {
                 zeno_text(&letter.to_string(), '"').ok_or(Keep { line, why: "a letter that is a zero, which no text of Zeno holds".into() })
             }
             (JTy::Class(a), JTy::Class(b)) if a == b => Ok(v.code),
-            (JTy::Array(_) | JTy::List(_) | JTy::Map(..), _) if fits(&v.ty, to) => Ok(v.code),
+            (JTy::Array(_) | JTy::List(_) | JTy::Map(..) | JTy::Set(..), _) if fits(&v.ty, to) => Ok(v.code),
             _ => keep(line, format!("a `{}` stored where a `{}` is said", v.ty.java_name(), to.java_name())),
         }
     }
@@ -1175,6 +1184,7 @@ impl<'a> W<'a> {
             }
             JTy::Array(_) => keep(line, "an array written as a text, which Java writes with its place in memory"),
             JTy::Map(..) => keep(line, "a map written as a text, which Java writes in its own way"),
+            JTy::Set(..) => keep(line, "a set written as a text, which Java writes in its own way"),
             other => keep(line, format!("a `{}` written as a text", other.java_name())),
         }
     }
@@ -1613,6 +1623,16 @@ impl<'a> W<'a> {
                 }
                 _ => keep(line, format!("the method `{name}` of a `Map`, used as a value")),
             },
+            JTy::Set(item, _) => match (name, args.len()) {
+                ("size", 0) => Ok(Val { nonneg: true, bits: 31, ..Val::new(format!("{base}.size()"), ATOM, JTy::Int) }),
+                ("isEmpty", 0) => Ok(Val::new(format!("{base}.size() == 0"), CMP, JTy::Bool)),
+                ("contains", 1) => {
+                    let x = one(self, args)?;
+                    let x = self.store(x, &item, line)?;
+                    Ok(Val::new(format!("{base}.has({x})"), ATOM, JTy::Bool))
+                }
+                _ => keep(line, format!("the method `{name}` of a `Set`, used as a value")),
+            },
             JTy::Class(class) => {
                 let world = self.world;
                 let name = method_of(world, &class, name);
@@ -1639,6 +1659,26 @@ impl<'a> W<'a> {
                 let code = if matches!(ty, JTy::List(_)) { "[]" } else { "[:]" };
                 Ok(Val::new(code, ATOM, ty.clone()))
             }
+            JTy::Set(item, kind) => match args {
+                [] => {
+                    self.imports.insert("sets");
+                    Ok(Val::new("sets.empty()", ATOM, ty.clone()))
+                }
+                // `new HashSet<>(list)`: a set of the list's items.
+                [arg] => {
+                    let v = self.expr(arg)?;
+                    let JTy::List(from) = &v.ty else {
+                        return keep(line, format!("`new {}` of a `{}`", ty.java_name(), v.ty.java_name()));
+                    };
+                    let item = if **item == JTy::Void { (**from).clone() } else { (**item).clone() };
+                    if !fits(from, &item) {
+                        return keep(line, format!("`new {}` of a `{}`", ty.java_name(), v.ty.java_name()));
+                    }
+                    self.imports.insert("sets");
+                    Ok(Val::new(format!("sets.of({})", v.code), ATOM, JTy::Set(Box::new(item), *kind)))
+                }
+                _ => keep(line, format!("`new {}` of more than one value", ty.java_name())),
+            },
             JTy::Builder => match args {
                 [] => Ok(Val::new("\"\"", ATOM, JTy::Builder)),
                 [arg] => {
@@ -1872,6 +1912,10 @@ impl<'a> W<'a> {
                 JTy::Str => "\"\"".to_string(),
                 JTy::List(_) | JTy::Array(_) => "[]".to_string(),
                 JTy::Map(..) => "[:]".to_string(),
+                JTy::Set(..) => {
+                    self.imports.insert("sets");
+                    "sets.empty()".to_string()
+                }
                 ty => zero(self.world, ty, line)?,
             };
             if !self.assigned.contains(&var.name) {
@@ -2062,6 +2106,13 @@ impl<'a> W<'a> {
                     let v = self.exact(v);
                     self.flush_pre();
                     self.line(format!("{base}.pop({})", v.code));
+                }
+                (JTy::Set(item, _), "add" | "remove", 1) => {
+                    let x = self.expr(&args[0])?;
+                    let x = self.store(x, &item, line)?;
+                    self.flush_pre();
+                    let word = if name == "add" { "add" } else { "remove" };
+                    self.line(format!("{base}.{word}({x})"));
                 }
                 (JTy::Map(key, value, _), "put", 2) => {
                     let k = self.expr(&args[0])?;
@@ -2642,6 +2693,8 @@ impl<'a> W<'a> {
                 let v = self.expr(values)?;
                 match &v.ty {
                     JTy::Array(item) | JTy::List(item) => (v.code, (**item).clone()),
+                    JTy::Set(item, MapKind::Linked) => (format!("{}.items()", paren(&v, ATOM)), (**item).clone()),
+                    JTy::Set(..) => return keep(line, "a `HashSet` or a `TreeSet` gone through, whose order the module `sets` does not keep"),
                     JTy::Map(..) => return keep(line, "a map gone through"),
                     other => return keep(line, format!("a `for` over a `{}`", other.java_name())),
                 }

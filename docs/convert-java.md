@@ -243,6 +243,7 @@ Zeno calls its `main` (below).
 | `int[]`, `String[][]` | `list[int]`, `list[list[str]]` |
 | `List<T>`, `ArrayList<T>` | `list[...]` |
 | `Map<K, V>` as `HashMap`, `LinkedHashMap`, `TreeMap` | `dict[...]` |
+| `Set<T>` as `HashSet`, `LinkedHashSet`, `TreeSet`, of texts, letters or whole numbers, since 0.84 | `sets.Set[...]`, of the module `sets` ([`sets.md`](sets.md)) |
 | `StringBuilder` | `str`, in a `var` |
 | `Integer`, `Double` and the other boxes | What they box |
 | `byte`, `short`, `float` | Kept: Zeno has no number of their size |
@@ -302,11 +303,17 @@ text written out, or that names its values by number, is kept.
 | `list.add(x)`, `get(i)`, `set(i, x)`, `size()`, `remove(i)`, `contains(x)` | `xs.append(x)`, `xs[i]`, `xs[i] = x`, `len(xs)`, `xs.pop(i)`, `x in xs` |
 | `map.put(k, v)`, `get(k)`, `getOrDefault(k, d)`, `containsKey(k)`, `size()` | `m[k] = v`, `m[k]`, `m.get(k, d)`, `k in m`, `len(m)` |
 | `for (String k : map.keySet())` of a `LinkedHashMap` | `for k in m.keys()` |
+| `new HashSet<>()`, `new HashSet<>(list)`, `set.add(x)`, `remove(x)`, `contains(x)`, `size()`, `isEmpty()` | `sets.empty()`, `sets.of(xs)`, `s.add(x)`, `s.remove(x)`, `s.has(x)`, `s.size()`, `s.size() == 0` |
+| `for (String x : set)` of a `LinkedHashSet` | `for x in s.items()` |
 
 A `HashMap` or `TreeMap` gone through is kept: its order is the order
 of the hashes, or of the keys, and Zeno's dict keeps the order things
 were put in. Asking one for a key, putting one in and its size are
-written as Zeno, as the order does not show there.
+written as Zeno, as the order does not show there. A `HashSet` or
+`TreeSet` gone through is kept for the same reason, and so is a set
+whose type says `Set` while its value is a `LinkedHashSet` made
+elsewhere: the converter goes by the type said. A set printed whole,
+and `add` or `remove` used for what it gives back, are kept too.
 
 ### Statements
 

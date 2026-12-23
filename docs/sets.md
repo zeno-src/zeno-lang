@@ -47,7 +47,8 @@ of anything else is refused, with the words a dict's key would have.
 `print(s)` shows the dict under it; `print(s.items())` shows the items.
 
 `zeno convert` writes Python's sets with this module since 0.81
-([`convert.md`](convert.md)), and JavaScript's and TypeScript's `Set`
-since 0.82 ([`convert-js.md`](convert-js.md)). A Python file named `sets.py` becomes
+([`convert.md`](convert.md)), JavaScript's and TypeScript's `Set`
+since 0.82 ([`convert-js.md`](convert-js.md)), and Java's `Set` since
+0.84 ([`convert-java.md`](convert-java.md)). A Python file named `sets.py` becomes
 `sets.zeno`, which `import sets` then reads in place of the module, as
 a program's own file always wins: give it another name first.
