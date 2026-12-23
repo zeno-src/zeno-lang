@@ -1,0 +1,32 @@
+# A u64 multiplied near its top, and past it (decision 151.5): Java's
+# runtime finds the high bits without Java 18's unsignedMultiplyHigh.
+
+let big: u64 = u64(18446744073709551615)
+let a: u64 = u64(4294967296)
+let b: u64 = u64(4294967295)
+print(a * b)
+let h: u64 = u64(9223372036854775808)
+print(h * u64(1))
+let c: u64 = u64(3037000499)
+print(c * c)
+try {
+    print(h * u64(2))
+} except OverflowError as e {
+    print("over", e)
+}
+try {
+    print(big * big)
+} except OverflowError as e {
+    print("over2", e)
+}
+try {
+    print(a * a)
+} except OverflowError as e {
+    print("over3", e)
+}
+print(u64(2) ** u64(63))
+try {
+    print(u64(2) ** u64(64))
+} except OverflowError as e {
+    print("over4", e)
+}

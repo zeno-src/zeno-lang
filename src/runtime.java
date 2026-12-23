@@ -214,6 +214,13 @@ final class Z {
 
     static final String U64_TOO_BIG = "the result is too big for a u64";
 
+    // The high 64 bits of the product of two u64s, as Java 18's
+    // Math.unsignedMultiplyHigh gives them, from Java 9's signed one, so
+    // that the program runs on Java 11 and 17 too (decision 151.5).
+    static long unsignedHigh(long x, long y) {
+        return Math.multiplyHigh(x, y) + ((x >> 63) & y) + ((y >> 63) & x);
+    }
+
     // A u64, or an int of 0 or more, as its bits; null for anything else.
     static Long unsigned(Object v) {
         if (v instanceof U64 u) return u.v();
@@ -259,7 +266,7 @@ final class Z {
                 if (Long.compareUnsigned(x, y) < 0) throw raiseError("OverflowError", "the result is below 0, and a u64 never is", line);
                 return new U64(x - y);
             case "*":
-                if (Math.unsignedMultiplyHigh(x, y) != 0) throw raiseError("OverflowError", U64_TOO_BIG, line);
+                if (unsignedHigh(x, y) != 0) throw raiseError("OverflowError", U64_TOO_BIG, line);
                 return new U64(x * y);
             case "/":
                 if (y == 0) throw byZero(line);
@@ -275,7 +282,7 @@ final class Z {
                 if (x == 0 || x == 1) return new U64(x);
                 long r = 1;
                 for (long i = 0; Long.compareUnsigned(i, y) < 0; i++) {
-                    if (Math.unsignedMultiplyHigh(r, x) != 0) throw raiseError("OverflowError", U64_TOO_BIG, line);
+                    if (unsignedHigh(r, x) != 0) throw raiseError("OverflowError", U64_TOO_BIG, line);
                     r *= x;
                 }
                 return new U64(r);

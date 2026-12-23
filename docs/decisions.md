@@ -32797,3 +32797,17 @@ suite (`install_sh_installs_the_version_of_cargo_toml`) now fails when
 the two differ, so a part that misses one is stopped before it is
 pushed. The workflows run only when started by hand, not on a push, so
 a branch pushed does not start them.
+
+### 151.5 Java's runtime on Java before 18
+
+With 151.4 fixed, the `trial` workflow went on to its whole test suite,
+and on Windows one test failed: the long text of `tests/lines.rs` (119)
+is built as Java, and `javac` there refused
+`Math.unsignedMultiplyHigh`, which the Java runtime has used for a
+`u64`'s `*` and `**` since 0.25 and which came with Java 18; that
+machine's Java is older. The runtime now works out the same high bits
+from `Math.multiplyHigh` of Java 9, adding back what the signed product
+leaves out, so what Zeno writes for Java compiles on Java 11 and 17
+too. `tools/targets/edge-u64-multiply.zeno` multiplies `u64`s near the
+top and past it, with and without the high bits set, and raises the
+power past it; every target prints what `zeno run` prints.
