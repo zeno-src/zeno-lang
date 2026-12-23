@@ -4961,16 +4961,45 @@ impl Emitter<'_> {
                                 let first = vals.remove(0);
                                 (first, vals, is_written(&values[0]))
                             }
-                            _ => {
+                            _ if !later_values(&returns).is_empty() => {
                                 // What was there is put back after: a function written among the
                                 // arguments has `return`s of its own (decision 57).
-                                let outer = self.outs.replace((0..later_values(&returns).len()).map(gives).collect());
+                                //
+                                // The later values come in places of the kinds
+                                // the call gives, and each is made what this
+                                // function gives on the way out: an int may be
+                                // an `int or none` here (audit SECOND-5).
+                                let (start, indent) = (self.lines.len(), self.indent);
+                                let wanted: Vec<Kind> = later_values(&returns).to_vec();
+                                let outs: Vec<String> = wanted.iter().map(|_| self.new_temp()).collect();
+                                let outer = self.outs.replace(outs.iter().map(|out| format!("&{out}")).collect());
                                 let val = self.expr_as(value, Some(&returns));
                                 self.outs = outer;
                                 let val = val?;
                                 self.stays(&val, value.span)?;
-                                let mut val = self.coerce(val, &returns, span)?;
-                                val.kind = first_value(&val.kind).clone();
+                                let Kind::Several(kinds) = val.kind.clone() else {
+                                    return Err(cannot("this given back as several values", value.span));
+                                };
+                                for (out, kind) in outs.iter().zip(&kinds[1..]).rev() {
+                                    self.lines.insert(start, (indent, format!("{}{out};", c_type(kind, span)?)));
+                                }
+                                let mut first = val;
+                                first.kind = kinds[0].clone();
+                                let first = self.coerce(first, first_value(&returns), span)?;
+                                let first = self.temp(first, span)?;
+                                let mut later = Vec::new();
+                                for ((out, kind), wanted) in outs.into_iter().zip(&kinds[1..]).zip(&wanted) {
+                                    later.push(self.coerce(Val::plain(out, kind.clone()).fixed(), wanted, span)?);
+                                }
+                                (first, later, is_written(value))
+                            }
+                            _ => {
+                                let outer = self.outs.replace(Vec::new());
+                                let val = self.expr_as(value, Some(&returns));
+                                self.outs = outer;
+                                let val = val?;
+                                self.stays(&val, value.span)?;
+                                let val = self.coerce(val, &returns, span)?;
                                 (val, Vec::new(), is_written(value))
                             }
                         };
@@ -19003,6 +19032,48 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-5: `return f()` of several values, some of another
+        // kind than the function gives.
+        no_collector_as_interpreter("return-call-of-several-kinds", r##"function a() -> (int, int) { return 1, 2 }
+function b() -> (int, int or none) { return a() }
+let p, q = b()
+print(p, q)
+function read() -> (int, f32) { return 7, f32(2.5) }
+function volts() -> (int, float) { return read() }
+let ch, v = volts()
+print(ch, v)
+function c() -> (int or none, int) { return a() }
+let r, s = c()
+print(r, s)
+function d() -> (bool, str) { return true, f"x{1}" }
+function e() -> (bool or none, str) { return d() }
+let t, u = e()
+print(t, u)
+function g() -> (str, str) { return f"a{1}", f"b{2}" }
+function h() -> (str, str) { return g() }
+let w, x = h()
+print(w, x)
+"##);
+        same_as_interpreter("return-call-of-several-kinds-c", r##"function a() -> (int, int) { return 1, 2 }
+function b() -> (int, int or none) { return a() }
+let p, q = b()
+print(p, q)
+function read() -> (int, f32) { return 7, f32(2.5) }
+function volts() -> (int, float) { return read() }
+let ch, v = volts()
+print(ch, v)
+function c() -> (int or none, int) { return a() }
+let r, s = c()
+print(r, s)
+function d() -> (bool, str) { return true, f"x{1}" }
+function e() -> (bool or none, str) { return d() }
+let t, u = e()
+print(t, u)
+function g() -> (str, str) { return f"a{1}", f"b{2}" }
+function h() -> (str, str) { return g() }
+let w, x = h()
+print(w, x)
+"##);
         // Audit SECOND-8: text a case of a value `match` names outlives a
         // call in the case that gives the matched value a new case.
         no_collector_as_interpreter("match-text-outlives-a-call", r##"enum E {

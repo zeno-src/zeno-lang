@@ -3787,16 +3787,42 @@ impl Emitter<'_> {
                                 let (first, _) = vals.remove(0);
                                 (first, vals, is_written(&values[0]))
                             }
-                            _ => {
+                            _ if !emit_c::later_values(&returns).is_empty() => {
                                 // What was there is put back after: a function written among the
                                 // arguments has `return`s of its own (decision 57).
-                                let outer = self.outs.replace(gives_params(&returns));
+                                //
+                                // The later values come in slots of the kinds
+                                // the call gives, and each is made what this
+                                // function gives on the way out (audit SECOND-5).
+                                let n = self.number();
+                                let wanted: Vec<Kind> = emit_c::later_values(&returns).to_vec();
+                                let slots: Vec<String> = (0..wanted.len()).map(|at| format!("%gives.{n}.{}", at + 2)).collect();
+                                let outer = self.outs.replace(slots.iter().map(|slot| format!("ptr {slot}")).collect());
+                                let val = self.expr_as(value, Some(&returns));
+                                self.outs = outer;
+                                let mut val = val?;
+                                self.stays(&val, value.span)?;
+                                let Kind::Several(kinds) = val.kind.clone() else {
+                                    return Err(cannot("this given back as several values", value.span));
+                                };
+                                val.kind = kinds[0].clone();
+                                let val = self.fit(val, emit_c::first_value(&returns), span)?;
+                                let mut later = Vec::new();
+                                for ((slot, kind), wanted) in slots.iter().zip(&kinds[1..]).zip(&wanted) {
+                                    let ty = ir_type(kind, span)?;
+                                    self.slot(slot.clone(), &ty);
+                                    let code = self.load(ty, slot);
+                                    later.push((self.fit(Val::new(code, kind.clone()).fixed(), wanted, span)?, wanted.clone()));
+                                }
+                                (val, later, is_written(value))
+                            }
+                            _ => {
+                                let outer = self.outs.replace(Vec::new());
                                 let val = self.expr_as(value, Some(&returns));
                                 self.outs = outer;
                                 let val = val?;
                                 self.stays(&val, value.span)?;
-                                let mut val = self.fit(val, &returns, span)?;
-                                val.kind = emit_c::first_value(&val.kind).clone();
+                                let val = self.fit(val, &returns, span)?;
                                 (val, Vec::new(), is_written(value))
                             }
                         };
@@ -11780,6 +11806,28 @@ pub(crate) mod tests {
     /// comprehension told that its items may be none (156.3, 156.2).
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-5: `return f()` of several values, some of another
+        // kind than the function gives.
+        same_as_interpreter("return-call-of-several-kinds", r##"function a() -> (int, int) { return 1, 2 }
+function b() -> (int, int or none) { return a() }
+let p, q = b()
+print(p, q)
+function read() -> (int, f32) { return 7, f32(2.5) }
+function volts() -> (int, float) { return read() }
+let ch, v = volts()
+print(ch, v)
+function c() -> (int or none, int) { return a() }
+let r, s = c()
+print(r, s)
+function d() -> (bool, str) { return true, f"x{1}" }
+function e() -> (bool or none, str) { return d() }
+let t, u = e()
+print(t, u)
+function g() -> (str, str) { return f"a{1}", f"b{2}" }
+function h() -> (str, str) { return g() }
+let w, x = h()
+print(w, x)
+"##);
         // Audit SECOND-8: text a case of a value `match` names outlives a
         // call in the case that gives the matched value a new case.
         same_as_interpreter("match-text-outlives-a-call", r##"enum E {
