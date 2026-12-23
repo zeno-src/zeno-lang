@@ -1204,6 +1204,7 @@ static void zeno_c_item(zeno_list *list, int64_t i, int kept, char code, int64_t
     case 6: *whole = ((uint32_t *)list->items)[i]; break;
     case 7: *whole = ((int32_t *)list->items)[i]; break;
     case 8: *whole = 0; *real = ((float *)list->items)[i]; return;
+    case 9: *whole = ((uint8_t *)list->items)[i] != 0; break;
     default: *whole = code == 'b' ? (int64_t)list->items[i].b : list->items[i].i; break;
     }
     *real = (double)*whole;
@@ -1222,6 +1223,7 @@ static void zeno_c_give_back(zeno_list *list, void *memory, int kept, int size, 
         case 6: ((uint32_t *)list->items)[i] = (uint32_t)whole; break;
         case 7: ((int32_t *)list->items)[i] = (int32_t)whole; break;
         case 8: ((float *)list->items)[i] = (float)(code == 'f' ? real : (double)whole); break;
+        case 9: ((uint8_t *)list->items)[i] = whole != 0; break;
         default:
             if (code == 'b') list->items[i].b = whole != 0;
             else list->items[i].i = whole;
@@ -1259,7 +1261,8 @@ static void *zeno_c_lend(zeno_list *list, int kept, int size, char code, const c
         if (code == 'i' || code == 'u') {
             bool is_signed = code == 'i';
             int64_t moved = size >= 8 ? whole : is_signed ? (whole << (64 - size * 8)) >> (64 - size * 8) : (int64_t)((uint64_t)whole & ((UINT64_C(1) << (size * 8)) - 1));
-            if (moved != whole || (!is_signed && whole < 0)) {
+            /* A u64 (kept 10) is carried in an int64_t, and may be above its top. */
+            if (moved != whole || (!is_signed && whole < 0 && !(kept == 10 && size >= 8))) {
                 const char *item = zeno_join(4, "item ", zeno_str_int(i), " of the list given for ", what);
                 zeno_c_fit(whole, false, is_signed, size, item, line, col);
             }
@@ -9707,6 +9710,8 @@ impl Emitter<'_> {
                         Kind::Float | Kind::F32 => 1,
                         Kind::Byte => 2,
                         Kind::Small(small) => small.code(),
+                        // Kept as an int is, but its bits are a u64's (156.10).
+                        Kind::U64 => 10,
                         _ => 0,
                     };
                     let memory = self.new_temp();
@@ -19078,6 +19083,24 @@ try {
 } except ValueError as e {
     print("caught:", e.message)
 }
+"##);
+        // A list[bool] (one byte an item) and a list[u64] above the top of
+        // an int, given to C (156.10; audit TOOLS-17, TOOLS-18).
+        same_as_interpreter("bools-and-u64s-given-to-c", r##"import c
+let k = inline c {
+    #include <stdbool.h>
+    #include <stdint.h>
+    int count(const bool *p, int n) { int s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; }
+    void flip(bool *p, int n) { for (int i = 0; i < n; i++) p[i] = !p[i]; }
+    int bits(const uint64_t *p, int n) { int s = 0; for (int i = 0; i < n; i++) s += __builtin_popcountll(p[i]); return s; }
+}
+let seen = [true for i in range(10)]
+seen[3] = false
+print(k.count(seen, 10))
+k.flip(seen, 10)
+print(seen)
+let board: list[u64] = [0xFFFF_0000_0000_0000, 1]
+print(k.bits(board, 2))
 "##);
         no_collector_as_interpreter("comprehension-of-maybe-none", r##"function row(count: int) -> list[int or none] {
     return [i for i in range(count)]
