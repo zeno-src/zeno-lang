@@ -1541,7 +1541,7 @@ mod tests {
             ("def f():\n    yield 1\n", 2, "generator"),
             ("with open(p) as f:\n    pass\n", 1, "`with`"),
             ("def f(*args):\n    pass\n", 1, "any number of arguments"),
-            ("x = {1, 2}\n", 1, "a set"),
+            ("x = {1: 2, 3}\n", 1, "a set"),
             ("try:\n    pass\nfinally:\n    pass\n", 3, "`finally`"),
             ("a = b = 0\n", 1, "several names"),
             ("x = [a for a in b for c in d]\n", 1, "two loops"),
