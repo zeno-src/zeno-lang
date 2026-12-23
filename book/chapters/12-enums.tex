@@ -189,6 +189,21 @@ function meaning(number: int) -> str {
 print(meaning(-222), meaning(0))
 \end{zeno}
 
+A case can be a range, both ends taken: \verb|case 0x30 to 0x39| for
+whole numbers, and since 0.74 \verb|case 0.0 to 2.5| for floats and
+\verb|case "a" to "m"| for text, ordered as \verb|<| orders it (135):
+
+\begin{zeno}
+function band(volts: float) -> str {
+    match volts {
+        case 0.0 to 2.5 { return "flat" }
+        case 2.5 to 4.2 { return "good" }
+        case _ { return "over" }
+    }
+}
+print(band(2.5), band(3.7), band(4.3))
+\end{zeno}
+
 There is no way to list every \verb|int| or every \verb|str|, so such a
 \verb|match| needs a final \verb|case _|:
 

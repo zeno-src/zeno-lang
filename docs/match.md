@@ -118,9 +118,39 @@ function digit(c: u8) -> int {
 The smaller end comes first; `case 9 to 3` holds no number and is
 refused. An end outside the matched type is refused, as `case 300` is on
 a `u8`. A range is never every value: `case 0 to 255` on a `u8` still
-needs a final `case _`. Ranges of text or of floats, and a range open at
-an end, are not in Zeno; a test after the pattern does what they would
-(below).
+needs a final `case _`. A range open at an end is not in Zeno; a test
+after the pattern does what it would (below).
+
+## A range of floats or of text
+
+Since 0.74 a range takes floats and text too, both ends taken (chapter
+135 of [`decisions.md`](decisions.md)):
+
+```zeno
+function band(volts: float) -> str {
+    return match volts {
+        case 0.0 to 2.5 { "flat" }
+        case 2.5 to 3.0 { "low" }
+        case 3.0 to 4.2 { "good" }
+        case _ { "over" }
+    }
+}
+
+function shelf(name: str) -> str {
+    return match name {
+        case "a" to "lz" { "first" }
+        case "m" to "zz" { "second" }
+        case _ { "other" }
+    }
+}
+```
+
+2.5 takes the first band whose range holds it, as the first case that
+matches always does. Text is ordered as `<` orders it, character by
+character, so `"Zebra"` comes before `"a"`. A whole number end on a
+float is the float (`0 to 2.5` is `0.0 to 2.5`); on an f32 a float
+written out is the f32 nearest it, and a whole number end is refused. A
+float that is not a number, and `none`, take no range.
 
 ## A case that can never be taken
 

@@ -32035,3 +32035,55 @@ program to the interpreter. `tools/same.py` against 0.72.0: only the
 new program differs.
 
 Left: `f32.read` at a place in text, and `math` in 32 bits.
+
+## 135. Ranges of floats and of text in a `case`
+
+A reading is sorted into bands more often than it is matched to one
+number: a cell's voltage is flat, low or good. Chapter 117 gave `case`
+ranges of whole numbers and left floats and text, and `match.md` sent a
+reader to a test after the pattern. Every engine already compares a
+range's ends with `>=` and `<=`, which work on floats and on text, so
+this is the parser's and the checker's. [`match.md`](match.md) has the
+walkthrough.
+
+### 135.1 What a range takes
+
+`case 0.0 to 2.5` on a float or an f32, and `case "a" to "m"` on text,
+both ends taken, as for whole numbers. Text is ordered as `<` orders it,
+character by character. The ends are written out, or a `const`.
+
+| | Ends | Verdict |
+|---|---|---|
+| A | Both taken, as for whole numbers | **Chosen.** One rule for every range; bands that share an end go to the first case, as the first case that matches always does |
+| B | The upper end left out for floats (`0.0 to 2.5` as `>= 0.0 and < 2.5`) | Two meanings of `to` by the type, and the reader of `case 2.5 to 3.0` would have to know which |
+| C | Keep the test after the pattern | It works, and says `volts` three times for each band |
+
+A whole number end on a float is that float, as `float( )` makes it, so
+each build compares two floats. On an f32 a float written out is the
+f32 nearest it, as wherever an f32 is wanted (41); a whole number end
+there is refused, saying to write the float, since an f32 beside a whole
+number has no build that compares the two. The checker writes those
+ends so, and the walk that writes them now looks into patterns too.
+
+A float or text end on whole numbers, and a number end on text, are
+refused with the words for a case that can never match; a range whose
+first end is past its last is refused in the words for numbers, and for
+text with `holds no text`. `none`, and a float that is not a number,
+take no range: `>=` is false for both.
+
+The part first chosen, a `list[bool]` at one byte an item, was set
+aside after reading: a table of `bool` shares a list's layout, so the
+change reaches tables, JSON, fixed lists and generic copies at once.
+
+### 135.2 How it was tried
+
+`tools/targets/edge-case-ranges.zeno` (bands of floats with a `const`
+end and a negative end, a whole number end on a float, an f32 against
+floats, bands of text, a value that may be `none`) in every engine and
+build, with no collector too, in 14 languages with WebAssembly and on
+QEMU's two boards; the page target was not run, as no browser could be
+installed. Parser and checker tests hold what is taken and what is
+refused, and a C test holds the program to the interpreter.
+`tools/same.py` against 0.73.0: only the new program differs.
+
+Left: a range open at an end, and quantities in a pattern.
