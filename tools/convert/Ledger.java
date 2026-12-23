@@ -1,14 +1,12 @@
-// kept: 4
+// kept: 0
 import java.util.ArrayList;
 import java.util.List;
 
-// A ledger whose stream of entries is kept as Java, with what it
-// needs, and whose sums are Zeno.
+// A ledger: entries read with `try`, summed with a stream, and
+// written as money.
 public class Ledger {
     static List<Long> entries = new ArrayList<>();
 
-    // Kept with `entries`, which the stream below keeps; its `try` alone
-    // is written as Zeno since 0.92.
     static long parse(String text) {
         try {
             return Long.parseLong(text.trim());

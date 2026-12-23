@@ -32877,3 +32877,51 @@ nothing kept and prints what `java` prints; a converter test holds the
 lines written and a `catch` that uses its exception kept; every program
 of `tools/convert`, 70 of 70, converts and prints the same.
 `tools/same.py` against 0.91.0: nothing differs.
+
+## 154. `split`, `merge` and a stream's `sum`
+
+After 0.92, what still kept pieces of the Java programs of
+`tools/convert` was three things that a word count or a ledger writes:
+`split`, which the converter did not have, and `merge(word, 1,
+Integer::sum)` and `stream().mapToLong(Long::longValue).sum()`, which
+its reader refused at `::`.
+
+### 154.1 `split` by a plain text
+
+Java's `split` takes a pattern, and drops the empty texts at the end of
+what it gives: `"a,b,,".split(",")` is two texts, and `",,".split(",")`
+none; an empty text gives itself. Zeno's `split` keeps every text. A
+`split` by a text written out with none of a pattern's signs
+(`.$|()[]{}^?*+\`) is `java_split(s, by)`, a helper written into the
+file, which is Zeno's `split` with the empty texts at the end dropped
+when the text is not empty. A `split` by a pattern, or by a value
+worked out, is kept, as Zeno has no patterns (14 of `missing.md`).
+
+### 154.2 A reference to a method, and `merge`
+
+`Integer::sum` is read as a value of its own, `Class::method`, which
+only the calls of this chapter take; anywhere else it is kept with its
+name in the reason, where before the reader refused the whole piece at
+`::`. `m.merge(k, v, Integer::sum)`, or `Long::sum`, of a map of whole
+numbers is `m[k] = m.get(k, 0) + v`: `merge` puts `v` under a key that
+is not there, and the sum otherwise, which is the same thing. For an
+`int` the sum goes through `i32.wrap`, as Java's goes round at 32 bits
+(65).
+
+### 154.3 A stream's `sum`
+
+`xs.stream().mapToInt(Integer::intValue).sum()` of a list of whole
+numbers is `i32.wrap(sum(xs))`, and `mapToLong(Long::longValue)` or
+`mapToLong(Integer::longValue)` is `sum(xs)`. Any other stream is kept.
+
+### 154.4 How it was tried
+
+`tools/convert/Wordcount.java` (a word count with `split` and `merge`
+into a `LinkedHashMap`, `split` that drops empty texts and one of an
+empty text, the `int` and `long` sums of a list whose `int` sum goes
+round, a `long` sum past an `int`, and `merge` with `Long::sum` of
+letters) converts with nothing kept and prints what `java` prints.
+`Ledger.java`, which kept four pieces, keeps none. A converter test
+holds the lines written; every program of `tools/convert`, 71 of 71,
+converts and prints the same. `tools/same.py` against 0.92.0: nothing
+differs.

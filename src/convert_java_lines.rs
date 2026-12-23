@@ -66,6 +66,8 @@ pub enum Helper {
     /// `Collections.sort` of a list of a class that is `Comparable`
     /// (127.2).
     SortObjects,
+    /// `split` of a text by a separator that is no pattern (154.1).
+    Split,
 }
 
 impl Helper {
@@ -137,6 +139,19 @@ impl Helper {
                 "        return char(letter.code() + 32)",
                 "    }",
                 "    return letter",
+                "}",
+            ],
+            Helper::Split => vec![
+                "# Java's `split` drops the empty texts at the end, where Zeno's keeps them:",
+                "# \"a,b,,\".split(\",\") is two texts in Java. An empty text is split into itself.",
+                "function java_split(text: str, by: str) -> list[str] {",
+                "    let parts = text.split(by)",
+                "    if len(text) > 0 {",
+                "        while len(parts) > 0 and parts[len(parts) - 1] == \"\" {",
+                "            parts.pop()",
+                "        }",
+                "    }",
+                "    return parts",
                 "}",
             ],
             Helper::SortObjects => vec![
@@ -650,6 +665,7 @@ impl<'a> W<'a> {
             E::Bool(value) => Ok(Val::new(if *value { "true" } else { "false" }, ATOM, JTy::Bool)),
             E::Null => keep(line, "`null`, which Zeno has as `none` of an optional"),
             E::Name(name) => self.name(name, line),
+            E::MethodRef(class, method) => keep(line, format!("a reference to a method (`{class}::{method}`) given where the converter does not read it")),
             E::This => match &self.this {
                 Some(class) => Ok(Val::new("self", ATOM, JTy::Class(class.clone()))),
                 None => keep(line, "`this` outside a method of an object"),
@@ -1304,6 +1320,29 @@ impl<'a> W<'a> {
 
     fn call(&mut self, target: Option<&Expr>, name: &str, args: &[Expr], line: usize) -> Kept<Val> {
         let world = self.world;
+        // `xs.stream().mapToInt(Integer::intValue).sum()`: the sum of the
+        // list (154.3).
+        if let (Some(Expr { kind: E::Call(Some(mapped), map, map_args), .. }), "sum", []) = (target, name, args) {
+            if let (Some(Expr { kind: E::Call(Some(list), stream, stream_args), .. }), "mapToInt" | "mapToLong", [Expr { kind: E::MethodRef(class, unbox), .. }]) = (Some(&**mapped), map.as_str(), map_args.as_slice()) {
+                let unboxes = matches!((class.as_str(), unbox.as_str(), map.as_str()), ("Integer", "intValue", _) | ("Long" | "Integer", "longValue", "mapToLong"));
+                if stream == "stream" && stream_args.is_empty() && unboxes {
+                    let v = self.expr(list)?;
+                    let fits = match (&v.ty, map.as_str()) {
+                        (JTy::List(item), "mapToInt") => **item == JTy::Int,
+                        (JTy::List(item), _) => matches!(**item, JTy::Int | JTy::Long),
+                        _ => false,
+                    };
+                    if !fits {
+                        return keep(line, format!("`{map}` of a stream of other than whole numbers"));
+                    }
+                    // An `int` sum goes round at 32 bits in Java (65).
+                    if map == "mapToInt" {
+                        return Ok(Val { exact: true, ..Val::new(format!("i32.wrap(sum({}))", v.code), ATOM, JTy::Int) });
+                    }
+                    return Ok(Val::new(format!("sum({})", v.code), ATOM, JTy::Long));
+                }
+            }
+        }
         let Some(target) = target else {
             if let Some(class) = self.this.clone() {
                 let name = method_of(world, &class, name);
@@ -1590,6 +1629,18 @@ impl<'a> W<'a> {
                         Ok(Val::new(format!("{base}.{word}()"), ATOM, JTy::Str))
                     }
                     ("trim", 0) if !builder => Ok(Val::new(format!("{base}.strip()"), ATOM, JTy::Str)),
+                    // `split(",")` by a text that is no pattern (154.1).
+                    ("split", 1) if !builder => {
+                        let E::Str(by, false) = &args[0].kind else {
+                            return keep(line, "`split` by a value that is not a text written out: Java reads it as a pattern");
+                        };
+                        if by.is_empty() || by.chars().any(|c| ".$|()[]{}^?*+\\".contains(c)) {
+                            return keep(line, "`split` by a pattern, which Zeno does not have");
+                        }
+                        let by = zeno_text(by, '"').ok_or(Keep { line, why: "a separator that no text of Zeno holds".into() })?;
+                        self.helper(Helper::Split);
+                        Ok(Val::new(format!("java_split({}, {by})", t.code), ATOM, JTy::Array(Box::new(JTy::Str))))
+                    }
                     ("replace", 2) if !builder => {
                         let a = self.expr(&args[0])?;
                         let b = self.expr(&args[1])?;
@@ -2195,6 +2246,27 @@ impl<'a> W<'a> {
                     self.flush_pre();
                     let word = if name == "add" { "add" } else { "remove" };
                     self.line(format!("{base}.{word}({x})"));
+                }
+                // `seen.merge(k, 1, Integer::sum)`: one more under the key,
+                // or the first (154.2).
+                (JTy::Map(key, value, _), "merge", 3) if matches!(&args[2].kind, E::MethodRef(class, sum) if sum == "sum" && matches!(class.as_str(), "Integer" | "Long")) => {
+                    if !matches!(*value, JTy::Int | JTy::Long) {
+                        return keep(line, "`merge` with `sum` into a map of other than whole numbers");
+                    }
+                    let k = self.expr(&args[0])?;
+                    let k = self.store(k, &key, line)?;
+                    let v = self.expr(&args[1])?;
+                    let v = self.store(v, &value, line)?;
+                    if k.contains('(') {
+                        return keep(line, "`merge` of a key that is worked out");
+                    }
+                    self.flush_pre();
+                    let v = if v.contains(' ') { format!("({v})") } else { v };
+                    // An `int` goes round at 32 bits in Java (65).
+                    match *value {
+                        JTy::Int => self.line(format!("{base}[{k}] = i32.wrap({base}.get({k}, 0) + {v})")),
+                        _ => self.line(format!("{base}[{k}] = {base}.get({k}, 0) + {v}")),
+                    }
                 }
                 (JTy::Map(key, value, _), "put", 2) => {
                     let k = self.expr(&args[0])?;

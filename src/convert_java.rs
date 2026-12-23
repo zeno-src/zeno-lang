@@ -574,6 +574,9 @@ pub enum E {
     Index(Box<Expr>, Box<Expr>),
     /// `new Name(args)`: a class of the file, or a list, a map, a builder.
     New(JTy, Vec<Expr>),
+    /// `Integer::sum`: a method of a class by name, which the converter
+    /// takes only where it knows what it is given to (154.2).
+    MethodRef(String, String),
     /// `new int[n]` and `new int[n][m]`: the type of an item, the sizes
     /// given, and how many `[]` follow them.
     NewArray(JTy, Vec<Expr>, usize),
@@ -1833,7 +1836,13 @@ impl<'a> Parser<'a> {
                     e = Expr { kind: E::Field(Box::new(e), name), line };
                 }
             } else if self.is("::") {
-                return keep(line, "a reference to a method (`::`)");
+                let E::Name(class) = &e.kind else {
+                    return keep(line, "a reference to a method (`::`) of a value");
+                };
+                let class = class.clone();
+                self.at += 1;
+                let method = self.name()?;
+                e = Expr { kind: E::MethodRef(class, method), line };
             } else if self.eat("++") {
                 e = Expr { kind: E::Post(true, Box::new(e)), line };
             } else if self.eat("--") {

@@ -28,7 +28,7 @@ const ZENO_NAMES: &[&str] = &[
     "break", "continue", "match", "case", "class", "enum", "try", "except", "raise", "raises", "assert", "as", "from", "import", "and", "or", "not",
     "is", "true", "false", "none", "self", "test", "inline", "print", "len", "range", "int", "float", "str", "abs", "min", "max", "sum", "allocate",
     "free", "char", "input", "list", "dict", "bool", "math", "program", "java", "sets", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "copy",
-    "java_divide", "java_remainder", "index_of", "is_digit", "is_upper", "is_lower", "is_letter", "is_space", "to_upper", "to_lower", "write_text",
+    "java_divide", "java_remainder", "java_split", "index_of", "is_digit", "is_upper", "is_lower", "is_letter", "is_space", "to_upper", "to_lower", "write_text",
     "finish_text", "line_so_far",
 ];
 
@@ -1103,6 +1103,19 @@ mod tests {
         assert!(done.zeno.contains("    try {\n        return int(t)\n    } except ValueError {\n        return 0\n    } except ZeroDivisionError {\n        return 0\n    }\n"), "{}", done.zeno);
         // A `catch` that uses the exception caught is kept.
         let done = converted("public class Main {\n    static long parse(String t) {\n        try {\n            return Long.parseLong(t);\n        } catch (NumberFormatException e) {\n            System.out.println(e.getMessage());\n            return 0;\n        }\n    }\n    public static void main(String[] args) {\n        System.out.println(parse(\"x\"));\n    }\n}\n");
+        assert!(!kept_lines(&done).is_empty(), "{}", done.zeno);
+    }
+
+    #[test]
+    fn split_merge_and_a_stream_sum_are_written() {
+        // Decision 154.
+        let done = converted("import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n        LinkedHashMap<String, Integer> seen = new LinkedHashMap<>();\n        for (String w : \"a b a\".split(\" \")) {\n            seen.merge(w, 1, Integer::sum);\n        }\n        List<Long> xs = new ArrayList<>();\n        xs.add(2L);\n        System.out.println(seen.get(\"a\") + xs.stream().mapToLong(Long::longValue).sum());\n    }\n}\n");
+        assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
+        assert!(done.zeno.contains("for w in java_split(\"a b a\", \" \") {"), "{}", done.zeno);
+        assert!(done.zeno.contains("seen[w] = i32.wrap(seen.get(w, 0) + 1)"), "{}", done.zeno);
+        assert!(done.zeno.contains("sum(xs)"), "{}", done.zeno);
+        // `split` by a pattern is kept.
+        let done = converted("public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"a  b\".split(\"\\\\s+\").length);\n    }\n}\n");
         assert!(!kept_lines(&done).is_empty(), "{}", done.zeno);
     }
 }

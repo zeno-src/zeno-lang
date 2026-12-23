@@ -249,6 +249,9 @@ Zeno calls its `main` (below).
 | `class C implements Shape` of an interface of the file, since 0.90 | `class C is Shape` |
 | `Shape s = c ? new Circle(r) : new Square(n)`, where both implement `Shape`, since 0.91 | `let s: Shape = if c { Circle(...) } else { Square(...) }` |
 | `try { } catch (NumberFormatException e) { }`, since 0.92 | `try { } except ValueError { }` |
+| `s.split(",")` by a text written out that is no pattern, since 0.93 | `java_split(s, ",")`, a helper that drops the empty texts at the end, as Java does |
+| `m.merge(k, 1, Integer::sum)`, also `Long::sum`, since 0.93 | `m[k] = m.get(k, 0) + 1` (through `i32.wrap` for an `int`) |
+| `xs.stream().mapToInt(Integer::intValue).sum()`, `mapToLong(Long::longValue)`, since 0.93 | `sum(xs)` (through `i32.wrap` for `mapToInt`) |
 | `catch` of `ArithmeticException`, of `IndexOutOfBoundsException` and its kinds, of `Exception`, `RuntimeException` or `Throwable` | `except ZeroDivisionError`, `except IndexError`, `except` with no kind |
 | `Integer`, `Double` and the other boxes | What they box |
 | `byte`, `short`, `float` | Kept: Zeno has no number of their size |
@@ -358,7 +361,8 @@ Things the converter keeps, most often:
 
 - `throw`, `finally`, a `try` with resources, a `catch` of a kind of
   its own or that uses the exception caught, a lambda, a reference to a
-  method (`::`), a stream, `instanceof`, a generic method, `null`.
+  method (`::`) other than the three above, any other stream, `split` by
+  a pattern, `instanceof`, a generic method, `null`.
 - A `char` that starts as zero (a field or a variable with no value,
   or `'\0'`): a text of Zeno cannot hold a zero byte
   (`tools/convert/Letters.java`).
@@ -460,7 +464,7 @@ compared. The first line of each says how many pieces are to be kept
 (`// kept: 1`). They are sums, a hash, `switch`, `printf`, a
 `StringBuilder` and letters (`Totals.java`), a class, an `ArrayList`, a
 `LinkedHashMap` and `String.join` (`Inventory.java`), the word count
-above (`Words.java`), `try`, a stream and a kept field (`Ledger.java`),
+above (`Words.java`), `try`, a stream's sum and a field (`Ledger.java`, nothing kept since 0.93),
 output written in parts (`Gauge.java`), a file kept whole
 (`Counter.java`), and arrays of arrays, `do`, a `switch` on letters and
 an interface with its classes, one chosen by `? :` (`Grid.java`, nothing kept since 0.91), and a `switch` that gives
