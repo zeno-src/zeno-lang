@@ -1076,12 +1076,12 @@ impl<'a> W<'a> {
             (None, JTy::Int, JTy::Long) | (None, JTy::Long, JTy::Int) => JTy::Long,
             _ => return keep(line, "`? :` whose two values are of other types"),
         };
-        // Zeno's `if` gives one type whichever way the test goes, so two
-        // classes that implement one interface are not chosen between
-        // (151.2).
+        // Zeno's `if` gives one type whichever way the test goes, unless
+        // the place it goes says an interface both are (152.1).
         if let (JTy::Class(x), JTy::Class(y)) = (&a.ty, &b.ty) {
-            if x != y {
-                return keep(line, format!("`? :` that chooses between a `{x}` and a `{y}`: Zeno's `if` gives one type whichever way the test goes"));
+            let both = matches!(to, Some(JTy::Class(i)) if (x == i || self.world.implements(x, i)) && (y == i || self.world.implements(y, i)));
+            if x != y && !both {
+                return keep(line, format!("`? :` that chooses between a `{x}` and a `{y}`, where no interface both are is said: Zeno's `if` gives one type whichever way the test goes"));
             }
         }
         let a = self.store(a, &ty, line)?;
@@ -1976,7 +1976,10 @@ impl<'a> W<'a> {
         let natural = if unknown(&v.ty) { None } else { zeno_type(self.world, &v.ty, line).ok() };
         let wanted = zeno_type(self.world, &ty, line)?;
         let code = self.store(v, &ty, line)?;
-        let annotate = (natural.as_deref() != Some(wanted.as_str()) || code.starts_with('[')) && code != "\"\"";
+        // An interface chosen by `if` is said, so that Zeno knows the type
+        // both values are held to (152.1).
+        let chosen_interface = code.starts_with("if ") && matches!(&ty, JTy::Class(name) if self.world.classes.get(name).is_some_and(|info| info.class.interface));
+        let annotate = (natural.as_deref() != Some(wanted.as_str()) || code.starts_with('[') || chosen_interface) && code != "\"\"";
         self.declare_line(&var.name, &ty, var.boxed, code, annotate, line)
     }
 

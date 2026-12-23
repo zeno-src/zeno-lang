@@ -1,6 +1,6 @@
-// kept: 4
-// A grid of numbers, a walk over it, and shapes whose kinds are kept as
-// Java: Zeno asks the kept method for a number.
+// kept: 0
+// A grid of numbers, a walk over it, and shapes of an interface, one
+// of two chosen by `? :` where the interface is said.
 public class Grid {
     static final int SIZE = 5;
 

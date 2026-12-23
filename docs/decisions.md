@@ -32811,3 +32811,31 @@ leaves out, so what Zeno writes for Java compiles on Java 11 and 17
 too. `tools/targets/edge-u64-multiply.zeno` multiplies `u64`s near the
 top and past it, with and without the high bits set, and raises the
 power past it; every target prints what `zeno run` prints.
+
+## 152. `? :` between two classes of one interface
+
+151.2 kept Java's `c ? new Circle(r) : new Square(s)`, as Zeno's `if`
+gives one type whichever way the test goes. Zeno's checker holds both
+values of an `if` to the type the place wants, where it has one:
+`let s: Shape = if c { Circle(1.0) } else { Square(2.0) }` runs, and so
+does `return if c { ... } else { ... }` in a function that gives a
+`Shape`. What the converter lacked was saying that type.
+
+### 152.1 Where the interface is said
+
+`? :` between objects of two classes is now written when the place it
+goes says an interface both implement, or one of the two classes is
+that interface: a variable, a parameter, what a method gives. A local
+variable given one is written with its interface, `let shape: Shape =
+if ...`, as the converter otherwise leaves out a type that is the
+value's own; a parameter and a method's result say theirs already. In
+the middle of an expression, where no place says a type, it is still
+kept, with a reason that says so.
+
+### 152.2 How it was tried
+
+`tools/convert/Grid.java`, which kept a method and three types before
+0.90 and one method in 0.90, converts with nothing kept and prints what
+`java` prints; its first line says `// kept: 0`. A converter test holds
+the line written; every program of `tools/convert`, 69 of 69, converts
+and prints the same. `tools/same.py` against 0.90.0: nothing differs.

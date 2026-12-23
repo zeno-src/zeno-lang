@@ -247,6 +247,7 @@ Zeno calls its `main` (below).
 | `StringBuilder` | `str`, in a `var` |
 | An `interface` of the file with methods and nothing else, since 0.90 | An `interface` of Zeno |
 | `class C implements Shape` of an interface of the file, since 0.90 | `class C is Shape` |
+| `Shape s = c ? new Circle(r) : new Square(n)`, where both implement `Shape`, since 0.91 | `let s: Shape = if c { Circle(...) } else { Square(...) }` |
 | `Integer`, `Double` and the other boxes | What they box |
 | `byte`, `short`, `float` | Kept: Zeno has no number of their size |
 
@@ -459,7 +460,7 @@ compared. The first line of each says how many pieces are to be kept
 above (`Words.java`), `try`, a stream and a kept field (`Ledger.java`),
 output written in parts (`Gauge.java`), a file kept whole
 (`Counter.java`), and arrays of arrays, `do`, a `switch` on letters and
-a kept interface with its classes (`Grid.java`), and a `switch` that gives
+an interface with its classes, one chosen by `? :` (`Grid.java`, nothing kept since 0.91), and a `switch` that gives
 a value, on numbers and on texts, with one kept (`Modes.java`), and a
 `Comparable` class sorted with `Collections.sort` (`Versions.java`). The GitHub workflow
 `convert.yml` sets up Java for them and runs them on every push that

@@ -1086,4 +1086,12 @@ mod tests {
         let done = converted("public class Main {\n    public static void main(String[] args) {\n        System.out.println(1);\n    }\n}\nclass R implements Runnable {\n    public void run() {}\n}\n");
         assert_eq!(kept_lines(&done), vec![6]);
     }
+
+    #[test]
+    fn a_choice_between_two_classes_of_an_interface_says_the_interface() {
+        // Decision 152: the variable is written with its interface.
+        let done = converted("public class Main {\n    static double area(boolean round) {\n        Shape s = round ? new Ci(1.0) : new Sq(2.0);\n        return s.area();\n    }\n    public static void main(String[] args) {\n        System.out.println(area(true) + area(false));\n    }\n}\ninterface Shape {\n    double area();\n}\nclass Ci implements Shape {\n    double r;\n    Ci(double r) { this.r = r; }\n    public double area() { return 3.0 * r * r; }\n}\nclass Sq implements Shape {\n    double side;\n    Sq(double side) { this.side = side; }\n    public double area() { return side * side; }\n}\n");
+        assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
+        assert!(done.zeno.contains("let s: Shape = if round { Ci(r=1.0) } else { Sq(side=2.0) }"), "{}", done.zeno);
+    }
 }
