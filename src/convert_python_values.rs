@@ -999,6 +999,16 @@ impl Writer<'_> {
             "%" if left.ty == Ty::Str => return keep(line, "`%` that puts values into a text: an f-string does this in Zeno"),
             _ => return keep(line, format!("`{op}` between {} and {}", described(&left.ty), described(&right.ty))),
         };
+        // `//` and `%` of a float: Python works from the exact remainder,
+        // Zeno from the quotient rounded, and `1.0 // 0.1` is 9.0 in Python
+        // (156.17).
+        if matches!(op, "//" | "%") && ty == Ty::Float {
+            let helper = if op == "%" { Helper::FloatMod } else { Helper::FloatFloorDiv };
+            self.helper(helper, line)?;
+            self.helper(Helper::Fmod, line)?;
+            let float = |value: &Val| if value.ty == Ty::Int { as_float(value) } else { value.text.clone() };
+            return Ok(atom(format!("{}({}, {})", helper.name(), float(left), float(right)), Ty::Float));
+        }
         // `**` joins to the right; the others to the left.
         let text = if level == POWER {
             format!("{} ** {}", left.at(ATOM), right.at(NEG))

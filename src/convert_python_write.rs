@@ -1480,6 +1480,18 @@ fn names_on(line: &[Tok], into: &mut HashSet<String>) {
         }
     }
     for (at, tok) in line.iter().enumerate() {
+        // The names in the braces of an f-string are used too (156.16).
+        if let T::Str(lit) = &tok.kind {
+            if lit.prefix.contains('f') {
+                for inside in braced_parts(&lit.body) {
+                    if let Ok(lexed) = lex(&inside) {
+                        let toks: Vec<Tok> = lexed.toks.into_iter().filter(|tok| !matches!(tok.kind, T::Newline | T::Indent | T::Dedent | T::End)).collect();
+                        names_on(&toks, into);
+                    }
+                }
+            }
+            continue;
+        }
         let Some(name) = is_name(tok) else { continue };
         let after_dot = at > 0 && is_op(line.get(at - 1), ".");
         let of_a_loop = own.iter().any(|(from, to, own)| *from < at && at < *to && *own == name);
@@ -1487,6 +1499,58 @@ fn names_on(line: &[Tok], into: &mut HashSet<String>) {
             into.insert(name.to_string());
         }
     }
+}
+
+/// What is between the braces of an f-string, each part up to its `:`
+/// or `!` (a `{{` is no brace).
+fn braced_parts(body: &str) -> Vec<String> {
+    let chars: Vec<char> = body.chars().collect();
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '{' && chars.get(i + 1) == Some(&'{') {
+            i += 2;
+            continue;
+        }
+        if chars[i] != '{' {
+            i += 1;
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut part = String::new();
+        let mut j = i + 1;
+        while let Some(&c) = chars.get(j) {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                '}' if depth > 0 => depth -= 1,
+                '}' => break,
+                ':' | '!' if depth == 0 && chars.get(j + 1) != Some(&'=') => {
+                    // The format after it may hold braces of its own:
+                    // `{x:>{width}}`.
+                    while let Some(&c) = chars.get(j) {
+                        if c == '{' {
+                            let inner: String = chars[j + 1..].iter().take_while(|&&c| c != '}').collect();
+                            j += inner.chars().count() + 2;
+                            parts.push(inner);
+                            continue;
+                        }
+                        if c == '}' {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+            part.push(c);
+            j += 1;
+        }
+        parts.push(part);
+        i = j + 1;
+    }
+    parts
 }
 
 /// The header of a `def` cut in three: its parameters, the other names
@@ -2121,6 +2185,12 @@ pub(super) enum Helper {
     /// `sorted(xs)` of objects whose class has `__lt__` (126.2): a list
     /// of Zeno sorts numbers and texts, and these by their `<`.
     SortedObjects,
+    /// `a % b` of floats, as Python works it out (156.17).
+    FloatMod,
+    /// `a // b` of floats, as Python works it out (156.17).
+    FloatFloorDiv,
+    /// The exact remainder that both of those start from.
+    Fmod,
 }
 
 impl Helper {
@@ -2131,6 +2201,9 @@ impl Helper {
             Helper::SplitAtMost => "split_at_most",
             Helper::Repeated => "repeated",
             Helper::SortedObjects => "sorted_objects",
+            Helper::FloatMod => "py_mod",
+            Helper::FloatFloorDiv => "py_floordiv",
+            Helper::Fmod => "py_fmod",
         }
     }
 
@@ -2179,6 +2252,65 @@ impl Helper {
                 "    let out = parts.slice(0, most)",
                 "    out.append(parts.slice(most).join(by))",
                 "    return out",
+                "}",
+            ],
+            Helper::FloatMod => &[
+                "# convert: Python's `%` of floats: the remainder with the sign of `b`.",
+                "function py_mod(a: float, b: float) -> float {",
+                "    if b == 0.0 {",
+                "        return a % b",
+                "    }",
+                "    var r = py_fmod(a, b)",
+                "    if r != 0.0 {",
+                "        if (b < 0.0) != (r < 0.0) {",
+                "            r += b",
+                "        }",
+                "    } else if b < 0.0 {",
+                "        r = -0.0",
+                "    } else {",
+                "        r = 0.0",
+                "    }",
+                "    return r",
+                "}",
+            ],
+            Helper::FloatFloorDiv => &[
+                "# convert: Python's `//` of floats, from the exact remainder.",
+                "function py_floordiv(a: float, b: float) -> float {",
+                "    if b == 0.0 {",
+                "        return a // b",
+                "    }",
+                "    let r = py_fmod(a, b)",
+                "    var div = (a - r) / b",
+                "    if r != 0.0 and (b < 0.0) != (r < 0.0) {",
+                "        div -= 1.0",
+                "    }",
+                "    if div == 0.0 {",
+                "        return 0.0 * a / b",
+                "    }",
+                "    var floored = div // 1.0",
+                "    if div - floored > 0.5 {",
+                "        floored += 1.0",
+                "    }",
+                "    return floored",
+                "}",
+            ],
+            Helper::Fmod => &[
+                "# convert: C's `fmod`, the remainder of `a / b` worked out exactly, as Python does for `%` and",
+                "# `//` of floats: `b` doubled as far as it goes and taken away, which loses nothing.",
+                "function py_fmod(a: float, b: float) -> float {",
+                "    let m = abs(b)",
+                "    var r = abs(a)",
+                "    if r - r != 0.0 or m != m {",
+                "        return float(\"nan\")",
+                "    }",
+                "    while r >= m {",
+                "        var y = m",
+                "        while y * 2.0 <= r {",
+                "            y = y * 2.0",
+                "        }",
+                "        r = r - y",
+                "    }",
+                "    return if a < 0.0 { -r } else { r }",
                 "}",
             ],
             Helper::Repeated => &[
