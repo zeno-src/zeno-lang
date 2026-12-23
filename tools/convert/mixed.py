@@ -1,4 +1,4 @@
-# kept: 9
+# kept: 6
 # Pieces that cannot be Zeno, with pieces that can between them. What is
 # printed must come in the order of the file.
 import os.path

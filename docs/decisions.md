@@ -32925,3 +32925,28 @@ letters) converts with nothing kept and prints what `java` prints.
 holds the lines written; every program of `tools/convert`, 71 of 71,
 converts and prints the same. `tools/same.py` against 0.92.0: nothing
 differs.
+
+## 155. Python's `%` into a text
+
+### 155.1 As an f-string
+
+`"%s is %d" % (name, age)` is written as an f-string, `f"{name} is
+{age:d}"`, when the text is written out, so that what each `%` asks for
+is known when the program is converted. `%s`, `%d` (and `%i`), `%x`,
+`%X` and `%f` are taken, with `-` (to the left), `0` (zeros in front), a
+width and `.digits`, and `%%` is a `%`. The side a value lines up to is
+written out: `%5s` lines up to the right, where `{s:5}` lines up to the
+left. `%f` without digits is `.6f`, as Python's has six. What the value
+is, is checked as an f-string's is (`braced`, shared by both): `%d` of a
+float is kept, as Python cuts the float and Zeno refuses `d` of one.
+`%r`, `%e`, `%g`, `%c`, `%o`, `%(name)s`, `*`, `+`, a space or `#`, a
+text that is worked out, and a count of values that is not the count of
+`%` are kept, with their reason.
+
+### 155.2 How it was tried
+
+`tools/convert/percent.py` (every kind taken, with widths on both sides,
+zeros, digits, `%%`, one value and a tuple of one, a list and a float
+shown by `%s`, an escape in the text) converts with nothing kept and
+prints what `python3` prints. `mixed.py` keeps six pieces where it kept
+nine. A converter test holds the lines written and what is kept.

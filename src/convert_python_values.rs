@@ -307,8 +307,12 @@ fn from_the_end(expr: &Expr) -> Option<&str> {
 
 /// `name is None` (or, for `wanted`, `name is not None`): the name.
 pub(super) fn none_test(expr: &Expr, is_not: bool) -> Option<&str> {
-    let E::Compare(first, rest) = &expr.kind else { return None };
-    let [(op, other)] = rest.as_slice() else { return None };
+    let E::Compare(first, rest) = &expr.kind else {
+        return None;
+    };
+    let [(op, other)] = rest.as_slice() else {
+        return None;
+    };
     let wanted = if is_not { ["is not", "!="] } else { ["is", "=="] };
     match (&first.kind, &other.kind) {
         (E::Name(name), E::None) if wanted.contains(op) => Some(name),
@@ -491,6 +495,10 @@ impl Writer<'_> {
             }
             E::Tuple(_) => keep(line, "a tuple: Zeno has several values at once only where a function returns them or names take them"),
             E::Unary(op, of) => self.unary(op, of, line),
+            E::Binary("%", left, right) if matches!(&left.kind, E::Str(_)) => {
+                let E::Str(lit) = &left.kind else { unreachable!() };
+                self.percent(lit, right, line)
+            }
             E::Binary(op, left, right) => {
                 let left = self.expr(left)?;
                 let right = self.expr(right)?;
@@ -678,47 +686,169 @@ impl Writer<'_> {
                 }
                 Part::Value { expr, spec } => {
                     let tree = expression_of(expr.trim(), line)?;
-                    self.quote = '\'';
-                    let value = self.expr(&tree);
-                    self.quote = '"';
-                    let value = value?;
-                    if value.text.contains([':', '{', '}', '"', '\\']) {
-                        return keep(line, "a value in the braces of an f-string that Zeno cannot write between braces");
-                    }
-                    if spec.is_empty() {
-                        self.shown(&value.ty, line)?;
-                    } else {
-                        let Some(parsed) = spec_of(&spec) else {
-                            return keep(line, format!("`:{spec}` in an f-string, which Zeno does not write the same"));
-                        };
-                        let fits = match (&value.ty, parsed.kind) {
-                            (Ty::Unset, _) => true,
-                            (Ty::Int, Some('d' | 'x' | 'X' | 'b')) => true,
-                            (Ty::Int | Ty::Float, Some('f')) => true,
-                            (Ty::Int, None) => !parsed.precision,
-                            (Ty::Float, None) => {
-                                self.note(Note::Exponent, line);
-                                !parsed.precision
-                            }
-                            (Ty::Str, None) => !parsed.precision && !parsed.zero,
-                            _ => false,
-                        };
-                        if !fits {
-                            return keep(line, format!("`:{spec}` in an f-string on {}", described(&value.ty)));
-                        }
-                    }
-                    out.push('{');
-                    out.push_str(&value.text);
-                    if !spec.is_empty() {
-                        out.push(':');
-                        out.push_str(&spec);
-                    }
-                    out.push('}');
+                    out.push_str(&self.braced(&tree, &spec, line)?);
                 }
             }
         }
         out.push('"');
         Ok(atom(out, Ty::Str))
+    }
+
+    /// A value in the braces of an f-string, with what comes after its
+    /// `:`, as Zeno writes it: `{value:spec}`.
+    fn braced(&mut self, tree: &Expr, spec: &str, line: usize) -> Kept<String> {
+        self.quote = '\'';
+        let value = self.expr(tree);
+        self.quote = '"';
+        let value = value?;
+        if value.text.contains([':', '{', '}', '"', '\\']) {
+            return keep(line, "a value in the braces of an f-string that Zeno cannot write between braces");
+        }
+        if spec.is_empty() {
+            self.shown(&value.ty, line)?;
+        } else {
+            let Some(parsed) = spec_of(&spec) else {
+                return keep(line, format!("`:{spec}` in an f-string, which Zeno does not write the same"));
+            };
+            let fits = match (&value.ty, parsed.kind) {
+                (Ty::Unset, _) => true,
+                (Ty::Int, Some('d' | 'x' | 'X' | 'b')) => true,
+                (Ty::Int | Ty::Float, Some('f')) => true,
+                (Ty::Int, None) => !parsed.precision,
+                (Ty::Float, None) => {
+                    self.note(Note::Exponent, line);
+                    !parsed.precision
+                }
+                (Ty::Str, None) => !parsed.precision && !parsed.zero,
+                _ => false,
+            };
+            if !fits {
+                return keep(line, format!("`:{spec}` in an f-string on {}", described(&value.ty)));
+            }
+        }
+        let mut out = format!("{{{}", value.text);
+        if !spec.is_empty() {
+            out.push(':');
+            out.push_str(spec);
+        }
+        out.push('}');
+        Ok(out)
+    }
+
+    /// `"x=%d, y=%.2f" % (x, y)`: the text written out, and the values,
+    /// as an f-string, where every `%` in the text is one Zeno writes the
+    /// same (155.1).
+    fn percent(&mut self, lit: &StrLit, values: &Expr, line: usize) -> Kept<Val> {
+        if self.quote == '\'' {
+            return keep(line, "`%` that puts values into a text, inside the braces of an f-string");
+        }
+        if lit.prefix.contains(['b', 'f']) {
+            return keep(line, "`%` that puts values into a text that is not plain");
+        }
+        let raw = lit.prefix.contains('r');
+        let items: Vec<&Expr> = match &values.kind {
+            E::Tuple(items) => items.iter().collect(),
+            _ => vec![values],
+        };
+        let chars: Vec<char> = lit.body.chars().collect();
+        let mut out = String::from("f\"");
+        let mut words = String::new();
+        let mut taken = 0;
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] != '%' {
+                words.push(chars[i]);
+                i += 1;
+                continue;
+            }
+            if chars.get(i + 1) == Some(&'%') {
+                words.push('%');
+                i += 2;
+                continue;
+            }
+            // `%[-0][width][.digits]kind`
+            let mut j = i + 1;
+            let mut left = false;
+            let mut zero = false;
+            while let Some(&c) = chars.get(j) {
+                match c {
+                    '-' => left = true,
+                    '0' => zero = true,
+                    _ => break,
+                }
+                j += 1;
+            }
+            let width: String = chars[j..].iter().take_while(|c| c.is_ascii_digit()).collect();
+            j += width.len();
+            let mut digits = None;
+            if chars.get(j) == Some(&'.') {
+                let after: String = chars[j + 1..].iter().take_while(|c| c.is_ascii_digit()).collect();
+                j += 1 + after.len();
+                digits = Some(if after.is_empty() { "0".to_string() } else { after });
+            }
+            let kind = chars.get(j).copied();
+            let spec = match kind {
+                Some('s') if digits.is_none() && !zero => {
+                    if width.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}{width}", if left { '<' } else { '>' })
+                    }
+                }
+                Some('d' | 'i' | 'x' | 'X') if digits.is_none() => {
+                    let kind = if kind == Some('i') { 'd' } else { kind.unwrap() };
+                    let align = if left {
+                        "<"
+                    } else if zero || width.is_empty() {
+                        ""
+                    } else {
+                        ">"
+                    };
+                    let zero = if zero && !left { "0" } else { "" };
+                    format!("{align}{zero}{width}{kind}")
+                }
+                Some('f') => {
+                    let align = if left {
+                        "<"
+                    } else if zero || width.is_empty() {
+                        ""
+                    } else {
+                        ">"
+                    };
+                    let zero = if zero && !left { "0" } else { "" };
+                    format!("{align}{zero}{width}.{}f", digits.as_deref().unwrap_or("6"))
+                }
+                _ => {
+                    let shown: String = chars[i..(j + 1).min(chars.len())].iter().collect();
+                    return keep(line, format!("`{shown}` in a text that `%` puts values into, which Zeno does not write the same"));
+                }
+            };
+            let Some(&item) = items.get(taken) else {
+                return keep(line, "`%` that puts fewer values into a text than it asks for");
+            };
+            taken += 1;
+            out.push_str(&self.percent_words(std::mem::take(&mut words), raw, line)?);
+            // `%d` of a float is refused by the check of `d` in `braced`:
+            // Python cuts the float to a whole number, and Zeno does not.
+            out.push_str(&self.braced(item, &spec, line)?);
+            i = j + 1;
+        }
+        if taken != items.len() {
+            return keep(line, "`%` that puts more values into a text than it asks for");
+        }
+        out.push_str(&self.percent_words(words, raw, line)?);
+        out.push('"');
+        Ok(atom(out, Ty::Str))
+    }
+
+    /// The words of a text that `%` puts values into, as they go between
+    /// the braces of an f-string.
+    fn percent_words(&self, words: String, raw: bool, line: usize) -> Kept<String> {
+        let words = if raw { words } else { unescaped(&words, line)? };
+        let Some(text) = zeno_text(&words, '"') else {
+            return keep(line, "a text with a character that Zeno has no way to write");
+        };
+        Ok(text[1..text.len() - 1].replace('{', "{{").replace('}', "}}"))
     }
 
     /// A value where Python asks only whether it is true: the test of
@@ -763,7 +893,9 @@ impl Writer<'_> {
                     Ty::Str => format!("{} != {empty}", value.at(CMP + 1)),
                     Ty::List(_) | Ty::Dict(..) => format!("len({}) > 0", value.text),
                     Ty::Set(_) => format!("{}.size() > 0", value.at(ATOM)),
-                    Ty::Opt(inner) if matches!(**inner, Ty::Object(_)) => format!("{} is not none", value.at(CMP + 1)),
+                    Ty::Opt(inner) if matches!(**inner, Ty::Object(_)) => {
+                        format!("{} is not none", value.at(CMP + 1))
+                    }
                     Ty::Dyn => return self.unknown(line, "this value, which is used as a condition"),
                     other => {
                         return keep(line, format!("{} is used as a condition, and Zeno has no one question that is what Python asks of it", described(other)));
@@ -1182,7 +1314,9 @@ impl Writer<'_> {
 
     fn is_argv(&self, expr: &Expr) -> bool {
         match &expr.kind {
-            E::Attr(of, name) if name == "argv" => matches!(&of.kind, E::Name(alias) if !self.is_var(alias) && self.env.modules.get(alias) == Some(&Module::Sys)),
+            E::Attr(of, name) if name == "argv" => {
+                matches!(&of.kind, E::Name(alias) if !self.is_var(alias) && self.env.modules.get(alias) == Some(&Module::Sys))
+            }
             E::Name(name) => !self.is_var(name) && matches!(self.env.from_names.get(name), Some((Module::Sys, real)) if real == "argv"),
             _ => false,
         }

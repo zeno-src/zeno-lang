@@ -185,6 +185,7 @@ named `kept`, or `python_part`.
 | `x if c else y` | `if c { x } else { y }`, in place ([`choice.md`](choice.md)); kept when one is a whole number and the other a float |
 | `a and b` as a value, between bools | `a and b` |
 | f-strings, with `:<6`, `:6.2f`, `:x`, `:08b` | f-strings of Zeno, which take the same |
+| `"%s is %5.2f" % (name, x)` of a text written out, since 0.94: `%s`, `%d`, `%i`, `%x`, `%X`, `%f` with `-`, `0`, a width and `.digits`, and `%%` | an f-string: `f"{name} is {x:>5.2f}"` |
 | `xs[-1]` | `xs[len(xs) - 1]` |
 | `xs[1:10]`, `s[-3:]` | `xs.slice(min(1, len(xs)), min(10, len(xs)))`, `s.slice(max(len(s) - 3, 0))`: an end past the end is cut as Python cuts it |
 | `for k, v in d.items():`, `for i, x in enumerate(xs):` | `for k, v in d {`, `for i, x in xs {` |
@@ -233,7 +234,7 @@ it is on. The usual ones:
   function, a generator (`yield`), a decorator other than `@dataclass`,
   `*args`, a class with a base, a method with two underscores at each
   end other than the operators above (`__radd__`, `__iadd__`, `__matmul__`,
-  `__eq__`, `__str__`, ...), a tuple kept as a value, `%` formatting, `print(..., end="")`,
+  `__eq__`, `__str__`, ...), a tuple kept as a value, `%` formatting with `%r`, `%e`, `%(name)s`, `*` or `+`, or of a text worked out, `print(..., end="")`,
   `with` and `open`, `input`.
 - **What Zeno would do otherwise**: `==` between objects that are not
   dataclasses, printing an object that is not a dataclass, a default

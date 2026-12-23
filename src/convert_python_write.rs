@@ -2830,4 +2830,17 @@ mod tests {
         assert!(kept_lines(&done).contains(&9));
         assert!(done.report.kept.iter().any(|piece| piece.why.contains("`grow`, which the loop calls")));
     }
+
+    #[test]
+    fn percent_into_a_text_is_an_f_string() {
+        // Decision 155.
+        let done = converted("n = 7\nx = 2.5\nname = \"a\"\nprint(\"%5d|%-4s|%.2f|%%\" % (n, name, x))\nprint(\"n=%d\" % n)\n");
+        assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
+        assert!(done.zeno.contains(r#"print(f"{n:>5d}|{name:<4}|{x:.2f}|%")"#), "{}", done.zeno);
+        assert!(done.zeno.contains(r#"print(f"n={n:d}")"#), "{}", done.zeno);
+        // `%d` of a float, `%r`, and a count that is not the count of `%`, are kept.
+        for kept in ["x = 2.5\nprint(\"%d\" % x)\n", "print(\"%r\" % 1)\n", "print(\"%d %d\" % (1,))\n"] {
+            assert!(!kept_lines(&converted(kept)).is_empty(), "{kept}");
+        }
+    }
 }
