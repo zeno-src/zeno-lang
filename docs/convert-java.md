@@ -303,6 +303,8 @@ text written out, or that names its values by number, is kept.
 | `list.add(x)`, `get(i)`, `set(i, x)`, `size()`, `remove(i)`, `contains(x)` | `xs.append(x)`, `xs[i]`, `xs[i] = x`, `len(xs)`, `xs.pop(i)`, `x in xs` |
 | `map.put(k, v)`, `get(k)`, `getOrDefault(k, d)`, `containsKey(k)`, `size()` | `m[k] = v`, `m[k]`, `m.get(k, d)`, `k in m`, `len(m)` |
 | `for (String k : map.keySet())` of a `LinkedHashMap` | `for k in m.keys()` |
+| `for (Map.Entry<K, V> e : map.entrySet())` of a `LinkedHashMap`, with `e.getKey()` and `e.getValue()`, since 0.89 | `for e_key, e_value in m`, with `e_key` and `e_value` |
+| `for (int v : map.values())` of a `LinkedHashMap`, since 0.89 | `for v in m.values()` |
 | `new HashSet<>()`, `new HashSet<>(list)`, `set.add(x)`, `remove(x)`, `contains(x)`, `size()`, `isEmpty()`, `clear()` (since 0.86) | `sets.empty()`, `sets.of(xs)`, `s.add(x)`, `s.remove(x)`, `s.has(x)`, `s.size()`, `s.size() == 0`, `s.clear()` |
 | `for (String x : set)` of a `LinkedHashSet` | `for x in s.items()` |
 

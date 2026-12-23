@@ -1060,4 +1060,16 @@ mod tests {
         let done = converted("import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n        Set<Integer> s = new HashSet<>();\n        s.add(5);\n        for (int x : s) {\n            System.out.println(x);\n        }\n    }\n}\n");
         assert_eq!(kept_lines(&done), vec![3]);
     }
+
+    #[test]
+    fn a_map_gone_through_by_its_entries_is_a_for_with_two_names() {
+        // Decision 150: `entrySet()` and `values()` of a `LinkedHashMap`.
+        let done = converted("import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n        Map<String, Integer> m = new LinkedHashMap<>();\n        m.put(\"a\", 1);\n        for (Map.Entry<String, Integer> e : m.entrySet()) {\n            System.out.println(e.getKey() + e.getValue());\n        }\n        for (int v : m.values()) {\n            System.out.println(v);\n        }\n    }\n}\n");
+        assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
+        assert!(done.zeno.contains("for e_key, e_value in m {"), "{}", done.zeno);
+        assert!(done.zeno.contains("for v in m.values() {"), "{}", done.zeno);
+        // A `HashMap`'s entries are kept: their order is the hashes'.
+        let done = converted("import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n        Map<String, Integer> m = new HashMap<>();\n        m.put(\"a\", 1);\n        for (Map.Entry<String, Integer> e : m.entrySet()) {\n            System.out.println(e.getKey());\n        }\n    }\n}\n");
+        assert_eq!(kept_lines(&done), vec![3]);
+    }
 }

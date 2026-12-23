@@ -491,6 +491,9 @@ pub enum JTy {
     /// `Set`, `HashSet`, `LinkedHashSet`, `TreeSet`, written with the module
     /// `sets` (145.1); the kind says the order, as a map's does.
     Set(Box<JTy>, MapKind),
+    /// `Map.Entry<K, V>`, which the converter takes only as the variable
+    /// of a loop over `entrySet()` (150.1).
+    Entry(Box<JTy>, Box<JTy>),
     /// `StringBuilder`, which is a text that is changed in place.
     Builder,
     /// A class of the file.
@@ -528,6 +531,7 @@ impl JTy {
                 };
                 format!("{word}<{}>", item.boxed_name())
             }
+            JTy::Entry(key, value) => format!("Map.Entry<{}, {}>", key.boxed_name(), value.boxed_name()),
             JTy::Builder => "StringBuilder".into(),
             JTy::Class(name) => name.clone(),
         }
@@ -956,6 +960,7 @@ impl<'a> Parser<'a> {
             ("TreeMap", [key, value]) => (JTy::Map(Box::new(key.clone()), Box::new(value.clone()), MapKind::Tree), false),
             ("HashMap" | "Map" | "LinkedHashMap" | "TreeMap", []) => (JTy::Map(Box::new(JTy::Void), Box::new(JTy::Void), map_kind(&short)), false),
             ("HashSet" | "Set" | "LinkedHashSet" | "TreeSet", [item]) => (JTy::Set(Box::new(item.clone()), map_kind(&short)), false),
+            ("Entry", [key, value]) if name == "Map.Entry" || name == "Entry" => (JTy::Entry(Box::new(key.clone()), Box::new(value.clone())), false),
             ("HashSet" | "Set" | "LinkedHashSet" | "TreeSet", []) => (JTy::Set(Box::new(JTy::Void), map_kind(&short)), false),
             ("Object", _) => return keep(line, "a value of type `Object`, which may be anything"),
             (_, []) if short.starts_with(|c: char| c.is_ascii_uppercase()) && !is_library_type(&short) => (JTy::Class(short.clone()), false),

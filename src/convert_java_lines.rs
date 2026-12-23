@@ -342,6 +342,7 @@ pub fn zeno_type(world: &World, ty: &JTy, line: usize) -> Kept<String> {
             }
             world.zeno_name(name)
         }
+        JTy::Entry(..) => return keep(line, "a `Map.Entry` other than the variable of a loop over `entrySet()`, whose key and value are read"),
         JTy::Byte | JTy::Short => return keep(line, format!("a `{}`, a smaller whole number, which this converter keeps as Java", ty.java_name())),
         JTy::Float => return keep(line, "a `float`, a number of 32 bits, which Zeno shows otherwise"),
         JTy::Void => return keep(line, "a value whose type the converter does not know"),
@@ -438,6 +439,9 @@ pub struct W<'a> {
     /// that are declared more than once.
     assigned: HashSet<String>,
     taken: HashSet<String>,
+    /// The name of the value of each `Map.Entry` gone through, by the name
+    /// of its key (150.1).
+    entry_values: HashMap<String, String>,
     /// Lines to write before the statement being written: the values
     /// of `? :` worked out in front.
     pre: Vec<String>,
@@ -465,6 +469,7 @@ impl<'a> W<'a> {
             breakables: Vec::new(),
             assigned: HashSet::new(),
             taken: HashSet::new(),
+            entry_values: HashMap::new(),
             pre: Vec::new(),
             hoist: false,
             comments,
@@ -1623,6 +1628,14 @@ impl<'a> W<'a> {
                 }
                 _ => keep(line, format!("the method `{name}` of a `Map`, used as a value")),
             },
+            JTy::Entry(key, value) => match (name, args.len()) {
+                ("getKey", 0) => Ok(Val::new(t.code.clone(), ATOM, *key)),
+                ("getValue", 0) => match self.entry_values.get(&t.code) {
+                    Some(v) => Ok(Val { boxed: true, ..Val::new(v.clone(), ATOM, *value) }),
+                    None => keep(line, "`getValue` of a `Map.Entry` that is not gone through by a loop"),
+                },
+                _ => keep(line, format!("the method `{name}` of a `Map.Entry`")),
+            },
             JTy::Set(item, _) => match (name, args.len()) {
                 ("size", 0) => Ok(Val { nonneg: true, bits: 31, ..Val::new(format!("{base}.size()"), ATOM, JTy::Int) }),
                 ("isEmpty", 0) => Ok(Val::new(format!("{base}.size() == 0"), CMP, JTy::Bool)),
@@ -2672,6 +2685,45 @@ impl<'a> W<'a> {
     }
 
     fn for_each(&mut self, ty: &JTy, name: &str, values: &Expr, body: &Stmt, line: usize) -> Kept<()> {
+        // `for (Map.Entry<K, V> e : m.entrySet())` of a `LinkedHashMap`:
+        // Zeno's `for` with two names, the key and the value (150.1).
+        if let E::Call(Some(map), method, args) = &values.kind {
+            if method == "entrySet" && args.is_empty() {
+                let v = self.expr(map)?;
+                let (key, value) = match v.ty {
+                    JTy::Map(key, value, MapKind::Linked) => (*key, *value),
+                    JTy::Map(..) => return keep(line, "a `HashMap` or a `TreeMap` gone through, whose order Zeno's dict does not keep"),
+                    _ => return keep(line, "`entrySet` of a value that is not a map"),
+                };
+                let entry = JTy::Entry(Box::new(key.clone()), Box::new(value.clone()));
+                if *ty != JTy::Void && *ty != entry {
+                    return keep(line, "a `for` whose variable is of another type than the entries");
+                }
+                if assigns(body, name) {
+                    return keep(line, format!("the body gives `{name}` a new value"));
+                }
+                if v.code.contains('(') || v.code.contains('[') {
+                    return keep(line, "`entrySet` of a map that is worked out");
+                }
+                zeno_type(self.world, &key, line)?;
+                zeno_type(self.world, &value, line)?;
+                let base = self.world.zeno_name(name);
+                let key_name = self.fresh(&format!("{base}_key"));
+                let value_name = self.fresh(&format!("{base}_value"));
+                self.flush_pre();
+                self.line(format!("for {key_name}, {value_name} in {} {{", v.code));
+                self.push_scope();
+                self.declare(name, Local { zeno: key_name.clone(), ty: entry, boxed: false });
+                self.entry_values.insert(key_name.clone(), value_name);
+                self.breakables.push(Breakable::Loop(true));
+                let done = self.body(body);
+                self.breakables.pop();
+                self.pop_scope();
+                done?;
+                self.line("}");
+                return Ok(());
+            }
+        }
         // `for (char c : s.toCharArray())`.
         let (code, item) = match &values.kind {
             E::Call(Some(text), method, args) if method == "toCharArray" && args.is_empty() => {
@@ -2687,6 +2739,15 @@ impl<'a> W<'a> {
                     JTy::Map(key, _, MapKind::Linked) => (v.code, *key),
                     JTy::Map(..) => return keep(line, "a `HashMap` or a `TreeMap` gone through, whose order Zeno's dict does not keep"),
                     _ => return keep(line, "`keySet` of a value that is not a map"),
+                }
+            }
+            // `for (int v : m.values())` of a `LinkedHashMap` (150.2).
+            E::Call(Some(map), method, args) if method == "values" && args.is_empty() => {
+                let v = self.expr(map)?;
+                match &v.ty {
+                    JTy::Map(_, ref value, MapKind::Linked) => (format!("{}.values()", paren(&v, ATOM)), (**value).clone()),
+                    JTy::Map(..) => return keep(line, "a `HashMap` or a `TreeMap` gone through, whose order Zeno's dict does not keep"),
+                    _ => return keep(line, "`values` of a value that is not a map"),
                 }
             }
             _ => {

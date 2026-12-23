@@ -32702,3 +32702,38 @@ what `node` prints; a converter test holds the lines written and a
 `Map` with boolean keys kept with its reason; every program of
 `tools/convert`, 67 of 67, converts and prints the same.
 `tools/same.py` against 0.87.0: nothing differs.
+
+## 150. Java's `entrySet()` and `values()`
+
+0.88 wrote JavaScript's `[k, v]` loops with Zeno's `for` with two names
+(149). Java's way of going through a map, a loop over `entrySet()` with
+a `Map.Entry`, was kept: the converter did not read the type. It and
+`values()` are now written.
+
+### 150.1 An entry, as two names
+
+`Map.Entry<K, V>` is a type the converter takes only as the variable of
+a `for` over a map's `entrySet()`. `for (Map.Entry<String, Integer> e :
+stock.entrySet())`, or `for (var e : ...)`, is `for e_key, e_value in
+stock`, the two names made from the variable's and kept clear of the
+file's own names; `e.getKey()` and `e.getValue()` are read as them. An
+entry used any other way (given to a method, kept in a list, `setValue`)
+is kept as Java, with that reason: Zeno has no value for one entry.
+
+### 150.2 `values()`
+
+`for (int v : m.values())` is `for v in m.values()`.
+
+Both go in the order the keys were put in, which is the order of a
+`LinkedHashMap` and of Zeno's dict, so both are written only for one; a
+`HashMap`'s or a `TreeMap`'s are kept, as their `keySet()` is (65).
+
+### 150.3 How it was tried
+
+`tools/convert/Entries.java` (a `LinkedHashMap` gone through by its
+entries with `Map.Entry` and with `var`, a test on the value, an entry's
+key and value put in a second map, and a sum of `values()` in a method)
+converts with nothing kept and prints what `java` prints; a converter
+test holds the lines written and a `HashMap`'s entries kept; every
+program of `tools/convert`, 68 of 68, converts and prints the same.
+`tools/same.py` against 0.88.0: nothing differs.
