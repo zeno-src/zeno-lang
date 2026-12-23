@@ -1786,6 +1786,54 @@ impl<'a> W<'a> {
         done
     }
 
+    /// `try { } catch (NumberFormatException e) { }` as Zeno's `try` and
+    /// `except`, each kind of Java's as the kind of error of Zeno raised
+    /// where Java throws it (153.1).
+    fn try_statement(&mut self, body: &[Stmt], catches: &[Catch], line: usize) -> Kept<()> {
+        let mut excepts: Vec<(Option<&'static str>, &Catch)> = Vec::new();
+        for catch in catches {
+            if mentions_name(&catch.body, &catch.name) {
+                return keep(catch.line, format!("`{}`, the exception caught, used in its `catch`: Java and Zeno describe an error otherwise", catch.name));
+            }
+            for kind in &catch.kinds {
+                let zeno = match kind.as_str() {
+                    "NumberFormatException" => Some("ValueError"),
+                    "ArithmeticException" => Some("ZeroDivisionError"),
+                    "IndexOutOfBoundsException" | "ArrayIndexOutOfBoundsException" | "StringIndexOutOfBoundsException" => Some("IndexError"),
+                    "Exception" | "RuntimeException" | "Throwable" => None,
+                    other => return keep(catch.line, format!("a `catch` of `{other}`, which has no kind of error of Zeno raised where Java throws it")),
+                };
+                if excepts.iter().any(|(had, _)| *had == zeno) {
+                    continue;
+                }
+                excepts.push((zeno, catch));
+            }
+        }
+        self.flush_pre();
+        self.line("try {");
+        self.depth += 1;
+        self.push_scope();
+        let done = self.statements(body);
+        self.pop_scope();
+        self.depth -= 1;
+        done?;
+        for (zeno, catch) in excepts {
+            match zeno {
+                Some(kind) => self.line(format!("}} except {kind} {{")),
+                None => self.line("} except {"),
+            }
+            self.depth += 1;
+            self.push_scope();
+            let done = self.statements(&catch.body);
+            self.pop_scope();
+            self.depth -= 1;
+            done?;
+        }
+        let _ = line;
+        self.line("}");
+        Ok(())
+    }
+
     pub fn statement(&mut self, stmt: &Stmt) -> Kept<()> {
         let line = stmt.line;
         self.comments_before(line);
@@ -1871,6 +1919,7 @@ impl<'a> W<'a> {
                 None => return keep(line, "a `continue` outside a loop"),
             },
             S::Return(value) => self.return_statement(value.as_ref(), line)?,
+            S::Try(body, catches) => self.try_statement(body, catches, line)?,
             S::Block(body) => {
                 // A block inside a block is a scope of Java, but not of the
                 // Zeno, which has no block of its own.
@@ -3235,6 +3284,11 @@ pub fn each_expr(stmt: &Stmt, found: &mut dyn FnMut(&Expr)) {
                 each_expr(stmt, found);
             }
         }
+        S::Try(body, catches) => {
+            for stmt in body.iter().chain(catches.iter().flat_map(|catch| catch.body.iter())) {
+                each_expr(stmt, found);
+            }
+        }
         S::Return(None) | S::Break | S::Continue | S::Empty => {}
     }
 }
@@ -3327,6 +3381,11 @@ pub fn assigned_names(body: &[Stmt]) -> HashSet<String> {
                     decls(stmt, declared, names);
                 }
             }
+            S::Try(body, catches) => {
+                for stmt in body.iter().chain(catches.iter().flat_map(|catch| catch.body.iter())) {
+                    decls(stmt, declared, names);
+                }
+            }
             _ => {}
         }
     }
@@ -3383,6 +3442,7 @@ fn continues(stmt: &Stmt) -> bool {
         S::Continue => true,
         S::If(_, then, other) => continues(then) || other.as_deref().is_some_and(continues),
         S::Block(body) => body.iter().any(continues),
+        S::Try(body, catches) => body.iter().chain(catches.iter().flat_map(|catch| catch.body.iter())).any(continues),
         S::Switch(_, groups, _) => groups.iter().any(|group| group.body.iter().any(continues)),
         _ => false,
     }

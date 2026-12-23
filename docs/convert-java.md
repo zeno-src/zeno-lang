@@ -248,6 +248,8 @@ Zeno calls its `main` (below).
 | An `interface` of the file with methods and nothing else, since 0.90 | An `interface` of Zeno |
 | `class C implements Shape` of an interface of the file, since 0.90 | `class C is Shape` |
 | `Shape s = c ? new Circle(r) : new Square(n)`, where both implement `Shape`, since 0.91 | `let s: Shape = if c { Circle(...) } else { Square(...) }` |
+| `try { } catch (NumberFormatException e) { }`, since 0.92 | `try { } except ValueError { }` |
+| `catch` of `ArithmeticException`, of `IndexOutOfBoundsException` and its kinds, of `Exception`, `RuntimeException` or `Throwable` | `except ZeroDivisionError`, `except IndexError`, `except` with no kind |
 | `Integer`, `Double` and the other boxes | What they box |
 | `byte`, `short`, `float` | Kept: Zeno has no number of their size |
 
@@ -354,13 +356,14 @@ one block, `let java_part = inline java { ... }` (or `kept` or
 
 Things the converter keeps, most often:
 
-- `try`, `catch`, `throw`, a lambda, a reference to a method (`::`),
-  a stream, `instanceof`, a generic method, `null`.
+- `throw`, `finally`, a `try` with resources, a `catch` of a kind of
+  its own or that uses the exception caught, a lambda, a reference to a
+  method (`::`), a stream, `instanceof`, a generic method, `null`.
 - A `char` that starts as zero (a field or a variable with no value,
   or `'\0'`): a text of Zeno cannot hold a zero byte
   (`tools/convert/Letters.java`).
-- `interface`, `enum`, `record`, a class that extends another or
-  implements an interface other than `Comparable` of itself, a class
+- `enum`, `record`, an interface with more than methods, a class that
+  extends another or implements an interface of Java's library, a class
   declared inside a method.
 - A `HashMap` or `TreeMap` gone through, an object or an array printed
   as it is (Java prints its place in memory), `==` of two objects.

@@ -964,7 +964,7 @@ mod tests {
     #[test]
     fn what_cannot_be_read_is_kept_and_called() {
         let done = converted(
-            "public class Main {\n    static int parse(String s) {\n        try {\n            return Integer.parseInt(s);\n        } catch (NumberFormatException e) {\n            return -1;\n        }\n    }\n    public static void main(String[] args) {\n        System.out.println(parse(\"12\") + 1);\n    }\n}\n",
+            "public class Main {\n    static int parse(String s) {\n        try {\n            return Integer.parseInt(s);\n        } catch (NumberFormatException e) {\n            return -1;\n        } finally {\n            System.out.println(s);\n        }\n    }\n    public static void main(String[] args) {\n        System.out.println(parse(\"12\") + 1);\n    }\n}\n",
         );
         assert_eq!(kept_lines(&done), vec![2]);
         assert!(done.zeno.contains("let java_part = inline java {"), "{}", done.zeno);
@@ -1093,5 +1093,16 @@ mod tests {
         let done = converted("public class Main {\n    static double area(boolean round) {\n        Shape s = round ? new Ci(1.0) : new Sq(2.0);\n        return s.area();\n    }\n    public static void main(String[] args) {\n        System.out.println(area(true) + area(false));\n    }\n}\ninterface Shape {\n    double area();\n}\nclass Ci implements Shape {\n    double r;\n    Ci(double r) { this.r = r; }\n    public double area() { return 3.0 * r * r; }\n}\nclass Sq implements Shape {\n    double side;\n    Sq(double side) { this.side = side; }\n    public double area() { return side * side; }\n}\n");
         assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
         assert!(done.zeno.contains("let s: Shape = if round { Ci(r=1.0) } else { Sq(side=2.0) }"), "{}", done.zeno);
+    }
+
+    #[test]
+    fn a_try_of_java_is_a_try_of_zeno() {
+        // Decision 153: each kind as Zeno's, `|` as one `except` each.
+        let done = converted("public class Main {\n    static long parse(String t) {\n        try {\n            return Long.parseLong(t);\n        } catch (NumberFormatException | ArithmeticException e) {\n            return 0;\n        }\n    }\n    public static void main(String[] args) {\n        System.out.println(parse(\"x\"));\n    }\n}\n");
+        assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
+        assert!(done.zeno.contains("    try {\n        return int(t)\n    } except ValueError {\n        return 0\n    } except ZeroDivisionError {\n        return 0\n    }\n"), "{}", done.zeno);
+        // A `catch` that uses the exception caught is kept.
+        let done = converted("public class Main {\n    static long parse(String t) {\n        try {\n            return Long.parseLong(t);\n        } catch (NumberFormatException e) {\n            System.out.println(e.getMessage());\n            return 0;\n        }\n    }\n    public static void main(String[] args) {\n        System.out.println(parse(\"x\"));\n    }\n}\n");
+        assert!(!kept_lines(&done).is_empty(), "{}", done.zeno);
     }
 }

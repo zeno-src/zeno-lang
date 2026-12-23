@@ -2,12 +2,13 @@
 import java.util.ArrayList;
 import java.util.List;
 
-// A ledger whose reading of numbers is kept as Java, with what it
+// A ledger whose stream of entries is kept as Java, with what it
 // needs, and whose sums are Zeno.
 public class Ledger {
     static List<Long> entries = new ArrayList<>();
 
-    // Java's `try` stays Java; Zeno calls it with a text and gets a number.
+    // Kept with `entries`, which the stream below keeps; its `try` alone
+    // is written as Zeno since 0.92.
     static long parse(String text) {
         try {
             return Long.parseLong(text.trim());

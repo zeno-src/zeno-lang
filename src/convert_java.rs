@@ -637,7 +637,18 @@ pub enum S {
     Continue,
     Return(Option<Expr>),
     Block(Vec<Stmt>),
+    /// `try { } catch (A | B e) { }`: the body, and for each `catch` the
+    /// kinds it names, its variable and its body (153.1).
+    Try(Vec<Stmt>, Vec<Catch>),
     Empty,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catch {
+    pub kinds: Vec<String>,
+    pub name: String,
+    pub body: Vec<Stmt>,
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1349,6 +1360,42 @@ impl<'a> Parser<'a> {
                     self.expect(";")?;
                     S::Continue
                 }
+                "try" => {
+                    self.at += 1;
+                    if self.is("(") {
+                        return keep(line, "a `try` with resources, which this converter keeps as Java");
+                    }
+                    let body = self.block()?;
+                    let mut catches = Vec::new();
+                    while self.is_word("catch") {
+                        let catch_line = self.line();
+                        self.at += 1;
+                        self.expect("(")?;
+                        let _ = self.modifiers()?;
+                        let mut kinds = Vec::new();
+                        loop {
+                            let mut kind = self.name()?;
+                            while self.eat(".") {
+                                kind = self.name()?;
+                            }
+                            kinds.push(kind);
+                            if !self.eat("|") {
+                                break;
+                            }
+                        }
+                        let name = self.name()?;
+                        self.expect(")")?;
+                        let body = self.block()?;
+                        catches.push(Catch { kinds, name, body, line: catch_line });
+                    }
+                    if self.is_word("finally") {
+                        return keep(self.line(), "`finally`, which this converter keeps as Java");
+                    }
+                    if catches.is_empty() {
+                        return keep(line, "a `try` with no `catch`");
+                    }
+                    S::Try(body, catches)
+                }
                 "return" => {
                     self.at += 1;
                     let value = if self.is(";") { None } else { Some(self.expression()?) };
@@ -2031,9 +2078,9 @@ mod tests {
 
     #[test]
     fn what_is_not_read_says_why() {
-        let toks = tokens("static void f() { try { g(); } catch (Exception e) { } }");
+        let toks = tokens("static void f() { try { g(); } catch (Exception e) { } finally { } }");
         let found = Parser::new(&toks).member();
-        assert!(found.unwrap_err().why.contains("`try`"));
+        assert!(found.unwrap_err().why.contains("`finally`"));
         let toks = tokens("static Runnable r = () -> {};");
         assert!(Parser::new(&toks).member().is_err());
     }

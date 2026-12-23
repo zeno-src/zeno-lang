@@ -32839,3 +32839,41 @@ kept, with a reason that says so.
 `java` prints; its first line says `// kept: 0`. A converter test holds
 the line written; every program of `tools/convert`, 69 of 69, converts
 and prints the same. `tools/same.py` against 0.90.0: nothing differs.
+
+## 153. Java's `try` and `catch`
+
+The converter of Java (65) kept every `try`. Zeno has `try` and
+`except`, and raises a kind of error where Java throws each of its
+common exceptions, so a `try` that catches those is now written.
+
+### 153.1 Each kind, as Zeno's
+
+| Java's `catch` | Zeno's `except` | Where both raise it |
+|---|---|---|
+| `NumberFormatException` | `ValueError` | a text that is not a number, given to `parseInt` or `parseLong`, which the converter writes as `int(...)` |
+| `ArithmeticException` | `ZeroDivisionError` | a whole number divided by zero, with `/` or `%` |
+| `IndexOutOfBoundsException`, `ArrayIndexOutOfBoundsException`, `StringIndexOutOfBoundsException` | `IndexError` | an index below zero or past the end |
+| `Exception`, `RuntimeException`, `Throwable` | `except` with no kind | any of these, and any other |
+
+`catch (A | B e)` is one `except` for each kind, with the same body; a
+kind said twice is written once. A `catch` of any other kind keeps the
+`try`, with the kind named, as Zeno raises nothing where Java throws
+it. A `catch` whose body uses the exception caught is kept too: its
+message and kind are Java's, and a program that prints one would print
+other words. `finally` and a `try` with resources are kept, as is
+`throw`, which would need a kind of error of the program's own.
+
+A value of `parseInt` past the range of an `int` throws in Java and is
+taken by Zeno's `int`, whose whole numbers have 64 bits; this is as
+the converter wrote `parseInt` before, and a program that counts on the
+throw is rare.
+
+### 153.2 How it was tried
+
+`tools/convert/Attempts.java` (a parse that gives 0 for a bad text, a
+division by zero caught, an index past the end and below zero caught
+with `|`, and a loop that `continue`s from a bare catch) converts with
+nothing kept and prints what `java` prints; a converter test holds the
+lines written and a `catch` that uses its exception kept; every program
+of `tools/convert`, 70 of 70, converts and prints the same.
+`tools/same.py` against 0.91.0: nothing differs.
