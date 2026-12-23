@@ -1,0 +1,9 @@
+name = "zeno-core"
+defaultTargets = ["ZenoCore", "zcore"]
+
+[[lean_lib]]
+name = "ZenoCore"
+
+[[lean_exe]]
+name = "zcore"
+root = "Main"
