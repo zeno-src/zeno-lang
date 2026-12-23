@@ -435,3 +435,19 @@ fn check_with_a_board_says_what_the_build_would() {
     let (ok, said) = zeno(&dir, &["run", "--board", &plain, "files.zeno"]);
     assert!(!ok && said.contains("it is an option of `zeno check`, `zeno build` and `zeno test --build`"), "{said}");
 }
+
+/// `tools/install.sh` installs the version Cargo.toml says, as
+/// `tools/release-check.sh` holds before a release and the `trial` and
+/// `installer` workflows run it (decision 151.4): a part that bumps the
+/// version and not the script fails them.
+#[test]
+fn install_sh_installs_the_version_of_cargo_toml() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml can be read");
+    let version = cargo.lines().find_map(|line| line.strip_prefix("version = \"")).and_then(|rest| rest.strip_suffix('"')).expect("Cargo.toml says a version");
+    let script = fs::read_to_string(root.join("tools/install.sh")).expect("tools/install.sh can be read");
+    let installs = script.lines().find_map(|line| line.strip_prefix("version=")).expect("tools/install.sh says a version");
+    assert_eq!(installs, version, "tools/install.sh installs {installs}, and Cargo.toml says {version}");
+    let (ran, said) = zeno(root, &["--version"]);
+    assert!(ran && said.trim() == format!("zeno {version}"), "{said}");
+}
