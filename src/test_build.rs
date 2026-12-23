@@ -944,6 +944,8 @@ test "a list of lists written out" {
                                      assert xs.pop() == 2147483647 and xs == [-2147483648]\n}\n".to_string(),
                 "ZENO_SMALL_F32" => "test \"at four bytes\" {\n    var xs: list[f32] = [1.5, -0.25]\n    xs.append(f32(2.0))\n    \
                                      assert xs == [1.5, -0.25, 2.0] and str(xs) == \"[1.5, -0.25, 2.0]\"\n}\n".to_string(),
+                "ZENO_SMALL_BOOL" => "test \"at one byte\" {\n    var xs: list[bool] = [true, false]\n    xs.append(true)\n    \
+                                      assert xs == [true, false, true] and str(xs) == \"[true, false, true]\" and not xs[1]\n}\n".to_string(),
                 "ZENO_INT_READ" => "test \"read\" {\n    assert int.read(\" 42 \") == 42 and int.read(\"4x\") is none\n    \
                                     assert int.read(\"ff\", base = 16) == 255 and int.read(\"2\", base = 2) is none\n}\n".to_string(),
                 "ZENO_FLOAT_BITS" => "test \"bits\" {\n    assert f32.bits(f32(1.0)) == 0x3f800000 and f32.from_bits(0x40200000) == 2.5\n    \

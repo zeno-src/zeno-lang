@@ -169,6 +169,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_SMALL_U32", "zeno_small_new_u32"),
     ("ZENO_SMALL_I32", "zeno_small_new_i32"),
     ("ZENO_SMALL_F32", "zeno_small_new_f32"),
+    ("ZENO_SMALL_BOOL", "zeno_small_new_bool"),
 ];
 
 /// The pieces of the functions of lists of sized numbers (decision 113)
@@ -457,6 +458,9 @@ pub const SMALL_TYPES: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
     ("u32", "uint32_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
     ("i32", "int32_t", "int64_t", "int64_t", "((zeno_slot){.i = (x)})", "(s).i", "int64_t"),
     ("f32", "float", "double", "double", "((zeno_slot){.f = (double)(x)})", "((float)(s).f)", "float"),
+    // A bool is passed and read as an int64_t 0 or 1, as the others are,
+    // and kept in a byte (137.1).
+    ("bool", "bool", "int64_t", "int64_t", "((zeno_slot){.b = (x) != 0})", "((int64_t)(s).b)", "int64_t"),
 ];
 
 /// runtime.c with the functions between `The functions of each type begin`
@@ -3710,6 +3714,11 @@ impl Emitter<'_> {
                 let bits = items.iter().any(|x| !x.is_finite());
                 items.iter().map(|x| if bits { format!("{{.i = {:#010x}u}}", x.to_bits()) } else { format!("{x:?}f") }).collect()
             }
+            // A bool in a byte (137.1).
+            Kind::Small(Small::Bool) => numbers.iter().map(|n| match n {
+                Known::Bool(b) => Some(b.to_string()),
+                _ => None,
+            }).collect::<Option<_>>()?,
             Kind::Small(small) => {
                 let (least, most) = small.bounds().expect("a whole number");
                 numbers.iter().map(|n| match n {
@@ -7488,8 +7497,9 @@ impl Emitter<'_> {
             // that it fits.
             (Kind::Int, Kind::Byte) => val.code.clone(),
             // And into a list of another sized number, or of `f32`s.
-            (Kind::Int, Kind::Small(small)) if *small != Small::F32 => val.code.clone(),
+            (Kind::Int, Kind::Small(small)) if !matches!(small, Small::F32 | Small::Bool) => val.code.clone(),
             (Kind::F32 | Kind::Float, Kind::Small(Small::F32)) => val.code.clone(),
+            (Kind::Bool, Kind::Small(Small::Bool)) => val.code.clone(),
             // A list of bytes is a list of `u8` that the checker knows
             // about. One made where it did not say so is a mistake here.
             (Kind::List(from), Kind::List(item)) if (**from == Kind::Byte) != (**item == Kind::Byte) => {
@@ -10723,7 +10733,7 @@ impl Emitter<'_> {
             (Kind::Int, Kind::List(items)) if **items == Kind::Byte => {
                 format!("zeno_bytes_contains({}, {})", right.code, left.code)
             }
-            (Kind::Int | Kind::F32 | Kind::Float, Kind::List(items))
+            (Kind::Int | Kind::F32 | Kind::Float | Kind::Bool, Kind::List(items))
                 if matches!(&**items, Kind::Small(small) if small.read() == left.kind || (small.read() == Kind::F32 && left.kind == Kind::Float)) =>
             {
                 format!("{}({}, {})", list_fn(items, "contains"), right.code, left.code)
@@ -13957,6 +13967,17 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
         let source = include_str!("../tools/targets/edge-generic-class-operators.zeno");
         same_as_interpreter("generic_class_operators", source);
         no_collector_as_interpreter("generic_class_operators", source);
+    }
+
+    #[test]
+    fn a_list_of_bools_at_one_byte_an_item_is_the_same_in_every_build() {
+        // Decision 137: a `list[bool]`, a fixed one and a `table[bool]`
+        // keep each item in a byte, as C's `bool`.
+        let source = include_str!("../tools/targets/edge-list-bool.zeno");
+        same_as_interpreter("list_bool", source);
+        no_collector_as_interpreter("list_bool", source);
+        let c = compile(source).expect("compiles");
+        assert!(c.contains("zeno_small_of_bool(") && c.contains("static const bool zeno_data_"), "one byte an item");
     }
 
     #[test]

@@ -5656,6 +5656,14 @@ static zeno_slot zeno_small_slot(const zeno_list *list, int64_t i, int code) {
         return (zeno_slot){.i = ((const int32_t *)list->items)[i]};
     case 8:
         return (zeno_slot){.f = ((const float *)list->items)[i]};
+#ifdef ZENO_SMALL_BOOL
+    case 9: {
+        /* The whole slot set, so that two slots compare as numbers too. */
+        zeno_slot slot = {.i = 0};
+        slot.b = ((const bool *)list->items)[i];
+        return slot;
+    }
+#endif /* ZENO_SMALL_BOOL */
     default:
         return list->items[i];
     }
@@ -5678,6 +5686,14 @@ static zeno_list *zeno_small_join(zeno_list *a, int a_code, zeno_list *b, int b_
 static bool zeno_small_same(zeno_list *a, int a_code, zeno_list *b, int b_code) {
     if (a == NULL || b == NULL || a->len != b->len) return false;
     bool floats = a_code == 1 || a_code == 8 || b_code == 1 || b_code == 8;
+#ifdef ZENO_SMALL_BOOL
+    if (a_code == 9 || b_code == 9) {
+        for (int64_t i = 0; i < a->len; i++) {
+            if (zeno_small_slot(a, i, a_code).b != zeno_small_slot(b, i, b_code).b) return false;
+        }
+        return true;
+    }
+#endif /* ZENO_SMALL_BOOL */
     for (int64_t i = 0; i < a->len; i++) {
         zeno_slot x = zeno_small_slot(a, i, a_code);
         zeno_slot y = zeno_small_slot(b, i, b_code);
@@ -9511,6 +9527,11 @@ static int64_t zeno_json_put_small(char *out, zeno_list *list, int code) {
         case 7:
             n += zeno_json_put_int(at, ((int32_t *)list->items)[i]);
             break;
+#ifdef ZENO_SMALL_BOOL
+        case 9:
+            n += zeno_json_put_bool(at, ((bool *)list->items)[i]);
+            break;
+#endif /* ZENO_SMALL_BOOL */
         default:
             n += zeno_json_put_f32(at, ((float *)list->items)[i]);
             break;

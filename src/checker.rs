@@ -957,10 +957,12 @@ pub enum Small {
     U32,
     I32,
     F32,
+    /// A `bool` at one byte an item, since 0.76 (137.1).
+    Bool,
 }
 
 impl Small {
-    pub const ALL: [Small; 6] = [Small::I8, Small::U16, Small::I16, Small::U32, Small::I32, Small::F32];
+    pub const ALL: [Small; 7] = [Small::I8, Small::U16, Small::I16, Small::U32, Small::I32, Small::F32, Small::Bool];
 
     /// As a program writes it, and as the runtime's functions for it are
     /// named: `zeno_small_at_i16`.
@@ -972,6 +974,7 @@ impl Small {
             Small::U32 => "u32",
             Small::I32 => "i32",
             Small::F32 => "f32",
+            Small::Bool => "bool",
         }
     }
 
@@ -984,6 +987,7 @@ impl Small {
             Small::U32 => "uint32_t",
             Small::I32 => "int32_t",
             Small::F32 => "float",
+            Small::Bool => "bool",
         }
     }
 
@@ -1000,6 +1004,7 @@ impl Small {
             Small::U32 => 6,
             Small::I32 => 7,
             Small::F32 => 8,
+            Small::Bool => 9,
         }
     }
 
@@ -1012,14 +1017,15 @@ impl Small {
             Small::I16 => Some((i16::MIN.into(), i16::MAX.into())),
             Small::U32 => Some((0, u32::MAX.into())),
             Small::I32 => Some((i32::MIN.into(), i32::MAX.into())),
-            Small::F32 => None,
+            Small::F32 | Small::Bool => None,
         }
     }
 
-    /// What an item is once it is read: an `Int`, or an `F32`.
+    /// What an item is once it is read: an `Int`, an `F32` or a `Bool`.
     pub fn read(self) -> Kind {
         match self {
             Small::F32 => Kind::F32,
+            Small::Bool => Kind::Bool,
             _ => Kind::Int,
         }
     }
@@ -1038,6 +1044,7 @@ fn small_list(ty: &Ty) -> Option<Small> {
 fn small_item(ty: &Ty) -> Option<Small> {
     match ty {
         Ty::F32 => Some(Small::F32),
+        Ty::Bool => Some(Small::Bool),
         Ty::Sized(width) => match (width.bits, width.signed) {
             (8, true) => Some(Small::I8),
             (16, false) => Some(Small::U16),

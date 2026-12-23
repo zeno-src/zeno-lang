@@ -1555,6 +1555,8 @@ fn small_item_ir(small: Small) -> &'static str {
         Small::U16 | Small::I16 => "i16",
         Small::U32 | Small::I32 => "i32",
         Small::F32 => "float",
+        // A C `bool`, one byte holding 0 or 1 (137.1).
+        Small::Bool => "i8",
     }
 }
 
@@ -7320,10 +7322,11 @@ impl Emitter<'_> {
             (Kind::Int, Kind::List(items)) if **items == Kind::Byte => {
                 self.call("i1", "zeno_bytes_contains", format!("ptr {}, i64 {}", right.code, left.code))
             }
-            (Kind::Int | Kind::F32 | Kind::Float, Kind::List(items))
+            (Kind::Int | Kind::F32 | Kind::Float | Kind::Bool, Kind::List(items))
                 if matches!(&**items, Kind::Small(small) if small.read() == left.kind || (small.read() == Kind::F32 && left.kind == Kind::Float)) =>
             {
                 let Kind::Small(small) = **items else { unreachable!() };
+                let left = self.coerce(left.clone(), items, span)?;
                 self.call("i1", small_fn(small, "contains"), format!("ptr {}, {} {}", right.code, small_ir(small), left.code))
             }
             // `none in items` and `2 in items`, where the items may be
@@ -7518,6 +7521,7 @@ impl Emitter<'_> {
         let code = match kind {
             Kind::Byte => return Ok(Val::new(slot.to_string(), Kind::Int)),
             Kind::Small(Small::F32) => return Ok(Val::new(self.set(format!("bitcast i64 {slot} to double")), Kind::F32)),
+            Kind::Small(Small::Bool) => return Ok(Val::new(self.set(format!("trunc i64 {slot} to i1")), Kind::Bool)),
             Kind::Small(_) => return Ok(Val::new(slot.to_string(), Kind::Int)),
             Kind::Int | Kind::U64 | Kind::Pin | Kind::InputPin | Kind::Serial | Kind::Storage | Kind::Watchdog | Kind::Encoder | Kind::I2C | Kind::SPI | Kind::AnalogPin | Kind::PwmPin | Kind::Ticker | Kind::Interrupt | Kind::Register(_) => slot.to_string(),
             Kind::Float | Kind::F32 | Kind::Quantity(_) => self.set(format!("bitcast i64 {slot} to double")),
@@ -7702,6 +7706,11 @@ impl Emitter<'_> {
             Kind::Small(Small::F32) => {
                 numbers.iter().map(|n| real(n).map(|x| format!("float 0x{:016X}", f64::from(x as f32).to_bits()))).collect::<Option<_>>()?
             }
+            // A bool in a byte (137.1).
+            Kind::Small(Small::Bool) => numbers.iter().map(|n| match n {
+                Known::Bool(b) => Some(format!("i8 {}", u8::from(*b))),
+                _ => None,
+            }).collect::<Option<_>>()?,
             Kind::Small(small) => {
                 let (least, most) = small.bounds().expect("a whole number");
                 let ty = small_item_ir(*small);
@@ -7965,8 +7974,10 @@ impl Emitter<'_> {
             // that it fits (36.2).
             (Kind::Int, Kind::Byte) => val.code.clone(),
             // And into a list of another sized number, or of `f32`s.
-            (Kind::Int, Kind::Small(small)) if *small != Small::F32 => val.code.clone(),
+            (Kind::Int, Kind::Small(small)) if !matches!(small, Small::F32 | Small::Bool) => val.code.clone(),
             (Kind::F32 | Kind::Float, Kind::Small(Small::F32)) => val.code.clone(),
+            // A bool goes to the runtime as the int64_t 0 or 1 (137.1).
+            (Kind::Bool, Kind::Small(Small::Bool)) => self.set(format!("zext i1 {} to i64", val.code)),
             (Kind::List(from), Kind::List(item)) if (**from == Kind::Byte) != (**item == Kind::Byte) => {
                 return Err(cannot("a list of bytes where another list is wanted, or the other way round", span));
             }
@@ -9875,6 +9886,7 @@ impl Emitter<'_> {
                 ("find", [arg]) if arg.name.is_none() && matches!(*item, Kind::Small(_)) => {
                     let Kind::Small(small) = *item else { unreachable!() };
                     let value = self.expr(&arg.value)?;
+                    let value = self.coerce(value, &item, span)?;
                     let at = self.call("i64", small_fn(small, "find"), format!("ptr {}, {} {}", receiver.code, small_ir(small), value.code));
                     Ok(self.found(&at))
                 }
