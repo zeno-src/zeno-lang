@@ -3729,7 +3729,12 @@ impl Emitter<'_> {
                 let begin = self.text_begin();
                 // A body that cannot change the list walks it in place.
                 self.in_place = self.types.walks_in_place(span);
-                self.text_stays = matches!(&iterable.kind, ExprKind::Name(name) if !crate::ast::mentions(body, name));
+                // Text of the whole file stays only if no function the body
+                // calls can give it a new value (audit SECOND-9).
+                let built_in = |name: &str| self.lookup(name).is_none() && !self.functions.contains_key(name);
+                let of_the_file = |name: &str| self.scopes.iter().rposition(|scope| scope.contains_key(name)) == Some(0);
+                self.text_stays = matches!(&iterable.kind, ExprKind::Name(name)
+                    if !crate::ast::mentions(body, name) && (!of_the_file(name) || crate::ast::leaves_alone(body, name, &built_in)));
                 let count = self.open_loop(variable, second.as_deref(), iterable, Some(begin));
                 self.in_place = false;
                 self.text_stays = false;
@@ -11758,6 +11763,22 @@ pub(crate) mod tests {
     /// comprehension told that its items may be none (156.3, 156.2).
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-9: a loop over text of the whole file that a called
+        // function gives a new value walks what it began with.
+        same_as_interpreter("text-changed-by-a-call", r##"var s = f"log{0}"
+function change() { s = f"new{1}" }
+for c in s {
+    change()
+    print(c)
+}
+function inside() {
+    for c in s {
+        change()
+        print(c)
+    }
+}
+inside()
+"##);
         // Audit SECOND-12 and SECOND-13: what the arguments of an inner
         // function hold is freed once, at any depth.
         same_as_interpreter("inner-take-nested", r##"class Msg {

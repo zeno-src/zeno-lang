@@ -4904,7 +4904,11 @@ impl Emitter<'_> {
                 let begin = self.text_begin();
                 // A body that cannot change the list walks it in place.
                 self.in_place = self.types.walks_in_place(span);
-                self.text_stays = matches!(&iterable.kind, ExprKind::Name(name) if !crate::ast::mentions(body, name));
+                // Text of the whole file stays only if no function the body
+                // calls can give it a new value (audit SECOND-9).
+                let built_in = |name: &str| self.lookup_depth(name).is_none() && !self.functions.contains_key(name);
+                self.text_stays = matches!(&iterable.kind, ExprKind::Name(name)
+                    if !crate::ast::mentions(body, name) && (self.lookup_depth(name) != Some(0) || crate::ast::leaves_alone(body, name, &built_in)));
                 let walked = self.open_loop(variable, second.as_deref(), iterable);
                 self.in_place = false;
                 self.text_stays = false;
@@ -18995,6 +18999,22 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-9: a loop over text of the whole file that a called
+        // function gives a new value walks what it began with.
+        no_collector_as_interpreter("text-changed-by-a-call", r##"var s = f"log{0}"
+function change() { s = f"new{1}" }
+for c in s {
+    change()
+    print(c)
+}
+function inside() {
+    for c in s {
+        change()
+        print(c)
+    }
+}
+inside()
+"##);
         // Audit SECOND-16: a call written first runs first, also before an
         // object made in the call.
         no_collector_as_interpreter("call-before-made", r##"class P {

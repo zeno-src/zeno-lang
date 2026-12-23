@@ -2461,6 +2461,13 @@ pub fn fields_read_once<'a>(
     (!params.is_empty()).then_some((params, written))
 }
 
+/// Whether the statements leave the variable `root` as it is: none gives
+/// it a new value, and they call nothing but the built-ins that only look,
+/// so no function they call can either.
+pub fn leaves_alone(body: &[Stmt], root: &str, built_in: &dyn Fn(&str) -> bool) -> bool {
+    body.iter().all(|stmt| stmt_leaves(stmt, root, built_in))
+}
+
 /// The built-in functions that only look at what they are given.
 const LOOKING: &[&str] = &["print", "len", "str", "int", "float", "bool", "abs", "min", "max", "round", "chr", "ord"];
 
