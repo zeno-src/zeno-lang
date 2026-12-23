@@ -31,7 +31,7 @@ let b = Vector(x=0.5, y=-1.0)
 print(a + b * 2.0 - -a)        # Vector(x=3.0, y=2.0)
 ```
 
-## The seven
+## The ten
 
 | The class says it is | It has | Which calls |
 |---|---|---|
@@ -40,6 +40,9 @@ print(a + b * 2.0 - -a)        # Vector(x=3.0, y=2.0)
 | `Multipliable` | `a * b`, `a *= b` | `a.multiply(b)` |
 | `Divisible` | `a / b`, `a /= b` | `a.divide(b)` |
 | `Remainderable` | `a % b`, `a %= b` | `a.remainder(b)` (since 0.71) |
+| `BitAndable` | `a & b`, `a &= b` | `a.bit_and(b)` (since 0.75) |
+| `BitOrable` | `a \| b`, `a \|= b` | `a.bit_or(b)` (since 0.75) |
+| `BitXorable` | `a ^ b`, `a ^= b` | `a.bit_xor(b)` (since 0.75) |
 | `Negatable` | `-a` | `a.negate()` |
 | `Ordered` | `a < b`, `a <= b`, `a > b`, `a >= b` | `a.compare(b) < 0`, and so on |
 
@@ -171,6 +174,43 @@ print(at.count)                # 15
 `Remainderable` is a bound too: `[T is Remainderable]` takes every kind
 of number and a class that says it is. A quantity has no `%`.
 
+## `&`, `|` and `^`
+
+Since 0.75 a class that says it is `BitAndable`, `BitOrable` or
+`BitXorable` has `&`, `|` or `^`, through its `bit_and`, `bit_or` or
+`bit_xor` (chapter 136 of [`decisions.md`](decisions.md)): a set of
+pins, of flags or of permissions, kept as one number.
+
+```zeno
+class Pins is BitAndable, BitOrable, BitXorable {
+    mask: u16
+
+    function bit_and(self, other: Pins) -> Pins {
+        return Pins(mask=self.mask & other.mask)
+    }
+
+    function bit_or(self, other: Pins) -> Pins {
+        return Pins(mask=self.mask | other.mask)
+    }
+
+    function bit_xor(self, other: Pins) -> Pins {
+        return Pins(mask=self.mask ^ other.mask)
+    }
+}
+
+let LED = Pins(mask=0x0001)
+let FAN = Pins(mask=0x0004)
+var on = LED | FAN
+on ^= LED
+print(on.mask, (on & FAN).mask)    # 4 4
+```
+
+Each is a bound too: `[T is BitOrable]` takes every whole number,
+sized ones and `u64` with them, and a class that says it is. A float has
+no bits to speak of, and is refused. Before 0.75 a generic function that
+used a bit operator, given two sized types such as `u8` and `u16`, was
+refused for the second; each copy now keeps its own type.
+
 ## A heap of objects
 
 `order.heap()` holds the objects of a class that is `Ordered`, smallest
@@ -184,5 +224,5 @@ which one owner may do.
 
 ## Not yet
 
-- `**` and the bit operators; an object on the right.
+- `**`, `~` and the shifts; an object on the right.
 - A heap of objects with no collector.

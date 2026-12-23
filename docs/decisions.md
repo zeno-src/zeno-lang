@@ -32087,3 +32087,58 @@ refused, and a C test holds the program to the interpreter.
 `tools/same.py` against 0.73.0: only the new program differs.
 
 Left: a range open at an end, and quantities in a pattern.
+
+## 136. `&`, `|` and `^` for a class
+
+A set of pins, flags or permissions is one number whose bits mean
+something. A program that names it with a class lost the operators the
+number had, and wrote `on = on.bit_or(FAN)` where C writes `on |= FAN`.
+[`operators.md`](operators.md) has the walkthrough; this is the eighth
+to tenth of chapter 124's interfaces.
+
+### 136.1 Three interfaces, one for each operator
+
+`class Pins is BitAndable, BitOrable, BitXorable`, with
+`bit_and(self, other: Pins) -> Pins` and the rest; `&=`, `|=` and `^=`
+come with each. Each is a bound too, which every whole number meets,
+sized ones and `u64` with them; a float and an f32 do not, as `&`
+refuses them.
+
+| | Names | Verdict |
+|---|---|---|
+| A | `BitAndable` / `bit_and`, and so on | **Chosen.** The name says the operator and nothing else, one interface for each, as for the seven before |
+| B | `Intersectable` / `intersect`, `Unitable` / `union` | Right for a set, wrong for a register or a mask |
+| C | One `Bitwise` with all three | A class with only `|` would have to write the other two |
+
+`zeno convert` writes Python's `__and__`, `__or__` and `__xor__` as
+these. `**`, `~` and the shifts, whose right side is a count, are left.
+
+### 136.2 A bit operator in a generic given two sized types
+
+Met on the way, and older than this part: `function mix[T](a: T, b: T)
+-> T { return a ^ b }` called with two `u8`s and then with two `u16`s
+was refused for the second. Two sized numbers meet as ints (84), and
+`a ^ b` of two `u8`s is seen to fit where a `u8` is wanted, so the
+checker put `u8( )` around it (84.4). That was noted by the place in the
+generic's own lines, which every copy shares, so the `u16` copy and the
+`u64` copy met `u8( )` too.
+
+| | Fix | Verdict |
+|---|---|---|
+| A | A copy notes nothing, and each engine keeps the copy's type | **Chosen.** The answer is known to fit; C, LLVM and the targets each write the copy with its own type, and narrow it there |
+| B | Note it for each copy, and write each copy again as its own function, as operators of a class are (125.2) | A copy of the whole function for a cast that no engine needs |
+
+Tried with `u8`, `u16` and `u64` copies of one function in every
+engine, build and target.
+
+### 136.3 How it was tried
+
+`tools/targets/edge-class-bits.zeno` (a class of pins with the three
+operators and their `=` forms; generic functions with each bound, given
+the class, ints, `u8`s and a `u64`) in every engine and build, with no
+collector too, in 14 languages with WebAssembly and on QEMU's two
+boards; the page target was not run, as no browser could be installed.
+Checker tests hold the words of what is refused; a C test holds the
+program to the interpreter; the Python converter's operators program
+converts a class with `__and__`, `__or__` and `__xor__`.
+`tools/same.py` against 0.74.0: only the new program differs.
