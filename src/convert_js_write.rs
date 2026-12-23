@@ -1066,6 +1066,60 @@ fn piece_source(units: &[Unit], at: usize, lexed: &Lexed, text: &str, starts: &[
     text[from.min(to)..to].to_string()
 }
 
+/// Where `piece_source` begins in the file.
+fn piece_start(units: &[Unit], at: usize, lexed: &Lexed, starts: &[usize]) -> usize {
+    let piece = &units[at].piece;
+    let mut from = starts[piece.line - 1];
+    if at > 0 {
+        let before = &units[at - 1].piece;
+        from = from.max(lexed.toks[before.to - 1].end);
+    }
+    from
+}
+
+/// The names a statement declares with `var` inside it, not in a function
+/// written in it.
+fn nested_vars(stmt: &Stmt, names: &mut Vec<String>) {
+    let all = |stmts: &[Stmt], names: &mut Vec<String>| stmts.iter().for_each(|stmt| nested_vars(stmt, names));
+    match &stmt.kind {
+        S::Var(Decl::Var, decls) => {
+            for decl in decls {
+                pattern_names(&decl.target, names);
+            }
+        }
+        S::If(_, yes, no) => {
+            all(yes, names);
+            if let Some(no) = no {
+                all(no, names);
+            }
+        }
+        S::While(_, body) | S::DoWhile(body, _) | S::Block(body) => all(body, names),
+        S::For(init, _, _, body) => {
+            if let Some(init) = init {
+                nested_vars(init, names);
+            }
+            all(body, names);
+        }
+        S::ForOf(decl, pattern, _, body) | S::ForIn(decl, pattern, _, body) => {
+            if *decl == Some(Decl::Var) {
+                pattern_names(pattern, names);
+            }
+            all(body, names);
+        }
+        S::Try(body, catch, finally) => {
+            all(body, names);
+            if let Some((_, body)) = catch {
+                all(body, names);
+            }
+            if let Some(body) = finally {
+                all(body, names);
+            }
+        }
+        S::Switch(_, cases) => cases.iter().for_each(|case| all(&case.body, names)),
+        _ => {}
+    }
+}
+
 fn indented(text: &str) -> Vec<String> {
     text.lines().map(|line| line.trim_end()).map(|line| if line.is_empty() { String::new() } else { format!("    {line}") }).collect()
 }
@@ -1247,6 +1301,33 @@ fn assemble(
                 Kind::Statement | Kind::Unread { .. } => {
                     let asynchronous = if unit.piece.stmt.as_ref().is_ok_and(|stmt| has_await(stmt)) { "async " } else { "" };
                     lines.push(format!("    exports.{} = {asynchronous}() => {{", step_name(unit)));
+                    // A `var` inside the statement is the file's in
+                    // JavaScript: it is declared at the top of the block,
+                    // and the statement only gives it its value (156.20).
+                    let mut source = source.clone();
+                    if let Ok(stmt) = &unit.piece.stmt {
+                        let mut names = Vec::new();
+                        nested_vars(stmt, &mut names);
+                        let toks = &lexed.toks[unit.piece.from..unit.piece.to];
+                        let inner = toks.iter().any(|tok| matches!(&tok.kind, T::Name(word) if word == "function") || matches!(tok.kind, T::Punct("=>")));
+                        if !names.is_empty() && !inner {
+                            let starts_at = piece_start(units, at, lexed, starts);
+                            let mut cut = source.clone();
+                            for tok in toks.iter().rev() {
+                                if matches!(&tok.kind, T::Name(word) if word == "var") && tok.start >= starts_at && tok.end - starts_at <= cut.len() {
+                                    let (from, to) = (tok.start - starts_at, tok.end - starts_at);
+                                    let to = to + cut[to..].len() - cut[to..].trim_start().len();
+                                    cut.replace_range(from..to, "");
+                                }
+                            }
+                            source = cut;
+                            for name in names {
+                                if !hoisted.contains(&name) {
+                                    hoisted.push(name);
+                                }
+                            }
+                        }
+                    }
                     lines.extend(indented(&source).into_iter().map(|line| if line.is_empty() { line } else { format!("    {line}") }));
                     lines.push("    };".to_string());
                 }

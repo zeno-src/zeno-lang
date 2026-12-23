@@ -517,6 +517,10 @@ pub struct W<'a> {
     pub imports: BTreeSet<&'static str>,
     pub learn: Learn,
     scopes: Vec<HashMap<String, Local>>,
+    /// How many scopes there are at the top of the function being written,
+    /// or of the file: a `var` deeper than that belongs to the whole
+    /// function in JavaScript, and to its block in Zeno (156.20).
+    top_scopes: usize,
     /// The key of the function being written; empty at the top.
     func: String,
     ret: Option<Ty>,
@@ -546,6 +550,7 @@ impl<'a> W<'a> {
             imports: BTreeSet::new(),
             learn: Learn::default(),
             scopes: vec![HashMap::new()],
+            top_scopes: 1,
             func: String::new(),
             ret: None,
             class: None,
@@ -2196,7 +2201,10 @@ impl<'a> W<'a> {
         let line = stmt.line;
         self.comments_to(line);
         match &stmt.kind {
-            S::Var(_, decls) => {
+            S::Var(kind, decls) => {
+                if *kind == Decl::Var && self.scopes.len() > self.top_scopes {
+                    return keep(line, "`var` inside a block, which JavaScript gives to the whole function, and a `let` of Zeno to its block");
+                }
                 for decl in decls {
                     self.declaration(decl, line)?;
                 }
@@ -3033,6 +3041,11 @@ impl<'a> W<'a> {
     }
 
     fn for_loop(&mut self, init: Option<&Stmt>, test: Option<&Expr>, update: Option<&Expr>, body: &[Stmt], line: usize) -> Kept<()> {
+        // `for (var i = ...)`: the `i` is the whole function's, and is
+        // there after the loop (156.20).
+        if init.is_some_and(|init| matches!(init.kind, S::Var(Decl::Var, _))) {
+            return keep(line, "`for (var ...)`, whose variable JavaScript gives to the whole function, after the loop too");
+        }
         if let Some(done) = self.range_loop(init, test, update, body, line)? {
             return Ok(done);
         }
@@ -3280,6 +3293,7 @@ impl<'a> W<'a> {
         let ret_ann = func.ret.as_ref().map(|ann| from_annotation(ann, &self.world.interfaces));
         self.ret = ret_ann.clone().filter(|ty| *ty != Ty::Unknown && *ty != Ty::Void);
         self.push_scope();
+        let top_scopes = std::mem::replace(&mut self.top_scopes, self.scopes.len());
         let mut params = Vec::new();
         let mut copies = Vec::new();
         if method_of.is_some() {
@@ -3338,6 +3352,7 @@ impl<'a> W<'a> {
         let done = self.stmts(body);
         self.depth -= 1;
         self.pop_scope();
+        self.top_scopes = top_scopes;
         done?;
         self.comments_to(usize::MAX);
         let ret = self.known_at(&ret_key, line)?;
