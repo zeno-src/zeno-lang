@@ -16383,8 +16383,16 @@ impl Checker {
                 }
                 match &first {
                     Ty::Int | Ty::Float | Ty::F32 => {}
+                    // `f32("0.5")` is `f32(float("0.5"))`: the f32 nearest
+                    // the float the text reads as, in every engine and
+                    // language alike (134.1).
+                    Ty::Str => {
+                        let at = arguments[0].span;
+                        self.types.widened.insert((at.line, at.col));
+                        return Ty::F32;
+                    }
                     ty if ty.is_loose() => {}
-                    _ => return wrong(self, "a number"),
+                    _ => return wrong(self, "a number or a str"),
                 }
                 if let Some(Written::Real(x, _)) = &arguments[0].written {
                     if let Err(message) = f32_holds(*x) {
@@ -27705,6 +27713,13 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         ] {
             assert_eq!(error(source), message, "\n{source}");
         }
+    }
+
+    #[test]
+    fn an_f32_is_read_from_text() {
+        // 134.1: the text is read as a float, and that float made an f32.
+        ok("let x: f32 = f32(\"0.5\")\nlet words = [\"1.5\"]\nlet y = f32(words[0]) + x");
+        assert_eq!(error("print(f32([1]))"), "`f32` needs a number or a str, but this is list[int]");
     }
 
     #[test]

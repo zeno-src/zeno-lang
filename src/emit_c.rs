@@ -13960,6 +13960,14 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
     }
 
     #[test]
+    fn an_f32_from_text_is_the_same_in_every_build() {
+        // Decision 134: `f32(text)` is `f32(float(text))`.
+        let source = include_str!("../tools/targets/edge-f32-text.zeno");
+        same_as_interpreter("f32_text", source);
+        no_collector_as_interpreter("f32_text", source);
+    }
+
+    #[test]
     fn the_largest_and_smallest_floats_are_the_same_in_every_build() {
         // Decision 128: `float.max`, `float.min`, `f32.max`, `f32.min`.
         let source = include_str!("../tools/targets/edge-float-limits.zeno");

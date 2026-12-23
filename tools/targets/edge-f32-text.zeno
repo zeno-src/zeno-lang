@@ -1,0 +1,18 @@
+# `f32("0.5")`: an f32 from text, the one nearest the float the text
+# reads as (chapter 134).
+
+let gain = f32("0.5")
+let words = "12.25 -0.1 3e2".split(" ")
+var total = f32(0.0)
+for word in words {
+    total += f32(word)
+}
+print(gain, total, f32("0.1") == f32(0.1))
+print(f32(" 7 ".strip()) * gain)
+
+# Text that is no number raises what `float` raises.
+try {
+    print(f32("volts"))
+} except ValueError as e {
+    print("ValueError:", e)
+}
