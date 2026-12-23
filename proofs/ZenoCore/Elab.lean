@@ -5,7 +5,7 @@ variable rely on an earlier test for `none`.
 
 Nothing here is proved, and nothing needs to be for the program that
 comes out to be safe: `Check` looks at it afterwards. What is trusted is
-that this is the program the `.zeno` file says (PROOFS.md).
+that this is the program the `.zeno` file says (docs/proofs.md).
 -/
 import ZenoCore.Syntax
 import ZenoCore.Typing

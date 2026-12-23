@@ -196,6 +196,8 @@ def main():
                         help="random programs in which nothing raises, for --minimal and --fast")
     parser.add_argument("--past", action="store_true",
                         help="random programs without the shapes of faults already written down")
+    parser.add_argument("--bare", action="store_true",
+                        help="random programs that a firmware build, or one with no collector, may take")
     parser.add_argument("--save", type=Path)
     parser.add_argument("--shrink", action="store_true")
     parser.add_argument("--refused", action="store_true",
@@ -216,7 +218,7 @@ def main():
         a, _, b = given.seeds.partition("-")
         for seed in range(int(a), int(b or a) + 1):
             files.append(folder / f"seed{seed}.zeno")
-            files[-1].write_text(generate.Program(seed, safe=given.safe, past=given.past).write())
+            files[-1].write_text(generate.Program(seed, safe=given.safe, past=given.past, bare=given.bare).write())
     want = {}
     for i in range(0, len(files), 100):
         want.update(core(files[i:i + 100]))

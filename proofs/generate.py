@@ -4,8 +4,9 @@
     python3 proofs/generate.py 17        # the program of seed 17
     python3 proofs/generate.py 17 --safe # one in which nothing raises
     python3 proofs/generate.py 17 --past # one without the shapes of faults already written down
+    python3 proofs/generate.py 17 --bare # one a build with no collector takes
 
-Each program keeps to the core of docs/PROOFS.md, checks, and ends:
+Each program keeps to the core of docs/proofs.md, checks, and ends:
 functions call only functions above them, and every loop counts. Names
 come from a small set on purpose, so that blocks, functions inside
 functions, patterns and loops often declare a name that is around them.
@@ -50,7 +51,11 @@ def show(t):
 
 
 class Program:
-    def __init__(self, seed, size=1.0, safe=False, past=False):
+    def __init__(self, seed, size=1.0, safe=False, past=False, bare=False):
+        # What a firmware build, and one with no collector, take: nothing is
+        # caught, and every value is a number, a bool, text or an enum.
+        self.bare = bare
+        safe, past = safe or bare, past or bare
         # Past the faults already written down: no name is used twice where
         # there are functions in functions, and none is in a `case`.
         self.past, self.unique = past, past and seed % 3 != 0
@@ -116,6 +121,8 @@ class Program:
         k = self.r.random()
         if depth <= 0 or k < 0.45:
             return self.base()
+        if self.bare and not (0.8 <= k and self.enums):
+            return opt("int") if k < 0.6 else self.base()
         if k < 0.65:
             return lst(self.type(depth - 1))
         if k < 0.8:
@@ -378,7 +385,7 @@ class Program:
         var = self.r.random() < 0.55 and not (isinstance(t, tuple) and t[0] == "fn")
         value = self.expr(t, 2)
         needs = isinstance(t, tuple) and (t[0] == "opt" or value == "[]")
-        written = f": {show(t)}" if needs or self.r.random() < 0.3 else ""
+        written = f": {show(t)}" if needs or self.bare or self.r.random() < 0.3 else ""
         if isinstance(t, tuple) and not needs and t[0] == "list":
             written = f": {show(t)}"
         self.out(f"{'var' if var else 'let'} {name}{written} = {value}")
@@ -540,6 +547,8 @@ class Program:
         self.out("}")
 
     def s_try(self, n):
+        if self.bare:
+            return False
         kinds = ["IndexError", "ZeroDivisionError", "OverflowError", "ValueError", "KeyError"]
         self.out("try {")
         self.forget()
@@ -626,7 +635,7 @@ class Program:
 
     def write(self):
         r = self.r
-        for i in range(r.randrange(3)):
+        for i in range(0 if self.bare else r.randrange(3)):
             name = ["Box", "Node"][i]
             fs = [(f, r.choice(["int", "str", opt("int"), lst("int")]))
                   for f in r.sample(["p", "q", "s"], r.randrange(1, 4))]
@@ -649,9 +658,12 @@ class Program:
         for _ in range(r.randrange(2, 5)):
             self.function(int(3 * self.size))
         for _ in range(int(r.randrange(4, 8) * self.size)):
-            self.out("try {")
+            self.out("if true {" if self.bare else "try {")
             self.unknow()
             self.block(3)
+            if self.bare:
+                self.out("}")
+                continue
             self.count += 1
             self.out(f"}} except Error as e{self.count} {{")
             self.out(f'    print("top", e{self.count}.kind, e{self.count}.message)')
@@ -662,4 +674,5 @@ class Program:
 
 
 if __name__ == "__main__":
-    print(Program(int(sys.argv[1]), safe="--safe" in sys.argv, past="--past" in sys.argv).write(), end="")
+    print(Program(int(sys.argv[1]), safe="--safe" in sys.argv, past="--past" in sys.argv,
+                  bare="--bare" in sys.argv).write(), end="")
