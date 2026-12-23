@@ -32332,3 +32332,44 @@ library holds it to the interpreter. `tools/same.py` against 0.78.0:
 only the new program differs.
 
 Left: a set of anything else; a bound for the key of a dict.
+
+## 141. A number on the left of an object's `*` or `+`
+
+A formula is written with the number first: `2.0 * v`, `0.5 * g * t *
+t`, `count * price`. Since 0.63 (124) the object had to come first, and
+`2.0 * v` was refused, saying to write the object first.
+[`operators.md`](operators.md) has the walkthrough.
+
+### 141.1 The number handed to the object's method
+
+`k * v` is `v.multiply(k)` and `k + v` is `v.add(k)`, where `v` is an
+object of a class that has `*` or `+` and its method takes the number,
+an int, a float, an f32, a u64 or a quantity. The checker notes the
+operator the other way round, and the rewrite writes the call on the
+right side.
+
+| | What `2.0 * v` is | Verdict |
+|---|---|---|
+| A | `v.multiply(2.0)`, for `*` and `+` alone | **Chosen.** A number times a thing, or plus it, is the same either way round, in every class a program would write |
+| B | A method of its own for each operator (`multiply_left`), as Python's `__rmul__` | Two methods where one says it; left for `-` and `/`, where the order matters |
+| C | Keep refusing | Every formula written backwards |
+
+Zeno works out the left of an operator first, as every engine and build is held to (`things_happen_in_the_order_zeno_says`). `v.multiply(k)`
+reaches `v` first, which changes nothing only where reading `k` changes
+nothing: so `k` is a number written out, a name, a field, or one of
+these with `-` in front. A call there is refused, saying to keep it in a
+`let` first or to write the object first. A method that takes an object
+of the class, not a number, keeps the old words.
+
+### 141.2 How it was tried
+
+`tools/targets/edge-class-number-first.zeno` (a written number, a
+`const`, a field, a negative number, an int and a float, `*` and `+`,
+and a generic function with `k * item` given a class and a number) in
+every engine and build, with no collector too, in 14 languages with
+WebAssembly and on QEMU's two boards; the page target was not run, as
+no browser could be installed. Checker tests hold what is taken and the
+words of a call refused; a C test holds the program to the interpreter.
+`tools/same.py` against 0.79.0: only the new program differs.
+
+Left: an object on the right of `-`, `/` and the rest.

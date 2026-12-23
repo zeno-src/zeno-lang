@@ -54,7 +54,10 @@ print(a + b * 2.0 - -a)        # Vector(x=3.0, y=2.0)
   method takes, and the operator gives what the method gives: a
   `multiply(self, by: float)` makes `v * 2.0`, and a point's
   `subtract(self, other: Point) -> Vector` makes `p - q` a vector.
-  `2.0 * v` is refused, saying to write the object first.
+  `2.0 * v` and `1.5 + v` are taken since 0.80, as `v * 2.0` and
+  `v + 1.5`, where the number is written out, a name or a field (see
+  below); any other operator with the object on the right is refused,
+  saying to write the object first.
 - **`compare` gives an int**: below 0 when `self` comes first, 0 when
   the two are level, above 0 when `self` comes after. One comparison
   of objects at a time: `a < b < c` is refused.
@@ -244,6 +247,30 @@ Each is a bound too: `[T is Powerable]` takes every kind of number and
 a class that says it is; the shifts and `~` take every whole number and
 such a class.
 
+## A number on the left
+
+Since 0.80 `2.0 * v` calls `v.multiply(2.0)` and `1.5 + v` calls
+`v.add(1.5)`, when the method takes that number (chapter 141 of
+[`decisions.md`](decisions.md)): a number times a thing, or plus it, is
+the same either way round. The number is written out, a name or a field,
+so that it is still worked out before the object; a call there is
+refused, saying to keep it in a `let` first. `-`, `/` and the rest keep
+the object on the left, since `1.0 - v` is not `v - 1.0`.
+
+```zeno
+class Vector is Multipliable {
+    x: float
+    y: float
+
+    function multiply(self, k: float) -> Vector {
+        return Vector(x=self.x * k, y=self.y * k)
+    }
+}
+
+let v = Vector(x=1.0, y=-2.0)
+print((2.0 * v).y)             # -4.0
+```
+
 ## A heap of objects
 
 `order.heap()` holds the objects of a class that is `Ordered`, smallest
@@ -257,5 +284,6 @@ which one owner may do.
 
 ## Not yet
 
-- An object on the right.
+- An object on the right of `-`, `/` and the rest, which would need a
+  method of its own.
 - A heap of objects with no collector.
