@@ -19086,7 +19086,9 @@ try {
 "##);
         // A list[bool] (one byte an item) and a list[u64] above the top of
         // an int, given to C (156.10; audit TOOLS-17, TOOLS-18).
-        same_as_interpreter("bools-and-u64s-given-to-c", r##"import c
+        {
+            // `--llvm` has no module `c`: the C build alone.
+            let source = r##"import c
 let k = inline c {
     #include <stdbool.h>
     #include <stdint.h>
@@ -19101,7 +19103,13 @@ k.flip(seen, 10)
 print(seen)
 let board: list[u64] = [0xFFFF_0000_0000_0000, 1]
 print(k.bits(board, 2))
-"##);
+"##;
+            let c = compile_as(source, true).expect("it builds");
+            if let Some((compiled, errors, finished)) = build_and_run("bools-and-u64s-given-to-c", &c, &[]) {
+                assert!(finished, "{errors}");
+                assert_eq!(compiled, interpreted(source));
+            }
+        }
         no_collector_as_interpreter("comprehension-of-maybe-none", r##"function row(count: int) -> list[int or none] {
     return [i for i in range(count)]
 }
