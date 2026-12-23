@@ -64,6 +64,10 @@ struct Unit {
     /// The names it uses, and those it gives new values.
     mentions: HashSet<String>,
     assigns: HashSet<String>,
+    /// How many pieces before it start on the same line: two kept
+    /// statements on one line each need a name of their own (audit
+    /// convert-js-java-3).
+    same_line: usize,
 }
 
 /// What one round wrote for a piece.
@@ -496,7 +500,21 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
             Ok(stmt) => assigned_stmt(stmt, &mut assigns),
             Err(_) => assigned_by_tokens(toks, &mut assigns),
         }
-        units.push(Unit { lead: piece.line, piece, kind, kept: None, label, mentions: mentioned, assigns });
+        // A `var` inside a statement, not in a function, is the file's own
+        // variable: `var best` in a loop gives the file's `best` its value
+        // (audit convert-js-java-4).
+        if let Ok(stmt) = &piece.stmt {
+            if !matches!(stmt.kind, S::Var(..)) {
+                let mut file_vars = Vec::new();
+                nested_vars(stmt, &mut file_vars);
+                for name in file_vars {
+                    mentioned.insert(name.clone());
+                    assigns.insert(name);
+                }
+            }
+        }
+        let same_line = units.iter().filter(|unit| unit.piece.line == piece.line).count();
+        units.push(Unit { lead: piece.line, piece, kind, kept: None, label, mentions: mentioned, assigns, same_line });
     }
     if units.is_empty() {
         return whole(source, ts, "the file has no statements".to_string());
@@ -1138,7 +1156,10 @@ fn lead_comments(unit: &Unit, source_lines: &[&str], header_end: usize) -> Vec<S
 
 /// The name of the function of the block that runs a kept statement.
 fn step_name(unit: &Unit) -> String {
-    format!("convert_line_{}", unit.piece.line)
+    match unit.same_line {
+        0 => format!("convert_line_{}", unit.piece.line),
+        n => format!("convert_line_{}_{}", unit.piece.line, n + 1),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
