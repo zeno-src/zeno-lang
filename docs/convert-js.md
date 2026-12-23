@@ -169,7 +169,7 @@ file until nothing new is learned, and writes each line from all of it.
 | A text | `str` |
 | `true`, `false` | `bool` |
 | An array | `list[...]`, of one type |
-| A `Map` | `dict[...]`, keys texts, whole numbers or bools |
+| A `Map` | `dict[...]`, keys texts or whole numbers (a `Map` with boolean keys is kept, since 0.88: a dict of Zeno does not take them) |
 | An object of a class, an object in braces | An object of a class |
 | `number` of TypeScript | `int` when it only ever holds whole numbers, `float` otherwise; inside `number[]`, `Map<K, number>` or `Set<number>` too, since 0.83 |
 | A `Set`, since 0.82 | `sets.Set[...]`, of texts or whole numbers |
@@ -222,7 +222,8 @@ and `substring` (held to the ends, as JavaScript holds them),
 | `new Array(n).fill(v)` | `[v] * n` |
 | `m.get(k)`, `m.set(k, v)`, `m.has(k)`, `m.delete(k)`, `m.size` | `m[k]`, `m[k] = v`, `k in m`, `if k in m { m.pop(k) }`, `len(m)` |
 | `m.get(k) \|\| 0`, `m.get(k) ?? 0` | `m.get(k, 0)` |
-| `for (const [k, v] of m)` | `for k in m.keys() { let v = m[k] ... }` |
+| `for (const [k, v] of m)`, `of m.entries()` | `for k, v in m`, since 0.88 (`for k in m.keys() { let v = m[k] ... }` before) |
+| `for (const [i, x] of xs.entries())` of an array, since 0.88 | `for i, x in xs` |
 | `new Set()`, `new Set(xs)` of texts or whole numbers, since 0.82 | The module `sets` ([`sets.md`](sets.md)): `sets.empty()`, `sets.of(xs)` |
 | `s.add(x)`, `s.delete(x)`, `s.has(x)`, `s.size`, `s.clear()` (since 0.86) | `s.add(x)`, `s.remove(x)`, `s.has(x)`, `s.size()`, `s.clear()` |
 | `for (const x of s)`, `[...s]`, `Array.from(s)` | `for x in s.items()`, `s.items()`, `s.items()`, in the order added, as JavaScript's |

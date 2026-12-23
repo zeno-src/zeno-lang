@@ -1556,4 +1556,17 @@ mod tests {
         assert!(done.zeno.contains("function evens(xs: list[int]) -> list[int] {"), "{}", done.zeno);
         assert!(done.zeno.contains("function scale(xs: list[int], k: float) -> list[float] {"), "{}", done.zeno);
     }
+
+    #[test]
+    fn convert_js_two_names_go_through_entries_and_a_map() {
+        // Decision 149: `entries()` of an array and a `Map` gone through
+        // with `[k, v]` are Zeno's `for` with two names.
+        let done = converted("const xs = [\"a\", \"b\"]\nfor (const [i, x] of xs.entries()) {\n  console.log(i, x)\n}\nconst m = new Map()\nm.set(\"k\", 2)\nfor (const [k, v] of m) {\n  console.log(k, v)\n}\n", false);
+        assert!(done.report.kept.is_empty(), "{:?}\n{}", done.report.kept, done.zeno);
+        assert!(done.zeno.contains("for i, x in xs {"), "{}", done.zeno);
+        assert!(done.zeno.contains("for k, v in m {"), "{}", done.zeno);
+        // A `Map` with boolean keys is kept, with the reason.
+        let done = converted("const b = new Map()\nb.set(true, 1)\nconsole.log(b.size)\n", false);
+        assert!(done.report.kept.iter().any(|piece| piece.why.contains("texts or whole numbers for keys")), "{:?}", done.report.kept);
+    }
 }

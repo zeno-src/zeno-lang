@@ -32667,3 +32667,38 @@ loop and after a `break`) converts with nothing kept and prints what
 Python prints; a converter test holds the lines written; every program
 of `tools/convert`, 66 of 66, converts and prints the same.
 `tools/same.py` against 0.86.0: nothing differs.
+
+## 149. JavaScript's `[a, b]` loops as two names
+
+Zeno's `for` takes two names, the place and the item of a list or the
+key and the value of a dict (148). The converter of JavaScript kept
+`for (const [i, x] of xs.entries())` as JavaScript, and wrote a
+`Map`'s `for (const [k, v] of m)` as a loop over `m.keys()` with
+`let v = m[k]` inside it. Both now use the two names.
+
+### 149.1 A `Map`'s keys
+
+A dict of Zeno has texts or whole numbers for keys. The converter took
+boolean keys for a `Map` as well, wrote a dict Zeno's checker refuses,
+and then kept the piece with the checker's words, while
+`convert-js.md` said boolean keys were taken. A `Map` with boolean keys
+is now kept with a reason of its own, and the page is corrected. A
+program that used one is kept as before; only the reason is new.
+
+### 149.2 The two names
+
+`for (const [i, x] of xs.entries())` of an array, gone over by a name
+or a field, is `for i, x in xs`: JavaScript's entries are the place and
+the item, as Zeno's two names are. `for (const [k, v] of m)` and
+`of m.entries()` of a `Map` are `for k, v in m`, which goes over the
+keys in the order they were put in, as the `Map` does. A loop that
+gives either name a new value is kept, as before.
+
+### 149.3 How it was tried
+
+`tools/convert/entries.js` (an array's entries, a `Map` gone through
+with and without `.entries()`) converts with nothing kept and prints
+what `node` prints; a converter test holds the lines written and a
+`Map` with boolean keys kept with its reason; every program of
+`tools/convert`, 67 of 67, converts and prints the same.
+`tools/same.py` against 0.87.0: nothing differs.

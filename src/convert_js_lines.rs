@@ -2839,7 +2839,7 @@ impl<'a> W<'a> {
             ("set", 2) => {
                 let k = self.expr_to(&args[0], &key)?;
                 if let Some((place, what)) = self.place_key(object) {
-                    if matches!(k.ty, Ty::Int | Ty::Str | Ty::Bool) {
+                    if matches!(k.ty, Ty::Int | Ty::Str) {
                         self.give(&place, &Ty::Dict(Box::new(k.ty.clone()), Box::new(Ty::Unknown)), &what, line)?;
                     }
                 }
@@ -2854,8 +2854,9 @@ impl<'a> W<'a> {
                 if k.ty == Ty::Foreign || v.ty == Ty::Foreign {
                     return keep(line, "a value of the JavaScript that is kept, put in a `Map` of Zeno");
                 }
-                if !matches!(k.ty, Ty::Int | Ty::Str | Ty::Bool) {
-                    return keep(line, format!("a `Map` with keys of {}", described(&k.ty)));
+                // A dict of Zeno has texts or whole numbers for keys (149.1).
+                if !matches!(k.ty, Ty::Int | Ty::Str) {
+                    return keep(line, format!("a `Map` with keys of {}: a dict of Zeno has texts or whole numbers for keys", described(&k.ty)));
                 }
                 if let Some((place, what)) = self.place_key(object) {
                     self.give(&place, &Ty::Dict(Box::new(k.ty.clone()), Box::new(v.ty.clone())), &what, line)?;
@@ -2912,6 +2913,27 @@ impl<'a> W<'a> {
                 _ => list,
             };
             let on = self.expr(map)?;
+            // `for (const [i, x] of xs.entries())`: the place and the item,
+            // as Zeno's `for i, x in xs` (149.2).
+            if let (Ty::List(item), true) = (on.ty.clone(), !std::ptr::eq(map, list)) {
+                if !is_plain(&on.code) {
+                    return keep(line, "`for ... of` over the entries of an array that is worked out");
+                }
+                if self.assigned_in(body, k) || self.assigned_in(body, v) {
+                    return keep(line, "a loop variable given a new value");
+                }
+                self.push_scope();
+                let k_local = self.declare(k, line)?;
+                self.learn.give(&k_local.key, &Ty::Int, "the place");
+                let v_local = self.declare(v, line)?;
+                self.learn.give(&v_local.key, &item, "the item");
+                self.line(format!("for {}, {} in {} {{", k_local.zname, v_local.zname, on.code));
+                let done = self.loop_body(body, Vec::new());
+                self.pop_scope();
+                done?;
+                self.line("}");
+                return Ok(());
+            }
             let Ty::Dict(key, value) = on.ty.clone() else {
                 if on.ty == Ty::Unknown {
                     return later(line, "a value whose type is not known yet");
@@ -2929,8 +2951,8 @@ impl<'a> W<'a> {
             self.learn.give(&k_local.key, &key, "the key");
             let v_local = self.declare(v, line)?;
             self.learn.give(&v_local.key, &value, "the value");
-            self.line(format!("for {} in {}.keys() {{", k_local.zname, on.code));
-            self.line(format!("    let {} = {}[{}]", v_local.zname, on.code, k_local.zname));
+            // Zeno's two names give each key and what is under it (149.2).
+            self.line(format!("for {}, {} in {} {{", k_local.zname, v_local.zname, on.code));
             let done = self.loop_body(body, Vec::new());
             self.pop_scope();
             done?;
