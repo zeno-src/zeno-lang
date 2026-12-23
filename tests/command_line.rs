@@ -477,3 +477,70 @@ fn a_build_never_writes_over_a_file_of_the_users() {
     assert!(zeno(&dir, &["build", "--target", "py", "stats.zeno"]).0);
     assert!(zeno(&dir, &["build", "--target", "py", "stats.zeno"]).0);
 }
+
+/// The installer never empties a home folder, or any folder with more in
+/// it than Zeno: with `ZENO_HOME` set to the home, both an install and
+/// `--uninstall` leave it as it was (decisions 156.12; audit TOOLS-22).
+/// Run in a made-up home only.
+#[cfg(unix)]
+#[test]
+fn the_installer_never_empties_a_home() {
+    let have = |tool: &str| Command::new("sh").args(["-c", &format!("command -v {tool}")]).output().is_ok_and(|done| done.status.success());
+    if !have("tar") || !(have("sha256sum") || have("shasum")) {
+        eprintln!("left out: this machine has no tar or sha256sum");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("tools/install.sh");
+    let text = fs::read_to_string(&script).expect("tools/install.sh can be read");
+    let version = text.lines().find_map(|line| line.strip_prefix("version=")).expect("a version");
+    let system = if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    let processor = match std::env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "aarch64" => "arm64",
+        _ => return,
+    };
+    let name = format!("zeno-{version}-{system}-{processor}");
+    let dir = folder("installer", &[("home/Documents/a.txt", "text\n"), (&format!("pack/{name}/LICENSE"), "L\n")]);
+    fs::create_dir_all(dir.join("home/bin")).unwrap();
+    fs::copy(ZENO, dir.join("home/bin/zeno")).unwrap();
+    fs::copy(ZENO, dir.join(format!("pack/{name}/zeno"))).unwrap();
+    fs::create_dir_all(dir.join("release")).unwrap();
+    let packed = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "tar -czf release/{name}.tar.gz -C pack {name} && cd release && (sha256sum {name}.tar.gz 2>/dev/null || shasum -a 256 {name}.tar.gz) > SHA256SUMS.txt"
+        ))
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(packed.success());
+    let install = |words: &[&str], zeno_home: Option<&Path>| {
+        let mut command = Command::new("sh");
+        command.arg(&script).args(words).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", dir.join("home")).env("SHELL", "/bin/sh");
+        command.env("ZENO_FROM", dir.join("release")).stdin(std::process::Stdio::null());
+        if let Some(home) = zeno_home {
+            command.env("ZENO_HOME", home);
+        }
+        command.output().unwrap()
+    };
+    let home = dir.join("home");
+    let whole = |what: &str| {
+        assert_eq!(fs::read_to_string(home.join("Documents/a.txt")).ok().as_deref(), Some("text\n"), "{what} emptied the home");
+        assert!(home.join("bin/zeno").exists(), "{what} took the home's bin/zeno");
+    };
+    let _ = install(&["--uninstall"], Some(&home));
+    whole("--uninstall with ZENO_HOME as the home");
+    let done = install(&["--yes", "--no-tools"], Some(&home));
+    assert!(!done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+    whole("an install with ZENO_HOME as the home");
+    // The ordinary install, twice, then out again, leaving the home whole.
+    for _ in 0..2 {
+        let done = install(&["--yes", "--no-tools"], None);
+        assert!(done.status.success(), "{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    }
+    assert!(home.join(".zeno/bin/zeno").exists());
+    assert!(install(&["--uninstall"], None).status.success());
+    assert!(!home.join(".zeno").exists());
+    whole("an install and an uninstall");
+}

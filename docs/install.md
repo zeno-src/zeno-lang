@@ -172,9 +172,12 @@ What it does, in order:
 3. **The check.** The archive's checksum must be the one the release
    lists. If it is not, nothing is unpacked.
 4. **The install**, into `~/.zeno`: `bin/zeno`, `bin/zeno.wasm`, and
-   the docs, examples and editors beside `bin`. An older Zeno there is
-   replaced. A folder that holds something else is refused, so that a
-   wrong `ZENO_HOME` cannot empty it.
+   the docs, examples and editors beside `bin`, and a mark,
+   `.zeno-installer`. An older Zeno there is replaced. Only those
+   things are ever taken out of the folder, never the folder whole; a
+   folder that holds anything else, a home folder and the folders of
+   the system are refused, so that a wrong `ZENO_HOME` cannot empty
+   them. `--uninstall` takes out the same things and nothing more.
 5. **The PATH.** One line at the end of the startup file of the shell
    in use: `.zshrc`, `.bashrc` (`.bash_profile` on macOS),
    `config.fish`, or `.profile`. The line ends with a comment, `# added
@@ -196,7 +199,7 @@ is not.
 ```sh
 sh install.sh --yes          # install the missing tools without asking
 sh install.sh --no-tools     # do not look for them
-sh install.sh --uninstall    # remove ~/.zeno and the PATH line
+sh install.sh --uninstall    # take Zeno out of ~/.zeno, and the PATH line
 curl -fsSL .../install.sh | sh -s -- --yes     # options, when piped
 ```
 

@@ -68,6 +68,54 @@ done
 # own, so the line goes into the one for the shell this person uses.
 startup_files="$HOME/.zshrc $HOME/.bashrc $HOME/.bash_profile $HOME/.profile $HOME/.config/fish/config.fish"
 
+# ------------------------------------------- What this script put there
+
+# The things an install puts in the Zeno folder, and nothing else is
+# ever taken out of it: a wrong ZENO_HOME, such as a home folder, loses
+# nothing (decisions 156.12).
+own_things="bin/zeno bin/zeno.wasm LICENSE README.md docs examples editors boards .zeno-installer"
+
+# A folder Zeno is never put in: a home, or a folder of the system.
+# Whether a folder may be emptied of Zeno: never one of those, and only
+# one with Zeno in it and nothing that is not Zeno's.
+no_place() {
+    case $1 in
+        "" | / | /usr | /usr/local | /opt | /bin | /etc | /home | /Users | "$HOME" | "$HOME/") return 0 ;;
+    esac
+    [ -d "$1" ] && [ -d "$HOME" ] && [ "$(cd "$1" && pwd -P)" = "$(cd "$HOME" && pwd -P)" ]
+}
+
+ours() {
+    folder=$1
+    no_place "$folder" && return 1
+    [ -f "$folder/bin/zeno" ] || return 1
+    for thing in "$folder"/* "$folder"/.[!.]* "$folder"/..?*; do
+        [ -e "$thing" ] || continue
+        case ${thing##*/} in
+            bin | LICENSE | README.md | docs | examples | editors | boards | .zeno-installer) ;;
+            *) return 1 ;;
+        esac
+    done
+    for thing in "$folder"/bin/* "$folder"/bin/.[!.]*; do
+        [ -e "$thing" ] || continue
+        case ${thing##*/} in
+            zeno | zeno.wasm) ;;
+            *) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# Take out of a folder what an install put there, and the folder if
+# nothing else is left in it.
+empty_of_zeno() {
+    for thing in $own_things; do
+        rm -rf "${1:?}/$thing"
+    done
+    rmdir "$1/bin" 2>/dev/null || true
+    rmdir "$1" 2>/dev/null || true
+}
+
 # ------------------------------------------------------------- Uninstall
 
 if [ "$uninstall" = yes ]; then
@@ -79,12 +127,17 @@ if [ "$uninstall" = yes ]; then
             say "Took the Zeno line out of $file"
         fi
     done
-    if [ -f "$home/bin/zeno" ]; then
-        rm -rf "$home"
-        say "Removed $home"
+    if ours "$home"; then
+        empty_of_zeno "$home"
+        say "Removed Zeno from $home"
+    elif [ -f "$home/.zeno-installer" ] && ! no_place "$home"; then
+        # A folder this script made, with files of its owner's put in it
+        # since: Zeno's own things go, and the rest stays.
+        empty_of_zeno "$home"
+        say "Removed Zeno from $home, and left the other files in it"
     elif [ -e "$home" ]; then
-        # Only a folder this script filled is removed.
-        say "$home has no Zeno in it, so it was left as it is"
+        # Only a folder this script filled is emptied.
+        say "$home holds more than Zeno, or is not a folder for Zeno, so it was left as it is"
     fi
     say "Zeno is uninstalled. The C compiler and git, if this script installed them, were left."
     exit 0
@@ -163,13 +216,14 @@ say "  the download is whole"
 tar -xzf "$work/$archive" -C "$work"
 [ -f "$work/$name/zeno" ] || stop "the archive has no \`zeno\` in it"
 
-# An older Zeno in the same place is replaced, whole. A folder that
-# holds something else is not: `ZENO_HOME=$HOME` must not empty a home.
-if [ -e "$home" ] && [ ! -f "$home/bin/zeno" ] && [ -n "$(ls -A "$home" 2>/dev/null)" ]; then
-    stop "$home is not empty and has no Zeno in it. Name another folder with ZENO_HOME"
+# An older Zeno in the same place is replaced. A folder that holds
+# anything else is not touched: `ZENO_HOME=$HOME` must not empty a home.
+if [ -e "$home" ] && [ -n "$(ls -A "$home" 2>/dev/null)" ]; then
+    ours "$home" || stop "$home holds more than Zeno, or is not a folder for Zeno. Name another folder with ZENO_HOME"
+    empty_of_zeno "$home"
 fi
-rm -rf "$home"
 mkdir -p "$home/bin"
+: > "$home/.zeno-installer"
 mv "$work/$name/zeno" "$home/bin/zeno"
 chmod +x "$home/bin/zeno"
 # Zeno built for a browser, which `zeno build --web` looks for beside `zeno`.
@@ -179,7 +233,9 @@ fi
 # The docs, the examples and the editor setup.
 for thing in "$work/$name"/*; do
     [ -e "$thing" ] || continue
-    mv "$thing" "$home/"
+    case ${thing##*/} in
+        LICENSE | README.md | docs | examples | editors | boards) mv "$thing" "$home/" ;;
+    esac
 done
 
 said=$("$home/bin/zeno" --version) || stop "$home/bin/zeno does not run on this machine"
