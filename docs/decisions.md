@@ -31982,9 +31982,11 @@ engine and build, with no collector too (no block left at the end), in
 was not run, as no browser could be installed. A C test holds it to the
 interpreter, and a position out of range stops each build with the
 interpreter's message. Checker tests hold the method's positions.
-The two new functions of the runtime of C are pieces (56.19), written
-only into a program that swaps, so the runtime of every other program
-is the one it was, to the byte. `tools/same.py` against 0.71.0: every
+The two new functions of the runtime of C for lists of slots and of
+bytes are pieces (56.19), written only into a program that swaps them,
+so a program that uses no piece has the runtime it had, to the byte.
+The swap of a list of sized numbers is stamped with the other functions
+of such lists (113), so a program with one is written with it. `tools/same.py` against 0.71.0: every
 program prints what it printed; the heap's C, joined program and
 bytecode differ by its new `swap`; and a heap of objects with no
 collector is refused in fewer words, now only for `smallest()`.
