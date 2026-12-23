@@ -1180,6 +1180,19 @@ fn assemble(
     if block_needed {
         imports.insert("node");
     }
+    // What the kept JavaScript reads of Node that Zeno has to hand it, or
+    // wait for (156.21): the program's arguments, and work Node does after
+    // the last line (a timer, a promise, an event).
+    let kept_toks = || {
+        units.iter().filter(|unit| unit.kept.is_some() && !matches!(unit.kind, Kind::Nothing)).flat_map(|unit| lexed.toks[unit.piece.from..unit.piece.to].iter())
+    };
+    let named = |tok: &Tok, word: &str| matches!(&tok.kind, T::Name(name) if name == word);
+    let uses_argv = block_needed && kept_toks().any(|tok| named(tok, "argv"));
+    let settles = block_needed
+        && kept_toks().any(|tok| ["setTimeout", "setInterval", "setImmediate", "then", "on", "once", "nextTick", "queueMicrotask"].iter().any(|word| named(tok, word)));
+    if uses_argv {
+        imports.insert("program");
+    }
 
     // The comment at the top of the file.
     let header: Vec<&Comment> = lexed.comments.iter().filter(|comment| comment.line <= header_end).collect();
@@ -1305,28 +1318,44 @@ fn assemble(
                     // JavaScript: it is declared at the top of the block,
                     // and the statement only gives it its value (156.20).
                     let mut source = source.clone();
+                    let toks = &lexed.toks[unit.piece.from..unit.piece.to];
+                    let starts_at = piece_start(units, at, lexed, starts);
+                    // What is put in the place of tokens: (where, to where, with what).
+                    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
                     if let Ok(stmt) = &unit.piece.stmt {
                         let mut names = Vec::new();
                         nested_vars(stmt, &mut names);
-                        let toks = &lexed.toks[unit.piece.from..unit.piece.to];
                         let inner = toks.iter().any(|tok| matches!(&tok.kind, T::Name(word) if word == "function") || matches!(tok.kind, T::Punct("=>")));
                         if !names.is_empty() && !inner {
-                            let starts_at = piece_start(units, at, lexed, starts);
-                            let mut cut = source.clone();
-                            for tok in toks.iter().rev() {
-                                if matches!(&tok.kind, T::Name(word) if word == "var") && tok.start >= starts_at && tok.end - starts_at <= cut.len() {
-                                    let (from, to) = (tok.start - starts_at, tok.end - starts_at);
-                                    let to = to + cut[to..].len() - cut[to..].trim_start().len();
-                                    cut.replace_range(from..to, "");
-                                }
+                            for tok in toks.iter().filter(|tok| matches!(&tok.kind, T::Name(word) if word == "var")) {
+                                edits.push((tok.start, tok.end, ""));
                             }
-                            source = cut;
                             for name in names {
                                 if !hoisted.contains(&name) {
                                     hoisted.push(name);
                                 }
                             }
                         }
+                    }
+                    // `require.main === module`: in the block `module` is the
+                    // block, and the file being run is the program (156.22).
+                    for window in toks.windows(5) {
+                        let word = |at: usize, w: &str| matches!(&window[at].kind, T::Name(name) if name == w);
+                        let punct = |at: usize, p: &[&str]| matches!(&window[at].kind, T::Punct(op) if p.contains(op));
+                        let forward = word(0, "require") && punct(1, &["."]) && word(2, "main") && punct(3, &["===", "=="]) && word(4, "module");
+                        let back = word(0, "module") && punct(1, &["===", "=="]) && word(2, "require") && punct(3, &["."]) && word(4, "main");
+                        if forward || back {
+                            edits.push((window[0].start, window[4].end, "true"));
+                        }
+                    }
+                    edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+                    for (from, to, with) in edits {
+                        if from < starts_at || to - starts_at > source.len() {
+                            continue;
+                        }
+                        let (from, to) = (from - starts_at, to - starts_at);
+                        let to = if with.is_empty() { to + source[to..].len() - source[to..].trim_start().len() } else { to };
+                        source.replace_range(from..to, with);
                     }
                     lines.extend(indented(&source).into_iter().map(|line| if line.is_empty() { line } else { format!("    {line}") }));
                     lines.push("    };".to_string());
@@ -1347,6 +1376,17 @@ fn assemble(
             for line in getters {
                 push(&mut out, &mut owners, line, None);
             }
+        }
+        if uses_argv || settles {
+            push(&mut out, &mut owners, String::new(), None);
+        }
+        if uses_argv {
+            push(&mut out, &mut owners, "    // convert: `process.argv` is the program's own, as in Node.".to_string(), None);
+            push(&mut out, &mut owners, "    exports.zeno_arguments = (args) => { process.argv = [process.argv[0], \"program\", ...args]; };".to_string(), None);
+        }
+        if settles {
+            push(&mut out, &mut owners, "    // convert: what Node still has to do at the end is done first, as in Node.".to_string(), None);
+            push(&mut out, &mut owners, "    exports.zeno_settle = () => __zeno_settle();".to_string(), None);
         }
         while out.last().is_some_and(|line| line.is_empty()) {
             out.pop();
@@ -1413,6 +1453,10 @@ fn assemble(
     }
     order.extend(waiting);
 
+    if uses_argv {
+        push(&mut out, &mut owners, "# convert: the program's arguments, for `process.argv` in the block.".to_string(), None);
+        push(&mut out, &mut owners, format!("{}.zeno_arguments(program.arguments())", world.block), None);
+    }
     for at in order {
         let unit = &units[at];
         let mut lines: Vec<String> = Vec::new();
@@ -1453,6 +1497,11 @@ fn assemble(
             push(&mut out, &mut owners, String::new(), None);
             previous_blank = true;
         }
+    }
+    if settles {
+        push(&mut out, &mut owners, String::new(), None);
+        push(&mut out, &mut owners, "# convert: Node's timers, promises and events are done before the program ends.".to_string(), None);
+        push(&mut out, &mut owners, format!("{}.zeno_settle()", world.block), None);
     }
     let last_line = units.last().map(|unit| unit.piece.end_line).unwrap_or(0);
     let tail: Vec<&Comment> = lexed.comments.iter().filter(|comment| comment.line > last_line).collect();

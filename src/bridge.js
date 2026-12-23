@@ -293,6 +293,16 @@ function main() {
     delete process.env.ZENO_BRIDGE;
     count = Number(first);
     const link = net.connect(Number(port), "127.0.0.1");
+    // What a program converted from JavaScript asks at its end: Node's
+    // own work (a timer, a promise, an event) done first, as when `node`
+    // runs the file (decisions 156.21). The link alone then keeps Node.
+    globalThis.__zeno_settle = () => new Promise((resolve) => {
+        link.unref();
+        process.once("beforeExit", () => {
+            link.ref();
+            resolve(null);
+        });
+    });
     link.setNoDelay(true);
     link.setEncoding("utf8");
     const send = (answer) => link.write(JSON.stringify(answer) + "\n");
