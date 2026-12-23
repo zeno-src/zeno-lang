@@ -2445,10 +2445,7 @@ fn fits(from: &Ty, to: &Ty) -> bool {
         // none where it reads an int; a `list[u8]` held as a `list[int]`
         // could be given 300 (decisions 10.7, 156.2). `[]` holds nothing
         // yet, and a list written out takes the items wanted where it goes.
-        // A list of nothing but `none` (`[none] * 2`) goes where a list of
-        // something or none is wanted: nobody can read an item of it as
-        // anything but `none`.
-        (Ty::List(from), Ty::List(to)) => from.is_loose() || to.is_loose() || same(from, to) || (matches!(**from, Ty::None) && matches!(**to, Ty::Optional(_))),
+        (Ty::List(from), Ty::List(to)) => items_agree(from, to),
         // A dict goes where a dict with the same keys and the same values
         // is wanted. `[:]` holds nothing yet, and goes where any dict is.
         (Ty::Dict(from_key, from_value), Ty::Dict(to_key, to_value)) => {
@@ -2571,10 +2568,42 @@ fn first_line(signature: &Signature) -> String {
 
 /// Is this a sized number (perhaps inside lists) going where the same
 /// shape of `int` is wanted?
+/// Whether two values of these types could be equal: `==` and `in` look
+/// at what is in a list, and ask nothing of who holds it, so a
+/// `list[int or none]` may equal a `list[int]` (156.2).
+fn could_meet(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::List(a), Ty::List(b)) => could_meet(a, b),
+        (Ty::Owned(a), b) | (b, Ty::Owned(a)) => could_meet(a, b),
+        _ => fits(a, b) || fits(b, a),
+    }
+}
+
+/// Whether two types of items of a list agree: the same, where a part
+/// that has no type yet (the items of `[]`, of `[:]`) agrees with any,
+/// at any depth; two functions agree when one fits the other (156.2).
+fn items_agree(from: &Ty, to: &Ty) -> bool {
+    if from.is_loose() || to.is_loose() || same(from, to) {
+        return true;
+    }
+    match (from, to) {
+        (Ty::List(a), Ty::List(b)) => items_agree(a, b),
+        (Ty::Dict(a, b), Ty::Dict(c, d)) => items_agree(a, c) && items_agree(b, d),
+        (Ty::Optional(a), Ty::Optional(b)) => items_agree(a, b),
+        (Ty::Owned(a), Ty::Owned(b)) => items_agree(a, b),
+        (Ty::Callable(_) | Ty::Function(_), _) | (_, Ty::Callable(_) | Ty::Function(_)) => fits(from, to),
+        _ => false,
+    }
+}
+
 /// Whether a list goes where another is wanted, as far as its items go:
 /// for a list written out, which nobody else holds (156.2).
 fn items_fit(from: &Ty, to: &Ty) -> bool {
-    match (from, to) {
+    let bare = |ty: &Ty| match ty {
+        Ty::Owned(inner) => (**inner).clone(),
+        ty => ty.clone(),
+    };
+    match (&bare(from), &bare(to)) {
         (Ty::List(from), Ty::List(to)) => !sized_into_int(from, to) && !seen_as_interface(from, to) && fits(from, to),
         _ => false,
     }
@@ -11558,6 +11587,7 @@ impl Checker {
                 );
             }
             let written = matches!(value.kind, ExprKind::List(_));
+            let written_before = entries[..index].iter().all(|(_, earlier)| matches!(earlier.kind, ExprKind::List(_)));
             for (known, found, what, at, at_list) in
                 [(&mut keys, key_type, "keys", key.span, None), (&mut values, value_type, "values", value.span, Some(written))]
             {
@@ -11571,7 +11601,9 @@ impl Checker {
                     // items may be ones that fit those of the lists beside
                     // it: `[1]` beside `[1, "x", none]` (156.2).
                     Some(known) if matches!(&at_list, Some(true)) && items_fit(&found, known) => {}
-                    Some(known) if matches!(&at_list, Some(true)) && items_fit(known, &found) => *known = found,
+                    // Only when every value before is written out too: a
+                    // list a variable holds stays what it is (SECOND-11).
+                    Some(known) if matches!(&at_list, Some(true)) && written_before && items_fit(known, &found) => *known = found,
                     Some(known) => {
                         return self.error(
                             format!(
@@ -13745,6 +13777,16 @@ impl Checker {
                 if let Some(condition) = condition {
                     self.condition(condition, &scope);
                     narrow_all(&scope, &self.narrowings(condition, &scope).0);
+                }
+                // An element that is a list written out is told the items too:
+                // `[[i] for i in range(3)]` where a `list[list[int or none]]`
+                // is wanted (156.2).
+                if let Some((_, wanted)) = &told {
+                    if let (ExprKind::List(_) | ExprKind::ListComp { .. }, Ty::List(inner) | Ty::Fixed(inner, _)) = (&element.kind, wanted.clone().looked_at()) {
+                        if told_items(&inner) {
+                            self.expected_items = Some((&**element as *const Expr as usize, *inner));
+                        }
+                    }
                 }
                 let element = self.item(element, &scope);
                 self.leave_loop(entry, false);
@@ -17698,7 +17740,12 @@ impl Checker {
                 let added = &arguments[0];
                 let given = unfixed(self.adapted(added.written.clone(), added.place, added.ty.clone(), &list, added.span).looked_at());
                 let mistakes = self.errors.len();
-                self.expect(&given, &list, "the list given to `extend`", added.span);
+                // `extend` only reads the list it is given, and puts each
+                // item in as `append` does: `xs.extend([3])` of a
+                // `list[int or none]` is right (156.2).
+                if !items_fit(&given, &list) {
+                    self.expect(&given, &list, "the list given to `extend`", added.span);
+                }
                 if self.errors.len() == mistakes {
                     let written = self.written_type(&list);
                     let plain = matches!(
@@ -17986,6 +18033,12 @@ impl Checker {
         if matches!(value.kind, ExprKind::Choice { .. } | ExprKind::Match { .. }) && says_something {
             self.expected_choice = Some((value as *const Expr as usize, wanted.clone()));
         }
+        // `[0] * 3` where a `list[int or none]` is wanted: the list written
+        // out is told, and the repeat is a list of what it holds (156.2).
+        let value = match &value.kind {
+            ExprKind::Binary { op: BinaryOp::Mul, left, .. } if matches!(left.kind, ExprKind::List(_)) => &**left,
+            _ => value,
+        };
         if matches!(value.kind, ExprKind::List(_) | ExprKind::ListComp { .. }) && says_something {
             let wanted_item = match wanted.clone().looked_at() {
                 Ty::List(item) | Ty::Fixed(item, _) => Some(*item),
@@ -19468,7 +19521,7 @@ impl Checker {
                 // Two types that can never hold the same value: the answer
                 // is already known, which means the comparison is a mistake.
                 let (left, right) = (&left.as_ints(), &right.as_ints());
-                if !numbers && !same_unit && !fits(left, right) && !fits(right, left) {
+                if !numbers && !same_unit && !could_meet(left, right) {
                     let answer = if op == Eq { "false" } else { "true" };
                     self.error(
                         format!("`{}` between {left} and {right} is always {answer}", op.text()),
@@ -19486,7 +19539,7 @@ impl Checker {
                 // one owner is compared as the list it is.
                 (item, Ty::List(items)) if {
                     let (item, items) = (item.clone().looked_at(), items.as_ref().clone().looked_at());
-                    fits(&item, &items) || fits(&items, &item)
+                    could_meet(&item, &items)
                 } =>
                 {
                     Some(Ty::Bool)
@@ -26480,6 +26533,20 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             error(&with("let shapes = [\"a\": Circle(1.0), \"b\": Square(2.0)]")),
             "the values of a dict are all of one type. This one is Square, and the ones before it are Circle"
         );
+        // What the rule must still take (156.2; audit SECOND-1, 2, 10, 14):
+        // a part with no type yet, `==` and `in`, lists of functions, and
+        // lists made in the place.
+        ok("let g: list[list[int]] = [[] for i in range(3)]\nlet h: list[dict[str, int]] = [[:] for i in range(2)]\nfunction f(xs: list[list[int]]) -> int { return len(xs) }\nprint(f([[], []]), g == [[]])");
+        ok("let xs: list[int or none] = [1]\nlet some: list[int] = [1]\nlet rows: list[list[int or none]] = [[2, 3]]\nprint(xs == [1], [1] == xs, xs != some, [2, 3] in rows)");
+        ok("function a(n: int) -> int { return n }\nfunction run(fs: list[function(int) -> int]) -> int { return fs[0](4) }\nprint(run([a]))");
+        ok("let a: list[int or none] = [0] * 3\nlet b: list[list[int or none]] = [[i] for i in range(3)]\nlet c: list[int or none] = [none]\nc.extend([3, 4])\nlet m: list[int or none] = [none] * 2\nprint(a, b, c, m)");
+        // And what it must refuse: a list a variable holds, through a dict
+        // or a list of nothing but `none` (SECOND-11).
+        assert_eq!(
+            error("let a = [1]\nlet d = [\"a\": a, \"b\": [1, none]]\nprint(d)"),
+            "the values of a dict are all of one type. This one is list[int or none], and the ones before it are list[int]"
+        );
+        assert_eq!(error("let z = [none]\nlet q: list[int or none] = z\nprint(q)"), "`q` should be list[int or none], but this is list[none]");
         // A list goes only where a list of the same items is wanted
         // (156.2; audit CHECKER-7, memory-17).
         assert_eq!(
