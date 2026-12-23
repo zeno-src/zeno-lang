@@ -1018,6 +1018,9 @@ fn build(
     };
     let name = name.as_str();
     let c_file = format!("{name}.c");
+    if refuse_program(path, &program_file) {
+        return None;
+    }
     // What a build writes must not take the place of a file of C the
     // program builds with.
     for written in [&c_file, &program_file] {
@@ -1355,6 +1358,36 @@ fn ours_to_write(file: &str) -> bool {
         || start.contains("id=\"zeno-output\"")
 }
 
+/// Refuse, with its reason, a build whose program would take the place of
+/// the file it is built from (`zeno build prog`, a file with no
+/// extension), or of a file of the user's that is not a program: a build
+/// writes over only a program, which it may have built before (156.1).
+fn refuse_program(path: &str, program: &str) -> bool {
+    let same = program == path || fs::canonicalize(program).ok().is_some_and(|it| fs::canonicalize(path).ok() == Some(it));
+    if same {
+        eprintln!("zeno: `zeno build` would write the program as `{program}`, which is the file it builds. Nothing was written. Give the program another name with `-o`, or the file `.zeno`");
+        return true;
+    }
+    let Ok(mut opened) = fs::File::open(program) else { return false };
+    let mut start = [0u8; 4];
+    let read = std::io::Read::read(&mut opened, &mut start).unwrap_or(0);
+    let start = &start[..read];
+    // ELF, Mach-O (both orders, 32 and 64 bits, and a fat one), and an
+    // .exe of Windows.
+    let built = start.starts_with(b"\x7fELF")
+        || start.starts_with(b"MZ")
+        || [[0xFEu8, 0xED, 0xFA, 0xCE], [0xFE, 0xED, 0xFA, 0xCF], [0xCE, 0xFA, 0xED, 0xFE], [0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE]]
+            .iter()
+            .any(|magic| start == magic);
+    if !built {
+        eprintln!(
+            "zeno: `zeno build` writes the program as `{program}`, and `{program}` is there already and is not a program. \
+             Nothing was written. Move it, or build with `-o` and another name"
+        );
+    }
+    !built
+}
+
 /// Refuse, with its reason, a build that would write over a file the user
 /// wrote.
 fn refuse_theirs(files: &[&str]) -> bool {
@@ -1468,6 +1501,9 @@ fn build_llvm(
     };
     let (name, program_file) = built_names(path, output, "");
     let name = name.as_str();
+    if refuse_program(path, &program_file) {
+        return None;
+    }
     let (ir_file, runtime_file) = (format!("{name}.ll"), format!("{name}_runtime.c"));
     // The parts of the runtime for input pins and serial ports, only if
     // the program makes one (decisions 45.4 and 46.5).

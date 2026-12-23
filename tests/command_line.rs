@@ -451,3 +451,29 @@ fn install_sh_installs_the_version_of_cargo_toml() {
     let (ran, said) = zeno(root, &["--version"]);
     assert!(ran && said.trim() == format!("zeno {version}"), "{said}");
 }
+
+/// A build never writes over a file it did not write: the user's own C
+/// or Python of the program's name (what `zeno convert` read), a file of
+/// the program's name that is not a program, or the program's own file
+/// when it has no extension (decisions 156.1; audit convert-py-c-35,
+/// TOOLS-10, TOOLS-1).
+#[test]
+fn a_build_never_writes_over_a_file_of_the_users() {
+    let dir = folder("theirs", &[("prog.c", "int main(void) { return 0; }\n"), ("prog.zeno", "print(1)\n"), ("stats.zeno", "print(2)\n"), ("stats", "text\n"), ("stats.py", "print(3)\n"), ("tool", "print(4)\n")]);
+    let (ran, said) = zeno(&dir, &["build", "prog.zeno"]);
+    assert!(!ran && said.contains("was not written by a build"), "{said}");
+    assert_eq!(fs::read_to_string(dir.join("prog.c")).unwrap(), "int main(void) { return 0; }\n");
+    let (ran, said) = zeno(&dir, &["build", "stats.zeno"]);
+    assert!(!ran && said.contains("is not a program"), "{said}");
+    assert_eq!(fs::read_to_string(dir.join("stats")).unwrap(), "text\n");
+    let (ran, said) = zeno(&dir, &["build", "--target", "py", "stats.zeno"]);
+    assert!(!ran && said.contains("was not written by a build"), "{said}");
+    assert_eq!(fs::read_to_string(dir.join("stats.py")).unwrap(), "print(3)\n");
+    let (ran, said) = zeno(&dir, &["build", "tool"]);
+    assert!(!ran && said.contains("which is the file it builds"), "{said}");
+    assert_eq!(fs::read_to_string(dir.join("tool")).unwrap(), "print(4)\n");
+    // What a build wrote, it writes again.
+    fs::remove_file(dir.join("stats.py")).unwrap();
+    assert!(zeno(&dir, &["build", "--target", "py", "stats.zeno"]).0);
+    assert!(zeno(&dir, &["build", "--target", "py", "stats.zeno"]).0);
+}
