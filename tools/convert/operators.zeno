@@ -1,0 +1,137 @@
+# Written from operators.py by `zeno convert`.
+
+# convert: Python's `sorted` of objects, which asks their `__lt__`: here their `<`, which
+# calls `compare`. Equal ones stay in the order they came, as in Python.
+function sorted_objects[T is Ordered](items: list[T]) -> list[T] {
+    var done: list[T] = []
+    for item in items {
+        var at = len(done)
+        while at > 0 and item < done[at - 1] {
+            at -= 1
+        }
+        done.insert(at, item)
+    }
+    return done
+}
+
+# kept: 0
+# Classes whose operators Python calls by themselves: written as the
+# methods of a class that says it has them.
+
+class Vector is Addable, Subtractable, Multipliable, Divisible, Negatable {
+    x: float
+    y: float
+
+    function add(self, other: Vector) -> Vector {
+        return Vector(self.x + other.x, self.y + other.y)
+    }
+
+    function subtract(self, other: Vector) -> Vector {
+        return Vector(self.x - other.x, self.y - other.y)
+    }
+
+    function multiply(self, k: float) -> Vector {
+        return Vector(self.x * k, self.y * k)
+    }
+
+    function divide(self, k: float) -> Vector {
+        return Vector(self.x / k, self.y / k)
+    }
+
+    function negate(self) -> Vector {
+        return Vector(-self.x, -self.y)
+    }
+
+    function text(self) -> str {
+        return f"({self.x:.1f}, {self.y:.1f})"
+    }
+}
+
+class Money is Addable, Ordered, Remainderable {
+    cents: int
+
+    function add(self, other: Money) -> Money {
+        return Money(self.cents + other.cents)
+    }
+
+    function before(self, other: Money) -> bool {
+        return self.cents < other.cents
+    }
+
+    function compare(self, other: Money) -> int {
+        if self.before(other) {
+            return -1
+        }
+        if other.before(self) {
+            return 1
+        }
+        return 0
+    }
+
+    function remainder(self, other: Money) -> Money {
+        return Money(self.cents % other.cents)
+    }
+}
+
+class Flags is BitAndable, BitOrable, BitXorable {
+    bits: int
+
+    function bit_and(self, other: Flags) -> Flags {
+        return Flags(self.bits & other.bits)
+    }
+
+    function bit_or(self, other: Flags) -> Flags {
+        return Flags(self.bits | other.bits)
+    }
+
+    function bit_xor(self, other: Flags) -> Flags {
+        return Flags(self.bits ^ other.bits)
+    }
+}
+
+let a = Vector(1.0, 2.0)
+let b = Vector(0.5, -1.0)
+print((a + b).text(), (a - b).text(), (a * 3.0).text(), (a / 2.0).text(), (-a).text())
+var c = a
+c += b
+print(c.text(), a.text())
+let pay = [Money(250), Money(1000), Money(75)]
+var total = Money(0)
+for m in pay {
+    total = total + m
+}
+print(total.cents)
+print((total % Money(100)).cents)
+# convert: Zeno shows a value its own way: `true`, `false` and `none` in small
+# letters, a text inside a list, a dict or an object in double quotes, and a
+# dict between `[` and `]`.
+print(pay[0] < pay[1], pay[1] > pay[2], pay[0] < pay[2])
+let first = sorted_objects(pay)
+print([m.cents for m in first])
+
+function band(n: int, busy: bool) -> str {
+    match n {
+        case 0, 1 if busy {
+            return "low and busy"
+        }
+        case 0, 1 {
+            return "low"
+        }
+        case _ if n > 100 {
+            return "high"
+        }
+        case 5 {
+            return "five"
+        }
+        case _ {
+            return "other"
+        }
+    }
+}
+
+for n in [0, 1, 5, 200, 7] {
+    print(n, band(n, n == 1))
+}
+
+let ready = Flags(1) | Flags(4)
+print(ready.bits, (ready & Flags(5)).bits, (ready ^ Flags(1)).bits)

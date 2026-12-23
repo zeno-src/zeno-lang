@@ -1800,13 +1800,17 @@ struct ClassInfo {
 
 /// What a class says it is to have an operator (decision 124): the name,
 /// the method the operator calls, and the operator.
-const OPERATORS: [(&str, &str, &str); 7] = [
+const OPERATORS: [(&str, &str, &str); 10] = [
     ("Addable", "add", "+"),
     ("Subtractable", "subtract", "-"),
     ("Multipliable", "multiply", "*"),
     ("Divisible", "divide", "/"),
     // `%` since 0.71 (132.1).
     ("Remainderable", "remainder", "%"),
+    // The bit operators since 0.75 (136.1).
+    ("BitAndable", "bit_and", "&"),
+    ("BitOrable", "bit_or", "|"),
+    ("BitXorable", "bit_xor", "^"),
     ("Negatable", "negate", "-"),
     ("Ordered", "compare", "<"),
 ];
@@ -4899,7 +4903,11 @@ impl Checker {
         if let (Some(&(bound, right)), Ty::Int) = (self.bounds.get(&place), given.clone().looked_at()) {
             if let Some(width) = unsigned_wanted(wanted) {
                 if bound <= width_max(&width) {
-                    self.types.cut_to_fit.insert(right, width);
+                    // In a copy of a generic the place is the generic's
+                    // own, which its other copies share (136.2).
+                    if self.copy_keys.last().cloned().flatten().is_none() {
+                        self.types.cut_to_fit.insert(right, width);
+                    }
                     return Ty::Sized(width);
                 }
             }
@@ -8582,6 +8590,9 @@ impl Checker {
             BinaryOp::Mul => "Multipliable",
             BinaryOp::Div => "Divisible",
             BinaryOp::Mod => "Remainderable",
+            BinaryOp::BitAnd => "BitAndable",
+            BinaryOp::BitOr => "BitOrable",
+            BinaryOp::BitXor => "BitXorable",
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => "Ordered",
             _ => return None,
         };
@@ -18693,8 +18704,11 @@ impl Checker {
                 Bound::Says(said) => {
                     let (_, method, op) = OPERATORS.iter().find(|(name, _, _)| name == said).expect("an operator");
                     let op = if *said == "Negatable" { "`-` before a value".to_string() } else { format!("`{op}`") };
+                    let bits = matches!(*said, "BitAndable" | "BitOrable" | "BitXorable");
                     let works = match bare {
-                        Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Sized(_) => true,
+                        // The bits of whole numbers only (136.1).
+                        Ty::Int | Ty::U64 | Ty::Sized(_) => true,
+                        Ty::Float | Ty::F32 => !bits,
                         // A sum of two quantities is one; a product is
                         // of another unit (43).
                         Ty::Quantity(_) => matches!(*said, "Addable" | "Subtractable" | "Negatable" | "Ordered"),
@@ -18717,6 +18731,7 @@ impl Checker {
                             match *said {
                                 "Ordered" | "Addable" => "a number, a quantity, text, or a class that says it is",
                                 "Subtractable" | "Negatable" => "a number, a quantity, or a class that says it is",
+                                "BitAndable" | "BitOrable" | "BitXorable" => "a whole number, or a class that says it is",
                                 _ => "a number, or a class that says it is",
                             }
                         )),
@@ -24087,6 +24102,22 @@ try {
             "`str` is not `Remainderable`, which `wrap` asks of `T`. `Remainderable` is what `%` works on: a number, or a \
              class that says it is"
         );
+        // The bit operators since 0.75 (136.1).
+        ok("class F is BitAndable, BitOrable, BitXorable {\n    n: int\n    function bit_and(self, other: F) -> F {\n        return F(n=self.n & other.n)\n    }\n\
+            function bit_or(self, other: F) -> F {\n        return F(n=self.n | other.n)\n    }\n    function bit_xor(self, other: F) -> F {\n        return F(n=self.n ^ other.n)\n    }\n}\n\
+            function mix[T is BitXorable](a: T, b: T) -> T {\n    return a ^ b\n}\nprint((F(n=6) & F(n=3)).n, (F(n=6) | F(n=3)).n, mix(F(n=6), F(n=3)).n, mix(6, 3))");
+        assert_eq!(
+            error("function mix[T is BitXorable](a: T, b: T) -> T {\n    return a ^ b\n}\nprint(mix(1.5, 2.5))"),
+            "`float` is not `BitXorable`, which `mix` asks of `T`. `BitXorable` is what `^` works on: a whole number, or a \
+             class that says it is"
+        );
+        assert_eq!(
+            error("class B {\n    n: int\n}\nprint(B(n=1) | B(n=2))"),
+            "`|` does not work between B and B. `B` has it if it says so: `class B is BitOrable`, with \
+             `function bit_or(self, other: B) -> B`"
+        );
+        // A bit operator in a generic given two sized types (136.2).
+        ok("function mix[T](a: T, b: T) -> T {\n    return a ^ b\n}\nlet wide: u64 = 5\nprint(mix(u8(15), u8(255)), mix(u16(1), u16(3)), mix(wide, 1))");
         assert_eq!(
             error("class B {\n    n: int\n}\nprint(B(n=1) % B(n=2))"),
             "`%` does not work between B and B. `B` has it if it says so: `class B is Remainderable`, with \

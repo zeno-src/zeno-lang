@@ -41,6 +41,20 @@ class Money:
         return Money(self.cents % other.cents)
 
 
+class Flags:
+    def __init__(self, bits):
+        self.bits = bits
+
+    def __and__(self, other):
+        return Flags(self.bits & other.bits)
+
+    def __or__(self, other):
+        return Flags(self.bits | other.bits)
+
+    def __xor__(self, other):
+        return Flags(self.bits ^ other.bits)
+
+
 a = Vector(1.0, 2.0)
 b = Vector(0.5, -1.0)
 print((a + b).text(), (a - b).text(), (a * 3.0).text(), (a / 2.0).text(), (-a).text())
@@ -74,3 +88,7 @@ def band(n, busy):
 
 for n in [0, 1, 5, 200, 7]:
     print(n, band(n, n == 1))
+
+
+ready = Flags(1) | Flags(4)
+print(ready.bits, (ready & Flags(5)).bits, (ready ^ Flags(1)).bits)

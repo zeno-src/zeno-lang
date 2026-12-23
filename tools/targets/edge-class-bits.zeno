@@ -1,0 +1,52 @@
+# `&`, `|` and `^` of a class: `class Pins is BitAndable, BitOrable,
+# BitXorable`, with its `bit_and`, `bit_or` and `bit_xor` (chapter 136).
+
+class Pins is BitAndable, BitOrable, BitXorable {
+    mask: u16
+
+    function bit_and(self, other: Pins) -> Pins {
+        return Pins(mask=self.mask & other.mask)
+    }
+
+    function bit_or(self, other: Pins) -> Pins {
+        return Pins(mask=self.mask | other.mask)
+    }
+
+    function bit_xor(self, other: Pins) -> Pins {
+        return Pins(mask=self.mask ^ other.mask)
+    }
+
+    function has(self, pin: int) -> bool {
+        return (self.mask >> pin) & 1 == 1
+    }
+}
+
+let LED = Pins(mask=0x0001)
+let FAN = Pins(mask=0x0004)
+let HEATER = Pins(mask=0x0100)
+
+var on = LED | FAN
+print(on.mask, on.has(0), on.has(2), on.has(8))
+on |= HEATER
+print(on.mask)
+on = on & (LED | HEATER)
+print(on.mask)
+on ^= LED
+print(on.mask, on.has(0))
+let changed = on ^ (FAN | HEATER)
+print(changed.mask, (changed & FAN).mask == FAN.mask)
+
+# In a generic function, for a class and for whole numbers.
+function both[T is BitAndable](a: T, b: T) -> T {
+    return a & b
+}
+function any_of[T is BitOrable](a: T, b: T, c: T) -> T {
+    return a | b | c
+}
+function flipped[T is BitXorable](a: T, b: T) -> T {
+    return a ^ b
+}
+print(both(Pins(mask=0x0F0F), Pins(mask=0x00FF)).mask, both(12, 10))
+print(any_of(LED, FAN, HEATER).mask, any_of(1, 2, 8))
+let wide: u64 = 0xF000000000000000
+print(flipped(Pins(mask=0xFFFF), LED).mask, flipped(wide, 0xF), flipped(u8(0x0F), u8(0xFF)))

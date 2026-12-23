@@ -13960,6 +13960,15 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
     }
 
     #[test]
+    fn the_bit_operators_of_a_class_are_the_same_in_every_build() {
+        // Decision 136: `&`, `|` and `^` call `bit_and`, `bit_or` and
+        // `bit_xor`, and a generic given two sized types keeps each.
+        let source = include_str!("../tools/targets/edge-class-bits.zeno");
+        same_as_interpreter("class_bits", source);
+        no_collector_as_interpreter("class_bits", source);
+    }
+
+    #[test]
     fn a_range_of_floats_or_of_text_in_a_case_is_the_same_in_every_build() {
         // Decision 135: both ends taken, compared as `>=` and `<=` are.
         let source = include_str!("../tools/targets/edge-case-ranges.zeno");
