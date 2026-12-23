@@ -13977,6 +13977,15 @@ for x in [-17, -16, -9, -8, -7, -1, 0, 1, 7, 8, 9, 16, 17, big, small] {
     }
 
     #[test]
+    fn a_number_on_the_left_of_an_object_is_the_same_in_every_build() {
+        // Decision 141: `2.0 * v` is `v.multiply(2.0)`, `1.5 + v` is
+        // `v.add(1.5)`.
+        let source = include_str!("../tools/targets/edge-class-number-first.zeno");
+        same_as_interpreter("number_first", source);
+        no_collector_as_interpreter("number_first", source);
+    }
+
+    #[test]
     fn power_shifts_and_invert_of_a_class_are_the_same_in_every_build() {
         // Decision 139: `**`, `<<`, `>>` and `~` call `power`,
         // `shift_left`, `shift_right` and `invert`.

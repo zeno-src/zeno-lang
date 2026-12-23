@@ -1,0 +1,44 @@
+# A number on the left of an object whose class has `*` or `+`: `2.0 * v`
+# is `v.multiply(2.0)`, and `1.5 + v` is `v.add(1.5)` (chapter 141).
+
+class Vector is Multipliable, Addable {
+    x: float
+    y: float
+
+    function multiply(self, k: float) -> Vector {
+        return Vector(x=self.x * k, y=self.y * k)
+    }
+
+    function add(self, k: float) -> Vector {
+        return Vector(x=self.x + k, y=self.y + k)
+    }
+}
+
+class Money is Multipliable {
+    cents: int
+
+    function multiply(self, times: int) -> Money {
+        return Money(cents=self.cents * times)
+    }
+}
+
+class Rig {
+    gain: float
+}
+
+let v = Vector(x=1.0, y=-2.0)
+let rig = Rig(gain=0.5)
+const TWICE = 2.0
+let w = 2.0 * v
+print(w.x, w.y, (TWICE * v).x, (rig.gain * v).y, (-3.0 * v).x)
+let u = 1.5 + v
+print(u.x, u.y, (0.5 * v + 1.0).x)
+let price = Money(cents=250)
+let count = 3
+print((count * price).cents, (4 * price).cents, (price * 2).cents)
+
+# In a generic function: `k * item` for a class and for numbers.
+function scaled[T is Multipliable](item: T, k: float) -> T {
+    return k * item
+}
+print(scaled(v, 3.0).x, scaled(2.5, 2.0))

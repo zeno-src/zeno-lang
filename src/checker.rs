@@ -3854,6 +3854,11 @@ struct Checker {
     written_in_full: HashSet<(usize, usize)>,
     /// `Program::rewritten`.
     rewritten: bool,
+    /// Whether the left side of the binary being judged is a number
+    /// written out, a name or a field, which `k * v` may hand to `v`'s
+    /// method after `v` is reached without changing what runs first
+    /// (141.1).
+    left_plain: bool,
     /// The names of the cases of enums whose fields have been read, so
     /// that a message about one shows it as a case (118.12).
     case_owners: HashSet<String>,
@@ -4104,6 +4109,7 @@ impl Checker {
             const_cases: HashMap::new(),
             written_in_full: HashSet::new(),
             rewritten: false,
+            left_plain: false,
             case_owners: HashSet::new(),
             const_numbers: HashMap::new(),
             const_texts: HashMap::new(),
@@ -8626,7 +8632,38 @@ impl Checker {
         };
         let (_, method, _) = *OPERATORS.iter().find(|(name, _, _)| *name == said).expect("an operator");
         let object = |ty: &Ty| matches!(bare_object(ty), Ty::Instance(info) if !info.interface);
+        // `2.0 * v` and `1 + v`: a number on the left of an object whose
+        // class has `*` or `+` is handed to its method, as `v * 2.0` is,
+        // since a number times a thing or plus it is the same either way
+        // round (141.1). Only a number written out, a name or a field, so
+        // that what runs first is still the left.
+        let number = matches!(left.clone().looked_at().widened(), Ty::Int | Ty::Float | Ty::F32 | Ty::U64 | Ty::Quantity(_));
+        if !object(left) && object(right) && number && matches!(op, BinaryOp::Add | BinaryOp::Mul) && self.left_plain {
+            let takes = self.operator_of(right, said).filter(|found| {
+                let signature = self.signature(found);
+                signature.params.len() == 2 && fits(&left.clone().looked_at(), &signature.params[1].ty.clone().looked_at())
+            });
+            if let Some(found) = takes {
+                let ty = self.operator_call(&found, Some((left, left_at)), op.text(), span)?;
+                self.note_operator((spot3(right_at), spot3(left_at)), method);
+                return Some(ty);
+            }
+        }
         if !object(left) {
+            let takes_number = self.operator_of(right, said).is_some_and(|found| {
+                let signature = self.signature(&found);
+                signature.params.len() == 2 && fits(&left.clone().looked_at(), &signature.params[1].ty.clone().looked_at())
+            });
+            if object(right) && number && matches!(op, BinaryOp::Add | BinaryOp::Mul) && takes_number {
+                return Some(self.error(
+                    format!(
+                        "`{}` takes a number on the left of an object when the number is written out, a name or a field, \
+                         which is still worked out first. Keep this one in a `let` first, or write the object first",
+                        op.text()
+                    ),
+                    span,
+                ));
+            }
             if object(right) && !matches!(left, Ty::Invalid) && self.operator_of(right, said).is_some() {
                 return Some(self.error(
                     format!("`{}` calls a method of the object on its left, and here the object is on the right. Write it first", op.text()),
@@ -13808,7 +13845,10 @@ impl Checker {
                     self.maybe_fields.entry((span.line, span.col)).or_insert(field);
                 }
                 // `a + b` between objects of a class that has `+` (124).
-                if let Some(ty) = self.class_operator(*op, &left, &right, tested.span, right_side.span, span) {
+                self.left_plain = plain_side(tested);
+                let by_class = self.class_operator(*op, &left, &right, tested.span, right_side.span, span);
+                self.left_plain = false;
+                if let Some(ty) = by_class {
                     return ty;
                 }
                 let ty = self.binary(*op, &left, &right, span);
@@ -21366,6 +21406,19 @@ fn elsewhere(name: &str, ty: &Ty, top: bool, given: bool) -> String {
 
 /// Does the program name a `set_bytes` of anything? Read from the names
 /// only, before any type is known (decision 79.3).
+/// A side of a binary that may be read after the other with nothing
+/// seen to change: a number written out, a name, a field of one, or one
+/// of these with `-` in front (141.1).
+fn plain_side(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Name(_) => true,
+        ExprKind::Unit { value, .. } => plain_side(value),
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => plain_side(operand),
+        ExprKind::Field { object, .. } => plain_side(object),
+        _ => false,
+    }
+}
+
 /// The module `board` or `time` if it has a member of this name that a
 /// program may use: not those that only library/bench.zeno and
 /// library/tasks.zeno can call.
@@ -24193,6 +24246,15 @@ try {
             error("function flip[T is Invertible](a: T) -> T {\n    return ~a\n}\nprint(flip(1.5))"),
             "`float` is not `Invertible`, which `flip` asks of `T`. `Invertible` is what `~` before a value works on: a whole \
              number, or a class that says it is"
+        );
+        // A number on the left of `*` or `+` (141.1).
+        ok("class V is Multipliable, Addable {\n    x: float\n    function multiply(self, k: float) -> V {\n        return V(x=self.x * k)\n    }\n\
+            function add(self, k: float) -> V {\n        return V(x=self.x + k)\n    }\n}\nlet v = V(x=1.0)\nconst K = 3.0\nprint((2.0 * v).x, (K + v).x, (-1.5 * v).x)");
+        assert_eq!(
+            error("class V is Multipliable {\n    x: float\n    function multiply(self, k: float) -> V {\n        return V(x=self.x * k)\n    }\n}\n\
+                   function two() -> float {\n    return 2.0\n}\nprint((two() * V(x=1.0)).x)"),
+            "`*` takes a number on the left of an object when the number is written out, a name or a field, which is still \
+             worked out first. Keep this one in a `let` first, or write the object first"
         );
         // A bit operator in a generic given two sized types (136.2).
         ok("function mix[T](a: T, b: T) -> T {\n    return a ^ b\n}\nlet wide: u64 = 5\nprint(mix(u8(15), u8(255)), mix(u16(1), u16(3)), mix(wide, 1))");

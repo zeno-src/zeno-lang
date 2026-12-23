@@ -2548,6 +2548,13 @@ fn operator_as_call(node: Node, noted: &mut HashMap<((usize, usize, usize), (usi
             let at = expr.span;
             match &mut expr.kind {
                 ExprKind::Binary { left, right, .. } => {
+                    // `2.0 * v`, noted the other way round: `v.multiply(2.0)`
+                    // (141.1).
+                    if let Some(method) = noted.remove(&(spot(right.span), spot(left.span))) {
+                        let ExprKind::Binary { left, right, .. } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a binary") };
+                        *expr = call(*right, method, Some(*left), at);
+                        return;
+                    }
                     let Some(method) = noted.remove(&(spot(left.span), spot(right.span))) else { return };
                     let ExprKind::Binary { op, left, right } = std::mem::replace(&mut expr.kind, ExprKind::None) else { unreachable!("a binary") };
                     let made_call = call(*left, method, Some(*right), at);
