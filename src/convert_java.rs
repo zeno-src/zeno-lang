@@ -671,6 +671,10 @@ pub struct Class {
     /// `implements Comparable<Version>`: a class of Zeno that is
     /// `Ordered`, whose `compareTo` is written `compare` (127).
     pub ordered: bool,
+    /// An `interface` of the file: methods with no bodies (151.1).
+    pub interface: bool,
+    /// The interfaces of the file the class implements (151.2).
+    pub implements: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1109,7 +1113,10 @@ impl<'a> Parser<'a> {
         if modifiers.iter().any(|word| word == "abstract") {
             return keep(line, "an `abstract` class");
         }
-        for word in ["interface", "enum", "record"] {
+        if self.eat_word("interface") {
+            return self.interface(line);
+        }
+        for word in ["enum", "record"] {
             if self.is_word(word) {
                 return keep(line, format!("{} `{word}`, which this converter keeps as Java", if word == "record" { "a" } else { "an" }));
             }
@@ -1121,18 +1128,31 @@ impl<'a> Parser<'a> {
         if self.is("<") {
             return keep(line, format!("the class `{name}` has types of its own (`<T>`)"));
         }
-        // `implements Comparable<Version>` of the class itself, and no
-        // more: what `Ordered` says in Zeno (127.1).
+        // `implements Comparable<Version>` of the class itself: what
+        // `Ordered` says in Zeno (127.1); and interfaces by name, which
+        // must be the file's own (151.2).
         let mut ordered = false;
-        if self.is_word("implements")
-            && matches!(self.peek_at(1), Some(T::Name(word)) if word == "Comparable")
-            && matches!(self.peek_at(2), Some(T::Punct("<")))
-            && matches!(self.peek_at(3), Some(T::Name(of)) if *of == name)
-            && matches!(self.peek_at(4), Some(T::Punct(">")))
-            && matches!(self.peek_at(5), Some(T::Punct("{")))
-        {
-            self.at += 5;
-            ordered = true;
+        let mut implements = Vec::new();
+        if self.eat_word("implements") {
+            loop {
+                if matches!(self.peek(), Some(T::Name(word)) if word == "Comparable")
+                    && matches!(self.peek_at(1), Some(T::Punct("<")))
+                    && matches!(self.peek_at(2), Some(T::Name(of)) if *of == name)
+                    && matches!(self.peek_at(3), Some(T::Punct(">")))
+                {
+                    self.at += 4;
+                    ordered = true;
+                } else {
+                    let interface = self.name()?;
+                    if self.is("<") || self.is(".") {
+                        return keep(line, format!("the class `{name}` implements an interface with types of its own (`{interface}<...>`)"));
+                    }
+                    implements.push(interface);
+                }
+                if !self.eat(",") {
+                    break;
+                }
+            }
         }
         if self.is_word("extends") || self.is_word("implements") || self.is_word("permits") {
             return keep(line, format!("the class `{name}` extends a class or implements an interface"));
@@ -1208,7 +1228,55 @@ impl<'a> Parser<'a> {
                 return keep(line, format!("the class `{name}` has a method `compare` of its own, which its `compareTo` would be written as"));
             }
         }
-        Ok(Class { name, fields, ctor, methods, line, ordered })
+        Ok(Class { name, fields, ctor, methods, line, ordered, interface: false, implements })
+    }
+
+    /// `interface Shape { double area(); }`: methods with no bodies, and
+    /// nothing else (151.1).
+    fn interface(&mut self, line: usize) -> Kept<Class> {
+        let name = self.name()?;
+        if self.is("<") {
+            return keep(line, format!("the interface `{name}` has types of its own (`<T>`)"));
+        }
+        if self.is_word("extends") {
+            return keep(line, format!("the interface `{name}` extends another"));
+        }
+        self.expect("{")?;
+        let mut methods = Vec::new();
+        while !self.is("}") {
+            if self.done() {
+                return keep(self.last_line, "an interface that is never closed");
+            }
+            let member_line = self.line();
+            let modifiers = self.modifiers()?;
+            if modifiers.iter().any(|word| word == "static" || word == "default" || word == "private") {
+                return keep(member_line, format!("a `static`, `default` or `private` member of the interface `{name}`"));
+            }
+            if self.is("<") {
+                return keep(member_line, "a method with types of its own (`<T>`)");
+            }
+            let (ty, _) = self.ty()?;
+            let member = self.name()?;
+            if !self.is("(") {
+                return keep(member_line, format!("a constant in the interface `{name}`"));
+            }
+            let params = self.params()?;
+            if self.eat_word("throws") {
+                return keep(member_line, "a method that says what it throws");
+            }
+            if !self.eat(";") {
+                return keep(member_line, format!("a method with a body in the interface `{name}`"));
+            }
+            if methods.iter().any(|method: &Method| method.name == member) {
+                return keep(member_line, format!("two methods named `{member}`, which Zeno does not have"));
+            }
+            methods.push(Method { name: member, ret: ty, params, body: Vec::new(), is_static: false, line: member_line, end_line: member_line });
+        }
+        self.expect("}")?;
+        if !self.done() {
+            return keep(self.line(), "more after the end of the interface");
+        }
+        Ok(Class { name, fields: Vec::new(), ctor: None, methods, line, ordered: false, interface: true, implements: Vec::new() })
     }
 
     // ---------------------------------------------------------- Statements

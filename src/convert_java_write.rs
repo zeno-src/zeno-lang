@@ -1072,4 +1072,18 @@ mod tests {
         let done = converted("import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n        Map<String, Integer> m = new HashMap<>();\n        m.put(\"a\", 1);\n        for (Map.Entry<String, Integer> e : m.entrySet()) {\n            System.out.println(e.getKey());\n        }\n    }\n}\n");
         assert_eq!(kept_lines(&done), vec![3]);
     }
+
+    #[test]
+    fn an_interface_of_the_file_is_an_interface_of_zeno() {
+        // Decision 151: the interface, `is` on each class that implements
+        // it, and an object where the interface is said.
+        let done = converted("import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n        List<Shape> shapes = new ArrayList<>();\n        shapes.add(new Sq(2.0));\n        Shape one = new Sq(1.0);\n        System.out.println(shapes.get(0).area() + one.area());\n    }\n}\ninterface Shape {\n    double area();\n}\nclass Sq implements Shape {\n    double side;\n    Sq(double side) { this.side = side; }\n    public double area() { return side * side; }\n}\n");
+        assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
+        assert!(done.zeno.contains("interface Shape {\n    function area(self) -> float\n}"), "{}", done.zeno);
+        assert!(done.zeno.contains("class Sq is Shape {"), "{}", done.zeno);
+        assert!(done.zeno.contains("let one: Shape = Sq(side=1.0)"), "{}", done.zeno);
+        // A class that implements an interface of Java's library is kept.
+        let done = converted("public class Main {\n    public static void main(String[] args) {\n        System.out.println(1);\n    }\n}\nclass R implements Runnable {\n    public void run() {}\n}\n");
+        assert_eq!(kept_lines(&done), vec![6]);
+    }
 }

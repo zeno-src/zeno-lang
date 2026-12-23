@@ -232,6 +232,13 @@ impl World {
         self.renamed.get(name).cloned().unwrap_or_else(|| name.to_string())
     }
 
+    /// Whether the class `class` implements the interface `interface`,
+    /// both of the file.
+    pub fn implements(&self, class: &str, interface: &str) -> bool {
+        self.classes.get(class).is_some_and(|info| info.class.implements.iter().any(|name| name == interface))
+            && self.classes.get(interface).is_some_and(|info| info.class.interface)
+    }
+
     fn class_kept(&self, name: &str) -> bool {
         self.kept_types.contains(name) || self.classes.get(name).is_some_and(|info| self.kept.contains(&info.unit))
     }
@@ -1069,6 +1076,14 @@ impl<'a> W<'a> {
             (None, JTy::Int, JTy::Long) | (None, JTy::Long, JTy::Int) => JTy::Long,
             _ => return keep(line, "`? :` whose two values are of other types"),
         };
+        // Zeno's `if` gives one type whichever way the test goes, so two
+        // classes that implement one interface are not chosen between
+        // (151.2).
+        if let (JTy::Class(x), JTy::Class(y)) = (&a.ty, &b.ty) {
+            if x != y {
+                return keep(line, format!("`? :` that chooses between a `{x}` and a `{y}`: Zeno's `if` gives one type whichever way the test goes"));
+            }
+        }
         let a = self.store(a, &ty, line)?;
         let b = self.store(b, &ty, line)?;
         // `a ? b : c ? d : e` is a chain: `else if`.
@@ -1145,6 +1160,8 @@ impl<'a> W<'a> {
                 zeno_text(&letter.to_string(), '"').ok_or(Keep { line, why: "a letter that is a zero, which no text of Zeno holds".into() })
             }
             (JTy::Class(a), JTy::Class(b)) if a == b => Ok(v.code),
+            // An object where an interface it implements is said (151.2).
+            (JTy::Class(interface), JTy::Class(class)) if self.world.implements(class, interface) => Ok(v.code),
             (JTy::Array(_) | JTy::List(_) | JTy::Map(..) | JTy::Set(..), _) if fits(&v.ty, to) => Ok(v.code),
             _ => keep(line, format!("a `{}` stored where a `{}` is said", v.ty.java_name(), to.java_name())),
         }
@@ -2972,13 +2989,64 @@ impl<'a> W<'a> {
         Ok(())
     }
 
+    /// An interface of the file as an interface of Zeno (151.1).
+    fn interface(&mut self, class: &Class) -> Kept<()> {
+        let world = self.world;
+        self.line(format!("interface {} {{", world.zeno_name(&class.name)));
+        self.depth += 1;
+        for method in &class.methods {
+            let mut params = vec!["self".to_string()];
+            for param in &method.params {
+                if param.ty == JTy::Builder {
+                    return keep(method.line, "a `StringBuilder` given to a method, which changes the caller's");
+                }
+                params.push(format!("{}: {}", world.zeno_name(&param.name), zeno_type(world, &param.ty, method.line)?));
+            }
+            let ret = match &method.ret {
+                JTy::Void => String::new(),
+                JTy::Builder => return keep(method.line, "a method that gives back a `StringBuilder`"),
+                ty => format!(" -> {}", zeno_type(world, ty, method.line)?),
+            };
+            self.line(format!("function {}({}){ret}", world.zeno_name(&method.name), params.join(", ")));
+        }
+        self.depth -= 1;
+        self.line("}");
+        Ok(())
+    }
+
     /// A class of the file as a class of Zeno.
     pub fn class(&mut self, info: &ClassInfo) -> Kept<()> {
         let class = &info.class;
         let line = class.line;
         let world = self.world;
-        // `implements Comparable<Version>` is `is Ordered` (127.1).
-        let says = if class.ordered { " is Ordered" } else { "" };
+        if class.interface {
+            return self.interface(class);
+        }
+        // `implements Comparable<Version>` is `is Ordered` (127.1), and an
+        // interface of the file is said by its name (151.2).
+        let mut is = Vec::new();
+        if class.ordered {
+            is.push("Ordered".to_string());
+        }
+        for interface in &class.implements {
+            let Some(info) = world.classes.get(interface).filter(|info| info.class.interface) else {
+                return keep(line, format!("the class `{}` implements `{interface}`, which is not an interface of the file", class.name));
+            };
+            if world.class_kept(interface) {
+                return keep(line, format!("it implements `{interface}`, which is kept as Java"));
+            }
+            for wanted in &info.class.methods {
+                let Some(method) = class.methods.iter().find(|method| method.name == wanted.name) else {
+                    return keep(line, format!("the class `{}` has no method `{}` of `{interface}`", class.name, wanted.name));
+                };
+                let same = method.ret == wanted.ret && method.params.len() == wanted.params.len() && method.params.iter().zip(&wanted.params).all(|(a, b)| a.ty == b.ty);
+                if !same {
+                    return keep(method.line, format!("`{}` of `{}` is not the one `{interface}` says", method.name, class.name));
+                }
+            }
+            is.push(world.zeno_name(interface));
+        }
+        let says = if is.is_empty() { String::new() } else { format!(" is {}", is.join(", ")) };
         self.line(format!("class {}{says} {{", world.zeno_name(&class.name)));
         self.depth += 1;
         for field in &class.fields {
