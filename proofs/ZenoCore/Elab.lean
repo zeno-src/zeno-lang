@@ -135,6 +135,7 @@ partial def assigned (b : List (Nat × SS)) : List String := b.flatMap (assigned
 partial def assignedE : SE → List String
   | .lam _ _ b => assigned b
   | .list es => es.flatMap assignedE
+  | .fstr ps => ps.flatMap fun p => match p with | .inr e => assignedE e | _ => []
   | .un _ e | .isNone _ e | .attr e _ => assignedE e
   | .bin _ a b | .idx a b => assignedE a ++ assignedE b
   | .call f es => assignedE f ++ es.flatMap assignedE
@@ -195,6 +196,13 @@ partial def pat (D : Decls) (t : Ty) (noneDone : Bool) (p : SPat) :
           let qs ← (ts.zip ps).mapM fun (t, p) => pat D t false p
           return (.case c (patsOf (qs.map (·.1))), qs.flatMap (·.2))
       | _ => bad "a case of an enum for another type"
+    let ofTy (u : Ty) : E Unit := unless Ty.same t u do bad "a pattern of another type"
+    match p with
+    | .none => bad "a `case none` for what is never `none`"
+    | .int _ | .range .. => ofTy .int
+    | .bool _ => ofTy .bool
+    | .str _ => ofTy .str
+    | _ => pure ()
     match p with
     | .wild => return (.wild, [])
     | .none => return (.none, [])
@@ -269,6 +277,18 @@ partial def expr (C : Ctxt) (want : Option Ty) (e : SE) : E (Exp × Ty) := do
     if (← find m).isNone && (C.D.enum m).isSome then theCase C (some m) c []
     else field C (.name m) c
   | .attr a f => field C a f
+  -- Each part is turned into text when its turn comes.
+  | .fstr ps =>
+    let ps ← ps.mapM fun p => match p with
+      | .inl s => pure (Exp.str s)
+      | .inr e => do
+        let (e, t) ← expr C none e
+        match t with
+        | .str => pure e
+        | _ => if t.plain then pure (.show e) else outside "this in an f-string"
+    match ps with
+    | [] => return (.str "", .str)
+    | p :: ps => return (ps.foldl .scat p, .str)
   | .list es =>
     let item := match want with
       | some (.list t) => some t
@@ -742,6 +762,7 @@ partial def hasCall : SE → Bool
   | .call .. => true
   | .lam .. => true
   | .list es => es.any hasCall
+  | .fstr _ => true
   | .un _ e | .isNone _ e | .attr e _ => hasCall e
   | .bin _ a b | .idx a b => hasCall a || hasCall b
   | .cond a b c => hasCall a || hasCall b || hasCall c

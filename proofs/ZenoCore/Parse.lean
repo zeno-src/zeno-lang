@@ -10,6 +10,8 @@ namespace ZenoCore.Parse
 inductive Tok where
   | int (n : Int)
   | str (s : String)
+  /-- An f-string: text, and expressions as they are written. -/
+  | fstr (ps : List (Bool × String))
   | name (s : String)
   | sym (s : String)
   | nl
@@ -48,10 +50,19 @@ partial def lex (src : String) : Except String (Array Token) := do
       else if c.isDigit then
         let mut j := i
         let mut n := 0
-        if c == '0' && (cs[i+1]?.getD ' ') == 'x' then throw s!"line {line}: outside the core: a number in base 16"
-        while j < cs.size && (cs[j]!.isDigit || cs[j]! == '_') do
-          if cs[j]! != '_' then n := n * 10 + (cs[j]!.toNat - 48)
-          j := j + 1
+        if c == '0' && (cs[i+1]?.getD ' ') == 'x' then
+          j := i + 2
+          let hex (c : Char) : Option Nat :=
+            if c.isDigit then some (c.toNat - 48)
+            else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 87)
+            else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 55) else none
+          while (hex (cs[j]?.getD ' ')).isSome || (cs[j]?.getD ' ') == '_' do
+            if let some d := hex cs[j]! then n := n * 16 + d
+            j := j + 1
+        else
+          while j < cs.size && (cs[j]!.isDigit || cs[j]! == '_') do
+            if cs[j]! != '_' then n := n * 10 + (cs[j]!.toNat - 48)
+            j := j + 1
         if (cs[j]?.getD ' ') == '.' && (cs[j+1]?.getD ' ').isDigit then
           throw s!"line {line}: outside the core: a float"
         if isName (cs[j]?.getD ' ') then throw s!"line {line}: outside the core: a number like this"
@@ -63,7 +74,45 @@ partial def lex (src : String) : Except String (Array Token) := do
           s := s.push cs[j]!
           j := j + 1
         if s == "f" && (cs[j]?.getD ' ') == '"' then
-          throw s!"line {line}: outside the core: an f-string"
+          let mut parts : List (Bool × String) := []
+          let mut cur := ""
+          j := j + 1
+          while (cs[j]?.getD '"') != '"' do
+            let d := cs[j]!
+            let e := cs[j+1]?.getD ' '
+            if d == '\n' then throw s!"line {line}: a text that does not end"
+            else if (d == '{' || d == '}') && e == d then
+              cur := cur.push d
+              j := j + 2
+            else if d == '{' then
+              parts := (true, cur) :: parts
+              cur := ""
+              j := j + 1
+              let mut depth := 0
+              while depth > 0 || (cs[j]?.getD '}') != '}' do
+                let d := cs[j]?.getD '"'
+                if d == '"' then throw s!"line {line}: an expression in an f-string that does not end"
+                if d == '{' then depth := depth + 1
+                if d == '}' then depth := depth - 1
+                if d == ':' then throw s!"line {line}: outside the core: a format"
+                if d == '\\' then throw s!"line {line}: outside the core: this f-string"
+                cur := cur.push (if d == '\'' then '"' else d)
+                j := j + 1
+              parts := (false, cur) :: parts
+              cur := ""
+              j := j + 1
+            else if d == '\\' then
+              match e with
+              | 'n' => cur := cur.push '\n'
+              | 't' => cur := cur.push '\t'
+              | '"' => cur := cur.push '"'
+              | '\\' => cur := cur.push '\\'
+              | _ => throw s!"line {line}: outside the core: this escape in a text"
+              j := j + 2
+            else
+              cur := cur.push d
+              j := j + 1
+          return ← go (j + 1) line open_ (out.push ⟨.fstr ((true, cur) :: parts).reverse, line⟩)
         go j line open_ (out.push ⟨.name s, line⟩)
       else if c == '"' then
         let mut j := i + 1
@@ -124,6 +173,7 @@ inductive SE where
   | bool (b : Bool)
   | none
   | name (s : String)
+  | fstr (ps : List (Sum String SE))
   | list (es : List SE)
   | un (op : String) (e : SE)
   | bin (op : String) (a b : SE)
@@ -357,6 +407,19 @@ partial def atomE : P SE := do
   match ← peek with
   | .int n => advance; return .int n
   | .str s => advance; return .str s
+  | .fstr ps =>
+    advance
+    let l ← lineNo
+    let ps ← ps.mapM fun (text, s) => do
+      if text then return .inl s
+      let toks ← match lex s with
+        | .ok t => pure t
+        | .error m => throw m
+      match (do let e ← expr; skipNl; return (e, ← peek)).run' { toks } with
+      | .ok (e, .eof) => return .inr e
+      | .ok _ => throw s!"line {l}: this expression in an f-string"
+      | .error m => throw m
+    return .fstr ps
   | .sym "(" => advance; let e ← expr; need ")"; return e
   | .sym "[" =>
     advance
