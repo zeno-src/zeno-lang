@@ -1509,6 +1509,10 @@ final class Z {
                 if (smaller ? c < 0 : c > 0) best = item;
                 continue;
             }
+            if (item instanceof Long a && best instanceof Long b) {
+                if (smaller ? a < b : a > b) best = item;
+                continue;
+            }
             if (smaller ? amount(item) < amount(best) : amount(item) > amount(best)) best = item;
         }
         return best;

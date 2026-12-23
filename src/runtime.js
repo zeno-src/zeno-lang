@@ -1117,7 +1117,7 @@ const Z = (function () {
     if (values.some((item) => item instanceof F32) && values.every((item) => item instanceof F32 || isInt(item))) values = values.map((item) => f32(single(item)));
     let best = values[0];
     for (const item of values.slice(1)) {
-      const wins = item instanceof U64 && best instanceof U64 ? (name === "min" ? item.v < best.v : item.v > best.v) : better(amount(item), amount(best));
+      const wins = isInt(item) && isInt(best) ? (name === "min" ? item < best : item > best) : item instanceof U64 && best instanceof U64 ? (name === "min" ? item.v < best.v : item.v > best.v) : better(amount(item), amount(best));
       if (wins) best = item;
     }
     return best;

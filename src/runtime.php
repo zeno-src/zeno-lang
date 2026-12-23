@@ -1370,6 +1370,10 @@ final class Z {
                 if ($smaller ? self::uLess($item->v, $best->v) : self::uLess($best->v, $item->v)) $best = $item;
                 continue;
             }
+            if (is_int($item) && is_int($best)) {
+                if ($smaller ? $item < $best : $item > $best) $best = $item;
+                continue;
+            }
             $a = self::amount($item); $b = self::amount($best);
             if ($smaller ? $a < $b : $a > $b) $best = $item;
         }

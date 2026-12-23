@@ -1701,6 +1701,11 @@ static class Z
                 if (smaller ? ux < uy : ux > uy) best = item;
                 continue;
             }
+            if (item is long lx && best is long ly)
+            {
+                if (smaller ? lx < ly : lx > ly) best = item;
+                continue;
+            }
             if (smaller ? amount(item) < amount(best) : amount(item) > amount(best)) best = item;
         }
         return best;

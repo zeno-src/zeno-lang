@@ -1970,6 +1970,12 @@ mod z {
                 }
                 continue;
             }
+            if let (V::Int(x), V::Int(y)) = (item, &best) {
+                if if smaller { x < y } else { x > y } {
+                    best = item.clone();
+                }
+                continue;
+            }
             if if smaller { amount(item) < amount(&best) } else { amount(item) > amount(&best) } {
                 best = item.clone();
             }

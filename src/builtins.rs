@@ -828,6 +828,10 @@ fn pick(name: &str, args: Vec<Value>, span: Span, better: fn(f64, f64) -> bool) 
         let wins = match (&item, &best) {
             (Value::U64(a), Value::U64(b)) if name == "min" => a < b,
             (Value::U64(a), Value::U64(b)) => a > b,
+            // So are two ints: above 2^53 a float cannot tell them apart
+            // (156.8).
+            (Value::Int(a), Value::Int(b)) if name == "min" => a < b,
+            (Value::Int(a), Value::Int(b)) => a > b,
             _ => better(amount(&item).unwrap(), amount(&best).unwrap()),
         };
         if wins {

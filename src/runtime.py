@@ -1490,6 +1490,8 @@ def _pick(name, args, line, better):
     for item in values[1:]:
         if type(item) is U64 and type(best) is U64:
             wins = item.v < best.v if name == "min" else item.v > best.v
+        elif type(item) is int and type(best) is int:
+            wins = item < best if name == "min" else item > best
         else:
             wins = better(_amount(item), _amount(best))
         if wins:

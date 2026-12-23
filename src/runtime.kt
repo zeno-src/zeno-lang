@@ -1613,6 +1613,10 @@ object Z {
                 if (if (smaller) item < top else item > top) best = item
                 continue
             }
+            if (item is Long && top is Long) {
+                if (if (smaller) item < top else item > top) best = item
+                continue
+            }
             if (if (smaller) amount(item) < amount(best) else amount(item) > amount(best)) best = item
         }
         return best

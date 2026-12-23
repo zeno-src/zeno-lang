@@ -1,0 +1,7 @@
+# min and max of whole numbers above 2^53 pick the right one (decisions 156.8).
+let events = [1766512345678901234, 1766512345678901250]
+print(max(events), max(events[0], events[1]))
+print(min(events), min(events[1], events[0]))
+let low = [-9007199254740993, -9007199254740992]
+print(min(low), max(low))
+print(max(3, 9007199254740993, 9007199254740992))

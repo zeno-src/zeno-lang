@@ -2251,6 +2251,14 @@ func zPick(name string, args []ZV, line int, better func(a, b float64) bool) ZV 
 			}
 			continue
 		}
+		a, ok3 := item.(int64)
+		b, ok4 := best.(int64)
+		if ok3 && ok4 {
+			if (name == "min" && a < b) || (name != "min" && a > b) {
+				best = item
+			}
+			continue
+		}
 		if better(zAmount(item), zAmount(best)) {
 			best = item
 		}

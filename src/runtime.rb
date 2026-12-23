@@ -1482,6 +1482,10 @@ module Z
           best = item if smaller ? item.v < best.v : item.v > best.v
           next
         end
+        if item.is_a?(Integer) && best.is_a?(Integer)
+          best = item if smaller ? item < best : item > best
+          next
+        end
         a = amount(item)
         b = amount(best)
         best = item if smaller ? a < b : a > b

@@ -1697,6 +1697,10 @@ V pick(const string& name, const Args& args, int line, bool smaller) {
             if (smaller ? x < y : x > y) best = item;
             continue;
         }
+        if (item.t == V::INT && best.t == V::INT) {
+            if (smaller ? item.i < best.i : item.i > best.i) best = item;
+            continue;
+        }
         if (smaller ? amount(item) < amount(best) : amount(item) > amount(best)) best = item;
     }
     return best;

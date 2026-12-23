@@ -1457,6 +1457,8 @@ local function pick(name, args, line, smaller)
   for i = 1, #values do
     if is(values[i], U64) and is(best, U64) then
       if (smaller and math.ult(values[i].v, best.v)) or (not smaller and math.ult(best.v, values[i].v)) then best = values[i] end
+    elseif is_int(values[i]) and is_int(best) then
+      if (smaller and values[i] < best) or (not smaller and values[i] > best) then best = values[i] end
     else
       local a, b = amount(values[i]), amount(best)
       if (smaller and a < b) or (not smaller and a > b) then best = values[i] end

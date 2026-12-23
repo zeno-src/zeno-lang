@@ -1827,6 +1827,10 @@ class Z {
         if (smaller ? c < 0 : c > 0) best = item;
         continue;
       }
+      if (item is int && best is int) {
+        if (smaller ? item < best : item > best) best = item;
+        continue;
+      }
       if (smaller ? amount(item) < amount(best) : amount(item) > amount(best)) best = item;
     }
     return best;
