@@ -32422,3 +32422,51 @@ every program of `tools/convert`, 61 of 61, converts and prints the
 same. `tools/same.py` against 0.80.0: nothing differs.
 
 Left: a set literal; a set of anything else.
+
+## 143. `zeno convert` writes JavaScript's `Set`
+
+0.81 wrote Python's sets with the module `sets` (142). JavaScript and
+TypeScript programs use `Set` for the same "have I seen this", and the
+converter kept them as JavaScript. They are now written as Zeno.
+[`convert-js.md`](convert-js.md) has the table.
+
+### 143.1 A `Set`, one for one
+
+The converter of JavaScript has the type Python's has, `sets.Set[T]`;
+TypeScript's `Set<T>` is read as it. `new Set()` is `sets.empty()`, its
+type found from what is added, as an empty `Map`'s is from what is set
+in it; `new Set(xs)` of an array is `sets.of(xs)`. `add`, `delete`
+(Zeno's `remove`), `has`, `size` (`size()`), `for ... of` (over
+`items()`), `[...s]` and `Array.from(s)` (both `items()`) are written as
+the module has them. Unlike Python's, a `Set` keeps the order its items
+were added in, and so does the module, as its dict does: a loop over
+one goes in the same order on both sides.
+
+`delete` maps to `remove` here, where Python's `remove` was kept: both
+JavaScript's `delete` and Zeno's `remove` do nothing when the item is
+not there, and Python's `remove` raises.
+
+| | What is kept as JavaScript | Why |
+|---|---|---|
+| A | A `Set` printed whole | `console.log` shows `Set(2) { 1, 2 }`, Zeno the dict under it |
+| B | `clear` and `forEach` | The module has no `clear`; `forEach` takes a function, as an array's `map` would, and is rare beside a loop |
+| C | A `Set` of anything but texts and whole numbers | A set of Zeno holds what a dict's key may be; a boolean is not one |
+| D | An empty `Set` in a field of a class | The converter does not learn a field's type from what a method puts in it; a `Map` there is kept the same way |
+
+The name `sets` joins the names the converter renames a JavaScript name
+from (`sets_`), as `math` and `node` are, so that a program's own
+`sets` does not hide the module.
+
+### 143.2 How it was tried
+
+`tools/convert/visitors.js` (a set filled in a function and given back,
+two made from arrays, `has` in a function that is given two sets,
+`delete` of an item there and one not there, a loop, `[...s]`,
+`Array.from`, an empty one filled later) converts with nothing kept and
+prints what `node` prints; a converter test holds the lines a
+TypeScript program with `Set<string>` gives and a `Set` printed whole
+kept; every program of `tools/convert`, 62 of 62, converts and prints
+the same. `tools/same.py` against 0.81.0: nothing differs.
+
+Left: a `Set` of TypeScript's `number`, which, as an array of `number`
+given to a function, is not yet written; a `Set` in a field of a class.

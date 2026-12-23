@@ -36,6 +36,8 @@ pub enum Ty {
     Str,
     List(Box<Ty>),
     Dict(Box<Ty>, Box<Ty>),
+    /// A `Set`, written as the module `sets`'s (143.1).
+    Set(Box<Ty>),
     Class(String),
     /// What `catch (e)` holds.
     Error,
@@ -53,6 +55,7 @@ pub fn join(a: &Ty, b: &Ty) -> Option<Ty> {
         (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => Ty::Float,
         (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(join(a, b)?)),
         (Ty::Dict(k1, v1), Ty::Dict(k2, v2)) => Ty::Dict(Box::new(join(k1, k2)?), Box::new(join(v1, v2)?)),
+        (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(join(a, b)?)),
         (a, b) if a == b => a.clone(),
         _ => return None,
     })
@@ -64,6 +67,7 @@ pub fn settled(ty: &Ty) -> Ty {
         Ty::Num => Ty::Float,
         Ty::List(item) => Ty::List(Box::new(settled(item))),
         Ty::Dict(key, value) => Ty::Dict(Box::new(settled(key)), Box::new(settled(value))),
+        Ty::Set(item) => Ty::Set(Box::new(settled(item))),
         other => other.clone(),
     }
 }
@@ -73,8 +77,14 @@ fn has_unknown(ty: &Ty) -> bool {
         Ty::Unknown => true,
         Ty::List(item) => has_unknown(item),
         Ty::Dict(key, value) => has_unknown(key) || has_unknown(value),
+        Ty::Set(item) => has_unknown(item),
         _ => false,
     }
+}
+
+/// An empty array, `Map` or `Set`, whose type the lines after it say.
+fn is_empty_value(code: &str) -> bool {
+    code == "[]" || code == "[:]" || code == "sets.empty()"
 }
 
 pub fn zeno_type(ty: &Ty) -> Option<String> {
@@ -85,6 +95,7 @@ pub fn zeno_type(ty: &Ty) -> Option<String> {
         Ty::Str => "str".into(),
         Ty::List(item) => format!("list[{}]", zeno_type(item)?),
         Ty::Dict(key, value) => format!("dict[{}, {}]", zeno_type(key)?, zeno_type(value)?),
+        Ty::Set(item) => format!("sets.Set[{}]", zeno_type(item)?),
         Ty::Class(name) => name.clone(),
         _ => return None,
     })
@@ -98,6 +109,7 @@ pub fn described(ty: &Ty) -> String {
         Ty::Str => "a text".into(),
         Ty::List(_) => "an array".into(),
         Ty::Dict(..) => "a `Map`".into(),
+        Ty::Set(_) => "a `Set`".into(),
         Ty::Class(name) => format!("an object of `{name}`"),
         Ty::Error => "an error".into(),
         Ty::Void => "nothing".into(),
@@ -116,6 +128,7 @@ pub fn from_annotation(ann: &TyAnn, interfaces: &HashMap<String, Vec<(String, Ty
             ("boolean", []) => Ty::Bool,
             ("Array", [item]) | ("ReadonlyArray", [item]) => Ty::List(Box::new(from_annotation(item, interfaces))),
             ("Map", [key, value]) => Ty::Dict(Box::new(from_annotation(key, interfaces)), Box::new(from_annotation(value, interfaces))),
+            ("Set", [item]) => Ty::Set(Box::new(from_annotation(item, interfaces))),
             (name, []) if interfaces.contains_key(name) => Ty::Class(name.to_string()),
             _ => Ty::Unknown,
         },
@@ -657,6 +670,7 @@ impl<'a> W<'a> {
             // An empty array or `Map` is of whatever type it is given.
             (Ty::List(_), Ty::List(_)) if value.code == "[]" => Ok(value.code),
             (Ty::Dict(..), Ty::Dict(..)) if value.code == "[:]" => Ok(value.code),
+            (Ty::Set(_), Ty::Set(_)) if value.code == "sets.empty()" => Ok(value.code),
             (from, to) if has_unknown(from) && join(from, to).is_some() => Ok(value.code),
             (Ty::Foreign, _) => keep(line, "a value of the JavaScript that is kept, where Zeno needs to know its type"),
             (Ty::Unknown, _) => later(line, "a value whose type is not known yet"),
@@ -921,6 +935,14 @@ impl<'a> W<'a> {
             Ty::List(item) => (**item).clone(),
             _ => Ty::Unknown,
         };
+        // `[...s]` of a `Set`: its items, as a list (143.1).
+        if let [Expr { kind: E::Spread(inner), .. }] = items {
+            let on = self.expr(inner)?;
+            if let Ty::Set(item) = on.ty.clone() {
+                return Ok(val(format!("{}.items()", on.at(ATOM)), Ty::List(item), ATOM));
+            }
+            return keep(line, "`...` in an array");
+        }
         let hint = self.hint.clone().map(|name| singular(&name));
         let mut values = Vec::new();
         let mut ty = want_item.clone();
@@ -1334,6 +1356,11 @@ impl<'a> W<'a> {
                 v.nonneg = true;
                 Ok(v)
             }
+            (Ty::Set(_), "size") => {
+                let mut v = val(format!("{}.size()", on.at(ATOM)), Ty::Int, ATOM);
+                v.nonneg = true;
+                Ok(v)
+            }
             (Ty::Class(class), field) => {
                 let ty = self.field_type(class, field, line)?;
                 Ok(val(format!("{}.{field}", on.at(ATOM)), ty, ATOM))
@@ -1542,6 +1569,7 @@ impl<'a> W<'a> {
             Ty::Str => self.text_method(on, method, args, line),
             Ty::List(item) => self.list_method(on, object, *item, method, args, line),
             Ty::Dict(key, value) => self.map_method(on, *key, *value, method, args, line),
+            Ty::Set(item) => self.set_method(on, *item, method, args, line),
             Ty::Int | Ty::Float | Ty::Num => self.number_method(on, method, args, line),
             Ty::Class(class) => {
                 let Some(info) = self.world.classes.get(&class) else {
@@ -1570,6 +1598,14 @@ impl<'a> W<'a> {
         match (base, method) {
             ("console", "log") => keep(line, "`console.log` inside a value"),
             ("Math", _) => self.math(method, args, line),
+            ("Array", "from") if args.len() == 1 => {
+                let on = self.expr(&args[0])?;
+                match on.ty.clone() {
+                    Ty::Set(item) => Ok(val(format!("{}.items()", on.at(ATOM)), Ty::List(item), ATOM)),
+                    Ty::Unknown => later(line, "a value whose type is not known yet"),
+                    other => keep(line, format!("`Array.from` of {}", described(&other))),
+                }
+            }
             ("String", "fromCharCode") if args.len() == 1 => {
                 let value = self.expr(&args[0])?;
                 if value.ty != Ty::Int {
@@ -1974,6 +2010,53 @@ impl<'a> W<'a> {
         }
     }
 
+    /// `s.has(x)` of a `Set`, written with the module `sets` (143.1).
+    fn set_method(&mut self, on: Val, item: Ty, method: &str, args: &[Expr], line: usize) -> Kept<Val> {
+        match (method, args.len()) {
+            ("has", 1) => {
+                let x = self.expr_to(&args[0], &item)?;
+                if item == Ty::Unknown {
+                    return later(line, "a `Set` whose items are not known yet");
+                }
+                let x = self.store(x, &item, line)?;
+                Ok(val(format!("{}.has({x})", on.at(ATOM)), Ty::Bool, ATOM))
+            }
+            _ => keep(line, format!("`.{method}()` of a `Set`, with these values")),
+        }
+    }
+
+    /// `s.add(x)` and `s.delete(x)` as statements.
+    fn set_stmt(&mut self, on: Val, object: &Expr, item: Ty, method: &str, args: &[Expr], line: usize) -> Kept<()> {
+        match (method, args.len()) {
+            ("add", 1) | ("delete", 1) => {
+                let x = self.expr_to(&args[0], &item)?;
+                if x.ty == Ty::Foreign {
+                    return keep(line, "a value of the JavaScript that is kept, put in a `Set` of Zeno");
+                }
+                if !matches!(x.ty, Ty::Int | Ty::Str) {
+                    return keep(line, format!("a `Set` of {}", described(&x.ty)));
+                }
+                if method == "add" {
+                    if let Some((place, what)) = self.place_key(object) {
+                        self.give(&place, &Ty::Set(Box::new(x.ty.clone())), &what, line)?;
+                    }
+                }
+                if item == Ty::Unknown {
+                    return later(line, "a `Set` whose items are not known yet");
+                }
+                let x = self.store(x, &item, line)?;
+                let zeno = if method == "add" { "add" } else { "remove" };
+                self.line(format!("{}.{zeno}({x})", on.at(ATOM)));
+                Ok(())
+            }
+            _ => {
+                let v = self.set_method(on, item, method, args, line)?;
+                self.line(v.code);
+                Ok(())
+            }
+        }
+    }
+
     fn new_object(&mut self, callee: &Expr, args: &[Expr], want: &Ty, line: usize) -> Kept<Val> {
         let E::Name(name) = &callee.kind else {
             return keep(line, "`new` of something that is not a name");
@@ -1985,6 +2068,31 @@ impl<'a> W<'a> {
                     _ => Ty::Dict(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
                 };
                 return Ok(val("[:]", ty, ATOM));
+            }
+            "Set" if args.is_empty() => {
+                self.imports.insert("sets");
+                let ty = match want {
+                    Ty::Set(_) => want.clone(),
+                    _ => Ty::Set(Box::new(Ty::Unknown)),
+                };
+                return Ok(val("sets.empty()", ty, ATOM));
+            }
+            "Set" if args.len() == 1 => {
+                let items = self.expr(&args[0])?;
+                let Ty::List(item) = items.ty.clone() else {
+                    if items.ty == Ty::Unknown {
+                        return later(line, "a value whose type is not known yet");
+                    }
+                    return keep(line, format!("`new Set` of {}", described(&items.ty)));
+                };
+                if !matches!(*item, Ty::Int | Ty::Str) {
+                    return keep(line, format!("a `Set` of {}", described(&item)));
+                }
+                if items.code == "[]" {
+                    return keep(line, "`new Set([])`, where Zeno needs to know the type of the items");
+                }
+                self.imports.insert("sets");
+                return Ok(val(format!("sets.of({})", items.code), Ty::Set(item), ATOM));
             }
             "Array" if args.len() == 1 => return keep(line, "`new Array(n)` other than with `.fill`"),
             _ => {}
@@ -2253,7 +2361,7 @@ impl<'a> W<'a> {
         if has_unknown(&ty) {
             // An empty array or `Map`: what is put in it below says its
             // type, so the rest is written on, to learn it.
-            if (value.code == "[]" || value.code == "[:]") && !self.world.final_round {
+            if is_empty_value(&value.code) && !self.world.final_round {
                 self.pending.get_or_insert(Keep { line, why: format!("{LATER}the type of `{name}`") });
                 let word = if mutable { "var" } else { "let" };
                 self.line(format!("{word} {} = {}", local.zname, value.code));
@@ -2264,7 +2372,7 @@ impl<'a> W<'a> {
         let ty = settled(&ty);
         let shown = settled(&value.ty);
         let code = self.store(value.clone(), &ty, line)?;
-        let annotation = if shown != ty || value.code == "[]" || value.code == "[:]" { format!(": {}", zeno_type(&ty).ok_or_else(|| Keep { line, why: format!("`{name}` holds {}", described(&ty)) })?) } else { String::new() };
+        let annotation = if shown != ty || is_empty_value(&value.code) { format!(": {}", zeno_type(&ty).ok_or_else(|| Keep { line, why: format!("`{name}` holds {}", described(&ty)) })?) } else { String::new() };
         let word = if mutable { "var" } else { "let" };
         self.line(format!("{word} {}{annotation} = {code}", local.zname));
         Ok(())
@@ -2513,6 +2621,7 @@ impl<'a> W<'a> {
             match on.ty.clone() {
                 Ty::List(item) => return self.list_stmt(on, object, *item, method, args, line),
                 Ty::Dict(key, value) => return self.map_stmt(on, object, *key, *value, method, args, line),
+                Ty::Set(item) => return self.set_stmt(on, object, *item, method, args, line),
                 Ty::Unknown => return later(line, "a value whose type is not known yet"),
                 _ => {}
             }
@@ -2817,6 +2926,7 @@ impl<'a> W<'a> {
                 let on = self.expr(list)?;
                 match on.ty.clone() {
                     Ty::List(item) => (on.code, *item),
+                    Ty::Set(item) => (format!("{}.items()", on.at(ATOM)), *item),
                     Ty::Str => (on.code, Ty::Str),
                     Ty::Unknown => return later(line, "a value whose type is not known yet"),
                     Ty::Dict(..) => return keep(line, "`for ... of` a `Map` other than with `[key, value]`"),

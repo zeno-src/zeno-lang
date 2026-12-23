@@ -33,7 +33,7 @@ const ZENO_NAMES: &[&str] = &[
     "break", "continue", "match", "case", "class", "enum", "try", "except", "raise", "raises", "assert", "as", "from", "import", "and", "or", "not",
     "is", "true", "false", "none", "self", "test", "inline", "print", "len", "range", "int", "float", "str", "abs", "min", "max", "sum", "allocate",
     "free", "char", "input", "list", "dict", "bool", "math", "program", "node", "copy", "Error", "number_text", "remainder", "int32", "uint32",
-    "index_of", "index_in", "replace_first", "repeat", "pad_start", "pad_end", "switch_value", "error",
+    "index_of", "index_in", "replace_first", "repeat", "pad_start", "pad_end", "switch_value", "error", "sets",
 ];
 
 /// What a piece is, for the file as a whole.
@@ -1045,6 +1045,7 @@ fn has_unknown_type(ty: &Ty) -> bool {
         Ty::Unknown => true,
         Ty::List(item) => has_unknown_type(item),
         Ty::Dict(key, value) => has_unknown_type(key) || has_unknown_type(value),
+        Ty::Set(item) => has_unknown_type(item),
         _ => false,
     }
 }
@@ -1116,6 +1117,11 @@ fn assemble(
         imports.extend(done.imports.iter().copied());
         notes.extend(done.notes.iter().copied());
     }
+    // A `Set` written only as a type, of a parameter or a field, needs the
+    // module too.
+    if written.iter().flatten().any(|done| done.lines.iter().any(|line| line.contains("sets.Set["))) {
+        imports.insert("sets");
+    }
     let block_needed = units.iter().any(|unit| unit.kept.is_some() && !matches!(unit.kind, Kind::Nothing));
     if block_needed {
         imports.insert("node");
@@ -1131,7 +1137,7 @@ fn assemble(
     if !header.is_empty() {
         push(&mut out, &mut owners, String::new(), None);
     }
-    for name in ["math", "node", "program"] {
+    for name in ["math", "node", "program", "sets"] {
         if imports.contains(name) {
             push(&mut out, &mut owners, format!("import {name}"), None);
         }
@@ -1527,5 +1533,19 @@ mod tests {
         let done = converted("const counts = new Map()\nfor (const w of \"a b a\".split(\" \")) {\n  counts.set(w, (counts.get(w) || 0) + 1)\n}\nfor (const [k, v] of counts) {\n  console.log(k, v)\n}\n", false);
         assert!(done.report.kept.is_empty(), "{:?}\n{}", done.report.kept, done.zeno);
         assert!(done.zeno.contains("counts.get(w, 0)"), "{}", done.zeno);
+    }
+
+    #[test]
+    fn convert_js_a_set_is_written_with_the_module_sets() {
+        let done = converted("function tags(text: string): Set<string> {\n  const seen = new Set<string>()\n  for (const w of text.split(\" \")) {\n    seen.add(w)\n  }\n  return seen\n}\nconst t = tags(\"a b a\")\nt.delete(\"b\")\nconsole.log(t.size, t.has(\"a\"), [...t].length)\nfor (const w of t) {\n  console.log(w)\n}\n", true);
+        assert!(done.report.kept.is_empty(), "{:?}\n{}", done.report.kept, done.zeno);
+        assert!(done.zeno.contains("import sets"), "{}", done.zeno);
+        assert!(done.zeno.contains("-> sets.Set[str] {"), "{}", done.zeno);
+        assert!(done.zeno.contains("t.remove(\"b\")"), "{}", done.zeno);
+        assert!(done.zeno.contains("t.size(), t.has(\"a\"), len(t.items())"), "{}", done.zeno);
+        assert!(done.zeno.contains("for w in t.items() {"), "{}", done.zeno);
+        // A `Set` printed whole is kept: Zeno shows it otherwise.
+        let done = converted("const s = new Set([1, 2])\nconsole.log(s)\n", false);
+        assert!(!done.report.kept.is_empty(), "{}", done.zeno);
     }
 }

@@ -172,7 +172,8 @@ file until nothing new is learned, and writes each line from all of it.
 | A `Map` | `dict[...]`, keys texts, whole numbers or bools |
 | An object of a class, an object in braces | An object of a class |
 | `number` of TypeScript | `int` when it only ever holds whole numbers, `float` otherwise |
-| `string`, `boolean`, `T[]`, `Array<T>`, `Map<K, V>`, an interface | The same as above |
+| A `Set`, since 0.82 | `sets.Set[...]`, of texts or whole numbers |
+| `string`, `boolean`, `T[]`, `Array<T>`, `Map<K, V>`, `Set<T>`, an interface | The same as above |
 
 A name that holds two types (a number and then a text) is kept: Zeno
 gives each name one type.
@@ -222,6 +223,14 @@ and `substring` (held to the ends, as JavaScript holds them),
 | `m.get(k)`, `m.set(k, v)`, `m.has(k)`, `m.delete(k)`, `m.size` | `m[k]`, `m[k] = v`, `k in m`, `if k in m { m.pop(k) }`, `len(m)` |
 | `m.get(k) \|\| 0`, `m.get(k) ?? 0` | `m.get(k, 0)` |
 | `for (const [k, v] of m)` | `for k in m.keys() { let v = m[k] ... }` |
+| `new Set()`, `new Set(xs)` of texts or whole numbers, since 0.82 | The module `sets` ([`sets.md`](sets.md)): `sets.empty()`, `sets.of(xs)` |
+| `s.add(x)`, `s.delete(x)`, `s.has(x)`, `s.size` | `s.add(x)`, `s.remove(x)`, `s.has(x)`, `s.size()` |
+| `for (const x of s)`, `[...s]`, `Array.from(s)` | `for x in s.items()`, `s.items()`, `s.items()`, in the order added, as JavaScript's |
+
+A `Set` printed whole is kept, as `console.log` shows `Set(2) { 1, 2 }`.
+So are `s.clear()`, `s.forEach`, a `Set` of anything else (Zeno's holds
+texts or whole numbers), and one made empty in a field of a class, as a
+`Map` there is.
 
 ### Statements
 
