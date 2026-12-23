@@ -18,7 +18,7 @@
 //! `<stdbool.h>` are known by name, and the functions of the standard
 //! library it knows are in `convert_c_write.rs`, which writes the Zeno.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub use crate::convert_python::{keep, Keep, Kept};
 
@@ -670,6 +670,9 @@ pub struct Names {
     /// The whole numbers that a `#define` gives a name, for the lengths
     /// of arrays.
     pub defines: HashMap<String, i64>,
+    /// Every name a `#define` gives a value that is written as Zeno: one
+    /// may be the value of another (156.15).
+    pub valued: HashSet<String>,
     /// Whether the file includes `<stdbool.h>`, which makes `bool`,
     /// `true` and `false` words.
     pub stdbool: bool,
@@ -1551,10 +1554,11 @@ fn directive(text: &str, line: usize, names: &mut Names) -> Kept<Item> {
             let toks: Vec<Tok> = lexed.toks.into_iter().map(|tok| Tok { line, end_line: line, ..tok }).collect();
             let mut parser = Parser::new(&toks, names);
             match parser.expression() {
-                Ok(expr) if parser.done() && simple_value(&expr) => {
+                Ok(expr) if parser.done() && simple_value(&expr, names, bracketed(value)) => {
                     if let Some(value) = const_value(&expr, names) {
                         names.defines.insert(name.to_string(), value);
                     }
+                    names.valued.insert(name.to_string());
                     Ok(Item::Define(name.to_string(), relined(expr, line)))
                 }
                 _ => Ok(Item::Macro(name.to_string())),
@@ -1565,15 +1569,43 @@ fn directive(text: &str, line: usize, names: &mut Names) -> Kept<Item> {
     }
 }
 
-/// A value that a `#define` may give a name for: numbers, texts, names
-/// and the operators between them, nothing that does something.
-fn simple_value(expr: &Expr) -> bool {
+/// Whether the text of a `#define`'s value is wholly in brackets: then it
+/// is one value wherever it is put, as a `let` is.
+fn bracketed(value: &str) -> bool {
+    if !value.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0i32;
+    for (at, c) in value.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return at == value.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A value that a `#define` may give a name for, as a `let` that is
+/// worked out once: numbers, texts, the names an `enum` or another such
+/// `#define` gives, and the operators between them, nothing that does
+/// something. A name of a variable is not one, as the macro reads the
+/// variable each time it is used; and the operators only in brackets, as
+/// `3 * OFFSET` with `OFFSET` being `10 + 4` is 34 in C (156.15).
+fn simple_value(expr: &Expr, names: &Names, bracketed: bool) -> bool {
+    let inner = |expr: &Expr| simple_value(expr, names, true);
     match &expr.kind {
-        E::Int { .. } | E::Float { .. } | E::Char(_) | E::Str(..) | E::Name(_) => true,
-        E::Unary(op, operand) => matches!(*op, "-" | "+" | "~" | "!") && simple_value(operand),
-        E::Binary(_, left, right) => simple_value(left) && simple_value(right),
-        E::Cast(_, operand) => simple_value(operand),
-        E::Cond(test, yes, no) => simple_value(test) && simple_value(yes) && simple_value(no),
+        E::Int { .. } | E::Float { .. } | E::Char(_) | E::Str(..) => true,
+        E::Name(name) => names.enums.contains_key(name) || names.valued.contains(name),
+        E::Unary(op, operand) => matches!(*op, "-" | "+" | "~" | "!") && simple_value(operand, names, bracketed),
+        E::Cast(_, operand) => simple_value(operand, names, bracketed),
+        E::Binary(_, left, right) => bracketed && inner(left) && inner(right),
+        E::Cond(test, yes, no) => bracketed && inner(test) && inner(yes) && inner(no),
         _ => false,
     }
 }

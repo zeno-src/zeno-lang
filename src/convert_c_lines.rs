@@ -435,6 +435,10 @@ pub struct W<'a> {
     /// lists of one that carry a variable to a function and back.
     pre: Vec<String>,
     post: Vec<String>,
+    /// The variables whose address a call of this statement was given:
+    /// their new value comes back only after the statement, so the rest
+    /// of it cannot read them (156.14).
+    boxed_now: Vec<String>,
     comments: Vec<Comment>,
     next_comment: usize,
     /// Notes met since the last line was written.
@@ -465,6 +469,7 @@ impl<'a> W<'a> {
             taken: HashSet::new(),
             pre: Vec::new(),
             post: Vec::new(),
+            boxed_now: Vec::new(),
             comments,
             next_comment: 0,
             pending: Vec::new(),
@@ -685,6 +690,9 @@ impl<'a> W<'a> {
 
     fn name(&mut self, name: &str, line: usize) -> Kept<Val> {
         if let Some(local) = self.lookup(name).cloned() {
+            if self.boxed_now.contains(&local.zeno) {
+                return keep(line, format!("it reads `{name}` after a call in the same statement was given its address"));
+            }
             return match local.kind {
                 Kind::Value | Kind::Text => Ok(Val { nonneg: local.nonneg || is_unsigned(&local.ty), place: true, sized: is_sized(&local.ty), ..Val::new(local.zeno, ATOM, local.ty) }),
                 Kind::Array => Ok(Val { place: true, ..Val::new(local.zeno, ATOM, local.ty) }),
@@ -695,6 +703,9 @@ impl<'a> W<'a> {
         if let Some(global) = world.globals.get(name) {
             if world.kept.contains(&global.unit) && !global.constant {
                 return keep(line, format!("it uses `{name}`, a variable that is kept as C"));
+            }
+            if self.boxed_now.contains(&world.zeno_name(name)) {
+                return keep(line, format!("it reads `{name}` after a call in the same statement was given its address"));
             }
             if global.ty.is_text() || matches!(global.ty, CTy::Int(_) | CTy::Float(_) | CTy::Bool | CTy::Struct(_) | CTy::Array(..)) {
                 return Ok(Val { nonneg: is_unsigned(&global.ty), place: true, sized: is_sized(&global.ty), ..Val::new(world.zeno_name(name), ATOM, global.ty.clone()) });
@@ -1393,6 +1404,7 @@ impl<'a> W<'a> {
                                 return keep(line, format!("it gives `{name}` two places in `{whole}`, which may be the same place"));
                             }
                             boxed.push(v.code.clone());
+                            self.boxed_now.push(whole.clone());
                             let carrier = self.fresh(&format!("{}_box", whole.trim_start_matches(|c: char| !c.is_alphanumeric())));
                             let annotation = if is_sized(&item) { format!(": list[{}]", zeno_type(&item, line)?) } else { String::new() };
                             self.pre.push(format!("let {carrier}{annotation} = [{}]", v.code));
@@ -1412,6 +1424,7 @@ impl<'a> W<'a> {
                                 return keep(line, format!("it gives `{name}` the address of `{var}`, which `{name}` also uses by its name"));
                             }
                             boxed.push(zeno.clone());
+                            self.boxed_now.push(zeno.clone());
                             let carrier = self.fresh(&format!("{zeno}_box"));
                             let annotation = if is_sized(&item) { format!(": list[{}]", zeno_type(&item, line)?) } else { String::new() };
                             self.pre.push(format!("let {carrier}{annotation} = [{zeno}]"));
@@ -1606,6 +1619,7 @@ impl<'a> W<'a> {
     }
 
     fn flush_post(&mut self) {
+        self.boxed_now.clear();
         for line in std::mem::take(&mut self.post) {
             self.line(line);
         }
@@ -1628,6 +1642,7 @@ impl<'a> W<'a> {
         if self.pre.len() > pre || self.post.len() > post {
             self.pre.clear();
             self.post.clear();
+            self.boxed_now.clear();
             return keep(line, "`? :` with a call that changes a variable through a pointer inside it");
         }
         // `a ? b : c ? d : e` is a chain: `else if`.
@@ -1663,6 +1678,7 @@ impl<'a> W<'a> {
         if !self.pre.is_empty() || !self.post.is_empty() {
             self.pre.clear();
             self.post.clear();
+            self.boxed_now.clear();
             return keep(line, "a call that changes a variable through a pointer, in a test");
         }
         Ok(())
@@ -1822,6 +1838,7 @@ impl<'a> W<'a> {
         if !self.post.is_empty() {
             self.pre.clear();
             self.post.clear();
+            self.boxed_now.clear();
             return keep(line, "a `return` of a call that changes a variable through a pointer");
         }
         self.flush_pre();
