@@ -476,6 +476,20 @@ fn a_build_never_writes_over_a_file_of_the_users() {
     fs::remove_file(dir.join("stats.py")).unwrap();
     assert!(zeno(&dir, &["build", "--target", "py", "stats.zeno"]).0);
     assert!(zeno(&dir, &["build", "--target", "py", "stats.zeno"]).0);
+    // A page of the user's that only names the output element is theirs; a
+    // page a build wrote is built again, on the plain page; a file of
+    // theirs is never a program for the web (audit SECOND-6, -7, -17).
+    fs::write(dir.join("page.zeno"), "print(5)\n").unwrap();
+    fs::write(dir.join("page.js"), "// my notes on `zeno build --target js`\n").unwrap();
+    let (ran, said) = zeno(&dir, &["build", "--target", "js", "page.zeno"]);
+    assert!(!ran && said.contains("was not written by a build"), "{said}");
+    assert!(zeno(&dir, &["build", "--target", "html", "page.zeno"]).0);
+    assert!(zeno(&dir, &["build", "--target", "html", "page.zeno"]).0);
+    fs::write(dir.join("web.zeno"), "print(6)\n").unwrap();
+    fs::write(dir.join("web.wasm"), "notes\n").unwrap();
+    let (ran, said) = zeno(&dir, &["build", "--target", "wasm", "web.zeno"]);
+    assert!(!ran && said.contains("was not written by a build"), "{said}");
+    assert_eq!(fs::read_to_string(dir.join("web.wasm")).unwrap(), "notes\n");
 }
 
 /// The installer never empties a home folder, or any folder with more in

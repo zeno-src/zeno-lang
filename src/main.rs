@@ -1349,13 +1349,29 @@ fn how_to_run(name: &str) -> String {
 /// same name, such as the `prog.c` or `prog.py` that `zeno convert` read
 /// to write `prog.zeno`, is never written over (decisions 156.1).
 fn ours_to_write(file: &str) -> bool {
-    let Ok(mut opened) = fs::File::open(file) else { return true };
-    let mut start = vec![0u8; 600];
-    let read = std::io::Read::read(&mut opened, &mut start).unwrap_or(0);
-    let start = String::from_utf8_lossy(&start[..read]);
-    start.contains("/* ---------------------------------------------------------------- Runtime")
-        || start.contains("`zeno build")
-        || start.contains("id=\"zeno-output\"")
+    let Ok(bytes) = fs::read(file) else { return true };
+    // A page holds what a build put in it at its end, after the user's own
+    // page, and a program for the web what rustc made of Zeno's runtime.
+    if file.to_ascii_lowercase().ends_with(".html") {
+        return built_page(&String::from_utf8_lossy(&bytes));
+    }
+    if file.to_ascii_lowercase().ends_with(".wasm") {
+        return bytes.starts_with(b"\0asm") && bytes.windows(4).any(|part| part == b"zeno");
+    }
+    // Anything else says so in one of its first lines, each a comment: the
+    // runtime's first line, or "... by `zeno build ...`" (SECOND-7).
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(600)]);
+    text.lines().take(4).any(|line| {
+        let line = line.trim_start();
+        line.starts_with("/* ---------------------------------------------------------------- Runtime")
+            || (["//", "#", "/*", ";", "--"].iter().any(|mark| line.starts_with(mark)) && line.contains("by `zeno build"))
+    })
+}
+
+/// Whether a page is one a build made: `--target html`, `--web` and the
+/// playground each put a script of their own in it.
+fn built_page(text: &str) -> bool {
+    text.contains("// Written in JavaScript by `zeno build --target html`.") || text.contains("Zeno.unpacked(")
 }
 
 /// Refuse, with its reason, a build whose program would take the place of
@@ -1633,6 +1649,9 @@ fn zeno_wasm() -> Option<Vec<u8>> {
 fn playground() -> Option<()> {
     let wasm = zeno_wasm()?;
     let html_file = "playground.html";
+    if refuse_theirs(&[html_file]) {
+        return None;
+    }
     if let Err(err) = fs::write(html_file, playground_page(&wasm)) {
         eprintln!("zeno: cannot write `{html_file}`: {err}");
         return None;
@@ -1768,12 +1787,15 @@ fn build_target(path: &str, target: &str, output: Option<&str>) -> Option<()> {
         // program put in it. Building must not write over that page.
         "html" => {
             let own_page = Path::new(path).with_extension("html");
-            if fs::canonicalize(&own_page).ok().is_some_and(|own| fs::canonicalize(&file).ok() == Some(own)) {
+            // A page a build wrote is not the user's: it is written again,
+            // on the plain page (SECOND-17).
+            let built_before = fs::read_to_string(&own_page).is_ok_and(|text| built_page(&text));
+            if !built_before && fs::canonicalize(&own_page).ok().is_some_and(|own| fs::canonicalize(&file).ok() == Some(own)) {
                 eprintln!("zeno: building here would write over `{file}`, the page written for {path}.");
                 eprintln!("      Build from another folder, as in: mkdir built && cd built && zeno build --target html ../{path}");
                 return None;
             }
-            let page = fs::read_to_string(&own_page).unwrap_or_else(|_| DEFAULT_PAGE.replace("NAME", name));
+            let page = fs::read_to_string(&own_page).ok().filter(|text| !built_page(text)).unwrap_or_else(|| DEFAULT_PAGE.replace("NAME", name));
             emit_js::page(&tree, &page)
         }
         "ts" => emit_js::emit_typed(&tree, source),
@@ -1834,6 +1856,9 @@ fn command_for(how: &str, file: &str, name: &str) -> String {
 fn build_wasm(rust: &str, name: &str, file: &str, how: &str) -> Option<()> {
     let folder = env::temp_dir().join(format!("zeno-wasm-{}-{}", std::process::id(), name.replace(['/', '\\'], "_")));
     let source = folder.join("program.rs");
+    if refuse_theirs(&[file]) {
+        return None;
+    }
     if fs::create_dir_all(&folder).and_then(|_| fs::write(&source, rust)).is_err() {
         eprintln!("zeno: cannot write the Rust for `{file}` in {}", folder.display());
         return None;
@@ -1893,8 +1918,8 @@ fn build_web(path: &str, output: Option<&str>) -> Option<()> {
     let name = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or("program");
     let own_page = Path::new(path).with_extension("html");
     let page = match fs::read_to_string(&own_page) {
-        Ok(page) => page,
-        Err(_) => DEFAULT_PAGE.replace("NAME", name),
+        Ok(page) if !built_page(&page) => page,
+        _ => DEFAULT_PAGE.replace("NAME", name),
     };
     let html_file = output.map(str::to_string).unwrap_or_else(|| format!("{name}.web.html"));
     if output.is_some() && fs::canonicalize(&own_page).ok().is_some_and(|own| fs::canonicalize(&html_file).ok() == Some(own)) {
