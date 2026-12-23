@@ -32190,3 +32190,59 @@ already kept a list of bools, and the new one, write other C and print
 what they printed; every other program's C is the same to the byte, as
 the lines for bools in the runtime's shared functions are in the piece
 `ZENO_SMALL_BOOL` too.
+
+## 138. `date.now()`: what day it is on a computer
+
+The module `date` (109) works out days, seconds, weekdays and texts,
+but a program on a computer could not ask what day it is: a line of a
+log, a file named by the date, a report that says when it was made.
+`time.now()` is a clock that only goes forward from the start of the
+program, in milliseconds, and knows no date. [`date.md`](date.md) has
+the walkthrough.
+
+### 138.1 One built-in of seconds, and the rest in Zeno
+
+`date.now()` is written in library/date.zeno: `time.wall()`, the whole
+seconds since the start of 1970 by the computer's clock, made a stamp by
+`date.from_seconds`. Only library/date.zeno may call `time.wall`, as
+only library/tasks.zeno may call `time.micros` (73): to any other file
+the module `time` has no `wall`. Each of the 16 runtimes has the
+seconds in one call (`time(NULL)` in C, `time.time()` in Python,
+`Date.now()` in JavaScript, `System.currentTimeMillis()` in Java and
+Kotlin, and so on).
+
+| | What `date.now()` gives | Verdict |
+|---|---|---|
+| A | `Stamp or none`: none where no clock knows the date | **Chosen.** A board keeps no date unless a clock chip tells it; the program sees that, and says what to do |
+| B | `Stamp`, 1970 on a board | A wrong date that looks right, written into a log |
+| C | `Stamp`, refused in a build for a board | The same library then has two shapes, and a board with a clock chip is refused too |
+
+It is UTC, as Unix counts seconds, with no time zone and no summer
+time, which `date` does not have (109). On a board it is none, unless
+the board's header gives `zeno_board_wall()` and defines
+`ZENO_BOARD_WALL`. On a chip with no system under it that runs the
+simulated board, as QEMU's Cortex-M3 does, it is none too: C's
+`time()` is asked of a computer's system alone (`__unix__`,
+`__APPLE__`, `_WIN32` or `__wasi__`), as newlib on a bare chip has no
+clock that knows the date. The C is the piece `ZENO_WALL`, written only
+for a program that asks.
+
+### 138.2 How it was tried
+
+`tools/targets/edge-date-now.zeno` asks whether the stamp, where there
+is one, is real, of the years 2026 to 2199, and the same as the stamp
+its own seconds make, and prints that alone: so it prints the same in
+every engine, build and target, in 14 languages with WebAssembly and on
+QEMU's two boards (where it is none); the page target was not run, as
+no browser could be installed. A C test holds it to the interpreter;
+the piece test builds a test of `ZENO_WALL`; a test holds that no
+program but library/date.zeno can call `time.wall`. A C build, an LLVM
+build and `zeno run` printed the same second as `date -u`.
+`tools/same.py` against 0.76.0: only the new program prints or builds
+anything else; three programs that import `date` show the library's
+new lines in `zeno join` and in the bytecode's listing. `import time`
+stands just above `now`, at the end of library/date.zeno, so that the
+lines before it keep their numbers, and with them the C of every
+program that imports `date` stays the same to the byte.
+
+Left: time zones and summer time, parts of a second.

@@ -53,6 +53,7 @@ is the first second of 2026.
 | `stamp.text()` | `"2026-12-14 08:15:02"` |
 | `date.from_seconds(count)` | the stamp `count` seconds from the start of 1970: always real for the years 1 to 9999 |
 | `date.read(text)` | the stamp a text writes, or none |
+| `date.now()` | the stamp of this second by the computer's clock, in UTC, or none where no clock knows the date (since 0.77) |
 | `date.leap(year)` | whether the year has a 29th of February |
 | `date.days_in(year, month)` | how many days the month has |
 
@@ -139,8 +140,30 @@ print(date.from_seconds(reading.taken).text(), reading.value)
 
 `date` has no clock of its own. A board learns the date from a clock
 chip ([`clock-chip.md`](clock-chip.md)), from a message, or from a
-person; a computer's own date is not in it yet
-([`missing.md`](missing.md)).
+person, so on a board `date.now()` is none, unless the board's header
+gives `zeno_board_wall()` and `ZENO_BOARD_WALL`, the seconds since 1970
+by a clock that knows them.
+
+## Today
+
+Since 0.77 `date.now()` gives the stamp of this second by the
+computer's clock (chapter 138 of [`decisions.md`](decisions.md)), in
+`zeno run`, every build and every target:
+
+```zeno
+import date
+
+let now = date.now()
+if now is not none {
+    print(now.text(), now.day_name())
+}
+```
+
+It is UTC, as Unix counts seconds: no time zone and no summer time,
+which `date` does not have yet. It is none where the program runs on a
+board, or on a chip with no system under it, which keeps no date. Two
+calls in the same second give the same stamp; for how long something
+took, `time.now()` is the clock that only goes forward.
 
 ## How it was tried
 
