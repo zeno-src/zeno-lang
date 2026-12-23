@@ -62,6 +62,8 @@ enum Ty {
     Error,
     List(Box<Ty>),
     Dict(Box<Ty>, Box<Ty>),
+    /// A set, written as the module `sets`'s (142.1).
+    Set(Box<Ty>),
     Opt(Box<Ty>),
     /// An object of a class of the file that is written as Zeno.
     Object(String),
@@ -87,6 +89,7 @@ fn join(a: &Ty, b: &Ty) -> Ty {
         (Ty::Opt(a), b) | (b, Ty::Opt(a)) => Ty::Opt(Box::new(join(a, b))),
         (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(join(a, b))),
         (Ty::Dict(ak, av), Ty::Dict(bk, bv)) => Ty::Dict(Box::new(join(ak, bk)), Box::new(join(av, bv))),
+        (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(join(a, b))),
         (Ty::Several(a), Ty::Several(b)) if a.len() == b.len() => Ty::Several(a.iter().zip(b).map(|(a, b)| join(a, b)).collect()),
         _ => Ty::Dyn,
     }
@@ -101,6 +104,7 @@ fn zeno_type(ty: &Ty) -> Option<String> {
         Ty::Str => "str".to_string(),
         Ty::List(item) => format!("list[{}]", zeno_type(item)?),
         Ty::Dict(key, value) => format!("dict[{}, {}]", zeno_type(key)?, zeno_type(value)?),
+        Ty::Set(item) => format!("sets.Set[{}]", zeno_type(item)?),
         Ty::Opt(inner) if !matches!(**inner, Ty::Opt(_) | Ty::NoneT) => format!("{} or none", zeno_type(inner)?),
         Ty::Object(name) => name.clone(),
         _ => return None,
@@ -117,6 +121,7 @@ fn described(ty: &Ty) -> &'static str {
         Ty::Error => "an error",
         Ty::List(_) => "a list",
         Ty::Dict(..) => "a dict",
+        Ty::Set(_) => "a set",
         Ty::Opt(_) => "a value that may be `None`",
         Ty::Object(_) => "an object",
         Ty::Several(_) => "several values",
@@ -152,6 +157,7 @@ fn fits(value: &Ty, declared: &Ty) -> bool {
         (a, Ty::Opt(inner)) => fits(a, inner),
         (Ty::List(a), Ty::List(b)) => fits(a, b),
         (Ty::Dict(ak, av), Ty::Dict(bk, bv)) => fits(ak, bk) && fits(av, bv),
+        (Ty::Set(a), Ty::Set(b)) => fits(a, b),
         _ => false,
     }
 }
@@ -1259,6 +1265,7 @@ struct Writer<'a> {
     foreign_calls: usize,
     comment_at: usize,
     need_math: bool,
+    need_sets: bool,
     need_program: bool,
     /// The functions the file gets written out for it (`Helper`).
     helpers: BTreeSet<Helper>,
@@ -1288,6 +1295,7 @@ impl<'a> Writer<'a> {
             foreign_calls: 0,
             comment_at: 0,
             need_math: false,
+            need_sets: false,
             need_program: false,
             helpers: BTreeSet::new(),
         }
@@ -2194,6 +2202,7 @@ struct Round {
     written: Vec<Option<Kept<Vec<(usize, String)>>>>,
     notes: Vec<(Note, usize)>,
     need_math: bool,
+    need_sets: bool,
     need_program: bool,
     helpers: BTreeSet<Helper>,
 }
@@ -2264,7 +2273,7 @@ fn round(units: &[Unit], tables: &Tables, comments: &[Comment], block: &str, fil
         }
         written.push(Some(done.map(|()| std::mem::take(&mut writer.lines))));
     }
-    Round { found: writer.found, written, notes: writer.notes, need_math: writer.need_math, need_program: writer.need_program, helpers: writer.helpers }
+    Round { found: writer.found, written, notes: writer.notes, need_math: writer.need_math, need_sets: writer.need_sets, need_program: writer.need_program, helpers: writer.helpers }
 }
 
 // ------------------------------------------------------------ The result
@@ -2346,6 +2355,9 @@ fn assemble(units: &[Unit], lexed: &Lexed, source: &[&str], tables: &Tables, las
     }
     if last.need_program {
         text.push("import program".to_string(), None);
+    }
+    if last.need_sets {
+        text.push("import sets".to_string(), None);
     }
 
     // Where each kept piece goes in the block.
@@ -2678,6 +2690,20 @@ mod tests {
         assert!(done.zeno.contains("        case 0, 1 if busy {\n"), "{}", done.zeno);
         assert!(done.zeno.contains("        case _ if m > 9 {\n"), "{}", done.zeno);
         assert_eq!(kept_lines(&done), vec![11]);
+    }
+
+    #[test]
+    fn a_set_of_python_is_written_with_the_module_sets() {
+        // Decision 142: `set()`, `add`, `in`, `len`, `|` and a loop.
+        let done = converted("seen = set()\nfor w in [\"a\", \"b\", \"a\"]:\n    seen.add(w)\nboth = seen | set([\"c\"])\nprint(len(seen), \"a\" in seen)\nfor w in sorted(both):\n    print(w)\n");
+        assert!(done.report.kept.is_empty(), "{:?}", done.report.kept);
+        assert!(done.zeno.contains("import sets"), "{}", done.zeno);
+        assert!(done.zeno.contains("let seen: sets.Set[str] = sets.empty()"), "{}", done.zeno);
+        assert!(done.zeno.contains("let both = seen.union(sets.of([\"c\"]))"), "{}", done.zeno);
+        assert!(done.zeno.contains("print(seen.size(), seen.has(\"a\"))"), "{}", done.zeno);
+        // A set printed whole keeps its line: Python's order is its own.
+        let kept = converted("s = set([1])\nprint(s)\n");
+        assert!(!kept.report.kept.is_empty(), "{}", kept.zeno);
     }
 
     #[test]

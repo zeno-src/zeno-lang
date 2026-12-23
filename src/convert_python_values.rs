@@ -367,6 +367,7 @@ impl Writer<'_> {
                 Ty::Unset => Ty::Dyn,
                 Ty::List(item) => Ty::List(Box::new(settle(*item))),
                 Ty::Dict(key, value) => Ty::Dict(Box::new(settle(*key)), Box::new(settle(*value))),
+                Ty::Set(item) => Ty::Set(Box::new(settle(*item))),
                 Ty::Opt(inner) => Ty::Opt(Box::new(settle(*inner))),
                 Ty::Several(items) => Ty::Several(items.into_iter().map(settle).collect()),
                 other => other,
@@ -419,6 +420,7 @@ impl Writer<'_> {
                     notes(key, true, data, into)?;
                     notes(value, true, data, into)?;
                 }
+                Ty::Set(_) => return Err("a set is shown, and Python shows its items in an order of its own"),
                 Ty::Object(class) if data(class) => into.push(Note::Shown),
                 Ty::Object(_) => return Err("an object is shown, and Python shows where in memory it is"),
                 Ty::Error if !inside => into.push(Note::ErrorWords),
@@ -540,6 +542,50 @@ impl Writer<'_> {
                 Ok(Val { text: format!("if {} {{ {} }} else {}", test.text, first.text, rest), ty, prec: 0 })
             }
             E::ListOf { item, name, items, condition } => self.list_of(item, name, items, condition.as_deref(), line),
+        }
+    }
+
+    /// What a set of Zeno may hold: what a dict may have as a key (142.1).
+    fn set_item(&self, ty: &Ty, line: usize) -> Kept<()> {
+        match ty {
+            Ty::Str | Ty::Int | Ty::Unset => Ok(()),
+            Ty::Dyn => self.unknown(line, "what a set holds"),
+            other => keep(line, format!("a set of {}: a set of Zeno holds texts or whole numbers", described(other))),
+        }
+    }
+
+    /// A method of a set, as the module `sets` writes it (142.1).
+    fn set_method(&mut self, place: &Expr, on: &Val, item: &Ty, method: &str, args: &[Expr], named: &[(String, Expr)], line: usize) -> Kept<Val> {
+        let what = format!("{method} of a set");
+        let on_text = on.at(ATOM);
+        match (method, args.len()) {
+            ("add", 1) => {
+                let [value] = self.args_exactly::<1>(&what, args, named, line)?;
+                self.set_item(&value.ty, line)?;
+                self.widen(place, Ty::Set(Box::new(value.ty.clone())));
+                Ok(atom(format!("{on_text}.add({})", value.text), Ty::NoneT))
+            }
+            ("discard", 1) => {
+                let [value] = self.args_exactly::<1>(&what, args, named, line)?;
+                self.equal_ok(&value.ty, item, line)?;
+                Ok(atom(format!("{on_text}.remove({})", value.text), Ty::NoneT))
+            }
+            ("remove", 1) => keep(line, "`remove` of a set raises when the item is not there, and Zeno's takes nothing then: `discard` is Zeno's"),
+            ("union" | "intersection" | "difference" | "issubset", 1) => {
+                let [other] = self.args_exactly::<1>(&what, args, named, line)?;
+                let Ty::Set(of) = &other.ty else {
+                    return keep(line, format!("`{method}` of a set with {}", described(&other.ty)));
+                };
+                let joined = join(item, of);
+                let (zeno, ty) = match method {
+                    "union" => ("union", Ty::Set(Box::new(joined))),
+                    "intersection" => ("common", Ty::Set(Box::new(joined))),
+                    "difference" => ("without", Ty::Set(Box::new(joined))),
+                    _ => ("within", Ty::Bool),
+                };
+                Ok(atom(format!("{on_text}.{zeno}({})", other.text), ty))
+            }
+            _ => keep(line, format!("`{method}` of a set has no match in Zeno yet")),
         }
     }
 
@@ -712,6 +758,7 @@ impl Writer<'_> {
                     Ty::Float => format!("{} != 0.0", value.at(CMP + 1)),
                     Ty::Str => format!("{} != {empty}", value.at(CMP + 1)),
                     Ty::List(_) | Ty::Dict(..) => format!("len({}) > 0", value.text),
+                    Ty::Set(_) => format!("{}.size() > 0", value.at(ATOM)),
                     Ty::Opt(inner) if matches!(**inner, Ty::Object(_)) => format!("{} is not none", value.at(CMP + 1)),
                     Ty::Dyn => return self.unknown(line, "this value, which is used as a condition"),
                     other => {
@@ -767,6 +814,16 @@ impl Writer<'_> {
             self.helper(Helper::Repeated, line)?;
             let (text, count) = if left.ty == Ty::Str { (left, right) } else { (right, left) };
             return Ok(atom(format!("repeated({}, {})", text.text, count.text), Ty::Str));
+        }
+        // `a | b`, `a & b` and `a - b` of two sets (142.1).
+        if let (Ty::Set(a), Ty::Set(b)) = (&left.ty, &right.ty) {
+            let method = match op {
+                "|" => "union",
+                "&" => "common",
+                "-" => "without",
+                _ => return keep(line, format!("`{op}` between two sets has no match in Zeno yet")),
+            };
+            return Ok(atom(format!("{}.{method}({})", left.at(ATOM), right.text), Ty::Set(Box::new(join(a, b)))));
         }
         // `a + b` of an object whose class has `__add__`: its `add`, which
         // the class says it has (126.1). What `other` is comes from here,
@@ -908,6 +965,15 @@ impl Writer<'_> {
         let text = format!("{} {op} {}", left.at(CMP + 1), right.at(CMP + 1));
         let done = Val { text, ty: Ty::Bool, prec: CMP };
         if matches!(op, "in" | "not in") {
+            // `x in s` of a set: `s.has(x)` (142.1).
+            if let Ty::Set(of) = &right.ty {
+                self.equal_ok(&left.ty, of, line)?;
+                let asked = format!("{}.has({})", right.at(ATOM), left.text);
+                return Ok(match op {
+                    "in" => atom(asked, Ty::Bool),
+                    _ => Val { text: format!("not {asked}"), ty: Ty::Bool, prec: NOT },
+                });
+            }
             match (&left.ty, &right.ty) {
                 (Ty::Unset, _) | (_, Ty::Unset) => {}
                 (Ty::Str, Ty::Str) => {}
@@ -1161,6 +1227,9 @@ impl Writer<'_> {
                     }
                 }
                 let [value] = self.args_exactly::<1>(name, args, named, line)?;
+                if let Ty::Set(_) = &value.ty {
+                    return Ok(atom(format!("{}.size()", value.at(ATOM)), Ty::Int));
+                }
                 match &value.ty {
                     Ty::Str | Ty::List(_) | Ty::Dict(..) | Ty::Unset => {}
                     Ty::Foreign => self.foreign_calls += 1,
@@ -1269,8 +1338,39 @@ impl Writer<'_> {
                     Ty::Unset => Ok(later()),
                     Ty::List(_) => Ok(atom(format!("{}.slice(0)", value.at(ATOM)), value.ty.clone())),
                     Ty::Dict(key, _) => Ok(atom(format!("{}.keys()", value.at(ATOM)), Ty::List(key.clone()))),
+                    Ty::Set(item) => Ok(atom(format!("{}.items()", value.at(ATOM)), Ty::List(item.clone()))),
                     Ty::Dyn => self.unknown(line, "what `list` is given"),
                     other => keep(line, format!("`list` of {}", described(other))),
+                }
+            }
+            // `set()` and `set(items)`: the module `sets` (142.1).
+            "set" => {
+                if !named.is_empty() {
+                    return keep(line, "`set` with these arguments has no match in Zeno yet");
+                }
+                match args {
+                    [] => {
+                        self.need_sets = true;
+                        Ok(atom("sets.empty()", Ty::Set(Box::new(Ty::Unset))))
+                    }
+                    [arg] => {
+                        let value = self.expr(arg)?;
+                        match &value.ty {
+                            Ty::Unset => Ok(later()),
+                            Ty::List(item) => {
+                                self.set_item(item, line)?;
+                                self.need_sets = true;
+                                Ok(atom(format!("sets.of({})", value.text), Ty::Set(item.clone())))
+                            }
+                            Ty::Set(item) => {
+                                self.need_sets = true;
+                                Ok(atom(format!("sets.of({}.items())", value.at(ATOM)), Ty::Set(item.clone())))
+                            }
+                            Ty::Dyn => self.unknown(line, "what `set` is given"),
+                            other => keep(line, format!("`set` of {}", described(other))),
+                        }
+                    }
+                    _ => keep(line, "`set` with these arguments has no match in Zeno yet"),
                 }
             }
             "input" => keep(line, "`input`: at the end of what is typed Python raises an error, and Zeno gives `none`"),
@@ -1294,6 +1394,7 @@ impl Writer<'_> {
                     Ty::Unset => Ok(later()),
                     Ty::List(item) if ordered(item) => Ok(atom(format!("sorted({})", value.text), value.ty.clone())),
                     Ty::Dict(key, _) if ordered(key) => Ok(atom(format!("sorted({}.keys())", value.at(ATOM)), Ty::List(key.clone()))),
+                    Ty::Set(item) if ordered(item) => Ok(atom(format!("sorted({}.items())", value.at(ATOM)), Ty::List(item.clone()))),
                     Ty::Dyn => self.unknown(line, "what `sorted` is given"),
                     Ty::List(of) | Ty::Dict(of, _) if **of == Ty::Dyn => self.unknown(line, "what `sorted` is given"),
                     other => keep(line, format!("`sorted` of {}", described(other))),
@@ -1327,6 +1428,7 @@ impl Writer<'_> {
             Ty::Str => self.text_method(&on, method, args, named, line),
             Ty::List(item) => self.list_method(of, &on, &item, method, args, named, line),
             Ty::Dict(key, value) => self.dict_method(&on, &key, &value, method, args, named, line),
+            Ty::Set(item) => self.set_method(of, &on, &item, method, args, named, line),
             Ty::Object(class) => {
                 let Some(def) = env.shapes.get(&class).and_then(|shape| shape.methods.get(method)) else {
                     return keep(line, format!("`{class}` has no method `{method}` that the converter knows"));
@@ -1720,6 +1822,7 @@ impl Writer<'_> {
             Ty::List(item) => (**item).clone(),
             Ty::Str => Ty::Str,
             Ty::Dict(key, _) => (**key).clone(),
+            Ty::Set(item) => return Ok((format!("{}.items()", value.at(ATOM)), (**item).clone())),
             Ty::Foreign => Ty::Foreign,
             Ty::Dyn => return self.unknown(line, "what the loop goes over"),
             other => return keep(line, format!("a loop over {}", described(other))),
