@@ -351,7 +351,8 @@ and that can go anywhere.
   `fs/promises`, `timers/promises`, `fetch`.
 - **Node ends when the program ends.** A timer or a server that was
   started in Node does not keep the program running after its last
-  line.
+  line. A program that `zeno convert` wrote from JavaScript waits for
+  them at its end instead, as `node` does (decision 156.21).
 - **A loop takes everything first**, as for Python.
 - **Built programs.** `zeno run` and `zeno test` have `node`, with and
   without `--vm`. `zeno build`, in every form, refuses it.

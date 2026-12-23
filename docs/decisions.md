@@ -32950,3 +32950,210 @@ zeros, digits, `%%`, one value and a tuple of one, a list and a float
 shown by `%s`, an escape in the text) converts with nothing kept and
 prints what `python3` prints. `mixed.py` keeps six pieces where it kept
 nine. A converter test holds the lines written and what is kept.
+
+## 156. The audit's critical faults
+
+The audit of 0.92.0 ran every engine against the others, against the
+docs and against a core of the language proved in Lean, and called 25
+faults critical. This chapter records how each was mended and why that
+way. The audit's own name for each is in brackets.
+
+### 156.1 A build writes over only what a build wrote (convert-py-c-35, TOOLS-10, TOOLS-1)
+
+`zeno convert prog.c` writes `prog.zeno`, and `zeno build prog.zeno`
+wrote `prog.c`, over the user's source, with no word; so did every
+`--target` (`prog.py`, `Main.java`). Every file a build writes now goes
+through one test: a file that is there is written over only if its
+first lines say a build wrote it (the runtime's first line, or "written
+... by `zeno build`", or the page's `zeno-output`). The output of a
+build is byte for byte what it was, so nothing else changes. The
+program itself is written over only if what is there is a program (an
+ELF, Mach-O or .exe file), and never when it is the file being built,
+which is what `zeno build prog` of a file with no extension did.
+
+### 156.2 A list goes only where a list of the same items is wanted (CHECKER-7, memory-16, memory-17)
+
+`fits` let a `list[int]` go where a `list[int or none]` is wanted, as an
+int fits an `int or none`. But a list is shared: whoever holds it as a
+list of `int or none` can put a `none` in it, and a build keeps an
+`int or none` in another form than an int, so the first holder read a
+plain number as an address. Decision 10.7 gave the rule for interfaces;
+it now holds for every item type: two lists fit only when their items
+are the same type. Three things that were right stay right. A list
+written out takes the items the place wants, as before. A list of
+nothing but `none` goes where a list of something or none is wanted. A
+comprehension is now told the item type of its place as a written list
+is, and each item is made the place's kind, in C and LLVM alike: `[i for
+i in range(n)]` returned as a `list[int or none]` builds right, where it
+crashed. In a dict written out, a list written out beside another still
+joins it as before, as nobody else holds it.
+
+### 156.3 The slot of a later value is that value's type (CHECKER-9)
+
+`--llvm` made the slot for each value after the first, of a function
+that gives several, before the call, at 16 bytes. An enum value is its
+tag and all its fields, and wrote past it. A slot is an `alloca` at the
+start of the function wherever it is asked for, so it is now asked for
+after the call, with the value's own type.
+
+### 156.4 The values of a dict that is only looked at are the dict's (CHECKER-14)
+
+With no collector, `for k, v in d` made a list of the values that shares
+the dict's boxes (an enum with numbers is kept in a box of the dict's
+own), and freed it with those boxes after the loop. The list alone is
+freed now, on the way out of the loop and on every early way out.
+
+### 156.5 `let q, r = f()` declares both names to the inner functions (ENGINES-7)
+
+The plan of the functions inside a function noted `let`, `const` and
+`import` as declarations, and not a `let` of several names, so an inner
+function that used one read a global of that name or was refused.
+
+### 156.6 A copied `take` argument is given away too (ENGINES-12)
+
+A call of a function inside a function puts its arguments in order by
+copying them, and the copy lost the checker's note that the argument is
+given away (`take`), so the caller's variable was freed again. Each
+compiler now keeps a set of such copies, asked with the checker's notes.
+
+### 156.7 No error is on its way while `release` runs (memory-3)
+
+The error on its way was kept aside while a resource was released, and
+left set: a `try` in `release` whose body raised nothing found the outer
+error, handled it and, with no collector, freed it. It is set to none
+while `release` runs, in both compilers, and put back after.
+
+### 156.8 `min` and `max` compare two ints as ints (STDLIB-1)
+
+They compared through floats, which cannot tell apart whole numbers
+above 2^53: `max` then disagreed with `>`. Two ints are compared as
+they are, as two u64s already were (42.2), in `zeno run` and in the
+runtime of every target.
+
+### 156.9 A `list[bool]` given to C (TOOLS-17)
+
+A `list[bool]` keeps a byte an item since 0.76, but the functions that
+lend a list to C knew the kinds of item 1 to 8, and read a list of bools
+as eight-byte slots. The bool kind, 9, is a byte now, both lent and
+given back.
+
+### 156.10 A `list[u64]` given to C (TOOLS-18)
+
+A u64 is carried in an `int64_t` there, and one above the top of an int
+was refused as below 0. A `list[u64]` has a kind of its own, 10, which
+skips that test.
+
+### 156.11 A function sees only what is declared above it (CORE-1, ENGINES-6)
+
+The checker resolves a name in a function inside a block from the
+function's own line: a variable the block declares further down is not
+in sight (3.6), so the name is the one further out. The C and LLVM plan,
+and the targets' lowering, put every variable of the block in sight of
+its functions, so such a function read the later variable: a wrong
+answer in every target. Each now counts only what the block declares
+above the function.
+
+### 156.12 The installer takes out only what it put in (TOOLS-22)
+
+`rm -rf "$home"` was guarded only by `$home/bin/zeno` being a file, so
+`ZENO_HOME=$HOME` with a `~/bin/zeno` emptied the home. The script now
+takes out of its folder only the things an install puts there, never the
+folder whole, refuses a home folder and the folders of the system, and
+refuses a folder that holds anything else. A mark, `.zeno-installer`,
+lets `--uninstall` take Zeno out of a folder its owner put files in
+since, leaving those.
+
+### 156.13 A block of C is linked to itself (convert-new-1)
+
+A function of a block named like one of the C library's (`send`,
+`step`) was never called by the block: on Linux the loader bound the
+block's calls to the library first. The block is linked with
+`-Wl,-Bsymbolic`, and what a block was linked with is part of the name
+of the library kept for it, so one linked before is not used.
+
+### 156.14 A variable given by address is read only after its statement (convert-py-c-1)
+
+The converter carries a variable given by address in a list and copies
+it back after the statement, so the rest of the statement saw the old
+value. A statement that reads the variable after such a call is kept.
+
+### 156.15 A `#define` is a `let` only of what it means wherever it goes (convert-py-c-31, convert-py-c-2)
+
+A macro is put where it is named, and read each time. A `let` is worked
+out once. So a `#define` becomes a `let` only of numbers, texts and
+names an `enum` or another such `#define` gives, never a variable, and
+with operators only when its value is wholly in brackets: `3 * OFFSET`
+with `OFFSET` being `10 + 4` is 34 in C.
+
+### 156.16 The names in an f-string's braces are used (convert-py-c-16)
+
+What a kept line uses was read from its name tokens only, and an
+f-string is one token, so a kept `print(f"total {total}")` read the
+first value of `total`. The braces are read too, a width in braces
+included.
+
+### 156.17 `//` and `%` of floats as Python works them out (convert-py-c-21)
+
+Zeno's `%` of floats goes from the quotient rounded; Python's from the
+exact remainder, `fmod`: `1.0 // 0.1` is 9.0 in Python and 10.0 in Zeno.
+The converter writes `py_floordiv` and `py_mod`, helpers in the file
+that follow CPython's `float_divmod`, over `py_fmod`, which takes `b`
+doubled as far as it goes away from `a` until less than `b` is left: each
+step is exact, so the remainder is.
+
+### 156.18 An array given to kept JavaScript is kept with it (convert-js-java-1)
+
+A list goes to another language as a copy, so a kept function that
+changes its array changed the copy. Only a list written out goes; a
+variable makes the call kept, and the variable with it.
+
+### 156.19 A loop over a collection the loop changes is kept (convert-js-java-2)
+
+Zeno's `for` walks what was there when the loop began; JavaScript's
+`for ... of` sees what the body adds, and Java's sees an array item
+changed. Such a loop is kept, in both converters.
+
+### 156.20 `var` (convert-js-java-4)
+
+A `var` is the whole function's. One inside a block or a `for` keeps
+its function; one in a kept statement at the top is declared at the top
+of the block, and the statement gives it its value.
+
+### 156.21 Node's arguments and its work after the last line (convert-js-java-7, convert-js-java-8)
+
+Kept code that reads `process.argv` is handed the program's arguments
+first. A converted program whose kept code starts a timer, a promise or
+an event waits, at its end, until Node has nothing left to do, as
+`node` does. A block written by hand keeps the rule of `node.md`: Node
+ends with the program.
+
+### 156.22 `require.main === module` is true (convert-js-java-6)
+
+In the block, `module` is the block, so the guard was false and `main`
+never ran. It is written as `true`, as `__name__ == "__main__"` is.
+
+### 156.23 `Main.x` names the class (convert-js-java-28)
+
+`Main.` was taken off kept Java, so `Main.name = name` gave the
+parameter its own value. The block's class is named only when it is
+made, so the block holds a class of the main class's name that extends
+it (`ZenoInlineSelf`, which `java_source` names), and `Main.x` is the
+block's own `x`. Written as Zeno, `Main.x` beside a variable `x` is
+kept.
+
+### 156.24 How it was tried
+
+Each fault's program is a test: the engine programs in
+`the_audits_critical_programs_run_as_the_interpreter_does` (C with and
+without a collector, and LLVM), `tools/targets/edge-big-minmax.zeno` and
+`edge-declared-below.zeno` on every target, the checker's refusals, two
+tests of `tests/command_line.rs` (a build beside the user's files, and
+the installer in a made-up home), and fifteen programs of
+`tools/convert`. `tools/same.py` against 0.94.0: 226 of 9,705 builds
+differ, each for one of these mends and no other: the line that sets
+the error on its way to none in `release` (156.7), the bool kind of the
+functions that lend a list to C (156.9), the slot of a later value
+(156.3), the new program `edge-declared-below`, which 0.94.0 refused,
+and the programs of `bench/`, which have a hand-written `fib.c` beside
+`fib.zeno`: built in their own folder, 0.94.0 wrote over it, and now the
+build is refused (156.1).
