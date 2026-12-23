@@ -32590,3 +32590,35 @@ and prints the same. `tools/same.py` against 0.84.0: nothing differs.
 
 Left: none of Python's set is kept but a set printed whole, `remove`,
 and a set of anything but texts and whole numbers.
+
+## 147. `clear` of the module `sets`
+
+0.82 kept a JavaScript `Set`'s `clear()` as JavaScript, because the
+module `sets` (140) had nothing to write it as (143.1, B). A set emptied
+and filled again for each round of a loop is common, in Python,
+JavaScript and Java alike, and a list and a dict of Zeno have `clear()`.
+
+### 147.1 One method, in Zeno
+
+`Set` has `clear(self)`, which is `self.held.clear()`: the dict under
+the set is emptied, and the set is the same set, so names that hold it
+see it empty, as in the three languages. It is written after the other
+methods, so that no line of the module above it moves.
+
+The converters of Python, JavaScript and TypeScript, and Java write a
+set's `clear()` as `s.clear()`; each kept it before.
+
+### 147.2 How it was tried
+
+`tools/targets/sets-clear.zeno` (a set made from a list, cleared twice,
+then cleared at the start of each round of a loop that counts repeats)
+prints the same under `zeno run`, the VM, C, LLVM and with no
+collector, in 13 of the 14 targets (the page target needs a browser,
+which is not there), and on both QEMU boards; the library's C test runs
+it. `seen.py`, `visitors.js` and `Tags.java` each clear a set and print
+what their language prints; every program of `tools/convert`, 65 of 65,
+converts and prints the same. `tools/same.py` against 0.85.0: besides
+the new program, only `library-sets.zeno`, the one other program that
+imports `sets`, writes other C and LLVM and other join and bytecode
+listings, as a class's methods are written whether a program calls them
+or not; it prints and ends the same.

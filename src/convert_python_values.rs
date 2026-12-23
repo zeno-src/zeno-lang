@@ -570,6 +570,10 @@ impl Writer<'_> {
                 self.equal_ok(&value.ty, item, line)?;
                 Ok(atom(format!("{on_text}.remove({})", value.text), Ty::NoneT))
             }
+            ("clear", 0) => {
+                self.args_exactly::<0>(&what, args, named, line)?;
+                Ok(atom(format!("{on_text}.clear()"), Ty::NoneT))
+            }
             ("remove", 1) => keep(line, "`remove` of a set raises when the item is not there, and Zeno's takes nothing then: `discard` is Zeno's"),
             ("union" | "intersection" | "difference" | "issubset", 1) => {
                 let [other] = self.args_exactly::<1>(&what, args, named, line)?;

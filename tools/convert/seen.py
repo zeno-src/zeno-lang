@@ -30,3 +30,5 @@ none_yet.add(0)
 none_yet.discard(0)
 if not none_yet:
     print("none yet")
+ids.clear()
+print(len(ids), 3 in ids)

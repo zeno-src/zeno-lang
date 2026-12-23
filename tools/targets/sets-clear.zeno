@@ -1,0 +1,23 @@
+# `clear` of the module `sets` (chapter 147): a set emptied and filled
+# again, in a loop that uses it as a list of what was seen this round.
+
+import sets
+
+let seen: sets.Set[int] = sets.of([4, 1, 4])
+print(seen.size(), seen.items())
+seen.clear()
+print(seen.size(), seen.items(), seen.has(4))
+seen.clear()
+print(seen.size())
+var repeats = 0
+for round in [[1, 2, 1], [3, 3], [5]] {
+    seen.clear()
+    for item in round {
+        if seen.has(item) {
+            repeats += 1
+        }
+        seen.add(item)
+    }
+    print(seen.items())
+}
+print(repeats)

@@ -2077,6 +2077,10 @@ impl<'a> W<'a> {
                 self.line(format!("{}.{zeno}({x})", on.at(ATOM)));
                 Ok(())
             }
+            ("clear", 0) => {
+                self.line(format!("{}.clear()", on.at(ATOM)));
+                Ok(())
+            }
             _ => {
                 let v = self.set_method(on, item, method, args, line)?;
                 self.line(v.code);

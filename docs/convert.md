@@ -199,6 +199,7 @@ named `kept`, or `python_part`.
 | `xs.copy()`, `list(xs)`, `list(d.keys())` | `xs.slice(0)`, `d.keys()` |
 | `del d[k]` | `d.pop(k)` |
 | `{1, 2}` and `{x for x in xs}`, since 0.85 | `sets.of([1, 2])` and `sets.of([x for x in xs])` |
+| `s.clear()` of a set, since 0.86 | `s.clear()` |
 | `set()`, `set(xs)` of texts or whole numbers, and `s.add`, `s.discard`, `x in s`, `len(s)`, `if s:`, `for x in s`, `s \| t`, `s & t`, `s - t`, `union`, `intersection`, `difference`, `issubset`, `sorted(s)`, `list(s)` | The module `sets` ([`sets.md`](sets.md)), since 0.81: `sets.empty()`, `sets.of(xs)`, `s.add`, `s.remove`, `s.has(x)`, `s.size()`, `s.size() > 0`, `for x in s.items()`, `s.union(t)`, `s.common(t)`, `s.without(t)`, `s.within(t)`, `sorted(s.items())`, `s.items()`. A set printed whole, and `s.remove`, which raises in Python where Zeno's takes nothing, keep their line |
 | `import math`, `from math import sqrt, pi` | `import math`, `math.sqrt`, `math.pi` |
 | `sys.argv[1:]`, `sys.exit(n)` | `program.arguments()`, `program.exit(n)` |

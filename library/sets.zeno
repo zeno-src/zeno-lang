@@ -84,6 +84,11 @@ class Set[T] {
         }
         return made
     }
+
+    # Takes every item out (chapter 147).
+    function clear(self) {
+        self.held.clear()
+    }
 }
 
 # A set with nothing in it yet. Its type says what it will hold:

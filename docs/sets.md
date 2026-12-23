@@ -35,6 +35,7 @@ of [`decisions.md`](decisions.md).
 | `sets.empty()` | a set with nothing in it yet; its type says what it will hold: `let seen: sets.Set[int] = sets.empty()` |
 | `s.add(item)` | puts it in; one already there stays where it was |
 | `s.remove(item)` | takes it out, if it is there |
+| `s.clear()` | takes every item out, since 0.86 |
 | `s.has(item)` | whether it is there |
 | `s.size()` | how many |
 | `s.items()` | a new list of them, in the order they were added |

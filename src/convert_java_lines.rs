@@ -2094,7 +2094,7 @@ impl<'a> W<'a> {
                     self.flush_pre();
                     self.line(format!("{base}[{}] = {v}", i.code));
                 }
-                (JTy::List(_) | JTy::Map(..), "clear", 0) => {
+                (JTy::List(_) | JTy::Map(..) | JTy::Set(..), "clear", 0) => {
                     self.flush_pre();
                     self.line(format!("{base}.clear()"));
                 }

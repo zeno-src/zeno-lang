@@ -44,5 +44,7 @@ public class Tags {
         Set<Character> letters = new TreeSet<>();
         letters.add('b');
         System.out.println(letters.contains('b'));
+        letters.clear();
+        System.out.println(letters.size() + " " + letters.contains('b'));
     }
 }

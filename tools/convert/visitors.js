@@ -43,3 +43,5 @@ if (seenNames.size === 0) {
 }
 seenNames.add("ada");
 console.log(seenNames.has("ada"));
+seenNames.clear();
+console.log(seenNames.size, seenNames.has("ada"));

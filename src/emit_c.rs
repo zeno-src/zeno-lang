@@ -21880,6 +21880,9 @@ if volume is not none {
         let sets = include_str!("../tools/targets/library-sets.zeno");
         same_as_interpreter("library-sets", sets);
         no_collector_as_interpreter("library-sets", sets);
+        let clear = include_str!("../tools/targets/sets-clear.zeno");
+        same_as_interpreter("sets-clear", clear);
+        no_collector_as_interpreter("sets-clear", clear);
         // `keep`, which imports `hash`: saves, a save torn after its
         // tenth byte, both places spoiled, a record of another size, two
         // records side by side.
