@@ -32554,3 +32554,39 @@ not there, `isEmpty`, a `TreeSet` of letters, a loop over the
 prints; a converter test holds the lines written and a loop over a
 `HashSet` kept; every program of `tools/convert`, 64 of 64, converts
 and prints the same. `tools/same.py` against 0.83.0: nothing differs.
+
+## 146. Python's sets written out
+
+0.81 wrote Python's `set()` and `set(xs)` with the module `sets`, and
+kept a set written out, `{1, 2}`, as the converter's reader of Python
+refused it (142.1, D). Programs write a fixed set that way more often
+than as `set([...])`: `VOWELS = {"a", "e", "i", "o", "u"}`.
+
+### 146.1 Read as `set` of a list
+
+The reader takes `{a, b}` as `set([a, b])` and `{x for x in xs if c}`
+as `set([x for x in xs if c])`, so what 0.81 writes for `set(xs)`
+holds: `sets.of([...])`, with the type of its items, and what a set of
+anything else is refused for. Nothing new is written, and no new kind
+of value is read.
+
+The name the reader puts there is `{set}`, which no program can have,
+and which the converter takes as the built-in `set`. A program with a
+function of its own named `set` keeps calling its own with `set(x)`,
+and its `{1, 2}` is still a set.
+
+`{}` is an empty dict, as in Python, and a set among a dict's pairs
+(`{1: 2, 3}`) is refused, as Python refuses it.
+
+### 146.2 How it was tried
+
+`tools/convert/vowels.py` (a set of texts written out at the top and
+asked in a function, one of numbers with a comma at its end, `|` with a
+set written out, `not in`, a set made from a loop and one with an `if`)
+converts with nothing kept and prints what `vowels.expect` holds; a
+converter test holds the lines written, a program's own `set`, and
+`{}` as a dict; every program of `tools/convert`, 65 of 65, converts
+and prints the same. `tools/same.py` against 0.84.0: nothing differs.
+
+Left: none of Python's set is kept but a set printed whole, `remove`,
+and a set of anything but texts and whole numbers.

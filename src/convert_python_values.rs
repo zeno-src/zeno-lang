@@ -1185,6 +1185,9 @@ impl Writer<'_> {
     }
 
     fn call_name(&mut self, name: &str, args: &[Expr], named: &[(String, Expr)], line: usize) -> Kept<Val> {
+        if name == "{set}" {
+            return self.builtin("set", args, named, line);
+        }
         if self.is_var(name) {
             return keep(line, format!("`{name}` holds a function and is called, which is not translated yet"));
         }

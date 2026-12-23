@@ -2707,6 +2707,19 @@ mod tests {
     }
 
     #[test]
+    fn a_set_written_out_is_written_with_the_module_sets() {
+        // Decision 146: `{1, 2}` and `{x for x in xs}`, and a function of
+        // the program's own named `set` is not what they call.
+        let done = converted("def set(x):\n    return x\nprimes = {2, 3, 5,}\nsizes = {len(w) for w in [\"a\", \"bb\"]}\nprint(set(1), len(primes), 3 in sizes)\n");
+        assert!(done.report.kept.is_empty(), "{:?}", done.report.kept);
+        assert!(done.zeno.contains("let primes = sets.of([2, 3, 5])"), "{}", done.zeno);
+        assert!(done.zeno.contains("let sizes = sets.of([len(w) for w in [\"a\", \"bb\"]])"), "{}", done.zeno);
+        // `{}` is still an empty dict.
+        let done = converted("d = {}\nd[\"a\"] = 1\nprint(len(d))\n");
+        assert!(done.zeno.contains("[:]"), "{}", done.zeno);
+    }
+
+    #[test]
     fn python_s_operator_methods_are_a_class_s_operators() {
         let vector = "class V:\n    def __init__(self, x):\n        self.x = x\n\n    def __add__(self, other):\n        return V(self.x + other.x)\n\n    def __neg__(self):\n        return V(-self.x)\n\n    def __lt__(self, other):\n        return self.x < other.x\n\n\n";
         let done = converted(&format!("{vector}a = V(1)\nb = -(a + V(2))\nprint(b.x, a < b, a > b, [v.x for v in sorted([a, b])])\n"));

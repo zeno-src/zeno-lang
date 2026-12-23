@@ -1301,8 +1301,31 @@ impl<'a> Parser<'a> {
                         return keep(line, "a `**` that spreads a dict out");
                     }
                     let key = self.expression()?;
+                    if pairs.is_empty() && !self.is_op(":") {
+                        // `{1, 2}`: a set, read as Python's own `set([1, 2])`,
+                        // which is written with the module `sets` (146.1);
+                        // `{set}` is no name a program has, so a function of
+                        // its own named `set` is not called.
+                        let function = Box::new(Expr { kind: E::Name("{set}".into()), line });
+                        // `{x for x in xs}`: the set of a list made from a loop.
+                        if self.take_word("for") {
+                            let made = self.list_from_loop(key, line)?;
+                            self.expect_op("}")?;
+                            return Ok(Expr { kind: E::Call { function, args: vec![made], named: Vec::new() }, line });
+                        }
+                        let mut items = vec![key];
+                        while self.take_op(",") && !self.is_op("}") {
+                            if self.is_op("*") {
+                                return keep(line, "a `*` that spreads a list out");
+                            }
+                            items.push(self.expression()?);
+                        }
+                        self.expect_op("}")?;
+                        let list = Expr { kind: E::List(items), line };
+                        return Ok(Expr { kind: E::Call { function, args: vec![list], named: Vec::new() }, line });
+                    }
                     if !self.take_op(":") {
-                        return keep(line, "a set (`{1, 2}`), which Zeno does not have");
+                        return keep(line, "a set (`{1, 2}`) written among the pairs of a dict");
                     }
                     let value = self.expression()?;
                     if self.is_word("for") {
