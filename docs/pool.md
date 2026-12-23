@@ -275,7 +275,8 @@ read it while it runs, on a board too, with `import memory`
 
 What a list asks of the pool is its items at their size. A list of
 1,024 `int` takes 8,304 bytes of it, a `list[i16]` of 1,024 takes
-2,160 and a `list[u8]` 1,136, since 0.52
+2,160 and a `list[u8]` 1,136, since 0.52; a `list[bool]` takes a byte
+an item too, since 0.76
 ([`sized-ints.md`](sized-ints.md#lists-of-sized-numbers)): a buffer of
 samples is often best a list of the sized number it holds.
 

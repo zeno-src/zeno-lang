@@ -616,10 +616,10 @@ list written out:
 
 | Items | Bytes an item | 1,024 items in the pool |
 |---|---|---|
-| `u8`, `i8` | 1 | 1,136 |
+| `u8`, `i8`, `bool` (since 0.76) | 1 | 1,136 |
 | `u16`, `i16` | 2 | 2,160 |
 | `u32`, `i32`, `f32` | 4 | 4,208 |
-| `int`, `float`, `bool`, `u64` | 8 | 8,304 |
+| `int`, `float`, `u64` | 8 | 8,304 |
 
 (The pool's numbers are those of `--no-collector` on the LM3S6965
 board: the items, the list's own few bytes, and the pool's block
@@ -627,7 +627,10 @@ around them.)
 
 Nothing else changes. An item is read back as the number it was, an
 `i16` with its sign, an `f32`'s `-0.0`, infinities and NaN as they were,
-and it is an ordinary int (or float) again once read. A list of `i16`
+and it is an ordinary int (or float) again once read. Since 0.76 a
+`list[bool]`, a `list[bool, N]` and a `table[bool]` keep each item in
+a byte too, as C's `bool` (decision 137): a bool is read back as a
+bool, and printed, compared, searched and written as JSON as before. A list of `i16`
 and a list of `int` can still be joined with `+` and compared with
 `==`; the result of `+` is a list of `int`. A list of sized numbers is
 given to a function that takes it, kept in a field, sorted, cut and

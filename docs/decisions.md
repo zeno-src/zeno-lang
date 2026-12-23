@@ -32142,3 +32142,51 @@ Checker tests hold the words of what is refused; a C test holds the
 program to the interpreter; the Python converter's operators program
 converts a class with `__and__`, `__or__` and `__xor__`.
 `tools/same.py` against 0.74.0: only the new program differs.
+
+## 137. A list of bools at one byte an item
+
+A firmware program keeps many bools in a list: which cells balance,
+which channels are on, a sieve, the flags of a scan. In C and LLVM each
+took a slot of eight bytes, where C's `bool` takes one; `missing.md`
+has listed it since 0.52 (113.1). It was set aside in 0.74 as too wide
+for one part, since a list of bools reaches tables, JSON, fixed lists
+and generic copies at once. Read again, the lists of chapter 113 already
+reach all of those, for each type they are stamped for.
+
+### 137.1 One more type of sized list
+
+`Small::Bool` sits beside `i8` to `f32`: a `list[bool]`, a
+`list[bool, N]` and a `table[bool]` keep each item as a C `bool`, one
+byte holding 0 or 1. The functions of chapter 113.2 are stamped for it
+as for the others (`zeno_small_at_bool`, the piece `ZENO_SMALL_BOOL`),
+so a program with no list of bools is the same as before.
+
+| | How a bool travels to the runtime | Verdict |
+|---|---|---|
+| A | As the `int64_t` 0 or 1, as the other sized numbers do, a bool again once read | **Chosen.** One way for every type; in LLVM a `zext` on the way in and a `trunc` to `i1` on the way out |
+| B | As a C `bool` | C passes a `bool` through `...` as an `int`, and LLVM would have to mark each call `zeroext` |
+| C | Eight bools in a byte | A read and a mask at every index, and a `for` or a lent part needs the address of an item, which a bit has not |
+
+Where a list of bools meets a list of slots (`+`, `==`), the runtime
+reads an item of either kind into a slot with the whole slot set, and
+`==` compares the two as bools. JSON writes `true` and `false`; a
+`table[bool]` is a row of `bool` in flash (C) or of `i8` (LLVM). `sort`
+with no function is refused for bools as before; `sort(key)` works.
+
+### 137.2 How it was tried
+
+`tools/targets/edge-list-bool.zeno` (a list made, filled, searched,
+cut, joined, reversed and cleared; a `table[bool]`; a field, a copy, a
+list of lists, a list that may hold `none` (still slots), sorting by a
+key, JSON, a generic function given a `list[bool]`, a dict of them) in
+every engine and build, with no collector too, in 14 languages with
+WebAssembly and on QEMU's two boards; the page target was not run, as
+no browser could be installed. A C test holds the program to the
+interpreter and checks that its list and table keep a byte an item;
+the piece test builds a test of `ZENO_SMALL_BOOL`. A list of 1,024
+bools now asks 1,136 bytes of the pool, as a `list[u8]` does, where it
+asked 8,304. `tools/same.py` against 0.75.0: the five programs that
+already kept a list of bools, and the new one, write other C and print
+what they printed; every other program's C is the same to the byte, as
+the lines for bools in the runtime's shared functions are in the piece
+`ZENO_SMALL_BOOL` too.
