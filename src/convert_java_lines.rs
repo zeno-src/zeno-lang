@@ -2826,6 +2826,22 @@ impl<'a> W<'a> {
     }
 
     fn for_each(&mut self, ty: &JTy, name: &str, values: &Expr, body: &Stmt, line: usize) -> Kept<()> {
+        // Zeno's `for` walks what was there when the loop began, and Java's
+        // sees what the body changes in an array (156.19); a list or set
+        // changed in the loop is Java's ConcurrentModificationException.
+        let walked = match &values.kind {
+            E::Name(walked) => Some(walked),
+            E::Call(Some(object), method, args) if args.is_empty() && matches!(method.as_str(), "entrySet" | "values" | "keySet") => match &object.kind {
+                E::Name(walked) => Some(walked),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(walked) = walked {
+            if changes_collection(body, walked) {
+                return keep(line, format!("a `for` over `{walked}`, which the loop changes: Java sees the change, and Zeno walks what was there when the loop began"));
+            }
+        }
         // `for (Map.Entry<K, V> e : m.entrySet())` of a `LinkedHashMap`:
         // Zeno's `for` with two names, the key and the value (150.1).
         if let E::Call(Some(map), method, args) = &values.kind {
@@ -3483,6 +3499,26 @@ pub fn assigned_names(body: &[Stmt]) -> HashSet<String> {
         });
     }
     names
+}
+
+/// Whether the body changes the array, list, set or map of this name: an
+/// item put at a place, or one of the methods that change it.
+fn changes_collection(body: &Stmt, name: &str) -> bool {
+    let named = |e: &Expr| matches!(&e.kind, E::Name(n) if n == name);
+    let mut found = false;
+    each_expr(body, &mut |e| match &e.kind {
+        E::Assign(_, target, _) | E::Pre(_, target) | E::Post(_, target) => {
+            if let E::Index(object, _) = &target.kind {
+                found |= named(object);
+            }
+        }
+        E::Call(Some(object), method, _) => {
+            found |= named(object)
+                && matches!(method.as_str(), "add" | "addAll" | "remove" | "removeIf" | "clear" | "set" | "put" | "putAll" | "merge" | "sort" | "addFirst" | "addLast" | "removeFirst" | "removeLast");
+        }
+        _ => {}
+    });
+    found
 }
 
 fn assigns(body: &Stmt, name: &str) -> bool {

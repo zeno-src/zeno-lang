@@ -1497,7 +1497,11 @@ impl<'a> W<'a> {
         for value in values {
             match &value.ty {
                 Ty::Int | Ty::Float | Ty::Num | Ty::Str | Ty::Bool | Ty::Foreign => codes.push(value.code),
-                Ty::List(item) if matches!(**item, Ty::Int | Ty::Float | Ty::Str | Ty::Bool) => codes.push(value.code),
+                // A list goes over as a copy, so what the JavaScript does to
+                // it would be lost: only one written out, which nothing
+                // else holds, goes (156.18).
+                Ty::List(item) if matches!(**item, Ty::Int | Ty::Float | Ty::Str | Ty::Bool) && value.code.starts_with('[') => codes.push(value.code),
+                Ty::List(_) => return keep(line, "a list given to the JavaScript that is kept, which would change only a copy of it"),
                 Ty::Unknown => return later(line, "a value whose type is not known yet"),
                 other => return keep(line, format!("{} given to the JavaScript that is kept", described(other))),
             }
@@ -2900,6 +2904,24 @@ impl<'a> W<'a> {
     }
 
     fn for_of(&mut self, pattern: &Pattern, list: &Expr, body: &[Stmt], line: usize) -> Kept<()> {
+        // Zeno's `for` walks what the collection held when the loop began,
+        // and JavaScript's sees what the body adds or changes (156.19).
+        let walked = match &list.kind {
+            E::Name(name) => Some(name),
+            E::Call(callee, args) if args.is_empty() => match &callee.kind {
+                E::Member(object, method) if matches!(method.as_str(), "entries" | "values" | "keys") => match &object.kind {
+                    E::Name(name) => Some(name),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(name) = walked {
+            if changes_collection(body, name) {
+                return keep(line, format!("`for ... of` over `{name}`, which the loop changes: JavaScript sees the change, and Zeno walks what was there when the loop began"));
+            }
+        }
         // `for (const [k, v] of m)` and `of m.entries()`.
         if let Pattern::Array(items) = pattern {
             let [Some(Pattern::Name(k)), Some(Pattern::Name(v))] = items.as_slice() else {
@@ -3636,6 +3658,38 @@ pub fn changes_list(body: &[Stmt], name: &str) -> bool {
         if let E::Assign(_, target, _) = &e.kind {
             if let E::Member(object, field) = &target.kind {
                 if field == "length" && matches!(&object.kind, E::Name(n) if n == name) {
+                    found = true;
+                }
+            }
+        }
+    });
+    found
+}
+
+/// Whether the statements change the array, `Set` or `Map` of this name:
+/// its methods that change it, a new length, or a new item at a place.
+pub fn changes_collection(body: &[Stmt], name: &str) -> bool {
+    let mut found = changes_list(body, name);
+    each_expr(body, &mut |e| {
+        if let E::Call(callee, _) = &e.kind {
+            if let E::Member(object, method) = &callee.kind {
+                if matches!(&object.kind, E::Name(n) if n == name)
+                    && matches!(method.as_str(), "add" | "delete" | "clear" | "set" | "sort" | "reverse")
+                {
+                    found = true;
+                }
+            }
+        }
+        if let E::Assign(_, target, _) = &e.kind {
+            if let E::Index(object, _) = &target.kind {
+                if matches!(&object.kind, E::Name(n) if n == name) {
+                    found = true;
+                }
+            }
+        }
+        if let E::Update(_, _, target) = &e.kind {
+            if let E::Index(object, _) = &target.kind {
+                if matches!(&object.kind, E::Name(n) if n == name) {
                     found = true;
                 }
             }
