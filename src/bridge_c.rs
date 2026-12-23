@@ -1248,6 +1248,9 @@ fn built(words_given: &[String], lines: &[String], functions: &[Declared], block
     for compiler in compilers() {
         let mut all: Vec<&[u8]> = said.iter().map(Vec::as_slice).collect();
         all.push(compiler.as_bytes());
+        // How it is linked is part of what it is: a library linked before
+        // 156.13 is not taken for one linked now.
+        all.push(b"-Wl,-Bsymbolic");
         let name = format!("c-library-{:016x}", number_of(&all));
         let built = base.join(&name);
         if built.join(file).is_file() {
@@ -1260,6 +1263,13 @@ fn built(words_given: &[String], lines: &[String], functions: &[Declared], block
         let mut command: Vec<String> = vec!["-shared".to_string()];
         if !cfg!(windows) {
             command.push("-fPIC".to_string());
+        }
+        // A function of the block called inside the block is the block's,
+        // though the C library has one of the same name (`send`, `step`):
+        // on Linux, without this, the loader finds the library's first
+        // (decisions 156.13). macOS binds a library to its own already.
+        if cfg!(target_os = "linux") {
+            command.push("-Wl,-Bsymbolic".to_string());
         }
         command.extend(["-O1".to_string(), "-o".to_string(), folder.join(file).to_string_lossy().into_owned()]);
         command.push(folder.join("zeno-library.c").to_string_lossy().into_owned());
