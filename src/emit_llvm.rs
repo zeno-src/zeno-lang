@@ -1373,7 +1373,6 @@ struct Emitter<'a> {
     /// Arguments that `in_order` copied, for a function inside a function,
     /// whose first was given away (`take`): the copy is given away too
     /// (decisions 156.6).
-    moved_copies: HashSet<usize>,
     /// `--release`: whole-number `+`, `-` and `*` wrap round, unchecked.
     release: bool,
     /// `--fast`: no index check on a list, and `/` and `math.sqrt` of
@@ -2149,7 +2148,6 @@ fn emit_all(
 ) -> Result<String, Error> {
     let (firmware, collector) = (build != Build::Ordinary, build != Build::NoCollector);
     let mut emitter = Emitter {
-        moved_copies: HashSet::new(),
         release: options.release || options.fast,
         fast: options.fast,
         never_here: false,
@@ -2271,9 +2269,9 @@ fn emit_all(
 
 impl Emitter<'_> {
     /// Whether this expression gives its value away: the checker says so
-    /// of what is written, and `moved_copies` of a copy `in_order` made.
+    /// of what is written.
     fn moves(&self, expr: &Expr) -> bool {
-        self.types.moves(expr) || self.moved_copies.contains(&(expr as *const Expr as usize))
+        self.types.moves(expr)
     }
 
     /// Put the finished parts together.
@@ -8212,17 +8210,8 @@ impl Emitter<'_> {
                         Val::new(self.load(ty, slot), variable.kind.clone())
                     }
                 };
-                let (ordered, from) = emit_c::in_order(&decl, args, span, "`zeno build --llvm`")?;
-                for (copy, written) in ordered.iter().zip(&from) {
-                    if written.is_some_and(|at| self.moves(&args[at].value)) {
-                        self.moved_copies.insert(&copy.value as *const Expr as usize);
-                    }
-                }
-                let result = self.call_value(function.fixed(), &ordered, span);
-                for copy in &ordered {
-                    self.moved_copies.remove(&(&copy.value as *const Expr as usize));
-                }
-                result
+                let ordered = emit_c::in_order(&decl, args, span, "`zeno build --llvm`")?;
+                self.call_exprs(function.fixed(), &ordered, span)
             }
             // Anything else that is called must be a function value.
             _ => {
@@ -10871,20 +10860,29 @@ impl Emitter<'_> {
     /// A call to a function held in a variable, or to anything else that
     /// is a function value: `f(3)`, `make_adder(2)(3)`, `handlers[0]()`.
     fn call_value(&mut self, function: Val, args: &[Arg], span: Span) -> Result<Val, Error> {
-        let Kind::Function(kind) = function.kind.clone() else {
+        let Kind::Function(_) = &function.kind else {
             return Err(cannot(format!("a call to {}", described(&function.kind)), span));
         };
         if args.iter().any(|arg| arg.name.is_some()) {
             return Err(cannot("named arguments to a function held in a variable", span));
         }
-        if args.len() != kind.params.len() {
+        let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
+        self.call_exprs(function, &exprs, span)
+    }
+
+    /// A call of a function value, with its arguments in their places.
+    fn call_exprs(&mut self, function: Val, exprs: &[&Expr], span: Span) -> Result<Val, Error> {
+        let Kind::Function(kind) = function.kind.clone() else {
+            return Err(cannot(format!("a call to {}", described(&function.kind)), span));
+        };
+        if exprs.len() != kind.params.len() {
             return Err(cannot("a call with this many arguments", span));
         }
         // What may be given to each parameter, and what it does with
         // it, is the checker's to say: the function's type tells it.
         let mut vals = Vec::new();
-        for arg in args {
-            vals.push(self.expr(&arg.value)?);
+        for value in exprs {
+            vals.push(self.expr(value)?);
         }
         self.invoke(&function.code, &kind, vals, span)
     }
@@ -11760,6 +11758,35 @@ pub(crate) mod tests {
     /// comprehension told that its items may be none (156.3, 156.2).
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-12 and SECOND-13: what the arguments of an inner
+        // function hold is freed once, at any depth.
+        same_as_interpreter("inner-take-nested", r##"class Msg {
+    text: str
+}
+class Box {
+    m: Msg
+}
+function go(p: str) {
+    function push(b: take Box) { print(p, b.m.text) }
+    let m = Msg(f"hi{1}")
+    push(Box(m))
+}
+go("a")
+let x = Msg(f"first{1}")
+let y = Msg(f"second{2}")
+print(x.text, y.text)
+"##);
+        same_as_interpreter("inner-made-in-call", r##"class P {
+    x: int
+}
+function go(n: int) -> int {
+    function f(p: P) -> int { return p.x + n }
+    var t = 0
+    for i in range(200) { t += f(P(i)) }
+    return t
+}
+print(go(1))
+"##);
         same_as_interpreter("enum-second-of-two", r##"enum Ev {
     Key(code: int, at: int)
     Quit

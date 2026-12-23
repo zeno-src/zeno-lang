@@ -625,7 +625,6 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
     let collector = build != Build::NoCollector;
     long_texts();
     let mut emitter = Emitter {
-        moved_copies: HashSet::new(),
         release: options.release || options.fast || options.minimal,
         fast: options.fast || options.minimal,
         minimal: options.minimal,
@@ -1883,7 +1882,6 @@ struct Emitter<'a> {
     /// Arguments that `in_order` copied, for a function inside a function,
     /// whose first was given away (`take`): the copy is given away too
     /// (decisions 156.6).
-    moved_copies: HashSet<usize>,
     /// `--release`: whole-number `+`, `-` and `*` wrap round, unchecked.
     release: bool,
     /// `--fast`: they are C's signed `+`, `-` and `*`, which the C
@@ -2889,9 +2887,9 @@ fn c_string(text: &str) -> String {
 
 impl Emitter<'_> {
     /// Whether this expression gives its value away: the checker says so
-    /// of what is written, and `moved_copies` of a copy `in_order` made.
+    /// of what is written.
     fn moves(&self, expr: &Expr) -> bool {
-        self.types.moves(expr) || self.moved_copies.contains(&(expr as *const Expr as usize))
+        self.types.moves(expr)
     }
 
     // ------------------------------------------------------------- Plumbing
@@ -8027,19 +8025,27 @@ impl Emitter<'_> {
     /// A call to a function held in a variable, or to anything else that
     /// is a function value: `f(3)`, `make_adder(2)(3)`, `handlers[0]()`.
     fn call_value(&mut self, function: Val, args: &[Arg], span: Span) -> Result<Val, Error> {
-        let Kind::Function(kind) = function.kind.clone() else {
+        let Kind::Function(_) = &function.kind else {
             return Err(cannot("a call to something that is not a function", span));
         };
         if args.iter().any(|arg| arg.name.is_some()) {
             return Err(cannot("named arguments to a function held in a variable", span));
         }
-        if args.len() != kind.params.len() {
+        let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
+        self.call_exprs(function, &exprs, span)
+    }
+
+    /// A call of a function value, with its arguments in their places.
+    fn call_exprs(&mut self, function: Val, exprs: &[&Expr], span: Span) -> Result<Val, Error> {
+        let Kind::Function(kind) = function.kind.clone() else {
+            return Err(cannot("a call to something that is not a function", span));
+        };
+        if exprs.len() != kind.params.len() {
             return Err(cannot("a call with this many arguments", span));
         }
         // The C mentions the function twice, so give it a name first.
         let function = if is_c_place(&function.code) { function } else { self.temp(function, span)? };
-        let exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
-        let vals = self.sequence_after(vec![function], &exprs)?;
+        let vals = self.sequence_after(vec![function], exprs)?;
         let mut codes = Vec::new();
         // What may be given to each parameter, and what it does with
         // it, is the checker's to say: the function's type tells it.
@@ -8860,17 +8866,8 @@ impl Emitter<'_> {
                     return Err(inner_outlives(name, span));
                 }
                 let function = Val::plain(variable.c_name.clone(), variable.kind.clone());
-                let (ordered, from) = in_order(&decl, args, span, "`zeno build`")?;
-                for (copy, written) in ordered.iter().zip(&from) {
-                    if written.is_some_and(|at| self.moves(&args[at].value)) {
-                        self.moved_copies.insert(&copy.value as *const Expr as usize);
-                    }
-                }
-                let result = self.call_value(function, &ordered, span);
-                for copy in &ordered {
-                    self.moved_copies.remove(&(&copy.value as *const Expr as usize));
-                }
-                result
+                let ordered = in_order(&decl, args, span, "`zeno build`")?;
+                self.call_exprs(function, &ordered, span)
             }
             // Anything else that is called must be a function value.
             _ => {
@@ -11905,10 +11902,13 @@ pub(crate) fn inner_plan(statements: &[&Stmt], around: &HashSet<String>, build: 
 /// The arguments of a call of a function inside a function, put in the
 /// order of its parameters, with each default left out filled in; and,
 /// for each, the argument written that it is a copy of, if any.
-pub(crate) fn in_order(decl: &Function, args: &[Arg], span: Span, build: &str) -> Result<(Vec<Arg>, Vec<Option<usize>>), Error> {
+///
+/// What it gives are the written expressions themselves, not copies, so
+/// that every note the checker made of them, at any depth, is found
+/// (audit SECOND-12, SECOND-13, ENGINES-10, ENGINES-12).
+pub(crate) fn in_order<'a>(decl: &'a Function, args: &'a [Arg], span: Span, build: &str) -> Result<Vec<&'a Expr>, Error> {
     let cannot = |what: &str, span: Span| cannot_in(build, what, span);
-    let mut placed: Vec<Option<Expr>> = vec![None; decl.params.len()];
-    let mut from: Vec<Option<usize>> = vec![None; decl.params.len()];
+    let mut placed: Vec<Option<&'a Expr>> = vec![None; decl.params.len()];
     for (index, arg) in args.iter().enumerate() {
         let place = match &arg.name {
             None => index,
@@ -11918,16 +11918,15 @@ pub(crate) fn in_order(decl: &Function, args: &[Arg], span: Span, build: &str) -
             },
         };
         match placed.get_mut(place) {
-            Some(slot) => *slot = Some(arg.value.clone()),
+            Some(slot) => *slot = Some(&arg.value),
             None => return Err(cannot("this many arguments", span)),
         }
-        from[place] = Some(index);
     }
     let mut ordered = Vec::new();
     for (slot, param) in placed.into_iter().zip(&decl.params) {
         let value = match (slot, &param.default) {
             (Some(value), _) => value,
-            (None, Some(default)) if is_literal(default) => (**default).clone(),
+            (None, Some(default)) if is_literal(default) => &**default,
             (None, Some(_)) => {
                 return Err(cannot(
                     "a default that is not a plain literal, for a function inside a function that uses variables around it,",
@@ -11936,9 +11935,9 @@ pub(crate) fn in_order(decl: &Function, args: &[Arg], span: Span, build: &str) -
             }
             (None, None) => return Err(cannot("this many arguments", span)),
         };
-        ordered.push(Arg { name: None, value, at: crate::ast::At::default() });
+        ordered.push(value);
     }
-    Ok((ordered, from))
+    Ok(ordered)
 }
 
 /// The names a function uses that it does not declare itself: in its
@@ -18992,6 +18991,62 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-12 and SECOND-13: what the arguments of an inner
+        // function hold is freed once, at any depth.
+        no_collector_as_interpreter("inner-take-nested", r##"class Msg {
+    text: str
+}
+class Box {
+    m: Msg
+}
+function go(p: str) {
+    function push(b: take Box) { print(p, b.m.text) }
+    let m = Msg(f"hi{1}")
+    push(Box(m))
+}
+go("a")
+let x = Msg(f"first{1}")
+let y = Msg(f"second{2}")
+print(x.text, y.text)
+"##);
+        no_collector_as_interpreter("inner-take-nested-owned", &r##"class Msg {
+    text: str
+}
+class Box {
+    m: Msg
+}
+function go(p: str) {
+    function push(b: take Box) { print(p, b.m.text) }
+    let m = Msg(f"hi{1}")
+    push(Box(m))
+}
+go("a")
+let x = Msg(f"first{1}")
+let y = Msg(f"second{2}")
+print(x.text, y.text)
+"##.replace("class ", "owned class "));
+        no_collector_as_interpreter("inner-made-in-call", r##"class P {
+    x: int
+}
+function go(n: int) -> int {
+    function f(p: P) -> int { return p.x + n }
+    var t = 0
+    for i in range(200) { t += f(P(i)) }
+    return t
+}
+print(go(1))
+"##);
+        no_collector_as_interpreter("inner-made-in-call-owned", &r##"class P {
+    x: int
+}
+function go(n: int) -> int {
+    function f(p: P) -> int { return p.x + n }
+    var t = 0
+    for i in range(200) { t += f(P(i)) }
+    return t
+}
+print(go(1))
+"##.replace("class ", "owned class "));
         no_collector_as_interpreter("dict-of-enums-looked-at", r##"enum Setting {
     Off
     Level(value: int)
