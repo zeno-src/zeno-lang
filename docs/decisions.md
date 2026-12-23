@@ -32246,3 +32246,44 @@ lines before it keep their numbers, and with them the C of every
 program that imports `date` stays the same to the byte.
 
 Left: time zones and summer time, parts of a second.
+
+## 139. `**`, `<<`, `>>` and `~` for a class
+
+0.75 gave a class `&`, `|` and `^` (136). A set of pins or flags also
+shifts and turns over, and a number of a program's own kind, a gain in
+fixed point or a polynomial, raises to a power. These were the last
+operators of a whole number that a class could not have.
+[`operators.md`](operators.md) has the walkthrough.
+
+### 139.1 Four interfaces, one for each operator
+
+`Powerable` with `power(self, other: X) -> X` for `**`;
+`LeftShiftable` and `RightShiftable` with `shift_left(self, count: int)`
+and `shift_right(self, count: int)` for `<<` and `>>`; `Invertible`
+with `invert(self)` for `~` before an object, as `-` before one calls
+`negate` (124). `**=`, `<<=` and `>>=` come with them. Each is a bound:
+every number is `Powerable`, and every whole number is the other three;
+a float has no bits to shift or turn over.
+
+| | What the right side of a shift is | Verdict |
+|---|---|---|
+| A | Whatever `shift_left` takes, a count by habit | **Chosen.** As for every operator of a class (124), the method says; the words of the error and of a missing method say `count: int` |
+| B | An object of the class, as for `&` | A mask shifted by a mask means nothing |
+
+`zeno convert` writes Python's `__pow__`, `__lshift__`, `__rshift__`
+and `__invert__` as these, `__invert__` taking `self` alone as
+`__neg__` does.
+
+### 139.2 How it was tried
+
+`tools/targets/edge-class-power.zeno` (a mask of `u16` with the shifts,
+`~` and `&`, their `=` forms, a gain in hundredths with `**` and `**=`,
+and generic functions with each bound given the class and numbers) in
+every engine and build, with no collector too, in 14 languages with
+WebAssembly and on QEMU's two boards; the page target was not run, as no
+browser could be installed. Checker tests hold the words of what is
+refused; a C test holds the program to the interpreter; the Python
+converter's operators program converts a class with the four methods.
+`tools/same.py` against 0.77.0: only the new program differs.
+
+Left: an object on the right of an operator.

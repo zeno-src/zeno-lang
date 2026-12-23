@@ -501,13 +501,16 @@ print(b)
 print(Version(major=1, minor=9) < Version(major=2, minor=0))
 \end{zeno}
 
-There are ten: \verb|Addable| (\verb|+|, \verb|add|),
+There are fourteen: \verb|Addable| (\verb|+|, \verb|add|),
 \verb|Subtractable| (\verb|-|, \verb|subtract|), \verb|Multipliable|
 (\verb|*|, \verb|multiply|), \verb|Divisible| (\verb|/|,
 \verb|divide|), \verb|Remainderable| (\verb|%|, \verb|remainder|),
 \verb|BitAndable|, \verb|BitOrable| and \verb|BitXorable| (\verb|&|,
 \verb+|+ and \verb|^|, through \verb|bit_and|, \verb|bit_or| and
-\verb|bit_xor|),
+\verb|bit_xor|), \verb|Powerable| (\verb|**|, \verb|power|),
+\verb|LeftShiftable| and \verb|RightShiftable| (\verb|<<| and
+\verb|>>|, through \verb|shift_left| and \verb|shift_right|, which
+take the count), \verb|Invertible| (\verb|~| in front, \verb|invert|),
 \verb|Negatable| (\verb|-| in front,
 \verb|negate|) and \verb|Ordered| (\verb|<|, \verb|<=|, \verb|>|,
 \verb|>=|, through \verb|compare|, which gives an \verb|int| below 0,

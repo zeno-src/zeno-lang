@@ -225,8 +225,10 @@ error: `Task` is not `Shape`, which `total` asks of `S`. It is one if it says so
 
 - **`Ordered` comes with Zeno**, and so do `Addable`, `Subtractable`,
   `Multipliable`, `Divisible`, `Remainderable` (since 0.71),
-  `Negatable`, and `BitAndable`, `BitOrable` and `BitXorable` (since
-  0.75, every whole number), one for each operator. A
+  `Negatable`, `BitAndable`, `BitOrable` and `BitXorable` (since
+  0.75, every whole number), `Powerable` (since 0.78, every number), and
+  `LeftShiftable`, `RightShiftable` and `Invertible` (since 0.78, every
+  whole number), one for each operator. A
   type is `Ordered` when `<` works on two of it: every kind of number, a
   quantity, text, and a class that says it is `Ordered` and has `<`
   through its `compare` ([`operators.md`](operators.md)). Since 0.64 the

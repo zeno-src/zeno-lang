@@ -31,7 +31,7 @@ let b = Vector(x=0.5, y=-1.0)
 print(a + b * 2.0 - -a)        # Vector(x=3.0, y=2.0)
 ```
 
-## The ten
+## The fourteen
 
 | The class says it is | It has | Which calls |
 |---|---|---|
@@ -43,6 +43,10 @@ print(a + b * 2.0 - -a)        # Vector(x=3.0, y=2.0)
 | `BitAndable` | `a & b`, `a &= b` | `a.bit_and(b)` (since 0.75) |
 | `BitOrable` | `a \| b`, `a \|= b` | `a.bit_or(b)` (since 0.75) |
 | `BitXorable` | `a ^ b`, `a ^= b` | `a.bit_xor(b)` (since 0.75) |
+| `Powerable` | `a ** b`, `a **= b` | `a.power(b)` (since 0.78) |
+| `LeftShiftable` | `a << n`, `a <<= n` | `a.shift_left(n)` (since 0.78) |
+| `RightShiftable` | `a >> n`, `a >>= n` | `a.shift_right(n)` (since 0.78) |
+| `Invertible` | `~a` | `a.invert()` (since 0.78) |
 | `Negatable` | `-a` | `a.negate()` |
 | `Ordered` | `a < b`, `a <= b`, `a > b`, `a >= b` | `a.compare(b) < 0`, and so on |
 
@@ -211,6 +215,35 @@ no bits to speak of, and is refused. Before 0.75 a generic function that
 used a bit operator, given two sized types such as `u8` and `u16`, was
 refused for the second; each copy now keeps its own type.
 
+## `**`, the shifts and `~`
+
+Since 0.78 a class that says it is `Powerable` has `**`, through its
+`power`; `LeftShiftable` and `RightShiftable` have `<<` and `>>`,
+through `shift_left` and `shift_right`, which take the count; and
+`Invertible` has `~` before an object, through `invert` (chapter 139 of
+[`decisions.md`](decisions.md)).
+
+```zeno
+class Mask is LeftShiftable, Invertible {
+    bits: u16
+
+    function shift_left(self, count: int) -> Mask {
+        return Mask(bits=u16.wrap(int(self.bits) << count))
+    }
+
+    function invert(self) -> Mask {
+        return Mask(bits=u16.wrap(~int(self.bits)))
+    }
+}
+
+let mask = Mask(bits=0x0003) << 4
+print(mask.bits, (~mask).bits)    # 48 65487
+```
+
+Each is a bound too: `[T is Powerable]` takes every kind of number and
+a class that says it is; the shifts and `~` take every whole number and
+such a class.
+
 ## A heap of objects
 
 `order.heap()` holds the objects of a class that is `Ordered`, smallest
@@ -224,5 +257,5 @@ which one owner may do.
 
 ## Not yet
 
-- `**`, `~` and the shifts; an object on the right.
+- An object on the right.
 - A heap of objects with no collector.

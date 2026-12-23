@@ -300,10 +300,11 @@ function for it calls that method. (Decisions 58.3 to 58.5, 124, 125.)
 
 \verb|Addable|, \verb|Subtractable|, \verb|Multipliable|,
 \verb|Divisible|, \verb|Remainderable|, \verb|Negatable|,
-\verb|BitAndable|, \verb|BitOrable| and \verb|BitXorable| are bounds
-too, one for each operator. Every kind of number is all of the first
-six, every whole number is the last three, and a class is what it says
-it is:
+\verb|BitAndable|, \verb|BitOrable|, \verb|BitXorable|,
+\verb|Powerable|, \verb|LeftShiftable|, \verb|RightShiftable| and
+\verb|Invertible| are bounds too, one for each operator. Every kind of
+number is \verb|Powerable| and the first six, every whole number is
+the rest, and a class is what it says it is:
 
 \begin{lstlisting}
 class Money is Addable {
