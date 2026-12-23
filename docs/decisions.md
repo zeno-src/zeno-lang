@@ -32287,3 +32287,48 @@ converter's operators program converts a class with the four methods.
 `tools/same.py` against 0.77.0: only the new program differs.
 
 Left: an object on the right of an operator.
+
+## 140. The module `sets`
+
+A program often wants to know only whether it has met something: the
+ids handled, the words counted, the channels on. `missing.md` has
+listed a set since the start, with "a dict of `true` does the work;
+write it in Zeno once the library can be written in Zeno". It can (68),
+and a generic class takes any type (58). [`sets.md`](sets.md) has the
+walkthrough.
+
+### 140.1 A page of Zeno over a dict
+
+`library/sets.zeno` has `Set[T]`, over a private `dict[T, bool]`, and
+`of` and `empty` to make one. An item is what a dict may have as a key,
+text or a whole number, and the items keep the order they were added
+in, as a dict's keys do; `==` is a dict's, the same items in any order.
+
+| | Where a set lives | Verdict |
+|---|---|---|
+| A | A module written in Zeno | **Chosen.** Nothing new of sixteen runtimes; every engine, build, board and target has it at once |
+| B | A type of the language, with `{1, 2}` | A third kind of collection in every runtime, and `{` already opens a block |
+| C | Leave it to a dict of `true` | It works, and says how where a reader wants what |
+
+Its names are plain words: `of`, `empty`, `add`, `remove`, `has`,
+`size`, `items`, `within`, `union`, `common` for what is in both,
+`without` for what is in one and not the other. `remove` of an item
+that is not there does nothing: a set is asked what it holds. `sets`
+came after programs could have a file of that name, so a program's own
+`sets.zeno` still wins (68.8).
+
+A set of anything else, a class or a float, is refused with the words a
+dict's key has, pointing into the library; a bound that says "a key of
+a dict" would let the error stand at the call, and is left.
+
+### 140.2 How it was tried
+
+`tools/targets/library-sets.zeno` (sets of text and of whole numbers,
+made from a list and empty, added to, taken from, combined, compared and
+walked) in every engine and build, with no collector too, in 14
+languages with WebAssembly and on QEMU's two boards; the page target
+was not run, as no browser could be installed. The C test of the
+library holds it to the interpreter. `tools/same.py` against 0.78.0:
+only the new program differs.
+
+Left: a set of anything else; a bound for the key of a dict.

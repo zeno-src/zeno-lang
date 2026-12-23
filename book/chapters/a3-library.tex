@@ -132,6 +132,15 @@ Name & Is \\
 \verb|from_seconds(count)| & the stamp that many seconds from the start of 1970 \\
 \verb|read(text)| & the stamp a text of ISO 8601 writes, or \verb|none| \\
 \verb|leap(year)|, \verb|days_in(year, month)| & whether it has a 29th of February; the days of the month \\
+\verb|now()| & the stamp of this second by the computer's clock, in UTC, or \verb|none| on a board \\
+\midrule
+\multicolumn{2}{l}{\texttt{import sets}} \\
+\verb|of(items)|, \verb|empty()| & a set of the items of a list, each once; a set with nothing in it yet \\
+\verb|s.add(item)|, \verb|remove(item)| & puts one in; takes one out, if it is there \\
+\verb|s.has(item)|, \verb|size()| & whether it is there; how many \\
+\verb|s.items()| & a new list of them, in the order they were added \\
+\verb|s.union(t)|, \verb|common(t)|, \verb|without(t)| & new sets: of both, of what is in both, of what is not in \verb|t| \\
+\verb|s.within(t)| & whether every item is in \verb|t| too \\
 \midrule
 \multicolumn{2}{l}{\texttt{import keep}} \\
 \verb|room(size)| & the bytes of storage two places of a record take \\
