@@ -1,0 +1,22 @@
+# An inner function means the variable of its name above it, not one declared below it (decisions 156.11; audit CORE-1, ENGINES-6).
+let name = "Ada"
+function hello() -> str {
+    function line() -> str { return f"Hi {name}" }
+    let greeting = line()
+    let name = "Bob"
+    return greeting + ", " + line() + ", " + name
+}
+print(hello())
+let x = "hello"
+if true {
+    function g() -> int { return len(x) }
+    let x = [1, 2]
+    print(g(), x)
+}
+function f() {
+    let k = 10
+    function h() -> int { return k + 1 }
+    let k2 = h()
+    print(k2)
+}
+f()

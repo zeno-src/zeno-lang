@@ -693,10 +693,14 @@ impl Lowerer {
             }
         }
         // The variables the block declares further down. A function of
-        // the block sees them (it may be called once they have a value),
-        // and the statements of the block see each from its own line on.
+        // the block sees those declared above it (it may be called once
+        // they have a value); one declared below it is another variable,
+        // and the function means the one of that name further out
+        // (decision 3.6; 156.11). The statements of the block see each
+        // from its own line on.
         let mut later: Vec<(String, VarId)> = Vec::new();
-        for &statement in &every {
+        let mut later_at: Vec<usize> = Vec::new();
+        for (at, &statement) in every.iter().enumerate() {
             match &statement.kind {
                 StmtKind::Let { name, mutable, value, .. } => {
                     let known = match (&value.kind, mutable) {
@@ -732,6 +736,7 @@ impl Lowerer {
                 }
                 _ => {}
             }
+            later_at.resize(later.len(), at);
         }
         for (name, id) in &later {
             let scope = self.scope();
@@ -741,7 +746,19 @@ impl Lowerer {
         for (statement, ids) in hoisted {
             match &statement.kind {
                 StmtKind::Function(decl) => {
-                    let function = self.function(decl)?;
+                    let written = every.iter().position(|&known| std::ptr::eq(known, statement)).unwrap_or(0);
+                    // Out of sight while this function is lowered: what is
+                    // declared below it.
+                    let below: Vec<usize> = (0..later.len()).filter(|&i| later_at[i] > written).collect();
+                    for &i in &below {
+                        self.scope().names.remove(&later[i].0);
+                    }
+                    let function = self.function(decl);
+                    for &i in &below {
+                        let (name, id) = &later[i];
+                        self.scope().names.insert(name.clone(), *id);
+                    }
+                    let function = function?;
                     out.push(self.set(ids[0], Expr::Func(Box::new(function))));
                 }
                 StmtKind::Class(class) => {

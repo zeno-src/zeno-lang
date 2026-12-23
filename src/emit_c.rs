@@ -11771,13 +11771,21 @@ pub(crate) struct InnerPlan {
 pub(crate) fn inner_plan(statements: &[&Stmt], around: &HashSet<String>, build: &str) -> Result<InnerPlan, Error> {
     let cannot = |what: String, span: Span| cannot_in(build, &what, span);
     let mut found: Vec<(&Arc<Function>, Span)> = Vec::new();
+    // Where each function is written: it sees only what the block
+    // declares above it. A name declared below it is another variable,
+    // and the function means the one of that name further out (decision
+    // 3.6; 156.11).
+    let mut written_at: Vec<usize> = Vec::new();
     let mut declared: HashMap<&str, usize> = HashMap::new();
     for (index, statement) in statements.iter().enumerate() {
         match &statement.kind {
             StmtKind::Function(decl) if !decl.type_params.is_empty() => {
                 return Err(cannot("a generic function inside a function or block".to_string(), statement.span));
             }
-            StmtKind::Function(decl) => found.push((decl, statement.span)),
+            StmtKind::Function(decl) => {
+                found.push((decl, statement.span));
+                written_at.push(index);
+            }
             StmtKind::Let { name, .. } | StmtKind::Const { name, .. } => {
                 declared.entry(name).or_insert(index);
             }
@@ -11801,9 +11809,11 @@ pub(crate) fn inner_plan(statements: &[&Stmt], around: &HashSet<String>, build: 
         return Ok(InnerPlan { plain: Vec::new(), closures: Vec::new() });
     }
     let free: Vec<HashSet<String>> = found.iter().map(|(decl, _)| free_names(decl)).collect();
+    let above = |i: usize, name: &str| declared.get(name).copied().filter(|&at| at < written_at[i]);
     let mut closure: Vec<bool> = free
         .iter()
-        .map(|names| names.iter().any(|name| around.contains(name) || declared.contains_key(name.as_str())))
+        .enumerate()
+        .map(|(i, names)| names.iter().any(|name| around.contains(name) || above(i, name).is_some()))
         .collect();
     // One that calls a closure is one too.
     loop {
@@ -11833,6 +11843,7 @@ pub(crate) fn inner_plan(statements: &[&Stmt], around: &HashSet<String>, build: 
         free: &'a [HashSet<String>],
         closure: &'a [bool],
         declared: &'a HashMap<&'a str, usize>,
+        written_at: &'a [usize],
         at: HashMap<usize, usize>,
         order: Vec<usize>,
         visiting: HashSet<usize>,
@@ -11854,8 +11865,12 @@ pub(crate) fn inner_plan(statements: &[&Stmt], around: &HashSet<String>, build: 
                     span,
                 ));
             }
-            let mut after =
-                self.free[i].iter().filter_map(|name| self.declared.get(name.as_str())).map(|index| index + 1).max().unwrap_or(0);
+            let mut after = self.free[i]
+                .iter()
+                .filter_map(|name| self.declared.get(name.as_str()).filter(|&&at| at < self.written_at[i]))
+                .map(|index| index + 1)
+                .max()
+                .unwrap_or(0);
             for j in 0..self.found.len() {
                 if j != i && self.closure[j] && self.free[i].contains(&self.found[j].0.name) {
                     after = after.max(self.place(j)?);
@@ -11873,6 +11888,7 @@ pub(crate) fn inner_plan(statements: &[&Stmt], around: &HashSet<String>, build: 
         free: &free,
         closure: &closure,
         declared: &declared,
+        written_at: &written_at,
         at: HashMap::new(),
         order: Vec::new(),
         visiting: HashSet::new(),
@@ -19110,6 +19126,29 @@ print(k.bits(board, 2))
                 assert_eq!(compiled, interpreted(source));
             }
         }
+        no_collector_as_interpreter("declared-below", r##"# An inner function means the variable of its name above it, not one declared below it (decisions 156.11; audit CORE-1, ENGINES-6).
+let name = "Ada"
+function hello() -> str {
+    function line() -> str { return f"Hi {name}" }
+    let greeting = line()
+    let name = "Bob"
+    return greeting + ", " + line() + ", " + name
+}
+print(hello())
+let x = "hello"
+if true {
+    function g() -> int { return len(x) }
+    let x = [1, 2]
+    print(g(), x)
+}
+function f() {
+    let k = 10
+    function h() -> int { return k + 1 }
+    let k2 = h()
+    print(k2)
+}
+f()
+"##);
         no_collector_as_interpreter("comprehension-of-maybe-none", r##"function row(count: int) -> list[int or none] {
     return [i for i in range(count)]
 }
