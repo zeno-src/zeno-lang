@@ -102,6 +102,13 @@ pub const PARTS: &[Part] = &[
         built_in_too: false,
     },
     Part {
+        module: "sets",
+        path: "library/sets.zeno",
+        source: include_str!("../library/sets.zeno"),
+        names: &["Set", "empty", "of"],
+        built_in_too: false,
+    },
+    Part {
         module: "keep",
         path: "library/keep.zeno",
         source: include_str!("../library/keep.zeno"),

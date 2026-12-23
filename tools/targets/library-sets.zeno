@@ -1,0 +1,28 @@
+# The module `sets` (chapter 140): a set of text and of whole numbers,
+# made, filled, emptied and combined.
+
+import sets
+
+let seen: sets.Set[str] = sets.empty()
+for word in ["red", "green", "red", "blue", "green"] {
+    seen.add(word)
+}
+print(seen.size(), seen.has("red"), seen.has("pink"), seen.items())
+seen.remove("green")
+seen.remove("pink")
+print(seen.items())
+let ids = sets.of([3, 1, 3, 2])
+let more = sets.of([2, 5])
+print(ids.items(), ids.union(more).items(), ids.common(more).items(), ids.without(more).items())
+print(sets.of([1, 2]).within(ids), more.within(ids))
+let a = sets.of([1, 2])
+print(a == sets.of([2, 1]), a == more)
+let nothing: sets.Set[int] = sets.empty()
+print(nothing.size(), nothing.items(), nothing.within(ids), ids.within(nothing))
+var count = 0
+for id in ids.union(more).items() {
+    if not nothing.has(id) {
+        count += id
+    }
+}
+print(count)

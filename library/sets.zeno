@@ -1,0 +1,102 @@
+# The module `sets`: a set of keys, each held once, in the order they
+# were added.
+#
+# A set holds what a dict may have as a key: text or whole numbers. It
+# is a dict whose values say nothing, kept behind the names a set has,
+# so that `seen.add(id)` and `seen.has(id)` say what is meant where
+# `seen[id] = true` and `id in seen` say how (chapter 140).
+#
+# Written in Zeno and nothing else, so it runs the same way under
+# `zeno run`, in a compiled program, on a board, and in every language
+# `zeno build --target` writes.
+strict
+
+class Set[T] {
+    private held: dict[T, bool]
+
+    # Puts `item` in. One already there stays where it was.
+    function add(self, item: T) {
+        self.held[item] = true
+    }
+
+    # Takes `item` out. One that is not there is nothing to take.
+    function remove(self, item: T) {
+        if item in self.held {
+            self.held.pop(item)
+        }
+    }
+
+    # Is `item` in the set?
+    function has(self, item: T) -> bool {
+        return item in self.held
+    }
+
+    # How many items.
+    function size(self) -> int {
+        return len(self.held)
+    }
+
+    # Every item, in the order they were added, as a new list.
+    function items(self) -> list[T] {
+        return self.held.keys()
+    }
+
+    # Is every item of this set in `other` too?
+    function within(self, other: Set[T]) -> bool {
+        for item in self.held {
+            if not other.has(item) {
+                return false
+            }
+        }
+        return true
+    }
+
+    # A new set of the items of both: this one's first, then the others.
+    function union(self, other: Set[T]) -> Set[T] {
+        let made: Set[T] = Set([:])
+        for item in self.held {
+            made.add(item)
+        }
+        for item in other.held {
+            made.add(item)
+        }
+        return made
+    }
+
+    # A new set of the items that are in both, in this one's order.
+    function common(self, other: Set[T]) -> Set[T] {
+        let made: Set[T] = Set([:])
+        for item in self.held {
+            if other.has(item) {
+                made.add(item)
+            }
+        }
+        return made
+    }
+
+    # A new set of this one's items that are not in `other`.
+    function without(self, other: Set[T]) -> Set[T] {
+        let made: Set[T] = Set([:])
+        for item in self.held {
+            if not other.has(item) {
+                made.add(item)
+            }
+        }
+        return made
+    }
+}
+
+# A set with nothing in it yet. Its type says what it will hold:
+# `let seen: sets.Set[int] = sets.empty()`.
+function empty[T]() -> Set[T] {
+    return Set([:])
+}
+
+# A set of the items of a list, each once, in the order first met.
+function of[T](items: list[T]) -> Set[T] {
+    let made: Set[T] = Set([:])
+    for item in items {
+        made.add(item)
+    }
+    return made
+}

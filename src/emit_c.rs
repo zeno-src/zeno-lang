@@ -21866,6 +21866,11 @@ if volume is not none {
         let date = include_str!("../tools/targets/library-date.zeno");
         assert!(interpreted(date).ends_with(" days: 0 wrong\n"), "{}", interpreted(date));
         no_collector_as_interpreter("library-date", date);
+        // `sets` (140): sets of text and of numbers, made, emptied and
+        // combined.
+        let sets = include_str!("../tools/targets/library-sets.zeno");
+        same_as_interpreter("library-sets", sets);
+        no_collector_as_interpreter("library-sets", sets);
         // `keep`, which imports `hash`: saves, a save torn after its
         // tenth byte, both places spoiled, a record of another size, two
         // records side by side.
