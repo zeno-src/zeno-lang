@@ -277,7 +277,10 @@ pub fn java_source(text: &str, name: &str, line: usize) -> String {
     }
     out.push_str(&text[from..]);
     out.push_str("\n}\n");
-    out
+    // The class of the block is named only when it is made, so a block
+    // that has to name it (`zeno convert` of a `Main.x = x`) writes
+    // `ZenoInlineSelf` (decisions 156.23).
+    out.replace("ZenoInlineSelf", name)
 }
 
 /// The tokens of a text of Java that matter to `java_source`, each with

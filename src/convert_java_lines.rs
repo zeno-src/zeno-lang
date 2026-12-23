@@ -773,6 +773,11 @@ impl<'a> W<'a> {
                     _ => {}
                 }
                 if *owner == self.world.main_class {
+                    // `Main.max` beside a parameter `max`: the name alone
+                    // would be the parameter (156.23).
+                    if self.lookup(field).is_some() {
+                        return keep(line, format!("`{owner}.{field}` where `{field}` is also a variable of the method"));
+                    }
                     return self.name(field, line);
                 }
                 if owner.starts_with(|c: char| c.is_ascii_uppercase()) {

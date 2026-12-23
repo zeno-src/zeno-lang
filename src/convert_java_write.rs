@@ -328,8 +328,13 @@ fn item_writes_parts(item: &Kept<Item>) -> bool {
     }
 }
 
-/// Take `Main.` off a line of Java, outside its texts and comments: in
-/// the block, what the class had is the block's own.
+/// Whether a line of Java names the class, `Main.`, outside its texts and
+/// comments.
+fn names_class(line: &str, class: &str) -> bool {
+    unqualified(line, class) != line
+}
+
+/// Take `Main.` off a line of Java, outside its texts and comments.
 fn unqualified(line: &str, class: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
     let prefix: Vec<char> = format!("{class}.").chars().collect();
@@ -763,6 +768,7 @@ fn assemble(units: &[Unit], written: &[Option<Written>], world: &World, lexed: &
         push(&mut text, &mut owners, format!("let {} = inline java {{", world.block), None);
         let mut done_lines: HashSet<usize> = HashSet::new();
         let mut any = false;
+        let mut names_main = false;
         for unit in units {
             let kept = unit.kept.is_some();
             let copy = match &unit.item {
@@ -796,7 +802,13 @@ fn assemble(units: &[Unit], written: &[Option<Written>], world: &World, lexed: &
                     }
                     first = false;
                 }
-                let line = unqualified(&line, &world.main_class);
+                // `Main.x` names the block's class, through a class of that
+                // name inside the block (below): taking `Main.` off would
+                // make `Main.name = name` give the parameter its own value
+                // (156.23).
+                if names_class(&line, &world.main_class) {
+                    names_main = true;
+                }
                 push(&mut text, &mut owners, if line.trim().is_empty() { String::new() } else { format!("    {line}") }, None);
             }
             any = true;
@@ -807,6 +819,11 @@ fn assemble(units: &[Unit], written: &[Option<Written>], world: &World, lexed: &
         while text.last().is_some_and(|line| line.is_empty()) {
             text.pop();
             owners.pop();
+        }
+        if names_main {
+            push(&mut text, &mut owners, String::new(), None);
+            push(&mut text, &mut owners, format!("    // convert: `{}.x` is the block's own `x`.", world.main_class), None);
+            push(&mut text, &mut owners, format!("    static class {} extends ZenoInlineSelf {{}}", world.main_class), None);
         }
         push(&mut text, &mut owners, "}".to_string(), None);
         push(&mut text, &mut owners, String::new(), None);
