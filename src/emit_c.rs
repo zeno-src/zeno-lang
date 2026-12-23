@@ -18966,6 +18966,129 @@ let maybe: owned list[int] or none = [1, 2, 3]
 print(size(maybe), size(none), describe(find(9)), describe(find(10)))
 "##;
 
+    /// The programs of the audit's critical findings that a build ran
+    /// otherwise than `zeno run` (decisions chapter 156): with no
+    /// collector, and with one.
+    #[test]
+    fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        no_collector_as_interpreter("dict-of-enums-looked-at", r##"enum Setting {
+    Off
+    Level(value: int)
+}
+let settings: dict[str, Setting] = ["fan": Level(3), "lamp": Off]
+for name, setting in settings {
+    print(name, setting)
+}
+for name, setting in settings {
+    if name == "lamp" { break }
+    print(name, setting)
+}
+function find() -> Setting {
+    for name, setting in settings {
+        if name == "fan" { return setting }
+    }
+    return Off
+}
+print(find())
+print(settings["fan"], settings["lamp"])
+"##);
+        no_collector_as_interpreter("take-in-an-inner-function", r##"class Msg { text: str }
+function send(prefix: str) {
+    function push(m: take Msg, times: int = 1) { print(prefix, m.text, times) }
+    let m = Msg(f"hi{1}")
+    push(times=2, m=m)
+    let k = Msg(f"yo{2}")
+    push(k)
+}
+send("a")
+send("b")
+"##);
+        no_collector_as_interpreter("take-in-an-inner-function-2", r##"class Msg { text: str }
+function send(prefix: str) {
+    function push(m: take Msg) { print(prefix, m.text) }
+    let m = Msg(f"hi{1}")
+    push(m)
+}
+send("a")
+send("b")
+"##);
+        no_collector_as_interpreter("several-names-in-a-function-with-inner-ones", r##"let r = 7000
+function two(n: int) -> (int, int) { return n // 3, n % 3 }
+function t(n: int) -> int {
+    let q, r = two(n)
+    function f(x: int) -> int { return x + r }
+    return f(100)
+}
+print(t(5))
+"##);
+        no_collector_as_interpreter("try-in-release", r##"function save(text: str) raises ValueError {
+    if text == "" {
+        raise ValueError("nothing to save")
+    }
+}
+
+owned class Lock is Resource {
+    name: str
+
+    function release(self) {
+        try {
+            save(self.name)
+        } except ValueError as e {
+            print("release caught:", e.message)
+        }
+    }
+}
+
+function work() raises ValueError {
+    let lock = Lock("door")
+    raise ValueError("the motor is stuck")
+}
+
+try {
+    work()
+} except ValueError as e {
+    print("caught:", e.message)
+}
+"##);
+        no_collector_as_interpreter("try-in-release-that-raises", r##"function save(text: str) raises ValueError {
+    if text == "" {
+        raise ValueError("nothing to save")
+    }
+}
+
+owned class Lock is Resource {
+    name: str
+
+    function release(self) {
+        try {
+            save("")
+        } except ValueError as e {
+            print("release caught:", e.message)
+        }
+    }
+}
+
+function work() raises ValueError {
+    let lock = Lock("door")
+    raise ValueError("the motor is stuck")
+}
+
+try {
+    work()
+} except ValueError as e {
+    print("caught:", e.message)
+}
+"##);
+        no_collector_as_interpreter("comprehension-of-maybe-none", r##"function row(count: int) -> list[int or none] {
+    return [i for i in range(count)]
+}
+print(row(3))
+let names = ["ab", "c"]
+let lens: list[int or none] = [len(n) for n in names]
+print(lens)
+"##);
+    }
+
     #[test]
     fn with_no_collector_what_may_be_none_has_one_owner() {
         no_collector_as_interpreter("may-be-none", MAY_BE_NONE);

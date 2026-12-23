@@ -26480,6 +26480,16 @@ function total(xs: owned list[int]) -> int { return len(xs) }
             error(&with("let shapes = [\"a\": Circle(1.0), \"b\": Square(2.0)]")),
             "the values of a dict are all of one type. This one is Square, and the ones before it are Circle"
         );
+        // A list goes only where a list of the same items is wanted
+        // (156.2; audit CHECKER-7, memory-17).
+        assert_eq!(
+            error("function first(xs: list[int or none]) -> int or none {\n    return xs[0]\n}\nlet z = [1, 2]\nprint(first(z))"),
+            "`xs` of `first` should be list[int or none], but this is list[int]"
+        );
+        assert_eq!(
+            error("function add_gap(names: list[str or none]) {\n    names.append(none)\n}\nlet names = [\"ann\"]\nadd_gap(names)"),
+            "`names` of `add_gap` should be list[str or none], but this is list[str]"
+        );
         assert_eq!(
             error("let d = [\"a\": [1], \"b\": [\"x\"]]"),
             "the values of a dict are all of one type. This one is list[str], and the ones before it are list[int]"

@@ -11756,6 +11756,68 @@ pub(crate) mod tests {
         }
     }
 
+    /// An enum with numbers returned as the second of two values, and a
+    /// comprehension told that its items may be none (156.3, 156.2).
+    #[test]
+    fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        same_as_interpreter("enum-second-of-two", r##"enum Ev {
+    Key(code: int, at: int)
+    Quit
+}
+function poll() -> (bool, Ev) {
+    return true, Key(7, 100)
+}
+let ok, ev = poll()
+print(ok, ev)
+"##);
+        same_as_interpreter("comprehension-of-maybe-none", r##"function row(count: int) -> list[int or none] {
+    return [i for i in range(count)]
+}
+print(row(3))
+let names = ["ab", "c"]
+let lens: list[int or none] = [len(n) for n in names]
+print(lens)
+"##);
+        same_as_interpreter("several-names-in-a-function-with-inner-ones", r##"let r = 7000
+function two(n: int) -> (int, int) { return n // 3, n % 3 }
+function t(n: int) -> int {
+    let q, r = two(n)
+    function f(x: int) -> int { return x + r }
+    return f(100)
+}
+print(t(5))
+"##);
+        same_as_interpreter("try-in-release", r##"function save(text: str) raises ValueError {
+    if text == "" {
+        raise ValueError("nothing to save")
+    }
+}
+
+owned class Lock is Resource {
+    name: str
+
+    function release(self) {
+        try {
+            save(self.name)
+        } except ValueError as e {
+            print("release caught:", e.message)
+        }
+    }
+}
+
+function work() raises ValueError {
+    let lock = Lock("door")
+    raise ValueError("the motor is stuck")
+}
+
+try {
+    work()
+} except ValueError as e {
+    print("caught:", e.message)
+}
+"##);
+    }
+
     #[test]
     fn numbers_match() {
         same_as_interpreter(
