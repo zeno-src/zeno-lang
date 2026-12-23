@@ -13516,20 +13516,26 @@ impl Checker {
                             };
                             // A name that a module of Zeno's library has,
                             // as `clamp` of `math`.
-                            let module = crate::library::PARTS
-                                .iter()
-                                .find(|part| part.names.contains(&name.as_str()))
-                                .map(|part| part.module)
-                                // Or a built-in one of `board` or `time`, as
-                                // `register` of `board` (81.6).
-                                .or_else(|| board_or_time(name));
+                            // A part written in Zeno is joined in under
+                            // its full names, as `tasks.every`.
+                            let imported = |module: &str| {
+                                matches!(env.get(module).map(|variable| variable.ty), Some(Ty::Module(_)))
+                                    || env.get(&format!("{module}.{name}")).is_some()
+                            };
+                            // A built-in one of `board` or `time`, as
+                            // `register` of `board` (81.6), or a part of the
+                            // library's.
+                            let modules: Vec<&str> = board_or_time(name)
+                                .into_iter()
+                                .chain(crate::library::PARTS.iter().filter(|part| part.names.contains(&name.as_str())).map(|part| part.module))
+                                .collect();
+                            // Where two have it, as `now` of `time` and of
+                            // `date` (138.1), the one the file imports.
+                            let module = modules.iter().copied().find(|module| imported(module)).or(modules.first().copied());
                             match (zeno, module) {
                                 (Some(zeno), _) => self.error(format!("`{name}` is not defined. Zeno spells it `{zeno}`"), span),
                                 (None, Some(module)) => {
-                                    // A part written in Zeno is joined in under
-                                    // its full names, as `tasks.every`.
-                                    let imported = matches!(env.get(module).map(|variable| variable.ty), Some(Ty::Module(_)))
-                                        || env.get(&format!("{module}.{name}")).is_some();
+                                    let imported = imported(module);
                                     let how = match imported {
                                         true => format!("write `{module}.{name}`"),
                                         false => format!("`import {module}`, then write `{module}.{name}`"),
@@ -23244,6 +23250,9 @@ try {
         // bench's (81.6).
         assert_eq!(error("let p = pin(3)"), "`pin` is not defined. The module `board` has one: `import board`, then write `board.pin`");
         assert_eq!(error("import time\nprint(now())"), "`now` is not defined. The module `time` has one: write `time.now`");
+        // `date` has a `now` too since 0.77 (138.1): with none imported,
+        // the clock of `time`.
+        assert_eq!(error("print(now())"), "`now` is not defined. The module `time` has one: `import time`, then write `time.now`");
         assert_eq!(error("bench_reset()"), "`bench_reset` is not defined");
         assert_eq!(error("x = 1"), "`x` is not declared. Create it with `let` or `var` first");
         assert_eq!(error("let x = 1\nlet x = 2"), "`x` is already declared in this block");
