@@ -62,16 +62,22 @@ def said(errors):
 
 
 def core(files):
-    """What the core says of each file."""
-    done = subprocess.run(["sh", "-c", f'ulimit -v 12000000; ulimit -s unlimited; exec "{ZCORE}" batch "$@"', "zcore"]
-                          + [str(f) for f in files], capture_output=True, timeout=600)
-    found = {}
-    for line in done.stdout.decode().splitlines():
-        try:
-            one = json.loads(line)
-        except ValueError:
-            continue
-        found[one["file"]] = one
+    """What the core says of each file. One that takes too much memory or
+    time ends `zcore`, and the files after it are given to a new one."""
+    files, found = [str(f) for f in files], {}
+    while files:
+        line = f'ulimit -v 12000000; ulimit -s unlimited; exec timeout 120 "{ZCORE}" batch "$@"'
+        done = subprocess.run(["sh", "-c", line, "zcore"] + files, capture_output=True)
+        for line in done.stdout.decode(errors="replace").splitlines():
+            try:
+                one = json.loads(line)
+            except ValueError:
+                continue
+            found[one["file"]] = one
+        left = [f for f in files if f not in found]
+        if left:
+            found[left[0]] = {"file": left[0], "how": "too much", "out": "", "msg": ""}
+        files = left[1:]
     return found
 
 
@@ -186,6 +192,10 @@ def main():
     parser.add_argument("--seeds", help="random programs, as in 0-100")
     parser.add_argument("--engines", default="run,vm,c,llvm")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--safe", action="store_true",
+                        help="random programs in which nothing raises, for --minimal and --fast")
+    parser.add_argument("--past", action="store_true",
+                        help="random programs without the shapes of faults already written down")
     parser.add_argument("--save", type=Path)
     parser.add_argument("--shrink", action="store_true")
     parser.add_argument("--refused", action="store_true",
@@ -206,7 +216,7 @@ def main():
         a, _, b = given.seeds.partition("-")
         for seed in range(int(a), int(b or a) + 1):
             files.append(folder / f"seed{seed}.zeno")
-            files[-1].write_text(generate.Program(seed).write())
+            files[-1].write_text(generate.Program(seed, safe=given.safe, past=given.past).write())
     want = {}
     for i in range(0, len(files), 100):
         want.update(core(files[i:i + 100]))

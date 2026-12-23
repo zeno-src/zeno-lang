@@ -2,6 +2,8 @@
 """Random programs of Zeno's core.
 
     python3 proofs/generate.py 17        # the program of seed 17
+    python3 proofs/generate.py 17 --safe # one in which nothing raises
+    python3 proofs/generate.py 17 --past # one without the shapes of faults already written down
 
 Each program keeps to the core of docs/PROOFS.md, checks, and ends:
 functions call only functions above them, and every loop counts. Names
@@ -48,7 +50,13 @@ def show(t):
 
 
 class Program:
-    def __init__(self, seed, size=1.0):
+    def __init__(self, seed, size=1.0, safe=False, past=False):
+        # Past the faults already written down: no name is used twice where
+        # there are functions in functions, and none is in a `case`.
+        self.past, self.unique = past, past and seed % 3 != 0
+        self.cased = 0
+        self.safe = safe
+        self.tested = {}
         self.r = random.Random(seed)
         self.size = size
         self.lines = []
@@ -80,11 +88,18 @@ class Program:
                         found.append((name, what))
         return found
 
+    def pick(self, taken=()):
+        """A name for what a pattern or a function takes."""
+        if self.unique:
+            self.count += 1
+            return f"w{self.count}"
+        return self.r.choice([m for m in NAMES if m not in taken])
+
     def fresh(self):
         """A name this block has not declared, most often one that a
         block around it has."""
-        free = [n for n in NAMES if n not in self.scopes[-1]]
-        if free and self.r.random() < 0.8:
+        free = [n for n in NAMES if n not in self.scopes[-1] and n != self.tested.get(len(self.scopes))]
+        if free and not self.unique and self.r.random() < 0.8:
             return self.r.choice(free)
         self.count += 1
         return f"w{self.count}"
@@ -118,14 +133,14 @@ class Program:
         names = self.seen(lambda w: (w.type == t and w.known is False) or (w.known and w.type == opt(t)))
         if names and r.random() < (0.45 if d > 0 else 0.75):
             return r.choice(names)[0]
-        if d > 0 and r.random() < 0.12:
+        if d > 0 and r.random() < 0.12 and not self.plain:
             return f"(if {self.expr('bool', d - 1)} {{ {self.expr(t, d - 1)} }} else {{ {self.expr(t, d - 1)} }})"
         if d > 0 and r.random() < 0.25 and self.calls < 12:
             fs = self.seen(lambda w: isinstance(w.type, tuple) and w.type[0] == "fn" and w.type[2] == t)
             if fs:
                 self.calls += 1
                 name, what = r.choice(fs)
-                return f"{name}({', '.join(self.expr(p, d - 1) for p in what.type[1])})"
+                return f"{name}({self.given(what, d - 1)})"
         if d > 0 and r.random() < 0.15:
             found = [(n, f) for n, w in self.seen(lambda w: w.type in self.classes)
                      for f, u in self.classes[w.type] if u == t]
@@ -133,14 +148,26 @@ class Program:
                 n, f = r.choice(found)
                 return f"{n}.{f}"
         if d > 0 and r.random() < 0.2:
-            xs = self.seen(lambda w: w.type == lst(t))
+            xs = self.seen(lambda w: w.type == lst(t) and w.known is False)
             if xs:
-                return f"{r.choice(xs)[0]}[{self.index(xs[0][0], d - 1)}]"
+                name = r.choice(xs)[0]
+                return f"{name}[{self.index(name, d - 1)}]"
         return getattr(self, "e_" + (t if t in ("int", "bool", "str") else t[0] if isinstance(t, tuple)
                                       else "class" if t in self.classes else "enum"))(t, d)
 
+    plain = 0
+
+    def given(self, what, d):
+        """The arguments of a call."""
+        self.plain += self.past
+        found = ", ".join(self.expr(p, d) for p in what.type[1])
+        self.plain -= self.past
+        return found
+
     def index(self, xs, d):
         r = self.r
+        if self.safe:
+            return r.choice(["0", f"{self.expr('int', d)} % len({xs})", f"len({xs}) - 1"])
         k = r.random()
         if k < 0.4:
             return str(r.randrange(3))
@@ -150,8 +177,12 @@ class Program:
 
     def e_int(self, t, d):
         r = self.r
-        if d <= 0 or r.random() < 0.25:
-            n = r.choice(EDGE) if r.random() < 0.3 else r.randrange(10)
+        if self.safe and d > 0 and r.random() < 0.5:
+            op = r.choice(["+", "-", "*", "//", "%", "&", "|", "^", "<<", ">>"])
+            b = str(r.randrange(1, 8)) if op in ("//", "%", "<<", ">>") else f"({self.expr('int', d - 1)}) % 100"
+            return f"(({self.expr('int', d - 1)} % 1000) {op} {b})"
+        if d <= 0 or r.random() < 0.25 or self.safe:
+            n = r.choice(EDGE) if r.random() < 0.3 and not self.safe else r.randrange(10)
             return str(-n) if r.random() < 0.15 else str(n)
         k = r.random()
         if k < 0.62:
@@ -211,10 +242,8 @@ class Program:
             xs = self.seen(lambda w: w.type == t)
             if xs:
                 return f"({r.choice(xs)[0]} + {r.choice(xs)[0]})"
-        n = r.choice([1, 2, 3, 3]) if self.must else r.choice([0, 1, 2, 3])
+        n = r.choice([1, 2, 3, 3])
         return "[" + ", ".join(self.expr(t[1], min(d - 1, 1)) for _ in range(n)) + "]"
-
-    must = True
 
     def e_opt(self, t, d):
         if self.r.random() < 0.35:
@@ -261,7 +290,7 @@ class Program:
                         elif r.random() < 0.3:
                             parts.append("_")
                         else:
-                            n = r.choice([m for m in NAMES if m not in names])
+                            n = self.pick(names)
                             names[n] = Name(u)
                             parts.append(n)
                     found.append((c + (f"({', '.join(parts)})" if ts else ""), names, not whole))
@@ -272,15 +301,15 @@ class Program:
                 a = r.randrange(6)
                 found.append(r.choice([(str(a), {}, False), (f"{a} to {a + r.randrange(1, 5)}", {}, False),
                                        (f"{a}, {a + 1}, {a + 7}", {}, False)]))
-            n = r.choice(NAMES)
+            n = self.pick()
             found.append((n, {n: Name("int")}, False) if r.random() < 0.6 else ("_", {}, False))
         elif t == "bool":
             found = [("true", {}, False), ("false", {}, False)]
         elif isinstance(t, tuple) and t[0] == "opt":
-            n = r.choice(NAMES)
+            n = self.pick()
             found = [("none", {}, False), (n, {n: Name(t[1])}, False)]
         else:
-            n = r.choice(NAMES)
+            n = self.pick()
             found = [(n, {n: Name(t)}, False)]
         return found
 
@@ -291,8 +320,21 @@ class Program:
         self.indent += 1
         for _ in range(max(1, n)):
             self.stmt(n - 1)
+        self.tell()
         self.indent -= 1
         self.scopes.pop()
+
+    def tell(self):
+        """Prints what the block's own functions answer and some of the
+        names seen from it, so that a wrong variable shows."""
+        r = self.r
+        self.calls = 0
+        for name, w in list(self.scopes[-1].items()):
+            if isinstance(w.type, tuple) and w.type[0] == "fn" and r.random() < 0.7:
+                self.out(f"print({name}({self.given(w, 1)}))")
+        names = self.seen(lambda w: not (isinstance(w.type, tuple) and w.type[0] in ("fn", "self")))
+        if names and r.random() < 0.6:
+            self.out(f"print({', '.join(n for n, _ in r.sample(names, min(len(names), 3)))})")
 
     def forget(self):
         """What is known of a `var` is not sure any more, where a part
@@ -330,6 +372,9 @@ class Program:
     def s_decl(self, n):
         t = self.type(2) if self.r.random() < 0.85 else ("fn", ("int",), "int")
         name = self.fresh()
+        around = self.lookup(name)
+        if around and self.r.random() < 0.6 and around.type[0] not in ("fn", "self"):
+            t = around.type
         var = self.r.random() < 0.55 and not (isinstance(t, tuple) and t[0] == "fn")
         value = self.expr(t, 2)
         needs = isinstance(t, tuple) and (t[0] == "opt" or value == "[]")
@@ -345,7 +390,10 @@ class Program:
             return False
         name, w = self.r.choice(names)
         if w.type == "int" and self.r.random() < 0.5:
-            self.out(f"{name} {self.r.choice(['+=', '-=', '*=', '^=', '|='])} {self.expr('int', 2)}")
+            if self.safe:
+                self.out(f"{name} = {name} % 1000 + {self.expr('int', 1)} % 100")
+            else:
+                self.out(f"{name} {self.r.choice(['+=', '-=', '*=', '^=', '|='])} {self.expr('int', 2)}")
         elif w.type == "str" and self.r.random() < 0.5:
             self.out(f"{name} += {self.expr('str', 1)}")
         else:
@@ -365,7 +413,7 @@ class Program:
         if not xs:
             return False
         name, w = self.r.choice(xs)
-        if self.r.random() < 0.2:
+        if self.r.random() < 0.2 and not self.safe:
             self.out(f"{name}.pop()")
         else:
             self.out(f"{name}.append({self.expr(w.type[1], 1)})")
@@ -375,7 +423,7 @@ class Program:
         if not xs:
             return False
         name, w = self.r.choice(xs)
-        if w.type[1] == "int" and self.r.random() < 0.4:
+        if w.type[1] == "int" and self.r.random() < 0.4 and not self.safe:
             self.out(f"{name}[{self.r.randrange(3)}] += {self.expr('int', 1)}")
         else:
             self.out(f"{name}[{self.index(name, 1)}] = {self.expr(w.type[1], 1)}")
@@ -409,7 +457,10 @@ class Program:
         extra = f" and {self.expr('bool', 1)}" if self.r.random() < 0.2 else ""
         self.out(f"if {name} is not none{extra} {{")
         w.known = True
+        # Zeno 0.93.0 takes the tested name for one the block declares.
+        self.tested[len(self.scopes) + 1] = name
         self.block(n)
+        del self.tested[len(self.scopes) + 1]
         self.out("}")
         self.back(kept)
         self.forget()
@@ -468,6 +519,7 @@ class Program:
         self.out(f"match {value} {{")
         self.indent += 1
         kept = self.keep()
+        self.cased += 1
         for text, names, part in self.cases(t):
             self.back(kept)
             if r.random() < 0.25 and text != "none":
@@ -481,6 +533,7 @@ class Program:
             self.out(f"case {text} {{")
             self.block(n, names)
             self.out("}")
+        self.cased -= 1
         self.back(kept)
         self.forget()
         self.indent -= 1
@@ -492,10 +545,11 @@ class Program:
         self.forget()
         kept = self.keep()
         self.block(n)
-        if self.r.random() < 0.4:
+        if self.r.random() < 0.4 and not self.safe:
             self.indent += 1
             self.out(f'raise {self.r.choice(kinds)}("r{self.r.randrange(9)}")')
             self.indent -= 1
+        self.cased += 1
         for k in self.r.sample(kinds, self.r.randrange(3)):
             self.back(kept)
             self.out(f"}} except {k} {{")
@@ -508,6 +562,7 @@ class Program:
         self.out(f'print("E", {e}.kind, {e}.message)')
         self.indent -= 1
         self.block(n)
+        self.cased -= 1
         self.back(kept)
         self.forget()
         self.out("}")
@@ -523,7 +578,7 @@ class Program:
         self.out("}")
 
     def s_func(self, n):
-        if self.depth >= 2:
+        if self.depth >= 2 or self.past and (self.cased or not self.unique):
             return False
         self.function(n)
 
@@ -533,9 +588,11 @@ class Program:
         r = self.r
         self.count += 1
         name = r.choice(["f", "g", "h"]) if r.random() < 0.5 else f"f{self.count}"
-        if name in self.scopes[-1]:
+        if name in self.scopes[-1] or self.unique:
             name = f"f{self.count}"
-        ps = r.sample(NAMES, r.randrange(3))
+        ps = []
+        for _ in range(r.randrange(3)):
+            ps.append(self.pick(ps))
         ts = [self.type(1) for _ in ps]
         ret = self.type(1)
         self.out(f"function {name}({', '.join(f'{p}: {show(t)}' for p, t in zip(ps, ts))}) -> {show(ret)} {{")
@@ -549,6 +606,7 @@ class Program:
         self.indent += 1
         for _ in range(max(1, n)):
             self.stmt(n - 1)
+        self.tell()
         self.out(f"return {self.expr(ret, 2)}")
         self.indent -= 1
         self.scopes.pop()
@@ -604,4 +662,4 @@ class Program:
 
 
 if __name__ == "__main__":
-    print(Program(int(sys.argv[1])).write(), end="")
+    print(Program(int(sys.argv[1]), safe="--safe" in sys.argv, past="--past" in sys.argv).write(), end="")
