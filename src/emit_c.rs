@@ -8582,6 +8582,10 @@ impl Emitter<'_> {
             let given = (|| -> Result<(), Error> {
                 for (name, code, kind) in names {
                     let c_type = c_type(&kind, span)?;
+                    // A call in the case could give the matched value a new
+                    // case, which frees this text: the statement holds a
+                    // copy of its own (audit SECOND-8).
+                    let code = if !self.collector && is_text(&kind) { format!("zeno_text_lend({code})") } else { code };
                     let c_name = self.declare(&name, kind);
                     self.line(format!("{c_type}{c_name} = {code};"));
                 }
@@ -18999,6 +19003,26 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-8: text a case of a value `match` names outlives a
+        // call in the case that gives the matched value a new case.
+        no_collector_as_interpreter("match-text-outlives-a-call", r##"enum E {
+    A(s: str)
+    B
+}
+class H {
+    e: E
+    function set(self) -> str {
+        self.e = B
+        return "k"
+    }
+}
+let h = H(A(f"abc{1}"))
+let r = match h.e {
+    case A(s) { h.set() + s }
+    case B { "b" }
+}
+print(r)
+"##);
         // Audit SECOND-9: a loop over text of the whole file that a called
         // function gives a new value walks what it began with.
         no_collector_as_interpreter("text-changed-by-a-call", r##"var s = f"log{0}"

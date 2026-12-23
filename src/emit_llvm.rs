@@ -7106,6 +7106,23 @@ impl Emitter<'_> {
             self.scopes.push(HashMap::new());
             let given = (|| -> Result<bool, Error> {
                 let tested = self.pattern(&arm.pattern, &subject, &next, span)? || arm.guard.is_some();
+                // A call in the case could give the matched value a new
+                // case, which frees a text the pattern named: the statement
+                // holds a copy of its own (audit SECOND-8).
+                if !self.collector {
+                    let named: Vec<(String, String)> = self.scopes.last().expect("a scope").iter()
+                        .filter_map(|(name, variable)| match (&variable.place, is_text(&variable.kind)) {
+                            (Place::Value(code), true) => Some((name.clone(), code.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    for (name, code) in named {
+                        let lent = self.call("ptr", "zeno_text_lend", format!("ptr {code}"));
+                        if let Some(variable) = self.scopes.last_mut().expect("a scope").get_mut(&name) {
+                            variable.place = Place::Value(lent);
+                        }
+                    }
+                }
                 self.guard(arm.guard.as_ref(), &next)?;
                 let val = self.value(&arm.value)?;
                 let mut val = self.coerce(val, &kind, arm.value.span)?;
@@ -11763,6 +11780,26 @@ pub(crate) mod tests {
     /// comprehension told that its items may be none (156.3, 156.2).
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-8: text a case of a value `match` names outlives a
+        // call in the case that gives the matched value a new case.
+        same_as_interpreter("match-text-outlives-a-call", r##"enum E {
+    A(s: str)
+    B
+}
+class H {
+    e: E
+    function set(self) -> str {
+        self.e = B
+        return "k"
+    }
+}
+let h = H(A(f"abc{1}"))
+let r = match h.e {
+    case A(s) { h.set() + s }
+    case B { "b" }
+}
+print(r)
+"##);
         // Audit SECOND-9: a loop over text of the whole file that a called
         // function gives a new value walks what it began with.
         same_as_interpreter("text-changed-by-a-call", r##"var s = f"log{0}"
