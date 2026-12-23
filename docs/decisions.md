@@ -32373,3 +32373,52 @@ words of a call refused; a C test holds the program to the interpreter.
 `tools/same.py` against 0.79.0: only the new program differs.
 
 Left: an object on the right of `-`, `/` and the rest.
+
+## 142. `zeno convert` writes Python's sets
+
+0.79 gave Zeno the module `sets` (140). A Python program that used
+`set()` was kept as Python by `zeno convert`, piece after piece, as the
+converter had no type for a set. Python programs use sets often, for
+"have I seen this", so a set of texts or whole numbers is now written as
+Zeno. [`convert.md`](convert.md) has the table.
+
+### 142.1 A set, one for one
+
+The converter has a type of its own for a set, written `sets.Set[T]`,
+and adds `import sets` to a file that uses one. `set()` is
+`sets.empty()`, whose type is found from what is added, as an empty
+dict's is from what is put in it; `set(xs)` is `sets.of(xs)`. `add`,
+`discard` (Zeno's `remove`), `x in s` (`s.has(x)`), `len(s)`
+(`s.size()`), `if s:` (`s.size() > 0`), `for x in s` (over
+`s.items()`), `|`, `&` and `-` and `union`, `intersection` and
+`difference` (`union`, `common` and `without`), `issubset` (`within`),
+`sorted(s)` and `list(s)` are each written as the module has them.
+
+| | What is kept as Python | Why |
+|---|---|---|
+| A | A set printed whole | Python shows its items in an order of its own, which Zeno's order added does not match |
+| B | `s.remove(x)` | It raises when `x` is not there; Zeno's takes nothing then. `discard` is Zeno's |
+| C | A set of anything else, or whose items are never seen | A set of Zeno holds what a dict's key may be, and its type must be known |
+| D | `{1, 2}` written out | The converter's reader of Python has no set literal yet |
+
+A Python file named `sets.py` becomes `sets.zeno`, which its own
+`import sets` then reads, as a program's own file wins (68.8); the
+converter's own program for sets is `seen.py` for that reason, and
+`sets.md` says to rename such a file.
+
+A file of the converter's tests, `tools/convert/operators.zeno`, had
+been put in the repository with 0.75 by mistake: it is what
+`zeno convert` writes beside its Python, and no other program's is
+kept. It is taken out.
+
+### 142.2 How it was tried
+
+`tools/convert/seen.py` (a set made empty and filled in a function, one
+made from a list, `in` and `not in`, the three operators and their
+methods, `issubset`, `discard`, a loop, `if s:`, `sorted`) converts with
+nothing kept and prints what Zeno prints, which `seen.expect` holds; a
+converter test holds the lines written and a set printed whole kept;
+every program of `tools/convert`, 61 of 61, converts and prints the
+same. `tools/same.py` against 0.80.0: nothing differs.
+
+Left: a set literal; a set of anything else.
