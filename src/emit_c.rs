@@ -6906,11 +6906,15 @@ impl Emitter<'_> {
     fn settle(&mut self, done: &mut [Val], next: &Val, mark: usize, span: Span) -> Result<(), Error> {
         let fails = next.fails || next.pre_fails;
         let calls = next.calls || next.pre_calls;
+        // Lines written for `next` (an object or list it made and holds,
+        // say) may read a variable, so a call before it goes first: left
+        // to right, as written (audit SECOND-16).
+        let wrote = self.lines.len() > mark;
         let mut position = mark;
         for earlier in done {
             let disturbed = (calls && (earlier.reads || earlier.fails || earlier.calls))
                 || (fails && (earlier.fails || earlier.calls))
-                || (next.reads && earlier.calls);
+                || ((next.reads || wrote) && earlier.calls);
             if disturbed {
                 self.temps += 1;
                 let name = format!("t{}", self.temps);
@@ -18991,6 +18995,34 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // Audit SECOND-16: a call written first runs first, also before an
+        // object made in the call.
+        no_collector_as_interpreter("call-before-made", r##"class P {
+    x: int
+}
+var n = 1
+function up() -> int {
+    n += 1
+    return 0
+}
+function add(a: int, b: P) -> int { return a + b.x }
+function first(a: int, b: list[int]) -> int { return a + b[0] }
+print(add(up(), P(n)))
+print(first(up(), [n]))
+"##);
+        no_collector_as_interpreter("call-before-made-owned", &r##"class P {
+    x: int
+}
+var n = 1
+function up() -> int {
+    n += 1
+    return 0
+}
+function add(a: int, b: P) -> int { return a + b.x }
+function first(a: int, b: list[int]) -> int { return a + b[0] }
+print(add(up(), P(n)))
+print(first(up(), [n]))
+"##.replace("class P", "owned class P"));
         // Audit SECOND-12 and SECOND-13: what the arguments of an inner
         // function hold is freed once, at any depth.
         no_collector_as_interpreter("inner-take-nested", r##"class Msg {
