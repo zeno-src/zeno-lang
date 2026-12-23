@@ -750,18 +750,19 @@ impl Parser {
         Ok(Pattern::Several(several))
     }
 
-    /// One pattern, or a range of whole numbers, `0x30 to 0x39`, both
-    /// ends taken (decision 117). `to` is a word only there: after a
-    /// pattern's number or name, as `until` is after `wait`.
+    /// One pattern, or a range, `0x30 to 0x39`, both ends taken (decision
+    /// 117): of numbers, and since 0.74 of floats and of text (135.1).
+    /// `to` is a word only there: after a pattern's number, text or name,
+    /// as `until` is after `wait`.
     fn pattern(&mut self) -> Result<Pattern, Error> {
         let span = self.span();
         let first = self.one_pattern()?;
         let low = match &first {
-            Pattern::Literal(low) if matches!(low.kind, ExprKind::Int(_) | ExprKind::Unary { .. }) => low.clone(),
+            Pattern::Literal(low) if range_end(low) => low.clone(),
             Pattern::Name(name, at) => named_end(name, at.span().unwrap_or(span)),
-            // `case 1.5 to 2.5`: said in words, not as a `{` wanted.
+            // `case true to false`: said in words, not as a `{` wanted.
             Pattern::Literal(_) if matches!(self.peek(), TokenKind::Ident(word) if word == "to") => {
-                return Err(Error::new("a range in a `case` is of whole numbers, as in `case 0x30 to 0x39`", span));
+                return Err(Error::new("a range in a `case` is of numbers or of text, as in `case 0x30 to 0x39`", span));
             }
             _ => return Ok(first),
         };
@@ -771,11 +772,11 @@ impl Parser {
         self.advance(); // to
         let end = self.span();
         let high = match self.one_pattern()? {
-            Pattern::Literal(high) if matches!(high.kind, ExprKind::Int(_) | ExprKind::Unary { .. }) => high,
+            Pattern::Literal(high) if range_end(&high) => high,
             Pattern::Name(name, at) => named_end(&name, at.span().unwrap_or(end)),
             _ => {
                 return Err(Error::new(
-                    "a range in a `case` ends at a whole number written out, or at the name of a `const` that is one, as in `case 0x30 to 0x39`",
+                    "a range in a `case` ends at a number or a text written out, or at the name of a `const` that is one, as in `case 0x30 to 0x39`",
                     end,
                 ))
             }
@@ -2226,6 +2227,12 @@ fn embedded_expression(source: &str, span: Span, start: usize) -> Result<Expr, E
     Ok(value)
 }
 
+/// What may end a range in a `case`: a number, a float or a text
+/// written out, or one with a `-` in front (135.1).
+fn range_end(end: &Expr) -> bool {
+    matches!(end.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Unary { .. })
+}
+
 /// The end of a range written as a name, `LOW` or `proto.LOW`: the
 /// expression that reads it.
 fn named_end(name: &str, span: Span) -> Expr {
@@ -3290,10 +3297,14 @@ mod tests {
         assert!(matches!(&arms[1].pattern, Pattern::Range { high, .. } if matches!(&high.kind, ExprKind::Name(name) if name == "LIMIT")));
         assert!(matches!(&arms[2].pattern, Pattern::Range { low, .. } if matches!(&low.kind, ExprKind::Field { name, .. } if name == "LOW")));
         assert!(matches!(&arms[3].pattern, Pattern::Name(name, _) if name == "to"));
-        assert_eq!(error("match n {\n    case 1.5 to 2.5 { }\n}"), "a range in a `case` is of whole numbers, as in `case 0x30 to 0x39`");
+        // Floats and text since 0.74 (135.1).
+        let program = parse_source("match x {\n    case 1.5 to 2.5 { }\n    case -0.5 to 0 { }\n    case \"a\" to \"m\" { }\n}\n").unwrap();
+        let StmtKind::Match { arms, .. } = &program.statements[0].kind else { panic!("a match") };
+        assert!(arms.iter().all(|arm| matches!(arm.pattern, Pattern::Range { .. })));
+        assert_eq!(error("match n {\n    case true to false { }\n}"), "a range in a `case` is of numbers or of text, as in `case 0x30 to 0x39`");
         assert_eq!(
-            error("match n {\n    case 1 to \"a\" { }\n}"),
-            "a range in a `case` ends at a whole number written out, or at the name of a `const` that is one, as in `case 0x30 to 0x39`"
+            error("match n {\n    case 1 to true { }\n}"),
+            "a range in a `case` ends at a number or a text written out, or at the name of a `const` that is one, as in `case 0x30 to 0x39`"
         );
     }
 

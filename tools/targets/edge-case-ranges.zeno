@@ -1,0 +1,68 @@
+# Ranges of floats and of text in a `case` (chapter 135).
+
+const LOW_CELL = 3.0
+
+function band(volts: float) -> str {
+    return match volts {
+        case -1.0e9 to -0.001 { "reversed" }
+        case 0.0 to 2.5 { "flat" }
+        case 2.5 to LOW_CELL { "low" }
+        case 3.0 to 4.2 { "good" }
+        case _ { "over" }
+    }
+}
+
+for volts in [-0.5, 0.0, 2.5, 2.75, 3.0, 4.2, 4.25] {
+    print(volts, band(volts))
+}
+
+# Both ends taken: an int beside a float end is the float it is.
+let level = 3
+match float(level) {
+    case 0 to 2.5 {
+        print("under")
+    }
+    case _ {
+        print("at or over")
+    }
+}
+
+# An f32 matched against floats written out.
+let gain = f32(0.75)
+match gain {
+    case 0.5 to 1.0 {
+        print("gain in range")
+    }
+    case _ {
+        print("gain out")
+    }
+}
+
+# Text, in the order `<` gives it.
+function shelf(name: str) -> str {
+    match name {
+        case "a" to "lz" {
+            return "first"
+        }
+        case "m" to "zz" {
+            return "second"
+        }
+        case _ {
+            return "other"
+        }
+    }
+}
+for name in ["apple", "kiwi", "mango", "zebra", "Zebra", ""] {
+    print(name, shelf(name))
+}
+
+# A value that may be none: none takes neither range.
+let maybe: float or none = none
+match maybe {
+    case 0.0 to 1.0 {
+        print("small")
+    }
+    case _ {
+        print("none or big")
+    }
+}

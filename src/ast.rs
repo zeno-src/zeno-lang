@@ -263,7 +263,8 @@ impl Program {
             let callee = Box::new(Expr { kind: ExprKind::Name(name.to_string()), span });
             expr.kind = ExprKind::Call { callee, args: vec![Arg { name: None, value, at: At::default() }] };
         };
-        fresh_block(&mut self.statements, &mut visit);
+        // The ends of a range on an f32 are f32s too (135.1).
+        visit_with_patterns(&mut self.statements, &mut visit);
         self
     }
 

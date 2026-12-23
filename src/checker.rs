@@ -9172,7 +9172,16 @@ impl Checker {
             // `case 0x30 to 0x39` (117): whole numbers, each end held to
             // the matched type as a number written out is.
             Pattern::Range { low, high } => {
+                // What the range is of: whole numbers (117), and since 0.74
+                // floats and text (135.1).
+                let of = match subject.clone().looked_at() {
+                    Ty::Optional(inner) => inner.looked_at(),
+                    ty => ty,
+                };
+                let real = matches!(of, Ty::Float | Ty::F32);
+                let text = matches!(of, Ty::Str);
                 let mut ends = Vec::new();
+                let mut values = Vec::new();
                 for end in [low, high] {
                     // A whole number written out, or a `const` (117.4):
                     // never a value only known as the program runs. A
@@ -9198,11 +9207,51 @@ impl Checker {
                         }
                     }
                     let ty = self.expr(end, scope);
-                    if !matches!(ty, Ty::Int | Ty::Sized(_) | Ty::U64 | Ty::Invalid | Ty::Dynamic) {
-                        self.error(format!("a range in a `case` is of whole numbers, and this end is {ty}"), end.span);
+                    let taken = match &ty {
+                        Ty::Int | Ty::Sized(_) | Ty::U64 => !text,
+                        Ty::Float => real,
+                        // A float written out, made the f32 nearest it.
+                        Ty::F32 => matches!(of, Ty::F32),
+                        Ty::Str => text,
+                        Ty::Invalid | Ty::Dynamic => true,
+                        _ => false,
+                    };
+                    if !taken && (real || text) {
+                        let wanted = if text { "of text" } else { "of numbers" };
+                        self.error(format!("a range in a `case` on {of} is {wanted}, and this end is {ty}"), end.span);
                         return Covers::Some;
                     }
-                    if !fits(&ty, subject) && !fits(subject, &ty) {
+                    if !taken && !matches!(ty, Ty::Float | Ty::Str) {
+                        self.error(format!("a range in a `case` is of numbers or of text, and this end is {ty}"), end.span);
+                        return Covers::Some;
+                    }
+                    // A whole number on a float is that float, as `float( )`
+                    // makes it, so that each build compares two floats.
+                    if matches!(of, Ty::Float) && matches!(ty, Ty::Int | Ty::Sized(_)) && !self.rewritten {
+                        self.types.widened.insert((end.span.line, end.span.col));
+                    }
+                    if matches!(of, Ty::F32) && matches!(ty, Ty::Int | Ty::Sized(_) | Ty::U64) && !self.rewritten {
+                        self.error("a range in a `case` on an f32 ends at a float written out, as `0.0`, which is made an f32", end.span);
+                        return Covers::Some;
+                    }
+                    // A float written where an f32 is matched is the f32
+                    // nearest it, as anywhere an f32 is wanted (41).
+                    if matches!(of, Ty::F32) && matches!(ty, Ty::Float) && !self.rewritten {
+                        let real = match &end.kind {
+                            ExprKind::Unary { operand, .. } if matches!(operand.kind, ExprKind::Float(_)) => Some(operand.span),
+                            ExprKind::Float(_) => Some(end.span),
+                            _ => None,
+                        };
+                        if let Some(at) = real {
+                            self.types.f32s.insert((at.line, at.col));
+                        }
+                    }
+                    if !taken {
+                        // A float or a text end on whole numbers.
+                        self.error(format!("this case is {ty}, which can never match {subject}"), end.span);
+                        return Covers::Some;
+                    }
+                    if !fits(&ty, subject) && !fits(subject, &ty) && !real {
                         self.error(format!("this case is {ty}, which can never match {subject}"), end.span);
                         return Covers::Some;
                     }
@@ -9217,12 +9266,41 @@ impl Checker {
                             return Covers::Some;
                         }
                     }
-                    ends.push(value.and_then(|value| whole(&value)));
+                    ends.push(value.as_ref().and_then(whole));
+                    // Text written out is its own value.
+                    let value = value.or_else(|| match &end.kind {
+                        ExprKind::Str(text) => Some(crate::value::Value::Str(Rc::from(text.as_str()))),
+                        _ => None,
+                    });
+                    values.push(value);
                 }
                 if let [Some(first), Some(last)] = ends[..] {
                     if first > last {
                         self.error(
                             format!("`{first} to {last}` holds no number: write the smaller end first, `{last} to {first}`"),
+                            low.span,
+                        );
+                    }
+                } else if let [Some(first), Some(last)] = &values[..] {
+                    use crate::value::Value;
+                    let real = |value: &Value| match value {
+                        Value::Int(n) => Some(*n as f64),
+                        Value::Float(x) => Some(*x),
+                        _ => None,
+                    };
+                    let backwards = match (first, last) {
+                        (Value::Str(a), Value::Str(b)) => a.as_ref() > b.as_ref(),
+                        _ => matches!((real(first), real(last)), (Some(a), Some(b)) if a > b),
+                    };
+                    if backwards {
+                        let shown = |value: &Value| match value {
+                            Value::Str(s) => format!("{:?}", s.as_ref()),
+                            other => other.to_string(),
+                        };
+                        let (first, last) = (shown(first), shown(last));
+                        let what = if text { "text" } else { "number" };
+                        self.error(
+                            format!("`{first} to {last}` holds no {what}: write the smaller end first, `{last} to {first}`"),
                             low.span,
                         );
                     }
@@ -22567,9 +22645,30 @@ try {
                 "function f(b: int) -> int {\n    match b {\n        case 9 to 3 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
                 "`9 to 3` holds no number: write the smaller end first, `3 to 9`",
             ),
+            // Floats and text (135.1).
+            (
+                "function f(b: int) -> int {\n    match b {\n        case 1.5 to 2.5 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "this case is float, which can never match int",
+            ),
+            (
+                "function f(v: float) -> int {\n    match v {\n        case 2.5 to 1.0 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "`2.5 to 1.0` holds no number: write the smaller end first, `1.0 to 2.5`",
+            ),
+            (
+                "function f(s: str) -> int {\n    match s {\n        case \"m\" to \"a\" { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "`\"m\" to \"a\"` holds no text: write the smaller end first, `\"a\" to \"m\"`",
+            ),
+            (
+                "function f(s: str) -> int {\n    match s {\n        case \"a\" to 5 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "a range in a `case` on str is of text, and this end is int",
+            ),
+            (
+                "function f(g: f32) -> int {\n    match g {\n        case 0 to 2.5 { return 1 }\n        case _ { return 0 }\n    }\n}\n",
+                "a range in a `case` on an f32 ends at a float written out, as `0.0`, which is made an f32",
+            ),
             (
                 "const A = \"a\"\nfunction f(b: int) -> int {\n    match b {\n        case 1 to A { return 1 }\n        case _ { return 0 }\n    }\n}\n",
-                "a range in a `case` is of whole numbers, and this end is str",
+                "this case is str, which can never match int",
             ),
             (
                 "const ACK = 6\nfunction f(b: int) -> int {\n    match b {\n        case _ { return 0 }\n        case ACK { return 1 }\n    }\n}\n",
