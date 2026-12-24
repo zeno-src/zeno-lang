@@ -13545,6 +13545,19 @@ impl Checker {
                 let ty = self.choice(expr, test, yes, no, env);
                 if !matches!(ty, Ty::Invalid) {
                     self.types.chosen.insert(expr as *const Expr as usize, kind(&ty));
+                    // A choice inside it whose values are all `none` (the end
+                    // of an `else if` chain) is a choice of this type too, so
+                    // its test is worked out (audit memory-8, memory-5).
+                    if matches!(ty, Ty::Optional(_)) {
+                        for inner in [&**yes, &**no] {
+                            let at = inner as *const Expr as usize;
+                            if matches!(inner.kind, ExprKind::Choice { .. } | ExprKind::Match { .. })
+                                && self.types.chosen.get(&at).is_some_and(|noted| matches!(noted, Kind::None))
+                            {
+                                self.types.chosen.insert(at, kind(&ty));
+                            }
+                        }
+                    }
                 }
                 // Two lists that start out owned make a choice that does.
                 let fresh = |value: &Expr| self.types.fresh.contains(&(value as *const Expr as usize));

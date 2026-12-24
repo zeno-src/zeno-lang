@@ -7219,6 +7219,11 @@ impl Emitter<'_> {
             }
         }
         self.place(&end);
+        // Every value is `none`: the test has been worked out, and the
+        // value is `none` whichever way it went (audit memory-5).
+        if kind == Kind::None {
+            return Ok(Val::new("null", Kind::None));
+        }
         let ty = ir_type(&kind, span)?;
         let code = self.set(format!("phi {ty} {}", ways.join(", ")));
         let mut val = Val::new(code, kind);

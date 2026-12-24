@@ -7555,6 +7555,11 @@ impl Emitter<'_> {
         if let Some(interface) = seen_as {
             return Ok(Val { code: format!("((z_{} *){})", ident(&interface), val.code), kind: to.clone(), ..val });
         }
+        // A `none` worked out by a choice still runs its test, and any
+        // call in it, first (audit memory-8).
+        if val.kind == Kind::None && (val.calls || val.fails) && !matches!(to, Kind::None) {
+            self.line(format!("(void)({});", val.code));
+        }
         let code = match (&val.kind, to) {
             (Kind::None, Kind::Optional(inner)) => nothing(inner, span)?,
             (from, Kind::Optional(inner)) if from == &**inner => match from {
@@ -19046,6 +19051,26 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // memory-8 and memory-5: the test of a choice whose values are all
+        // `none` is worked out, in C and LLVM.
+        same_as_interpreter("choice-of-nones-runs-its-test", r##"function ask(n: int) -> bool {
+    print("asked", n)
+    return n > 1
+}
+let x: int or none = if ask(1) { 5 } else if ask(0) { none } else { none }
+print(x)
+"##);
+        firmware_as_interpreter("choice-of-nones-in-a-return", r##"function ask(n: int) -> bool {
+    print("asked", n)
+    return n > 1
+}
+let x: int or none = if ask(1) { 5 } else if ask(0) { none } else { none }
+print(x)
+var items = [1, 2, 3]
+function next() -> int { return items.pop() }
+function pick() -> int or none { return if next() > 1 { none } else { none } }
+print(pick(), len(items))
+"##);
         // High ones of the audit: STDLIB-5 (a float too big for a double)
         // and memory-4 (`none` put in a field of an item).
         same_as_interpreter("float-too-big", "print(1e999)\nvar best = 1e999\nprint(best > 5.0, -1e999)\n");
