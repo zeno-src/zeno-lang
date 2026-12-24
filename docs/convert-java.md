@@ -445,8 +445,12 @@ prints where a note says it differs.
 - **A letter past a to z** in the tests of `Character` (the note above).
 - **`(char) n` of a number that is not a letter**, and `new int[-1]`,
   which stop in both, with other messages.
-- **A whole number divided by zero, a key not in a map, an item past
-  the end**: both stop, with other messages and statuses.
+- **A whole number divided by zero, a number read from a map by a key
+  not in it, an item past the end**: both stop, with other messages and
+  statuses. `get` of a map of texts or objects gives `null` for a key
+  that is not there, so it is kept as Java. A `double` divided by zero
+  is Infinity or NaN in Java and stops a Zeno program: the report notes
+  each such division.
 - **What a kept piece does with what it shares**: a kept method is
   Java, and does what Java does.
 

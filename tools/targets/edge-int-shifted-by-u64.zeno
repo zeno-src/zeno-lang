@@ -1,0 +1,6 @@
+# A JSON int shifted by a u64 stops, as in zeno run (audit
+# targets-compiled-8).
+import json
+let r = json.parse("[3]")
+let t: u64 = 4
+print(r[0] << t)

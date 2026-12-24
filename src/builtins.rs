@@ -2538,17 +2538,36 @@ fn sqrt(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     Ok(Value::Float(x.sqrt()))
 }
 
+/// An int given to `floor`, `ceil` or `round` comes back as it is: going
+/// through a float would change one past 2**53 (audit STDLIB-2).
+fn whole_already(name: &str, args: &[Value], span: Span) -> Result<Option<Value>> {
+    arity(name, args, 1, 1, span)?;
+    Ok(match &args[0] {
+        Value::Int(n) => Some(Value::Int(*n)),
+        _ => None,
+    })
+}
+
 fn floor(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    if let Some(n) = whole_already("floor", &args, span)? {
+        return Ok(n);
+    }
     Ok(Value::Int(one_number("floor", &args, span)?.floor() as i64))
 }
 
 fn ceil(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    if let Some(n) = whole_already("ceil", &args, span)? {
+        return Ok(n);
+    }
     Ok(Value::Int(one_number("ceil", &args, span)?.ceil() as i64))
 }
 
 /// `round(2.5)` is 3 and `round(-2.5)` is -3: a half goes away from
 /// zero, as it is taught at school.
 fn round(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
+    if let Some(n) = whole_already("round", &args, span)? {
+        return Ok(n);
+    }
     Ok(Value::Int(one_number("round", &args, span)?.round() as i64))
 }
 
@@ -3396,7 +3415,9 @@ fn json_real(args: &[Value], word: &str, span: Span) -> Result<f64> {
     let x = crate::json_fit::reading::number(written).unwrap_or(0.0);
     // An infinity is no number of JSON's, and past the largest f32 is
     // not an f32. -0.0 is 0.0, as `json.parse(text)` reads it.
-    if x.is_infinite() || (word == "an f32" && x.abs() > f32::MAX as f64) {
+    // An f32 is held to what `f32(x)` rounds to, so its largest, as
+    // `json.write` writes it, is read again (audit STDLIB-6).
+    if x.is_infinite() || (word == "an f32" && (x as f32).is_infinite()) {
         json_wrong(&what, word, &text, at, span)?;
     }
     Ok(if x == 0.0 { 0.0 } else { x })

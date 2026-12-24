@@ -1,0 +1,23 @@
+# json.parse takes only JSON: numbers by its grammar, its own escapes, no
+# raw control characters (audit STDLIB-7).
+import json
+
+class Setting {
+    pin: int
+    name: str
+}
+
+for text in ["{\"pin\": 007, \"name\": \"a\"}", "{\"pin\": 1, \"name\": \"a\\x41\"}", "{\"pin\": +1, \"name\": \"b\"}", "{\"pin\": 1, \"name\": \"two\nlines\"}", "{\"pin\": 5, \"name\": \"\\q\"}", "{\"pin\": -0, \"name\": \"ok\\/\\u0041\\n\"}", "{\"pin\": 12, \"name\": \"b\"}"] {
+    try {
+        print(json.write(json.parse(text, Setting)))
+    } except ValueError as e {
+        print("refused")
+    }
+}
+for t in ["[01]", "[+1]", "[1.]", "[.5]", "[1e5]", "[-1.5E-3]", "[-0]", "[1,]", "[-]", "[1e]", "[\"\\q\"]", "[\"a\tb\"]"] {
+    try {
+        print(json.write(json.parse(t)))
+    } except ValueError as e {
+        print("refused", t)
+    }
+}

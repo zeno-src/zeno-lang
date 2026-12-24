@@ -2101,6 +2101,34 @@ fn written_number(expr: &ast::Expr) -> Option<i64> {
     }
 }
 
+/// How big these values are, counted in the values inside them, when
+/// none of them reads a variable of the program: a table written out.
+/// Java and Kotlin make such a table in methods of its own, since one
+/// method holds 64 KB of code (audit targets-compiled-5). `None` where
+/// one of them names a variable, a function or anything else that has
+/// to be made where it is written.
+pub fn constant_weight(exprs: &[Expr]) -> Option<usize> {
+    let mut total = 0;
+    for expr in exprs {
+        total += match expr {
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Text(_) | Expr::Bool(_) | Expr::None | Expr::Count(_) => 1,
+            Expr::Builtin(_) | Expr::Module(_) => 1,
+            Expr::Array(items) => 1 + constant_weight(items)?,
+            Expr::Rt { args, .. } | Expr::CallBuiltin { args, .. } => 1 + constant_weight(args)?,
+            _ => return None,
+        };
+    }
+    Some(total)
+}
+
+/// A table this big, counted as `constant_weight` counts, is made in
+/// methods of its own by the Java and Kotlin targets.
+pub const BIG_TABLE: usize = 2_000;
+
+/// The most a method that fills part of a big table holds, counted the
+/// same way: well under 64 KB of code.
+pub const TABLE_PART: usize = 1_500;
+
 /// The items of a list written out with more than `MANY_WRITTEN` whole
 /// numbers, as text: each number in its digits, a comma between, in
 /// pieces of at most about 16,000 letters (the longest text Microsoft's
@@ -2200,3 +2228,23 @@ mod tests {
         assert_eq!(refused("import program\nprint(program.arguments())"), None);
     }
 }
+
+/// How many `else if` follow an `if`. Kotlin and Dart write a chain of
+/// `LONGEST_CHAIN` or more as one test after another behind a flag:
+/// their compilers walk a long chain by calls inside one another and ran
+/// out of stack on a match of 256 or 512 cases (audit targets-compiled-5).
+pub fn else_ifs(mut otherwise: Option<&Block>) -> usize {
+    let mut count = 0;
+    while let Some(block) = otherwise {
+        match (&block.stmts[..], block.decls.is_empty()) {
+            ([Stmt::If { otherwise: next, .. }], true) => {
+                count += 1;
+                otherwise = next.as_ref();
+            }
+            _ => break,
+        }
+    }
+    count
+}
+
+pub const LONGEST_CHAIN: usize = 64;

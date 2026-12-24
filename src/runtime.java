@@ -258,6 +258,9 @@ final class Z {
             if (r >>> n != u.v()) throw raiseError("OverflowError", U64_TOO_BIG, line);
             return new U64(r);
         }
+        // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+        // (audit targets-compiled-8).
+        if (op.equals("<<") || op.equals(">>")) throw fatal("`" + op + "` works on the bits of whole numbers, and these are " + typeName(a) + " and " + typeName(b), line);
         Long x = unsigned(a), y = unsigned(b);
         if (x == null || y == null) {
             throw fatal("`" + op + "` between " + typeName(a) + " and " + typeName(b) + " would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", line);
@@ -959,6 +962,13 @@ final class Z {
         double x = number(a), y = number(b);
         if (y == 0) throw byZero(line);
         double q = x / y;
+        // Past 2**49 the quotient has no fraction left, so there, and for an
+        // endless right side, Java's exact `%` is used (audit ENGINES-9).
+        if (Double.isInfinite(y) || Math.abs(q) >= 562949953421312.0) {
+            double r = x % y;
+            if (r != 0 && (r < 0) != (y < 0)) r += y;
+            return r;
+        }
         if (Double.isNaN(q) || Double.isInfinite(q)) return x - y * q;
         return x - y * Math.floor(q);
     }
@@ -969,7 +979,6 @@ final class Z {
         if (a instanceof Long xl && b instanceof Long nl) {
             long x = xl, n = nl;
             if (n < 0) throw raiseError("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line);
-            if (n > 4294967295L) throw overflow(line);
             if (x == 0 || x == 1) return n == 0 ? 1L : x;
             if (x == -1) return n % 2 == 0 ? 1L : -1L;
             if (n >= 64) throw overflow(line);
@@ -980,6 +989,8 @@ final class Z {
         if (!isNumber(a) || !isNumber(b)) throw mismatch("**", a, b, line);
         double x = number(a), y = number(b);
         if (x == 1 || y == 0) return 1.0;
+        // -1 to an infinite power is 1, as in C (audit targets-compiled-2).
+        if (x == -1 && Double.isInfinite(y)) return 1.0;
         return Math.pow(x, y);
     }
 
@@ -1798,7 +1809,7 @@ final class Z {
                     long at = wholeArg(name, args[0], line);
                     java.util.ArrayList<Object> ys = new java.util.ArrayList<>(((ZList) args[1]).items);
                     if (at < 0 || at > l.items.size() || ys.size() > l.items.size() - at) {
-                        throw raiseError("IndexError", "put " + at + " to " + (at + ys.size()) + " is out of range for a list of length " + l.items.size(), line);
+                        throw raiseError("IndexError", "put " + at + " to " + (at > Long.MAX_VALUE - ys.size() ? Long.MAX_VALUE : at + ys.size()) + " is out of range for a list of length " + l.items.size(), line);
                     }
                     for (int i = 0; i < ys.size(); i++) l.items.set((int) at + i, ys.get(i));
                     return null;
@@ -1999,7 +2010,12 @@ final class Z {
                 if (at >= cs.length) throw new NotJson();
                 int c = cs[at++];
                 if (c == '"') return b.toString();
-                if (c != '\\') { b.appendCodePoint(c); continue; }
+                if (c != '\\') {
+                    // A raw control character is not JSON (audit STDLIB-7).
+                    if (c < 0x20) throw new NotJson();
+                    b.appendCodePoint(c);
+                    continue;
+                }
                 if (at >= cs.length) throw new NotJson();
                 int e = cs[at++];
                 switch (e) {
@@ -2018,7 +2034,9 @@ final class Z {
                         if ((code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF) throw new NotJson();
                         b.appendCodePoint(code);
                     }
-                    default -> b.appendCodePoint(e);
+                    case '"', '\\', '/' -> b.appendCodePoint(e);
+                    // Only the escapes JSON has (audit STDLIB-7).
+                    default -> throw new NotJson();
                 }
             }
         }
@@ -2062,6 +2080,8 @@ final class Z {
             }
             int start = at;
             while (at < cs.length && "0123456789+-.eE".indexOf(cs[at]) >= 0) at++;
+            // Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+            if (!new String(cs, start, at - start).matches("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")) throw new NotJson();
             Double x = parseFloat(new String(cs, start, at - start));
             if (x == null) throw new NotJson();
             if (!Double.isInfinite(x) && !Double.isNaN(x) && x == Math.floor(x) && Math.abs(x) < 9.0e15) return (long) (double) x;
@@ -2436,12 +2456,26 @@ final class Z {
         return Math.sqrt(x);
     }
 
-    static Object b_math_floor(Object[] args, int line) { return wholeOf(Math.floor(oneNumber("floor", args, line))); }
+    // An int given to `floor`, `ceil` or `round` comes back as it is: through
+    // a double one past 2**53 would change (audit STDLIB-2).
+    static boolean wholeAlready(String name, Object[] args, int line) {
+        arity(name, args, 1, 1, line);
+        return args[0] instanceof Long;
+    }
 
-    static Object b_math_ceil(Object[] args, int line) { return wholeOf(Math.ceil(oneNumber("ceil", args, line))); }
+    static Object b_math_floor(Object[] args, int line) {
+        if (wholeAlready("floor", args, line)) return args[0];
+        return wholeOf(Math.floor(oneNumber("floor", args, line)));
+    }
+
+    static Object b_math_ceil(Object[] args, int line) {
+        if (wholeAlready("ceil", args, line)) return args[0];
+        return wholeOf(Math.ceil(oneNumber("ceil", args, line)));
+    }
 
     // A half goes away from zero, as Rust's `round` does.
     static Object b_math_round(Object[] args, int line) {
+        if (wholeAlready("round", args, line)) return args[0];
         double x = oneNumber("round", args, line);
         if (Double.isNaN(x)) return 0L;
         double r = Math.floor(Math.abs(x));
@@ -2488,6 +2522,8 @@ final class Z {
 
     static Object b_math_log2(Object[] args, int line) {
         double x = aboveZero("log2", args, line);
+        // inf and NaN as they are (audit targets-compiled-2).
+        if (Double.isInfinite(x) || Double.isNaN(x)) return x;
         // Exact for the powers of two, as Rust's `log2` is.
         int e = Math.getExponent(x);
         if (x == Math.scalb(1.0, e)) return (double) e;
@@ -2973,7 +3009,7 @@ final class Z {
                     if (v instanceof Long n) x = (double) n;
                     else if (v instanceof Double d) x = d;
                     else throw wrong(what, s, v);
-                    if (Double.isInfinite(x) || (s.w.equals("f32") && Math.abs(x) > 3.4028234663852886e38)) throw wrong(what, s, v);
+                    if (Double.isInfinite(x) || (s.w.equals("f32") && Math.abs(x) >= 3.4028235677973366e38)) throw wrong(what, s, v);
                     if (x == 0.0) x = 0.0;
                     if (s.w.equals("float")) return x;
                     return (float) x;
@@ -3196,11 +3232,14 @@ final class Z {
     // Run the program, and say what stopped it if something did.
     static void start(String[] files, String[] args, Main main) {
         arguments = args;
-        int[] status = {0};
+        // 1 until the program has ended well: an OutOfMemoryError or any
+        // other end of the thread is a failure (audit targets-compiled-9).
+        int[] status = {1};
         Thread thread = new Thread(null, () -> {
             try {
                 main.run();
                 flush();
+                status[0] = 0;
             } catch (Raise e) {
                 flush();
                 System.err.print("error: uncaught " + shownName(e.value.kind) + ": " + show(e.value) + "\n" + where(files, e.line) + "\n");

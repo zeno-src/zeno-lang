@@ -2115,6 +2115,17 @@ fn size_option(args: &mut Vec<String>, name: &str) -> Result<Option<u32>, String
 }
 
 fn main() -> ExitCode {
+    // The whole command runs on the interpreter's big stack: the parser
+    // and the checker go down a long sum or deep brackets by calls inside
+    // one another, and on the main thread's 8 MB a sum of 2,500 terms
+    // ended the compiler (audit PARSER-5).
+    #[cfg(not(target_arch = "wasm32"))]
+    return interpreter::on_big_stack(command);
+    #[cfg(target_arch = "wasm32")]
+    command()
+}
+
+fn command() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
     // `zeno repl` takes no file and no option (13.4): every word after it
     // is refused, `--strict` too, before the options are read.

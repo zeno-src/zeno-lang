@@ -137,6 +137,8 @@ class ZJson(s: String, val deepest: Int = 0) {
             val c = cs[at++]
             if (c == '"'.code) return b.toString()
             if (c != '\\'.code) {
+                // A raw control character is not JSON (audit STDLIB-7).
+                if (c < 0x20) throw ZNotJson()
                 b.appendCodePoint(c)
                 continue
             }
@@ -158,7 +160,9 @@ class ZJson(s: String, val deepest: Int = 0) {
                     if ((code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF) throw ZNotJson()
                     b.appendCodePoint(code)
                 }
-                else -> b.appendCodePoint(e)
+                '"'.code, '\\'.code, '/'.code -> b.appendCodePoint(e)
+                // Only the escapes JSON has (audit STDLIB-7).
+                else -> throw ZNotJson()
             }
         }
     }
@@ -217,7 +221,9 @@ class ZJson(s: String, val deepest: Int = 0) {
         }
         val start = at
         while (at < cs.size && "0123456789+-.eE".indexOf(cs[at].toChar()) >= 0 && cs[at] < 128) at++
-        val x = Z.parseFloat(String(cs, start, at - start)) ?: throw ZNotJson()
+        // Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+        if (!Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?").matches(String(cs, start, at - start))) throw ZNotJson()
+        val x =Z.parseFloat(String(cs, start, at - start)) ?: throw ZNotJson()
         if (!x.isInfinite() && !x.isNaN() && x == Math.floor(x) && Math.abs(x) < 9.0e15) return x.toLong()
         return x
     }
@@ -276,6 +282,9 @@ object Z {
             if ((r shr n) != a) raiseError("OverflowError", U64_TOO_BIG, line)
             return r
         }
+        // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+        // (audit targets-compiled-8).
+        if (op == "<<" || op == ">>") fatal("`" + op + "` works on the bits of whole numbers, and these are " + typeName(a) + " and " + typeName(b), line)
         val x = unsigned(a)
         val y = unsigned(b)
         if (x == null || y == null) {
@@ -1023,6 +1032,13 @@ object Z {
         val y = number(b)
         if (y == 0.0) byZero(line)
         val q = x / y
+        // Past 2**49 the quotient has no fraction left, so there, and for an
+        // endless right side, Kotlin's exact `%` is used (audit ENGINES-9).
+        if (y.isInfinite() || Math.abs(q) >= 562949953421312.0) {
+            var r = x % y
+            if (r != 0.0 && (r < 0) != (y < 0)) r += y
+            return r
+        }
         if (q.isNaN() || q.isInfinite()) return x - y * q
         return x - y * Math.floor(q)
     }
@@ -1032,7 +1048,6 @@ object Z {
         if (isF32(a, b)) return f32Op("**", a, b, line)
         if (a is Long && b is Long) {
             if (b < 0) raiseError("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line)
-            if (b > 4294967295L) overflow(line)
             if (a == 0L || a == 1L) return if (b == 0L) 1L else a
             if (a == -1L) return if (b % 2 == 0L) 1L else -1L
             if (b >= 64) overflow(line)
@@ -1048,6 +1063,8 @@ object Z {
         val x = number(a)
         val y = number(b)
         if (x == 1.0 || y == 0.0) return 1.0
+        // -1 to an infinite power is 1, as in C (audit targets-compiled-2).
+        if (x == -1.0 && y.isInfinite()) return 1.0
         return Math.pow(x, y)
     }
 
@@ -1905,7 +1922,7 @@ object Z {
                 val at = wholeArg(name, args[0], line)
                 val ys = ArrayList(args[1] as List<Any?>)
                 if (at < 0 || at > l.size || ys.size > l.size - at) {
-                    raiseError("IndexError", "put " + at + " to " + (at + ys.size) + " is out of range for a list of length " + l.size, line)
+                    raiseError("IndexError", "put " + at + " to " + (if (at > Long.MAX_VALUE - ys.size) Long.MAX_VALUE else at + ys.size) + " is out of range for a list of length " + l.size, line)
                 }
                 for (i in ys.indices) l[at.toInt() + i] = ys[i]
                 return null
@@ -2453,12 +2470,22 @@ object Z {
         return Math.sqrt(x)
     }
 
-    fun b_math_floor(args: Array<Any?>, line: Int): Any? = toInt(Math.floor(oneNumber("floor", args, line)))
+    // An int given to `floor`, `ceil` or `round` comes back as it is: through
+    // a double one past 2**53 would change (audit STDLIB-2).
+    fun wholeAlready(name: String, args: Array<Any?>, line: Int): Boolean {
+        arity(name, args, 1, 1, line)
+        return args[0] is Long
+    }
 
-    fun b_math_ceil(args: Array<Any?>, line: Int): Any? = toInt(Math.ceil(oneNumber("ceil", args, line)))
+    fun b_math_floor(args: Array<Any?>, line: Int): Any? =
+        if (wholeAlready("floor", args, line)) args[0] else toInt(Math.floor(oneNumber("floor", args, line)))
+
+    fun b_math_ceil(args: Array<Any?>, line: Int): Any? =
+        if (wholeAlready("ceil", args, line)) args[0] else toInt(Math.ceil(oneNumber("ceil", args, line)))
 
     // A half goes away from zero, as Rust's `round` does.
     fun b_math_round(args: Array<Any?>, line: Int): Any? {
+        if (wholeAlready("round", args, line)) return args[0]
         val x = oneNumber("round", args, line)
         if (x.isNaN()) return 0L
         var r = Math.floor(Math.abs(x))
@@ -2506,6 +2533,8 @@ object Z {
 
     fun b_math_log2(args: Array<Any?>, line: Int): Any? {
         val x = aboveZero("log2", args, line)
+        // inf and NaN as they are (audit targets-compiled-2).
+        if (x.isInfinite() || x.isNaN()) return x
         // Exact for the powers of two, as Rust's `log2` is.
         val e = Math.getExponent(x)
         if (x == Math.scalb(1.0, e)) return e.toDouble()
@@ -2941,7 +2970,7 @@ object Z {
         }
         if (w == "float" || w == "f32") {
             var x: Double = if (v is Long) v.toDouble() else if (v is Double) v else jsonWrong(what, shape, v, line)
-            if (x.isInfinite() || (w == "f32" && Math.abs(x) > 3.4028234663852886e38)) jsonWrong(what, shape, v, line)
+            if (x.isInfinite() || (w == "f32" && Math.abs(x) >= 3.4028235677973366e38)) jsonWrong(what, shape, v, line)
             if (x == 0.0) x = 0.0
             if (w == "float") return x
             return x.toFloat()
@@ -3202,11 +3231,13 @@ object Z {
     // another.
     fun start(files: Array<String>, args: Array<String>, main: () -> Any?) {
         arguments = args
-        var status = 0
+        // 1 until the program has ended well (audit targets-compiled-9).
+        var status = 1
         val thread = Thread(null, {
             try {
                 main()
                 flush()
+                status = 0
             } catch (e: ZRaise) {
                 flush()
                 System.err.print("error: uncaught " + shownName(e.value.kind) + ": " + show(e.value) + "\n" + where(files, e.line) + "\n")

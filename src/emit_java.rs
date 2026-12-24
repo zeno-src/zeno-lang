@@ -36,6 +36,7 @@ pub fn emit(program: &Program, source: &str) -> String {
     let _ = writeln!(out, "// Run it with `java`. What it prints is what `zeno run` prints.");
     let _ = writeln!(out);
     long_texts();
+    tables();
     let files: Vec<String> = program.files.iter().map(|file| string(file)).collect();
     let mut printer = Printer { program, out: String::new(), depth: 3, temps: 0 };
     printer.block_body(&program.main.body);
@@ -43,6 +44,9 @@ pub fn emit(program: &Program, source: &str) -> String {
     out.push_str("// The program.\nclass ZenoProgram {\n");
     for (number, pieces) in long_texts().iter().enumerate() {
         let _ = writeln!(out, "    static final java.lang.String LONG_{number} = java.lang.String.join(\"\", {});", pieces.join(", "));
+    }
+    for table in tables() {
+        out.push_str(&table);
     }
     out.push_str("    public static void main(String[] args) {\n");
     let _ = writeln!(out, "        Z.start(new String[] {{{}}}, args, () -> {{", files.join(", "));
@@ -70,6 +74,16 @@ thread_local! {
     /// The texts longer than `LONGEST_CONSTANT` met in the program being
     /// written: the literals of each one's pieces.
     static LONG_TEXTS: std::cell::RefCell<Vec<Vec<String>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// The methods that make the big tables of the program being written
+    /// (`lower::constant_weight`), and how many tables there are.
+    static TABLES: std::cell::RefCell<(Vec<String>, usize)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+fn tables() -> Vec<String> {
+    TABLES.with(|tables| std::mem::take(&mut tables.borrow_mut().0))
 }
 
 fn long_texts() -> Vec<Vec<String>> {
@@ -313,11 +327,61 @@ impl<'a> Printer<'a> {
         if let Some(pieces) = lower::numbers_as_text(exprs) {
             return format!("Z.numbers({})", strings(&pieces));
         }
+        if let Some(weight) = lower::constant_weight(exprs) {
+            if weight > lower::BIG_TABLE {
+                return self.table(exprs);
+            }
+        }
         if exprs.is_empty() {
             "Z.NO_VALUES".to_string()
         } else {
             format!("new Object[] {{{}}}", self.exprs(exprs))
         }
+    }
+
+    /// A big table written out, made by methods of its own: one that
+    /// makes the array, and one for each part of it, so that no method
+    /// passes the 64 KB of code that Java allows one (audit
+    /// targets-compiled-5). Each use calls it again, so each gets a new
+    /// value, as when the table is written where it is used.
+    fn table(&mut self, exprs: &[Expr]) -> String {
+        let number = TABLES.with(|tables| {
+            let mut tables = tables.borrow_mut();
+            tables.1 += 1;
+            tables.1
+        });
+        let name = format!("TABLE_{number}");
+        let mut parts: Vec<String> = Vec::new();
+        let mut part = String::new();
+        let mut weight = 0;
+        for (at, item) in exprs.iter().enumerate() {
+            let own = lower::constant_weight(std::slice::from_ref(item)).unwrap_or(1);
+            let own = if own > lower::BIG_TABLE { 10 } else { own };
+            if weight + own > lower::TABLE_PART && !part.is_empty() {
+                parts.push(std::mem::take(&mut part));
+                weight = 0;
+            }
+            let value = self.expr(item);
+            let _ = writeln!(part, "        a[{at}] = {value};");
+            weight += own;
+        }
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        let mut code = String::new();
+        let _ = writeln!(code, "    static Object[] {name}() {{");
+        let _ = writeln!(code, "        Object[] a = new Object[{}];", exprs.len());
+        for at in 0..parts.len() {
+            let _ = writeln!(code, "        {name}_{at}(a);");
+        }
+        code.push_str("        return a;\n    }\n");
+        for (at, body) in parts.iter().enumerate() {
+            let _ = writeln!(code, "    static void {name}_{at}(Object[] a) {{");
+            code.push_str(body);
+            code.push_str("    }\n");
+        }
+        TABLES.with(|tables| tables.borrow_mut().0.push(code));
+        format!("{name}()")
     }
 
     fn expr(&mut self, expr: &Expr) -> String {

@@ -324,6 +324,11 @@ lines:
 - **A `catch` also catches the errors that only Zeno raises**: an item
   past the end of an array, a key not in a `Map`, a number divided by
   zero, where JavaScript gives `undefined` or `Infinity` and goes on.
+- **A `%` whose answer is a negative zero is shown as 0**: a whole
+  number has no -0, so `-3 % 3` prints 0 where `console.log` prints -0.
+- **A division by zero stops the program** with a ZeroDivisionError,
+  where JavaScript gives `Infinity` or `NaN` and goes on. Each `/` whose
+  divisor is not a number written out is noted.
 
 A `.expect` file beside a program in `tools/convert` holds what Zeno
 prints where a note says it differs.

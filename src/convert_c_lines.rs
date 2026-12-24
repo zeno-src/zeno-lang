@@ -1401,6 +1401,19 @@ impl<'a> W<'a> {
                             if has_call(inner) {
                                 return keep(line, format!("it gives `{name}` the address of a place with a call in it"));
                             }
+                            // A global array or struct that the function also
+                            // uses by its name would be seen there with its old
+                            // value while the carrier holds the new one (audit
+                            // convert-py-c-14).
+                            let mut root = &**inner;
+                            while let E::Index(of, _) | E::Member(of, _, _) = &root.kind {
+                                root = of;
+                            }
+                            if let E::Name(var) = &root.kind {
+                                if info.globals.contains(var) {
+                                    return keep(line, format!("it gives `{name}` a place in `{var}`, which `{name}` also uses by its name"));
+                                }
+                            }
                             let v = self.expr(inner)?;
                             if !v.place || v.ty != item {
                                 return keep(line, format!("it gives `{name}` the address of something that is not a `{}`", item.c_name()));

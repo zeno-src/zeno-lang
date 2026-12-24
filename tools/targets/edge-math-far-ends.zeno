@@ -1,0 +1,8 @@
+# acos near 1, exp past 709.4 and the logs of tiny floats (audit
+# targets-compiled-1).
+import math
+print(math.acos(0.99999999))
+# The last digit may differ on Go, as for any exp there (docs/targets.md).
+let big = math.exp(709.5)
+print(big > 1.3549e308, big < 1.3550e308)
+print(math.log(1e-310), math.log10(5e-324), math.log2(1e-315))

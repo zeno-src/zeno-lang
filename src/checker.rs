@@ -38,6 +38,10 @@ use crate::units;
 
 /// How many passes to allow for working out untyped parameters and fields.
 const MAX_ROUNDS: usize = 8;
+/// Past `MAX_ROUNDS`, the passes go on while each settles more than the
+/// one before, up to this many: a chain of untyped functions that call
+/// one another settles one a pass (audit CHECKER-19).
+const MAX_GROWING_ROUNDS: usize = 256;
 
 /// Check a whole program. Returns every error found, in source order.
 ///
@@ -1372,7 +1376,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     // carried to the next round, as what is worked out is (58.21).
     let mut taken: HashMap<(DeclId, String), String> = HashMap::new();
     let mut settled = false;
-    for _ in 0..MAX_ROUNDS {
+    for round in 0..MAX_GROWING_ROUNDS {
         let mut checker = Checker::new(strict, false, known.clone(), open.clone());
         checker.strict_files = strict_files.clone();
         checker.files_part = files_part;
@@ -1413,9 +1417,10 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         next_known.retain(|id, _| !next_open.contains(id));
 
         settled = next_known == known && next_open == open && !grew;
+        let settling = next_known.len() > known.len();
         known = next_known;
         open = next_open;
-        if settled {
+        if settled || (round + 1 >= MAX_ROUNDS && !settling) {
             break;
         }
     }
@@ -2542,6 +2547,13 @@ fn asks_more(ty: &Ty) -> bool {
 /// its items are? `[0x7E, 1]` for a `list[u8]` does, and so does each
 /// list in `[[1], [2, 3]]` for a `list[list[u8]]`: left alone they would
 /// be lists of int.
+/// Whether a list written beside `+`, `==` or `!=` takes the item type of
+/// the list on the other side: when its numbers fit (REALISTIC-2), or when
+/// the items are of a kind a written list is told (CHECKER-11).
+fn list_told(written: &Expr, other: &Ty) -> bool {
+    numbers_fit(written, other) || matches!(other, Ty::List(item) if told_items(item))
+}
+
 fn told_items(item: &Ty) -> bool {
     match item {
         Ty::Sized(_) | Ty::Float => true,
@@ -4032,6 +4044,9 @@ struct Checker {
     /// The `const`s among them: a pattern's name one of them has is
     /// refused above it, as a name read there is (117).
     later_consts: HashSet<String>,
+    /// The new names the pattern being checked has given so far (audit
+    /// CHECKER-3).
+    named_here: HashSet<String>,
     /// The `const`s declared further down each block being checked, and
     /// the line of each: a pattern's new name that one of them has is
     /// refused above it, in a function inside too (117.3).
@@ -4202,6 +4217,7 @@ impl Checker {
             given_top: HashMap::new(),
             later: HashMap::new(),
             later_consts: HashSet::new(),
+            named_here: HashSet::new(),
             consts_below: Vec::new(),
             early: Vec::new(),
             generics: Vec::new(),
@@ -5370,7 +5386,11 @@ impl Checker {
             Key::Error(kind) => Ty::Error(Rc::from(kind.as_str())),
             Key::List(inner) => Ty::list(self.from_key(inner)),
             Key::Dict(key, value) => Ty::dict(self.from_key(key), self.from_key(value)),
-            Key::Optional(inner) => Ty::Optional(Box::new(self.from_key(inner))),
+            Key::Optional(inner) => match self.from_key(inner) {
+                // One kind of nothing (audit CHECKER-10).
+                Ty::Optional(inner) => Ty::Optional(inner),
+                inner => Ty::Optional(Box::new(inner)),
+            },
             Key::Class(id) => self.classes.get(id).map_or(Ty::Dynamic, |class| Ty::Instance(class.clone())),
             Key::Copy(id, keys) => {
                 let types: Vec<Ty> = keys.iter().map(|key| self.from_key(key)).collect();
@@ -5686,7 +5706,12 @@ impl Checker {
                         span,
                     );
                 }
-                Ty::Optional(Box::new(inner))
+                // `T or none` where T may be none already is T: there is
+                // one kind of nothing (audit CHECKER-10).
+                match inner {
+                    Ty::Optional(_) => inner,
+                    inner => Ty::Optional(Box::new(inner)),
+                }
             }
             // Each parameter of a function type is a parameter: it looks
             // unless it says `take`.
@@ -6240,6 +6265,20 @@ impl Checker {
                     continue;
                 }
                 self.packed_class(decl, info, env, *span, &mut Vec::new());
+            }
+        }
+        for (decl, _, span) in &enums {
+            // Two fields of one name in a case (audit CHECKER-4).
+            for case in &decl.variants {
+                let mut seen = HashSet::new();
+                for field in &case.fields {
+                    if !seen.insert(field.name.as_str()) {
+                        self.error(
+                            format!("the case `{}` has two fields called `{}`. Give one of them another name", case.name, field.name),
+                            field.at.span().unwrap_or(*span),
+                        );
+                    }
+                }
             }
         }
         for (decl, info, span) in enums {
@@ -7334,6 +7373,7 @@ impl Checker {
                 false
             }
             StmtKind::Class(decl) => {
+                self.members_once(decl, statement.span);
                 if let Some(Variable { ty: Ty::Class(class), .. }) = env.get_here(&decl.name) {
                     self.class_body(decl, &class, env);
                 }
@@ -8576,10 +8616,15 @@ impl Checker {
                 let ExprKind::Name(name) = &left.kind else {
                     return (Vec::new(), Vec::new());
                 };
-                let Some(Variable { ty: Ty::Optional(inner), .. }) = env.get(name) else {
-                    return (Vec::new(), Vec::new());
+                // From the declared type: a test made inside another, after
+                // a call that may have set the variable, narrows it again
+                // (audit CHECKER-17).
+                let inner = match env.get(name) {
+                    Some(Variable { ty: Ty::Optional(inner), .. }) => *inner,
+                    Some(Variable { declared: Some(Ty::Optional(inner)), .. }) => *inner,
+                    _ => return (Vec::new(), Vec::new()),
                 };
-                let present = vec![(name.clone(), *inner)];
+                let present = vec![(name.clone(), inner)];
                 let absent = vec![(name.clone(), Ty::None)];
                 if *op == BinaryOp::Is {
                     (absent, present)
@@ -8604,6 +8649,31 @@ impl Checker {
                 (Vec::new(), when_false)
             }
             _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// Two members of one name in a class or an interface: two fields,
+    /// two functions, or a field and a function. Engines took different
+    /// ones, and C builds did not compile (audit CHECKER-4, CHECKER-5).
+    fn members_once(&mut self, decl: &ast::Class, span: Span) {
+        let what = if decl.interface { "interface" } else { "class" };
+        let mut seen: HashMap<&str, &str> = HashMap::new();
+        for field in &decl.fields {
+            if seen.insert(&field.name, "a field").is_some() {
+                self.error(
+                    format!("the {what} `{}` has two fields called `{}`. Give one of them another name", decl.name, field.name),
+                    field.at.span().unwrap_or(span),
+                );
+            }
+        }
+        for method in &decl.methods {
+            if let Some(first) = seen.insert(&method.name, "a function") {
+                let both = if first == "a function" { "two functions".to_string() } else { format!("{first} and a function") };
+                self.error(
+                    format!("the {what} `{}` has {both} called `{}`. Give one of them another name", decl.name, method.name),
+                    method.span,
+                );
+            }
         }
     }
 
@@ -9131,7 +9201,9 @@ impl Checker {
             let against = if named.is_some() { &subject_type } else { &remaining };
             let mistakes = self.errors.len();
             let guard = guards.get(index).copied().flatten();
+            self.named_here.clear();
             let covers = self.pattern(pattern, against, look, &mut looks, &scope, span);
+            self.named_here.clear();
             // Whether a test after the pattern is true is known only when
             // the program runs: the case covers nothing (122).
             let covers = if guard.is_some() { Covers::Some } else { covers };
@@ -9592,6 +9664,13 @@ impl Checker {
                     return Covers::Some;
                 }
                 self.task_declares(name, subject, place);
+                // One name twice in one pattern: the engines took
+                // different ones (audit CHECKER-3).
+                if scope.get_here(name).is_some_and(|variable| variable.case.is_none() && !self.consts.contains(&variable.id) && self.named_here.contains(name)) {
+                    self.error(format!("this pattern gives the name `{name}` twice. Give the second another name, or write `_` for it"), place);
+                    return Covers::Everything;
+                }
+                self.named_here.insert(name.clone());
                 if look {
                     *looks = true;
                     scope.declare(name, lent(subject), false);
@@ -11073,6 +11152,43 @@ impl Checker {
     /// call, after the arguments: each function it calls is a call made on
     /// this line, while what the arguments look at is still looked at
     /// (audit memory-12). Noted as if written there.
+    /// What the defaults a call leaves out raise, through the functions
+    /// they call, is raised by the call (audit CHECKER-2).
+    fn default_raises(&mut self, callee: &Ty, args: &[ast::Arg], env: &Env, span: Span) {
+        let (function, first) = match without_owner(callee) {
+            Ty::Function(function) => (function, 0),
+            Ty::BoundMethod(function) => (function, 1),
+            _ => return,
+        };
+        let plain = args.iter().filter(|arg| arg.name.is_none()).count();
+        let mut block: Vec<ast::Stmt> = Vec::new();
+        for (index, param) in function.decl.params.iter().enumerate().skip(first) {
+            let given = index < first + plain || args.iter().any(|arg| arg.name.as_deref() == Some(param.name.as_str()));
+            if let (false, Some(default)) = (given, &param.default) {
+                block.push(ast::Stmt { span, kind: ast::StmtKind::Expr((**default).clone()) });
+            }
+        }
+        if block.is_empty() {
+            return;
+        }
+        let mut called = Vec::new();
+        ast::visit(&mut block, &mut |node| {
+            if let ast::Node::Expr(Expr { kind: ExprKind::Call { callee, .. }, .. }) = node {
+                if let ExprKind::Name(name) = &callee.kind {
+                    called.push(name.clone());
+                }
+            }
+        });
+        for name in called {
+            let found = function.env.get(&name).or_else(|| env.get(&name));
+            if let Some(Ty::Function(called)) = found.map(|variable| without_owner(&variable.ty)) {
+                for kind in &called.decl.raises {
+                    self.can_raise(kind, span);
+                }
+            }
+        }
+    }
+
     fn note_default_calls(&mut self, callee: &Ty, args: &[ast::Arg], env: &Env, span: Span) {
         let (function, first) = match without_owner(callee) {
             Ty::Function(function) if !function.decl.task => (function, 0),
@@ -11957,6 +12073,19 @@ impl Checker {
             // that type.
             let joined = self.join_all(&types).unwrap_or(Ty::Invalid);
             // (Each was held to it already, so any stands for all.)
+            // `if a { Uart(1) } else { none }` where `Port or none` is
+            // wanted: the join is `any or none`, and each value was held to
+            // the place, so the choice is what the place wants (audit
+            // CHECKER-13).
+            // The same for functions where a function type or none is
+            // wanted.
+            if let (Ty::Optional(inner), Ty::Optional(want)) = (joined.clone().looked_at(), wanted.clone().looked_at()) {
+                let functions = matches!(inner.clone().looked_at(), Ty::Function(_) | Ty::BoundMethod(_) | Ty::Builtin(_) | Ty::BuiltinMethod(..))
+                    && matches!(want.looked_at(), Ty::Callable(_));
+                if (inner.looked_at().is_loose() || functions) && !wanted.is_loose() {
+                    return wanted;
+                }
+            }
             return match joined.clone().looked_at().is_loose() && !wanted.is_loose() {
                 true => types[0].clone(),
                 false => joined,
@@ -13217,6 +13346,10 @@ impl Checker {
         // read, for its effect (115).
         let named = !decl.name.is_empty();
         self.typing += named as usize;
+        // What a default raises is raised at each call that leaves it out,
+        // never by whoever asked for the signature first (audit
+        // CHECKER-2): the calls add it (`note_default_calls`).
+        self.raised.push(Vec::new());
         for (param, slot) in decl.params.iter().zip(&params) {
             if let Some(default) = &param.default {
                 // A resource made by a default would be made at each call
@@ -13261,6 +13394,7 @@ impl Checker {
             };
             self.declare(&scope, &param.name, ty, false, param.at.span().unwrap_or(span));
         }
+        self.raised.pop();
         // With one owner, a named function may change what a parameter
         // owns, and each call answers for it (114).
         if self.one_owner && !decl.name.is_empty() {
@@ -14017,11 +14151,13 @@ impl Checker {
                     };
                     self.expecting(left, &beside);
                     (self.look(left, env), right_type)
-                } else if *op == BinaryOp::Add && matches!(left.kind, ExprKind::List(_)) && !matches!(right.kind, ExprKind::List(_)) {
+                } else if matches!(op, BinaryOp::Add | BinaryOp::Eq | BinaryOp::NotEq) && matches!(left.kind, ExprKind::List(_)) && !matches!(right.kind, ExprKind::List(_)) {
                     // `[0x55] + body` of a list[u8]: the list written out is
-                    // told the other side's items (audit REALISTIC-2).
+                    // told the other side's items (audit REALISTIC-2), and
+                    // so is `["a"] == names` of a list[str or none]
+                    // (CHECKER-11).
                     let right_type = self.look(right, env);
-                    if matches!(right_type.clone().looked_at(), Ty::List(_)) && numbers_fit(left, &right_type.clone().looked_at()) {
+                    if matches!(right_type.clone().looked_at(), Ty::List(_)) && list_told(left, &right_type.clone().looked_at()) {
                         self.expecting(left, &right_type.clone().looked_at());
                     }
                     (self.look(left, env), right_type)
@@ -14031,11 +14167,12 @@ impl Checker {
                     if compares && matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && bare_generic_case(right, env) {
                         self.expecting(right, &left_type.clone().looked_at());
                     }
-                    // `frame + [0x03]`, `frame += [0x03]`: as above.
-                    if *op == BinaryOp::Add
+                    // `frame + [0x03]`, `frame += [0x03]`, `names == ["a"]`:
+                    // as above.
+                    if matches!(op, BinaryOp::Add | BinaryOp::Eq | BinaryOp::NotEq)
                         && matches!(right.kind, ExprKind::List(_))
                         && matches!(left_type.clone().looked_at(), Ty::List(_))
-                        && numbers_fit(right, &left_type.clone().looked_at())
+                        && list_told(right, &left_type.clone().looked_at())
                     {
                         self.expecting(right, &left_type.clone().looked_at());
                     }
@@ -14064,7 +14201,16 @@ impl Checker {
                 // so `is none` looks at the type it was declared with.
                 let left = match (op, &tested.kind) {
                     (BinaryOp::Is | BinaryOp::IsNot, ExprKind::Name(name)) => {
-                        env.get(name).and_then(|variable| variable.declared).unwrap_or(left)
+                        // The compilers read the whole value for the test,
+                        // not the value inside it (audit CHECKER-17).
+                        if let Some(declared) = env.get(name).and_then(|variable| variable.declared) {
+                            if matches!(declared, Ty::Optional(_)) {
+                                self.types.narrowed.remove(&(&**tested as *const Expr as usize));
+                            }
+                            declared
+                        } else {
+                            left
+                        }
                     }
                     _ => left,
                 };
@@ -14597,6 +14743,7 @@ impl Checker {
                 if misplaced {
                     return Ty::Invalid;
                 }
+                self.default_raises(&callee, args, env, span);
                 if let Some((looked, walked)) = lent_looks {
                     self.note_lent_call(callee_expr, &callee, args, &arguments, looked, walked, env, span);
                     self.note_default_calls(&callee, args, env, span);
@@ -18289,7 +18436,11 @@ impl Checker {
     ) -> Ty {
         // A value of a generic enum is one of its cases.
         if let Template::Enum(decl) = &generic.template {
-            let case = decl.variants.iter().find(|case| !case.fields.is_empty()).unwrap_or(&decl.variants[0]);
+            // An enum with no cases yet, as while it is being typed
+            // (audit PARSER-6).
+            let Some(case) = decl.variants.iter().find(|case| !case.fields.is_empty()).or(decl.variants.first()) else {
+                return self.error(format!("`{}` is an enum with no cases yet, so it has no value to make", generic.name), span);
+            };
             return self.error(
                 format!(
                     "`{}` is an enum, and a value of it is one of its cases, as in `{}`",
@@ -18890,7 +19041,11 @@ impl Checker {
                 }
                 Ty::dict(key, value)
             }
-            Ty::Optional(inner) => Ty::Optional(Box::new(self.filled(inner, found, span)?)),
+            Ty::Optional(inner) => match self.filled(inner, found, span)? {
+                // One kind of nothing (audit CHECKER-10).
+                Ty::Optional(inner) => Ty::Optional(inner),
+                inner => Ty::Optional(Box::new(inner)),
+            },
             Ty::Owned(inner) => Ty::Owned(Box::new(self.filled(inner, found, span)?)),
             Ty::Borrowed(inner) => Ty::Borrowed(Box::new(self.filled(inner, found, span)?)),
             Ty::Callable(callable) => {
@@ -27719,6 +27874,49 @@ show(jobs[0])
 
     /// A class named like an error that comes with Zeno would catch that
     /// error too, so it is refused (audit CHECKER-6).
+    #[test]
+    fn what_a_default_raises_is_raised_by_the_call_that_leaves_it_out() {
+        // Audit CHECKER-2: it was charged to whoever asked for the
+        // signature first.
+        let strict = |source: &str| check(source, true);
+        assert!(strict("class Bad { m: int }\nfunction r() -> int raises Bad { return 1 }\nfunction g() -> int { return f(3) }\nfunction f(a: int = r()) -> int { return a }\nprint(g())\n").is_empty());
+        assert_eq!(
+            strict("class Bad { m: int }\nfunction r() -> int raises Bad { raise Bad(1) }\nfunction f(a: int = r()) -> int { return a }\nfunction g() -> int { return f() }\nprint(g())\n"),
+            vec!["`g` can raise Bad here but does not say so. Add `raises Bad` to it, or catch the error"]
+        );
+        // PARSER-6: an enum with no cases yet is called.
+        assert_eq!(errors("enum E[T] { }\nlet d = E(1)\n"), vec!["`E` is an enum with no cases yet, so it has no value to make"]);
+    }
+
+    #[test]
+    fn a_long_chain_of_untyped_functions_is_worked_out() {
+        // Audit CHECKER-19: seven were lost when eight passes were all.
+        assert!(errors("function f0(x) { return f1(x) }\nfunction f1(x) { return f2(x) }\nfunction f2(x) { return f3(x) }\nfunction f3(x) { return f4(x) }\nfunction f4(x) { return f5(x) }\nfunction f5(x) { return f6(x) }\nfunction f6(x) { return f7(x) }\nfunction f7(x) { return f8(x) }\nfunction f8(x) { return f9(x) }\nfunction f9(x) { return f10(x) }\nfunction f10(x) { return f11(x) }\nfunction f11(x) { return f12(x) }\nfunction f12(x) { return x + 1 }\nprint(f0(3))\n").is_empty());
+        // A real mistake at the end of the chain is still found.
+        let wrong = "function f0(x) { return f1(x) }\nfunction f1(x) { return f2(x) }\nfunction f2(x) { return f3(x) }\nfunction f3(x) { return f4(x) }\nfunction f4(x) { return f5(x) }\nfunction f5(x) { return f6(x) }\nfunction f6(x) { return f7(x) }\nfunction f7(x) { return f8(x) }\nfunction f8(x) { return f9(x) }\nfunction f9(x) { return f10(x) }\nfunction f10(x) { return f11(x) }\nfunction f11(x) { return f12(x) }\nfunction f12(x) { return x + 1 }\nprint(f0(\"abc\") * 2)\n";
+        assert!(!errors(wrong).is_empty());
+    }
+
+    #[test]
+    fn one_name_is_given_once_in_a_pattern_and_a_class() {
+        // Audit CHECKER-3: the engines took different values of `a`.
+        assert_eq!(
+            errors("enum Move {\n    Step(x: int, y: int)\n}\nmatch Step(1, 2) {\n    case Step(a, a) {\n        print(a)\n    }\n}\n"),
+            vec!["this pattern gives the name `a` twice. Give the second another name, or write `_` for it"]
+        );
+        // A case written twice is still a case.
+        assert!(errors("enum Move {\n    Pair(a: Move, b: Move)\n    Off\n}\nmatch Pair(Off, Off) {\n    case Pair(Off, Off) { print(1) }\n    case _ {}\n}\n").is_empty());
+        // CHECKER-4 and CHECKER-5: two members of one name.
+        assert_eq!(
+            errors("class A {\n    v: int\n    v: int\n    m: function() -> int\n\n    function m(self) -> int {\n        return 1\n    }\n}\nenum E {\n    C(x: int, x: int)\n}\n"),
+            vec![
+                "the class `A` has two fields called `v`. Give one of them another name",
+                "the class `A` has a field and a function called `m`. Give one of them another name",
+                "the case `C` has two fields called `x`. Give one of them another name",
+            ]
+        );
+    }
+
     #[test]
     fn a_class_cannot_take_the_name_of_an_error_of_zeno() {
         assert_eq!(

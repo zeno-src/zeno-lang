@@ -32,7 +32,7 @@ Wrote hello.html. Open it in a browser
 | `dart` | `hello.dart` | `dart run hello.dart` (Dart 3 or later) |
 | `kotlin` | `hello.kt` | `kotlinc hello.kt -include-runtime -d hello.jar && java -jar hello.jar` |
 | `go` | `hello.go` | `go run hello.go` |
-| `java` | `hello.java` | `java hello.java` (JDK 11 or later) |
+| `java` | `hello.java` | `java hello.java` (JDK 16 or later) |
 | `cs` | `hello.cs` | `dotnet run hello.cs` (.NET 10 or later) |
 | `cpp` | `hello.cpp` | `g++ -std=c++17 -O2 hello.cpp -o hello && ./hello` |
 | `rust` | `hello.rs` | `rustc -O --edition 2021 hello.rs -o hello && ./hello` |

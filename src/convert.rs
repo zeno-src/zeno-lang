@@ -73,11 +73,19 @@ pub enum Note {
     JavaFixed,
     /// Java: the last line written in parts gets a line end.
     JavaLastLine,
+    /// JavaScript: a division by a number that may be 0 stops the program
+    /// where JavaScript gives Infinity or NaN (audit convert-js-java-18).
+    JsDivide,
+    /// Java: the same for a division of doubles.
+    JavaDivide,
+    /// JavaScript: a `%` whose answer may be a negative zero, which
+    /// `console.log` shows as -0 (audit convert-js-java-17).
+    JsNegativeZero,
 }
 
 impl Note {
     /// Every note, in the order of the enum.
-    pub const ALL: [Note; 20] = [
+    pub const ALL: [Note; 23] = [
         Note::Shown,
         Note::Exponent,
         Note::ErrorWords,
@@ -98,6 +106,9 @@ impl Note {
         Note::JavaLetters,
         Note::JavaFixed,
         Note::JavaLastLine,
+        Note::JsDivide,
+        Note::JavaDivide,
+        Note::JsNegativeZero,
     ];
 
     /// What the `# convert:` comment says, one line of it an item.
@@ -163,6 +174,18 @@ impl Note {
                 "convert: `upper` and `lower` change a to z only. JavaScript changes every letter".to_string(),
                 "that has a capital.".to_string(),
             ],
+            Note::JsDivide => vec![
+                "convert: a division by zero stops the program with a ZeroDivisionError, where".to_string(),
+                "JavaScript gives Infinity or NaN and goes on.".to_string(),
+            ],
+            Note::JsNegativeZero => vec![
+                "convert: a whole number has no negative zero, so `-3 % 3` is shown as 0 here".to_string(),
+                "where `console.log` shows -0.".to_string(),
+            ],
+            Note::JavaDivide => vec![
+                "convert: a division of doubles by zero stops the program with a".to_string(),
+                "ZeroDivisionError, where Java gives Infinity or NaN and goes on.".to_string(),
+            ],
             Note::JsFixed => vec![
                 "convert: a number exactly halfway between two is rounded to the even one here,".to_string(),
                 "where `toFixed` rounds it up: (0.125).toFixed(2) is 0.13 there and 0.12 here.".to_string(),
@@ -218,6 +241,9 @@ impl Note {
             Note::JavaLetters => "the tests and changes of letters know a to z only",
             Note::JavaFixed => "a number halfway is rounded to the even one",
             Note::JavaLastLine => "the last line written in parts is ended",
+            Note::JsDivide => "a division by zero stops the program",
+            Note::JavaDivide => "a division of doubles by zero stops the program",
+            Note::JsNegativeZero => "a `%` whose answer is a negative zero is shown as 0",
         }
     }
 }
@@ -379,6 +405,56 @@ pub fn long_text(code: &str) -> Option<String> {
     Some(out)
 }
 
+/// The Zeno a converter wrote, with `raises` added to each function that
+/// `zeno build` says can raise a kind it does not say: a converted program
+/// that throws ran with `zeno run` and was refused by `zeno build` (audit
+/// convert-js-java-23, convert-py-c-9). A function is found from the line
+/// the checker names, by its first line above it.
+pub fn with_raises(zeno: &str) -> String {
+    let mut lines: Vec<String> = zeno.lines().map(str::to_string).collect();
+    for _ in 0..32 {
+        let text = format!("{}\n", lines.join("\n"));
+        let loaded = crate::modules::load("converted.zeno", text, &|_| None);
+        let Ok(program) = loaded.program else { break };
+        let rules = crate::checker::Rules { strict: true, ..Default::default() };
+        let (_, errors, _) = crate::checker::checked(program, rules);
+        let mut changed = false;
+        for error in &errors {
+            let Some((name, kind)) = says_raises(&error.message) else { continue };
+            let at = error.span.line.saturating_sub(1).min(lines.len().saturating_sub(1));
+            let head = format!("function {name}(");
+            let Some(first) = (0..=at).rev().find(|k| lines[*k].trim_start().starts_with(&head)) else { continue };
+            let line = &lines[first];
+            let Some(open) = line.rfind(" {") else { continue };
+            let (sig, rest) = line.split_at(open);
+            let sig = match sig.find(" raises ") {
+                Some(_) if sig.split(" raises ").nth(1).is_some_and(|said| said.split(", ").any(|one| one == kind)) => continue,
+                Some(_) => format!("{sig}, {kind}"),
+                None => format!("{sig} raises {kind}"),
+            };
+            lines[first] = format!("{sig}{rest}");
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut out = lines.join("\n");
+    if zeno.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// The function and the kind in "`f` can raise ValueError here but does
+/// not say so".
+fn says_raises(message: &str) -> Option<(&str, &str)> {
+    let rest = message.strip_prefix('`')?;
+    let (name, rest) = rest.split_once("` can raise ")?;
+    let (kind, _) = rest.split_once(" here but does not say so")?;
+    Some((name, kind))
+}
+
 /// The margin of each text over several lines, put in: one step further
 /// in than the line where the text opens.
 pub fn margins(joined: &str) -> String {
@@ -456,7 +532,9 @@ pub fn command(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
+        // A byte order mark at the start is not part of the program: a
+        // kept block with it would not start (audit convert-py-c-32).
+        Ok(source) => source.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(source),
         Err(error) => {
             eprintln!("zeno: cannot read `{file}`: {error}");
             return ExitCode::FAILURE;

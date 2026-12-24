@@ -21,7 +21,7 @@ impl Json {
     /// Read one JSON value. `None` if the text is not JSON.
     pub fn parse(text: &str) -> Option<Json> {
         let chars: Vec<char> = text.chars().collect();
-        let mut reader = Reader { chars: &chars, at: 0 };
+        let mut reader = Reader { chars: &chars, at: 0, depth: 0 };
         let value = reader.value()?;
         reader.spaces();
         (reader.at == chars.len()).then_some(value)
@@ -141,7 +141,15 @@ pub fn write_text(text: &str, out: &mut String) {
 struct Reader<'a> {
     chars: &'a [char],
     at: usize,
+    /// How many lists and objects the reader is inside: past `DEEPEST`
+    /// the text is refused, so that text nested a million deep cannot
+    /// run the reader out of stack (audit STDLIB-8).
+    depth: usize,
 }
+
+/// The most lists and objects inside one another that `json.parse`
+/// reads. JSON from a program is never near it.
+pub const DEEPEST: usize = 10_000;
 
 impl Reader<'_> {
     fn spaces(&mut self) {
@@ -166,12 +174,15 @@ impl Reader<'_> {
             't' => self.word("true").then_some(Json::Bool(true)),
             'f' => self.word("false").then_some(Json::Bool(false)),
             '"' => self.text().map(Json::Text),
+            '[' | '{' if self.depth >= DEEPEST => None,
             '[' => {
                 self.at += 1;
+                self.depth += 1;
                 let mut items = Vec::new();
                 loop {
                     self.spaces();
                     if self.word("]") {
+                        self.depth -= 1;
                         return Some(Json::List(items));
                     }
                     if !items.is_empty() && !self.word(",") {
@@ -182,10 +193,12 @@ impl Reader<'_> {
             }
             '{' => {
                 self.at += 1;
+                self.depth += 1;
                 let mut members = Vec::new();
                 loop {
                     self.spaces();
                     if self.word("}") {
+                        self.depth -= 1;
                         return Some(Json::Object(members));
                     }
                     if !members.is_empty() && !self.word(",") {
@@ -201,12 +214,41 @@ impl Reader<'_> {
                 }
             }
             _ => {
+                // A number by the grammar of RFC 8259: `-`, then 0 or digits
+                // that do not start with 0, then a fraction and an exponent
+                // that each have a digit. `007`, `+1`, `1.` and `.5` are not
+                // JSON (audit STDLIB-7).
                 let from = self.at;
-                while matches!(self.chars.get(self.at), Some(c) if c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E')) {
+                self.word("-");
+                match self.chars.get(self.at) {
+                    Some('0') => self.at += 1,
+                    Some('1'..='9') => self.digits(),
+                    _ => return None,
+                }
+                if self.word(".") {
+                    if !self.chars.get(self.at).is_some_and(char::is_ascii_digit) {
+                        return None;
+                    }
+                    self.digits();
+                }
+                if matches!(self.chars.get(self.at), Some('e' | 'E')) {
                     self.at += 1;
+                    if matches!(self.chars.get(self.at), Some('+' | '-')) {
+                        self.at += 1;
+                    }
+                    if !self.chars.get(self.at).is_some_and(char::is_ascii_digit) {
+                        return None;
+                    }
+                    self.digits();
                 }
                 self.chars[from..self.at].iter().collect::<String>().parse().ok().map(Json::Number)
             }
+        }
+    }
+
+    fn digits(&mut self) {
+        while self.chars.get(self.at).is_some_and(char::is_ascii_digit) {
+            self.at += 1;
         }
     }
 
@@ -244,9 +286,14 @@ impl Reader<'_> {
                             }
                             text.push(char::from_u32(code)?);
                         }
-                        other => text.push(other), // `\"`, `\\`, `\/`
+                        // Only the escapes JSON has: `\q` or `\x41` is not
+                        // JSON (audit STDLIB-7).
+                        '"' | '\\' | '/' => text.push(escaped),
+                        _ => return None,
                     }
                 }
+                // A character below U+0020 is written escaped in JSON.
+                c if (c as u32) < 0x20 => return None,
                 c => text.push(c),
             }
         }

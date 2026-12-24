@@ -148,6 +148,18 @@ local function is_finite(x) return x == x and x ~= INF and x ~= -INF end
 -- The whole number at or below a float, as a float.
 local function floor(x) return x // 1 end
 local function ceil(x) return -((-x) // 1) end
+-- `x % y` for floats, with the sign of `y`. Past 2**49 the quotient has
+-- no fraction left, so there, and for an endless `y`, the exact
+-- math.fmod is used (audit ENGINES-9). A field of Z, as the main chunk
+-- has room for no more locals.
+function Z.float_rem(x, y)
+  if y == INF or y == -INF or math.abs(x / y) >= 562949953421312.0 then
+    local r = math.fmod(x, y)
+    if r ~= 0 and (r < 0) ~= (y < 0) then r = r + y end
+    return r
+  end
+  return x - y * floor(x / y)
+end
 
 local function type_name(v)
   local kind = type(v)
@@ -570,7 +582,7 @@ local function f32_op(op, a, b, line)
   elseif op == "*" then r = x * y
   elseif op == "/" then r = x / y
   elseif op == "//" then r = floor(x / y)
-  elseif op == "%" then r = x - y * floor(x / y)
+  elseif op == "%" then r = Z.float_rem(x, y)
   else r = Z.pow(x, y, line) end
   return f32(fround(r))
 end
@@ -631,6 +643,9 @@ local function u64_op(op, a, b, line)
     if r >> n ~= a.v then raise_("OverflowError", U64_TOO_BIG, line) end
     return u64(r)
   end
+  -- A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+  -- (audit targets-compiled-8).
+  if op == "<<" or op == ">>" then fatal("`" .. op .. "` works on the bits of whole numbers, and these are " .. type_name(a) .. " and " .. type_name(b), line) end
   local x, y = unsigned(a), unsigned(b)
   if x == nil or y == nil then
     fatal("`" .. op .. "` between " .. type_name(a) .. " and " .. type_name(b) .. " would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", line)
@@ -762,6 +777,13 @@ function Z.div(a, b, line)
   return x / y
 end
 
+-- A float of a whole number; a float as it is, so that -0.0 keeps its
+-- sign, which `a + 0.0` loses (audit targets-script-4, PARSER-10).
+local function fl(v)
+  if mtype(v) == "integer" then return v + 0.0 end
+  return v
+end
+
 function Z.floordiv(a, b, line)
   if is(a, U64) or is(b, U64) then return u64_op("//", a, b, line) end
   if is(a, F32) or is(b, F32) then return f32_op("//", a, b, line) end
@@ -776,7 +798,7 @@ function Z.floordiv(a, b, line)
   end
   if not ka or not kb then mismatch("//", a, b, line) end
   if b == 0 then by_zero(line) end
-  return floor((a + 0.0) / (b + 0.0))
+  return floor(fl(a) / fl(b))
 end
 
 function Z.mod(a, b, line)
@@ -790,8 +812,8 @@ function Z.mod(a, b, line)
   end
   if not ka or not kb then mismatch("%", a, b, line) end
   if b == 0 then by_zero(line) end
-  local x, y = a + 0.0, b + 0.0
-  return x - y * floor(x / y)
+  local x, y = fl(a), fl(b)
+  return Z.float_rem(x, y)
 end
 
 function Z.pow(a, b, line)
@@ -800,8 +822,6 @@ function Z.pow(a, b, line)
   local ka, kb = mtype(a), mtype(b)
   if ka == "integer" and kb == "integer" then
     if b < 0 then raise_("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line) end
-    -- As Rust's `checked_pow` with a u32 power.
-    if b > 4294967295 then overflow(line) end
     if a == 0 then return b == 0 and 1 or 0 end
     if a == 1 then return 1 end
     if a == -1 then return b % 2 == 0 and 1 or -1 end
@@ -814,7 +834,7 @@ function Z.pow(a, b, line)
     return r
   end
   if not ka or not kb then mismatch("**", a, b, line) end
-  local x, y = a + 0.0, b + 0.0
+  local x, y = fl(a), fl(b)
   if x == 1.0 or (x == -1.0 and (y == INF or y == -INF)) then return 1.0 end
   return x ^ y
 end
@@ -899,7 +919,7 @@ local function order(op, a, b, line)
   if ka == "integer" and kb == "integer" then return a < b and -1 or (a > b and 1 or 0) end
   local x, y
   if ka and kb then
-    x, y = a + 0.0, b + 0.0
+    x, y = fl(a), fl(b)
   elseif type(a) == "string" and type(b) == "string" then
     return a < b and -1 or (a > b and 1 or 0)
   elseif is(a, Quantity) and is(b, Quantity) then
@@ -1741,7 +1761,9 @@ function LIST.put(xs, args, line)
   local at = whole("put", args[1], line)
   local ys = {}
   for i = 1, #args[2] do ys[i] = args[2][i] end
-  if at < 0 or at + #ys > #xs then raise_("IndexError", "put " .. at .. " to " .. (at + #ys) .. " is out of range for a list of length " .. #xs, line) end
+  -- `at > #xs - #ys`: `at + #ys` goes round near the largest int (audit
+  -- targets-script-7).
+  if at < 0 or at > #xs - #ys then raise_("IndexError", "put " .. at .. " to " .. ((at > math.maxinteger - #ys) and math.maxinteger or at + #ys) .. " is out of range for a list of length " .. #xs, line) end
   for i = 1, #ys do xs[at + i] = ys[i] end
   return NONE
 end
@@ -1968,18 +1990,20 @@ local function json_hex(s, at)
   if not digits:match("^%x%x%x%x$") then error(NOT_JSON, 0) end
   return tonumber(digits, 16), at + 4
 end
-local JSON_ESCAPES = {n = "\n", t = "\t", r = "\r", b = "\b", f = "\f"}
+local JSON_ESCAPES = {n = "\n", t = "\t", r = "\r", b = "\b", f = "\f", ['"'] = '"', ["\\"] = "\\", ["/"] = "/"}
 local function json_text(s, at)
   if s:sub(at, at) ~= '"' then error(NOT_JSON, 0) end
   at = at + 1
   local out = {}
   while true do
-    -- All that is plain, in one piece.
-    local stop = s:find('["\\]', at)
+    -- All that is plain, in one piece. A raw control character stops it
+    -- too, and is not JSON (audit STDLIB-7).
+    local stop = s:find('["\\\0-\31]', at)
     if not stop then error(NOT_JSON, 0) end
     out[#out + 1] = s:sub(at, stop - 1)
     at = stop + 1
     if s:sub(stop, stop) == '"' then return concat(out), at end
+    if s:sub(stop, stop) ~= "\\" then error(NOT_JSON, 0) end
     if at > #s then error(NOT_JSON, 0) end
     local e = s:sub(at, at)
     at = at + 1
@@ -1995,7 +2019,10 @@ local function json_text(s, at)
       if code >= 0xd800 and code <= 0xdfff then error(NOT_JSON, 0) end
       out[#out + 1] = utf8.char(code)
     else
-      out[#out + 1] = JSON_ESCAPES[e] or e
+      -- Only the escapes JSON has (audit STDLIB-7).
+      local plain = JSON_ESCAPES[e]
+      if not plain then error(NOT_JSON, 0) end
+      out[#out + 1] = plain
     end
   end
 end
@@ -2060,6 +2087,14 @@ function json_value(s, at)
     end
   end
   local digits = s:match("^[0-9+%-.eE]*", at)
+  -- Only a number by the grammar of RFC 8259: `-`, then 0 or digits that
+  -- do not start with 0, then a fraction and an exponent that each have
+  -- a digit (audit STDLIB-7).
+  local whole = digits:match("^%-?0") or digits:match("^%-?[1-9]%d*")
+  if not whole then error(NOT_JSON, 0) end
+  local rest = digits:sub(#whole + 1):gsub("^%.%d+", "", 1)
+  rest = rest:gsub("^[eE][+-]?%d+", "", 1)
+  if rest ~= "" then error(NOT_JSON, 0) end
   local x = parse_float(digits)
   if x == nil then error(NOT_JSON, 0) end
   at = at + #digits
@@ -2483,9 +2518,23 @@ function Z.b_math_sqrt(args, line)
   if x < 0 then raise_("ValueError", "cannot take the square root of " .. show_float(x), line) end
   return math.sqrt(x)
 end
-function Z.b_math_floor(args, line) return to_int(floor(one_number("floor", args, line))) end
-function Z.b_math_ceil(args, line) return to_int(ceil(one_number("ceil", args, line))) end
+-- An int given to `floor`, `ceil` or `round` comes back as it is: through
+-- a float one past 2**53 would change (audit STDLIB-2). A field of Z, as
+-- the main chunk has room for no more locals.
+function Z.whole_already(name, args, line)
+  arity(name, args, 1, 1, line)
+  return mtype(args[1]) == "integer"
+end
+function Z.b_math_floor(args, line)
+  if Z.whole_already("floor", args, line) then return args[1] end
+  return to_int(floor(one_number("floor", args, line)))
+end
+function Z.b_math_ceil(args, line)
+  if Z.whole_already("ceil", args, line) then return args[1] end
+  return to_int(ceil(one_number("ceil", args, line)))
+end
 function Z.b_math_round(args, line)
+  if Z.whole_already("round", args, line) then return args[1] end
   -- A half goes away from zero. Worked out from the float itself:
   -- adding 0.5 first would round 0.49999999999999994 up.
   local x = one_number("round", args, line)
@@ -2960,7 +3009,7 @@ function Z.b_json__fit(args, line)
     if w == "float" or w == "f32" then
       if not kind then wrong(what, shape, v) end
       local x = v + 0.0
-      if not is_finite(x) or (w == "f32" and math.abs(x) > 3.4028234663852886e38) then wrong(what, shape, v) end
+      if not is_finite(x) or (w == "f32" and math.abs(x) >= 3.4028235677973366e38) then wrong(what, shape, v) end
       if x == 0.0 then x = 0.0 end
       if w == "float" then return x end
       return f32(fround(x))

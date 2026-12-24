@@ -32807,8 +32807,9 @@ is built as Java, and `javac` there refused
 `u64`'s `*` and `**` since 0.25 and which came with Java 18; that
 machine's Java is older. The runtime now works out the same high bits
 from `Math.multiplyHigh` of Java 9, adding back what the signed product
-leaves out, so what Zeno writes for Java compiles on Java 11 and 17
-too. `tools/targets/edge-u64-multiply.zeno` multiplies `u64`s near the
+leaves out, so what Zeno writes for Java compiles on Java 17
+too. (It does not compile on Java 11 to 15, which lack records and
+patterns in `instanceof`; 158 says why the page now says JDK 16.) `tools/targets/edge-u64-multiply.zeno` multiplies `u64`s near the
 top and past it, with and without the high bits set, and raises the
 power past it; every target prints what `zeno run` prints.
 

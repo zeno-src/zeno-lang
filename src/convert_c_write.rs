@@ -847,7 +847,7 @@ pub fn convert(source: &str, file: &str) -> Converted {
             }
         }
         let report = Report { pieces: units.len(), noted, kept, whole: None, warnings, language: "C" };
-        return Converted { zeno: main_renamed(&zeno), report };
+        return Converted { zeno: crate::convert::with_raises(&main_renamed(&zeno)), report };
     }
 }
 
@@ -1373,7 +1373,7 @@ mod tests {
         let source = "#include <stdint.h>\n#include <stddef.h>\nuint64_t mix(uint64_t h, size_t n) {\n    h ^= h << 13;\n    h *= 31;\n    return h + n;\n}\n";
         let done = convert(source, "mix.c");
         assert!(done.report.kept.is_empty(), "{}", done.zeno);
-        assert!(done.zeno.contains("function mix(h_given: u64, n: int) -> u64 {"), "{}", done.zeno);
+        assert!(done.zeno.contains("function mix(h_given: u64, n: int) -> u64 raises OverflowError {"), "{}", done.zeno);
         assert!(done.zeno.contains("h ^= u64.wrap(h << 13)"), "{}", done.zeno);
         assert!(done.zeno.contains("h = u64.wrap(h * 31)"), "{}", done.zeno);
         assert!(done.zeno.contains("return u64.wrap(h + u64(n))"), "{}", done.zeno);

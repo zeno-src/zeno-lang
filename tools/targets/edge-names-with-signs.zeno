@@ -1,0 +1,7 @@
+# A name with a joining sign, in Tamil and Hindi (audit PARSER-8).
+let தமிழ் = 1
+let हिन्दी = 2
+function கூட்டு(அ: int, ஆ: int) -> int {
+    return அ + ஆ
+}
+print(கூட்டு(தமிழ், हिन्दी))

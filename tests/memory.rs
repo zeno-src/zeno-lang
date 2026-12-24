@@ -239,3 +239,24 @@ fn the_stack_has_a_room_of_its_own_on_a_board_that_takes_it() {
         "zeno: the program's variables, its pool and its stack of 8192 bytes are more than the RAM of this board: a smaller `--pool` or `--stack`"
     );
 }
+
+/// With one owner, a chain of a million objects is let go link by link
+/// in a loop. Freed by a call inside the call, it ran out of stack
+/// (audit memory-15).
+#[test]
+fn a_chain_of_a_million_links_is_freed_without_running_out_of_stack() {
+    let dir = folder(
+        "chain",
+        "class Link {\n    value: int\n    name: str\n    next: Link or none\n}\n\nfunction chain(count: int) -> Link or none {\n    var head: Link or none = none\n    for i in range(count) {\n        head = Link(i, \"n\", head)\n    }\n    return head\n}\n\nlet first = chain(1000000)\nprint(first is none)\n",
+    );
+    for (words, name) in [(&["build", "--owned", "-o", "owned", "main.zeno"][..], "owned"), (&["build", "--owned", "--llvm", "-o", "ir", "main.zeno"], "ir")] {
+        let (ok, said) = zeno(&dir, words);
+        if no_compiler(&said) {
+            eprintln!("no C compiler here: the builds are left out");
+            return;
+        }
+        assert!(ok, "{said}");
+        let (printed, _) = ran(Command::new(dir.join(program(name))).current_dir(&dir)).expect("the program runs");
+        assert_eq!(printed, "false\n", "{name}");
+    }
+}

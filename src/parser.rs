@@ -44,7 +44,7 @@ fn declared_place(name: String, ty: Option<Type>) -> Place {
 
 /// Turn the tokens of a whole file into a syntax tree.
 pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
-    let mut parser = Parser { tokens, pos: 0, depth: 0, private: Vec::new(), in_test: false, tests: Vec::new(), written_in_full: HashSet::new() };
+    let mut parser = Parser { tokens, pos: 0, depth: 0, nesting: 0, private: Vec::new(), in_test: false, tests: Vec::new(), written_in_full: HashSet::new() };
     let mut statements = Vec::new();
 
     parser.skip_newlines();
@@ -92,6 +92,11 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
     Ok(Program { strict, statements, private: parser.private, modules: Vec::new(), memory, written_in_full: parser.written_in_full, rewritten: false })
 }
 
+/// The most terms in a row, or brackets in brackets, one expression may
+/// have (audit PARSER-5): far past what a person writes, and well inside
+/// what the parser, the checker and the engines go down on their stack.
+const LONGEST: usize = 10_000;
+
 struct Parser {
     /// Always ends with `Eof`.
     tokens: Vec<Token>,
@@ -100,6 +105,9 @@ struct Parser {
     /// How many `{ }` blocks of statements are open around here. At the
     /// top of the file it is 0.
     depth: usize,
+    /// How many expressions the one being read is inside: brackets in
+    /// brackets. Past `LONGEST` it is refused (audit PARSER-5).
+    nesting: usize,
     /// The names declared with `private` at the top of the file.
     private: Vec<String>,
     /// Where a pattern names a case or a constant with its enum or its
@@ -1561,6 +1569,28 @@ impl Parser {
     //   literals, names, ( ), [ ]
 
     fn expression(&mut self) -> Result<Expr, Error> {
+        self.nesting += 1;
+        let read = if self.nesting > LONGEST {
+            self.error(format!("this is more than {LONGEST} brackets deep. Give the inner part a name with `let` first"))
+        } else {
+            self.expression_here()
+        };
+        self.nesting -= 1;
+        read
+    }
+
+    /// One more term of a run like `a + b + c`: past `LONGEST` the run is
+    /// refused, since every part of Zeno would go down it by calls inside
+    /// one another (audit PARSER-5).
+    fn one_more(&self, terms: &mut usize) -> Result<(), Error> {
+        *terms += 1;
+        if *terms > LONGEST {
+            return self.error(format!("this has more than {LONGEST} terms in a row. Split it in parts with `let` names"));
+        }
+        Ok(())
+    }
+
+    fn expression_here(&mut self) -> Result<Expr, Error> {
         let (choice, ends) = match self.peek() {
             TokenKind::If => (self.choice()?, CHOICE_ENDS),
             TokenKind::Match => (self.value_match()?, MATCH_ENDS),
@@ -1698,7 +1728,9 @@ impl Parser {
 
     fn or(&mut self) -> Result<Expr, Error> {
         let mut left = self.and()?;
+        let mut terms = 0;
         while self.eat(TokenKind::Or) {
+            self.one_more(&mut terms)?;
             let right = self.and()?;
             left = Self::binary(left, BinaryOp::Or, right);
         }
@@ -1707,7 +1739,9 @@ impl Parser {
 
     fn and(&mut self) -> Result<Expr, Error> {
         let mut left = self.not()?;
+        let mut terms = 0;
         while self.eat(TokenKind::And) {
+            self.one_more(&mut terms)?;
             let right = self.not()?;
             left = Self::binary(left, BinaryOp::And, right);
         }
@@ -1795,7 +1829,9 @@ impl Parser {
             return self.sum();
         }
         let mut left = self.bits_at(level + 1)?;
+        let mut terms = 0;
         loop {
+            self.one_more(&mut terms)?;
             let op = match (level, self.peek()) {
                 (0, TokenKind::Pipe) => BinaryOp::BitOr,
                 (1, TokenKind::Caret) => BinaryOp::BitXor,
@@ -1812,7 +1848,9 @@ impl Parser {
 
     fn sum(&mut self) -> Result<Expr, Error> {
         let mut left = self.product()?;
+        let mut terms = 0;
         loop {
+            self.one_more(&mut terms)?;
             let op = match self.peek() {
                 TokenKind::Plus => BinaryOp::Add,
                 TokenKind::Minus => BinaryOp::Sub,
@@ -1826,7 +1864,9 @@ impl Parser {
 
     fn product(&mut self) -> Result<Expr, Error> {
         let mut left = self.negation()?;
+        let mut terms = 0;
         loop {
+            self.one_more(&mut terms)?;
             let op = match self.peek() {
                 TokenKind::Star => BinaryOp::Mul,
                 TokenKind::Slash => BinaryOp::Div,
@@ -2218,7 +2258,7 @@ fn embedded_expression(source: &str, span: Span, start: usize) -> Result<Expr, E
             token.span,
         ));
     }
-    let mut parser = Parser { tokens, pos: 0, depth: 0, private: Vec::new(), in_test: false, tests: Vec::new(), written_in_full: HashSet::new() };
+    let mut parser = Parser { tokens, pos: 0, depth: 0, nesting: 0, private: Vec::new(), in_test: false, tests: Vec::new(), written_in_full: HashSet::new() };
     let value = parser.expression().map_err(in_string)?;
     parser.skip_newlines();
     if !parser.check(TokenKind::Eof) {
@@ -2277,6 +2317,20 @@ mod tests {
 
     fn error(source: &str) -> String {
         parse_source(source).unwrap_err().message
+    }
+
+    #[test]
+    fn a_run_too_long_or_too_deep_is_refused_with_a_message() {
+        crate::interpreter::on_big_stack(too_long_or_too_deep);
+    }
+
+    fn too_long_or_too_deep() {
+        let long = format!("let x = {}\n", vec!["1"; 10_002].join("+"));
+        assert!(error(&long).contains("more than 10000 terms in a row"));
+        let deep = format!("let x = {}1{}\n", "(".repeat(10_002), ")".repeat(10_002));
+        assert!(error(&deep).contains("more than 10000 brackets deep"));
+        let fine = format!("let x = {}\n", vec!["1"; 5_000].join("+"));
+        assert!(parse_source(&fine).is_ok());
     }
 
     /// `as u2` is read after the type of any field, and taken only on

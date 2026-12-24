@@ -240,6 +240,9 @@ static class Z
             if (shifted >> n != u) throw raiseError("OverflowError", U64_TOO_BIG, line);
             return shifted;
         }
+        // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+        // (audit targets-compiled-8).
+        if (op == "<<" || op == ">>") throw fatal("`" + op + "` works on the bits of whole numbers, and these are " + typeName(a) + " and " + typeName(b), line);
         ulong? ux = unsigned(a), uy = unsigned(b);
         if (ux == null || uy == null)
         {
@@ -1109,6 +1112,14 @@ static class Z
         double fx = number(a), fy = number(b);
         if (fy == 0) throw byZero(line);
         double fq = fx / fy;
+        // Past 2**49 the quotient has no fraction left, so there, and for an
+        // endless right side, C#'s exact `%` is used (audit ENGINES-9).
+        if (double.IsInfinity(fy) || System.Math.Abs(fq) >= 562949953421312.0)
+        {
+            double r = fx % fy;
+            if (r != 0 && (r < 0) != (fy < 0)) r += fy;
+            return r;
+        }
         if (double.IsNaN(fq) || double.IsInfinity(fq)) return fx - fy * fq;
         return fx - fy * System.Math.Floor(fq);
     }
@@ -1120,7 +1131,6 @@ static class Z
         if (a is long x && b is long n)
         {
             if (n < 0) throw raiseError("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line);
-            if (n > 4294967295L) throw overflow(line);
             if (x == 0 || x == 1) return n == 0 ? 1L : x;
             if (x == -1) return n % 2 == 0 ? 1L : -1L;
             if (n >= 64) throw overflow(line);
@@ -2020,7 +2030,7 @@ static class Z
                         var ys = new System.Collections.Generic.List<object>(((ZList)args[1]).items);
                         if (at < 0 || at > l.items.Count || ys.Count > l.items.Count - at)
                         {
-                            throw raiseError("IndexError", "put " + at + " to " + (at + ys.Count) + " is out of range for a list of length " + l.items.Count, line);
+                            throw raiseError("IndexError", "put " + at + " to " + (at > long.MaxValue - ys.Count ? long.MaxValue : at + ys.Count) + " is out of range for a list of length " + l.items.Count, line);
                         }
                         for (int i = 0; i < ys.Count; i++) l.items[(int)at + i] = ys[i];
                         return null;
@@ -2271,7 +2281,13 @@ static class Z
                 if (at >= cs.Length) throw new NotJson();
                 int c = cs[at++];
                 if (c == '"') return b.ToString();
-                if (c != '\\') { b.Append(char.ConvertFromUtf32(c)); continue; }
+                if (c != '\\')
+                {
+                    // A raw control character is not JSON (audit STDLIB-7).
+                    if (c < 0x20) throw new NotJson();
+                    b.Append(char.ConvertFromUtf32(c));
+                    continue;
+                }
                 if (at >= cs.Length) throw new NotJson();
                 int e = cs[at++];
                 switch (e)
@@ -2294,7 +2310,9 @@ static class Z
                             b.Append(char.ConvertFromUtf32(code));
                             break;
                         }
-                    default: b.Append(char.ConvertFromUtf32(e)); break;
+                    case '"': case '\\': case '/': b.Append((char)e); break;
+                    // Only the escapes JSON has (audit STDLIB-7).
+                    default: throw new NotJson();
                 }
             }
         }
@@ -2345,6 +2363,8 @@ static class Z
             while (at < cs.Length && "0123456789+-.eE".IndexOf((char)cs[at]) >= 0 && cs[at] < 128) at++;
             var chars = new System.Text.StringBuilder();
             for (int i = start; i < at; i++) chars.Append((char)cs[i]);
+            // Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+            if (!System.Text.RegularExpressions.Regex.IsMatch(chars.ToString(), @"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$")) throw new NotJson();
             double? x = parseFloat(chars.ToString());
             if (x == null) throw new NotJson();
             double f = x.Value;
@@ -2741,13 +2761,23 @@ static class Z
         return System.Math.Sqrt(x);
     }
 
-    public static object b_math_floor(object[] args, int line) => wholeOf(System.Math.Floor(oneNumber("floor", args, line)));
+    // An int given to `floor`, `ceil` or `round` comes back as it is: through
+    // a double one past 2**53 would change (audit STDLIB-2).
+    static bool wholeAlready(string name, object[] args, int line)
+    {
+        arity(name, args, 1, 1, line);
+        return args[0] is long;
+    }
 
-    public static object b_math_ceil(object[] args, int line) => wholeOf(System.Math.Ceiling(oneNumber("ceil", args, line)));
+    public static object b_math_floor(object[] args, int line) =>
+        wholeAlready("floor", args, line) ? args[0] : wholeOf(System.Math.Floor(oneNumber("floor", args, line)));
+
+    public static object b_math_ceil(object[] args, int line) =>
+        wholeAlready("ceil", args, line) ? args[0] : wholeOf(System.Math.Ceiling(oneNumber("ceil", args, line)));
 
     // A half goes away from zero, as Rust's `round` does.
     public static object b_math_round(object[] args, int line) =>
-        toInt(System.Math.Round(oneNumber("round", args, line), System.MidpointRounding.AwayFromZero));
+        wholeAlready("round", args, line) ? args[0] : toInt(System.Math.Round(oneNumber("round", args, line), System.MidpointRounding.AwayFromZero));
 
     public static object b_math_sin(object[] args, int line) => System.Math.Sin(angle("sin", args, line));
 
@@ -3295,7 +3325,7 @@ static class Z
                         if (v is long whole) x = whole;
                         else if (v is double d) x = d;
                         else throw wrong(what, s, v);
-                        if (double.IsInfinity(x) || (s.w == "f32" && System.Math.Abs(x) > 3.4028234663852886e38)) throw wrong(what, s, v);
+                        if (double.IsInfinity(x) || (s.w == "f32" && System.Math.Abs(x) >= 3.4028235677973366e38)) throw wrong(what, s, v);
                         if (x == 0.0) x = 0.0;
                         if (s.w == "float") return x;
                         return (float)x;

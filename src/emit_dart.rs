@@ -46,6 +46,11 @@ pub fn emit(program: &Program, source: &str) -> String {
     out
 }
 
+thread_local! {
+    /// How many flags of `lower::else_ifs` the file has.
+    static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Printer<'a> {
     program: &'a Program,
     out: String,
@@ -129,6 +134,45 @@ impl<'a> Printer<'a> {
                     format!("Z.ignore({text});")
                 };
                 self.line(&line);
+            }
+            Stmt::If { condition, then, otherwise } if lower::else_ifs(otherwise.as_ref()) >= lower::LONGEST_CHAIN => {
+                // Each case in turn, behind a flag set when one is taken
+                // (`lower::else_ifs`).
+                let done = format!("z_taken{}", TAKEN.with(|n| {
+                    n.set(n.get() + 1);
+                    n.get()
+                }));
+                let line = format!("var {done} = false;");
+                self.line(&line);
+                let mut test = self.cond(condition);
+                let mut then = then;
+                let mut otherwise = otherwise.as_ref();
+                loop {
+                    let line = format!("if ({test}) {{");
+                    self.line(&line);
+                    self.depth += 1;
+                    let line = format!("{done} = true;");
+                    self.line(&line);
+                    self.depth -= 1;
+                    self.nested(then);
+                    self.line("}");
+                    match otherwise {
+                        Some(block) => {
+                            if let ([Stmt::If { condition, then: next_then, otherwise: next }], true) = (&block.stmts[..], block.decls.is_empty()) {
+                                test = format!("!{done} && ({})", self.cond(condition));
+                                then = next_then;
+                                otherwise = next.as_ref();
+                            } else {
+                                let line = format!("if (!{done}) {{");
+                                self.line(&line);
+                                self.nested(block);
+                                self.line("}");
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
             }
             Stmt::If { condition, then, otherwise } => {
                 let line = format!("if ({}) {{", self.cond(condition));

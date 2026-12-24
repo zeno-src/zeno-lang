@@ -1975,6 +1975,14 @@ static double zeno_mod_float(double a, double b, int line, int col) {
 #ifndef ZENO_MINIMAL
     if (b == 0.0) zeno_by_zero(line, col);
 #endif /* ZENO_MINIMAL */
+    /* Past 2**49 the quotient has no fraction left and the plain way
+     * goes wrong, so there, and for an endless b, fmod is exact
+     * (audit ENGINES-9). */
+    if (isinf(b) || fabs(a / b) >= 562949953421312.0) {
+        double r = fmod(a, b);
+        if (r != 0.0 && (r < 0.0) != (b < 0.0)) r += b;
+        return r;
+    }
     return a - b * floor(a / b);
 }
 
@@ -7406,6 +7414,8 @@ static size_t zeno_json_text(const char *t, size_t at, char *out, size_t *length
             return at;
         }
         if (c != '\\') {
+            /* A raw control character is not JSON (audit STDLIB-7). */
+            if ((unsigned char)c < 0x20) return 0;
             if (out != NULL) out[n] = c;
             n++;
             continue;
@@ -7432,11 +7442,16 @@ static size_t zeno_json_text(const char *t, size_t at, char *out, size_t *length
             }
             if (code >= 0xD800 && code < 0xE000) return 0;
             break;
-        default:
-            /* `\"`, `\\`, `\/`, and any other: the byte itself. */
+        case '"':
+        case '\\':
+        case '/':
+            /* `\"`, `\\` and `\/`: the byte itself. */
             if (out != NULL) out[n] = e;
             n++;
             continue;
+        default:
+            /* Only the escapes JSON has (audit STDLIB-7). */
+            return 0;
         }
         char bytes[4];
         int count = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
@@ -7459,6 +7474,32 @@ static size_t zeno_json_number_end(const char *t, size_t at) {
         char c = t[at];
         if (!((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E')) return at;
     }
+}
+
+/* Whether the bytes from `at` to `end` are a number by the grammar of RFC
+ * 8259: `-`, then 0 or digits that do not start with 0, then a fraction
+ * and an exponent that each have a digit (audit STDLIB-7). */
+static bool zeno_json_grammar(const char *t, size_t at, size_t end) {
+    if (at < end && t[at] == '-') at++;
+    if (at < end && t[at] == '0') {
+        at++;
+    } else if (at < end && t[at] >= '1' && t[at] <= '9') {
+        while (at < end && t[at] >= '0' && t[at] <= '9') at++;
+    } else {
+        return false;
+    }
+    if (at < end && t[at] == '.') {
+        at++;
+        if (!(at < end && t[at] >= '0' && t[at] <= '9')) return false;
+        while (at < end && t[at] >= '0' && t[at] <= '9') at++;
+    }
+    if (at < end && (t[at] == 'e' || t[at] == 'E')) {
+        at++;
+        if (at < end && (t[at] == '+' || t[at] == '-')) at++;
+        if (!(at < end && t[at] >= '0' && t[at] <= '9')) return false;
+        while (at < end && t[at] >= '0' && t[at] <= '9') at++;
+    }
+    return at == end;
 }
 
 /* The number written from `at` to `end`, as the reader reads it. */
@@ -7525,7 +7566,8 @@ static bool zeno_json_value(const char *t, size_t *at, int *depth, bool *deep) {
     default: {
         size_t end = zeno_json_number_end(t, *at);
         double x;
-        bool good = zeno_json_number(t, *at, end, &x);
+        /* Only a number by the grammar of RFC 8259 (audit STDLIB-7). */
+        bool good = zeno_json_grammar(t, *at, end) && zeno_json_number(t, *at, end, &x);
         *at = end;
         return good;
     }
@@ -7678,7 +7720,7 @@ static zeno_error *zeno_json_real_wrong(const char *t, int64_t at, const char *w
     /* An infinity is no number of JSON's, and past the largest f32 is not
        an f32. -0.0 is 0.0, as json.parse(text) reads it. */
     double x = *result;
-    if (x - x != 0.0 || (word[1] == 'n' && (x > 3.4028234663852886e38 || x < -3.4028234663852886e38))) {
+    if (x - x != 0.0 || (word[1] == 'n' && (x >= 3.4028235677973366e38 || x <= -3.4028235677973366e38))) {
         return zeno_json_wrong(t, at, what, word);
     }
     if (x == 0.0) *result = 0.0;

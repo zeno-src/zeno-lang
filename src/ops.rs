@@ -242,6 +242,18 @@ pub fn fast_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
     }
 }
 
+/// `a % b` for floats, with the sign of `b`. The plain `a - b * floor(a / b)`
+/// keeps results like `7.0 % 0.1` == 0.0, but past 2**49 the quotient
+/// has no fraction left and the answer is wrong, so there, and for an
+/// endless `b`, the exact `fmod` is used (audit ENGINES-9).
+pub fn float_rem(a: f64, b: f64) -> f64 {
+    if b.is_infinite() || (a / b).abs() >= 562949953421312.0 {
+        let r = a % b;
+        return if r != 0.0 && (r < 0.0) != (b < 0.0) { r + b } else { r };
+    }
+    a - b * (a / b).floor()
+}
+
 /// Every operator, the long way: what `binary` is, with the errors.
 pub fn binary_rest(op: BinaryOp, left: Value, right: Value, span: Span) -> Result {
     use BinaryOp::*;
@@ -384,7 +396,7 @@ pub fn binary_rest(op: BinaryOp, left: Value, right: Value, span: Span) -> Resul
             }
             _ => match floats {
                 Some((_, b)) if b == 0.0 => by_zero(),
-                Some((a, b)) => Ok(Float(a - b * (a / b).floor())),
+                Some((a, b)) => Ok(Float(float_rem(a, b))),
                 None => mismatch(),
             },
         },
@@ -396,6 +408,11 @@ pub fn binary_rest(op: BinaryOp, left: Value, right: Value, span: Span) -> Resul
                 "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`",
                 span,
             ),
+            // 1, 0 and -1 to any power fit, however large the power
+            // (audit PARSER-3).
+            (Int(1), Int(_)) => Ok(Int(1)),
+            (Int(0), Int(b)) => Ok(Int(if *b == 0 { 1 } else { 0 })),
+            (Int(-1), Int(b)) => Ok(Int(if b % 2 == 0 { 1 } else { -1 })),
             (Int(a), Int(b)) => u32::try_from(*b)
                 .ok()
                 .and_then(|b| a.checked_pow(b))
@@ -602,7 +619,7 @@ fn f32_binary(op: BinaryOp, left: &Value, right: &Value, span: Span) -> Option<R
         Div | FloorDiv | Mod if b == 0.0 => by_zero(),
         Div => Ok(Value::F32(a / b)),
         FloorDiv => Ok(Value::F32((wide_a / wide_b).floor() as f32)),
-        Mod => Ok(Value::F32((wide_a - wide_b * (wide_a / wide_b).floor()) as f32)),
+        Mod => Ok(Value::F32(float_rem(wide_a, wide_b) as f32)),
         Pow => Ok(Value::F32(wide_a.powf(wide_b) as f32)),
         Eq => Ok(Value::Bool(a == b)),
         NotEq => Ok(Value::Bool(a != b)),

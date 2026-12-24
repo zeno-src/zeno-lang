@@ -76,6 +76,11 @@ pub fn settled(ty: &Ty) -> Ty {
 /// has too, with another meaning.
 const SAME_NAMED: &[&str] = &["replace", "split", "slice", "join", "sort", "reverse", "pop", "find", "filter", "map", "reduce", "keys", "values", "insert", "remove", "clear", "count", "lines", "lower", "upper", "strip"];
 
+/// Whether the code is a number written out that is not 0.
+fn nonzero_literal(code: &str) -> bool {
+    code.trim_start_matches('-').parse::<f64>().is_ok_and(|n| n != 0.0)
+}
+
 fn has_unknown(ty: &Ty) -> bool {
     match ty {
         Ty::Unknown => true,
@@ -255,6 +260,9 @@ pub struct ClassInfo {
     /// For each parameter of the constructor, the field it is put in.
     pub ctor: Vec<String>,
     pub methods: HashMap<String, Rc<Func>>,
+    /// The methods in the order they are written: two on one line come
+    /// out in that order every time (audit regress-4).
+    pub order: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -1262,11 +1270,17 @@ impl<'a> W<'a> {
                     return keep(line, format!("`/` of {} and {}", described(&a.ty), described(&b.ty)));
                 }
                 if a.ty == Ty::Int && b.ty == Ty::Int {
+                    if !nonzero_literal(&b.code) {
+                        self.note(Note::JsDivide, line);
+                    }
                     return Ok(val(format!("{} / {}", a.at(MUL), b.at(MUL + 1)), Ty::Float, MUL));
                 }
                 let (x, y, _, _) = self.numbers(a.clone(), b.clone(), line)?;
                 let a_text = if x == a.code { a.at(MUL) } else { wrap(&x, MUL) };
                 let b_text = if y == b.code { b.at(MUL + 1) } else { wrap(&y, MUL + 1) };
+                if !nonzero_literal(&b.code) {
+                    self.note(Note::JsDivide, line);
+                }
                 Ok(val(format!("{a_text} / {b_text}"), Ty::Float, MUL))
             }
             "%" => {
@@ -1287,6 +1301,9 @@ impl<'a> W<'a> {
                     return Ok(v);
                 }
                 let name = self.helper(Helper::Remainder);
+                if !a.nonneg {
+                    self.note(Note::JsNegativeZero, line);
+                }
                 Ok(val(format!("{name}({}, {})", a.code, b.code), Ty::Int, ATOM))
             }
             "**" => {
@@ -1872,7 +1889,10 @@ impl<'a> W<'a> {
                 Ok(val(format!("{on_code}.split({})", codes[0]), Ty::List(Box::new(Ty::Str)), ATOM))
             }
             ("replaceAll", [Ty::Str, Ty::Str]) if values[0].literal && values[0].code != "\"\"" => text(format!("{on_code}.replace({}, {})", codes[0], codes[1])),
-            ("replace", [Ty::Str, Ty::Str]) if !matches!(args[1].kind, E::Str(ref s) if s.contains('$')) => {
+            // Only a replacement written out with no `$`: one held in a
+            // variable may hold `$$` or `$&`, which JavaScript reads
+            // (audit convert-js-java-19).
+            ("replace", [Ty::Str, Ty::Str]) if matches!(args[1].kind, E::Str(ref s) if !s.contains('$')) => {
                 let name = self.helper(Helper::ReplaceFirst);
                 text(format!("{name}({}, {}, {})", on.code, codes[0], codes[1]))
             }

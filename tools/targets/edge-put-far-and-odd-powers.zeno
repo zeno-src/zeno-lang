@@ -1,0 +1,21 @@
+# `put` at a place near the largest int, and powers at the ends of the
+# floats (audit targets-script-2, -3, -4, -5, -7).
+let xs = [4, 5, 6]
+var at = int.max
+try {
+    xs.put(at, [1, 2])
+    print("no error", xs)
+} except IndexError as e {
+    print(e.message)
+}
+let inf = float.max * 10.0
+let nan = inf - inf
+var x = -2.0
+print(x ** nan)
+var big = -1e300
+print(big ** 7.5)
+var zero = -0.0
+print(zero ** 3.0, zero ** -1.0)
+let ticks: u64 = 9007199254740993
+let one: u64 = 1
+print(one / ticks)

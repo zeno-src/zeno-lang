@@ -823,6 +823,9 @@ V u64Op(const string& op, const V& a, const V& b, int line) {
         if (((x << n) >> n) != x) raiseError("OverflowError", tooBigU64, line);
         return U64V(x << n);
     }
+    // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+    // (audit targets-compiled-8).
+    if (op == "<<" || op == ">>") fatal("`" + op + "` works on the bits of whole numbers, and these are " + typeName(a) + " and " + typeName(b), line);
     uint64_t x, y;
     if (!unsignedOf(a, x) || !unsignedOf(b, y)) {
         fatal("`" + op + "` between " + typeName(a) + " and " + typeName(b) + " would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", line);
@@ -1041,6 +1044,13 @@ V mod(const V& a, const V& b, int line) {
     double fx = number(a), fy = number(b);
     if (fy == 0) byZero(line);
     double fq = fx / fy;
+    // Past 2**49 the quotient has no fraction left, so there, and for an
+    // endless right side, fmod is exact (audit ENGINES-9).
+    if (std::isinf(fy) || std::fabs(fq) >= 562949953421312.0) {
+        double r = std::fmod(fx, fy);
+        if (r != 0 && (r < 0) != (fy < 0)) r += fy;
+        return F(r);
+    }
     if (std::isnan(fq) || std::isinf(fq)) return F(fx - fy * fq);
     return F(fx - fy * std::floor(fq));
 }
@@ -1051,7 +1061,6 @@ V pow(const V& a, const V& b, int line) {
     if (a.t == V::INT && b.t == V::INT) {
         int64_t x = a.i, n = b.i;
         if (n < 0) raiseError("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line);
-        if (n > 4294967295LL) overflow(line);
         if (x == 0 || x == 1) return I(n == 0 ? 1 : x);
         if (x == -1) return I(n % 2 == 0 ? 1 : -1);
         if (n >= 64) overflow(line);
@@ -2022,7 +2031,7 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
             int64_t at = wholeArg(name, args[0], line);
             Args ys = as<List>(args[1]).items;
             if (at < 0 || at > (int64_t)l.items.size() || (int64_t)ys.size() > (int64_t)l.items.size() - at) {
-                raiseError("IndexError", "put " + num(at) + " to " + num(at + (int64_t)ys.size()) + " is out of range for a list of length " + num(l.items.size()), line);
+                raiseError("IndexError", "put " + num(at) + " to " + num(at > INT64_MAX - (int64_t)ys.size() ? INT64_MAX : at + (int64_t)ys.size()) + " is out of range for a list of length " + num(l.items.size()), line);
             }
             for (size_t i = 0; i < ys.size(); i++) l.items[(size_t)at + i] = ys[i];
             return V();
@@ -2267,7 +2276,12 @@ struct Json {
             if (at >= cs.size()) throw NotJson();
             int c = cs[at++];
             if (c == '"') return b;
-            if (c != '\\') { b += fromCode(c); continue; }
+            if (c != '\\') {
+                // A raw control character is not JSON (audit STDLIB-7).
+                if (c < 0x20) throw NotJson();
+                b += fromCode(c);
+                continue;
+            }
             if (at >= cs.size()) throw NotJson();
             int e = cs[at++];
             switch (e) {
@@ -2287,9 +2301,37 @@ struct Json {
                 b += fromCode(code);
                 break;
             }
-            default: b += fromCode(e); break;
+            case '"': case '\\': case '/': b += (char)e; break;
+            // Only the escapes JSON has (audit STDLIB-7).
+            default: throw NotJson();
             }
         }
+    }
+
+    // Whether w is a number by the grammar of RFC 8259: `-`, then 0 or
+    // digits that do not start with 0, then a fraction and an exponent
+    // that each have a digit (audit STDLIB-7).
+    static bool isNumber(const string& w) {
+        size_t i = 0;
+        auto digits = [&]() {
+            size_t from = i;
+            while (i < w.size() && w[i] >= '0' && w[i] <= '9') i++;
+            return i > from;
+        };
+        if (i < w.size() && w[i] == '-') i++;
+        if (i < w.size() && w[i] == '0') i++;
+        else if (i < w.size() && w[i] >= '1' && w[i] <= '9') digits();
+        else return false;
+        if (i < w.size() && w[i] == '.') {
+            i++;
+            if (!digits()) return false;
+        }
+        if (i < w.size() && (w[i] == 'e' || w[i] == 'E')) {
+            i++;
+            if (i < w.size() && (w[i] == '+' || w[i] == '-')) i++;
+            if (!digits()) return false;
+        }
+        return i == w.size();
     }
 
     V value() {
@@ -2339,6 +2381,8 @@ struct Json {
         while (at < cs.size() && cs[at] < 128 && strchr("0123456789+-.eE", cs[at]) && cs[at] != 0) at++;
         string chars;
         for (size_t i = start; i < at; i++) chars += (char)cs[i];
+        // Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+        if (!isNumber(chars)) throw NotJson();
         double f;
         if (!parseFloat(chars, f)) throw NotJson();
         if (!std::isinf(f) && !std::isnan(f) && f == std::floor(f) && std::fabs(f) < 9.0e15) return I((int64_t)f);
@@ -2878,12 +2922,28 @@ V b_math_sqrt(const Args& args, int line) {
     return F(std::sqrt(x));
 }
 
-V b_math_floor(const Args& args, int line) { return wholeOf(std::floor(oneNumber("floor", args, line))); }
+// An int given to `floor`, `ceil` or `round` comes back as it is: through
+// a double one past 2**53 would change (audit STDLIB-2).
+bool wholeAlready(const string& name, const Args& args, int line) {
+    arity(name, args, 1, 1, line);
+    return args[0].t == V::INT;
+}
 
-V b_math_ceil(const Args& args, int line) { return wholeOf(std::ceil(oneNumber("ceil", args, line))); }
+V b_math_floor(const Args& args, int line) {
+    if (wholeAlready("floor", args, line)) return args[0];
+    return wholeOf(std::floor(oneNumber("floor", args, line)));
+}
+
+V b_math_ceil(const Args& args, int line) {
+    if (wholeAlready("ceil", args, line)) return args[0];
+    return wholeOf(std::ceil(oneNumber("ceil", args, line)));
+}
 
 // A half goes away from zero, as Rust's `round` does.
-V b_math_round(const Args& args, int line) { return I(toInt(std::round(oneNumber("round", args, line)))); }
+V b_math_round(const Args& args, int line) {
+    if (wholeAlready("round", args, line)) return args[0];
+    return I(toInt(std::round(oneNumber("round", args, line))));
+}
 
 V b_math_sin(const Args& args, int line) { return F(std::sin(angle("sin", args, line))); }
 
@@ -3393,7 +3453,7 @@ struct JsonFit {
             if (v.t == V::INT) x = (double)v.i;
             else if (v.t == V::FLOAT) x = v.f;
             else wrong(what, s, v);
-            if (std::isinf(x) || (s.w == "f32" && std::fabs(x) > 3.4028234663852886e38)) wrong(what, s, v);
+            if (std::isinf(x) || (s.w == "f32" && std::fabs(x) >= 3.4028235677973366e38)) wrong(what, s, v);
             if (x == 0.0) x = 0.0;
             if (s.w == "float") return F(x);
             return F32V(x);

@@ -266,6 +266,8 @@ class ZJson {
       final c = cs[at++];
       if (c == 0x22) return b.toString();
       if (c != 0x5c) {
+        // A raw control character is not JSON (audit STDLIB-7).
+        if (c < 0x20) throw const ZNotJson();
         b.writeCharCode(c);
         continue;
       }
@@ -290,8 +292,11 @@ class ZJson {
         }
         if ((code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF) throw const ZNotJson();
         b.writeCharCode(code);
-      } else {
+      } else if (e == 0x22 || e == 0x5c || e == 0x2f) {
         b.writeCharCode(e);
+      } else {
+        // Only the escapes JSON has (audit STDLIB-7).
+        throw const ZNotJson();
       }
     }
   }
@@ -350,6 +355,10 @@ class ZJson {
     }
     final start = at;
     while (at < cs.length && "0123456789+-.eE".codeUnits.contains(cs[at])) at++;
+    // Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+    if (!RegExp(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$").hasMatch(String.fromCharCodes(cs, start, at))) {
+      throw const ZNotJson();
+    }
     final x = Z.parseFloat(String.fromCharCodes(cs, start, at));
     if (x == null) throw const ZNotJson();
     if (x.isFinite && x == x.floorToDouble() && x.abs() < 9.0e15) return x.toInt();
@@ -417,6 +426,9 @@ class Z {
       if (op == ">>") return ZU64(a.v >> n);
       return u64Checked(a.v << n, line);
     }
+    // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+    // (audit targets-compiled-8).
+    if (op == "<<" || op == ">>") fatal("`" + op + "` works on the bits of whole numbers, and these are " + typeName(a) + " and " + typeName(b), line);
     final x = unsigned(a), y = unsigned(b);
     if (x == null || y == null) {
       fatal("`" + op + "` between " + typeName(a) + " and " + typeName(b) + " would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", line);
@@ -1263,6 +1275,13 @@ class Z {
     final x = number(a), y = number(b);
     if (y == 0) byZero(line);
     final q = x / y;
+    // Past 2**49 the quotient has no fraction left, so there, and for an
+    // endless right side, the exact `remainder` is used (audit ENGINES-9).
+    if (y.isInfinite || q.abs() >= 562949953421312.0) {
+      var r = x.remainder(y);
+      if (r != 0 && ((r < 0) != (y < 0))) r += y;
+      return r;
+    }
     if (q.isNaN || q.isInfinite) return x - y * q;
     return x - y * q.floorToDouble();
   }
@@ -1272,7 +1291,6 @@ class Z {
     if (a is ZF32 || b is ZF32) return f32Op("**", a, b, line);
     if (a is int && b is int) {
       if (b < 0) raiseError("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line);
-      if (b > 4294967295) overflow(line);
       if (a == 0 || a == 1) return b == 0 ? 1 : a;
       if (a == -1) return b % 2 == 0 ? 1 : -1;
       if (b >= 64) overflow(line);
@@ -2114,7 +2132,7 @@ class Z {
           final at = wholeArg(name, args[0], line);
           final ys = List<Object?>.of(args[1] as List<Object?>);
           if (at < 0 || at > l.length || ys.length > l.length - at) {
-            raiseError("IndexError", "put " + at.toString() + " to " + (at + ys.length).toString() + " is out of range for a list of length " + l.length.toString(), line);
+            raiseError("IndexError", "put " + at.toString() + " to " + (at > 9223372036854775807 - ys.length ? 9223372036854775807 : at + ys.length).toString() + " is out of range for a list of length " + l.length.toString(), line);
           }
           l.setRange(at, at + ys.length, ys);
           return null;
@@ -2691,12 +2709,22 @@ class Z {
     return math.sqrt(x);
   }
 
-  static Object? b_math_floor(List<Object?> args, int line) => toInt(oneNumber("floor", args, line).floorToDouble());
+  // An int given to `floor`, `ceil` or `round` comes back as it is: through
+  // a double one past 2**53 would change (audit STDLIB-2).
+  static bool wholeAlready(String name, List<Object?> args, int line) {
+    arity(name, args, 1, 1, line);
+    return args[0] is int;
+  }
 
-  static Object? b_math_ceil(List<Object?> args, int line) => toInt(oneNumber("ceil", args, line).ceilToDouble());
+  static Object? b_math_floor(List<Object?> args, int line) =>
+      wholeAlready("floor", args, line) ? args[0] : toInt(oneNumber("floor", args, line).floorToDouble());
+
+  static Object? b_math_ceil(List<Object?> args, int line) =>
+      wholeAlready("ceil", args, line) ? args[0] : toInt(oneNumber("ceil", args, line).ceilToDouble());
 
   // A half goes away from zero, as Rust's `round` does.
   static Object? b_math_round(List<Object?> args, int line) {
+    if (wholeAlready("round", args, line)) return args[0];
     final x = oneNumber("round", args, line);
     if (x.isNaN) return 0;
     var r = x.abs().floorToDouble();
@@ -2770,7 +2798,7 @@ class Z {
   // beside it, in two pieces.
   static Object? b_math_log10(List<Object?> args, int line) {
     final x = aboveZero("log10", args, line);
-    if (x.isInfinite) return x;
+    if (x.isInfinite || x.isNaN) return x;
     final parts = split2(x);
     var m = parts[0], k = parts[1];
     // The part is kept from 0.707 to 1.414, as the C library keeps it.
@@ -3208,7 +3236,7 @@ class Z {
       } else {
         jsonWrong(what, shape, v, line);
       }
-      if (!x.isFinite || (w == "f32" && x.abs() > 3.4028234663852886e38)) jsonWrong(what, shape, v, line);
+      if (!x.isFinite || (w == "f32" && x.abs() >= 3.4028235677973366e38)) jsonWrong(what, shape, v, line);
       if (x == 0.0) x = 0.0;
       if (w == "float") return x;
       return ZF32(fround(x));

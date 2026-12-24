@@ -341,6 +341,11 @@ mod z {
             }
             return Ok(V::U64(x << n));
         }
+        // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+        // (audit targets-compiled-8).
+        if op == "<<" || op == ">>" {
+            return fatal(format!("`{op}` works on the bits of whole numbers, and these are {} and {}", type_name(a), type_name(b)), line);
+        }
         let (Some(x), Some(y)) = (unsigned(a), unsigned(b)) else {
             return fatal(format!("`{op}` between {} and {} would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", type_name(a), type_name(b)), line);
         };
@@ -1195,6 +1200,15 @@ mod z {
             return by_zero(line);
         }
         let fq = fx / fy;
+        // Past 2**49 the quotient has no fraction left, so there, and for
+        // an endless right side, Rust's exact `%` is used (audit ENGINES-9).
+        if fy.is_infinite() || fq.abs() >= 562949953421312.0 {
+            let mut r = fx % fy;
+            if r != 0.0 && (r < 0.0) != (fy < 0.0) {
+                r += fy;
+            }
+            return Ok(V::Float(r));
+        }
         if fq.is_nan() || fq.is_infinite() {
             return Ok(V::Float(fx - fy * fq));
         }
@@ -1212,9 +1226,6 @@ mod z {
             let (x, n) = (*x, *n);
             if n < 0 {
                 return raise_error("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line);
-            }
-            if n > 4294967295 {
-                return overflow(line);
             }
             if x == 0 || x == 1 {
                 return Ok(V::Int(if n == 0 { 1 } else { x }));
@@ -2565,6 +2576,10 @@ mod z {
                     return Some(b);
                 }
                 if c != '\\' {
+                    // A raw control character is not JSON (audit STDLIB-7).
+                    if (c as u32) < 0x20 {
+                        return None;
+                    }
                     b.push(c);
                     continue;
                 }
@@ -2587,9 +2602,48 @@ mod z {
                         }
                         b.push(char::from_u32(code)?);
                     }
-                    other => b.push(other),
+                    '"' | '\\' | '/' => b.push(e),
+                    // Only the escapes JSON has (audit STDLIB-7).
+                    _ => return None,
                 }
             }
+        }
+
+        /// Whether `w` is a number by the grammar of RFC 8259: `-`, then 0
+        /// or digits that do not start with 0, then a fraction and an
+        /// exponent that each have a digit (audit STDLIB-7).
+        fn is_number(w: &[char]) -> bool {
+            let mut at = usize::from(w.first() == Some(&'-'));
+            let digits = |at: &mut usize| {
+                let from = *at;
+                while w.get(*at).is_some_and(char::is_ascii_digit) {
+                    *at += 1;
+                }
+                *at > from
+            };
+            match w.get(at) {
+                Some('0') => at += 1,
+                Some('1'..='9') => {
+                    digits(&mut at);
+                }
+                _ => return false,
+            }
+            if w.get(at) == Some(&'.') {
+                at += 1;
+                if !digits(&mut at) {
+                    return false;
+                }
+            }
+            if matches!(w.get(at), Some('e' | 'E')) {
+                at += 1;
+                if matches!(w.get(at), Some('+' | '-')) {
+                    at += 1;
+                }
+                if !digits(&mut at) {
+                    return false;
+                }
+            }
+            at == w.len()
         }
 
         fn value(&mut self) -> Option<V> {
@@ -2653,6 +2707,10 @@ mod z {
             let start = self.at;
             while self.at < self.cs.len() && "0123456789+-.eE".contains(self.cs[self.at]) {
                 self.at += 1;
+            }
+            // Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+            if !Self::is_number(&self.cs[start..self.at]) {
+                return None;
             }
             let chars: String = self.cs[start..self.at].iter().collect();
             let f: f64 = chars.parse().ok()?;
@@ -2995,7 +3053,9 @@ mod z {
 
     fn ratio(name: &str, args: &[V], line: usize) -> Result<f64, Exc> {
         let x = one_number(name, args, line)?;
-        if !(-1.0..=1.0).contains(&x) {
+        // A NaN goes through, and gives NaN, as in the other engines
+        // (audit STDLIB-18).
+        if x < -1.0 || x > 1.0 {
             return raise_error("ValueError", format!("`{name}` needs a number from -1 to 1, and this is {}", float_text(x)), line);
         }
         Ok(x)
@@ -3024,15 +3084,34 @@ mod z {
         Ok(V::Float(x.sqrt()))
     }
 
+    /// An int given to `floor`, `ceil` or `round` comes back as it is:
+    /// through a float one past 2**53 would change (audit STDLIB-2).
+    fn whole_already(name: &str, args: &[V], line: usize) -> Result<Option<V>, Exc> {
+        arity(name, args, 1, 1, line)?;
+        Ok(match &args[0] {
+            V::Int(n) => Some(V::Int(*n)),
+            _ => None,
+        })
+    }
+
     pub fn b_math_floor(args: Vec<V>, line: usize) -> R {
+        if let Some(n) = whole_already("floor", &args, line)? {
+            return Ok(n);
+        }
         Ok(whole_of(one_number("floor", &args, line)?.floor()))
     }
 
     pub fn b_math_ceil(args: Vec<V>, line: usize) -> R {
+        if let Some(n) = whole_already("ceil", &args, line)? {
+            return Ok(n);
+        }
         Ok(whole_of(one_number("ceil", &args, line)?.ceil()))
     }
 
     pub fn b_math_round(args: Vec<V>, line: usize) -> R {
+        if let Some(n) = whole_already("round", &args, line)? {
+            return Ok(n);
+        }
         Ok(V::Int(one_number("round", &args, line)?.round() as i64))
     }
 
@@ -3179,6 +3258,17 @@ mod z {
 
     pub fn b_files_read(args: Vec<V>, line: usize) -> R {
         let path = paths("read", &args, 1, line)?.remove(0);
+        // A WebAssembly program sees only the folders it is given, and
+        // `/dev/stdin` is in none of them: its input is read as the input
+        // it has, as on other systems.
+        #[cfg(target_os = "wasi")]
+        if path == "/dev/stdin" {
+            let mut text = String::new();
+            return match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                Ok(_) if !text.contains('\0') => Ok(st(text)),
+                _ => file_error(format!("`{path}` does not hold text"), line),
+            };
+        }
         match at(&path) {
             At::Nothing => return file_error(format!("there is no file `{path}`"), line),
             At::Other => return file_error(format!("cannot read `{path}`"), line),
@@ -3649,7 +3739,7 @@ mod z {
                         V::Float(x) => *x,
                         _ => return self.wrong(what, shape, v),
                     };
-                    if x.is_infinite() || (matches!(shape, Shape::F32) && x.abs() > f32::MAX as f64) {
+                    if x.is_infinite() || (matches!(shape, Shape::F32) && (x as f32).is_infinite()) {
                         return self.wrong(what, shape, v);
                     }
                     // -0.0 is read as 0.0, as `json.parse(text)` reads it.

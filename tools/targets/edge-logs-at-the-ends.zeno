@@ -1,0 +1,6 @@
+# log2 and log10 at the ends, and -1.0 to an infinite power (audit
+# targets-compiled-2).
+import math
+print(math.log2(float("inf")), math.log10(float("inf")))
+print((-1.0) ** float("inf"), (-1.0) ** -float("inf"))
+print(math.log10(float("nan")), math.log2(float("nan")))

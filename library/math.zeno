@@ -39,7 +39,8 @@ function hypot(x: float, y: float) -> float {
         short = size(x)
     }
     if long == 0.0 {
-        return 0.0
+        # 0.0 for two zeros, NaN when one is not a number (audit STDLIB-4).
+        return long + short
     }
     # 2**600 and 2**-600, each written with every digit it has.
     let up = 4.149515568880993e180

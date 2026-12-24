@@ -1,0 +1,11 @@
+# 1, 0 and -1 to a power past a u32 fit (audit PARSER-3).
+let one = 1
+let big = 4294967296
+print(one ** big, (one - 1) ** big, (one - 2) ** (big + 1), (one - 2) ** big)
+let sign = -1
+print(sign ** 5000000000)
+try {
+    print(2 ** big)
+} except OverflowError {
+    print("too big")
+}

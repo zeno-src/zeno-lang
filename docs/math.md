@@ -60,6 +60,10 @@ and `round`). The decisions are 6.21 to 6.28 in
 | `math.finite(x)` | a number | `bool`: false for infinity, minus infinity and NaN, true for every other float and every whole number (from 0.42) |
 | `math.isqrt(n)` | an int or a sized number, 0 or more | `int`: the largest whose square is not above `n`, exact for every int, with no float in it (from 0.43) |
 
+An int given to `math.floor`, `math.ceil` or `math.round` comes back
+as it is: `math.floor(9007199254740993)` is 9007199254740993, not the
+float next to it (from 0.95).
+
 `math.isqrt(99)` is 9 and `math.isqrt(9223372036854775807)` is
 3037000499: worked out bit by bit, so it is the same on a chip with no
 float unit, where `int(math.sqrt(n))` would go through a double and

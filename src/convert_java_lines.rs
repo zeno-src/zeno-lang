@@ -71,6 +71,9 @@ pub enum Helper {
     /// `Integer.parseInt`, `Long.parseLong`: digits only, held to the type
     /// (audit convert-js-java-16).
     ParseInt,
+    /// `(int) x` and `(long) x` of a double: toward zero, held to the
+    /// type, NaN as 0 (audit convert-js-java-22).
+    CastInt,
 }
 
 impl Helper {
@@ -86,6 +89,31 @@ impl Helper {
 
     pub fn lines(self) -> Vec<&'static str> {
         match self {
+            Helper::CastInt => vec![
+                "# Java's `(int)` and `(long)` of a double: toward zero, the largest or the",
+                "# smallest of the type past its ends, and 0 for NaN.",
+                "function java_cast(x: float, bits: int) -> int {",
+                "    if x != x {",
+                "        return 0",
+                "    }",
+                "    if bits == 32 {",
+                "        if x >= 2147483647.0 {",
+                "            return 2147483647",
+                "        }",
+                "        if x <= -2147483648.0 {",
+                "            return -2147483648",
+                "        }",
+                "    } else {",
+                "        if x >= 9223372036854775807.0 {",
+                "            return 9223372036854775807",
+                "        }",
+                "        if x <= -9223372036854775808.0 {",
+                "            return -9223372036854775807 - 1",
+                "        }",
+                "    }",
+                "    return int(x)",
+                "}",
+            ],
             Helper::ParseInt => vec![
                 "# Java's `Integer.parseInt` and `Long.parseLong`: a sign and digits only, and",
                 "# within an int (32 bits) or a long (64). Anything else is a ValueError, as",
@@ -946,6 +974,11 @@ impl<'a> W<'a> {
             let l = self.float_side(l, line)?;
             let r = self.float_side(r, line)?;
             let prec = prec_of(op);
+            // Java gives Infinity or NaN where Zeno stops (audit
+            // convert-js-java-18).
+            if op == "/" && !r.code.trim_start_matches('-').parse::<f64>().is_ok_and(|n| n != 0.0) {
+                self.note(Note::JavaDivide, line);
+            }
             return Ok(Val::new(format!("{} {op} {}", paren(&l, prec), paren(&r, prec + 1)), prec, JTy::Double));
         }
         let l = self.number(l, line)?;
@@ -1090,9 +1123,12 @@ impl<'a> W<'a> {
             (JTy::Int, JTy::Long) => Ok(Val { exact: false, bits: 63, ty: JTy::Int, nonneg: false, value: None, literal: false, ..v }),
             (JTy::Double, JTy::Int | JTy::Long | JTy::Char) => self.float_side(v, line),
             (JTy::Int | JTy::Long, JTy::Double) => {
-                // Java cuts toward zero, as `int( )` does; past the size of
-                // the type it gives the largest one, which is not promised.
-                Ok(Val::new(format!("int({})", v.code), ATOM, ty.clone()))
+                // Java cuts toward zero, as `int( )` does, and past the size
+                // of the type gives the largest one (audit
+                // convert-js-java-22).
+                self.helper(Helper::CastInt);
+                let bits = if *ty == JTy::Int { 32 } else { 64 };
+                Ok(Val::new(format!("java_cast({}, {bits})", v.code), ATOM, ty.clone()))
             }
             (JTy::Char, JTy::Int | JTy::Long) => {
                 let v = self.exact(v);
@@ -1713,6 +1749,12 @@ impl<'a> W<'a> {
                 ("size", 0) => Ok(Val { nonneg: true, bits: 31, ..Val::new(format!("len({})", t.code), ATOM, JTy::Int) }),
                 ("isEmpty", 0) => Ok(Val::new(format!("len({}) == 0", t.code), CMP, JTy::Bool)),
                 ("get", 1) => {
+                    // A missing key gives null in Java, and only a number
+                    // unboxed stops there as Zeno's `[ ]` does (audit
+                    // convert-js-java-21).
+                    if !matches!(*value, JTy::Int | JTy::Long | JTy::Double | JTy::Char | JTy::Bool) {
+                        return keep(line, "`get` of a `Map`, which gives null for a key that is not there");
+                    }
                     let k = one(self, args)?;
                     let k = self.store(k, &key, line)?;
                     Ok(Val { boxed: true, ..Val::new(format!("{base}[{k}]"), ATOM, *value) })
@@ -2105,7 +2147,9 @@ impl<'a> W<'a> {
                 v.ty.clone()
             }
         };
-        if ty == JTy::Builder && v.ty != JTy::Builder {
+        // Only a new builder: `StringBuilder b = a;` shares `a` in Java,
+        // and two texts in Zeno would not (audit convert-js-java-12).
+        if ty == JTy::Builder && (v.ty != JTy::Builder || !matches!(init.kind, E::New(..))) {
             return keep(line, "a `StringBuilder` given another builder, which it would share");
         }
         let natural = if unknown(&v.ty) { None } else { zeno_type(self.world, &v.ty, line).ok() };
@@ -2214,6 +2258,15 @@ impl<'a> W<'a> {
                 }
                 if !simple_name(base) {
                     return keep(line, "`append` to a builder that is not a variable");
+                }
+                // `sb.append(x).append(sb.length())`: Java reads the
+                // builder after `x` is in it, and one `+=` of all the parts
+                // would read it before (audit convert-js-java-13).
+                if let E::Name(builder) = &base.kind {
+                    let later: Vec<Stmt> = appended.iter().flat_map(|args| args.iter()).map(|arg| Stmt { kind: S::Expr(arg.clone()), line }).collect();
+                    if appended.len() > 1 && mentions_name(&later, builder) {
+                        return keep(line, "a chain of `append` that reads the builder it adds to");
+                    }
                 }
                 let mut parts = Vec::new();
                 for args in appended.iter().rev() {

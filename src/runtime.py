@@ -119,7 +119,7 @@ def _f32_op(op, a, b, line):
     elif op == "//":
         r = _floor(x / y)
     elif op == "%":
-        r = x - y * _floor(x / y)
+        r = _float_rem(x, y)
     else:
         r = pow_(x, y, line)
     return F32(_fround(r))
@@ -164,6 +164,10 @@ def _u64_op(op, a, b, line):
         if r > U64_MAX:
             _raise("OverflowError", _U64_TOO_BIG, line)
         return U64(r)
+    # A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+    # (audit targets-compiled-8).
+    if op in ("<<", ">>"):
+        fatal("`" + op + "` works on the bits of whole numbers, and these are " + type_name(a) + " and " + type_name(b), line)
     x, y = _unsigned(a), _unsigned(b)
     if x is None or y is None:
         fatal("`" + op + "` between " + type_name(a) + " and " + type_name(b) + " would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", line)
@@ -178,7 +182,9 @@ def _u64_op(op, a, b, line):
     elif op == "/":
         if y == 0:
             _by_zero(line)
-        return x / y
+        # Each side made a float first, as the other engines do (audit
+        # targets-script-5).
+        return float(x) / float(y)
     elif op in ("//", "%"):
         if y == 0:
             _by_zero(line)
@@ -886,6 +892,21 @@ def mod(a, b, line):
         _mismatch("%", a, b, line)
     if y == 0:
         _by_zero(line)
+    return _float_rem(x, y)
+
+
+def _float_rem(x, y):
+    """`x % y` for floats, with the sign of `y`. Past 2**49 the quotient
+    has no fraction left, so there, and for an endless `y`, the exact fmod
+    is used (audit ENGINES-9)."""
+    if y in (_math.inf, -_math.inf) or abs(x / y) >= 562949953421312.0:
+        # Python's fmod refuses an endless `x`, where C's gives NaN.
+        if x in (_math.inf, -_math.inf):
+            return _math.nan
+        r = _math.fmod(x, y)
+        if r != 0 and (r < 0) != (y < 0):
+            r += y
+        return r
     return x - y * _floor(x / y)
 
 
@@ -897,8 +918,6 @@ def pow_(a, b, line):
     if type(a) is int and type(b) is int:
         if b < 0:
             _raise("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line)
-        if b > 4294967295:
-            _overflow(line)
         if a in (0, 1):
             return 1 if b == 0 else a
         if a == -1:
@@ -916,6 +935,10 @@ def pow_(a, b, line):
     except ZeroDivisionError:
         return _math.inf if y < 0 and (int(y) != y or int(y) % 2 == 0 or _math.copysign(1, x) > 0) else -_math.inf
     except OverflowError:
+        # A power that is not whole of a number below zero has no answer
+        # (audit targets-script-3).
+        if x < 0 and int(y) != y:
+            return _math.nan
         return _math.inf if x > 0 or int(y) % 2 == 0 else -_math.inf
     if type(r) is complex:
         return _math.nan
@@ -1726,7 +1749,7 @@ def _call_method_of(receiver, name, args, line):
             at = _whole(name, args[0], line)
             ys = list(args[1])
             if at < 0 or at + len(ys) > len(xs):
-                _raise("IndexError", "put " + str(at) + " to " + str(at + len(ys)) + " is out of range for a list of length " + str(len(xs)), line)
+                _raise("IndexError", "put " + str(at) + " to " + str(min(at + len(ys), 9223372036854775807)) + " is out of range for a list of length " + str(len(xs)), line)
             xs[at:at + len(ys)] = ys
             return None
         if name == "reverse":
@@ -1931,8 +1954,14 @@ def _json_parse(s, deepest=0):
                     if 0xD800 <= code <= 0xDFFF or code > 0x10FFFF:
                         raise _NotJson()
                     out.append(chr(code))
-                else:
+                elif e in "\"\\/":
                     out.append(e)
+                else:
+                    # Only the escapes JSON has (audit STDLIB-7).
+                    raise _NotJson()
+            elif c < " ":
+                # A raw control character is not JSON (audit STDLIB-7).
+                raise _NotJson()
             else:
                 out.append(c)
 
@@ -1991,6 +2020,9 @@ def _json_parse(s, deepest=0):
         start = at[0]
         while at[0] < len(cs) and cs[at[0]] in "0123456789+-.eE":
             at[0] += 1
+        # Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+        if not _re.fullmatch(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?", cs[start:at[0]]):
+            raise _NotJson()
         x = _parse_float(cs[start:at[0]])
         if x is None:
             raise _NotJson()
@@ -2457,6 +2489,13 @@ def _b_memory(args, line):
     fatal("manual memory is only for a program compiled to machine code", line)
 
 
+def _whole_already(name, args, line):
+    """An int given to `floor`, `ceil` or `round` comes back as it is:
+    through a float one past 2**53 would change (audit STDLIB-2)."""
+    _arity(name, args, 1, 1, line)
+    return type(args[0]) is int
+
+
 def _one_number(name, args, line):
     _arity(name, args, 1, 1, line)
     x = _number(args[0])
@@ -2905,7 +2944,7 @@ def _b_json_fit(args, line):
             if t is not int and t is not float:
                 wrong(what, shape, v)
             x = float(v)
-            if abs(x) == _math.inf or (w == "f32" and abs(x) > 3.4028234663852886e38):
+            if abs(x) == _math.inf or (w == "f32" and abs(x) >= 3.4028235677973366e38):
                 wrong(what, shape, v)
             if x == 0.0:
                 x = 0.0
@@ -2994,9 +3033,9 @@ BUILTINS = {
     "allocate": _b_memory,
     "free": _b_memory,
     "math.sqrt": _b_sqrt,
-    "math.floor": lambda args, line: _to_int(_math.floor(_one_number("floor", args, line)) if _math.isfinite(_one_number("floor", args, line)) else _one_number("floor", args, line)),
-    "math.ceil": lambda args, line: _to_int(_math.ceil(_one_number("ceil", args, line)) if _math.isfinite(_one_number("ceil", args, line)) else _one_number("ceil", args, line)),
-    "math.round": lambda args, line: _to_int(_round(_one_number("round", args, line))),
+    "math.floor": lambda args, line: args[0] if _whole_already("floor", args, line) else _to_int(_math.floor(_one_number("floor", args, line)) if _math.isfinite(_one_number("floor", args, line)) else _one_number("floor", args, line)),
+    "math.ceil": lambda args, line: args[0] if _whole_already("ceil", args, line) else _to_int(_math.ceil(_one_number("ceil", args, line)) if _math.isfinite(_one_number("ceil", args, line)) else _one_number("ceil", args, line)),
+    "math.round": lambda args, line: args[0] if _whole_already("round", args, line) else _to_int(_round(_one_number("round", args, line))),
     "math.sin": lambda args, line: _safe(_math.sin, _angle("sin", args, line)),
     "math.cos": lambda args, line: _safe(_math.cos, _angle("cos", args, line)),
     "math.tan": lambda args, line: _safe(_math.tan, _angle("tan", args, line)),
@@ -3005,7 +3044,7 @@ BUILTINS = {
     "math.atan": lambda args, line: Quantity(_math.atan(_one_number("atan", args, line)), "rad"),
     "math.finite": lambda args, line: _math.isfinite(_one_number("finite", args, line)),
     "math.isqrt": lambda args, line: _b_isqrt(args, line),
-    "math.exp": lambda args, line: _safe(lambda x: _math.exp(x) if x < 710 else _math.inf, _one_number("exp", args, line)),
+    "math.exp": lambda args, line: _safe(lambda x: _math.inf if x >= 710 else _math.exp(x), _one_number("exp", args, line)),
     "math.log": lambda args, line: _math.log(_above_zero("log", args, line)),
     "math.log2": lambda args, line: _math.log2(_above_zero("log2", args, line)),
     "math.log10": lambda args, line: _math.log10(_above_zero("log10", args, line)),
@@ -3142,12 +3181,15 @@ def start(files, main):
         file = files[index] if index < len(files) else files[0]
         return " --> " + file + ":" + str(line % LINES_A_FILE)
 
-    status = [0]
+    # 1 until the program has ended well: a fault inside the runtime is a
+    # failure too (audit targets-compiled-9).
+    status = [1]
 
     def run():
         try:
             main()
             flush()
+            status[0] = 0
         except Raise as e:
             flush()
             _sys.stderr.write("error: uncaught " + shown_name(e.value.kind) + ": " + show(e.value) + "\n" + where(e.line) + "\n")

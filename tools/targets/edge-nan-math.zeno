@@ -1,0 +1,11 @@
+import math
+let nan = float("nan")
+print(math.hypot(0.0, nan), math.hypot(nan, 0.0), math.hypot(1.0, nan), math.hypot(0.0, 0.0))
+print(math.exp(nan), math.sinh(nan), math.cosh(nan), math.tanh(nan))
+for f in ["asin", "acos"] {
+    try {
+        print(f, if f == "asin" { math.asin(nan) } else { math.acos(nan) })
+    } except ValueError as e {
+        print(e.message)
+    }
+}

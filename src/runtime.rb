@@ -291,6 +291,9 @@ module Z
         return ZU64.new(a.v << n)
       end
       x = unsigned(a)
+      # A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+      # (audit targets-compiled-8).
+      fatal("`" + op + "` works on the bits of whole numbers, and these are " + type_name(a) + " and " + type_name(b), line) if op == "<<" || op == ">>"
       y = unsigned(b)
       if x.nil? || y.nil?
         fatal("`" + op + "` between " + type_name(a) + " and " + type_name(b) + " would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", line)
@@ -366,7 +369,7 @@ module Z
           when "*" then x * y
           when "/" then x / y
           when "//" then floor(x / y)
-          when "%" then x - y * floor(x / y)
+          when "%" then float_rem(x, y)
           else pow(x, y, line)
           end
       ZF32.new(fround(r))
@@ -836,6 +839,22 @@ module Z
       y = number(b)
       mismatch("%", a, b, line) if x.nil? || y.nil?
       by_zero(line) if y == 0
+      float_rem(x, y)
+    end
+
+    # `x % y` for floats, with the sign of `y`. Past 2**49 the quotient has
+    # no fraction left, so there, and for an endless `y`, Ruby's own `%`
+    # is used: it is fmod, with `y` added when the signs differ, but it
+    # misses that when their product is too small to be told from 0, so
+    # the sign is looked at again (audit ENGINES-9).
+    def float_rem(x, y)
+      x = x.to_f
+      y = y.to_f
+      if y.infinite? || (x / y).abs >= 562949953421312.0
+        r = x % y
+        r += y if r != 0 && (r < 0) != (y < 0)
+        return r
+      end
       x - y * floor(x / y)
     end
 
@@ -844,8 +863,6 @@ module Z
       return f32_op("**", a, b, line) if a.is_a?(ZF32) || b.is_a?(ZF32)
       if a.is_a?(Integer) && b.is_a?(Integer)
         raise_("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line) if b < 0
-        # As Rust's `checked_pow` with a u32 power.
-        overflow(line) if b > 4294967295
         return b == 0 ? 1 : 0 if a == 0
         return 1 if a == 1
         return b.even? ? 1 : -1 if a == -1
@@ -861,7 +878,10 @@ module Z
         return Float::NAN if x.finite?
         return y > 0 ? Float::INFINITY : 0.0
       end
-      x**y
+      r = x**y
+      # A NaN power of a number below zero is a complex number in Ruby
+      # (audit targets-script-2).
+      r.is_a?(Float) ? r : Float::NAN
     end
 
     def bits_mismatch(op, a, b, line)
@@ -1719,7 +1739,7 @@ module Z
         arity(name, args, 2, 2, line)
         at = whole(name, args[0], line)
         ys = args[1].dup
-        raise_("IndexError", "put " + at.to_s + " to " + (at + ys.length).to_s + " is out of range for a list of length " + xs.length.to_s, line) if at < 0 || at + ys.length > xs.length
+        raise_("IndexError", "put " + at.to_s + " to " + [at + ys.length, 9223372036854775807].min.to_s + " is out of range for a list of length " + xs.length.to_s, line) if at < 0 || at + ys.length > xs.length
         ys.each_with_index { |y, i| xs[at + i] = y }
         nil
       when "reverse"
@@ -1900,19 +1920,21 @@ module Z
       digits.to_i(16)
     end
 
-    JSON_ESCAPES = { "n" => "\n", "t" => "\t", "r" => "\r", "b" => "\b", "f" => "\f" }.freeze
+    JSON_ESCAPES = { "n" => "\n", "t" => "\t", "r" => "\r", "b" => "\b", "f" => "\f", '"' => '"', "\\" => "\\", "/" => "/" }.freeze
 
     def json_text
       raise ZNotJson unless @json.getbyte(@json_at) == 34
       @json_at += 1
       out = String.new
       while true
-        # All that is plain, in one piece.
-        stop = @json.index(/["\\]/n, @json_at)
+        # All that is plain, in one piece. A raw control character stops
+        # it too, and is not JSON (audit STDLIB-7).
+        stop = @json.index(/["\\\x00-\x1f]/n, @json_at)
         raise ZNotJson if stop.nil?
         out << @json.byteslice(@json_at, stop - @json_at)
         @json_at = stop + 1
         return out.force_encoding(UTF8) if @json.getbyte(stop) == 34
+        raise ZNotJson unless @json.getbyte(stop) == 92
         e = @json.byteslice(@json_at, 1)
         raise ZNotJson if e.nil? || e.empty?
         @json_at += 1
@@ -1926,7 +1948,10 @@ module Z
           raise ZNotJson if code >= 0xd800 && code <= 0xdfff
           out << [code].pack("U").b
         else
-          out << (JSON_ESCAPES[e] || e)
+          # Only the escapes JSON has (audit STDLIB-7).
+          plain = JSON_ESCAPES[e]
+          raise ZNotJson if plain.nil?
+          out << plain
         end
       end
     end
@@ -1989,6 +2014,8 @@ module Z
         end
       end
       digits = /\G[0-9+\-.eE]*/n.match(@json, @json_at)[0]
+      # Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+      raise ZNotJson unless digits.match?(/\A-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?\z/)
       x = parse_float(digits)
       raise ZNotJson if x.nil?
       @json_at += digits.bytesize
@@ -2459,15 +2486,25 @@ module Z
       x == 0 ? x : Math.sqrt(x)
     end
 
+    # An int given to `floor`, `ceil` or `round` comes back as it is: through
+    # a float one past 2**53 would change (audit STDLIB-2).
+    def whole_already(name, args, line)
+      arity(name, args, 1, 1, line)
+      args[0].is_a?(Integer)
+    end
+
     def b_math_floor(args, line)
+      return args[0] if whole_already("floor", args, line)
       to_int(floor(one_number("floor", args, line)))
     end
 
     def b_math_ceil(args, line)
+      return args[0] if whole_already("ceil", args, line)
       to_int(ceil(one_number("ceil", args, line)))
     end
 
     def b_math_round(args, line)
+      return args[0] if whole_already("round", args, line)
       # A half goes away from zero. Worked out from the float itself:
       # adding 0.5 first would round 0.49999999999999994 up.
       x = one_number("round", args, line)
@@ -2921,7 +2958,7 @@ module Z
       when "float", "f32"
         json_wrong(what, shape, v, line) unless v.is_a?(Integer) || v.is_a?(Float)
         x = v.to_f
-        json_wrong(what, shape, v, line) if !x.finite? || (w == "f32" && x.abs > 3.4028234663852886e38)
+        json_wrong(what, shape, v, line) if !x.finite? || (w == "f32" && x.abs >= 3.4028235677973366e38)
         x = 0.0 if x == 0.0
         return x if w == "float"
         ZF32.new(fround(x))

@@ -233,6 +233,11 @@ impl Lexer {
             self.started = self.pos;
 
             match c {
+                // A byte order mark at the start, as Notepad writes, is
+                // read as a space (audit PARSER-7).
+                '\u{feff}' if self.pos == 0 => {
+                    self.pos += 1;
+                }
                 ' ' | '\t' | '\r' => {
                     self.advance();
                 }
@@ -295,7 +300,7 @@ impl Lexer {
     fn word(&mut self, span: Span) {
         let mut text = String::new();
         while let Some(c) = self.peek() {
-            if c.is_alphanumeric() || c == '_' {
+            if c.is_alphanumeric() || c == '_' || (!text.is_empty() && joins_a_name(c)) {
                 text.push(c);
                 self.advance();
             } else {
@@ -1647,4 +1652,23 @@ mod tests {
         );
         assert!(lex_words("flags \"-O2\"\n", 0).is_ok());
     }
+}
+
+/// A sign that is part of a name after its first letter, though Rust does
+/// not call it alphanumeric: the joining sign (virama) and the vowel signs
+/// of the scripts of India and South East Asia, as in `தமிழ்`, and the
+/// combining marks (audit PARSER-8). The marks of punctuation in those
+/// blocks, such as the danda, are not.
+fn joins_a_name(c: char) -> bool {
+    let n = c as u32;
+    let indic = (0x0900..=0x0DFF).contains(&n) || (0x0E00..=0x0EFF).contains(&n) || (0x1000..=0x109F).contains(&n) || (0x1780..=0x17FF).contains(&n);
+    let punctuation = matches!(n, 0x0964 | 0x0965 | 0x0970 | 0x0DF4 | 0x0E4F | 0x0E5A | 0x0E5B | 0x104A | 0x104B | 0x17D4..=0x17DA);
+    let marks = (0x0300..=0x036F).contains(&n)
+        || (0x1AB0..=0x1AFF).contains(&n)
+        || (0x1DC0..=0x1DFF).contains(&n)
+        || (0x20D0..=0x20FF).contains(&n)
+        || (0xFE20..=0xFE2F).contains(&n)
+        || n == 0x200C
+        || n == 0x200D;
+    (indic && !punctuation && !c.is_whitespace()) || marks
 }

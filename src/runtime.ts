@@ -107,7 +107,7 @@ const Z = (function () {
     else if (op === "*") r = x * y;
     else if (op === "/") r = x / y;
     else if (op === "//") r = Math.floor(x / y);
-    else if (op === "%") r = x - y * Math.floor(x / y);
+    else if (op === "%") r = floatRem(x, y);
     else r = pow(float(x), float(y), line).v;
     return f32(Math.fround(r));
   }
@@ -136,6 +136,9 @@ const Z = (function () {
       if (a.v << n > U64_MAX) raise("OverflowError", U64_TOO_BIG, line);
       return new U64(a.v << n);
     }
+    // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+    // (audit targets-compiled-8).
+    if (op === "<<" || op === ">>") fatal("`" + op + "` works on the bits of whole numbers, and these are " + typeName(a) + " and " + typeName(b), line);
     const x = unsigned(a), y = unsigned(b);
     if (x === null || y === null) fatal("`" + op + "` between " + typeName(a) + " and " + typeName(b) + " would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", line);
     let r: any;
@@ -644,7 +647,19 @@ const Z = (function () {
     const x = number(a), y = number(b);
     if (x === null || y === null) mismatch("%", a, b, line);
     if (y === 0) byZero(line);
-    return float(x - y * Math.floor(x / y));
+    return float(floatRem(x, y));
+  }
+
+  // `x % y` for floats, with the sign of `y`. Past 2**49 the quotient has
+  // no fraction left, so there, and for an endless `y`, JavaScript's exact
+  // `%` is used (audit ENGINES-9).
+  function floatRem(x: number, y: number): number {
+    if (y === Infinity || y === -Infinity || Math.abs(x / y) >= 562949953421312) {
+      let r = x % y;
+      if (r !== 0 && (r < 0) !== (y < 0)) r += y;
+      return r;
+    }
+    return x - y * Math.floor(x / y);
   }
 
   function pow(a: any, b: any, line: any) {
@@ -652,8 +667,6 @@ const Z = (function () {
     if (a instanceof F32 || b instanceof F32) return f32Op('**', a, b, line);
     if (isInt(a) && isInt(b)) {
       if (b < 0) raise("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line);
-      // As Rust's `checked_pow` with a u32 power.
-      if (b > 4294967295) overflow(line);
       const x = big(a), y = big(b);
       if (x === 0n) return y === 0n ? 1 : 0;
       if (x === 1n) return 1;
@@ -1329,7 +1342,7 @@ const Z = (function () {
           // The items of a list over these, from a position (85.1).
           arity(name, args, 2, 2, line);
           const given: any = whole(name, args[0], line), at = Number(given), ys: any[] = Array.from(args[1]);
-          if (at < 0 || at > xs.length || ys.length > xs.length - at) raise("IndexError", "put " + given + " to " + (BigInt(given) + BigInt(ys.length)) + " is out of range for a list of length " + xs.length, line);
+          if (at < 0 || at > xs.length || ys.length > xs.length - at) raise("IndexError", "put " + given + " to " + (BigInt(given) + BigInt(ys.length) > 9223372036854775807n ? 9223372036854775807n : BigInt(given) + BigInt(ys.length)) + " is out of range for a list of length " + xs.length, line);
           for (let i = 0; i < ys.length; i++) xs[at + i] = ys[i];
           return null;
         }
@@ -1501,8 +1514,10 @@ const Z = (function () {
             }
             if (code >= 0xd800 && code <= 0xdfff) throw 0;
             out += String.fromCodePoint(code);
-          } else out += e;
-        } else out += c;
+          } else if (e === '"' || e === "\\" || e === "/") out += e;
+          else throw 0; // only the escapes JSON has (audit STDLIB-7)
+        } else if (c < " ") throw 0; // a raw control character is not JSON (audit STDLIB-7)
+        else out += c;
       }
     };
     const value = (): any => {
@@ -1546,6 +1561,8 @@ const Z = (function () {
       }
       const from = at;
       while (at < cs.length && /[0-9+\-.eE]/.test(cs[at])) at++;
+      // Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+      if (!/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/.test(cs.slice(from, at).join(""))) throw 0;
       const x = parseFloatText(cs.slice(from, at).join(""));
       if (x === null) throw 0;
       if (Number.isInteger(x) && Math.abs(x) < 9.0e15) return x === 0 ? 0 : x;
@@ -1649,7 +1666,7 @@ const Z = (function () {
       if (w === "float" || w === "f32") {
         if (typeof v !== "number" && !(v instanceof Float)) wrong(what, shape, v);
         const x = typeof v === "number" ? v : v.v;
-        if (!Number.isFinite(x) || (w === "f32" && Math.abs(x) > 3.4028234663852886e38)) wrong(what, shape, v);
+        if (!Number.isFinite(x) || (w === "f32" && Math.abs(x) >= 3.4028235677973366e38)) wrong(what, shape, v);
         const y = x === 0 ? 0 : x;
         if (w === "float") return float(y);
         return f32(Math.fround(y));
@@ -2052,9 +2069,11 @@ const Z = (function () {
     free(args: any, line: any) { fatal("manual memory is only for a program compiled to machine code", line); },
 
     "math.sqrt"(args: any, line: any) { const x = oneNumber("sqrt", args, line); if (x < 0) raise("ValueError", "cannot take the square root of " + showFloat(x), line); return float(Math.sqrt(x)); },
-    "math.floor"(args: any, line: any) { return toInt(Math.floor(oneNumber("floor", args, line))); },
-    "math.ceil"(args: any, line: any) { return toInt(Math.ceil(oneNumber("ceil", args, line))); },
-    "math.round"(args: any, line: any) { const x = oneNumber("round", args, line); return toInt(x < 0 ? -Math.round(-x) : Math.round(x)); },
+    // An int comes back as it is, a BigInt too: through a float one past
+    // 2**53 would change (audit STDLIB-2).
+    "math.floor"(args: any, line: any) { if (wholeAlready("floor", args, line)) return args[0]; return toInt(Math.floor(oneNumber("floor", args, line))); },
+    "math.ceil"(args: any, line: any) { if (wholeAlready("ceil", args, line)) return args[0]; return toInt(Math.ceil(oneNumber("ceil", args, line))); },
+    "math.round"(args: any, line: any) { if (wholeAlready("round", args, line)) return args[0]; const x = oneNumber("round", args, line); return toInt(x < 0 ? -Math.round(-x) : Math.round(x)); },
     "math.sin"(args: any, line: any) { return float(Math.sin(angle("sin", args, line))); },
     "math.cos"(args: any, line: any) { return float(Math.cos(angle("cos", args, line))); },
     "math.tan"(args: any, line: any) { return float(Math.tan(angle("tan", args, line))); },
@@ -2317,6 +2336,10 @@ const Z = (function () {
     if (x >= 9223372036854775807) return int(MAX);
     if (x <= -9223372036854775808) return int(MIN);
     return Number.isSafeInteger(x) ? (x === 0 ? 0 : x) : int(BigInt(x));
+  }
+  function wholeAlready(name: any, args: any, line: any) {
+    arity(name, args, 1, 1, line);
+    return isInt(args[0]);
   }
   function oneNumber(name: any, args: any, line: any) {
     arity(name, args, 1, 1, line);

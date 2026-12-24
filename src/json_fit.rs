@@ -614,7 +614,7 @@ pub mod reading {
                 }
                 _ => {
                     let end = number_end(self.bytes, self.at);
-                    let good = number(&self.bytes[self.at..end]).is_some();
+                    let good = is_number(&self.bytes[self.at..end]);
                     self.at = end;
                     good
                 }
@@ -629,6 +629,44 @@ pub mod reading {
             at += 1;
         }
         at
+    }
+
+    /// Whether these bytes are a number by the grammar of RFC 8259: `-`,
+    /// then 0 or digits that do not start with 0, then a fraction and an
+    /// exponent that each have a digit. `007`, `+1`, `1.` and `.5` are
+    /// not JSON (audit STDLIB-7).
+    pub fn is_number(written: &[u8]) -> bool {
+        let mut at = usize::from(written.first() == Some(&b'-'));
+        let digits = |at: &mut usize| {
+            let from = *at;
+            while written.get(*at).is_some_and(u8::is_ascii_digit) {
+                *at += 1;
+            }
+            *at > from
+        };
+        match written.get(at) {
+            Some(b'0') => at += 1,
+            Some(b'1'..=b'9') => {
+                digits(&mut at);
+            }
+            _ => return false,
+        }
+        if written.get(at) == Some(&b'.') {
+            at += 1;
+            if !digits(&mut at) {
+                return false;
+            }
+        }
+        if matches!(written.get(at), Some(b'e' | b'E')) {
+            at += 1;
+            if matches!(written.get(at), Some(b'+' | b'-')) {
+                at += 1;
+            }
+            if !digits(&mut at) {
+                return false;
+            }
+        }
+        at == written.len()
     }
 
     pub fn number(written: &[u8]) -> Option<f64> {
@@ -692,9 +730,13 @@ pub mod reading {
                             }
                             out.push(char::from_u32(code)?);
                         }
-                        other => out.push(other),
+                        // Only JSON's own escapes (audit STDLIB-7).
+                        '"' | '\\' | '/' => out.push(escaped),
+                        _ => return None,
                     }
                 }
+                // A character below U+0020 is written escaped in JSON.
+                c if (c as u32) < 0x20 => return None,
                 c => out.push(c),
             }
         }

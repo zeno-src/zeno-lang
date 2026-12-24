@@ -4916,20 +4916,65 @@ impl Emitter<'_> {
             .filter(|(index, (_, kind, _))| entry.owned_fields[*index] || (texts && is_text(kind)))
             .map(|(index, (_, kind, _))| (index, kind.clone()))
             .collect();
+        // A field of the class's own kind, as the `next` of a chain, is let
+        // go in a loop: keep the next, free this one, go on. Freed by a
+        // call inside the call, a million links ran the stack out (audit
+        // memory-15). The object being freed is kept in a slot.
+        let own_kind = |kind: &Kind| match kind {
+            Kind::Class(other) => other == class,
+            Kind::Optional(inner) => matches!(&**inner, Kind::Class(other) if other == class),
+            _ => false,
+        };
+        let chain = owned.iter().position(|(index, kind)| entry.owned_fields[*index] && own_kind(kind));
+        if chain.is_none() {
+            self.side(format!("define internal void {name}(ptr %self)"), |emitter| {
+                let gone = emitter.set("icmp eq ptr %self, null");
+                let n = emitter.number();
+                let (nothing, there) = (format!("gone{n}"), format!("there{n}"));
+                emitter.jump_if(&gone, &nothing, &there);
+                emitter.place(&nothing);
+                emitter.end("ret void");
+                emitter.place(&there);
+                for (index, kind) in &owned {
+                    let held = emitter.load_field(class, "%self", *index, span)?;
+                    emitter.free(kind, &held, span)?;
+                }
+                emitter.run("zeno_free", "ptr %self");
+                emitter.end("ret void");
+                Ok(())
+            })?;
+            return Ok(name);
+        }
         self.side(format!("define internal void {name}(ptr %self)"), |emitter| {
-            let gone = emitter.set("icmp eq ptr %self, null");
+            let slot = emitter.set("alloca ptr");
+            emitter.ins(format!("store ptr %self, ptr {slot}"));
             let n = emitter.number();
-            let (nothing, there) = (format!("gone{n}"), format!("there{n}"));
+            let (top, nothing, there) = (format!("top{n}"), format!("gone{n}"), format!("there{n}"));
+            emitter.end(&format!("br label %{top}"));
+            emitter.place(&top);
+            let this = emitter.set(&format!("load ptr, ptr {slot}"));
+            let gone = emitter.set(&format!("icmp eq ptr {this}, null"));
             emitter.jump_if(&gone, &nothing, &there);
             emitter.place(&nothing);
             emitter.end("ret void");
             emitter.place(&there);
-            for (index, kind) in &owned {
-                let held = emitter.load_field(class, "%self", *index, span)?;
-                emitter.free(kind, &held, span)?;
+            let mut next = None;
+            for (at, (index, kind)) in owned.iter().enumerate() {
+                let held = emitter.load_field(class, &this, *index, span)?;
+                if Some(at) == chain {
+                    next = Some(held);
+                } else {
+                    emitter.free(kind, &held, span)?;
+                }
             }
-            emitter.run("zeno_free", "ptr %self");
-            emitter.end("ret void");
+            emitter.run("zeno_free", &format!("ptr {this}"));
+            match next {
+                Some(next) => {
+                    emitter.ins(format!("store ptr {next}, ptr {slot}"));
+                    emitter.end(&format!("br label %{top}"));
+                }
+                None => emitter.end("ret void"),
+            }
             Ok(())
         })?;
         Ok(name)
@@ -9049,6 +9094,9 @@ impl Emitter<'_> {
             },
             // Every int is a number: it has been worked out already.
             Kind::Int if name == "finite" => return Ok(Val::new("true".to_string(), Kind::Bool)),
+            // An int is whole already: through a double one past 2**53
+            // would change (audit STDLIB-2).
+            Kind::Int if matches!(name, "floor" | "ceil" | "round") => return Ok(Val::new(val.code.clone(), Kind::Int)),
             Kind::Int if name == "isqrt" => {
                 return Ok(Val::new(self.call("i64", "zeno_isqrt", format!("i64 {}, {}", val.code, at(span))), Kind::Int));
             }
@@ -11956,6 +12004,119 @@ print(show(12))
 print(show(500))
 "##);
 
+        // CHECKER-10: `T or none` where T may be none is T.
+        same_as_interpreter("t-or-none-of-a-type-that-may-be-none", r##"class Box[T] {
+    v: T or none
+
+    function get(self) -> T or none {
+        return self.v
+    }
+}
+function first[T](xs: list[T]) -> T or none {
+    if len(xs) == 0 { return none }
+    return xs[0]
+}
+let b: Box[int or none] = Box(none)
+let c: Box[int or none] = Box(5)
+print(b.v, c.get())
+let xs: list[str or none] = [none, "a"]
+print(first(xs), first([1]))
+"##);
+        // CHECKER-11: a list written beside `+` or `==` takes the other side's items.
+        same_as_interpreter("a-list-written-beside-a-list-that-may-hold-none", r##"let names: list[str or none] = ["a"]
+print(names == ["a"], names + ["b"], ["a"] == names, names != [none], [none] + names)
+let ns: list[int or none] = [1, none]
+print(ns == [1, none], ns + [3])
+"##);
+        // CHECKER-13: a choice of classes or none takes the type of its place.
+        same_as_interpreter("a-choice-of-classes-or-none-for-an-interface", r##"interface Port {
+    function send(self) -> int
+}
+
+class Uart is Port {
+    id: int
+
+    function send(self) -> int {
+        return self.id
+    }
+}
+
+class Log is Port {
+    id: int
+
+    function send(self) -> int {
+        return 0
+    }
+}
+
+function pick(n: int) -> Port or none {
+    return if n == 1 { Uart(1) } else if n == 2 { Log(2) } else { none }
+}
+
+function pick2(n: int) -> Port or none {
+    return match n {
+        case 1 { Uart(1) }
+        case 2 { Log(2) }
+        case _ { none }
+    }
+}
+
+print(pick(1), pick(3), pick2(2))
+let p: Port or none = if true { Log(5) } else if false { Uart(1) } else { none }
+print(p)
+function double(x: int) -> int { return x * 2 }
+function triple(x: int) -> int { return x * 3 }
+function pick_f(n: int) -> (function(int) -> int) or none {
+    return if n == 1 { double } else if n == 2 { triple } else { none }
+}
+let f = pick_f(2)
+if f is not none { print(f(5)) }
+print(pick_f(3) is none)
+"##);
+        // CHECKER-17: a test for none inside another, after a call, narrows again.
+        same_as_interpreter("a-second-test-for-none-after-a-call", r##"var token: str or none = none
+function login() { token = "abc" }
+if token is none {
+    login()
+    if token is not none { print(len(token)) }
+}
+var port: int or none = 5
+function drop() { port = none }
+if port is not none {
+    drop()
+    if port is none { print("gone") }
+}
+"##);
+        // ENGINES-3: lists of lists written beside `==` and `+`.
+        same_as_interpreter("lists-in-lists-beside-written-lists", r##"let a: list[list[u16]] = [[1, 2], [3]]
+print(a == [[1, 2], [3]], a != [[1]], a + [[4]])
+"##);
+        // ENGINES-8: the var above, not the let below.
+        same_as_interpreter("an-inner-function-changes-a-var-declared-again-below", r##"function t(c: int) {
+    var n = c
+    if c > 0 {
+        function f() -> int {
+            n += 9
+            return 4
+        }
+        n = 1
+        let n = c - n
+        print(n)
+    }
+    print(n)
+}
+t(3)
+function u() -> int {
+    var n = 3
+    function bump() -> int {
+        n += 1
+        return n
+    }
+    let m = 50
+    return m + bump()
+}
+print(u())
+"##);
         same_as_interpreter("objects-in-a-ring", r##"import json
 
 class Node {

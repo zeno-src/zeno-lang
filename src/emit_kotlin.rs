@@ -37,6 +37,26 @@ use crate::lower::{self, Block, Cond, Expr, Func, Program, Stmt, VarId, VarKind}
 /// The runtime every program built for Kotlin carries.
 pub const RUNTIME: &str = include_str!("runtime.kt");
 
+thread_local! {
+    /// The functions that make the big tables of the program being
+    /// written (`lower::constant_weight`), and how many names of its own
+    /// the printer has made.
+    static TABLES: std::cell::RefCell<(Vec<String>, usize)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+fn fresh() -> usize {
+    TABLES.with(|tables| {
+        let mut tables = tables.borrow_mut();
+        tables.1 += 1;
+        tables.1
+    })
+}
+
+/// How long a chain of `else if` is written as one: kotlinc walks a
+/// longer one by calls inside one another, and a match of 256 cases ran
+/// it out of stack (audit targets-compiled-5).
+const LONGEST_CHAIN: usize = lower::LONGEST_CHAIN;
+
 /// The whole `.kt` file: the program, then the runtime.
 pub fn emit(program: &Program, source: &str) -> String {
     let mut out = String::new();
@@ -49,11 +69,15 @@ pub fn emit(program: &Program, source: &str) -> String {
     out.push_str("@file:Suppress(\"warnings\")\n\n");
     out.push_str("// The program.\nfun main(args: Array<String>) {\n");
     let _ = writeln!(out, "    Z.start({}, args, fun(): Any? {{", strings(&program.files));
+    TABLES.with(|tables| *tables.borrow_mut() = (Vec::new(), 0));
     let mut printer = Printer { program, out: String::new(), depth: 2 };
     printer.block_body(&program.main.body);
     printer.line("return null");
     out.push_str(&printer.out);
     out.push_str("    })\n}\n\n");
+    for table in TABLES.with(|tables| std::mem::take(&mut tables.borrow_mut().0)) {
+        out.push_str(&table);
+    }
     out.push_str(RUNTIME);
     out
 }
@@ -144,6 +168,41 @@ impl<'a> Printer<'a> {
                     format!("Z.ignore({text})")
                 };
                 self.line(&line);
+            }
+            Stmt::If { condition, then, otherwise } if lower::else_ifs(otherwise.as_ref()) >= LONGEST_CHAIN => {
+                // Each case in turn, behind a flag set when one is taken,
+                // so that kotlinc sees no chain at all.
+                let done = format!("z_taken{}", fresh());
+                let line = format!("var {done} = false");
+                self.line(&line);
+                let line = format!("if ({}) {{", self.cond(condition));
+                self.line(&line);
+                self.depth += 1;
+                let line = format!("{done} = true");
+                self.line(&line);
+                self.depth -= 1;
+                self.nested(then);
+                self.line("}");
+                let mut otherwise = otherwise.as_ref();
+                while let Some(block) = otherwise {
+                    if let ([Stmt::If { condition, then, otherwise: next }], true) = (&block.stmts[..], block.decls.is_empty()) {
+                        let line = format!("if (!{done} && ({})) {{", self.cond(condition));
+                        self.line(&line);
+                        self.depth += 1;
+                        let line = format!("{done} = true");
+                        self.line(&line);
+                        self.depth -= 1;
+                        self.nested(then);
+                        self.line("}");
+                        otherwise = next.as_ref();
+                    } else {
+                        let line = format!("if (!{done}) {{");
+                        self.line(&line);
+                        self.nested(block);
+                        self.line("}");
+                        otherwise = None;
+                    }
+                }
             }
             Stmt::If { condition, then, otherwise } => {
                 let line = format!("if ({}) {{", self.cond(condition));
@@ -247,11 +306,55 @@ impl<'a> Printer<'a> {
             let pieces: Vec<String> = pieces.iter().map(|piece| string(piece)).collect();
             return format!("Z.numbers(arrayOf({}))", pieces.join(", "));
         }
+        if let Some(weight) = lower::constant_weight(exprs) {
+            if weight > lower::BIG_TABLE {
+                return self.table(exprs);
+            }
+        }
         if exprs.is_empty() {
             "Z.NO_VALUES".to_string()
         } else {
             format!("arrayOf<Any?>({})", self.exprs(exprs))
         }
+    }
+
+    /// A big table written out, made by functions of its own, so that no
+    /// method passes the 64 KB of code the JVM allows one (audit
+    /// targets-compiled-5). Each use calls it again, so each gets a new
+    /// value, as when the table is written where it is used.
+    fn table(&mut self, exprs: &[Expr]) -> String {
+        let name = format!("zTable{}", fresh());
+        let mut parts: Vec<String> = Vec::new();
+        let mut part = String::new();
+        let mut weight = 0;
+        for (at, item) in exprs.iter().enumerate() {
+            let own = lower::constant_weight(std::slice::from_ref(item)).unwrap_or(1);
+            let own = if own > lower::BIG_TABLE { 10 } else { own };
+            if weight + own > lower::TABLE_PART && !part.is_empty() {
+                parts.push(std::mem::take(&mut part));
+                weight = 0;
+            }
+            let value = self.expr(item);
+            let _ = writeln!(part, "    a[{at}] = {value}");
+            weight += own;
+        }
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        let mut code = String::new();
+        let _ = writeln!(code, "fun {name}(): Array<Any?> {{");
+        let _ = writeln!(code, "    val a = arrayOfNulls<Any?>({})", exprs.len());
+        for at in 0..parts.len() {
+            let _ = writeln!(code, "    {name}_{at}(a)");
+        }
+        code.push_str("    return a\n}\n\n");
+        for (at, body) in parts.iter().enumerate() {
+            let _ = writeln!(code, "fun {name}_{at}(a: Array<Any?>) {{");
+            code.push_str(body);
+            code.push_str("}\n\n");
+        }
+        TABLES.with(|tables| tables.borrow_mut().0.push(code));
+        format!("{name}()")
     }
 
     fn expr(&mut self, expr: &Expr) -> String {

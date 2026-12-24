@@ -3957,16 +3957,33 @@ impl Emitter<'_> {
         if owned_class || texts {
             // The end of an object of an owned class: free what its fields
             // own, then the object. NULL means it was given away.
-            let mut body = String::from("    if (self == NULL) return;\n");
-            for ((field, kind), owned) in decl.fields.iter().zip(&kinds).zip(&owned) {
-                if *owned || (texts && is_text(kind)) {
-                    body += &format!("    {}\n", self.drops.code(kind, &format!("self->z_{}", field.name)));
+            // A field of the class's own kind, as the `next` of a chain, is
+            // let go in a loop: keep the next, free this one, go on. Freed
+            // by a call inside the call, a million links ran the stack out
+            // (audit memory-15).
+            let own_kind = |kind: &Kind| match kind {
+                Kind::Class(class) => ident(class) == *name,
+                Kind::Optional(inner) => matches!(&**inner, Kind::Class(class) if ident(class) == *name),
+                _ => false,
+            };
+            let chain = decl.fields.iter().zip(&kinds).zip(&owned).position(|((_, kind), owned)| *owned && own_kind(kind));
+            let mut body = String::from(if chain.is_some() { "    while (self != NULL) {\n" } else { "    if (self == NULL) return;\n" });
+            let pad = if chain.is_some() { "        " } else { "    " };
+            for (at, ((field, kind), owned)) in decl.fields.iter().zip(&kinds).zip(&owned).enumerate() {
+                if (*owned || (texts && is_text(kind))) && Some(at) != chain {
+                    body += &format!("{pad}{}\n", self.drops.code(kind, &format!("self->z_{}", field.name)));
                 }
                 if *owned {
                     owned_fields.push(field.name.clone());
                 }
             }
-            body += "    zeno_free(self);\n";
+            match chain {
+                Some(at) => {
+                    body += &format!("        {c_name} *next = self->z_{};\n", decl.fields[at].name);
+                    body += "        zeno_free(self);\n        self = next;\n    }\n";
+                }
+                None => body += "    zeno_free(self);\n",
+            }
             self.helper(format!("static void zeno_drop_{name}({c_name} *self)"), body);
             if texts {
                 // An object that is raised travels inside an error, and
@@ -9480,6 +9497,9 @@ impl Emitter<'_> {
             },
             // Every int is a number: what it is still runs.
             Kind::Int if name == "finite" => return Ok(Val::from(format!("((void)({}), true)", x.code), Kind::Bool, &[x])),
+            // An int is whole already: through a double one past 2**53
+            // would change (audit STDLIB-2).
+            Kind::Int if matches!(name, "floor" | "ceil" | "round") => return Ok(Val::from(x.code.clone(), Kind::Int, &[x])),
             Kind::Int if name == "isqrt" => {
                 self.uses_piece("ZENO_ISQRT");
                 let at = self.at(span);
@@ -19325,6 +19345,154 @@ function show(value: int) -> str {
 }
 print(show(12))
 print(show(500))
+"##);
+        // CHECKER-10: `T or none` where T may be none is T.
+        same_as_interpreter("t-or-none-of-a-type-that-may-be-none", r##"class Box[T] {
+    v: T or none
+
+    function get(self) -> T or none {
+        return self.v
+    }
+}
+function first[T](xs: list[T]) -> T or none {
+    if len(xs) == 0 { return none }
+    return xs[0]
+}
+let b: Box[int or none] = Box(none)
+let c: Box[int or none] = Box(5)
+print(b.v, c.get())
+let xs: list[str or none] = [none, "a"]
+print(first(xs), first([1]))
+"##);
+        no_collector_as_interpreter("t-or-none-of-a-type-that-may-be-none", r##"class Box[T] {
+    v: T or none
+
+    function get(self) -> T or none {
+        return self.v
+    }
+}
+function first[T](xs: list[T]) -> T or none {
+    if len(xs) == 0 { return none }
+    return xs[0]
+}
+let b: Box[int or none] = Box(none)
+let c: Box[int or none] = Box(5)
+print(b.v, c.get())
+let xs: list[str or none] = [none, "a"]
+print(first(xs), first([1]))
+"##);
+        // CHECKER-11: a list written beside `+` or `==` takes the other side's items.
+        same_as_interpreter("a-list-written-beside-a-list-that-may-hold-none", r##"let names: list[str or none] = ["a"]
+print(names == ["a"], names + ["b"], ["a"] == names, names != [none], [none] + names)
+let ns: list[int or none] = [1, none]
+print(ns == [1, none], ns + [3])
+"##);
+        no_collector_as_interpreter("a-list-written-beside-a-list-that-may-hold-none", r##"let names: list[str or none] = ["a"]
+print(names == ["a"], names + ["b"], ["a"] == names, names != [none], [none] + names)
+let ns: list[int or none] = [1, none]
+print(ns == [1, none], ns + [3])
+"##);
+        // CHECKER-13: a choice of classes or none takes the type of its place.
+        same_as_interpreter("a-choice-of-classes-or-none-for-an-interface", r##"interface Port {
+    function send(self) -> int
+}
+
+class Uart is Port {
+    id: int
+
+    function send(self) -> int {
+        return self.id
+    }
+}
+
+class Log is Port {
+    id: int
+
+    function send(self) -> int {
+        return 0
+    }
+}
+
+function pick(n: int) -> Port or none {
+    return if n == 1 { Uart(1) } else if n == 2 { Log(2) } else { none }
+}
+
+function pick2(n: int) -> Port or none {
+    return match n {
+        case 1 { Uart(1) }
+        case 2 { Log(2) }
+        case _ { none }
+    }
+}
+
+print(pick(1), pick(3), pick2(2))
+let p: Port or none = if true { Log(5) } else if false { Uart(1) } else { none }
+print(p)
+function double(x: int) -> int { return x * 2 }
+function triple(x: int) -> int { return x * 3 }
+function pick_f(n: int) -> (function(int) -> int) or none {
+    return if n == 1 { double } else if n == 2 { triple } else { none }
+}
+let f = pick_f(2)
+if f is not none { print(f(5)) }
+print(pick_f(3) is none)
+"##);
+        // CHECKER-17: a test for none inside another, after a call, narrows again.
+        same_as_interpreter("a-second-test-for-none-after-a-call", r##"var token: str or none = none
+function login() { token = "abc" }
+if token is none {
+    login()
+    if token is not none { print(len(token)) }
+}
+var port: int or none = 5
+function drop() { port = none }
+if port is not none {
+    drop()
+    if port is none { print("gone") }
+}
+"##);
+        no_collector_as_interpreter("a-second-test-for-none-after-a-call", r##"var token: str or none = none
+function login() { token = "abc" }
+if token is none {
+    login()
+    if token is not none { print(len(token)) }
+}
+var port: int or none = 5
+function drop() { port = none }
+if port is not none {
+    drop()
+    if port is none { print("gone") }
+}
+"##);
+        // ENGINES-3: lists of lists written beside `==` and `+`.
+        same_as_interpreter("lists-in-lists-beside-written-lists", r##"let a: list[list[u16]] = [[1, 2], [3]]
+print(a == [[1, 2], [3]], a != [[1]], a + [[4]])
+"##);
+        // ENGINES-8: the var above, not the let below.
+        same_as_interpreter("an-inner-function-changes-a-var-declared-again-below", r##"function t(c: int) {
+    var n = c
+    if c > 0 {
+        function f() -> int {
+            n += 9
+            return 4
+        }
+        n = 1
+        let n = c - n
+        print(n)
+    }
+    print(n)
+}
+t(3)
+function u() -> int {
+    var n = 3
+    function bump() -> int {
+        n += 1
+        return n
+    }
+    let m = 50
+    return m + bump()
+}
+print(u())
 "##);
         same_as_interpreter("objects-in-a-ring", r##"import json
 

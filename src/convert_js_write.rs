@@ -763,7 +763,7 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
             .collect();
         let pieces = units.iter().filter(|unit| !matches!(unit.kind, Kind::Import(_) | Kind::Nothing)).count();
         let report = Report { pieces, noted, kept, whole: None, warnings, language: language(ts) };
-        return Converted { zeno, report };
+        return Converted { zeno: crate::convert::with_raises(&zeno), report };
     }
 }
 
@@ -782,6 +782,7 @@ fn class_info(class: &Class, unit: usize, world: &World) -> Kept<ClassInfo> {
     }
     let mut declared: Vec<FieldInfo> = Vec::new();
     let mut methods: HashMap<String, Rc<Func>> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
     let mut constructor: Option<Rc<Func>> = None;
     for member in &class.members {
         match member {
@@ -810,6 +811,7 @@ fn class_info(class: &Class, unit: usize, world: &World) -> Kept<ClassInfo> {
                 if methods.insert(name.clone(), func.clone()).is_some() {
                     return keep(*line, format!("two methods named `{name}`"));
                 }
+                order.push(name.clone());
             }
             Member::Constructor(func) => constructor = Some(func.clone()),
             Member::Other(what, line) => return keep(*line, what.clone()),
@@ -909,14 +911,14 @@ fn class_info(class: &Class, unit: usize, world: &World) -> Kept<ClassInfo> {
                 fields.push(set.clone());
             }
         }
-        return Ok(ClassInfo { unit, fields, ctor, methods });
+        return Ok(ClassInfo { unit, fields, ctor, methods, order });
     }
     for field in &declared {
         if field.default.is_none() {
             return keep(line, format!("the field `{}`, which is given no value when an object is made", field.name));
         }
     }
-    Ok(ClassInfo { unit, fields: declared, ctor, methods })
+    Ok(ClassInfo { unit, fields: declared, ctor, methods, order })
 }
 
 /// Keep what a kept piece needs on its side, and a piece of Zeno that
@@ -1042,8 +1044,7 @@ fn write_class(w: &mut W, world: &World, name: &str) -> Kept<()> {
         }
     }
     let class = world.classes.get(name).unwrap();
-    let mut methods: Vec<(&String, &Rc<Func>)> = class.methods.iter().collect();
-    methods.sort_by_key(|(_, func)| func.line);
+    let methods: Vec<(&String, &Rc<Func>)> = class.order.iter().filter_map(|name| class.methods.get_key_value(name)).collect();
     for (method, func) in methods {
         w.line("");
         w.function(method, &format!("{name}.{method}"), func, Some(name))?;
@@ -1291,7 +1292,10 @@ fn assemble(
     let uses_argv = block_needed && kept_toks().any(|tok| named(tok, "argv"));
     let settles = block_needed
         && kept_toks().any(|tok| ["setTimeout", "setInterval", "setImmediate", "then", "on", "once", "nextTick", "queueMicrotask"].iter().any(|word| named(tok, word)));
-    if uses_argv {
+    // `process.exitCode = 1` in kept code: Zeno ends with it, as Node
+    // would (audit convert-js-java-20).
+    let exit_code = block_needed && kept_toks().any(|tok| named(tok, "exitCode"));
+    if uses_argv || exit_code {
         imports.insert("program");
     }
 
@@ -1478,7 +1482,7 @@ fn assemble(
                 push(&mut out, &mut owners, line, None);
             }
         }
-        if uses_argv || settles {
+        if uses_argv || settles || exit_code {
             push(&mut out, &mut owners, String::new(), None);
         }
         if uses_argv {
@@ -1488,6 +1492,10 @@ fn assemble(
         if settles {
             push(&mut out, &mut owners, "    // convert: what Node still has to do at the end is done first, as in Node.".to_string(), None);
             push(&mut out, &mut owners, "    exports.zeno_settle = () => __zeno_settle();".to_string(), None);
+        }
+        if exit_code {
+            push(&mut out, &mut owners, "    // convert: the program ends with `process.exitCode`, as in Node.".to_string(), None);
+            push(&mut out, &mut owners, "    exports.zeno_exit_code = () => Number(process.exitCode ?? 0) & 255;".to_string(), None);
         }
         while out.last().is_some_and(|line| line.is_empty()) {
             out.pop();
@@ -1603,6 +1611,14 @@ fn assemble(
         push(&mut out, &mut owners, String::new(), None);
         push(&mut out, &mut owners, "# convert: Node's timers, promises and events are done before the program ends.".to_string(), None);
         push(&mut out, &mut owners, format!("{}.zeno_settle()", world.block), None);
+    }
+    if exit_code {
+        push(&mut out, &mut owners, String::new(), None);
+        push(&mut out, &mut owners, "# convert: the program ends with the status the JavaScript set in `process.exitCode`.".to_string(), None);
+        push(&mut out, &mut owners, format!("let convert_exit_code: int = {}.zeno_exit_code()", world.block), None);
+        push(&mut out, &mut owners, "if convert_exit_code != 0 {".to_string(), None);
+        push(&mut out, &mut owners, "    program.exit(convert_exit_code)".to_string(), None);
+        push(&mut out, &mut owners, "}".to_string(), None);
     }
     let last_line = units.last().map(|unit| unit.piece.end_line).unwrap_or(0);
     let tail: Vec<&Comment> = lexed.comments.iter().filter(|comment| comment.line > last_line).collect();
@@ -1786,6 +1802,27 @@ mod tests {
         assert!(done.report.kept.is_empty(), "{:?}\n{}", done.report.kept, done.zeno);
         assert!(done.zeno.contains("function evens(xs: list[int]) -> list[int] {"), "{}", done.zeno);
         assert!(done.zeno.contains("function scale(xs: list[int], k: float) -> list[float] {"), "{}", done.zeno);
+    }
+
+    #[test]
+    fn a_function_that_throws_says_raises() {
+        // Audit convert-js-java-23: `zeno run` took it and `zeno build`
+        // asked for the `raises`.
+        let done = converted("function half(s) {\n    if (s === \"\") throw new Error(\"empty\");\n    return s.length / 2;\n}\ntry {\n    console.log(half(\"abc\"));\n} catch (e) {\n    console.log(e.message);\n}\n", false);
+        assert!(done.zeno.contains("function half(s: str) -> float raises Error {"), "{}", done.zeno);
+    }
+
+    #[test]
+    fn methods_on_one_line_come_out_in_their_order() {
+        // Audit regress-4: they came out of a map, so two runs could
+        // write two programs.
+        let source = "class Q { a() { return 1; } b() { return 2; } c() { return 3; } d() { return 4; } }\nconst q = new Q();\nconsole.log(q.a() + q.b() + q.c() + q.d());\n";
+        let first = converted(source, false).zeno;
+        for _ in 0..20 {
+            assert_eq!(converted(source, false).zeno, first);
+        }
+        let at = |name: &str| first.find(&format!("function {name}(")).unwrap_or(usize::MAX);
+        assert!(at("a") < at("b") && at("b") < at("c") && at("c") < at("d"), "{first}");
     }
 
     #[test]

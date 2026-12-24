@@ -175,6 +175,9 @@ final class Z {
             if (self::uDown($r, $n) !== $a->v) self::raise_("OverflowError", self::U64_TOO_BIG, $line);
             return new ZU64($r);
         }
+        // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+        // (audit targets-compiled-8).
+        if ($op === "<<" || $op === ">>") self::fatal("`" . $op . "` works on the bits of whole numbers, and these are " . self::typeName($a) . " and " . self::typeName($b), $line);
         $x = self::unsigned($a); $y = self::unsigned($b);
         if ($x === null || $y === null) self::fatal("`" . $op . "` between " . self::typeName($a) . " and " . self::typeName($b) . " would have to choose between a u64 and something else. Write `u64( )` or `int( )` around one of them", $line);
         switch ($op) {
@@ -371,7 +374,7 @@ final class Z {
             case "*": $r = $x * $y; break;
             case "/": $r = $x / $y; break;
             case "//": $r = floor($x / $y); break;
-            case "%": $r = $x - $y * floor($x / $y); break;
+            case "%": $r = self::floatRem($x, $y); break;
             default: $r = self::pow($x, $y, $line);
         }
         return new ZF32(self::fround($r));
@@ -905,6 +908,18 @@ final class Z {
         $x = self::number($a); $y = self::number($b);
         if ($x === null || $y === null) self::mismatch("%", $a, $b, $line);
         if ($y == 0) self::byZero($line);
+        return self::floatRem($x, $y);
+    }
+
+    // `x % y` for floats, with the sign of `y`. Past 2**49 the quotient has
+    // no fraction left, so there, and for an endless `y`, the exact fmod is
+    // used (audit ENGINES-9).
+    static function floatRem($x, $y) {
+        if (is_infinite($y) || abs($x / $y) >= 562949953421312.0) {
+            $r = fmod($x, $y);
+            if ($r != 0 && ($r < 0) !== ($y < 0)) $r += $y;
+            return $r;
+        }
         return $x - $y * floor($x / $y);
     }
 
@@ -913,8 +928,6 @@ final class Z {
         if ($a instanceof ZF32 || $b instanceof ZF32) return self::f32Op("**", $a, $b, $line);
         if (is_int($a) && is_int($b)) {
             if ($b < 0) self::raise_("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", $line);
-            // As Rust's `checked_pow` with a u32 power.
-            if ($b > 4294967295) self::overflow($line);
             if ($a === 0) return $b === 0 ? 1 : 0;
             if ($a === 1) return 1;
             if ($a === -1) return $b % 2 === 0 ? 1 : -1;
@@ -1615,7 +1628,7 @@ final class Z {
                     self::arity($name, $args, 2, 2, $line);
                     $at = self::whole($name, $args[0], $line);
                     $ys = $args[1]->v;
-                    if ($at < 0 || $at + count($ys) > count($xs->v)) self::raise_("IndexError", "put " . $at . " to " . ($at + count($ys)) . " is out of range for a list of length " . count($xs->v), $line);
+                    if ($at < 0 || $at + count($ys) > count($xs->v)) self::raise_("IndexError", "put " . $at . " to " . ($at > PHP_INT_MAX - count($ys) ? PHP_INT_MAX : $at + count($ys)) . " is out of range for a list of length " . count($xs->v), $line);
                     foreach ($ys as $i => $y) $xs->v[$at + $i] = $y;
                     return null;
                 }
@@ -1777,13 +1790,15 @@ final class Z {
         self::$jsonAt++;
         $out = "";
         for (;;) {
-            // All that is plain, in one piece.
-            $plain = strcspn($s, "\"\\", self::$jsonAt);
+            // All that is plain, in one piece. A raw control character
+            // stops it too, and is not JSON (audit STDLIB-7).
+            $plain = strcspn($s, "\"\\\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f", self::$jsonAt);
             $out .= substr($s, self::$jsonAt, $plain);
             self::$jsonAt += $plain;
             if (self::$jsonAt >= $n) throw new ZNotJson();
             $c = $s[self::$jsonAt++];
             if ($c === '"') return $out;
+            if ($c !== "\\") throw new ZNotJson();
             if (self::$jsonAt >= $n) throw new ZNotJson();
             $e = $s[self::$jsonAt++];
             if ($e === "n") $out .= "\n";
@@ -1800,7 +1815,8 @@ final class Z {
                 }
                 if ($code >= 0xd800 && $code <= 0xdfff) throw new ZNotJson();
                 $out .= self::charOf($code);
-            } else $out .= $e;
+            } else if ($e === '"' || $e === "\\" || $e === "/") $out .= $e;
+            else throw new ZNotJson(); // only the escapes JSON has (audit STDLIB-7)
         }
     }
     private static function jsonValue() {
@@ -1845,6 +1861,8 @@ final class Z {
             }
         }
         $length = strspn($s, "0123456789+-.eE", self::$jsonAt);
+        // Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+        if (preg_match('/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/D', substr($s, self::$jsonAt, $length)) !== 1) throw new ZNotJson();
         $x = self::parseFloatText(substr($s, self::$jsonAt, $length));
         self::$jsonAt += $length;
         if ($x === null) throw new ZNotJson();
@@ -2095,9 +2113,22 @@ final class Z {
         if ($x < 0) self::raise_("ValueError", "cannot take the square root of " . self::showFloat($x), $line);
         return sqrt($x);
     }
-    static function b_math_floor(array $args, int $line) { return self::toInt(floor(self::oneNumber("floor", $args, $line))); }
-    static function b_math_ceil(array $args, int $line) { return self::toInt(ceil(self::oneNumber("ceil", $args, $line))); }
+    // An int given to `floor`, `ceil` or `round` comes back as it is: through
+    // a float one past 2**53 would change (audit STDLIB-2).
+    static function wholeAlready(string $name, array $args, int $line): bool {
+        self::arity($name, $args, 1, 1, $line);
+        return is_int($args[0]);
+    }
+    static function b_math_floor(array $args, int $line) {
+        if (self::wholeAlready("floor", $args, $line)) return $args[0];
+        return self::toInt(floor(self::oneNumber("floor", $args, $line)));
+    }
+    static function b_math_ceil(array $args, int $line) {
+        if (self::wholeAlready("ceil", $args, $line)) return $args[0];
+        return self::toInt(ceil(self::oneNumber("ceil", $args, $line)));
+    }
     static function b_math_round(array $args, int $line) {
+        if (self::wholeAlready("round", $args, $line)) return $args[0];
         // A half goes away from zero. Worked out from the float itself:
         // adding 0.5 first would round 0.49999999999999994 up.
         $x = self::oneNumber("round", $args, $line);
@@ -2465,7 +2496,7 @@ final class Z {
         if ($w === "float" || $w === "f32") {
             if (!is_int($v) && !is_float($v)) self::jsonWrong($what, $shape, $v, $line);
             $x = (float)$v;
-            if (!is_finite($x) || ($w === "f32" && abs($x) > 3.4028234663852886e38)) self::jsonWrong($what, $shape, $v, $line);
+            if (!is_finite($x) || ($w === "f32" && abs($x) >= 3.4028235677973366e38)) self::jsonWrong($what, $shape, $v, $line);
             if ($x == 0.0) $x = 0.0;
             if ($w === "float") return $x;
             return new ZF32(self::fround($x));

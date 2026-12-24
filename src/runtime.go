@@ -216,6 +216,11 @@ func zU64Op(op string, a, b ZV, line int) ZV {
 			return x << n
 		}
 	}
+	// A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
+	// (audit targets-compiled-8).
+	if op == "<<" || op == ">>" {
+		Zfatal("`"+op+"` works on the bits of whole numbers, and these are "+ZtypeName(a)+" and "+ZtypeName(b), line)
+	}
 	x, ok1 := zUnsigned(a)
 	y, ok2 := zUnsigned(b)
 	if !ok1 || !ok2 {
@@ -1402,6 +1407,15 @@ func Zmod(a, b ZV, line int) ZV {
 		zByZero(line)
 	}
 	q := x / y
+	// Past 2**49 the quotient has no fraction left, so there, and for an
+	// endless right side, the exact math.Mod is used (audit ENGINES-9).
+	if math.IsInf(y, 0) || math.Abs(q) >= 562949953421312.0 {
+		r := math.Mod(x, y)
+		if r != 0 && (r < 0) != (y < 0) {
+			r += y
+		}
+		return r
+	}
 	// float64(...) rounds the product before it is taken away. Without
 	// it Go may do both in one step where the processor can (ARM64),
 	// and `7.0 % 0.1` would be -3.885780586188048e-16, not 0.0.
@@ -1422,9 +1436,6 @@ func Zpow(a, b ZV, line int) ZV {
 		if n, ok := b.(int64); ok {
 			if n < 0 {
 				zRaise("ValueError", "a whole number cannot be raised to a negative power. Use a float, as in `2.0 ** -1`", line)
-			}
-			if n > 4294967295 {
-				zOverflow(line)
 			}
 			if x == 0 || x == 1 {
 				if n == 0 {
@@ -2643,7 +2654,7 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			at := zWhole(name, args[0], line)
 			ys := append([]ZV(nil), args[1].(*ZList).items...)
 			if at < 0 || at > int64(len(l.items)) || int64(len(ys)) > int64(len(l.items))-at {
-				zRaise("IndexError", "put "+strconv.FormatInt(at, 10)+" to "+strconv.FormatInt(at+int64(len(ys)), 10)+" is out of range for a list of length "+strconv.Itoa(len(l.items)), line)
+				zRaise("IndexError", "put "+strconv.FormatInt(at, 10)+" to "+strconv.FormatInt(func() int64 { if at > math.MaxInt64-int64(len(ys)) { return math.MaxInt64 }; return at + int64(len(ys)) }(), 10)+" is out of range for a list of length "+strconv.Itoa(len(l.items)), line)
 			}
 			copy(l.items[at:], ys)
 			return nil
@@ -2946,6 +2957,10 @@ func (j *zJSON) text() string {
 			return b.String()
 		}
 		if c != '\\' {
+			// A raw control character is not JSON (audit STDLIB-7).
+			if c < 0x20 {
+				j.fail()
+			}
 			b.WriteRune(c)
 			continue
 		}
@@ -2978,10 +2993,53 @@ func (j *zJSON) text() string {
 				j.fail()
 			}
 			b.WriteRune(rune(code))
-		default:
+		case '"', '\\', '/':
 			b.WriteRune(e)
+		default:
+			// Only the escapes JSON has (audit STDLIB-7).
+			j.fail()
 		}
 	}
+}
+
+// Whether w is a number by the grammar of RFC 8259: `-`, then 0 or digits
+// that do not start with 0, then a fraction and an exponent that each have
+// a digit (audit STDLIB-7).
+func zJSONIsNumber(w []rune) bool {
+	at := 0
+	digits := func() bool {
+		from := at
+		for at < len(w) && w[at] >= '0' && w[at] <= '9' {
+			at++
+		}
+		return at > from
+	}
+	if at < len(w) && w[at] == '-' {
+		at++
+	}
+	if at < len(w) && w[at] == '0' {
+		at++
+	} else if at < len(w) && w[at] >= '1' && w[at] <= '9' {
+		digits()
+	} else {
+		return false
+	}
+	if at < len(w) && w[at] == '.' {
+		at++
+		if !digits() {
+			return false
+		}
+	}
+	if at < len(w) && (w[at] == 'e' || w[at] == 'E') {
+		at++
+		if at < len(w) && (w[at] == '+' || w[at] == '-') {
+			at++
+		}
+		if !digits() {
+			return false
+		}
+	}
+	return at == len(w)
 }
 
 func (j *zJSON) value() ZV {
@@ -3052,6 +3110,10 @@ func (j *zJSON) value() ZV {
 	start := j.at
 	for j.at < len(j.cs) && strings.ContainsRune("0123456789+-.eE", j.cs[j.at]) {
 		j.at++
+	}
+	// Only a number by the grammar of RFC 8259 (audit STDLIB-7).
+	if !zJSONIsNumber(j.cs[start:j.at]) {
+		j.fail()
 	}
 	x, ok := zParseFloat(string(j.cs[start:j.at]))
 	if !ok {
@@ -3576,11 +3638,35 @@ func Zb_math_sqrt(args []ZV, line int) ZV {
 	return math.Sqrt(x)
 }
 
-func Zb_math_floor(args []ZV, line int) ZV { return zWholeOf(math.Floor(zOneNumber("floor", args, line))) }
-func Zb_math_ceil(args []ZV, line int) ZV  { return zWholeOf(math.Ceil(zOneNumber("ceil", args, line))) }
+// An int given to `floor`, `ceil` or `round` comes back as it is: through
+// a float one past 2**53 would change (audit STDLIB-2).
+func zWholeAlready(name string, args []ZV, line int) bool {
+	zArity(name, args, 1, 1, line)
+	_, ok := args[0].(int64)
+	return ok
+}
+
+func Zb_math_floor(args []ZV, line int) ZV {
+	if zWholeAlready("floor", args, line) {
+		return args[0]
+	}
+	return zWholeOf(math.Floor(zOneNumber("floor", args, line)))
+}
+
+func Zb_math_ceil(args []ZV, line int) ZV {
+	if zWholeAlready("ceil", args, line) {
+		return args[0]
+	}
+	return zWholeOf(math.Ceil(zOneNumber("ceil", args, line)))
+}
 
 // A half goes away from zero, as Rust's `round` does.
-func Zb_math_round(args []ZV, line int) ZV { return zToInt(math.Round(zOneNumber("round", args, line))) }
+func Zb_math_round(args []ZV, line int) ZV {
+	if zWholeAlready("round", args, line) {
+		return args[0]
+	}
+	return zToInt(math.Round(zOneNumber("round", args, line)))
+}
 func Zb_math_sin(args []ZV, line int) ZV   { return zSin(zAngle("sin", args, line)) }
 func Zb_math_cos(args []ZV, line int) ZV   { return zCos(zAngle("cos", args, line)) }
 func Zb_math_tan(args []ZV, line int) ZV   { return zTan(zAngle("tan", args, line)) }
@@ -3588,7 +3674,10 @@ func Zb_math_asin(args []ZV, line int) ZV {
 	return &ZQuantity{math.Asin(zRatio("asin", args, line)), "rad"}
 }
 func Zb_math_acos(args []ZV, line int) ZV {
-	return &ZQuantity{math.Acos(zRatio("acos", args, line)), "rad"}
+	x := zRatio("acos", args, line)
+	// Go's Acos loses digits near 1; this form keeps them, as the C library
+	// does (audit targets-compiled-1).
+	return &ZQuantity{math.Atan2(math.Sqrt((1-x)*(1+x)), x), "rad"}
 }
 func Zb_math_atan(args []ZV, line int) ZV {
 	return &ZQuantity{math.Atan(zOneNumber("atan", args, line)), "rad"}
@@ -3633,10 +3722,40 @@ func Zb_math_isqrt(args []ZV, line int) ZV {
 	}
 	return root
 }
-func Zb_math_exp(args []ZV, line int) ZV   { return math.Exp(zOneNumber("exp", args, line)) }
-func Zb_math_log(args []ZV, line int) ZV   { return math.Log(zAboveZero("log", args, line)) }
-func Zb_math_log2(args []ZV, line int) ZV  { return math.Log2(zAboveZero("log2", args, line)) }
-func Zb_math_log10(args []ZV, line int) ZV { return math.Log10(zAboveZero("log10", args, line)) }
+// Go's Exp gives inf from 709.4, where the C library still has a number,
+// and its logs do not scale a float below 2.2e-308 (audit targets-compiled-1).
+func Zb_math_exp(args []ZV, line int) ZV {
+	x := zOneNumber("exp", args, line)
+	if x > 709 && x < 710 {
+		// e to the x is 2 times e to the (x - ln 2), with ln 2 in two parts
+		// so that the first subtraction is exact.
+		a := x - 6.93147180369123816490e-01
+		e := math.Exp(a)
+		return 2 * (e - e*1.90821492927058770002e-10)
+	}
+	return math.Exp(x)
+}
+
+// zScaled lifts a float below the normal range by 2 to the 54.
+func zScaled(x float64) (float64, float64) {
+	if x > 0 && x < 2.2250738585072014e-308 {
+		return x * (1 << 54), 54
+	}
+	return x, 0
+}
+
+func Zb_math_log(args []ZV, line int) ZV {
+	x, k := zScaled(zAboveZero("log", args, line))
+	return math.Log(x) - k*math.Ln2
+}
+func Zb_math_log2(args []ZV, line int) ZV {
+	x, k := zScaled(zAboveZero("log2", args, line))
+	return math.Log2(x) - k
+}
+func Zb_math_log10(args []ZV, line int) ZV {
+	x, k := zScaled(zAboveZero("log10", args, line))
+	return math.Log10(x) - k*math.Log10(2)
+}
 
 func Zb_time_sleep(args []ZV, line int) ZV {
 	zArity("sleep", args, 1, 1, line)
@@ -4165,7 +4284,7 @@ func (f *zJSONFit) fit(shape *zShape, v ZV, what, field, name string) ZV {
 		default:
 			f.wrong(what, shape, v)
 		}
-		if math.IsInf(x, 0) || (shape.w == "f32" && math.Abs(x) > 3.4028234663852886e38) {
+		if math.IsInf(x, 0) || (shape.w == "f32" && math.Abs(x) >= 3.4028235677973366e38) {
 			f.wrong(what, shape, v)
 		}
 		if x == 0 {

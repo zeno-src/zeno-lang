@@ -1,0 +1,7 @@
+# `%` on floats far from the right side, and by an endless one, as Python gives it (audit ENGINES-9).
+let inf = float("inf")
+print(1e18 % 360.0, 1e16 % 3.0, 7.5 % inf)
+print(-1e18 % 360.0, 1e18 % -360.0, -7.5 % inf, 7.5 % -inf)
+print(7.0 % 0.1, 1 % 0.1, 5.5 % 2.0, -5.5 % 2.0, 1e308 % 3.0)
+print(inf % 3.0, 0.0 % inf, -0.5 % 1e-300 > 0.0)
+print(f32(1e18) % f32(360.0), f32(7.5) % f32(2.0))
