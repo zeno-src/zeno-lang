@@ -104,11 +104,27 @@ const Z = (function () {
   function f32Shown(x) {
     if (x !== x || x === 0 || !Number.isFinite(x)) return x;
     for (let digits = 1; digits <= 9; digits++) {
-      const d = Number(x.toExponential(digits - 1));
-      if (Math.fround(d) === x) return d;
+      // toExponential takes the upper of two texts equally near; the
+      // others take the nearest that reads back, and the even one of two
+      // (audit STDLIB-10). So the neighbours are tried too.
+      const [m, e] = x.toExponential(digits - 1).split("e");
+      const whole = BigInt(m.replace(".", "").replace("-", ""));
+      const sign = x < 0 ? "-" : "";
+      const scale = Number(e) - (digits - 1);
+      let best = null;
+      for (const near of [whole - 1n, whole, whole + 1n]) {
+        if (near <= 0n) continue;
+        const d = Number(sign + near.toString() + "e" + scale);
+        if (Math.fround(d) !== x) continue;
+        const better = best === null || Math.abs(d - x) < Math.abs(best - x)
+          || (Math.abs(d - x) === Math.abs(best - x) && near % 2n === 0n);
+        if (better) best = d;
+      }
+      if (best !== null) return best;
     }
     return x;
   }
+
   function f32Op(op, a, b, line) {
     const x = single(a), y = single(b);
     if (x === null || y === null) {

@@ -643,8 +643,22 @@ class Z {
   static double f32Shown(double x) {
     if (x.isNaN || x == 0 || x.isInfinite) return x;
     for (var digits = 1; digits <= 9; digits++) {
-      final d = double.parse(x.toStringAsExponential(digits - 1));
-      if (fround(d) == x) return d;
+      // toStringAsExponential takes the upper of two texts equally near;
+      // the others take the nearest that reads back, and the even one of
+      // two (audit STDLIB-10). So the neighbours are tried too.
+      final parts = x.toStringAsExponential(digits - 1).split("e");
+      final whole = int.parse(parts[0].replaceAll(".", "").replaceAll("-", ""));
+      final scale = int.parse(parts[1]) - (digits - 1);
+      final sign = x < 0 ? "-" : "";
+      double? best;
+      for (final near in [whole - 1, whole, whole + 1]) {
+        if (near <= 0) continue;
+        final d = double.parse("$sign${near}e$scale");
+        if (fround(d) != x) continue;
+        final far = (d - x).abs();
+        if (best == null || far < (best - x).abs() || (far == (best - x).abs() && near % 2 == 0)) best = d;
+      }
+      if (best != null) return best;
     }
     return x;
   }

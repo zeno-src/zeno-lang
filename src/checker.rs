@@ -18335,7 +18335,22 @@ impl Checker {
         // `let x: u8 = if c { 1 } else { 200 }`: each value is held to
         // what the place wants, where it is written (108.1).
         if matches!(value.kind, ExprKind::Choice { .. } | ExprKind::Match { .. }) && says_something {
-            self.expected_choice = Some((value as *const Expr as usize, wanted.clone()));
+            // Where a look is wanted, as by a parameter with one owner, a
+            // value made in a brace is held to the type looked at: the
+            // choice is then made where it is written, and lent as a made
+            // argument is (audit memory-2).
+            fn all_made(value: &Expr) -> bool {
+                match &value.kind {
+                    ExprKind::Choice { yes, no, .. } => all_made(yes) && all_made(no),
+                    ExprKind::Call { .. } => true,
+                    _ => false,
+                }
+            }
+            let wanted = match wanted {
+                Ty::Borrowed(inner) if all_made(value) => (**inner).clone(),
+                other => other.clone(),
+            };
+            self.expected_choice = Some((value as *const Expr as usize, wanted));
         }
         // `[0] * 3` where a `list[int or none]` is wanted: the list written
         // out is told, and the repeat is a list of what it holds (156.2).

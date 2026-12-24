@@ -19494,6 +19494,43 @@ function u() -> int {
 }
 print(u())
 "##);
+        // A choice of two made objects is lent to a parameter that looks (audit memory-2).
+        same_as_interpreter("a-made-choice-lent", r##"class P {
+    n: str
+}
+
+function look(p: P) -> int {
+    return len(p.n)
+}
+
+function mk(t: str) -> P {
+    return P(t)
+}
+
+let c = true
+print(look(if c { P("a") } else { P("bb") }))
+print(look(if not c { mk("a") } else { mk("bb") }))
+let q = P("ccc")
+print(look(if c { q } else { q }))
+"##);
+        no_collector_as_interpreter("a-made-choice-lent", r##"class P {
+    n: str
+}
+
+function look(p: P) -> int {
+    return len(p.n)
+}
+
+function mk(t: str) -> P {
+    return P(t)
+}
+
+let c = true
+print(look(if c { P("a") } else { P("bb") }))
+print(look(if not c { mk("a") } else { mk("bb") }))
+let q = P("ccc")
+print(look(if c { q } else { q }))
+"##);
         same_as_interpreter("objects-in-a-ring", r##"import json
 
 class Node {
