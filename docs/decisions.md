@@ -5063,7 +5063,11 @@ musl's maths inside it (12.3), while the compiled program calls the
 system's library, usually glibc. `sin`, `exp`, `log` and `pow` can then
 differ in the last digit between `zeno run` and the built program. A
 `zeno` built from source on that machine uses the system's library and
-gives the same digits as the programs it builds. **Why accept that.** The other choice
+gives the same digits as the programs it builds. And a build through
+C may work out a call on a number written in the program, such as
+`math.log10(1.1)`, while it compiles, rounded as near as it can be:
+the C library at run time can be one unit off it in the last digit
+(audit STDLIB-3). **Why accept that.** The other choice
 is Zeno's own `sin`, a few hundred lines that would be slower and no
 more right than the one already on the machine.
 
