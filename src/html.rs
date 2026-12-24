@@ -23,7 +23,26 @@ pub struct Node {
     pub attributes: Vec<(String, String)>,
     /// The text written straight inside it, not inside something it holds.
     pub text: String,
+    /// The same text in its pieces, each with how many children come
+    /// before it, so that the text of the whole reads in its order
+    /// (audit targets-script-13).
+    pub pieces: Vec<(usize, String)>,
     pub children: Vec<Node>,
+}
+
+impl Node {
+    /// Text written straight inside it, after the children it has so far.
+    fn add_text(&mut self, more: &str) {
+        if more.is_empty() {
+            return;
+        }
+        self.text += more;
+        let at = self.children.len();
+        match self.pieces.last_mut() {
+            Some((before, piece)) if *before == at => piece.push_str(more),
+            _ => self.pieces.push((at, more.to_string())),
+        }
+    }
 }
 
 impl Node {
@@ -90,10 +109,10 @@ pub fn read(html: &str) -> Node {
 
     while !rest.is_empty() {
         let Some(at) = rest.find('<') else {
-            open.last_mut().expect("the page").text += &plain(rest);
+            open.last_mut().expect("the page").add_text(&plain(rest));
             break;
         };
-        open.last_mut().expect("the page").text += &plain(&rest[..at]);
+        open.last_mut().expect("the page").add_text(&plain(&rest[..at]));
         rest = &rest[at..];
 
         if let Some(after) = rest.strip_prefix("<!--") {
@@ -123,7 +142,7 @@ pub fn read(html: &str) -> Node {
         // (`a < b`) stays text.
         let name_ends = rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).map_or(rest.len(), |n| n + 1);
         if name_ends == 1 || !rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
-            open.last_mut().expect("the page").text.push('<');
+            open.last_mut().expect("the page").add_text("<");
             rest = &rest[1..];
             continue;
         }
@@ -185,7 +204,7 @@ pub fn read(html: &str) -> Node {
             }
         }
 
-        let node = Node { tag: tag.clone(), attributes, text: String::new(), children: Vec::new() };
+        let node = Node { tag: tag.clone(), attributes, text: String::new(), pieces: Vec::new(), children: Vec::new() };
         if closed_itself || EMPTY.contains(&tag.as_str()) {
             open.last_mut().expect("the page").children.push(node);
             continue;

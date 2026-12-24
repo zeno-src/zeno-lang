@@ -37,6 +37,10 @@ struct Element {
     /// The tag of an element the program made with `web.create`.
     tag: Option<String>,
     text: String,
+    /// The text read from the page in its pieces, each with how many
+    /// children come before it (`html::Node::pieces`); none once the
+    /// program sets the text.
+    pieces: Vec<(usize, String)>,
     value: String,
     attributes: Vec<(String, String)>,
     classes: Vec<String>,
@@ -57,6 +61,7 @@ impl Element {
             name,
             tag,
             text: String::new(),
+            pieces: Vec::new(),
             value: String::new(),
             attributes: Vec::new(),
             classes: Vec::new(),
@@ -157,6 +162,7 @@ impl Page {
         // Text that is only the spaces a page is laid out with is none.
         if !node.text.trim().is_empty() {
             element.text = node.text.clone();
+            element.pieces = node.pieces.clone();
         }
         element.classes = node.attribute("class").unwrap_or("").split_whitespace().map(str::to_string).collect();
         element.hidden = node.attribute("hidden").is_some();
@@ -308,7 +314,23 @@ impl Page {
     /// everything in it: a list reads as the text of its items.
     fn all_text(&self, id: u32) -> String {
         let element = self.at(id);
-        element.children.iter().fold(element.text.clone(), |text, child| text + &self.all_text(*child))
+        if element.pieces.is_empty() {
+            return element.children.iter().fold(element.text.clone(), |text, child| text + &self.all_text(*child));
+        }
+        // In the order of the page: `para <b>bold</b> x` is `para bold x`
+        // (audit targets-script-13).
+        let mut text = String::new();
+        for at in 0..=element.children.len() {
+            for (before, piece) in &element.pieces {
+                if *before == at {
+                    text += piece;
+                }
+            }
+            if let Some(child) = element.children.get(at) {
+                text += &self.all_text(*child);
+            }
+        }
+        text
     }
 
     /// The line the simulated page prints for a change to an element,
@@ -335,6 +357,7 @@ impl Page {
         }
         if what == "text" {
             self.at_mut(id).text = to.to_string();
+            self.at_mut(id).pieces.clear();
             // New text takes the place of everything that was inside.
             for child in std::mem::take(&mut self.at_mut(id).children) {
                 self.leaves(child);
@@ -353,7 +376,15 @@ impl Page {
                 _ => None,
             };
         }
-        self.at(id).attributes.iter().find(|(have, _)| have == name).map(|(_, value)| value.clone())
+        // `class` and `hidden` say what the classes and `hide` made them
+        // (audit targets-script-13).
+        let element = self.at(id);
+        match name {
+            "class" if !element.classes.is_empty() => Some(element.classes.join(" ")),
+            "class" => None,
+            "hidden" => element.hidden.then(String::new),
+            _ => element.attributes.iter().find(|(have, _)| have == name).map(|(_, value)| value.clone()),
+        }
     }
 
     /// `element.set("href", "/about")`.
@@ -361,6 +392,13 @@ impl Page {
         if self.real {
             ask(vec![text("set"), number(id), text(name), text(value)]);
             return None;
+        }
+        // `class` and `hidden` are what the classes and `hide` read.
+        if name == "class" {
+            self.at_mut(id).classes = value.split_whitespace().map(str::to_string).collect();
+        }
+        if name == "hidden" {
+            self.at_mut(id).hidden = true;
         }
         let attributes = &mut self.at_mut(id).attributes;
         match attributes.iter_mut().find(|(have, _)| have == name) {
