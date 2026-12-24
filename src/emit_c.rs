@@ -19108,6 +19108,18 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // memory-10 and memory-6: a task queue of objects with no
+        // collector, and a comprehension of nones where a type is written.
+        no_collector_as_interpreter("queue-of-objects", r##"import tasks
+class J { n: str }
+let q: tasks.Queue[J] = tasks.queue(3)
+q.put(J("a"))
+let j = q.get()
+if j is not none { print(j.n) }
+"##);
+        no_collector_as_interpreter("comprehension-of-nones", r##"let slots: list[int or none] = [none for i in range(3)]
+print(slots)
+"##);
         // ENGINES-11: a function written inside a case or an except block.
         no_collector_as_interpreter("function-in-case-and-except", r##"function scale(a: int) -> int { return a * 1000 }
 function t(k: int) {
@@ -25445,13 +25457,14 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // replaced by pieces (100.7): 783 bytes fewer. Since 0.95.0 a file
         // is read to its end, whatever size the system tells, and the room
         // of a new list is worked out in 64 bits (audit STDLIB-15 and
-        // boards-6, decisions 157): 1,301 bytes more (1,297 with no collector).
+        // boards-6, decisions 157): 1,301 bytes more; with no collector 1,511,
+        // with the count of `allocate` checked (memory-7).
         let fnv = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
         for (build, grows, length, hash) in [
             (Build::Ordinary, false, 175_142, 0x6011_b1c9_e278_4cec_u64),
             (Build::Firmware, false, 172_617, 0x472f_53e0_9d4c_6be1),
-            (Build::NoCollector, false, 160_296, 0xca93_1d0b_d2cf_5f44),
-            (Build::NoCollector, true, 165_962, 0x805a_0059_f7a9_ff32),
+            (Build::NoCollector, false, 160_510, 0x80aa_2cfb_3819_b432),
+            (Build::NoCollector, true, 166_176, 0x2037_fbad_2e7c_c050),
         ] {
             let runtime = with_board_parts(&with_pieces(&crate::emit_llvm::runtime_for(build, grows), &[]), &[]);
             assert_eq!((runtime.len(), fnv(&runtime)), (length, hash), "{build:?}, growing: {grows}");

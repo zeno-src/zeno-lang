@@ -657,3 +657,27 @@ fn an_exit_on_the_other_side_ends_the_program_with_its_status() {
         assert_eq!((done.status.code(), String::from_utf8_lossy(&done.stdout).replace('\r', "")), (Some(2), "a\n".to_string()));
     }
 }
+
+/// `files.read` of a pipe keeps its first byte (audit STDLIB-16), and an
+/// `allocate` whose bytes pass what a size_t holds stops, with no
+/// collector, in place of a block too small (memory-7).
+#[test]
+fn a_pipe_is_read_whole_and_a_huge_allocate_stops() {
+    use std::io::Write;
+    let dir = folder("pipe-and-allocate", &[
+        ("pipe.zeno", "import files\nprint(files.read(\"/dev/stdin\"))\n"),
+        ("big.zeno", "let count = 2305843009213693954\nlet numbers = allocate(int, count)\nlet after = [7, 7, 7]\nunsafe {\n    for i in range(12) {\n        numbers[i] = 1\n    }\n}\nprint(after)\n"),
+    ]);
+    if cfg!(unix) {
+        let mut child = Command::new(ZENO).args(["run", "pipe.zeno"]).current_dir(&dir)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("zeno runs");
+        child.stdin.take().expect("stdin").write_all(b"hello\n").expect("written");
+        let done = child.wait_with_output().expect("it ends");
+        assert_eq!(String::from_utf8_lossy(&done.stdout), "hello\n\n");
+    }
+    let (built, said) = zeno(&dir, &["build", "--no-collector", "big.zeno"]);
+    assert!(built, "{said}");
+    let done = Command::new(dir.join("big")).output().expect("the program runs");
+    let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    assert!(!done.status.success() && said.contains("the memory pool is full"), "{said}");
+}

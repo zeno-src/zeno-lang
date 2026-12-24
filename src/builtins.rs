@@ -2207,17 +2207,14 @@ enum At {
     Other,
 }
 
-/// Open the path and try to read one byte. A folder can be opened on
-/// some systems, and only fails when it is read.
+/// What is at the path, asked of the system without reading it: a read
+/// of one byte to see would take that byte from a pipe (audit STDLIB-16).
 fn at(path: &str) -> At {
-    use std::io::Read;
-    match std::fs::File::open(path) {
+    match std::fs::metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => At::Nothing,
         Err(_) => At::Other,
-        Ok(mut file) => match file.read(&mut [0u8; 1]) {
-            Ok(_) => At::File,
-            Err(_) => At::Other,
-        },
+        Ok(found) if found.is_dir() => At::Other,
+        Ok(_) => At::File,
     }
 }
 

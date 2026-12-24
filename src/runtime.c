@@ -3954,6 +3954,9 @@ static void *zeno_allocate(int64_t count, size_t size, int line, int col) {
     }
 #endif /* ZENO_MINIMAL */
 #ifdef ZENO_NO_COLLECTOR
+    /* A count whose bytes pass what a size_t holds wraps to a small
+     * block, which the writes run past (audit memory-7). */
+    if ((uint64_t)count > (uint64_t)(SIZE_MAX / (size ? size : 1))) ZENO_NO_ROOM();
     return zeno_alloc((size_t)count * size);
 #else /* ZENO_NO_COLLECTOR */
     void *memory = calloc((size_t)count, size);

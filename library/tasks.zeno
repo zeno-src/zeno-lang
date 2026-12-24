@@ -144,7 +144,8 @@ class Queue[T] {
     private size: int
 
     # Puts `item` last. False, and nothing put, when the queue is full.
-    function put(self, item: T) -> bool {
+    # With no collector the queue takes the item over.
+    function put(self, item: take T) -> bool {
         if len(self.items) >= self.size {
             return false
         }
