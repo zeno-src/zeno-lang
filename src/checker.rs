@@ -2551,7 +2551,16 @@ fn asks_more(ty: &Ty) -> bool {
 /// the list on the other side: when its numbers fit (REALISTIC-2), or when
 /// the items are of a kind a written list is told (CHECKER-11).
 fn list_told(written: &Expr, other: &Ty) -> bool {
-    numbers_fit(written, other) || matches!(other, Ty::List(item) if told_items(item))
+    // Sized numbers only when they fit: `a + [300]` of a list[u8] is a
+    // list of int, as it was before CHECKER-11.
+    fn sized(item: &Ty) -> bool {
+        match item {
+            Ty::Sized(_) => true,
+            Ty::List(inner) | Ty::Fixed(inner, _) | Ty::Owned(inner) | Ty::Borrowed(inner) => sized(inner),
+            _ => false,
+        }
+    }
+    numbers_fit(written, other) || matches!(other, Ty::List(item) if told_items(item) && !sized(item))
 }
 
 fn told_items(item: &Ty) -> bool {
@@ -5229,9 +5238,13 @@ impl Checker {
         env: &Env,
         span: Span,
         parameter: bool,
+        written: Option<Span>,
     ) -> Ty {
         if let Some(annotation) = annotation {
-            return self.resolve_for(annotation, env, span, parameter);
+            // A mistake in the type is shown at the field or parameter it
+            // is written for, not at the start of its class or function
+            // (audit docs-2).
+            return self.resolve_for(annotation, env, written.unwrap_or(span), parameter);
         }
         if let Some(key) = self.known.get(id).cloned() {
             return self.from_key(&key);
@@ -7057,7 +7070,7 @@ impl Checker {
         let id = (decl_id(span, owner), field.name.clone());
         Slot {
             name: field.name.clone(),
-            ty: self.slot_type(&field.ty, &id, &what, env, span, false),
+            ty: self.slot_type(&field.ty, &id, &what, env, span, false, field.at.span()),
             has_default: field.default.is_some(),
             id: field.ty.is_none().then_some(id),
             at: field.at.span(),
@@ -13241,7 +13254,7 @@ impl Checker {
                     // Made code is checked first where its class is written.
                     let markable = self.may_mark(decl.span) || self.may_mark(span);
                     self.marking = markable;
-                    let ty = self.slot_type(&param.ty, &id, &what, &function.env, span, true);
+                    let ty = self.slot_type(&param.ty, &id, &what, &function.env, span, true, param.at.span());
                     self.marking = false;
                     let reads = markable && matches!(&param.ty, Some(ast::Type::Named { name, args, .. }) if name == "read_only" && args.len() == 1);
                     let id = param.ty.is_none().then_some(id);
@@ -18458,7 +18471,7 @@ impl Checker {
             Template::Function(decl) => {
                 for param in &decl.params {
                     let ty = match &param.ty {
-                        Some(ty) => self.resolve_for(ty, &env, span, true),
+                        Some(ty) => self.resolve_for(ty, &env, param.at.span().unwrap_or(span), true),
                         None => Ty::Invalid,
                     };
                     slots.push(Slot { name: param.name.clone(), ty, has_default: param.default.is_some(), id: None, at: param.at.span(), reads: false });
@@ -18468,7 +18481,7 @@ impl Checker {
             Template::Class(decl) => {
                 for field in &decl.fields {
                     let ty = match &field.ty {
-                        Some(ty) => self.resolve(ty, &env, span),
+                        Some(ty) => self.resolve(ty, &env, field.at.span().unwrap_or(span)),
                         None => Ty::Invalid,
                     };
                     slots.push(Slot { name: field.name.clone(), ty, has_default: field.default.is_some(), id: None, at: field.at.span(), reads: false });
@@ -18635,7 +18648,7 @@ impl Checker {
             .iter()
             .map(|field| Slot {
                 name: field.name.clone(),
-                ty: field.ty.as_ref().map_or(Ty::Invalid, |ty| self.resolve(ty, &env, span)),
+                ty: field.ty.as_ref().map_or(Ty::Invalid, |ty| self.resolve(ty, &env, field.at.span().unwrap_or(span))),
                 has_default: field.default.is_some(),
                 id: None,
                 at: field.at.span(),
@@ -22797,6 +22810,23 @@ try {
     /// The messages the checker gives for a program.
     fn errors(source: &str) -> Vec<String> {
         check(source, false)
+    }
+
+    /// A wrong type is shown at the field or parameter it is written for
+    /// (audit docs-2).
+    #[test]
+    fn a_wrong_type_is_shown_where_it_is_written() {
+        let source = "class Meter {\n    name: str\n\n    function show(\n        self,\n        width: integer,\n    ) -> str {\n        return self.name\n    }\n\n    limit: strng\n}\nenum Shape {\n    Circle(\n        r: flot,\n    )\n}\n";
+        let program = parser::parse(lexer::lex(source).unwrap()).unwrap();
+        let places: Vec<(String, usize)> = super::check(&program, false).into_iter().map(|error| (error.message, error.span.line)).collect();
+        assert_eq!(
+            places,
+            [
+                ("there is no type called `integer`".to_string(), 6),
+                ("there is no type called `strng`".to_string(), 11),
+                ("there is no type called `flot`".to_string(), 15),
+            ]
+        );
     }
 
     /// A format is judged when the program is checked, by the rule every
