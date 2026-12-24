@@ -1542,7 +1542,12 @@ module Z
       return -Float::INFINITY if lower == "-inf" || lower == "-infinity"
       return Float::NAN if lower == "nan" || lower == "-nan"
       # Ruby wants a digit on both sides of the point.
-      lower.sub(/\A(-?)\./, '\10.').sub(/\.(?=e|\z)/, ".0").to_f
+      text = lower.sub(/\A(-?)\./, '\10.').sub(/\.(?=e|\z)/, ".0")
+      # `to_f` and `Float` read only some sixty digits; a longer text is
+      # read whole as a fraction, which rounds once (audit STDLIB-12).
+      return text.to_f if text.count("0-9") <= 17
+      x = Rational(text).to_f
+      x == 0 && text.start_with?("-") ? -0.0 : x
     end
 
     # Heapsort, step for step as builtins.rs and runtime.c do it, so that

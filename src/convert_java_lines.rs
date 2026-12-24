@@ -144,7 +144,7 @@ impl Helper {
                 "# `//` takes it down: -7 / 2 is -3 in Java, and -7 // 2 is -4.",
                 "function java_divide(a: int, b: int) -> int {",
                 "    let down = a // b",
-                "    if down < 0 and down * b != a {",
+                "    if down < 0 and a % b != 0 {",
                 "        return down + 1",
                 "    }",
                 "    return down",

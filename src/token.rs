@@ -51,11 +51,21 @@ impl Span {
 
     /// The place as it is shown: a token inside an f-string is shown
     /// where the f-string begins.
+    /// A node the compiler made in place of what was written (an
+    /// operator made a call) is shown where that was written, and code
+    /// made for a packed class at the start of its line (audit
+    /// CHECKER-12, memory-13, PARSER-11).
     pub fn shown(self) -> Span {
-        match (PART_COLUMN..PART_COLUMN + PART_ROOM * PART_ROOM).contains(&self.col) {
-            true => Span { line: self.line, col: (self.col - PART_COLUMN) / PART_ROOM },
-            false => self,
+        if self.col >= crate::ast::MADE_COLUMN {
+            return Span { line: self.line, col: ((self.col - crate::ast::MADE_COLUMN) / 64).max(1) }.shown();
         }
+        if (PART_COLUMN..PART_COLUMN + PART_ROOM * PART_ROOM).contains(&self.col) {
+            return Span { line: self.line, col: (self.col - PART_COLUMN) / PART_ROOM };
+        }
+        if self.col >= crate::packed::PAST_ANY_LINE {
+            return Span { line: self.line, col: 1 };
+        }
+        self
     }
 
     /// Which file of the program this is in: 0 for the first one.

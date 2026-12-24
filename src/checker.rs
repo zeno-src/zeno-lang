@@ -6626,6 +6626,11 @@ impl Checker {
                     );
                     sound = false;
                 }
+                // Two fields of one name are said once, as in any class;
+                // nothing is made for them (audit PARSER-11).
+                if parts.iter().any(|(have, _)| have == name) {
+                    sound = false;
+                }
                 bits += part.bits();
                 parts.push((name.clone(), part));
             }

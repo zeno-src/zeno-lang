@@ -1013,7 +1013,7 @@ impl Lowerer {
                 let path = module.join(".");
                 if module_members(&path).is_none() {
                     let why = match path.as_str() {
-                        "web" => "The `web` module is for a page: build it with `--web`, or with `--target html`",
+                        "web" => "The `web` module is for a page: build it with `--web`",
                         "board" => "The `board` module is for a program on a board: build it without `--target`",
                         "python" => "The `python` module needs Python beside the program while it runs, and `zeno run` is what starts it",
                         "node" => "The `node` module needs Node beside the program while it runs, and `zeno run` is what starts it",

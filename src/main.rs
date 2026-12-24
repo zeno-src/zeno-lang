@@ -376,6 +376,11 @@ fn zeno_files(folder: &Path, found: &mut Vec<String>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        // A link to a folder is not gone into: one to a folder above would
+        // find its files again and again, or never end (audit TOOLS-12).
+        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) && path.is_dir() {
+            continue;
+        }
         if path.is_dir() {
             if !path.ends_with(package::FOLDER) {
                 zeno_files(&path, found);
@@ -1337,7 +1342,7 @@ fn optimise(options: emit_c::Options) -> Vec<&'static str> {
 
 /// What to type to run the program a build made, in the folder it is in.
 fn how_to_run(name: &str) -> String {
-    match Path::new(name).is_absolute() {
+    match Path::new(name).is_absolute() || name.starts_with("./") {
         true => name.to_string(),
         false if cfg!(windows) => format!(".\\{name}"),
         false => format!("./{name}"),
@@ -1428,6 +1433,11 @@ fn refuse_theirs(files: &[&str]) -> bool {
 /// `cc -o` gives it there.
 fn built_names(path: &str, output: Option<&str>, extension: &str) -> (String, String) {
     let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or("program");
+    // A name that begins with `-` is a file to the C compiler and the
+    // shell only after `./` (audit TOOLS-11).
+    let dotted = |name: &str| if name.starts_with('-') { format!("./{name}") } else { name.to_string() };
+    let (stem, output) = (dotted(stem), output.map(dotted));
+    let (stem, output) = (stem.as_str(), output.as_deref());
     match (output, extension) {
         (None, "") => (stem.to_string(), emit_c::program_file(stem)),
         (None, _) => (stem.to_string(), format!("{stem}{extension}")),

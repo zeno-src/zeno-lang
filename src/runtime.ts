@@ -669,7 +669,7 @@ const Z = (function () {
   // `x % y` for floats, with the sign of `y`. Past 2**49 the quotient has
   // no fraction left, so there, and for an endless `y`, JavaScript's exact
   // `%` is used (audit ENGINES-9).
-  function floatRem(x: number, y: number): number {
+  function floatRem(x: any, y: any): any {
     if (y === Infinity || y === -Infinity || Math.abs(x / y) >= 562949953421312) {
       let r = x % y;
       if (r !== 0 && (r < 0) !== (y < 0)) r += y;

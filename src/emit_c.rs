@@ -8484,6 +8484,10 @@ impl Emitter<'_> {
 
             // The bits of whole numbers. C's own operators do these three.
             // The two shifts go through the runtime, which checks how far.
+            // `2 ^ 12` written so would have the C compiler ask whether a
+            // power was meant; with a cast in front it does not (audit
+            // ENGINES-13).
+            (BitXor, Int, Int) if l.bytes().all(|b| b.is_ascii_digit()) => Val::from(format!("((int64_t){l} ^ {r})"), Int, &parts),
             (BitAnd | BitOr | BitXor, Int, Int) => Val::from(format!("({l} {symbol} {r})"), Int, &parts),
             // A count from 0 to 63, and a result that fits: no test.
             (Shl, Int, Int) if self.never_here && !self.trap => {
