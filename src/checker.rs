@@ -18967,7 +18967,26 @@ impl Checker {
                     let types = vec!["int"; generic.params.len()].join(", ");
                     let (who, example) = match (&generic.template, case) {
                         (Template::Class(_), _) => (generic.name.clone(), format!("let x: {0}[{types}] = {0}(...)", generic.name)),
-                        (Template::Function(_), _) => (generic.name.clone(), format!("let x: list[int] = {}(...)", generic.name)),
+                        // The type the function gives back, with int for each
+                        // letter: `tasks.Queue[int]` for `tasks.queue` (audit
+                        // boards-9).
+                        (Template::Function(decl), _) => {
+                            fn written(ty: &ast::Type, letters: &[String]) -> Option<String> {
+                                match ty {
+                                    ast::Type::Named { name, args, .. } if letters.contains(name) && args.is_empty() => Some("int".to_string()),
+                                    ast::Type::Named { name, args, .. } if args.is_empty() => Some(name.clone()),
+                                    ast::Type::Named { name, args, .. } => {
+                                        let args: Option<Vec<String>> = args.iter().map(|arg| written(arg, letters)).collect();
+                                        Some(format!("{name}[{}]", args?.join(", ")))
+                                    }
+                                    ast::Type::Optional(inner) => Some(format!("{} or none", written(inner, letters)?)),
+                                    ast::Type::Length(n) => Some(n.to_string()),
+                                    _ => None,
+                                }
+                            }
+                            let gives = decl.return_type.as_ref().and_then(|ty| written(ty, &generic.params)).unwrap_or_else(|| "list[int]".to_string());
+                            (generic.name.clone(), format!("let x: {gives} = {}(...)", generic.name))
+                        }
                         (Template::Enum(decl), index) => {
                             let case = &decl.variants[index.unwrap_or(0)].name;
                             (case.clone(), format!("let x: {}[{types}] = {case}(...)", generic.name))

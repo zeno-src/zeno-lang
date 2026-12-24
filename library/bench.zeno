@@ -73,9 +73,10 @@ function watchdog_bites() -> int {
 }
 
 # What the bench set is undone: every analog pin reads by its level
-# again, and the levels it held are let go, staying where they are as a
-# pin nothing drives does. The clock is not moved back, and nothing the
-# program itself set is touched.
+# again, and the levels it held are let go: a pulled input goes back to
+# its pull, and any other pin stays where it is, as a pin nothing drives
+# does. The clock is not moved back, and nothing the program itself set
+# is touched.
 function reset() {
     board.bench_reset()
 }

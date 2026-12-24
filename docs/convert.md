@@ -305,7 +305,7 @@ but prints or raises something a little otherwise.
 | Note | What it says |
 |---|---|
 | A value is shown as Zeno shows it | `print` and f-strings show `true`, `false`, `none` in small letters, a text inside a list in double quotes, a dict between `[` and `]`. Written where such a value is printed, and where a value of Python's own is printed, which may be one |
-| A float is shown, and a very large or very small one is written otherwise | Python's `1e+16` is `1e16` in Zeno, and `1e-07` is `1e-7`. Every other float is shown as Python shows it |
+| A float is shown, and a very large or very small one is written otherwise | Python's `1e+16` is `1e16` in Zeno, and `1e-07` is `1e-7`; its `nan` is `NaN`. Every other float is shown as Python shows it |
 | The message of an error is Zeno's own | Where Zeno raised the error itself, its message is in Zeno's words. An error out of the kept Python has its kind in front of its message |
 | An `except` also catches errors only Zeno raises | Zeno raises an error where Python raises none: a whole number past 64 bits (`OverflowError`), an item at a place below zero that a variable holds (`IndexError`), a whole number to a power below zero (`ValueError`). An `except` of that kind catches these too |
 | `upper` and `lower` change a to z only | Python changes every letter that has a capital |
@@ -331,7 +331,10 @@ holds the report to having a note that says why.
 - **The same list reached by two names** while a loop goes over it
   under one of them.
 - **`strip`, `split` and `splitlines`** on spaces outside ASCII, such as
-  a non-breaking space, which Python counts as space and Zeno does not.
+  a non-breaking space, which Python counts as space and Zeno does not;
+  and on a few in ASCII: a vertical tab and the characters `\x1c` to
+  `\x1f`, which Python's `split` takes as space, and a lone `\r`, which
+  its `splitlines` takes as the end of a line.
 - **What an `import` of the block does when it is run**: it runs when
   the block is made, at the top of the program, and not where the
   `import` was.

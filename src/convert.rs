@@ -134,7 +134,8 @@ impl Note {
             ],
             Note::Exponent => vec![
                 "convert: a float is shown as Python shows it, but for a very large or a very".to_string(),
-                "small one: Python's 1e+16 is 1e16 here, and its 1e-07 is 1e-7.".to_string(),
+                "small one: Python's 1e+16 is 1e16 here, and its 1e-07 is 1e-7. Python's nan is".to_string(),
+                "NaN here.".to_string(),
             ],
             Note::ErrorWords => vec![
                 "convert: the message of an error is in Zeno's words where Zeno raised the".to_string(),
@@ -176,7 +177,8 @@ impl Note {
             Note::JsShown => vec![
                 "convert: Zeno shows an array, an object or a `Map` its own way: `[1, 2]` where".to_string(),
                 "`console.log` shows `[ 1, 2 ]`, a text inside it in double quotes, and a `Map`".to_string(),
-                "between `[` and `]`.".to_string(),
+                "between `[` and `]`. `undefined` and `null` are shown as `none`, and `Infinity`".to_string(),
+                "as `inf`.".to_string(),
             ],
             Note::JsNumber => vec![
                 "convert: a number is shown as JavaScript shows it, but for a very large or a very".to_string(),
@@ -233,8 +235,10 @@ impl Note {
                 "letter of Unicode.".to_string(),
             ],
             Note::JavaFixed => vec![
-                "convert: a number exactly halfway between two is rounded to the even one here,".to_string(),
-                "where Java's `%.2f` rounds it up: 0.125 is 0.13 there and 0.12 here.".to_string(),
+                "convert: a number whose decimal text ends in 5 at the place cut off can be".to_string(),
+                "rounded otherwise here: Java's `%.2f` rounds that text up, and Zeno rounds the".to_string(),
+                "number itself, to the even one when it is exactly halfway: 1.005 is 1.01 there".to_string(),
+                "and 1.00 here, 0.125 is 0.13 there and 0.12 here.".to_string(),
             ],
             Note::JavaLastLine => vec![
                 "convert: what the program writes in parts of lines waits in `line_so_far` until".to_string(),
@@ -256,7 +260,7 @@ impl Note {
             Note::Narrow => "a number that does not fit a smaller type stops the program",
             Note::LastLine => "the last line written in parts is ended",
             Note::ProgramName => "`argv[0]` is the name of the file",
-            Note::JsShown => "an array, an object or a `Map` is shown as Zeno shows it",
+            Note::JsShown => "an array, an object, a `Map`, `undefined` or `Infinity` is shown as Zeno shows it",
             Note::JsNumber => "a number is shown, and a very large or very small one is written otherwise",
             Note::JsLetters => "`upper` and `lower` change a to z only",
             Note::JsFixed => "a number halfway is rounded to the even one",
@@ -264,7 +268,7 @@ impl Note {
             Note::JavaDouble => "a `double` is shown, and a very large or very small one is written otherwise",
             Note::JavaShown => "a list is shown as Zeno shows it",
             Note::JavaLetters => "the tests and changes of letters know a to z only",
-            Note::JavaFixed => "a number halfway is rounded to the even one",
+            Note::JavaFixed => "a number whose text ends in 5 may be rounded otherwise",
             Note::JavaLastLine => "the last line written in parts is ended",
             Note::JsDivide => "a division by zero stops the program",
             Note::JavaDivide => "a division of doubles by zero stops the program",

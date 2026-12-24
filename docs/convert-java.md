@@ -423,8 +423,10 @@ lines:
   double quotes, where Java's `List` shows `[a, b]` without them.
 - **The tests and changes of letters know a to z only**: Java's
   `Character.isLetter` and `toUpperCase` know every letter of Unicode.
-- **A number exactly halfway is rounded to the even one** by `:.2f`,
-  where Java's `%.2f` rounds it up: 0.125 is 0.13 there and 0.12 here.
+- **A number whose text ends in 5 may be rounded otherwise** by `:.2f`:
+  Java's `%.2f` rounds the decimal text up, and Zeno rounds the number
+  itself, to the even one when it is exactly halfway. 1.005 is 1.01
+  there and 1.00 here; 0.125 is 0.13 there and 0.12 here.
 - **The last line written in parts gets a line end**: a program that
   ends with `System.out.print` and no line end has one in Zeno.
 

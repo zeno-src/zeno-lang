@@ -16,7 +16,7 @@ Wrote tally.zeno from tally.js.
   7 pieces: 6 written as Zeno, 1 kept as JavaScript.
 
   Where Zeno does otherwise than JavaScript (2 lines; each kind has a `# convert:` comment at its first):
-    an array, an object or a `Map` is shown as Zeno shows it: line 25
+    an array, an object, a `Map`, `undefined` or `Infinity` is shown as Zeno shows it: line 25
     a number halfway is rounded to the even one: line 18
 
   Kept as JavaScript, in the `inline node` block:
@@ -310,8 +310,9 @@ Where Zeno does otherwise than JavaScript, the line has a `# convert:`
 comment at its first place of each kind, and the report lists the
 lines:
 
-- **An array, an object or a `Map` is shown as Zeno shows it**:
-  `[1, 2]` where `console.log` shows `[ 1, 2 ]`. A value of the block
+- **An array, an object, a `Map`, `undefined` or `Infinity` is shown as
+  Zeno shows it**: `[1, 2]` where `console.log` shows `[ 1, 2 ]`;
+  `undefined` and `null` are `none`, and `Infinity` is `inf`. A value of the block
   printed by the Zeno gets this note too, as the converter cannot tell
   what it is.
 - **A number is shown as JavaScript shows it, but for a very large or

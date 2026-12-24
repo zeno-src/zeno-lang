@@ -3337,7 +3337,10 @@ static bool zeno_board_read(int pin) {
  * reads high, a pull-down low, and a pin nothing pulls keeps the level
  * it had. Nothing is printed: the lines are what the program drives,
  * and a pull is not driven (decision 45.5). */
+static int zeno_pulls[ZENO_PINS]; /* what pulls each input, for `bench.reset()` */
+
 static void zeno_board_input(int pin, int pull) {
+    zeno_pulls[pin] = pull;
     if (pull == 1) zeno_levels[pin] = true;
     if (pull == 2) zeno_levels[pin] = false;
 }
@@ -6870,6 +6873,14 @@ static double zeno_bench_hertz(int64_t pin, int line, int col) {
 
 static void zeno_bench_reset(void) {
     for (int pin = 0; pin < ZENO_PINS; pin++) zeno_bench_counts[pin] = 0;
+#ifdef ZENO_INPUT_PINS
+    /* A level the bench held on a pulled input goes back to its pull
+     * (audit boards-8). */
+    for (int pin = 0; pin < ZENO_PINS; pin++) {
+        if (zeno_pulls[pin] == 1) zeno_levels[pin] = true;
+        if (zeno_pulls[pin] == 2) zeno_levels[pin] = false;
+    }
+#endif /* ZENO_INPUT_PINS */
 }
 
 /* `bench.advance(1 ms)`, the time in milliseconds. */

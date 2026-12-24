@@ -35,13 +35,17 @@ pub fn emit(program: &Program, source: &str) -> String {
     out.push_str(RUNTIME);
     let files: Vec<String> = program.files.iter().map(|file| text(file)).collect();
     // A name in capitals may be a macro of a C header on some system
-    // (`ERANGE`, `SIGINT`, `OVERFLOW`). The runtime above is done with
-    // them, so from here on such a name is the program's own.
+    // (`ERANGE`, `SIGINT`, `OVERFLOW`), and so may a few with an
+    // underscore in small letters (`st_mtime`, `P_tmpdir`, audit
+    // targets-compiled-6). The runtime above is done with them, so from
+    // here on such a name is the program's own.
     let mut capitals: Vec<&str> = program
         .vars
         .iter()
         .map(|var| var.ident.as_str())
-        .filter(|name| name.len() > 1 && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .filter(|name| {
+            name.len() > 1 && (name.contains('_') || name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        })
         .collect();
     capitals.sort_unstable();
     capitals.dedup();

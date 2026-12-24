@@ -249,6 +249,9 @@ pub struct Board {
     /// For each analog pin the bench set (decision 78): the count its
     /// converter gives from then on, or -1 to read by its level.
     counts: [i64; PINS as usize],
+    /// What pulls each input: a level the bench held goes back to it on
+    /// `bench.reset()` (audit boards-8).
+    pulls: [Pull; PINS as usize],
     /// The storage (decision 80), from the first `storage( )` on.
     storage: Option<Kept>,
     /// How many times each pin was driven from low to high: the bench
@@ -272,7 +275,7 @@ struct Kept {
 
 impl Board {
     pub fn new() -> Board {
-        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], storage: None, rises: [0; PINS as usize], buses: [[None; 4]; 2], encoders: Vec::new() }
+        Board { pwm: [(0.0, 0.0); PINS as usize], tickers: Vec::new(), watched: [0; PINS as usize], edges: [0; PINS as usize], levels: [false; PINS as usize], registers: std::collections::HashMap::new(), counts: [-1; PINS as usize], pulls: [Pull::Nothing; PINS as usize], storage: None, rises: [0; PINS as usize], buses: [[None; 4]; 2], encoders: Vec::new() }
     }
 
     /// `spi(0, 1 MHz)` opens the bus as the value says, and that is no
@@ -323,6 +326,7 @@ impl Board {
     /// pulls keeps the level it had. Nothing is printed: the lines are
     /// what the program drives, and a pull is not driven (decision 45.5).
     pub fn input(&mut self, pin: i64, pull: Pull) {
+        self.pulls[pin as usize] = pull;
         match pull {
             Pull::Up => self.levels[pin as usize] = true,
             Pull::Down => self.levels[pin as usize] = false,
@@ -589,10 +593,18 @@ impl Board {
     }
 
     /// What the bench set is undone: every analog pin reads by its level
-    /// again. The levels it held stay where they are, as a pin nothing
-    /// drives keeps the level it had.
+    /// again. A level it held on a pulled input goes back to the pull,
+    /// which drives the pin; on any other pin it stays, as a pin nothing
+    /// drives keeps the level it had (audit boards-8).
     pub fn bench_reset(&mut self) {
         self.counts = [-1; PINS as usize];
+        for (pin, pull) in self.pulls.iter().enumerate() {
+            match pull {
+                Pull::Up => self.levels[pin] = true,
+                Pull::Down => self.levels[pin] = false,
+                Pull::Nothing => {}
+            }
+        }
     }
 
     /// How many times the pin went from low to high (82.3).
