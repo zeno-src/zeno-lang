@@ -2454,6 +2454,17 @@ pub(crate) fn later_values(kind: &Kind) -> &[Kind] {
 
 /// The name of the pointer that the value after the first `at` goes
 /// out through: `zeno_gives_2` for the second value.
+/// A float as C writes it: `1e999` is too big for a double, and C has a
+/// name for what it means (audit STDLIB-5).
+fn c_double(x: f64) -> String {
+    match x {
+        x if x == f64::INFINITY => "INFINITY".to_string(),
+        x if x == f64::NEG_INFINITY => "(-INFINITY)".to_string(),
+        x if x.is_nan() => "NAN".to_string(),
+        x => format!("{x:?}"),
+    }
+}
+
 pub(crate) fn gives(at: usize) -> String {
     format!("zeno_gives_{}", at + 2)
 }
@@ -6128,7 +6139,7 @@ impl Emitter<'_> {
             // `points[1].x = 30`. Finding it can fail, so it is found
             // once, after the value, and pinned down as well.
             ExprKind::Field { object: reached, name, .. } => {
-                let val = if val.calls || !is_place(reached) { self.temp(val, span)? } else { val };
+                let val = if val.kind != Kind::None && (val.calls || !is_place(reached)) { self.temp(val, span)? } else { val };
                 let object = self.expr(reached)?;
                 let object = if is_place(reached) { object } else { self.temp(object, span)? };
                 let field = match &object.kind {
@@ -7008,7 +7019,7 @@ impl Emitter<'_> {
                 Ok(n) => Ok(Val::plain(format!("INT64_C({n})"), Kind::Int)),
                 Err(_) => Err(cannot("a whole number this big", span)),
             },
-            ExprKind::Float(x) => Ok(Val::plain(format!("{x:?}"), Kind::Float)),
+            ExprKind::Float(x) => Ok(Val::plain(c_double(*x), Kind::Float)),
             ExprKind::Str(text) => Ok(Val::plain(c_string(text), Kind::Str).fixed()),
             // A block of C is part of this file of C already (see
             // `c_libraries`), and nothing while the program runs: its
@@ -12258,7 +12269,7 @@ fn names_in_expr(expr: &Expr, inside: bool, names: &mut HashSet<String>) {
 /// build writes too (83.1).
 fn float_cell(x: f64) -> String {
     match x.is_finite() {
-        true => format!("{{.f = {x:?}}}"),
+        true => format!("{{.f = {}}}", c_double(x)),
         false => format!("{{.i = INT64_C({})}}", x.to_bits() as i64),
     }
 }
@@ -19035,6 +19046,14 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // High ones of the audit: STDLIB-5 (a float too big for a double)
+        // and memory-4 (`none` put in a field of an item).
+        same_as_interpreter("float-too-big", "print(1e999)\nvar best = 1e999\nprint(best > 5.0, -1e999)\n");
+        no_collector_as_interpreter("none-in-a-field-of-an-item", "class Slot {\n    task: str or none\n}\nlet slots = [Slot(\"blink\"), Slot(\"log\")]\nslots[0].task = none\nprint(slots)\n");
+        // STDLIB-15: a file of /proc, whose size the system does not tell.
+        if cfg!(target_os = "linux") {
+            same_as_interpreter("a-file-of-proc", "import files\nprint(len(files.read(\"/proc/meminfo\")) > 100, len(files.read_bytes(\"/proc/meminfo\")) > 100)\n");
+        }
         // Audit SECOND-5: `return f()` of several values, some of another
         // kind than the function gives.
         no_collector_as_interpreter("return-call-of-several-kinds", r##"function a() -> (int, int) { return 1, 2 }

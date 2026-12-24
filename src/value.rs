@@ -400,6 +400,14 @@ pub struct Outside {
 /// after each read, and when `PENDING` is empty too, asking the system
 /// whether a read would wait is the whole answer: a byte that came in the
 /// same write as the one before it is never missed.
+/// The next line typed in, with its line end, through the same store as
+/// `input()`: `zeno repl` reads its lines this way, so that an `input()` in
+/// an entry takes the line after it (audit TOOLS-2).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn typed_line() -> Option<Vec<u8>> {
+    keyboard::line()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod keyboard {
     use std::collections::VecDeque;

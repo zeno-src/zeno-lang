@@ -8104,6 +8104,22 @@ static const char *zeno_str_from_bytes(zeno_list *bytes) {
 /* The three below do the work. Each gives back NULL when all went well,
  * or the message of the FileError. */
 
+/* How many bytes a file holds, read to its end: the size the system
+ * tells is 0 for a file of /proc, and 4096 for one of /sys, whatever they
+ * hold (audit STDLIB-15). The file is left at its start. -1 if it cannot
+ * be read. */
+static long zeno_file_length(FILE *file) {
+    char piece[4096];
+    long count = 0;
+    size_t got;
+    do {
+        got = fread(piece, 1, sizeof piece, file);
+        count += (long)got;
+    } while (got == sizeof piece);
+    if (ferror(file) || fseek(file, 0, SEEK_SET) != 0) return -1;
+    return count;
+}
+
 static const char *zeno_file_read(const char *path, const char **result) {
     int at = zeno_file_at(path);
     if (at == 0) return zeno_join(3, "there is no file `", path, "`");
@@ -8113,6 +8129,11 @@ static const char *zeno_file_read(const char *path, const char **result) {
     if (file != NULL && fseek(file, 0, SEEK_END) == 0) size = ftell(file);
     if (file == NULL || size < 0 || fseek(file, 0, SEEK_SET) != 0) {
         if (file != NULL) (void)fclose(file);
+        return zeno_join(3, "cannot read `", path, "`");
+    }
+    size = zeno_file_length(file);
+    if (size < 0) {
+        (void)fclose(file);
         return zeno_join(3, "cannot read `", path, "`");
     }
     char *text = zeno_alloc_text((size_t)size + 1);
@@ -8136,6 +8157,11 @@ static const char *zeno_file_read_bytes(const char *path, zeno_list **result) {
     if (file != NULL && fseek(file, 0, SEEK_END) == 0) size = ftell(file);
     if (file == NULL || size < 0 || fseek(file, 0, SEEK_SET) != 0) {
         if (file != NULL) (void)fclose(file);
+        return zeno_join(3, "cannot read `", path, "`");
+    }
+    size = zeno_file_length(file);
+    if (size < 0) {
+        (void)fclose(file);
         return zeno_join(3, "cannot read `", path, "`");
     }
     /* The bytes go straight into the list, which has room for them all. */

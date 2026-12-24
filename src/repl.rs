@@ -44,7 +44,7 @@
 //! See docs/repl.md.
 
 use std::collections::HashSet;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -71,13 +71,16 @@ pub fn command(args: &[String]) -> ExitCode {
         let stdin = std::io::stdin();
         let prompts = stdin.is_terminal();
         let mut repl = Repl::new(&folder, false);
-        let mut lines = stdin.lock().lines();
         loop {
             if prompts {
                 print!("{}", if repl.pending.is_empty() { "> " } else { ". " });
                 let _ = std::io::stdout().flush();
             }
-            let Some(Ok(line)) = lines.next() else { break };
+            // One line at a time, through the store `input()` reads too:
+            // `input()` in an entry takes the next line (audit TOOLS-2).
+            let Some(line) = crate::value::typed_line() else { break };
+            let line = String::from_utf8_lossy(&line).into_owned();
+            let line = line.strip_suffix('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).unwrap_or(&line).to_string();
             if let Some(status) = repl.line(&line) {
                 return status;
             }

@@ -558,3 +558,24 @@ fn the_installer_never_empties_a_home() {
     assert!(!home.join(".zeno").exists());
     whole("an install and an uninstall");
 }
+
+/// `input()` typed in `zeno repl` takes the next line, and the session goes
+/// on (audit TOOLS-2).
+#[test]
+fn input_in_the_repl_takes_the_next_line() {
+    use std::io::Write;
+    let dir = folder("repl-input", &[]);
+    let mut child = Command::new(ZENO)
+        .arg("repl")
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("zeno runs");
+    child.stdin.take().expect("stdin").write_all(b"let name = input(\"Name: \")\nAda\nname\nprint(2 + 1)\n").expect("written");
+    let done = child.wait_with_output().expect("the session ends");
+    let said = String::from_utf8_lossy(&done.stdout).replace('\r', "");
+    assert!(done.status.success(), "{said}");
+    assert_eq!(said, "Name: \"Ada\"\n3\n");
+}
