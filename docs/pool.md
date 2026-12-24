@@ -16,13 +16,13 @@ sent 44400 samples, skipped 13 quiet frames
 refused 33 frames, the first on channel 84
 [3, 3, 3, 3]
 4
-memory: 1691 blocks made (2646299 bytes), at most 13336 bytes in use at once, no collector, 0 blocks left at the end
-pool: 25384 bytes taken, in a pool of 32768
+memory: 1403 blocks made (1970979 bytes), at most 12592 bytes in use at once, no collector, 0 blocks left at the end
+pool: 17104 bytes taken, in a pool of 32768
 text: at most 53 bytes in use at once, in a room of 1024
 ```
 
-The middle line of the report is new. The program asked for memory 1691
-times, 2.6 million bytes in all, and 25,384 bytes of pool were enough
+The middle line of the report is new. The program asked for memory 1403
+times, 2.0 million bytes in all, and 17,104 bytes of pool were enough
 for the whole run.
 
 This page follows on from [`no-collector.md`](no-collector.md). That
@@ -258,10 +258,10 @@ to `zeno build`, which hands it to the C compiler as `-DZENO_POOL`
 ```sh
 cargo run -- build --no-collector --memory examples/buffer.zeno
 ./buffer 2>&1 | grep pool
-cargo run -- build --no-collector --pool 17184 examples/buffer.zeno
+cargo run -- build --no-collector --pool 17104 examples/buffer.zeno
 ```
 
-By hand it is the same flag: `cc -O2 -DZENO_POOL=17184 -o buffer
+By hand it is the same flag: `cc -O2 -DZENO_POOL=17104 -o buffer
 buffer.c -lm`.
 
 The number in the report is how much of the array was ever cut into
@@ -284,8 +284,8 @@ Through LLVM it is the same option, and the same flag on the runtime
 file:
 
 ```sh
-cargo run -- build --llvm --no-collector --pool 17184 examples/buffer.zeno
-clang -O2 -Wno-override-module -DZENO_POOL=17184 -o buffer buffer.ll buffer_runtime.c -lm
+cargo run -- build --llvm --no-collector --pool 17104 examples/buffer.zeno
+clang -O2 -Wno-override-module -DZENO_POOL=17104 -o buffer buffer.ll buffer_runtime.c -lm
 ```
 
 The pool lives in the runtime, which both backends share, so nothing

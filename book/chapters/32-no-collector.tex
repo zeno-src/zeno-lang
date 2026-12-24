@@ -112,8 +112,8 @@ compiler for the board:
 \begin{zenofrag}[lang=shell]
 $ zeno build --no-collector --memory buffer.zeno
 $ ./buffer | grep pool
-pool: 25384 bytes taken, in a pool of 32768
-$ zeno build --no-collector --pool 25384 buffer.zeno
+pool: 17104 bytes taken, in a pool of 32768
+$ zeno build --no-collector --pool 17104 buffer.zeno
 \end{zenofrag}
 
 \verb|--pool| sets the size of the pool and \verb|--text-room| that of
@@ -183,7 +183,7 @@ no collector:
 \begin{zeno}[src=examples/buffer.zeno, file=buffer.zeno, show=no, cmd=zeno build --no-collector --memory buffer.zeno > /dev/null ;; ./buffer]
 \end{zeno}
 
-It made over 1600 blocks and gave every one back. Search the C for
+It made over 1400 blocks and gave every one back. Search the C for
 \verb|zeno_collect|, \verb|setjmp| or \verb|malloc|: none is there.
 \verb|--no-collector| turns \verb|--firmware| on by itself.
 

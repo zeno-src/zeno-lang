@@ -14,12 +14,12 @@ sent 44400 samples, skipped 13 quiet frames
 refused 33 frames, the first on channel 84
 [3, 3, 3, 3]
 4
-memory: 1691 blocks made (2646299 bytes), at most 13336 bytes in use at once, no collector, 0 blocks left at the end
-pool: 25384 bytes taken, in a pool of 32768
+memory: 1403 blocks made (1970979 bytes), at most 12592 bytes in use at once, no collector, 0 blocks left at the end
+pool: 17104 bytes taken, in a pool of 32768
 text: at most 53 bytes in use at once, in a room of 1024
 ```
 
-The program made 1691 blocks and gave every one of them back, at a line
+The program made 1403 blocks and gave every one of them back, at a line
 you can find in `buffer.c`. Open that file and search for `zeno_collect`,
 `zeno_roots` or `setjmp`. None is there. Nor is `malloc`: the blocks come
 from a pool of a fixed size that is part of the program

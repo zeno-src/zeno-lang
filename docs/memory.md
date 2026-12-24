@@ -12,11 +12,11 @@ cargo run -- build --memory examples/memory.zeno
 
 ```
 ...
-memory: 780027 blocks made (13222784 bytes), at most 1048574 bytes in use at once, 10 collections, 60002 blocks freed without the collector
+memory: 730025 blocks made (13222732 bytes), at most 4194304 bytes in use at once, 4 collections, 60000 blocks freed without the collector
 ```
 
 That program asked for thirteen megabytes, a few bytes at a time, and never
-held more than one. `--memory` is what adds the last line; without it the
+held more than four. `--memory` is what adds the last line; without it the
 collector works just the same and says nothing.
 
 The last figure counts blocks that never waited for the collector. A few
