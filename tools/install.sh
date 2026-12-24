@@ -36,6 +36,10 @@ version=0.95.0
 
 version=${ZENO_VERSION:-$version}
 home=${ZENO_HOME:-$HOME/.zeno}
+# A whole path, for the line in a shell's startup file, and no `$`,
+# backquote or quote, which that line would run or end (audit TOOLS-23).
+case $home in /*) ;; *) home=$PWD/$home ;; esac
+case $home in *[\$\`\"\']*) printf 'ZENO_HOME may not hold a $, a backquote or a quote: %s\n' "$home" >&2; exit 1 ;; esac
 from=${ZENO_FROM:-https://github.com/zeno-src/zeno-lang/releases/download/v$version}
 
 # The line this script adds to a shell's startup file ends with this,
@@ -265,8 +269,14 @@ case ${SHELL:-} in
     *) startup=$HOME/.profile; line="export PATH=\"$shown:\$PATH\"  $mark" ;;
 esac
 
-if [ -f "$startup" ] && grep -qF "$mark" "$startup"; then
+if [ -f "$startup" ] && grep -qF "$line" "$startup"; then
     say "  $startup already puts it on the PATH"
+elif [ -f "$startup" ] && grep -qF "$mark" "$startup"; then
+    # The line of an earlier install names another folder: it is put
+    # right, so that the Zeno just installed is the one that runs.
+    kept=$(grep -vF "$mark" "$startup")
+    printf '%s\n%s\n' "$kept" "$line" > "$startup"
+    say "  put it on the PATH in place of the earlier one, in $startup"
 elif [ "$on_path" = yes ]; then
     say "  $home/bin is already on the PATH"
 else
