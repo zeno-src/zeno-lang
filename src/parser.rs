@@ -1856,6 +1856,22 @@ impl Parser {
                 TokenKind::Minus => BinaryOp::Sub,
                 _ => return Ok(left),
             };
+            // `left--` or `count++` at the end of a line: Zeno has neither,
+            // and the line went on into the next as `left - (-next)`
+            // (audit docs-1).
+            if let (Some(second), Some(after)) = (self.tokens.get(self.pos + 1), self.tokens.get(self.pos + 2)) {
+                let first = &self.tokens[self.pos];
+                let doubled = second.kind == first.kind && second.span.line == first.span.line && second.span.col == first.span.col + 1;
+                let ends = matches!(after.kind, TokenKind::Newline | TokenKind::Eof | TokenKind::RBrace) || after.span.line > second.span.line;
+                if doubled && ends {
+                    let (word, sign) = if op == BinaryOp::Add { ("++", "+=") } else { ("--", "-=") };
+                    let target = match &left.kind {
+                        ExprKind::Name(name) => name.clone(),
+                        _ => "x".to_string(),
+                    };
+                    return self.error(format!("Zeno has no `{word}`. Write `{target} {sign} 1`"));
+                }
+            }
             self.advance();
             let right = self.product()?;
             left = Self::binary(left, op, right);
@@ -2317,6 +2333,13 @@ mod tests {
 
     fn error(source: &str) -> String {
         parse_source(source).unwrap_err().message
+    }
+
+    #[test]
+    fn a_doubled_sign_at_the_end_of_a_line_is_told() {
+        assert_eq!(error("var left = 3\nleft--\nprint(left)\n"), "Zeno has no `--`. Write `left -= 1`");
+        assert_eq!(error("var n = 3\nn++\n"), "Zeno has no `++`. Write `n += 1`");
+        assert!(parse_source("let a = 5\nprint(a - -1, a--1)\n").is_ok());
     }
 
     #[test]

@@ -7338,6 +7338,20 @@ impl Checker {
                 false
             }
             StmtKind::Expr(expr) => {
+                // `state == 1` where `state = 1` was meant: a comparison on a
+                // line of its own does nothing, and with `strict` it is
+                // refused (audit docs-1).
+                let compares = matches!(
+                    &expr.kind,
+                    ExprKind::Compare { .. }
+                        | ExprKind::Binary { op: BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq, .. }
+                );
+                if compares && self.strict_at(expr.span) {
+                    self.error(
+                        "this compares, and nothing uses the answer. To give a value, write `=`; to test, write `if`",
+                        expr.span,
+                    );
+                }
                 // `xs.extend(ys)` is a statement of its own (79.4). The
                 // statements of a function its argument calls may be
                 // checked on the way, each with its own.
@@ -27922,6 +27936,13 @@ show(jobs[0])
 
     /// A class named like an error that comes with Zeno would catch that
     /// error too, so it is refused (audit CHECKER-6).
+    #[test]
+    fn a_comparison_on_a_line_of_its_own_is_refused_when_strict() {
+        let said = check("var state = 0\nstate == 1\nprint(state)\n", true);
+        assert!(said.iter().any(|e| e.contains("this compares, and nothing uses the answer")), "{said:?}");
+        assert!(check("var state = 0\nstate == 1\n", false).is_empty());
+    }
+
     #[test]
     fn a_default_that_calls_its_own_function_without_it_is_refused() {
         let said = errors("function down(n: int = down()) -> int {\n    return n\n}\nprint(down())\n");
