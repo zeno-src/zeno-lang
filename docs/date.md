@@ -142,7 +142,8 @@ print(date.from_seconds(reading.taken).text(), reading.value)
 chip ([`clock-chip.md`](clock-chip.md)), from a message, or from a
 person, so on a board `date.now()` is none, unless the board's header
 gives `zeno_board_wall()` and `ZENO_BOARD_WALL`, the seconds since 1970
-by a clock that knows them.
+by a clock that knows them. In a page made by `zeno build --web` (and in
+the playground) `date.now()` is none too, for now.
 
 ## Today
 

@@ -2744,6 +2744,12 @@ fn micros(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
 /// computer's clock, for library/date.zeno's `now` (decision 138.1).
 fn wall(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("wall", &args, 0, 0, span)?;
+    // A page has no such clock in Zeno built for a browser (the Rust clock
+    // stops it there): `date.now()` is `none`, as on a board (audit
+    // TOOLS-21).
+    if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+        return Ok(Value::None);
+    }
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
     Ok(Value::Int(i64::try_from(since).unwrap_or(i64::MAX)))
 }
