@@ -1363,9 +1363,17 @@ pub enum Numbered {
 fn number_functions(decl: &Enum, span: Span) -> Vec<Stmt> {
     let expr = |kind: ExprKind| Expr { kind, span };
     let named = |name: &str| Type::Named { name: name.to_string(), args: Box::new([]), at: At::default() };
-    let number = |n: i128| match n < 0 {
-        true => expr(ExprKind::Unary { op: UnaryOp::Neg, operand: Box::new(expr(ExprKind::Int(n.unsigned_abs() as u64))) }),
-        false => expr(ExprKind::Int(n as u64)),
+    let negated = |n: u64| expr(ExprKind::Unary { op: UnaryOp::Neg, operand: Box::new(expr(ExprKind::Int(n))) });
+    let number = |n: i128| match n {
+        // The smallest int has no literal: the largest, negated, less one
+        // (audit PARSER-9).
+        n if n == i128::from(i64::MIN) => expr(ExprKind::Binary {
+            op: BinaryOp::Sub,
+            left: Box::new(negated(i64::MAX as u64)),
+            right: Box::new(expr(ExprKind::Int(1))),
+        }),
+        n if n < 0 => negated(n.unsigned_abs() as u64),
+        n => expr(ExprKind::Int(n as u64)),
     };
     let give = |value: Expr| Stmt { kind: StmtKind::Return(Some(value)), span };
     let function = |name: String, param: (&str, Type), returns: Type, body: Block| Stmt {

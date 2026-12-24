@@ -1023,6 +1023,16 @@ impl Parser {
                     }
                     "true" | "false" => return Ok(TyAnn::Other("a literal type".into())),
                     "infer" => return keep(line, "`infer` in a type"),
+                    // `asserts x` and `asserts x is T`, what a function
+                    // returns that checks (audit convert-js-java-27).
+                    "asserts" if matches!(self.kind(), T::Name(_)) && !self.tok().nl => {
+                        self.at += 1;
+                        if self.is_word("is") {
+                            self.at += 1;
+                            self.ty()?;
+                        }
+                        return Ok(TyAnn::Other("an assertion".into()));
+                    }
                     _ => {}
                 }
                 let mut name = word;
@@ -1884,8 +1894,19 @@ impl Parser {
                 _ => break,
             }
         }
-        if self.is("*") {
-            return keep(line, "a generator method");
+        // A generator method is kept, with its types marked so that the
+        // block runs as JavaScript (audit convert-js-java-27).
+        if self.eat("*") {
+            if self.is("[") {
+                self.skip_brackets()?;
+            } else {
+                self.property_name()?;
+            }
+            self.type_parameters()?;
+            self.params(false)?;
+            self.annotation()?;
+            self.skip_brackets()?;
+            return Ok(Member::Other("a generator method".to_string(), line));
         }
         if let T::Private(name) = self.kind().clone() {
             self.at += 1;

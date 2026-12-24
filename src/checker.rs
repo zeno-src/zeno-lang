@@ -1475,7 +1475,14 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     for (span, n) in &checker.big_numbers {
         if !checker.types.u64s.contains(&(span.line, span.col)) {
             errors.push(Error::new(
-                format!("{n} is too big for an int ({} to {}). Only a u64 holds it: write it where a u64 is wanted, as in `let x: u64 = {n}`", i64::MIN, i64::MAX),
+                format!(
+                    "{n} is too big for an int ({} to {}). Only a u64 holds it: write it where a u64 is wanted, as in `let x: u64 = {n}`{}",
+                    i64::MIN,
+                    i64::MAX,
+                    // `-9223372036854775808` is read as a minus and a number
+                    // past the largest int (audit PARSER-9).
+                    if n.to_string() == "9223372036854775808" { ". For the smallest int, write `int.min`" } else { "" }
+                ),
                 *span,
             ));
         }
@@ -23397,8 +23404,11 @@ try {
         // (decision 103.1).
         assert_eq!(
             error("let n = 1\nmatch n {\n    case -9223372036854775808 {\n    }\n    case _ {\n    }\n}"),
-            "9223372036854775808 is too big for an int (-9223372036854775808 to 9223372036854775807). Only a u64 holds it: write it where a u64 is wanted, as in `let x: u64 = 9223372036854775808`"
+            "9223372036854775808 is too big for an int (-9223372036854775808 to 9223372036854775807). Only a u64 holds it: write it where a u64 is wanted, as in `let x: u64 = 9223372036854775808`. For the smallest int, write `int.min`"
         );
+        // An enum case may be the smallest int, and its number is made
+        // without that literal (audit PARSER-9).
+        ok("enum E {\n    A = -9223372036854775808\n    B = 1\n}\nprint(int(E.A), int(E.B))\n");
     }
 
     fn strict_error(source: &str) -> String {
