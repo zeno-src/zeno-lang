@@ -594,6 +594,12 @@ target keep, and a program in `tools/targets/` that holds them to it:
   for some inputs. On ARM64, Go may also do a multiply and an add of
   its own `sin`, `cos` and `tan` in one step, which could move a last
   digit there (24.35).
+- **A released `zeno` on Linux.** It carries musl's maths inside it
+  (12.3), so `zeno run` there asks musl, not the system's glibc that
+  Python, C, C++, C# and Rust programs call. Their last digit of `sin`,
+  `exp`, `log` or `pow` can then differ from `zeno run`'s for some
+  inputs. A `zeno` built from source with `cargo build` uses the
+  system's library and matches them (6.28).
 - **Time in Lua.** Lua has a clock in whole seconds and no `sleep`.
   With LuaSocket installed, `time.now()` and `sleep` are exact. Without
   it, `time.now()` counts the time the processor worked, which is

@@ -5057,7 +5057,13 @@ engine and build gives the same digits on one machine, which the tests
 hold them to.
 
 Two machines with different C libraries can differ in the last digit
-of a result that is not exact. **Why accept that.** The other choice
+of a result that is not exact. So can one Linux machine, between a
+released `zeno` and a program it compiled: the released `zeno` carries
+musl's maths inside it (12.3), while the compiled program calls the
+system's library, usually glibc. `sin`, `exp`, `log` and `pow` can then
+differ in the last digit between `zeno run` and the built program. A
+`zeno` built from source on that machine uses the system's library and
+gives the same digits as the programs it builds. **Why accept that.** The other choice
 is Zeno's own `sin`, a few hundred lines that would be slower and no
 more right than the one already on the machine.
 
@@ -7411,7 +7417,10 @@ With the library inside it, one file runs on every Linux. On Windows
 the same choice means no "install the Visual C++ runtime" before the
 first run.
 
-**What it costs.** A few hundred kilobytes in each file.
+**What it costs.** A few hundred kilobytes in each file, and on Linux
+musl's maths instead of the system's: `zeno run` can differ in the last
+digit of `sin`, `exp`, `log` or `pow` from a program it compiled, which
+calls glibc (6.28).
 
 **The names for a debugger are taken out** (`strip = true` in
 `Cargo.toml`), which makes each file about a seventh smaller. A report
