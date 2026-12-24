@@ -1,0 +1,48 @@
+# How long a battery pack lasts at each draw, and the energy it holds:
+# the first sums a battery's firmware does.
+#
+#     zeno run examples/battery.zeno
+#
+# A pack is sized in `mAh` and a draw in `mA`, and Zeno works out the
+# time between them: `2000 mAh / 150 mA` is a time, so `.h` gives it in
+# hours, and nothing is divided by 1000 or 3600 by hand.
+
+class Pack {
+    name: str
+    capacity: mAh
+    cell: V
+    cells: int
+}
+
+class Draw {
+    what: str
+    current: mA
+}
+
+let pack = Pack("2S Li-ion", 3400 mAh, 3.6 V, 2)
+let voltage = pack.cell * pack.cells
+
+let draws = [
+    Draw("asleep", 0.05 mA),
+    Draw("idle, radio off", 12 mA),
+    Draw("measuring", 85 mA),
+    Draw("sending", 240 mA),
+]
+
+print(f"{pack.name}: {pack.capacity}, {voltage}")
+print(f"it holds {(pack.capacity * voltage).Wh:.1f}")
+
+for draw in draws {
+    let life = pack.capacity / draw.current
+    if life > 48 h {
+        print(f"{draw.what}: {life / 24 h:.0f} days")
+    } else {
+        print(f"{draw.what}: {life.h:.1f}")
+    }
+}
+
+# A day of a sensor: mostly asleep, a little of everything else. A
+# coulomb counter adds current over time, and what is left is `mAh`.
+let day = 0.05 mA * 23.5 h + 12 mA * 20 min + 85 mA * 8 min + 240 mA * 2 min
+print(f"a day takes {day.mAh:.1f}")
+print(f"the pack lasts {pack.capacity / day.mAh:.0f} days")

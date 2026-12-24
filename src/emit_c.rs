@@ -15202,6 +15202,7 @@ print(word[5])
             ("doorbell", include_str!("../examples/doorbell.zeno")),
             ("console", include_str!("../examples/console.zeno")),
             ("battery", include_str!("../examples/battery.zeno")),
+            ("pack", include_str!("../examples/pack.zeno")),
             ("dimmer", include_str!("../examples/dimmer.zeno")),
             ("steady", include_str!("../examples/steady.zeno")),
             ("tachometer", include_str!("../examples/tachometer.zeno")),

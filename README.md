@@ -100,6 +100,7 @@ Samples, none of them final:
 - [`examples/card/`](examples/card/): an SD card on the SPI bus: start it, read a block, write one, with tests that put a card on the bench; under QEMU it reads and writes the emulated card's image.
 - [`examples/display/`](examples/display/): a supply's readings drawn on the evaluation board's display in two fonts kept as tables (`table[u8]`, in flash), with tests that put a display on the bench; under QEMU the emulated screen shows them.
 - [`examples/battery.zeno`](examples/battery.zeno): a battery read through a divider on an analog pin, in volts, with the LED on when it is low.
+- [`examples/pack.zeno`](examples/pack.zeno): how long a battery pack lasts at each draw, and the energy it holds, in mAh, V and Wh.
 - [`examples/dimmer.zeno`](examples/dimmer.zeno): a lamp faded up and down and a servo swept, with a PWM signal on two pins.
 - [`examples/steady.zeno`](examples/steady.zeno): a loop that runs at a steady rate on a ticker, and notices the round that took too long.
 - [`examples/tachometer.zeno`](examples/tachometer.zeno): the turns of a wheel counted by an interrupt, read once in each stretch of time.

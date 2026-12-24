@@ -100,5 +100,5 @@ coulomb is kept apart from the others, as `rad` is from `deg`: an `mAh`
 is 3.6 coulombs, which is not a whole number, so `1 C + 1 mAh` is
 refused and `.mAh` or `.C` changes one into the other. Charge over
 charge of one unit is a plain number, so `pack / used.mAh` is how many
-times over the pack covers what was used. [`examples/battery.zeno`](../examples/battery.zeno)
+times over the pack covers what was used. [`examples/pack.zeno`](../examples/pack.zeno)
 works out how long a pack lasts at each draw.

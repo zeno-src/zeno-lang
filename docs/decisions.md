@@ -31771,7 +31771,7 @@ and left charge out (43.6), so `2000 mAh / 150 mA` was written with the
 units taken off and put back on by hand, where a factor of 1000 or 3600
 goes wrong. Charge is now a kind of its own, with six pairs more in the
 list of what `*` and `/` make. [`docs/units-made.md`](units-made.md)
-has the table, and [`examples/battery.zeno`](../examples/battery.zeno)
+has the table, and [`examples/pack.zeno`](../examples/pack.zeno)
 the sums.
 
 ### 130.1 The units
@@ -31827,7 +31827,7 @@ the rows, and how `C` and the others change into each other.
 
 `tools/targets/edge-charge.zeno` (each pair both ways round, `+`, `-`
 and a comparison across units, a function that takes `mAh` and `uA`
-and gives `h`, and `.C` and `.mAh`) and `examples/battery.zeno` in
+and gives `h`, and `.C` and `.mAh`) and `examples/pack.zeno` in
 every engine and build, in 14 languages with WebAssembly and on QEMU's
 two boards; the page target was not run, as no browser could be
 installed. A C test holds the program to the interpreter, and checker
