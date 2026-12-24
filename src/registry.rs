@@ -541,6 +541,23 @@ pub fn publish(folder: &Path, tag: Option<&str>, cache: Option<&Path>) -> Result
     if !here(&["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
         return Err("there are changes here that are not committed. A version is a commit: commit them, or put them aside".to_string());
     }
+    // A module that is here and not committed would be checked here and
+    // missing from the version (audit TOOLS-13).
+    let untracked: Vec<String> = here(&["ls-files", "--others", "--exclude-standard"])?
+        .lines()
+        .filter(|file| file.ends_with(".zeno"))
+        .map(str::to_string)
+        .collect();
+    if !untracked.is_empty() {
+        return Err(format!(
+            "{} {} here and not committed, so a program that needs this version would not find {}. Commit {}, or put {} aside",
+            untracked.iter().map(|file| format!("`{file}`")).collect::<Vec<_>>().join(", "),
+            if untracked.len() == 1 { "is" } else { "are" },
+            if untracked.len() == 1 { "it" } else { "them" },
+            if untracked.len() == 1 { "it" } else { "them" },
+            if untracked.len() == 1 { "it" } else { "them" },
+        ));
+    }
     let commit = here(&["rev-parse", "HEAD"]).map_err(|_| "this repository has no commit yet. Commit the files first".to_string())?;
 
     // Which version: the tag on this commit.
@@ -1080,6 +1097,13 @@ mod tests {
         write(&wave, FILE, &format!("{header}about \"Sines and squares\"\nneeds units at \"v1.3.0\"\nneeds helper in \"../helper\"\n"));
         assert!(publish(None).unwrap_err().starts_with("there are changes here that are not committed."));
         repository(&wave, &[], "two").unwrap();
+        // A module that is not committed (audit TOOLS-13).
+        write(&wave, "helper.zeno", "let h = 1\n");
+        assert_eq!(
+            publish(None).unwrap_err(),
+            "`helper.zeno` is here and not committed, so a program that needs this version would not find it. Commit it, or put it aside"
+        );
+        fs::remove_file(wave.join("helper.zeno")).unwrap();
         assert!(publish(None).unwrap_err().starts_with("the commit this folder is at has no version."));
         assert!(publish(Some("v0.1.0")).unwrap_err().starts_with("the tag `v0.1.0` is on another commit than the one this folder is at."));
         assert!(publish(Some("v0.2.0")).unwrap_err().starts_with("there is no tag `v0.2.0` here."));
