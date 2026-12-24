@@ -96,6 +96,11 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
 /// have (audit PARSER-5): far past what a person writes, and well inside
 /// what the parser, the checker and the engines go down on their stack.
 const LONGEST: usize = 10_000;
+/// The most brackets inside one another. Each goes down through every
+/// level of the grammar, so it is the deepest the parser goes: 1,000 is
+/// far past what anybody writes, and a debug build on Windows ran out of
+/// its stack at 10,000.
+const DEEPEST: usize = 1_000;
 
 struct Parser {
     /// Always ends with `Eof`.
@@ -1584,8 +1589,8 @@ impl Parser {
 
     fn expression(&mut self) -> Result<Expr, Error> {
         self.nesting += 1;
-        let read = if self.nesting > LONGEST {
-            self.error(format!("this is more than {LONGEST} brackets deep. Give the inner part a name with `let` first"))
+        let read = if self.nesting > DEEPEST {
+            self.error(format!("this is more than {DEEPEST} brackets deep. Give the inner part a name with `let` first"))
         } else {
             self.expression_here()
         };
@@ -2365,8 +2370,8 @@ mod tests {
     fn too_long_or_too_deep() {
         let long = format!("let x = {}\n", vec!["1"; 10_002].join("+"));
         assert!(error(&long).contains("more than 10000 terms in a row"));
-        let deep = format!("let x = {}1{}\n", "(".repeat(10_002), ")".repeat(10_002));
-        assert!(error(&deep).contains("more than 10000 brackets deep"));
+        let deep = format!("let x = {}1{}\n", "(".repeat(1_002), ")".repeat(1_002));
+        assert!(error(&deep).contains("more than 1000 brackets deep"));
         let fine = format!("let x = {}\n", vec!["1"; 5_000].join("+"));
         assert!(parse_source(&fine).is_ok());
     }
