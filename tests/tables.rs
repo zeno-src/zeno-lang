@@ -182,3 +182,24 @@ fn numbers_below_0_written_out_are_numbers_in_rust() {
     assert!(rust.contains("V::Int(-300)"), "-300 is a number");
     assert!(!rust.contains("z::neg(V::Int("), "no number written out is worked out");
 }
+
+/// The same for floats below 0, and a long list whose items can fail is
+/// pushed one item at a time, not built in one `vec![..]` where each `?`
+/// drops every item before it (audit STDLIB-17, targets-compiled-3).
+#[test]
+fn floats_below_0_and_long_lists_build_fast_in_rust() {
+    let items: Vec<String> = (1..=300).map(|n| format!("-{n}.5")).collect();
+    let points: Vec<String> = (0..200).map(|n| format!("P({n}, {n}.5)")).collect();
+    let program = format!(
+        "class P {{\n    x: int\n    y: float\n}}\nlet t = [{}]\nlet ps = [{}]\nprint(t[299], ps[199])\n",
+        items.join(", "),
+        points.join(", ")
+    );
+    let dir = folder("rust-floats", &[("floats.zeno", program.as_bytes())]);
+    let (ok, said) = zeno(&dir, &["build", "--target", "rust", "floats.zeno"]);
+    assert!(ok, "{said}");
+    let rust = fs::read_to_string(dir.join("floats.rs")).expect("the build wrote floats.rs");
+    assert!(rust.contains("V::Float(-300.5)"), "-300.5 is a number");
+    assert!(!rust.contains("z::neg(V::Float("), "no float written out is worked out");
+    assert!(rust.contains("items.push("), "the list of objects is pushed one item at a time");
+}

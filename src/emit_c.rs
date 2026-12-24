@@ -19108,6 +19108,27 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // memory-14: with no collector a task function takes an object
+        // out of a list at the top of the file, as docs/tasks.md shows.
+        no_collector_as_interpreter("task-takes-from-list", r##"import tasks
+
+class Job {
+    name: str
+}
+
+let jobs: list[Job] = [Job("a"), Job("b")]
+
+task function worker() {
+    while len(jobs) > 0 {
+        let job = jobs.pop()
+        print(job.name)
+        wait 1 ms
+    }
+}
+
+worker()
+tasks.run()
+"##);
         // memory-10 and memory-6: a task queue of objects with no
         // collector, and a comprehension of nones where a type is written.
         no_collector_as_interpreter("queue-of-objects", r##"import tasks

@@ -39,6 +39,18 @@ impl At {
         (self.line != 0).then(|| Span { line: self.line as usize, col: self.col as usize })
     }
 
+    /// The place of a function that the compiler writes around one of
+    /// the program's own, and calls itself: the function `steps` makes
+    /// to step a task (audit memory-14). No place in a file, as with
+    /// `At::default()`, so nothing shows it.
+    pub fn compilers_own() -> At {
+        At { line: 0, col: u32::MAX }
+    }
+
+    pub fn is_compilers_own(self) -> bool {
+        self.line == 0 && self.col == u32::MAX
+    }
+
     /// The line and column, as `Program::written_in_full` and
     /// `Types::patterns` keep them.
     pub fn key(self) -> (usize, usize) {

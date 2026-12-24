@@ -2011,6 +2011,10 @@ struct Early {
     /// Is this a function written where a value goes? Such a function
     /// may look at the values of the function around it.
     literal: bool,
+    /// Is this the function `steps` writes to step a task? Its calls are
+    /// judged as the function around it, as a function given to
+    /// `tasks.every` is (audit memory-14).
+    made: bool,
     /// The values with one owner that it looks at, from outside itself.
     captures: Vec<Capture>,
 }
@@ -10605,7 +10609,7 @@ impl Checker {
     /// where a value goes has no key: it keeps the rules of 5.19, and
     /// may change nothing it was lent.
     fn lent_key(&self, env: &Env) -> Option<usize> {
-        if self.early.iter().rev().find(|early| early.body == env.function).is_some_and(|early| early.literal) {
+        if self.early.iter().rev().find(|early| early.body == env.function).is_some_and(|early| early.literal && !early.made) {
             return None;
         }
         Some(self.within())
@@ -13122,6 +13126,7 @@ impl Checker {
             missing: not_yet(&function.above, &function.env),
             told: Vec::new(),
             literal: decl.name.is_empty(),
+            made: decl.at.is_compilers_own(),
             captures: Vec::new(),
         });
         // The types of its defaults and its body are kept while they are

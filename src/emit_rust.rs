@@ -307,7 +307,20 @@ impl<'a> Printer<'a> {
         if let Some(pieces) = lower::numbers_as_text(exprs) {
             return format!("z::written_numbers(&[{}])", pieces.iter().map(|piece| format!("\"{piece}\"")).collect::<Vec<_>>().join(", "));
         }
-        format!("vec![{}]", self.exprs(exprs))
+        let items: Vec<String> = exprs.iter().map(|expr| self.expr(expr)).collect();
+        // Each `?` in a `vec![..]` is a way out that drops every item
+        // before it, so rustc's work grows with the square of the list:
+        // a long list of items that can fail is pushed one at a time, and
+        // a way out drops one vector (audit targets-compiled-3).
+        if items.len() > 16 && items.iter().any(|item| item.contains('?')) {
+            let mut text = format!("{{ let mut items = Vec::with_capacity({}); ", items.len());
+            for item in &items {
+                let _ = write!(text, "items.push({item}); ");
+            }
+            text.push_str("items }");
+            return text;
+        }
+        format!("vec![{}]", items.join(", "))
     }
 
     fn expr(&mut self, expr: &Expr) -> String {
@@ -370,6 +383,11 @@ impl<'a> Printer<'a> {
             Expr::Rt { name: "neg", args, .. } if matches!(args.as_slice(), [Expr::Int(n)] if *n > 0) => {
                 let Expr::Int(n) = args[0] else { unreachable!() };
                 format!("V::Int(-{n})")
+            }
+            // The same for a float written out (audit STDLIB-17).
+            Expr::Rt { name: "neg", args, .. } if matches!(args.as_slice(), [Expr::Float(x)] if x.is_finite()) => {
+                let Expr::Float(x) = args[0] else { unreachable!() };
+                format!("V::Float({})", float(-x))
             }
             Expr::Rt { name, args, line } => {
                 let mut args = self.exprs(args);

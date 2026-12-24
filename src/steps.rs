@@ -398,7 +398,10 @@ pub fn make(task: &Task) -> Result<Vec<Stmt>, Error> {
             },
             span,
         )],
-        at: At::default(),
+        // Only the loop of `tasks` calls it, as it would a function
+        // given to `tasks.every`: so it is held to the rules of such a
+        // function, not to those of one a person wrote here.
+        at: At::compilers_own(),
         task: false,
     };
     let wrapper = Function {
