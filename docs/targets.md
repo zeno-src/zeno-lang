@@ -594,6 +594,12 @@ target keep, and a program in `tools/targets/` that holds them to it:
   for some inputs. On ARM64, Go may also do a multiply and an add of
   its own `sin`, `cos` and `tan` in one step, which could move a last
   digit there (24.35).
+- **Deep nesting in Python.** Python takes 20 loops, `try`s and
+  `with`s inside one another in one function, and 100 steps of
+  indentation. `zeno build --target py` refuses a program past either,
+  with the line, rather than writing one Python refuses. Cases with a
+  test after their pattern stand in a row, so a `match` of any length
+  is not nested.
 - **A released `zeno` on Linux.** It carries musl's maths inside it
   (12.3), so `zeno run` there asks musl, not the system's glibc that
   Python, C, C++, C# and Rust programs call. Their last digit of `sin`,
