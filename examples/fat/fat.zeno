@@ -270,35 +270,46 @@ function make(volume: Volume, name: str) -> File or none {
     return none
 }
 
-# Adds bytes at the end of a file. False when the disk is full or broken.
+# Adds bytes at the end of a file. False when the disk is full or broken,
+# and then the file is as it was: the clusters it took are given back.
 function add(volume: Volume, file: File, bytes: list[u8]) -> bool {
     let cluster_bytes = volume.cluster_sectors * 512
-    # The last cluster of the file, or 0 for a file with none.
+    let size_before = file.size
+    let first_before = file.cluster
+    # The cluster that holds the file's last byte, counted from its size:
+    # the chain may go on past it (a write the disk refused), and what is
+    # there is not the file's.
     var cluster = file.cluster
-    if cluster != 0 {
-        while true {
+    if cluster != 0 and file.size > 0 {
+        for step in range((file.size - 1) // cluster_bytes) {
             let next = after(volume, cluster)
-            if next is none {
+            if next is none or next >= last {
                 return false
-            }
-            if next >= last {
-                break
             }
             cluster = next
         }
     }
+    if file.size == 0 {
+        cluster = 0
+    }
+    let end_before = cluster
+    var taken: list[int] = []
     var done = 0
-    while done < len(bytes) {
+    var good = true
+    while good and done < len(bytes) {
         let within = file.size % cluster_bytes
         if file.size == 0 or within == 0 {
             let fresh = free_cluster(volume)
             if fresh is none or not set_after(volume, fresh, 0xFFFF) {
-                return false
+                good = false
+                break
             }
+            taken.append(fresh)
             if cluster == 0 {
                 file.cluster = fresh
             } else if not set_after(volume, cluster, fresh) {
-                return false
+                good = false
+                break
             }
             cluster = fresh
         }
@@ -307,23 +318,38 @@ function add(volume: Volume, file: File, bytes: list[u8]) -> bool {
         if within % 512 != 0 {
             let held = volume.disk.read(sector)
             if held is none {
-                return false
+                good = false
+                break
             }
             block = held
         }
         let room = min(512 - within % 512, len(bytes) - done)
         block.put(within % 512, bytes.slice(done, done + room))
         if not volume.disk.write(sector, block) {
-            return false
+            good = false
+            break
         }
         done += room
         file.size += room
     }
-    let entry = entry_at(volume, file.place)
-    if entry is none {
-        return false
+    if good {
+        let entry = entry_at(volume, file.place)
+        if entry is not none {
+            entry.size = u32(file.size)
+            entry.cluster = u16(file.cluster)
+            if put_entry(volume, file.place, entry) {
+                return true
+            }
+        }
     }
-    entry.size = u32(file.size)
-    entry.cluster = u16(file.cluster)
-    return put_entry(volume, file.place, entry)
+    # Give back what this add took, and end the chain where it ended.
+    for fresh in taken {
+        set_after(volume, fresh, 0)
+    }
+    if end_before != 0 {
+        set_after(volume, end_before, 0xFFFF)
+    }
+    file.size = size_before
+    file.cluster = first_before
+    return false
 }

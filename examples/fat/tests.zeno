@@ -10,6 +10,8 @@ import fat
 class MemoryDisk is fat.Disk {
     blocks: dict[int, list[u8]]
     size: int
+    # How many writes go before one is refused: -1 for none.
+    refuse: int = -1
 
     # A copy, as a card's driver gives a block it has just read.
     function read(self, block: int) -> list[u8] or none {
@@ -25,6 +27,13 @@ class MemoryDisk is fat.Disk {
     function write(self, block: int, bytes: list[u8]) -> bool {
         if block < 0 or block >= self.size or len(bytes) != 512 {
             return false
+        }
+        if self.refuse == 0 {
+            self.refuse = -1
+            return false
+        }
+        if self.refuse > 0 {
+            self.refuse -= 1
         }
         self.blocks[block] = bytes.slice(0)
         return true
@@ -110,6 +119,31 @@ test "a file made, added to past a cluster, and read back" {
             }
             let names = [file.name for file in fat.files_of(volume)]
             assert names == ["LOG.CSV"]
+        }
+    }
+}
+
+test "an add the disk refuses leaves the file as it was" {
+    let disk = formatted()
+    let volume = fat.mount(disk)
+    assert volume is not none
+    if volume is not none {
+        let log = fat.make(volume, "log.csv")
+        assert log is not none
+        if log is not none {
+            assert fat.add(volume, log, "first line\n".bytes())
+            # The second cluster's write is refused (audit boards-2).
+            disk.refuse = 3
+            assert not fat.add(volume, log, [0x2E] * 600)
+            assert log.size == 11
+            assert fat.after(volume, log.cluster) == 0xFFFF
+            assert fat.add(volume, log, "second line\n".bytes())
+            let found = fat.find(volume, "log.csv")
+            assert found is not none
+            if found is not none {
+                let all = fat.read(volume, found)
+                assert all is not none and str.from_bytes(all) == "first line\nsecond line\n"
+            }
         }
     }
 }
