@@ -5,6 +5,14 @@ endif
 
 syntax keyword zenoDeclare let var const function class enum interface
 syntax keyword zenoModifier owned take strict unsafe private
+" Words that are ordinary names elsewhere, coloured where they are words:
+" `packed class`, `task function`, `wait` before a call or a name, and the
+" types `table`, `read_only` and `any` (audit TOOLS-24).
+syntax match zenoModifier "\<packed\ze\s\+class\>"
+syntax match zenoModifier "\<task\ze\s\+function\>"
+syntax match zenoControl "^\s*\zswait\ze\s\+[A-Za-z_]"
+syntax match zenoType "\<\(table\|read_only\|any\)\ze\["
+syntax match zenoType ":\s*\zsany\>"
 syntax keyword zenoControl if else for in while break continue match case
 syntax keyword zenoControl try except raise raises return import from as assert
 " `test` is a name anywhere but at the start of a test: `test "what it checks" {`

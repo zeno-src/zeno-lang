@@ -58,6 +58,19 @@
           "patterns": [{ "include": "source.js" }]
         },
         {
+          "begin": "^(\\s*)(.*?)\\b(inline)\\s+(java)\\s*(\\{)\\s*$",
+          "end": "^\\1(\\})\\s*$",
+          "beginCaptures": {
+            "2": { "patterns": [{ "include": "$self" }] },
+            "3": { "name": "keyword.other.inline.zeno" },
+            "4": { "name": "entity.name.tag.inline.zeno" },
+            "5": { "name": "punctuation.section.embedded.begin.zeno" }
+          },
+          "endCaptures": { "1": { "name": "punctuation.section.embedded.end.zeno" } },
+          "contentName": "meta.embedded.block.java",
+          "patterns": [{ "include": "source.java" }]
+        },
+        {
           "begin": "^(\\s*)(.*?)\\b(inline)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(\\{)\\s*$",
           "end": "^\\1(\\})\\s*$",
           "beginCaptures": {
@@ -169,7 +182,11 @@
           }
         },
         { "name": "storage.type.zeno", "match": "\\b(let|var|const|function|class|enum|interface)\\b" },
-        { "name": "storage.modifier.zeno", "match": "\\b(owned|take|strict|unsafe|private)\\b" }
+        { "name": "storage.modifier.zeno", "match": "\\b(owned|take|strict|unsafe|private)\\b" },
+        { "name": "storage.modifier.zeno", "match": "\\b(packed)(?=\\s+class\\b)" },
+        { "name": "storage.modifier.zeno", "match": "\\b(task)(?=\\s+function\\b)" },
+        { "name": "keyword.control.zeno", "match": "^\\s*(wait)(?=\\s+[A-Za-z_])" },
+        { "name": "support.type.zeno", "match": "\\b(table|read_only|any)(?=\\[)" }
       ]
     },
     "keyword": {
