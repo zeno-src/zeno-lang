@@ -87,6 +87,7 @@ pub fn refused(words: &[String]) -> Option<String> {
     let building = command == "test" && words.iter().any(|word| word == "--build");
     let mut files = 0;
     let mut outputs = 0;
+    let mut seen: Vec<&str> = Vec::new();
     let mut at = 1;
     while at < words.len() {
         let word = words[at].as_str();
@@ -111,9 +112,17 @@ pub fn refused(words: &[String]) -> Option<String> {
                     return Some("zeno: `-o` names the one file a build writes, so it is given once".to_string());
                 }
                 match words.get(at) {
-                    Some(given) if !given.starts_with('-') => {}
+                    Some(given) if !given.starts_with('-') && !given.is_empty() => {}
                     _ => return Some("zeno: `-o` is followed by the name of the file to build, e.g. `zeno build -o build/blink blink.zeno`".to_string()),
                 }
+            }
+            // A second `--target` or `--board` was dropped without a word
+            // (audit TOOLS-20).
+            if matches!(name, "--target" | "--board") {
+                if seen.contains(&name) {
+                    return Some(format!("zeno: `{name}` is given once: a build makes one program"));
+                }
+                seen.push(name);
             }
             if !joined && words.get(at).is_some_and(|value| !value.starts_with("--")) {
                 at += 1;
@@ -171,6 +180,21 @@ fn not_taken(command: &str, option: &str, takes: &Takes, building: bool) -> Stri
 }
 
 /// `a`, `a and b`, `a, b and c`.
+/// What `zeno` says of a command it does not have: one line, with the
+/// nearest command when there is one, not the whole help, where the line
+/// scrolled away above 170 others (audit docs-13).
+pub fn unknown_command(word: &str) -> String {
+    const ALL: [&str; 17] = [
+        "build", "bytecode", "check", "convert", "fetch", "format", "join", "lsp", "new", "parse", "playground", "publish", "registry",
+        "repl", "run", "search", "test",
+    ];
+    let near = ALL.iter().filter(|known| distance(word, known) <= 2).min_by_key(|known| distance(word, known));
+    match near {
+        Some(near) => format!("zeno: there is no command `{word}`. Did you mean `{near}`? `zeno --help` shows them all"),
+        None => format!("zeno: there is no command `{word}`. `zeno --help` shows them all"),
+    }
+}
+
 fn listed(items: &[String]) -> String {
     match items {
         [] => String::new(),

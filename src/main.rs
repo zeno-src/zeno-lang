@@ -2688,8 +2688,7 @@ fn command() -> ExitCode {
             }
         }
         Some(other) => {
-            eprintln!("zeno: unknown command `{other}`\n");
-            usage();
+            eprintln!("{}", command_line::unknown_command(other));
             ExitCode::FAILURE
         }
     }

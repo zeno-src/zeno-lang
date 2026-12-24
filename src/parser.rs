@@ -238,6 +238,20 @@ impl Parser {
         if word {
             return self.error(format!("expected {wanted}, found {found}. {found} is a word of the language, so it cannot be a name"));
         }
+        // What other languages write, said the way Zeno writes it (audit
+        // docs-messages).
+        let foreign = match (wanted, found.as_str()) {
+            ("an expression", "`//`") => " Zeno's comments begin with `#`: `# a comment`",
+            ("an expression", "`{`") => " A dict is written in square brackets: `[\"a\": 1]`, and an empty one `[:]`",
+            ("`{`", "`=`") => " To compare, write `==`: `=` gives a variable a value",
+            ("`{`", "the name `extends`") => {
+                " A class in Zeno has no parent class. To say that it does what an interface asks, write `class B is A`"
+            }
+            _ => "",
+        };
+        if !foreign.is_empty() && place.is_empty() {
+            return self.error(format!("expected {wanted}, found {found}.{foreign}"));
+        }
         let stop = if place.is_empty() { "" } else { "." };
         self.error(format!("expected {wanted}, found {found}{stop}{place}"))
     }

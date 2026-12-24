@@ -6000,7 +6000,21 @@ impl Checker {
                                 span,
                             )
                         }
-                        _ => return self.error(format!("there is no type called `{name}`"), span),
+                        // The names other languages give the types (audit
+                        // docs-messages).
+                        _ => {
+                            let zeno = match name.as_str() {
+                                "string" | "String" => Some("str"),
+                                "integer" | "Integer" | "long" | "Int" => Some("int"),
+                                "boolean" | "Boolean" | "Bool" => Some("bool"),
+                                "double" | "Double" | "number" | "Float" => Some("float"),
+                                _ => None,
+                            };
+                            return match zeno {
+                                Some(zeno) => self.error(format!("there is no type called `{name}`. Zeno calls it `{zeno}`"), span),
+                                None => self.error(format!("there is no type called `{name}`"), span),
+                            };
+                        }
                     },
                     // A register of the board. A class of the program's
                     // own called `Register` was found above.
@@ -21931,12 +21945,13 @@ fn plain_side(expr: &Expr) -> bool {
 
 /// The module `board` or `time` if it has a member of this name that a
 /// program may use: not those that only library/bench.zeno and
-/// library/tasks.zeno can call.
+/// library/tasks.zeno can call. And `math`, so that `sqrt` names its
+/// module (audit docs-messages).
 fn board_or_time(name: &str) -> Option<&'static str> {
     MODULE_MEMBERS
         .iter()
         .find(|(module, member, _)| {
-            matches!(*module, "board" | "time") && *member == name && !member.starts_with("bench_") && !matches!(*member, "micros" | "sleep_micros" | "wall")
+            matches!(*module, "board" | "time" | "math") && *member == name && !member.starts_with("bench_") && !matches!(*member, "micros" | "sleep_micros" | "wall")
         })
         .map(|(module, _, _)| *module)
 }
@@ -22859,7 +22874,7 @@ try {
         assert_eq!(
             places,
             [
-                ("there is no type called `integer`".to_string(), 6),
+                ("there is no type called `integer`. Zeno calls it `int`".to_string(), 6),
                 ("there is no type called `strng`".to_string(), 11),
                 ("there is no type called `flot`".to_string(), 15),
             ]
