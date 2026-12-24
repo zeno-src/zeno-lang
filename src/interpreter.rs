@@ -1207,7 +1207,7 @@ impl Interpreter {
                 }
                 Ok(Value::dict(dict))
             }
-            ExprKind::ListComp { element, variable, iterable, condition } => {
+            ExprKind::ListComp { element, variable, iterable, condition, .. } => {
                 let source = self.eval(iterable, env)?;
                 let mut values = Vec::new();
                 for item in ops::items(&source, iterable.span)? {

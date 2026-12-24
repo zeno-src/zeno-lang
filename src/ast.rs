@@ -2271,6 +2271,8 @@ pub enum ExprKind {
     ListComp {
         element: Box<Expr>,
         variable: String,
+        /// Where `variable` is written, after `for` (audit TOOLS-6).
+        variable_at: At,
         iterable: Box<Expr>,
         condition: Option<Box<Expr>>,
     },

@@ -298,8 +298,10 @@ impl Record {
             TokenKind::Ident(word) if word == shown => Some(Named::Name(place)),
             TokenKind::Str { formatted: true, .. } => Some(Named::InString(place)),
             // A statement placed where it starts: the first name written
-            // on its line from there.
-            TokenKind::Ident(_) => None,
+            // on its line from there. `packed class Reg` starts with a
+            // word that is no keyword, and is placed the same way (audit
+            // TOOLS-7).
+            TokenKind::Ident(word) if word != "packed" => None,
             _ => (here..written.tokens.len())
                 .take_while(|&index| written.tokens[index].span.line == place.line)
                 .find(|&index| is(index, shown))

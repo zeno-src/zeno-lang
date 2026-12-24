@@ -1281,6 +1281,20 @@ mod tests {
     }
 
     #[test]
+    fn a_packed_class_and_a_comprehensions_name_are_renamed() {
+        // Audit TOOLS-7 and TOOLS-6.
+        let mut server = Server::default();
+        let text = "packed class Reg low first {\n    a: u8\n    b: u8\n}\nprint(Reg(1, 2))\n";
+        open(&mut server, "main.zeno", text);
+        let renamed = rename(&mut server, "main.zeno", 4, "Reg", "Register").unwrap();
+        assert_eq!(renamed["main.zeno"], text.replace("Reg", "Register"));
+        let text = "let xs = [1, 2]\nprint([x * 2 for x in xs if x > 1])\n";
+        open(&mut server, "main.zeno", text);
+        let renamed = rename(&mut server, "main.zeno", 1, " x in", "n").unwrap();
+        assert_eq!(renamed["main.zeno"], "let xs = [1, 2]\nprint([n * 2 for n in xs if n > 1])\n");
+    }
+
+    #[test]
     fn a_field_of_a_packed_class_is_renamed_as_written_and_what_it_is_given_is_shown() {
         let mut server = Server::default();
         let text = "packed class Request high first {\n    station: u8\n    count: u16\n}\nlet ask = Request(station = 1, count = 10)\nprint(ask.count, ask.bytes(), Request.size)\nlet back = Request.from_bytes(ask.bytes())\nprint(back is not none)\n";

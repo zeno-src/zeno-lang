@@ -1569,7 +1569,7 @@ impl Lowerer {
                 let flat: Vec<&ast::Expr> = entries.iter().flat_map(|(key, value)| [key, value]).collect();
                 self.ordered(&flat, out, |flat| Expr::Rt { name: "dict", args: vec![Expr::Array(flat)], line: at })?
             }
-            ExprKind::ListComp { element, variable, iterable, condition } => {
+            ExprKind::ListComp { element, variable, iterable, condition, .. } => {
                 let source = self.expr(iterable, out)?;
                 let items = Expr::Rt { name: "items", args: vec![source], line: line(iterable.span) };
                 let result = self.temp(VarKind::Value);

@@ -14083,7 +14083,7 @@ impl Checker {
                 }
             }
             ExprKind::Dict(entries) => self.dict_written(expr, entries, env),
-            ExprKind::ListComp { element, variable, iterable, condition } => {
+            ExprKind::ListComp { element, variable, variable_at, iterable, condition } => {
                 // A place that says more about the items, as for a list
                 // written out: `[i for i in range(n)]` where a
                 // `list[int or none]` is wanted is one (156.2).
@@ -14092,7 +14092,9 @@ impl Checker {
                 let item = self.item_type(&iterable_type, iterable.span);
                 let walks = self.walk(iterable, &iterable_type, &item, env);
                 let scope = Scope::child(env);
-                self.loop_variable(&scope, variable, item, span);
+                // Placed where the name is written, so an editor can rename
+                // it (audit TOOLS-6).
+                self.loop_variable(&scope, variable, item, variable_at.span().unwrap_or(span));
                 // The element is worked out once for every item: a loop.
                 let entry = self.enter_loop();
                 if let Some(condition) = condition {
@@ -21213,7 +21215,7 @@ impl InPlace<'_> {
                     })
             }
             // A comprehension makes a list, and walks one it cannot change.
-            ExprKind::ListComp { element, variable, iterable, condition } => {
+            ExprKind::ListComp { element, variable, iterable, condition, .. } => {
                 variable != self.root && go(iterable) && go(element) && condition.as_ref().is_none_or(|c| go(c))
             }
             ExprKind::Call { callee, args } => match self.given_code(callee, args) {

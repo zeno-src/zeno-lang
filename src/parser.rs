@@ -2121,6 +2121,7 @@ impl Parser {
         }
 
         if self.eat(TokenKind::For) {
+            let variable_at = At::of(self.span());
             let variable = self.name("a name for the loop variable")?;
             self.expect(TokenKind::In)?;
             let iterable = Box::new(self.expression()?);
@@ -2130,7 +2131,7 @@ impl Parser {
                 None
             };
             self.expect(TokenKind::RBracket)?;
-            return Ok(ExprKind::ListComp { element: Box::new(first), variable, iterable, condition });
+            return Ok(ExprKind::ListComp { element: Box::new(first), variable, variable_at, iterable, condition });
         }
 
         let mut items = vec![first];

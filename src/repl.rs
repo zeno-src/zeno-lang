@@ -632,7 +632,10 @@ fn complete(text: &str) -> bool {
     match lexer::lex(text) {
         // An `inline` block, or a text between `"""`, open at the end of
         // the entry leaves it open (119.6).
-        Err(errors) => !errors.iter().any(|error| error.message.contains("block has no end") || error.message.contains("has no closing line")),
+        // Only when that is all that is wrong: `let a = """hi"""` has a
+        // mistake that more lines cannot mend, and held every later line
+        // until the end of the input (audit TOOLS-3).
+        Err(errors) => !errors.iter().all(|error| error.message.contains("block has no end") || error.message.contains("has no closing line")),
         Ok(tokens) => {
             let depth: isize = tokens
                 .iter()
@@ -1022,6 +1025,10 @@ print(\"still\")
         assert!(complete("print(1)\n"));
         assert!(!complete("print(\n"));
         assert!(!complete("function f() {\n"));
+        // A text between `"""` still open holds the entry, but one with a
+        // mistake more lines cannot mend does not (audit TOOLS-3).
+        assert!(!complete("let b = \"\"\"\nline\n"));
+        assert!(complete("let a = \"\"\"hi\"\"\"\n"));
         assert!(complete("function f() {\n}\n"));
         assert!(complete("let s = \"{\"\n"));
         assert!(!complete("let lib = inline c {\n    int f(void) { return 1; }\n"));

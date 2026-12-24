@@ -1332,7 +1332,7 @@ impl Compiler {
                 }
                 self.emit(Op::Dict(entries.len() as u32), span);
             }
-            ExprKind::ListComp { element, variable, iterable, condition } => {
+            ExprKind::ListComp { element, variable, iterable, condition, .. } => {
                 // A `for` loop that adds to a list the program cannot see
                 // until it is complete.
                 self.emit(Op::List(0), span);

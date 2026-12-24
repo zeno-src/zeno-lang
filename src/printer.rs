@@ -359,7 +359,7 @@ pub fn expr(e: &Expr) -> String {
             let entries: Vec<String> = entries.iter().map(|(key, value)| format!("{}: {}", expr(key), expr(value))).collect();
             format!("[{}]", entries.join(", "))
         }
-        ExprKind::ListComp { element, variable, iterable, condition } => {
+        ExprKind::ListComp { element, variable, iterable, condition, .. } => {
             let mut text = format!("[{} for {variable} in {}", expr(element), expr(iterable));
             if let Some(condition) = condition {
                 text += &format!(" if {}", expr(condition));

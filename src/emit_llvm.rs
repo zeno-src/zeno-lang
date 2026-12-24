@@ -6699,7 +6699,7 @@ impl Emitter<'_> {
             }
             ExprKind::List(items) => self.list(expr, items, span)?.made(),
             ExprKind::Dict(entries) => self.dict(expr, entries, span)?.made(),
-            ExprKind::ListComp { element, variable, iterable, condition } => {
+            ExprKind::ListComp { element, variable, iterable, condition, .. } => {
                 let made_as = match self.types.makes_small(expr) {
                     Some(small) => Some(Kind::Small(small)),
                     None if self.types.makes_bytes(expr) => Some(Kind::Byte),

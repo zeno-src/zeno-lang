@@ -1997,7 +1997,7 @@ impl<'a> Renamer<'a> {
                     self.expr(value);
                 }
             }
-            ExprKind::ListComp { element, variable, iterable, condition } => {
+            ExprKind::ListComp { element, variable, iterable, condition, .. } => {
                 self.expr(iterable);
                 self.scopes.push(HashSet::from([variable.clone()]));
                 self.expr(element);

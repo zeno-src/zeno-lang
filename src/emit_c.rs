@@ -7532,7 +7532,7 @@ impl Emitter<'_> {
                 Ok(val)
             }
             // `[n * n for n in items if n > 0]` is a loop that fills a list.
-            ExprKind::ListComp { element, variable, iterable, condition } => {
+            ExprKind::ListComp { element, variable, iterable, condition, .. } => {
                 let list = self.new_temp();
                 // A list of `u8`s is a list of bytes (36.2).
                 let bytes = self.types.makes_bytes(expr);
@@ -12370,7 +12370,7 @@ fn declared_in_expr(expr: &Expr, names: &mut HashSet<String>) {
                 each(value);
             }
         }
-        ExprKind::ListComp { element, variable, iterable, condition } => {
+        ExprKind::ListComp { element, variable, iterable, condition, .. } => {
             names.insert(variable.clone());
             declared_in_expr(element, names);
             declared_in_expr(iterable, names);
