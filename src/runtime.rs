@@ -3179,6 +3179,17 @@ mod z {
 
     pub fn b_files_read(args: Vec<V>, line: usize) -> R {
         let path = paths("read", &args, 1, line)?.remove(0);
+        // A WebAssembly program sees only the folders it is given, and
+        // `/dev/stdin` is in none of them: its input is read as the input
+        // it has, as on other systems.
+        #[cfg(target_os = "wasi")]
+        if path == "/dev/stdin" {
+            let mut text = String::new();
+            return match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                Ok(_) if !text.contains('\0') => Ok(st(text)),
+                _ => file_error(format!("`{path}` does not hold text"), line),
+            };
+        }
         match at(&path) {
             At::Nothing => return file_error(format!("there is no file `{path}`"), line),
             At::Other => return file_error(format!("cannot read `{path}`"), line),
