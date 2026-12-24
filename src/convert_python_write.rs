@@ -963,7 +963,10 @@ fn outlasting(planner: &mut Planner, made: &mut Plan, given: &[String], changed_
                     || all[first..].iter().any(|event| matches!(event.kind, Ev::Loop(_)) && event.path.starts_with(&plain.path))
             }
         };
-        if !(changed_inside || outlasts) {
+        // A loop of the name inside another of the same name gives the
+        // outer one's variable its last value too (audit convert-py-c-19).
+        let nested = all.iter().any(|event| matches!(event.kind, Ev::Loop(_)) && inside(event));
+        if !(changed_inside || outlasts || nested) {
             continue;
         }
         let mut counts_with = format!("{name}_item");
@@ -1431,18 +1434,29 @@ fn line_defines(line: &[Tok], into: &mut Vec<String>) {
             }
             let Some(last) = last else { return };
             let mut depth = 0usize;
+            // Brackets that only group names, `[lo, hi] = ...` and
+            // `(a, b), c = ...`, give each name a value too (audit
+            // convert-py-c-18); those of an index or a call do not.
+            let mut grouping: Vec<bool> = Vec::new();
             let mut in_type = false;
             for (at, tok) in line[..last].iter().enumerate() {
                 match &tok.kind {
-                    T::Op("(" | "[" | "{") => depth += 1,
-                    T::Op(")" | "]" | "}") => depth = depth.saturating_sub(1),
+                    T::Op("(" | "[" | "{") => {
+                        depth += 1;
+                        let after_a_value = at > 0 && (is_name(&line[at - 1]).is_some() || is_op(line.get(at - 1), ")") || is_op(line.get(at - 1), "]"));
+                        grouping.push(!after_a_value && !matches!(tok.kind, T::Op("{")));
+                    }
+                    T::Op(")" | "]" | "}") => {
+                        depth = depth.saturating_sub(1);
+                        grouping.pop();
+                    }
                     T::Op(":") if depth == 0 => in_type = true,
                     T::Op("=") if depth == 0 => in_type = false,
                     _ => {}
                 }
                 let Some(name) = is_name(tok) else { continue };
                 let part_of_more = (at > 0 && is_op(line.get(at - 1), ".")) || matches!(line.get(at + 1).map(|tok| &tok.kind), Some(T::Op("." | "(" | "[")));
-                if depth == 0 && !in_type && !part_of_more {
+                if (depth == 0 || grouping.iter().all(|&group| group)) && !in_type && !part_of_more {
                     add(name);
                 }
             }

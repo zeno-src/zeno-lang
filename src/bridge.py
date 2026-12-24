@@ -186,6 +186,18 @@ def main():
             answer = {"ok": do(ask)}
         except KeyboardInterrupt:
             raise
+        except SystemExit as stop:
+            # `sys.exit(n)`: the program ends, with Python's status for it
+            # (audit convert-py-c-26).
+            code = stop.code
+            if code is None:
+                status = 0
+            elif isinstance(code, int) and not isinstance(code, bool):
+                status = code & 255
+            else:
+                print(code, file=sys.stderr)
+                status = 1
+            answer = {"exit": status}
         except BaseException as error:
             answer = {"err": [kind_of(error), said(error)]}
         # What Python printed is on the screen before Zeno goes on.

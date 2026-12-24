@@ -641,3 +641,19 @@ fn a_list_past_32_bits_fills_a_boards_pool() {
     let said = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr)).replace('\r', "");
     assert!(said.contains("the memory pool is full") && !said.contains("three"), "{said}");
 }
+
+/// `sys.exit(2)` in Python and `exit(3)` in C, called from Zeno, end the
+/// program with that status (audit convert-py-c-26, convert-py-c-33).
+#[test]
+fn an_exit_on_the_other_side_ends_the_program_with_its_status() {
+    let python = Command::new("python3").arg("--version").output().is_ok_and(|done| done.status.success());
+    let c = "import c\nlet k = inline c {\n    #include <stdio.h>\n    #include <stdlib.h>\n    void fail(int code) { printf(\"fail %d\\n\", code); fflush(stdout); exit(code); }\n}\nprint(\"a\")\nk.fail(3)\nprint(\"b\")\n";
+    let py = "import python\nlet py = inline python {\n    import sys\n    def stop(code):\n        sys.exit(code)\n}\nprint(\"a\")\npy.stop(2)\nprint(\"b\")\n";
+    let dir = folder("exits", &[("c.zeno", c), ("py.zeno", py)]);
+    let done = Command::new(ZENO).args(["run", "c.zeno"]).current_dir(&dir).output().expect("zeno runs");
+    assert_eq!((done.status.code(), String::from_utf8_lossy(&done.stdout).replace('\r', "")), (Some(3), "a\nfail 3\n".to_string()));
+    if python {
+        let done = Command::new(ZENO).args(["run", "py.zeno"]).current_dir(&dir).output().expect("zeno runs");
+        assert_eq!((done.status.code(), String::from_utf8_lossy(&done.stdout).replace('\r', "")), (Some(2), "a\n".to_string()));
+    }
+}

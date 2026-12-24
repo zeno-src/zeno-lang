@@ -1302,6 +1302,12 @@ mod link {
                 (Some(Wire::Text(message)), Some(Wire::Text(kind))) => raise(&kind, message, span),
                 _ => wrong(),
             },
+            // The other side ended the program, as `sys.exit(2)` does: it
+            // ends with that status (audit convert-py-c-26).
+            ("exit", Wire::Int(status)) => match u8::try_from(status) {
+                Ok(status) => Err(crate::value::exit_with(status, span)),
+                Err(_) => wrong(),
+            },
             _ => wrong(),
         }
     }
@@ -1337,7 +1343,14 @@ mod link {
                 // thing asked starts a new one, which knows nothing of
                 // what the old one kept.
                 let (_, mut gone) = links.remove(at);
-                let _ = gone.child.wait();
+                // One that ended by itself, as `exit(3)` in C ends it, ends
+                // the program with its status (audit convert-py-c-33); one a
+                // signal stopped, as a bad pointer does, is an error.
+                if let Some(code) = gone.child.wait().ok().and_then(|status| status.code()) {
+                    if let Ok(code) = u8::try_from(code) {
+                        return Err(crate::value::exit_with(code, span));
+                    }
+                }
                 return fatal(format!("{} stopped while Zeno was waiting for its answer", lang.runtime()), span);
             }
             Ok(answer)
