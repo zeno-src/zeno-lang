@@ -302,7 +302,10 @@ fn long_text(text: &str, by: isize) -> String {
     let out_by = by.unsigned_abs().min(margin);
     let mut out = String::new();
     for (at, line) in lines.iter().enumerate() {
-        let line = line.trim_end_matches([' ', '\t']);
+        // Spaces after a carriage return are text: taken away, the `\r`
+        // would end the line (audit PARSER-12).
+        let trimmed = line.trim_end_matches([' ', '\t']);
+        let line = if trimmed.ends_with('\r') { *line } else { trimmed };
         if at > 0 {
             out.push('\n');
             if line.is_empty() {

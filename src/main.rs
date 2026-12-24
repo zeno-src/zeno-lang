@@ -2164,6 +2164,24 @@ fn size_option(args: &mut Vec<String>, name: &str) -> Result<Option<u32>, String
 }
 
 fn main() -> ExitCode {
+    // What the command line prints cannot always be written: `zeno --help
+    // | head`, or a full disk. That ends the command quietly with 141 for
+    // a closed pipe, as a shell gives, and with a line and 1 otherwise,
+    // not with a panic of Rust and 101 (audit TOOLS-16).
+    let rust_own = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let text = payload.downcast_ref::<String>().map(String::as_str).or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("");
+        if let Some(why) = text.strip_prefix("failed printing to stdout: ").or_else(|| text.strip_prefix("failed printing to stderr: ")) {
+            if why.contains("Broken pipe") || why.contains("os error 32") {
+                std::process::exit(141);
+            }
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "zeno: what it printed could not be written: {why}");
+            std::process::exit(1);
+        }
+        rust_own(info);
+    }));
     // The whole command runs on the interpreter's big stack: the parser
     // and the checker go down a long sum or deep brackets by calls inside
     // one another, and on the main thread's 8 MB a sum of 2,500 terms

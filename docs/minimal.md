@@ -133,6 +133,10 @@ stops and says what went wrong and where; this one does not.
 | `int(x)` of infinity or NaN | `ValueError` | the biggest int, the smallest, or 0 |
 | a variable that became `none` again after it was checked | an error | used as if it held a value |
 | `free(p)` twice | stops, and says so | no defined result |
+| `text.split("")` | `ValueError` | never ends, and takes memory until it is stopped |
+| `char(n)` of a number that is no character, `code()` of a text that is not one letter | `ValueError` | no defined result |
+| `xs.insert(i, x)`, `xs.swap(i, j)` with a place out of range | `IndexError` | no defined result (`insert` past the end adds at the end) |
+| `xs * n` with `n` below 0, `range` with a step of 0, `n ** k` with `k` below 0 | an error | no defined result |
 
 "No defined result" means what it means in C: a wrong number, a crash
 far from the line that caused it, or nothing you notice until later.

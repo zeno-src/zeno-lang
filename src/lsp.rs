@@ -23,7 +23,7 @@
 //! See docs/lsp.md for a walk through this file.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -828,7 +828,17 @@ fn read_message(input: &mut impl BufRead) -> Option<Json> {
             }
         }
     }
-    let mut body = vec![0; length?];
+    // A message with no length, or one past 64 MB, is passed over: an
+    // editor that sends one is wrong, and the server stays (audit TOOLS-8).
+    const LONGEST: usize = 64 << 20;
+    let Some(length) = length else {
+        return Some(Json::Null);
+    };
+    if length > LONGEST {
+        io::copy(&mut (&mut *input).take(length as u64), &mut io::sink()).ok()?;
+        return Some(Json::Null);
+    }
+    let mut body = vec![0; length];
     input.read_exact(&mut body).ok()?;
     // A message that is not JSON is passed over, not the end of the talk.
     Some(Json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Json::Null))
