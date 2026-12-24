@@ -2043,6 +2043,13 @@ impl<'a> W<'a> {
     }
 
     fn expression_statement(&mut self, expr: &Expr) -> Kept<()> {
+        // `i++, j--`: each side a statement of its own, before the steps
+        // are lifted out of it, which would give the comma back as it is
+        // (audit convert-py-c-7).
+        if let E::Comma(first, second) = &expr.kind {
+            self.expression_statement(first)?;
+            return self.expression_statement(second);
+        }
         if let Some((before, plain, after)) = lift_steps(expr) {
             for (name, inc) in before {
                 self.step(&name, inc, expr.line)?;
@@ -2295,6 +2302,12 @@ impl<'a> W<'a> {
                     self.line("finish_text()");
                 }
                 self.imports.insert("program");
+                // C keeps the low 8 bits of the status: `exit(-1)` ends with
+                // 255 (audit convert-py-c-12).
+                let code = match code.parse::<i64>() {
+                    Ok(n) if (0..=255).contains(&n) => code,
+                    _ => format!("({code}) & 255"),
+                };
                 self.line(format!("program.exit({code})"));
                 Ok(())
             }
@@ -2428,7 +2441,16 @@ impl<'a> W<'a> {
                     if conversion == 'x' || conversion == 'X' {
                         spec.push(conversion);
                     }
-                    Part::Field(v.code, spec)
+                    // `%hhu`, `%hx`: C shows the low 8 or 16 bits (audit
+                    // convert-py-c-6).
+                    let code = match (length.as_str(), signed_conversion) {
+                        ("hh", false) => format!("u8.wrap({})", v.code),
+                        ("h", false) => format!("u16.wrap({})", v.code),
+                        ("hh", true) => format!("i8.wrap({})", v.code),
+                        ("h", true) => format!("i16.wrap({})", v.code),
+                        _ => v.code,
+                    };
+                    Part::Field(code, spec)
                 }
                 'c' => {
                     if precision.is_some() {

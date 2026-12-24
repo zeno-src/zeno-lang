@@ -114,6 +114,62 @@ fn whole_takes_arguments(source: &str) -> bool {
     })
 }
 
+/// A `main` kept as C is named `convert_c_main` in its block, and called
+/// by that name: a build writes the program's own `main` into the same C
+/// file (audit convert-py-c-8). Names in texts and comments stay.
+fn main_renamed(zeno: &str) -> String {
+    let mut out = String::with_capacity(zeno.len());
+    let mut in_c = false;
+    for line in zeno.split_inclusive('\n') {
+        if !in_c {
+            in_c = line.trim_end().ends_with("= inline c {");
+            out.push_str(&line.replace(".main()", ".convert_c_main()"));
+            continue;
+        }
+        if line.trim_end() == "}" {
+            in_c = false;
+            out.push_str(line);
+            continue;
+        }
+        out.push_str(&renamed_in_c(line));
+    }
+    out
+}
+
+/// One line of C with the name `main` made `convert_c_main`, but in a
+/// text, a character or a comment.
+fn renamed_in_c(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if c == '"' || c == '\'' {
+            let start = at;
+            at += 1;
+            while at < chars.len() && chars[at] != c {
+                at += if chars[at] == '\\' { 2 } else { 1 };
+            }
+            at = (at + 1).min(chars.len());
+            out.extend(&chars[start..at]);
+        } else if c == '/' && chars.get(at + 1) == Some(&'/') {
+            out.extend(&chars[at..]);
+            break;
+        } else if c.is_alphabetic() || c == '_' {
+            let start = at;
+            while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                at += 1;
+            }
+            let word: String = chars[start..at].iter().collect();
+            out.push_str(if word == "main" { "convert_c_main" } else { &word });
+        } else {
+            out.push(c);
+            at += 1;
+        }
+    }
+    out
+}
+
 fn whole(source: &str, file: &str, why: String) -> Converted {
     let mut lines = vec!["import c".to_string()];
     let arguments = whole_takes_arguments(source);
@@ -143,11 +199,11 @@ fn whole(source: &str, file: &str, why: String) -> Converted {
         let callee = if arguments { "convert_main" } else { "main" };
         lines.push(format!("let exit_status = {block}.{callee}()"));
         lines.push("if exit_status != 0 {".to_string());
-        lines.push("    program.exit(exit_status)".to_string());
+        lines.push("    program.exit(exit_status & 255)".to_string());
         lines.push("}".to_string());
     }
     let report = Report { pieces: 0, noted, kept: Vec::new(), whole: Some(why), warnings: Vec::new(), language: "C" };
-    Converted { zeno: format!("{}\n", lines.join("\n")), report }
+    Converted { zeno: main_renamed(&format!("{}\n", lines.join("\n"))), report }
 }
 
 fn label(item: &Kept<Item>, piece: &Piece, toks: &[Tok]) -> String {
@@ -710,7 +766,7 @@ pub fn convert(source: &str, file: &str) -> Converted {
             }
         }
         let report = Report { pieces: units.len(), noted, kept, whole: None, warnings, language: "C" };
-        return Converted { zeno, report };
+        return Converted { zeno: main_renamed(&zeno), report };
     }
 }
 
@@ -1046,7 +1102,7 @@ fn assemble(
                 push(&mut text, &mut owners, "finish_text()".to_string(), Some(at));
             }
             push(&mut text, &mut owners, "if exit_status != 0 {".to_string(), Some(at));
-            push(&mut text, &mut owners, "    program.exit(exit_status)".to_string(), Some(at));
+            push(&mut text, &mut owners, "    program.exit(exit_status & 255)".to_string(), Some(at));
             push(&mut text, &mut owners, "}".to_string(), Some(at));
         } else {
             push(&mut text, &mut owners, format!("{callee}()"), Some(at));
@@ -1226,7 +1282,9 @@ mod tests {
     fn a_file_the_preprocessor_changes_is_kept_whole() {
         let done = convert("#ifdef DEBUG\nint x;\n#endif\nint main(void) { return 0; }\n", "test.c");
         assert!(done.report.whole.is_some());
-        assert!(done.zeno.contains("c_part.main()"));
+        // A build writes a `main` of its own: the kept one has another
+        // name (audit convert-py-c-8).
+        assert!(done.zeno.contains("c_part.convert_c_main()") && done.zeno.contains("int convert_c_main(void)"), "{}", done.zeno);
     }
 
     #[test]
