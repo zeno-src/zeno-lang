@@ -1,0 +1,16 @@
+# An inner block may declare a name the outer one has, also one a test
+# has narrowed, and one the function gave a value to above (CORE-2).
+let x: int or none = 7
+if x is not none {
+    let x = 8
+    print(x)
+}
+print(x)
+var a: int or none = 1
+function f() {
+    a = 5
+    var a = 2
+    print(a)
+}
+f()
+print(a)

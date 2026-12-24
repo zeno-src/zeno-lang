@@ -3259,7 +3259,10 @@ impl Scope {
 
     fn declare(&self, name: &str, ty: Ty, mutable: bool) -> bool {
         let mut variables = self.variables.borrow_mut();
-        if variables.contains_key(name) {
+        // A view of an outer variable, put here by a test such as `is not
+        // none`, gives way to a real declaration: an inner block may
+        // declare a name an outer one has (audit CORE-2).
+        if variables.get(name).is_some_and(|variable| !variable.view) {
             return false;
         }
         let variable =
@@ -23424,6 +23427,14 @@ try {
         // An enum case may be the smallest int, and its number is made
         // without that literal (audit PARSER-9).
         ok("enum E {\n    A = -9223372036854775808\n    B = 1\n}\nprint(int(E.A), int(E.B))\n");
+    }
+
+    /// An inner block may declare a name that a test narrowed outside it
+    /// (audit CORE-2); in the same block it is still declared once.
+    #[test]
+    fn a_tested_name_may_be_declared_again_inside() {
+        ok("let x: int or none = 7\nif x is not none {\n    let x = 8\n    print(x)\n}\nprint(x)\n");
+        assert_eq!(error("let x: int or none = 7\nif x is not none {\n    let x = 8\n    let x = 9\n}\n"), "`x` is already declared in this block");
     }
 
     fn strict_error(source: &str) -> String {

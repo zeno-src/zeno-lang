@@ -43,6 +43,11 @@ pub fn emit(program: &Program, source: &str) -> String {
     printer.function_body(&program.main);
     out.push_str("def main():\n");
     out.push_str(&printer.out);
+    // A program with nothing to run still gives `main` a line (audit
+    // CORE-4).
+    if printer.out.trim().is_empty() {
+        out.push_str("    pass\n");
+    }
     let files: Vec<String> = program.files.iter().map(|file| string(file)).collect();
     let _ = writeln!(out, "\n\nZ.start([{}], main)", files.join(", "));
     out
