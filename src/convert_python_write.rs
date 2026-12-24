@@ -189,7 +189,10 @@ impl Joined {
     /// before found the type to be `before`.
     fn add(&mut self, value: &Ty, before: &Ty) {
         self.ty = join(&self.ty, value);
-        if *before != Ty::Unset && !fits(value, before) {
+        // A whole number given where a float goes is made a float where it
+        // is given (audit convert-py-c-29), so the place keeps its type.
+        let whole_into_float = *value == Ty::Int && *before == Ty::Float;
+        if *before != Ty::Unset && !fits(value, before) && !whole_into_float {
             self.loose = true;
         }
     }
@@ -2211,6 +2214,9 @@ pub(super) enum Helper {
     /// `sum(xs)` of floats, as Python 3.12 works it out (audit
     /// convert-py-c-20).
     FloatSum,
+    /// The text given to `int` or `float`, held to Python's rule for `_`
+    /// (audit convert-py-c-27).
+    NumberText,
 }
 
 impl Helper {
@@ -2226,6 +2232,7 @@ impl Helper {
             Helper::Fmod => "py_fmod",
             Helper::PartBound => "py_bound",
             Helper::FloatSum => "py_sum",
+            Helper::NumberText => "py_number_text",
         }
     }
 
@@ -2274,6 +2281,26 @@ impl Helper {
                 "    let out = parts.slice(0, most)",
                 "    out.append(parts.slice(most).join(by))",
                 "    return out",
+                "}",
+            ],
+            Helper::NumberText => &[
+                "# convert: Python's rule for `_` in a number written as text: one at a time, between",
+                "# two digits, where it is left out. `12_` and `__7` are not numbers there.",
+                "function py_number_text(text: str) -> str raises ValueError {",
+                "    var out = \"\"",
+                "    let n = len(text)",
+                "    for i in range(n) {",
+                "        if text[i] != \"_\" {",
+                "            out = out + text[i]",
+                "        } else if i == 0 or i == n - 1 or not py_digit(text[i - 1]) or not py_digit(text[i + 1]) {",
+                "            raise ValueError(f\"invalid literal: '{text}'\")",
+                "        }",
+                "    }",
+                "    return out",
+                "}",
+                "",
+                "function py_digit(letter: str) -> bool {",
+                "    return letter.code() >= \"0\".code() and letter.code() <= \"9\".code()",
                 "}",
             ],
             Helper::FloatSum => &[

@@ -375,7 +375,7 @@ impl Writer<'_> {
 
     /// The words for a value that goes into a variable whose type, over
     /// the whole program, is `whole`.
-    fn fitted(&mut self, name: &str, value: &Val, whole: &Ty, line: usize) -> Kept<(String, Ty)> {
+    pub(super) fn fitted(&mut self, name: &str, value: &Val, whole: &Ty, line: usize) -> Kept<(String, Ty)> {
         if !self.env.last || fits(&value.ty, whole) {
             return Ok((value.text.clone(), value.ty.clone()));
         }

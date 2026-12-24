@@ -1371,8 +1371,19 @@ impl<'a> W<'a> {
                         return keep(line, format!("it gives a struct to `{name}`, which is kept as C"));
                     }
                     let v = self.expr(arg)?;
+                    // A struct given by value is a copy in C. It is given as
+                    // it is only when the function changes neither it nor a
+                    // global struct of that kind, which may be the one given
+                    // (audit convert-py-c-13).
+                    let world = self.world;
+                    let shares = |want: &str| {
+                        v.place
+                            && info.globals.iter().any(|global| {
+                                world.globals.get(global).is_some_and(|g| matches!(&g.ty, CTy::Struct(kind) if kind == want) || matches!(&g.ty, CTy::Array(of, _) if matches!(&**of, CTy::Struct(kind) if kind == want)))
+                            })
+                    };
                     match (&param.ty, &v.ty) {
-                        (CTy::Struct(want), CTy::Struct(found)) if want == found && !info.changes[at] => v.code,
+                        (CTy::Struct(want), CTy::Struct(found)) if want == found && !info.changes[at] && !shares(want) => v.code,
                         _ => self.store(v, &param.ty, arg.line)?,
                     }
                 }
@@ -1456,7 +1467,15 @@ impl<'a> W<'a> {
                             self.post.push(format!("{zeno} = {carrier}[0]"));
                             carrier
                         }
-                        _ => self.list_argument(arg, &item, name)?,
+                        _ => {
+                            // A function kept as C takes only an array of numbers
+                            // through a pointer, as the `Kind::Array` arm says
+                            // (audit convert-py-c-11).
+                            if kept && !matches!(item, CTy::Int(_) | CTy::Float(_) | CTy::Bool) {
+                                return keep(line, format!("it gives an array of `{}` to `{name}`, which is kept as C", item.c_name()));
+                            }
+                            self.list_argument(arg, &item, name)?
+                        }
                     }
                 }
                 Kind::Ref => {

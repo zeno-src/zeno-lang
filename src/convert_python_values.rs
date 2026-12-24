@@ -1156,6 +1156,15 @@ impl Writer<'_> {
         sig.params[at].add(ty, &before);
     }
 
+    /// The type a parameter has over the whole program, when it is not
+    /// loose: what a value given to it is fitted to.
+    fn known_param(&self, key: &str, at: usize) -> Ty {
+        match self.env.known.functions.get(key).and_then(|sig| sig.params.get(at)) {
+            Some(par) if !par.loose => par.ty.clone(),
+            _ => Ty::Unset,
+        }
+    }
+
     /// A call of a function or a method of the file that is written as
     /// Zeno. `key` is how the tables know it and `text` how the call
     /// begins; `params` are its parameters, without `self`.
@@ -1174,7 +1183,8 @@ impl Writer<'_> {
             let value = self.expr(arg)?;
             self.given(key, params.len(), at, &value.ty);
             filled[at] = true;
-            parts.push(value.text);
+            let whole = self.known_param(key, at);
+            parts.push(self.fitted(&params[at].name, &value, &whole, line)?.0);
         }
         for (name, arg) in named {
             let Some(at) = params.iter().position(|param| &param.name == name) else {
@@ -1186,8 +1196,10 @@ impl Writer<'_> {
             let value = self.expr(arg)?;
             self.given(key, params.len(), at, &value.ty);
             filled[at] = true;
+            let whole = self.known_param(key, at);
+            let text = self.fitted(name, &value, &whole, line)?.0;
             let name = if changed.contains(name) { format!("{name}_given") } else { name.clone() };
-            parts.push(format!("{name}={}", value.text));
+            parts.push(format!("{name}={text}"));
         }
         if let Some(at) = (0..params.len()).find(|&at| !filled[at] && params[at].default.is_none()) {
             return keep(line, format!("`{text}` is given no value for `{}`", params[at].name));
@@ -1209,8 +1221,12 @@ impl Writer<'_> {
             let value = writer.expr(arg)?;
             let key = (class.to_string(), takes[at].name.clone());
             let before = writer.env.known.fields.get(&key).map_or(Ty::Unset, |field| field.ty.clone());
-            writer.found.fields.entry(key).or_default().add(&value.ty, &before);
-            Ok(value.text)
+            writer.found.fields.entry(key.clone()).or_default().add(&value.ty, &before);
+            let loose = writer.env.known.fields.get(&key).is_some_and(|field| field.loose);
+            if loose || before != Ty::Float {
+                return Ok(value.text);
+            }
+            Ok(writer.fitted(&key.1, &value, &before, line)?.0)
         };
         for (at, arg) in args.iter().enumerate() {
             parts[at] = Some(record(self, at, arg)?);
@@ -1404,6 +1420,10 @@ impl Writer<'_> {
                     Ty::Str | Ty::Int | Ty::Float | Ty::Unset => {}
                     Ty::Dyn => return self.unknown(line, &format!("what `{name}` is given")),
                     other => return keep(line, format!("`{name}` of {}", described(other))),
+                }
+                if value.ty == Ty::Str {
+                    self.helper(Helper::NumberText, line)?;
+                    return Ok(atom(format!("{name}(py_number_text({}))", value.text), gives));
                 }
                 Ok(atom(format!("{name}({})", value.text), gives))
             }
