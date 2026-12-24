@@ -873,8 +873,12 @@ impl Lowerer {
             }
             StmtKind::Match { subject, arms } => {
                 let value = self.expr(subject, out)?;
+                // With a test after a pattern, the test may change the
+                // variable matched: the later cases read it as it was, so it
+                // is copied (audit targets-script-1).
+                let guarded = arms.iter().any(|arm| arm.guard.is_some());
                 let subject_var = match value {
-                    Expr::Var(id) => id,
+                    Expr::Var(id) if !guarded => id,
                     value => {
                         let t = self.temp(VarKind::Value);
                         out.push(self.set(t, value));
@@ -1604,8 +1608,12 @@ impl Lowerer {
             // value (111).
             ExprKind::Match { subject, arms } => {
                 let value = self.expr(subject, out)?;
+                // With a test after a pattern, the test may change the
+                // variable matched: the later cases read it as it was, so it
+                // is copied (audit targets-script-1).
+                let guarded = arms.iter().any(|arm| arm.guard.is_some());
                 let subject_var = match value {
-                    Expr::Var(id) => id,
+                    Expr::Var(id) if !guarded => id,
                     value => {
                         let t = self.temp(VarKind::Value);
                         out.push(self.set(t, value));

@@ -1,0 +1,20 @@
+# A test after a pattern that changes the variable matched: the later
+# cases read it as it was (audit targets-script-1).
+var level = 1
+function rises() -> bool {
+    level += 1
+    return false
+}
+match level {
+    case 1 if rises() { print("rising") }
+    case 2 { print("two") }
+    case 1 { print("still one") }
+    case _ { print("other") }
+}
+level = 1
+let said = match level {
+    case 1 if rises() { "rising" }
+    case 2 { "two" }
+    case _ { "as it was" }
+}
+print(said)
