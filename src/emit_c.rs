@@ -19089,6 +19089,22 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // REALISTIC-2: a list written beside `+` of a list of sized numbers
+        // takes the other side's items.
+        same_as_interpreter("written-list-beside-plus", r##"var frame: list[u8] = [0x02, 0x41]
+frame += [0x03]
+print(frame)
+let body: list[u8] = [1, 2]
+let out = [0x55] + body
+print(out)
+var ids: list[u16] = [1]
+ids += [700]
+print(ids, frame + [4])
+let f: list[f32] = [0.5]
+print(f + [1.5])
+let m: list[int or none] = [1]
+print(m + [none])
+"##);
         // memory-1 and SECOND-15: a new value waits for its place, or a dict
         // for its later values, and a failure on the way frees it.
         no_collector_as_interpreter("store-whose-place-fails", r##"function at(i: int) -> int raises ValueError {

@@ -7212,6 +7212,13 @@ impl Checker {
                                 call.span,
                             );
                         }
+                        // `frame += [0x03]` of a list[u8]: the list written
+                        // out is told the items of the place (REALISTIC-2).
+                        if *op == BinaryOp::Add && matches!(value.kind, ExprKind::List(_)) {
+                            if let list @ Ty::List(_) = holds.clone().looked_at() {
+                                self.expecting(value, &list);
+                            }
+                        }
                         let given = self.look(value, env);
                         let given = self.real_beside(given, &holds.clone().looked_at(), value);
                         // `x += b` of an object of a class that has `+` is
@@ -13915,10 +13922,26 @@ impl Checker {
                     };
                     self.expecting(left, &beside);
                     (self.look(left, env), right_type)
+                } else if *op == BinaryOp::Add && matches!(left.kind, ExprKind::List(_)) && !matches!(right.kind, ExprKind::List(_)) {
+                    // `[0x55] + body` of a list[u8]: the list written out is
+                    // told the other side's items (audit REALISTIC-2).
+                    let right_type = self.look(right, env);
+                    if matches!(right_type.clone().looked_at(), Ty::List(_)) && numbers_fit(left, &right_type.clone().looked_at()) {
+                        self.expecting(left, &right_type.clone().looked_at());
+                    }
+                    (self.look(left, env), right_type)
                 } else {
                     self.wrap_mode = wraps;
                     let left_type = self.look(left, env);
                     if compares && matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && bare_generic_case(right, env) {
+                        self.expecting(right, &left_type.clone().looked_at());
+                    }
+                    // `frame + [0x03]`, `frame += [0x03]`: as above.
+                    if *op == BinaryOp::Add
+                        && matches!(right.kind, ExprKind::List(_))
+                        && matches!(left_type.clone().looked_at(), Ty::List(_))
+                        && numbers_fit(right, &left_type.clone().looked_at())
+                    {
                         self.expecting(right, &left_type.clone().looked_at());
                     }
                     self.wrap_mode = wraps;
@@ -28646,4 +28669,17 @@ function total(xs: owned list[int]) -> int { return len(xs) }
     fn with_one_owner_a_list_of_a_fixed_length_goes_to_a_list_of_a_generic() {
         one_owner_ok("function first[T](xs: list[T]) -> T {\n    return xs[0]\n}\nfunction main() {\n    let mac: list[u8, 4] = [9, 2, 3, 4]\n    print(first(mac))\n}\nmain()\n");
     }
+}
+
+/// Whether every number written in the list `written` fits the items of
+/// `list`: `ys + [100000]` of a list[i16] stays a list of int, as
+/// docs/sized-ints.md says, and `ys + [3]` is a list[i16] (REALISTIC-2).
+fn numbers_fit(written: &Expr, list: &Ty) -> bool {
+    let (ExprKind::List(items), Ty::List(item)) = (&written.kind, list) else { return false };
+    let Ty::Sized(width) = item.clone().looked_at() else { return true };
+    items.iter().all(|item| match &item.kind {
+        ExprKind::Int(n) => i64::try_from(*n).is_ok_and(|n| width.holds(n)),
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => matches!(&operand.kind, ExprKind::Int(n) if i64::try_from(*n).is_ok_and(|n| width.holds(-n))),
+        _ => true,
+    })
 }
