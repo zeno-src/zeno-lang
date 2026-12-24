@@ -2191,6 +2191,9 @@ pub(super) enum Helper {
     FloatFloorDiv,
     /// The exact remainder that both of those start from.
     Fmod,
+    /// A bound of `xs[a:b]` as Python reads it: from the end when below
+    /// zero, and held to the list (audit convert-py-c-23, -24).
+    PartBound,
 }
 
 impl Helper {
@@ -2204,6 +2207,7 @@ impl Helper {
             Helper::FloatMod => "py_mod",
             Helper::FloatFloorDiv => "py_floordiv",
             Helper::Fmod => "py_fmod",
+            Helper::PartBound => "py_bound",
         }
     }
 
@@ -2252,6 +2256,16 @@ impl Helper {
                 "    let out = parts.slice(0, most)",
                 "    out.append(parts.slice(most).join(by))",
                 "    return out",
+                "}",
+            ],
+            Helper::PartBound => &[
+                "# convert: a bound of a part, `xs[a:b]`, as Python reads it: from the end",
+                "# when below zero, and never past either end.",
+                "function py_bound(at: int, length: int) -> int {",
+                "    if at < 0 {",
+                "        return max(length + at, 0)",
+                "    }",
+                "    return min(at, length)",
                 "}",
             ],
             Helper::FloatMod => &[

@@ -1918,7 +1918,13 @@ impl Writer<'_> {
             let value = writer.expr(at)?;
             match &value.ty {
                 Ty::Int | Ty::Unset if value.text == "0" => Ok("0".to_string()),
-                Ty::Int | Ty::Unset => Ok(format!("min({}, {length})", value.text)),
+                // A number written out is 0 or more: held to the length.
+                Ty::Int | Ty::Unset if value.text.parse::<u64>().is_ok() => Ok(format!("min({}, {length})", value.text)),
+                // Anything else may be below zero, and counts from the end.
+                Ty::Int | Ty::Unset => {
+                    writer.helper(Helper::PartBound, line)?;
+                    Ok(format!("py_bound({}, {length})", value.text))
+                }
                 Ty::Dyn => writer.unknown(line, "the end of a part"),
                 other => keep(line, format!("a part that ends at {}", described(other))),
             }
@@ -1928,7 +1934,19 @@ impl Writer<'_> {
             None => "0".to_string(),
         };
         let text = match to {
-            Some(to) => format!("{}.slice({first}, {})", on.at(ATOM), bound(self, to)?),
+            // An end before the start is an empty part, in Python.
+            Some(to) => {
+                let end = bound(self, to)?;
+                // Two numbers written out in order need no more.
+                let written = |at: Option<&Expr>| match at.map(|at| &at.kind) {
+                    Some(E::Number(text)) => text.parse::<u64>().ok(),
+                    None => Some(0),
+                    _ => None,
+                };
+                let in_order = matches!((written(from), written(Some(to))), (Some(a), Some(b)) if a <= b);
+                let end = if first == "0" || in_order { end } else { format!("max({first}, {end})") };
+                format!("{}.slice({first}, {end})", on.at(ATOM))
+            }
             None => format!("{}.slice({first})", on.at(ATOM)),
         };
         Ok(atom(text, on.ty.clone()))
