@@ -56,6 +56,9 @@ test "a frame cut short is no frame" {
     assert net.answer(frame("02000000000152540012aa0108004500003d123440004001148a0a0000010a0000020800f504beef"), my_mac, my_ip) is none
     assert net.answer(frame("02000000000152540012aa010800450000281234"), my_mac, my_ip) is none
     assert net.answer([], my_mac, my_ip) is none
+    # A packet whose header would run into the padding (audit boards-1).
+    assert net.answer(frame("02000000000102000000000908004500001800000000401166cb0a0000090a0000021234000700040000000000000000000000000000000000000000"), my_mac, my_ip) is none
+    assert net.answer(frame("02000000000102000000000908004500001800000000400166db0a0000090a0000020800f7ff00000000000000000000000000000000000000000000"), my_mac, my_ip) is none
 }
 
 # The caller's side (call.zeno): a board at 10.0.2.15 behind a router

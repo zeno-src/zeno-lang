@@ -161,6 +161,11 @@ function answer(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4]) -> lis
         return none
     }
     if ip.protocol == icmp_protocol {
+        # A packet that ends before its header does is no packet: the
+        # bytes after `end` are the frame's padding.
+        if start + Icmp.size > end {
+            return none
+        }
         let icmp = Icmp.from_bytes(frame, at=start)
         if icmp is none {
             return none
@@ -176,6 +181,9 @@ function answer(frame: list[u8], my_mac: list[u8, 6], my_ip: list[u8, 4]) -> lis
         return packet(ethernet.source, my_mac, my_ip, ip.source, icmp_protocol, inside)
     }
     if ip.protocol == udp_protocol {
+        if start + Udp.size > end {
+            return none
+        }
         let udp = Udp.from_bytes(frame, at=start)
         if udp is none {
             return none
