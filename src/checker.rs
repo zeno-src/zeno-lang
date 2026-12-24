@@ -2540,7 +2540,7 @@ fn asks_more(ty: &Ty) -> bool {
 /// be lists of int.
 fn told_items(item: &Ty) -> bool {
     match item {
-        Ty::Sized(_) => true,
+        Ty::Sized(_) | Ty::Float => true,
         Ty::List(inner) | Ty::Fixed(inner, _) => told_items(inner),
         Ty::Owned(inner) | Ty::Borrowed(inner) => told_items(inner),
         item => asks_more(item),
@@ -5065,6 +5065,16 @@ impl Checker {
     /// What is left concerns functions, which may sit inside a list or an
     /// `or none`: one going where a function type is wanted is compared with
     /// it in detail, and one going where its type is not tracked `escapes`.
+    /// `arrives`, for a value that is one item of a list, one value of a
+    /// dict or one chosen by `if` or `match`: an f32 there is widened as it
+    /// is for a variable (audit SECOND-3, SECOND-4).
+    fn arrives_widened(&mut self, from: &Ty, to: &Ty, what: &str, span: Span) {
+        if widens_f32(from, to) {
+            self.types.widened.insert((span.line, span.col));
+        }
+        self.arrives(from, to, what, span);
+    }
+
     fn arrives(&mut self, from: &Ty, to: &Ty, what: &str, span: Span) {
         match (from, to) {
             (_, to) if to.is_loose() => self.escapes(from),
@@ -7793,7 +7803,7 @@ impl Checker {
                                     item.span,
                                 );
                             } else {
-                                self.arrives(&item_type, wanted_item, &format!("`{name}`"), item.span);
+                                self.arrives_widened(&item_type, wanted_item, &format!("`{name}`"), item.span);
                             }
                         }
                     }
@@ -11544,7 +11554,7 @@ impl Checker {
                     let given = self.kept(value, wanted, env);
                     let given = self.adapted(written(value), value as *const Expr as usize, given, wanted, value.span);
                     if fits(&given, wanted) {
-                        self.arrives(&given, wanted, "a value of this dict", value.span);
+                        self.arrives_widened(&given, wanted, "a value of this dict", value.span);
                         wanted.clone()
                     } else {
                         let advice = match (&given, wanted) {
@@ -11944,7 +11954,7 @@ impl Checker {
             false => given.clone().looked_at(),
         };
         if matches!(given, Ty::Invalid) || fits(&seen, wanted) {
-            self.arrives(&seen, wanted, &format!("a value chosen by `{word}`"), value.span);
+            self.arrives_widened(&seen, wanted, &format!("a value chosen by `{word}`"), value.span);
             return given;
         }
         self.expect(&seen, wanted, &format!("this value chosen by `{word}`"), value.span);
@@ -13709,7 +13719,7 @@ impl Checker {
                                 item.span,
                             );
                         } else {
-                            self.arrives(&item_type, &wanted_item, "an item of this list", item.span);
+                            self.arrives_widened(&item_type, &wanted_item, "an item of this list", item.span);
                         }
                     }
                     self.types.items.insert(expr as *const Expr as usize, kind(&wanted_item));

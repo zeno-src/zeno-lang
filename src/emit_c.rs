@@ -19051,6 +19051,22 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // SECOND-3 and SECOND-4: an f32 put in a list, a dict or a choice of
+        // floats is widened, the same in every engine.
+        same_as_interpreter("f32-in-floats", r##"let a: f32 = 0.1
+let x: float = a
+print(x)
+let y: float = if a > 0.0 { a } else { 0.5 }
+print(y)
+let d: dict[str, float] = ["a": a]
+print(d["a"])
+print(d["a"] * 3.0)
+let xs: list[float] = [a, 0.5]
+print(xs)
+let b: f32 = 0.5
+let ys: list[float or none] = [b, none]
+print(ys)
+"##);
         // memory-8 and memory-5: the test of a choice whose values are all
         // `none` is worked out, in C and LLVM.
         same_as_interpreter("choice-of-nones-runs-its-test", r##"function ask(n: int) -> bool {
