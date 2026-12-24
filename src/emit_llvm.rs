@@ -4121,7 +4121,15 @@ impl Emitter<'_> {
                 self.store(ty, &new.code, &slot);
             }
             ExprKind::Field { object, name, .. } => {
-                let object = self.expr(object)?;
+                // Finding the object may fail: a new value that owns
+                // something is held until it is stored, so that the failure
+                // frees it (audit memory-1).
+                let held = (self.firmware && self.drops.owns(&new.kind) && !emit_c::is_plain(object)).then(|| self.hold(new.kind.clone(), &new.code));
+                let object = self.expr(object);
+                if let Some(key) = &held {
+                    self.let_go(key);
+                }
+                let object = object?;
                 let field = match &object.kind {
                     Kind::Class(class) => self.field_of(class, name).map(|field| (class.clone(), field)),
                     _ => None,
@@ -4143,8 +4151,13 @@ impl Emitter<'_> {
                 self.store_field(&class, &object.code, index, &new.code, span)?;
             }
             ExprKind::Index { object, index } => {
-                let object = self.expr(object)?;
-                let index = self.expr(index)?;
+                let held = (self.firmware && self.drops.owns(&new.kind) && !(emit_c::is_plain(object) && emit_c::is_plain(index)))
+                    .then(|| self.hold(new.kind.clone(), &new.code));
+                let found = self.expr(object).and_then(|object| Ok((object, self.expr(index)?)));
+                if let Some(key) = &held {
+                    self.let_go(key);
+                }
+                let (object, index) = found?;
                 // Through a pointer: the item is stored at its own size,
                 // and nothing is checked. That is what `unsafe` is for.
                 if let Kind::Pointer(pointee) = object.kind {
@@ -7837,10 +7850,22 @@ impl Emitter<'_> {
     /// ```
     fn dict(&mut self, expr: &Expr, entries: &[(Expr, Expr)], span: Span) -> Result<Val, Error> {
         let mut vals = Vec::new();
-        for (key, value) in entries {
+        let mut held = Vec::new();
+        for (index, (key, value)) in entries.iter().enumerate() {
             let key = self.expr(key)?;
+            if self.firmware && self.drops.owns(&key.kind) {
+                held.push(self.hold(key.kind.clone(), &key.code));
+            }
             let value = self.expr(value)?;
+            // A value that owns something is held until the dict is made,
+            // as an item of a list is (audit SECOND-15).
+            if self.firmware && self.drops.owns(&value.kind) && index + 1 < entries.len() {
+                held.push(self.hold(value.kind.clone(), &value.code));
+            }
             vals.push((key, value));
+        }
+        for key in &held {
+            self.let_go(key);
         }
         let Some((first_key, first_value)) = vals.first() else {
             // `[:]` alone does not say what it will hold. The place it
@@ -11811,6 +11836,60 @@ pub(crate) mod tests {
     /// comprehension told that its items may be none (156.3, 156.2).
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // memory-1 and SECOND-15: a new value waits for its place, or a dict
+        // for its later values, and a failure on the way frees it.
+        same_as_interpreter("store-whose-place-fails", r##"function at(i: int) -> int raises ValueError {
+    if i % 2 == 0 {
+        raise ValueError("bad place")
+    }
+    return 0
+}
+let rows: list[list[int]] = [[0]]
+var failed = 0
+for i in range(60) {
+    try {
+        rows[at(i)] = [i, i, i, i]
+    } except ValueError {
+        failed += 1
+    }
+}
+print("failed", failed, rows[0])
+class S {
+    data: list[int]
+}
+let slots = [S([0])]
+function find(i: int) -> int raises ValueError {
+    if i % 2 == 0 { raise ValueError("x") }
+    return 0
+}
+var f = 0
+for i in range(60) {
+    try {
+        slots[find(i)].data = [i, i, i]
+    } except ValueError {
+        f += 1
+    }
+}
+print(f, slots[0].data)
+"##);
+        same_as_interpreter("dict-whose-later-value-fails", r##"class P {
+    x: int
+}
+function make(n: int) -> P raises ValueError {
+    if n >= 0 { raise ValueError("no") }
+    return P(n)
+}
+var caught = 0
+for i in range(60) {
+    try {
+        let d = ["a": make(-1), "b": make(i)]
+        print(len(d))
+    } except ValueError {
+        caught += 1
+    }
+}
+print(caught)
+"##);
         // Audit SECOND-5: `return f()` of several values, some of another
         // kind than the function gives.
         same_as_interpreter("return-call-of-several-kinds", r##"function a() -> (int, int) { return 1, 2 }

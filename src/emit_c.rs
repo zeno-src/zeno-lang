@@ -6140,8 +6140,16 @@ impl Emitter<'_> {
             // once, after the value, and pinned down as well.
             ExprKind::Field { object: reached, name, .. } => {
                 let val = if val.kind != Kind::None && (val.calls || !is_place(reached)) { self.temp(val, span)? } else { val };
+                // Finding the object may fail: hold a new value that owns
+                // something until it is stored, so that the failure frees
+                // it (audit memory-1).
+                let held = (self.firmware && self.drops.owns(&val.kind) && !is_place(reached) && is_c_place(&val.code))
+                    .then(|| self.hold(val.kind.clone(), &val.code));
                 let object = self.expr(reached)?;
                 let object = if is_place(reached) { object } else { self.temp(object, span)? };
+                if let Some(key) = &held {
+                    self.let_go(key);
+                }
                 let field = match &object.kind {
                     Kind::Class(class) => self.classes[class].fields.iter().find(|(field, _, _)| field == name),
                     _ => None,
@@ -6177,9 +6185,18 @@ impl Emitter<'_> {
                 // A bare `none` is nothing to pin down, and has no C type
                 // until it is known what else the list holds.
                 let val = if val.kind == Kind::None { val } else { self.temp(val, span)? };
+                // Finding the place may fail (a function of the program's
+                // that raises): hold a new value that owns something until
+                // it is stored, so that the failure frees it (audit memory-1).
+                let held = (self.firmware && self.drops.owns(&val.kind) && !(is_plain(object) && is_plain(index)) && is_c_place(&val.code))
+                    .then(|| self.hold(val.kind.clone(), &val.code));
                 // The list may itself be an item of a list, as in
                 // `grid[1][0] = 5`: then finding it can fail too.
-                let mut vals = self.sequence(&[object, index])?;
+                let vals = self.sequence(&[object, index]);
+                if let Some(key) = &held {
+                    self.let_go(key);
+                }
+                let mut vals = vals?;
                 let index = vals.pop().expect("two values");
                 let object = vals.pop().expect("two values");
                 self.index_at(target);
@@ -7377,7 +7394,28 @@ impl Emitter<'_> {
             // and then its value, left to right.
             ExprKind::Dict(entries) => {
                 let exprs: Vec<&Expr> = entries.iter().flat_map(|(key, value)| [key, value]).collect();
-                let mut vals = self.sequence(&exprs)?;
+                // Left to right, as `sequence` would; a value that owns
+                // something is held until the dict is made, as an item of a
+                // list is, so that a later key or value that fails frees it
+                // (audit SECOND-15).
+                let mut vals: Vec<Val> = Vec::new();
+                let mut held = Vec::new();
+                for (index, item) in exprs.iter().enumerate() {
+                    let mark = self.lines.len();
+                    let mut next = self.expr(item)?;
+                    self.settle(&mut vals, &next, mark, item.span)?;
+                    let later_work = exprs[index + 1..].iter().any(|item| !is_plain(item));
+                    if self.drops.owns(&next.kind) && !next.passing && later_work && self.firmware {
+                        if !self.moves(item) {
+                            next = self.temp(next, item.span)?;
+                        }
+                        held.push(self.hold(next.kind.clone(), &next.code));
+                    }
+                    vals.push(next);
+                }
+                for key in &held {
+                    self.let_go(key);
+                }
                 if vals.is_empty() {
                     // `[:]` alone does not say what it will hold. The
                     // place it arrives at does (`coerce`).
@@ -19051,6 +19089,60 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // memory-1 and SECOND-15: a new value waits for its place, or a dict
+        // for its later values, and a failure on the way frees it.
+        no_collector_as_interpreter("store-whose-place-fails", r##"function at(i: int) -> int raises ValueError {
+    if i % 2 == 0 {
+        raise ValueError("bad place")
+    }
+    return 0
+}
+let rows: list[list[int]] = [[0]]
+var failed = 0
+for i in range(60) {
+    try {
+        rows[at(i)] = [i, i, i, i]
+    } except ValueError {
+        failed += 1
+    }
+}
+print("failed", failed, rows[0])
+class S {
+    data: list[int]
+}
+let slots = [S([0])]
+function find(i: int) -> int raises ValueError {
+    if i % 2 == 0 { raise ValueError("x") }
+    return 0
+}
+var f = 0
+for i in range(60) {
+    try {
+        slots[find(i)].data = [i, i, i]
+    } except ValueError {
+        f += 1
+    }
+}
+print(f, slots[0].data)
+"##);
+        no_collector_as_interpreter("dict-whose-later-value-fails", r##"class P {
+    x: int
+}
+function make(n: int) -> P raises ValueError {
+    if n >= 0 { raise ValueError("no") }
+    return P(n)
+}
+var caught = 0
+for i in range(60) {
+    try {
+        let d = ["a": make(-1), "b": make(i)]
+        print(len(d))
+    } except ValueError {
+        caught += 1
+    }
+}
+print(caught)
+"##);
         // SECOND-3 and SECOND-4: an f32 put in a list, a dict or a choice of
         // floats is widened, the same in every engine.
         same_as_interpreter("f32-in-floats", r##"let a: f32 = 0.1
