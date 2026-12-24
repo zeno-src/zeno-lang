@@ -423,6 +423,10 @@ checker gives only where a mistake starts.
   are refused, with a message that says so. So is a name after
   `except` or `raises`, which the record does not hold yet: the
   check after the edits finds the mistake it would leave.
+- **A program outside a package's folder that uses it.** Renaming a
+  function of a package edits the package's own folder. A program
+  elsewhere that `needs` it `in` that folder is not looked at, and is
+  left to `zeno check` to find (audit TOOLS-26).
 - **A list of what a file declares**, for the editor's outline.
 - **Completion in a file that cannot be mended**, the words of the
   language, the parameters of a call shown as it is typed, and the
