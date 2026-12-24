@@ -4047,6 +4047,10 @@ struct Checker {
     /// The new names the pattern being checked has given so far (audit
     /// CHECKER-3).
     named_here: HashSet<String>,
+    /// The variables that a function's parameter, a loop or a `case`
+    /// names, by id, with what they are: their message on a change says to
+    /// copy them, since `var` cannot be written there (audit docs-3).
+    bound: HashMap<usize, &'static str>,
     /// The `const`s declared further down each block being checked, and
     /// the line of each: a pattern's new name that one of them has is
     /// refused above it, in a function inside too (117.3).
@@ -4218,6 +4222,7 @@ impl Checker {
             later: HashMap::new(),
             later_consts: HashSet::new(),
             named_here: HashSet::new(),
+            bound: HashMap::new(),
             consts_below: Vec::new(),
             early: Vec::new(),
             generics: Vec::new(),
@@ -8444,10 +8449,13 @@ impl Checker {
                         None => self.error(format!("`{name}` cannot be changed. Declare it with `var` to allow that"), span),
                     }
                 }
-                (Some(variable), None) if !variable.mutable => self.error(
-                    format!("`{name}` cannot be changed. Declare it with `var` to allow that"),
-                    span,
-                ),
+                (Some(variable), None) if !variable.mutable => match self.bound.get(&variable.id) {
+                    Some(what) => self.error(
+                        format!("`{name}` is {what}, which keeps the value it is given. To change it, copy it first: `var {name}_now = {name}`"),
+                        span,
+                    ),
+                    None => self.error(format!("`{name}` cannot be changed. Declare it with `var` to allow that"), span),
+                },
                 (Some(variable), None) if self.one_owner && variable.function != env.function && !variable.top => {
                     self.error(shared(name), span)
                 }
@@ -9679,6 +9687,9 @@ impl Checker {
                     }
                 } else {
                     scope.declare(name, subject.clone(), false);
+                }
+                if let Some(variable) = scope.get_here(name) {
+                    self.bound.insert(variable.id, "a name that a `case` gives");
                 }
                 self.placed(scope, name, place);
                 Covers::Everything
@@ -12892,6 +12903,9 @@ impl Checker {
         let looks = item.is_look();
         self.task_declares(variable, &item, span);
         scope.declare(variable, item, false);
+        if let Some(declared) = scope.get_here(variable) {
+            self.bound.insert(declared.id, "the name of a loop's item");
+        }
         self.placed(scope, variable, span);
         let walking = self.lent.walking.take();
         if let (true, Some(variable)) = (looks, scope.get_here(variable)) {
@@ -13409,6 +13423,9 @@ impl Checker {
                 _ => slot.ty.clone(),
             };
             self.declare(&scope, &param.name, ty, false, param.at.span().unwrap_or(span));
+            if let Some(variable) = scope.get_here(&param.name) {
+                self.bound.insert(variable.id, "a parameter");
+            }
         }
         self.raised.pop();
         // With one owner, a named function may change what a parameter
@@ -23771,8 +23788,8 @@ try {
     fn let_cannot_be_reassigned() {
         ok("var x = 1\nx = 2\nx += 3");
         assert_eq!(error("let x = 1\nx = 2"), "`x` cannot be changed. Declare it with `var` to allow that");
-        assert_eq!(error("function f(n: int) { n = 2 }"), "`n` cannot be changed. Declare it with `var` to allow that");
-        assert_eq!(error("for i in range(3) { i = 0 }"), "`i` cannot be changed. Declare it with `var` to allow that");
+        assert_eq!(error("function f(n: int) { n = 2 }"), "`n` is a parameter, which keeps the value it is given. To change it, copy it first: `var n_now = n`");
+        assert_eq!(error("for i in range(3) { i = 0 }"), "`i` is the name of a loop's item, which keeps the value it is given. To change it, copy it first: `var i_now = i`");
         assert_eq!(error("var x = 1\nx = \"one\""), "the new value should be int, but this is str");
         assert_eq!(error("var x = 1\nx += 0.5"), "the new value should be int, but this is float");
     }
@@ -26965,7 +26982,7 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(error("for k, v in [\"a\": 1] {\n print(k)\n}\nprint(v)"), "`v` is not defined");
         assert_eq!(
             error("for k, v in [\"a\": 1] {\n v = 2\n}"),
-            "`v` cannot be changed. Declare it with `var` to allow that"
+            "`v` is the name of a loop's item, which keeps the value it is given. To change it, copy it first: `var v_now = v`"
         );
         // The dict can be changed inside: the loop goes over the pairs
         // as they were when it began.
