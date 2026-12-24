@@ -607,3 +607,18 @@ fn a_ruby_helper_keeps_the_bridge_as_it_is() {
     assert!(ran, "{said}");
     assert_eq!(said.replace('\r', ""), "true false\ntrue false true\n");
 }
+
+/// A `size_t` above the top of an `int`, given by C, is an OverflowError in
+/// run and in a built program alike (decisions 156.25; audit TOOLS-19).
+#[test]
+fn a_size_t_too_big_for_an_int_is_an_overflow_error() {
+    let program = "import c\nlet k = inline c {\n    #include <stddef.h>\n    size_t find(void) { return (size_t)-1; }\n    size_t small(void) { return 5; }\n}\nprint(k.small())\nprint(k.find() > 100)\n";
+    let dir = folder("size-t", &[("main.zeno", program)]);
+    let (ran, said) = zeno(&dir, &["run", "main.zeno"]);
+    assert!(!ran && said.starts_with("5\n") && said.contains("OverflowError: `find` gave 18446744073709551615"), "{said}");
+    let (built, said) = zeno(&dir, &["build", "main.zeno"]);
+    assert!(built, "{said}");
+    let done = Command::new(dir.join("main")).output().expect("the program runs");
+    let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    assert!(!done.status.success() && said.starts_with("5\n") && said.contains("OverflowError: `find` gave 18446744073709551615"), "{said}");
+}

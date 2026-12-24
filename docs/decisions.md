@@ -33157,3 +33157,15 @@ functions that lend a list to C (156.9), the slot of a later value
 and the programs of `bench/`, which have a hand-written `fib.c` beside
 `fib.zeno`: built in their own folder, 0.94.0 wrote over it, and now the
 build is refused (156.1).
+
+### 156.25 A `size_t` above the top of an `int` (TOOLS-19)
+
+A C function that gives `size_t`, `unsigned long` or another whole
+number with no sign gives an `int` of Zeno, checked to fit, as the table
+of [`c.md`](c.md) says. The built program cast the number to `int64_t`
+with no test, so `(size_t)-1` came back as -1, and `zeno run` gave a u64
+that the checker took for an int. Now both stop with an `OverflowError`
+that names the function. A `_Generic` picks the test for the C type the
+call gives, so a signed type costs nothing; `uint64_t` and `unsigned long
+long` named as such are still a `u64` (44.10). `--minimal` keeps no test,
+as it keeps none for the numbers given to C.

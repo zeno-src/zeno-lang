@@ -879,6 +879,13 @@ static int call(zeno_thing *thing, json *ask, buffer *answer) {
         result.u = 0;
         f->call(slots, &result);
         fflush(NULL);
+        /* A whole number with no sign that an int of Zeno cannot hold, from a
+           function that gives an int (`size_t`, `unsigned long`), as the
+           built program says (156.25). */
+        if (f->kinds[0].pointee != 'U' && f->kinds[0].code == 'u' && f->kinds[0].size >= 8 && result.u > (uint64_t)INT64_MAX) {
+            for (int k = 0; k < lent_count; k++) free(lents[k].memory);
+            return fail("OverflowError", "`%s` gave %llu, which does not fit in an int", f->name, (unsigned long long)result.u);
+        }
         say(answer, "{\"back\":[");
         int first = 1;
         for (int k = 0; k < lent_count; k++) {

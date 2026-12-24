@@ -1251,6 +1251,18 @@ const C_LIBRARY_CHECKED: &str = r#"static int64_t zeno_c_fit(int64_t n, bool fit
 }
 #define ZENO_C_FIT(T, v, what, line, col) ((T)zeno_c_fit((v), (int64_t)(T)(v) == (v) && (((T)(v) < (T)0) == ((v) < 0)), \
     (T)-1 < (T)0, (int)sizeof(T), what, line, col))
+/* A whole number a C function gives: an int of Zeno, which a `size_t` or
+ * an `unsigned long` above an int's largest does not fit (156.25). */
+static int64_t zeno_c_whole_u(unsigned long long n, const char *what, int line, int col) {
+    if (n > (unsigned long long)INT64_MAX) {
+        zeno_fail("OverflowError", zeno_join(4, what, " gave ", zeno_str_u64((uint64_t)n), ", which does not fit in an int"), line, col);
+    }
+    return (int64_t)n;
+}
+#define ZENO_C_WHOLE(e, what, line, col) _Generic((e), \
+    unsigned long: zeno_c_whole_u((unsigned long long)(e), what, line, col), \
+    unsigned long long: zeno_c_whole_u((unsigned long long)(e), what, line, col), \
+    default: (int64_t)(e))
 static void *zeno_c_lend(zeno_list *list, int kept, int size, char code, const char *what, int line, int col) {
     unsigned char *memory = zeno_c_lend_bytes(list->len, size);
     for (int64_t i = 0; i < list->len; i++) {
@@ -9829,7 +9841,8 @@ impl Emitter<'_> {
         let call = format!("{name}({})", passed.join(", "));
         let (code, kind) = match &function.gives.1 {
             Class::Nothing => (call, Kind::None),
-            Class::Whole => (format!("((int64_t)({call}))"), Kind::Int),
+            Class::Whole if self.minimal => (format!("((int64_t)({call}))"), Kind::Int),
+            Class::Whole => (format!("ZENO_C_WHOLE({call}, {}, {})", c_string(&format!("`{name}`")), self.at(span)), Kind::Int),
             Class::U64 => (format!("((uint64_t)({call}))"), Kind::U64),
             Class::Float => (format!("((double)({call}))"), Kind::Float),
             Class::Bool => (format!("((bool)({call}))"), Kind::Bool),
