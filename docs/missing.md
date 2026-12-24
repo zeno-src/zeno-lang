@@ -137,7 +137,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | ~~**Several values from one function**, and `a, b = b, a`~~ | Python, Go, Rust, C++ | **Done** in 0.8.0 as two or more results and not as a new kind of value: `-> (int, str)`, taken apart where it is received ([`several-values.md`](several-values.md), chapter 57). A tuple that is kept in a list is a class |
 | ~~**Generic enums**~~ (3.16e) | Rust, Java, C++ | **Done** (58.1): `enum Maybe[T]`, `Result[T, E]` |
 | ~~**Bounds**~~ (3.16d) | Rust traits, Java, Go, C++ concepts | **Done** (58.3): `function largest[T is Ordered]` moves the error from inside the generic to the call. `Ordered` comes with Zeno, and since 0.64 `Addable` and the four others (chapter 125), which a class meets by saying it |
-| ~~**A fault of the checker:** a generic class that is never made, whose method passes a list of its own `T` to a generic function, was refused~~ | | **Mended** for 0.11.0 (68.15): a generic that nothing uses is checked once with its types standing for anything, and a `list` of that now says nothing of the other generic's `T`, as the thing itself already did. The program that showed it is below this table |
+| ~~**A fault of the checker:** a generic class that is never made, whose method passes a list of its own `T` to a generic function, was refused~~ | | **Mended** for 0.11.0 (68.15): a generic that nothing uses is checked once with its types standing for anything, and a `list` of that now says nothing of the other generic's `T`, as the thing itself already did. |
 | ~~**Generic interfaces**~~ (10.10) | Rust traits, Java, Go | **Done** (58.6): `interface Source[T]`, `class Countdown is Source[int]` |
 | **A method with a type parameter of its own**, type arguments written at a call | Rust, Java, C++, Go | Left for later after item 11 (58.7): a function of the file that takes the object first does the same work, and the message says so. Types at a call stay unwritten (3.16b) |
 | ~~**Something that runs when a block ends**~~ | C++ destructors, Rust `Drop`, Go `defer`, Python `with`, Java `try` with resources | **Done** in 0.8.0 (59.1): `owned class X is Resource`, whose `release` the owner's end calls. Left: a resource in a field or a list |
@@ -154,24 +154,6 @@ there is no block of C++ or of Rust (decision 66.1).
 | **Something that gives its values one at a time** (`yield`) | Python, JavaScript, Rust, Go | Leave until a program asks |
 | **Code that writes code**: macros, reflection, running at build time | C, C++, Rust | Leave. It is the hardest thing to keep unambiguous |
 | **Inheritance, a second way to write a function, `import x as y`** | | Decided, and not limits ([`version-0.1.md`](version-0.1.md)) |
-
-The program that shows the fault of the checker above (`zeno check`
-refuses it at line 10):
-
-```zeno
-function largest[T is Ordered](items: list[T]) -> T {
-    return items[0]
-}
-function smaller[T is Ordered](a: T, b: T) -> T {
-    return a
-}
-class Range[T is Ordered] {
-    low: T
-    function clamp(self, x: T) -> T {
-        return smaller(largest([self.low, x]), x)
-    }
-}
-```
 
 ## 4. The library
 

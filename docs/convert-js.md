@@ -15,9 +15,10 @@ It writes `tally.zeno` beside it, and says what it did:
 Wrote tally.zeno from tally.js.
   7 pieces: 6 written as Zeno, 1 kept as JavaScript.
 
-  Where Zeno does otherwise than JavaScript (2 lines; each kind has a `# convert:` comment at its first):
+  Where Zeno does otherwise than JavaScript (3 lines; each kind has a `# convert:` comment at its first):
     an array, an object, a `Map`, `undefined` or `Infinity` is shown as Zeno shows it: line 25
     a number halfway is rounded to the even one: line 18
+    a division by zero stops the program: line 17
 
   Kept as JavaScript, in the `inline node` block:
     line 21, function `vowels`: a regular expression (line 22)
@@ -107,8 +108,9 @@ function count(words: list[str]) -> dict[str, int] {
 
 let words = text.split(" ")
 let counts = count(words)
-for word in counts.keys() {
-    let n = counts[word]
+for word, n in counts {
+    # convert: a division by zero stops the program with a ZeroDivisionError, where
+    # JavaScript gives Infinity or NaN and goes on.
     let share = 100 * n / len(words)
     # convert: a number exactly halfway between two is rounded to the even one here,
     # where `toFixed` rounds it up: (0.125).toFixed(2) is 0.13 there and 0.12 here.
@@ -119,14 +121,15 @@ for word in counts.keys() {
 
 # convert: Zeno shows an array, an object or a `Map` its own way: `[1, 2]` where
 # `console.log` shows `[ 1, 2 ]`, a text inside it in double quotes, and a `Map`
-# between `[` and `]`.
+# between `[` and `]`. `undefined` and `null` are shown as `none`, and `Infinity`
+# as `inf`.
 print("vowels:", js.vowels(text))
 ```
 
 `count` gives back a `Map` of texts to whole numbers, so it is a
 `dict[str, int]`; `counts.get(word) || 0` is `counts.get(word, 0)`;
-`for (const [word, n] of counts)` goes over the keys in the order they
-were put in, as JavaScript does; `padEnd` is a small helper written
+`for (const [word, n] of counts)` is `for word, n in counts`, which
+goes over the pairs in the order they were put in, as JavaScript does; `padEnd` is a small helper written
 once; and `toFixed(1)` is `:.1f` in the f-string, with the one place
 they can differ in a note. A regular expression has no Zeno, so
 `vowels` is kept, and the Zeno calls it with a text.

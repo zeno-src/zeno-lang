@@ -13,8 +13,8 @@ The numbers are the decisions, for anyone who wants the argument.
 \item[Inputs.] A pin can be read (\verb|input_pin|, 45), a serial
   port used (\verb|serial|, 46), a voltage read
   (\verb|analog_pin|, 47) and a PWM signal made (\verb|pwm_pin|, 48),
-  but nothing presses a button or feeds a
-  voltage under \verb|zeno run| (45.5), and none of it has been tried
+  and under \verb|zeno run| the bench presses a button or feeds a
+  voltage (\verb|import bench|, 78); none of it has been tried
   on a real board. A PWM pin cannot be asked its duty or given a new
   frequency (48.6). A board keeps sixteen tickers and none is given
   back (\verb|ticker|, 49.5). An interrupt counts edges
@@ -89,8 +89,8 @@ The numbers are the decisions, for anyone who wants the argument.
   themselves are not there (44.9). \verb|--llvm| and \verb|--target|
   refuse \verb|import c|, and it has not been run with a
   cross-compiler's own libraries or on a board.
-\item[An \texttt{inline} block] is of C, Python or JavaScript, and
-  not of Ruby, PHP, Lua, C\#, C++ or assembly by itself. A block of C
+\item[An \texttt{inline} block] is of C, Python, JavaScript or Java,
+  and not of Ruby, PHP, Lua, C\#, C++ or assembly by itself. A block of C
   cannot name a library it needs, and Zeno sees its functions and not
   its constants. \verb|--llvm| and \verb|--target| refuse a block,
   and every build refuses one of Python or JavaScript (61.11, 61.19).
@@ -136,9 +136,10 @@ The numbers are the decisions, for anyone who wants the argument.
   \verb|[ ]| only looks at, and a kept function that uses a \verb|var|
   from outside it. Each is refused with the reason, and the table of
   \verb|docs/no-collector.md| lists them all (56.17).
-\item[Swapping two items a list owns,] \verb|xs[i], xs[j] = xs[j], xs[i]|
-  on a list of lists or objects with no collector: each item is only
-  looked at there (57.6).
+\item[Swapping two items a list owns] by
+  \verb|xs[i], xs[j] = xs[j], xs[i]| on a list of lists or objects with
+  no collector: each item is only looked at there (57.6). Write
+  \verb|xs.swap(i, j)|, which works with no collector.
 \end{description}
 
 \section{Interfaces}
@@ -163,8 +164,6 @@ The numbers are the decisions, for anyone who wants the argument.
   (16.9).
 \item[The playground] runs one file, and has no colours in its box and
   no Stop button (16.12).
-\item[JSON] is read into dicts and lists, not straight into a class,
-  and is not in compiled programs (18.5).
 \end{description}
 
 \section{Tools}

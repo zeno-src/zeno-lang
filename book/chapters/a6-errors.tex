@@ -68,8 +68,10 @@ var n = 9223372036854775807
 n += 1
 \end{zeno}
 
-A compiled program prints these same lines, byte for byte, in every
-kind of build.
+A compiled program prints the same first two lines, the error and
+where it was raised, in every kind of build but \verb|--minimal|,
+which says nothing (docs/compiler.md). The line of the file and its
+mark are shown by \verb|zeno run| only.
 
 \section{Faults in a firmware build}
 

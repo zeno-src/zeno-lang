@@ -44,7 +44,10 @@ indexing, `append`, `pop`, `+`, `in`, comprehensions, `map`, `filter`,
 `except`, `raise`), functions used as values, and owned values
 ([`docs/ownership.md`](ownership.md)).
 
-Every program in `examples/` builds. `blink.zeno` and `signal.zeno` run on
+Nearly every program in `examples/` builds. Eight read JSON, files or
+the clock into values whose type is known only when they run
+(`checksum`, `clock`, `find`, `records`, `report`, `settings`, `video`,
+`zipped`), and run with `zeno run`. `blink.zeno` and `signal.zeno` run on
 a simulated board ([`docs/board.md`](board.md)).
 
 Since 0.8.0 that includes a function with a name written inside a

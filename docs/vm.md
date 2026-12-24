@@ -392,10 +392,11 @@ print(missing)
 0005    |  Fatal        2          ; "`missing` is not defined"
 ```
 
-The compiler knows `missing` does not exist. It does not stop. It writes
-a `Fatal` instruction where the name would have been read, so the program
-prints `before` and then stops with the message, as it does in the
-interpreter. Finding mistakes before the program runs is the checker's
+The checker refuses this program before it runs, so `zeno run --vm`
+and `zeno bytecode` say that `missing` is not defined and run nothing.
+Were it let through, the compiler would not stop: it writes a `Fatal`
+instruction where the name would have been read, so the program would
+print `before` and then stop with the message. Finding mistakes before the program runs is the checker's
 job, and `zeno run --vm` runs the checker first like `zeno run` does. The
 bytecode compiler's only job is to mean the same thing as the tree.
 
