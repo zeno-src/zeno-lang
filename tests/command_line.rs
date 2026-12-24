@@ -622,3 +622,22 @@ fn a_size_t_too_big_for_an_int_is_an_overflow_error() {
     let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
     assert!(!done.status.success() && said.starts_with("5\n") && said.contains("OverflowError: `find` gave 18446744073709551615"), "{said}");
 }
+
+/// On a board of 32 bits, a list of more items than 32 bits count is too
+/// big for the pool, not a short list that its length runs past (audit
+/// boards-6).
+#[test]
+fn a_list_past_32_bits_fills_a_boards_pool() {
+    if Command::new("arm-none-eabi-gcc").arg("--version").output().is_err() || Command::new("qemu-system-arm").arg("--version").output().is_err() {
+        eprintln!("left out: no arm-none-eabi-gcc or qemu-system-arm here");
+        return;
+    }
+    let lm3s = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards/lm3s6965evb").display().to_string();
+    let program = "let count = 4294967297\nvar room: list[u8] = [0] * count\nvar other = [\"one\", \"two\"]\nother.append(\"three\")\nprint(len(room), other)\n";
+    let dir = folder("wide-count", &[("main.zeno", program)]);
+    let (ok, built) = zeno(&dir, &["build", "--board", &lm3s, "main.zeno"]);
+    assert!(ok, "{built}");
+    let ran = Command::new("qemu-system-arm").args(["-M", "lm3s6965evb", "-nographic", "-semihosting", "-kernel"]).arg(dir.join("main.elf")).output().expect("qemu runs");
+    let said = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr)).replace('\r', "");
+    assert!(said.contains("the memory pool is full") && !said.contains("three"), "{said}");
+}

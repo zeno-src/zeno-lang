@@ -292,6 +292,7 @@ static void zeno_out_of_memory(void) {
     zeno_sayf("error: out of memory\n");
     zeno_stop(1);
 }
+#define ZENO_NO_ROOM() zeno_out_of_memory()
 
 /* Where blocks live: pages.
  *
@@ -1088,6 +1089,7 @@ static void zeno_pool_full(void) {
     zeno_sayf("error: out of memory\n");
     zeno_stop(1);
 }
+#define ZENO_NO_ROOM() zeno_pool_full()
 
 /* Room for `whole` more bytes, from the newest piece or a new one. What
  * was left at the end of the old piece is not used again: at most half
@@ -1153,6 +1155,7 @@ static void zeno_pool_full(void) {
     zeno_sayf("error: the memory pool is full: it is %d bytes, and --pool gives it more\n", (int)ZENO_POOL);
     zeno_stop(1);
 }
+#define ZENO_NO_ROOM() zeno_pool_full()
 
 /* Memory for a list, an object, an error or kept text, as it was left.
  * zeno_alloc, below, clears it. */
@@ -4338,11 +4341,19 @@ typedef struct {
     zeno_slot *items;
 } zeno_list;
 
+/* The bytes `room` items of `size` take, worked out in 64 bits: on a chip
+ * of 32 bits a count past 2^32 would wrap to a small number, and the list
+ * would be too short for the items its length lets in (audit boards-6). */
+static size_t zeno_room_bytes(int64_t room, size_t size) {
+    if (room < 0 || (uint64_t)room > (uint64_t)(SIZE_MAX / (size ? size : 1))) ZENO_NO_ROOM();
+    return (size_t)room * size;
+}
+
 static zeno_list *zeno_list_new(int64_t room) {
     zeno_list *list = (zeno_list *)zeno_alloc(sizeof(zeno_list));
     list->len = 0;
     list->room = room;
-    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows((size_t)room * sizeof(zeno_slot)) : NULL;
+    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows(zeno_room_bytes(room, sizeof(zeno_slot))) : NULL;
     return list;
 }
 
@@ -4946,7 +4957,7 @@ static zeno_list *zeno_bytes_new(int64_t room) {
     zeno_list *list = (zeno_list *)zeno_alloc(sizeof(zeno_list));
     list->len = 0;
     list->room = room;
-    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows((size_t)room) : NULL;
+    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows(zeno_room_bytes(room, 1)) : NULL;
     return list;
 }
 
@@ -5478,7 +5489,7 @@ static zeno_list *zeno_small_new(int64_t room, size_t size) {
     zeno_list *list = (zeno_list *)zeno_alloc(sizeof(zeno_list));
     list->len = 0;
     list->room = room;
-    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows((size_t)room * size) : NULL;
+    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows(zeno_room_bytes(room, size)) : NULL;
     return list;
 }
 
