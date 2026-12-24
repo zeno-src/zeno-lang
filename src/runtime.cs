@@ -1960,7 +1960,7 @@ static class Z
                         return new ZList(items);
                     }
             }
-            throw fatal("a str has no method `" + name + "`", line);
+            throw fatal("a str has no field or method `" + name + "`", line);
         }
         if (receiver is ZDict d)
         {
@@ -1997,7 +1997,7 @@ static class Z
                     d.map.Clear();
                     return null;
             }
-            throw fatal("a dict has no method `" + name + "`", line);
+            throw fatal("a dict has no field or method `" + name + "`", line);
         }
         if (receiver is ZList l)
         {
@@ -2134,9 +2134,9 @@ static class Z
                         return total;
                     }
             }
-            throw fatal("a list has no method `" + name + "`", line);
+            throw fatal("a list has no field or method `" + name + "`", line);
         }
-        throw fatal(typeName(receiver) + " has no method `" + name + "`", line);
+        throw fatal(typeName(receiver) + " has no field or method `" + name + "`", line);
     }
 
     static readonly System.Text.RegularExpressions.Regex FORMAT = new("^([<>^])?(\\+)?(0)?(\\d*)(?:\\.(\\d*))?(.)?$", System.Text.RegularExpressions.RegexOptions.Singleline);

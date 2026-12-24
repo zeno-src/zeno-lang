@@ -1751,7 +1751,7 @@ final class Z {
                     return new ZList(items);
                 }
                 default:
-                    throw fatal("a str has no method `" + name + "`", line);
+                    throw fatal("a str has no field or method `" + name + "`", line);
             }
         }
         if (receiver instanceof ZDict d) {
@@ -1779,7 +1779,7 @@ final class Z {
                     d.map.clear();
                     return null;
                 default:
-                    throw fatal("a dict has no method `" + name + "`", line);
+                    throw fatal("a dict has no field or method `" + name + "`", line);
             }
         }
         if (receiver instanceof ZList zl) {
@@ -1892,10 +1892,10 @@ final class Z {
                     return total;
                 }
                 default:
-                    throw fatal("a list has no method `" + name + "`", line);
+                    throw fatal("a list has no field or method `" + name + "`", line);
             }
         }
-        throw fatal(typeName(receiver) + " has no method `" + name + "`", line);
+        throw fatal(typeName(receiver) + " has no field or method `" + name + "`", line);
     }
 
     static final java.util.regex.Pattern FORMAT = java.util.regex.Pattern.compile("([<>^])?(\\+)?(0)?(\\d*)(?:\\.(\\d*))?(.)?", java.util.regex.Pattern.DOTALL);

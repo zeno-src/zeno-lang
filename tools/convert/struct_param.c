@@ -1,5 +1,5 @@
-// kept: all
-// A function kept whole that takes a struct (audit convert-py-c-10).
+// kept: 2
+// A function kept as C that takes a struct, and that only the block calls (audit convert-py-c-10).
 #include <stdio.h>
 typedef struct { int x, y; } P;
 int sum(P p) { static int calls = 0; calls++; return p.x + p.y + calls; }

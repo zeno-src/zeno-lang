@@ -1309,7 +1309,7 @@ const Z = (function () {
         // The text as UTF-8, a new list of bytes (84.3).
         case "bytes": arity(name, args, 0, 0, line); return Array.from(new TextEncoder().encode(s));
       }
-      fatal("a str has no method `" + name + "`", line);
+      fatal("a str has no field or method `" + name + "`", line);
     }
     if (receiver instanceof Dict) {
       const map = receiver.map;
@@ -1332,7 +1332,7 @@ const Z = (function () {
         case "values": arity(name, args, 0, 0, line); return Array.from(map.values());
         case "clear": arity(name, args, 0, 0, line); map.clear(); return null;
       }
-      fatal("a dict has no method `" + name + "`", line);
+      fatal("a dict has no field or method `" + name + "`", line);
     }
     if (Array.isArray(receiver)) {
       const xs = receiver;
@@ -1422,9 +1422,9 @@ const Z = (function () {
           return total;
         }
       }
-      fatal("a list has no method `" + name + "`", line);
+      fatal("a list has no field or method `" + name + "`", line);
     }
-    fatal(typeName(receiver) + " has no method `" + name + "`", line);
+    fatal(typeName(receiver) + " has no field or method `" + name + "`", line);
   }
 
   // The format after the colon of `{value:format}`.

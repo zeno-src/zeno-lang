@@ -157,7 +157,12 @@ fn parameter(text: &str, function: &str) -> std::result::Result<Type, String> {
             "`{function}` takes a function (`{text}`), and a function of Zeno cannot be given to C yet"
         ));
     }
-    // `int values[]` and `int values[8]` are pointers.
+    // `int values[]` and `int values[8]` are pointers. `int m[2][2]` is
+    // a pointer to rows of two, which no type of Zeno is: giving it an
+    // `int **` made C that a newer compiler refuses (convert-py-c-11).
+    if text.matches('[').count() > 1 {
+        return Err(format!("`{function}` takes an array of arrays (`{text}`), and Zeno cannot give C one yet"));
+    }
     let mut stars = 0;
     while let Some(open) = text.find('[') {
         let close = text[open..].find(']').map_or(text.len(), |at| open + at + 1);

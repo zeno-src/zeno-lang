@@ -1697,7 +1697,7 @@ def _call_method_of(receiver, name, args, line):
         if name == "bytes":
             _arity(name, args, 0, 0, line)
             return list(s.encode("utf-8"))
-        fatal("a str has no method `" + name + "`", line)
+        fatal("a str has no field or method `" + name + "`", line)
     if t is dict:
         d = receiver
         if name == "get":
@@ -1722,7 +1722,7 @@ def _call_method_of(receiver, name, args, line):
             _arity(name, args, 0, 0, line)
             d.clear()
             return None
-        fatal("a dict has no method `" + name + "`", line)
+        fatal("a dict has no field or method `" + name + "`", line)
     if t is list:
         xs = receiver
         if name == "append":
@@ -1815,8 +1815,8 @@ def _call_method_of(receiver, name, args, line):
             for item in xs[:]:
                 total = call(args[0], [total, item], line)
             return total
-        fatal("a list has no method `" + name + "`", line)
-    fatal(type_name(receiver) + " has no method `" + name + "`", line)
+        fatal("a list has no field or method `" + name + "`", line)
+    fatal(type_name(receiver) + " has no field or method `" + name + "`", line)
 
 
 _FORMAT_RE = _re.compile(r"^([<>^])?(\+)?(0)?(\d*)(?:\.(\d*))?(.)?$", _re.S)

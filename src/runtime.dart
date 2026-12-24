@@ -2098,7 +2098,7 @@ class Z {
           arity(name, args, 0, 0, line);
           return List<Object?>.of(utf8.encode(s));
         default:
-          fatal("a str has no method `" + name + "`", line);
+          fatal("a str has no field or method `" + name + "`", line);
       }
     }
     if (receiver is Map<Object?, Object?>) {
@@ -2125,7 +2125,7 @@ class Z {
           d.clear();
           return null;
         default:
-          fatal("a dict has no method `" + name + "`", line);
+          fatal("a dict has no field or method `" + name + "`", line);
       }
     }
     if (receiver is List<Object?>) {
@@ -2236,10 +2236,10 @@ class Z {
           }
           return total;
         default:
-          fatal("a list has no method `" + name + "`", line);
+          fatal("a list has no field or method `" + name + "`", line);
       }
     }
-    fatal(typeName(receiver) + " has no method `" + name + "`", line);
+    fatal(typeName(receiver) + " has no field or method `" + name + "`", line);
   }
 
   static final RegExp FORMAT = RegExp(r"^([<>^])?(\+)?(0)?([0-9]*)(?:\.([0-9]*))?(.)?$", dotAll: true, unicode: true);

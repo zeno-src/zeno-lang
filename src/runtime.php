@@ -1579,7 +1579,7 @@ final class Z {
                     return new ZList($s === "" ? [] : array_values(unpack("C*", $s)));
                 }
             }
-            self::fatal("a str has no method `" . $name . "`", $line);
+            self::fatal("a str has no field or method `" . $name . "`", $line);
         }
         if ($receiver instanceof ZDict) {
             switch ($name) {
@@ -1601,7 +1601,7 @@ final class Z {
                 case "values": self::arity($name, $args, 0, 0, $line); return new ZList(array_values($receiver->map));
                 case "clear": self::arity($name, $args, 0, 0, $line); $receiver->map = []; return null;
             }
-            self::fatal("a dict has no method `" . $name . "`", $line);
+            self::fatal("a dict has no field or method `" . $name . "`", $line);
         }
         if ($receiver instanceof ZList) {
             $xs = $receiver;
@@ -1692,9 +1692,9 @@ final class Z {
                     return $total;
                 }
             }
-            self::fatal("a list has no method `" . $name . "`", $line);
+            self::fatal("a list has no field or method `" . $name . "`", $line);
         }
-        self::fatal(self::typeName($receiver) . " has no method `" . $name . "`", $line);
+        self::fatal(self::typeName($receiver) . " has no field or method `" . $name . "`", $line);
     }
 
     // The format after the colon of `{value:format}`.

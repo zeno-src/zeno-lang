@@ -1863,10 +1863,10 @@ function call_method_of(receiver, name, args, line)
   elseif is(receiver, List) then
     methods, what = LIST, "a list"
   else
-    fatal(type_name(receiver) .. " has no method `" .. name .. "`", line)
+    fatal(type_name(receiver) .. " has no field or method `" .. name .. "`", line)
   end
   local method = methods[name]
-  if not method then fatal(what .. " has no method `" .. name .. "`", line) end
+  if not method then fatal(what .. " has no field or method `" .. name .. "`", line) end
   return method(receiver, args, line)
 end
 

@@ -1692,7 +1692,7 @@ module Z
       when "bytes"
         arity(name, args, 0, 0, line)
         s.bytes
-      else fatal("a str has no method `" + name + "`", line)
+      else fatal("a str has no field or method `" + name + "`", line)
       end
     end
 
@@ -1718,7 +1718,7 @@ module Z
         arity(name, args, 0, 0, line)
         d.clear
         nil
-      else fatal("a dict has no method `" + name + "`", line)
+      else fatal("a dict has no field or method `" + name + "`", line)
       end
     end
 
@@ -1829,7 +1829,7 @@ module Z
           i += 1
         end
         total
-      else fatal("a list has no method `" + name + "`", line)
+      else fatal("a list has no field or method `" + name + "`", line)
       end
     end
 
@@ -1838,7 +1838,7 @@ module Z
       when String then str_method(receiver, name, args, line)
       when Hash then dict_method(receiver, name, args, line)
       when Array then list_method(receiver, name, args, line)
-      else fatal(type_name(receiver) + " has no method `" + name + "`", line)
+      else fatal(type_name(receiver) + " has no field or method `" + name + "`", line)
       end
     end
 

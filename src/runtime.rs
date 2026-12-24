@@ -2220,7 +2220,7 @@ mod z {
                         arity(name, &args, 0, 0, line)?;
                         Ok(new_list(s_.bytes().map(|b| V::Int(b as i64)).collect()))
                     }
-                    _ => fatal(format!("a str has no method `{name}`"), line),
+                    _ => fatal(format!("a str has no field or method `{name}`"), line),
                 }
             }
             V::Dict(d) => match name {
@@ -2260,7 +2260,7 @@ mod z {
                     d.map.clear();
                     Ok(V::None)
                 }
-                _ => fatal(format!("a dict has no method `{name}`"), line),
+                _ => fatal(format!("a dict has no field or method `{name}`"), line),
             },
             V::List(l) => match name {
                 "append" => {
@@ -2402,9 +2402,9 @@ mod z {
                     }
                     Ok(total)
                 }
-                _ => fatal(format!("a list has no method `{name}`"), line),
+                _ => fatal(format!("a list has no field or method `{name}`"), line),
             },
-            _ => fatal(format!("{} has no method `{name}`", type_name(&receiver)), line),
+            _ => fatal(format!("{} has no field or method `{name}`", type_name(&receiver)), line),
         }
     }
 

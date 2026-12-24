@@ -1859,7 +1859,7 @@ object Z {
                 for (b in data) items.add((b.toInt() and 0xFF).toLong())
                 return items
             }
-            else -> fatal("a str has no method `" + name + "`", line)
+            else -> fatal("a str has no field or method `" + name + "`", line)
         }
     }
 
@@ -1890,7 +1890,7 @@ object Z {
                 d.clear()
                 return null
             }
-            else -> fatal("a dict has no method `" + name + "`", line)
+            else -> fatal("a dict has no field or method `" + name + "`", line)
         }
     }
 
@@ -2009,7 +2009,7 @@ object Z {
                 for (item in ArrayList<Any?>(l)) total = call(args[0], arrayOf<Any?>(total, item), line)
                 return total
             }
-            else -> fatal("a list has no method `" + name + "`", line)
+            else -> fatal("a list has no field or method `" + name + "`", line)
         }
     }
 
@@ -2017,7 +2017,7 @@ object Z {
         if (receiver is String) return strMethod(receiver, name, args, line)
         if (receiver is LinkedHashMap<*, *>) return dictMethod(asDict(receiver), name, args, line)
         if (receiver is ArrayList<*>) return listMethod(asList(receiver), name, args, line)
-        fatal(typeName(receiver) + " has no method `" + name + "`", line)
+        fatal(typeName(receiver) + " has no field or method `" + name + "`", line)
     }
 
     val FORMAT: java.util.regex.Pattern = java.util.regex.Pattern.compile("([<>^])?(\\+)?(0)?(\\d*)(?:\\.(\\d*))?(.)?", java.util.regex.Pattern.DOTALL)

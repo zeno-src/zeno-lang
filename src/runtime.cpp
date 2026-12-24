@@ -1968,7 +1968,7 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
             for (unsigned char c : s) items.push_back(I(c));
             return list(items);
         }
-        fatal("a str has no method `" + name + "`", line);
+        fatal("a str has no field or method `" + name + "`", line);
     }
     if (receiver.is(K::DICT)) {
         Dict& d = as<Dict>(receiver);
@@ -2003,7 +2003,7 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
             d.map.clear();
             return V();
         }
-        fatal("a dict has no method `" + name + "`", line);
+        fatal("a dict has no field or method `" + name + "`", line);
     }
     if (receiver.is(K::LIST)) {
         List& l = as<List>(receiver);
@@ -2128,9 +2128,9 @@ V callMethodOf(const V& receiver, const string& name, const Args& args, int line
             for (auto& item : copy) total = call(args[0], {total, item}, line);
             return total;
         }
-        fatal("a list has no method `" + name + "`", line);
+        fatal("a list has no field or method `" + name + "`", line);
     }
-    fatal(typeName(receiver) + " has no method `" + name + "`", line);
+    fatal(typeName(receiver) + " has no field or method `" + name + "`", line);
 }
 
 // `{x:>8.2f}`: [<>^]? +? 0? width? (.precision)? kind?

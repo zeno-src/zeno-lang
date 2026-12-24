@@ -2577,7 +2577,7 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			}
 			return &ZList{out}
 		}
-		Zfatal("a str has no method `"+name+"`", line)
+		Zfatal("a str has no field or method `"+name+"`", line)
 	case *ZDict:
 		d := r
 		switch name {
@@ -2616,7 +2616,7 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			d.vals = map[ZV]ZV{}
 			return nil
 		}
-		Zfatal("a dict has no method `"+name+"`", line)
+		Zfatal("a dict has no field or method `"+name+"`", line)
 	case *ZList:
 		l := r
 		switch name {
@@ -2742,9 +2742,9 @@ func zCallMethodOf(receiver ZV, name string, args []ZV, line int) ZV {
 			}
 			return total
 		}
-		Zfatal("a list has no method `"+name+"`", line)
+		Zfatal("a list has no field or method `"+name+"`", line)
 	}
-	Zfatal(ZtypeName(receiver)+" has no method `"+name+"`", line)
+	Zfatal(ZtypeName(receiver)+" has no field or method `"+name+"`", line)
 	return nil
 }
 

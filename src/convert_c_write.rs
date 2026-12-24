@@ -1044,11 +1044,19 @@ fn assemble(
         push(&mut text, &mut owners, String::new(), None);
     }
 
+    // Where each function of the block begins, to mark `static` those
+    // that only the block calls.
+    let mut block_functions: Vec<(String, usize)> = Vec::new();
     if block_needed {
         push(&mut text, &mut owners, format!("let {} = inline c {{", world.block), None);
         let mut done_lines: HashSet<usize> = HashSet::new();
         let mut first = true;
         for unit in units {
+            let kept_name = match &unit.item {
+                Ok(Item::Function(f)) if f.name != "main" && !f.stat => Some(f.name.clone()),
+                Ok(_) => None,
+                Err(_) => unread_function(&lexed.toks[unit.piece.from..unit.piece.to]).filter(|name| name != "main"),
+            };
             let kept = unit.kept.is_some();
             let copy = match &unit.item {
                 Ok(Item::Include(_)) | Ok(Item::Define(..)) | Ok(Item::Macro(_)) | Ok(Item::Struct(..)) | Ok(Item::Enum(_)) | Ok(Item::Nothing) => true,
@@ -1076,6 +1084,9 @@ fn assemble(
                         line = rest.to_string();
                     }
                     stripped = true;
+                    if let Some(name) = &kept_name {
+                        block_functions.push((name.clone(), text.len()));
+                    }
                 }
                 push(&mut text, &mut owners, if line.trim().is_empty() { String::new() } else { format!("    {line}") }, None);
             }
@@ -1206,6 +1217,18 @@ fn assemble(
     while text.last().is_some_and(|line| line.is_empty()) {
         text.pop();
         owners.pop();
+    }
+    // A function of the block that the Zeno never names is the block's
+    // own: marked `static`, Zeno does not try to give it a way across,
+    // which a parameter such as `int m[2][2]` has none of (audit
+    // convert-py-c-11).
+    for (name, at) in &block_functions {
+        let named = format!("{}.{name}", world.block);
+        if !text.iter().any(|line| line.contains(&named)) {
+            let line = &text[*at];
+            let indent = line.len() - line.trim_start().len();
+            text[*at] = format!("{}static {}", &line[..indent], &line[indent..]);
+        }
     }
     // The first mark of each note becomes its comment; the rest go.
     const NOTES: [Note; 10] = [Note::Shown, Note::Exponent, Note::ErrorWords, Note::Catches, Note::Letters, Note::Half, Note::FloatStart, Note::Narrow, Note::LastLine, Note::ProgramName];
