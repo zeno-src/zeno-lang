@@ -3321,6 +3321,38 @@ impl Scope {
     /// `name` has just been given a value that may be `none`. Drop what
     /// checks have said about it, in this scope and in every scope around
     /// it, out to the one that declares it.
+    /// Every variable known narrower than declared, from this scope out:
+    /// the scope that knows it, its name, and its narrow type.
+    fn narrowed_out(self: &Rc<Self>) -> Vec<(Env, String, Ty)> {
+        let mut found = Vec::new();
+        let mut scope = Some(self.clone());
+        while let Some(here) = scope {
+            for (name, variable) in here.variables.borrow().iter() {
+                if variable.declared.is_some() {
+                    found.push((here.clone(), name.clone(), variable.ty.clone()));
+                }
+            }
+            scope = here.parent.clone();
+        }
+        found
+    }
+
+    /// Puts back what `narrowed_out` found, where an assignment since
+    /// widened it.
+    fn narrow_again(known: &[(Env, String, Ty)]) -> Vec<String> {
+        let mut widened = Vec::new();
+        for (scope, name, ty) in known {
+            let mut variables = scope.variables.borrow_mut();
+            if let Some(variable) = variables.get_mut(name) {
+                if variable.declared.is_none() {
+                    variable.declared = Some(std::mem::replace(&mut variable.ty, ty.clone()));
+                    widened.push(name.clone());
+                }
+            }
+        }
+        widened
+    }
+
     fn widen(&self, name: &str) {
         let mut view = true;
         if let Some(variable) = self.variables.borrow_mut().get_mut(name) {
@@ -7449,15 +7481,25 @@ impl Checker {
                 let then_scope = Scope::child(env);
                 narrow_all(&then_scope, &when_true);
                 let before = self.owned.moved.clone();
+                let known = env.narrowed_out();
                 let then_exits = self.statements(then_block, &then_scope);
                 let then_moved = std::mem::replace(&mut self.owned.moved, before);
 
+                // The `else` runs when the first branch has not: what an
+                // assignment there forgot is still known here (audit
+                // CORE-3), and forgotten again after the `if`.
+                let widened = Scope::narrow_again(&known);
                 let else_scope = Scope::child(env);
                 narrow_all(&else_scope, &when_false);
                 let else_exits = match else_block {
                     Some(block) => self.statements(block, &else_scope),
                     None => false,
                 };
+                if !then_exits {
+                    for name in &widened {
+                        env.widen(name);
+                    }
+                }
                 // What is given away after the `if` is what either branch
                 // gave away, leaving out a branch that never gets there.
                 match (then_exits, else_exits) {
@@ -23427,6 +23469,17 @@ try {
         // An enum case may be the smallest int, and its number is made
         // without that literal (audit PARSER-9).
         ok("enum E {\n    A = -9223372036854775808\n    B = 1\n}\nprint(int(E.A), int(E.B))\n");
+    }
+
+    #[test]
+    fn an_assignment_in_the_first_branch_leaves_the_else_its_test() {
+        // Audit CORE-3: when `else` runs, `w = none` has not.
+        ok("var w: int or none = 5\nif w is not none {\n    if w > 3 {\n        w = none\n    } else {\n        print(w + 1)\n    }\n}\n");
+        // After the `if`, either branch may have run.
+        assert_eq!(
+            error("var w: int or none = 5\nif w is not none {\n    if w > 3 {\n        w = none\n    } else {\n        print(w)\n    }\n    print(w + 1)\n}\n"),
+            "`+` does not work between int or none and int. Check for `none` first"
+        );
     }
 
     /// An inner block may declare a name that a test narrowed outside it
