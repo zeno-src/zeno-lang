@@ -332,7 +332,17 @@ impl<'a> Printer<'a> {
                     })
                     .collect();
                 let methods: Vec<String> =
-                    class.methods.iter().map(|method| format!("{}: {}", string(&method.name), self.function(method))).collect();
+                    // `"__proto__": f` in an object sets its prototype; written
+                    // `["__proto__"]: f` it is a key like any (audit
+                    // targets-script-6).
+                    class
+                        .methods
+                        .iter()
+                        .map(|method| match method.name.as_str() {
+                            "__proto__" => format!("[{}]: {}", string(&method.name), self.function(method)),
+                            name => format!("{}: {}", string(name), self.function(method)),
+                        })
+                        .collect();
                 format!("Z.class({}, [{}], [{}], {{{}}})", string(&class.name), fields.join(", "), defaults.join(", "), methods.join(", "))
             }
             Expr::Enum(def) => {

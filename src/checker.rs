@@ -12115,6 +12115,12 @@ impl Checker {
             // Functions held to the function type the place wants are of
             // that type.
             let joined = self.join_all(&types).unwrap_or(Ty::Invalid);
+            // Every value `none`, where `int or none` is wanted: the choice
+            // is of the wanted type, which the builds need to store it
+            // (audit memory-5, CHECKER-16).
+            if matches!(joined, Ty::None) && matches!(wanted.clone().looked_at(), Ty::Optional(_)) {
+                return wanted;
+            }
             // (Each was held to it already, so any stands for all.)
             // `if a { Uart(1) } else { none }` where `Port or none` is
             // wanted: the join is `any or none`, and each value was held to
