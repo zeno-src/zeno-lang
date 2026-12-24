@@ -3835,6 +3835,11 @@ static int zeno_typed(void) {
     return zeno_board_typed();
 }
 
+/* The status `main` ends with. A board's output has no end to look at. */
+static int zeno_end(int status) {
+    return status;
+}
+
 ZENO_NORETURN static void zeno_stop(int status) {
     zeno_board_stop(status);
     /* A board that comes back from that has nowhere to go. */
@@ -3884,6 +3889,17 @@ static int zeno_typed(void) {
 
 ZENO_NORETURN static void zeno_stop(int status) {
     exit(status);
+}
+
+/* The status `main` ends with. Output that could not all be written,
+ * to a full disk or a closed pipe, is a failure and not 0 (audit
+ * TOOLS-27): 141 for a pipe nobody reads any longer, as a shell gives
+ * for a program a closed pipe ended, and 1 with a message otherwise. */
+static int zeno_end(int status) {
+    if (fflush(stdout) == 0 && !ferror(stdout)) return status;
+    if (errno == EPIPE) return 141;
+    fputs("error: what the program printed could not all be written\n", stderr);
+    return status == 0 ? 1 : status;
 }
 
 #endif /* ZENO_BOARD_PRINTS */

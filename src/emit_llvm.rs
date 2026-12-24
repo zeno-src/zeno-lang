@@ -559,6 +559,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_test_begin", "declare void @zeno_test_begin(ptr)"),
     ("zeno_test_end", "declare void @zeno_test_end()"),
     ("zeno_tests_end", "declare i32 @zeno_tests_end()"),
+    ("zeno_end", "declare i32 @zeno_end(i32)"),
     ("zeno_test_uncaught", "declare void @zeno_test_uncaught()"),
     ("zeno_test_false", "declare void @zeno_test_false(ptr, ptr, ptr, ptr, i32, i32)"),
     ("zeno_test_raised_nothing", "declare void @zeno_test_raised_nothing(ptr, i32, i32)"),
@@ -2282,6 +2283,7 @@ impl Emitter<'_> {
         let name = self.string(file);
         // `zeno test` names the file before it runs it.
         let named = self.tests.is_some().then(|| self.string(&format!("{file}\n")));
+        self.used.insert("zeno_end");
         if named.is_some() {
             self.used.insert("zeno_test_out");
             self.used.insert("zeno_tests_end");
@@ -2418,8 +2420,8 @@ impl Emitter<'_> {
         }
         out += "  call void @zeno_program()\n";
         out += match named {
-            Some(_) => "  %failed = call i32 @zeno_tests_end()\n  ret i32 %failed\n}\n",
-            None => "  ret i32 0\n}\n",
+            Some(_) => "  %failed = call i32 @zeno_tests_end()\n  %status = call i32 @zeno_end(i32 %failed)\n  ret i32 %status\n}\n",
+            None => "  %status = call i32 @zeno_end(i32 0)\n  ret i32 %status\n}\n",
         };
         out
     }

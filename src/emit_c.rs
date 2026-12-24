@@ -998,8 +998,8 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
         c += "    zeno_program();\n";
     }
     c += match tests {
-        Some(_) => "    return zeno_tests_end();\n}\n",
-        None => "    return 0;\n}\n",
+        Some(_) => "    return zeno_end(zeno_tests_end());\n}\n",
+        None => "    return zeno_end(0);\n}\n",
     };
     Ok(c)
 }
@@ -25931,13 +25931,16 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // boards-6, decisions 157): 1,301 bytes more; with no collector 1,511,
         // with the count of `allocate` checked (memory-7). The rows of
         // lists of sized numbers on pages of their own, which nothing
-        // guards (memory-9): 1,011 bytes more, 528 with no collector.
+        // guards (memory-9): 1,011 bytes more, 528 with no collector. Since
+        // 0.96.0 a ticker's wait sleeps and then asks the clock, `replace`
+        // is one pass, and lost output makes the status 1 (audit
+        // TOOLS-27): 1,858 bytes more in each.
         let fnv = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
         for (build, grows, length, hash) in [
-            (Build::Ordinary, false, 176_153, 0x551a_ef5a_c863_3b13_u64),
-            (Build::Firmware, false, 173_628, 0x3910_3b05_265a_5d4a),
-            (Build::NoCollector, false, 161_038, 0x7860_b11e_4aaa_ed75),
-            (Build::NoCollector, true, 166_704, 0x4f06_8fca_2bf7_cf05),
+            (Build::Ordinary, false, 178_011, 0x0b3e_cde4_8dd8_61c6_u64),
+            (Build::Firmware, false, 175_486, 0x01ce_2b53_1af2_bb47),
+            (Build::NoCollector, false, 162_896, 0x84c0_e595_4d55_2504),
+            (Build::NoCollector, true, 168_562, 0x6336_8cb0_4ab7_050a),
         ] {
             let runtime = with_board_parts(&with_pieces(&crate::emit_llvm::runtime_for(build, grows), &[]), &[]);
             assert_eq!((runtime.len(), fnv(&runtime)), (length, hash), "{build:?}, growing: {grows}");
