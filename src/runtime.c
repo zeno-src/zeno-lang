@@ -6979,7 +6979,12 @@ static int64_t zeno_ticker_wait(int64_t ticker) {
     for (;;) {
         double left = zeno_ticker_due[ticker] - zeno_board_now();
         if (!(left > 0.0)) break;
-        zeno_sleep(left / 1000.0);
+        /* A computer's sleep can end half a millisecond late, as macOS's
+         * does, which is more than the whole period of a fine ticker:
+         * examples/loop took 0.6 ms a pass of 0.1 ms there, and ran past
+         * the 20 s of tools/minimal.py. The last millisecond is waited
+         * out by asking the clock. */
+        if (left > 1.0) zeno_sleep((left - 1.0) / 1000.0);
     }
 #endif /* ZENO_BOARD_MICROS */
     return zeno_ticker_ticks(ticker);

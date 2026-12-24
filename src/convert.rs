@@ -81,11 +81,21 @@ pub enum Note {
     /// JavaScript: a `%` whose answer may be a negative zero, which
     /// `console.log` shows as -0 (audit convert-js-java-17).
     JsNegativeZero,
+    /// C: `putchar` or `%c` of a byte past 127, which C writes and Zeno
+    /// cannot write as one byte (audit convert-py-c-15).
+    CByte,
+    /// C: `log`, `sqrt` and the like out of their range, and a division
+    /// of doubles by zero, stop the program where C gives inf or NaN.
+    CFloatStops,
+    /// Python: a whole number past 2**53 beside a float is made a float
+    /// first, so two that differ can be called equal (audit
+    /// convert-py-c-22).
+    PyIntFloat,
 }
 
 impl Note {
     /// Every note, in the order of the enum.
-    pub const ALL: [Note; 23] = [
+    pub const ALL: [Note; 26] = [
         Note::Shown,
         Note::Exponent,
         Note::ErrorWords,
@@ -109,6 +119,9 @@ impl Note {
         Note::JsDivide,
         Note::JavaDivide,
         Note::JsNegativeZero,
+        Note::CByte,
+        Note::CFloatStops,
+        Note::PyIntFloat,
     ];
 
     /// What the `# convert:` comment says, one line of it an item.
@@ -182,6 +195,18 @@ impl Note {
                 "convert: a whole number has no negative zero, so `-3 % 3` is shown as 0 here".to_string(),
                 "where `console.log` shows -0.".to_string(),
             ],
+            Note::CByte => vec![
+                "convert: a byte past 127 written by `putchar` or `%c` stops the program with a".to_string(),
+                "ValueError: C writes the byte, and Zeno writes letters, not bytes.".to_string(),
+            ],
+            Note::CFloatStops => vec![
+                "convert: `log` or `sqrt` out of its range, and a division of doubles by zero, stop".to_string(),
+                "the program with an error, where C gives inf or NaN and goes on.".to_string(),
+            ],
+            Note::PyIntFloat => vec![
+                "convert: a whole number past 2**53 compared with a float is made a float first,".to_string(),
+                "so two numbers that differ in the last places can be called equal.".to_string(),
+            ],
             Note::JavaDivide => vec![
                 "convert: a division of doubles by zero stops the program with a".to_string(),
                 "ZeroDivisionError, where Java gives Infinity or NaN and goes on.".to_string(),
@@ -244,6 +269,9 @@ impl Note {
             Note::JsDivide => "a division by zero stops the program",
             Note::JavaDivide => "a division of doubles by zero stops the program",
             Note::JsNegativeZero => "a `%` whose answer is a negative zero is shown as 0",
+            Note::CByte => "a byte past 127 written as a letter stops the program",
+            Note::CFloatStops => "`log`, `sqrt` or a division by zero stops the program",
+            Note::PyIntFloat => "a whole number past 2**53 beside a float is made a float",
         }
     }
 }

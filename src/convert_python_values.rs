@@ -1108,6 +1108,14 @@ impl Writer<'_> {
         }
         let left = self.expr(first)?;
         let right = self.expr(other)?;
+        // An int beside a float is made a float, which past 2**53 is not
+        // what Python compares (audit convert-py-c-22): said unless the int
+        // is a small number written out.
+        let small = |v: &Val| v.text.parse::<i64>().is_ok_and(|n| n.unsigned_abs() < 1 << 53);
+        let mixed = matches!((&left.ty, &right.ty), (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int));
+        if mixed && matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") && !small(if left.ty == Ty::Int { &left } else { &right }) {
+            self.note(Note::PyIntFloat, line);
+        }
         let text = format!("{} {op} {}", left.at(CMP + 1), right.at(CMP + 1));
         let done = Val { text, ty: Ty::Bool, prec: CMP };
         if matches!(op, "in" | "not in") {

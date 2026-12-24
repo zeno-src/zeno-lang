@@ -1107,6 +1107,12 @@ impl<'a> W<'a> {
             return keep(line, "a 64-bit unsigned number in a sum of `float`s of 32 bits");
         }
         if double {
+            // A division by zero stops the program, where C gives inf or
+            // NaN (audit convert-py-c-15): said unless the divisor is a
+            // number written out that is not 0.
+            if op == "/" && !r.code.trim_start_matches('-').parse::<f64>().is_ok_and(|x| x != 0.0) {
+                self.note(Note::CFloatStops, line);
+            }
             let l = self.float_side(l, true);
             let r = self.float_side(r, true);
             return Ok(Val::new(format!("{} {op} {}", paren(&l, prec), paren(&r, prec + 1)), prec, CTy::Float(false)));
@@ -1549,6 +1555,9 @@ impl<'a> W<'a> {
                 "sqrt" | "sin" | "cos" | "tan" | "exp" | "log" | "log10" | "log2" => {
                     let v = one(self, args)?;
                     let v = double(self, v)?;
+                    if matches!(name, "sqrt" | "log" | "log10" | "log2") {
+                        self.note(Note::CFloatStops, line);
+                    }
                     self.imports.insert("math");
                     Ok(Val::new(format!("math.{name}({})", v.code), ATOM, CTy::Float(false)))
                 }
@@ -2330,6 +2339,9 @@ impl<'a> W<'a> {
                             return keep(line, "`putchar` of a value that is not a whole number");
                         }
                         let v = self.exact(v);
+                        if !v.value.is_some_and(|code| (0..128).contains(&code)) {
+                            self.note(Note::CByte, line);
+                        }
                         self.helper(Helper::Letter);
                         Part::Field(format!("letter({})", v.code), String::new())
                     }
@@ -2535,6 +2547,9 @@ impl<'a> W<'a> {
                         return keep(line, "`%c` of a value that is not a whole number");
                     }
                     let v = self.exact(v);
+                    if !v.value.is_some_and(|code| (0..128).contains(&code)) {
+                        self.note(Note::CByte, line);
+                    }
                     self.helper(Helper::Letter);
                     Part::Field(format!("letter({})", v.code), spec)
                 }
