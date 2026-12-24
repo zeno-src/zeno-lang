@@ -346,12 +346,17 @@ typedef struct zeno_page {
 #define ZENO_PAGE_HEAD ((sizeof(zeno_page) + 15) / 16 * 16)
 
 static zeno_page *zeno_pages = NULL;                  /* every page */
-/* The three sorts of block: with pointers, plain (text and numbers), and
- * the rows of items of lists. Each sort has pages of its own. */
+/* The four sorts of block: with pointers, plain (text and numbers), the
+ * rows of items of lists, and the rows of lists of sized numbers or
+ * `bool`, which hold no pointer. Each sort has pages of its own. A page
+ * of those last rows is plain: the collector neither looks inside it nor
+ * guards it after a collection, so a system call such as `read` can write
+ * into a list[u8] that C was given (audit memory-9). */
 #define ZENO_POINTERS 0
 #define ZENO_PLAIN 1
 #define ZENO_ROWS 2
-static zeno_page *zeno_room[3 * ZENO_CLASSES];         /* pages with a spare block, by kind */
+#define ZENO_NUMBER_ROWS 3
+static zeno_page *zeno_room[4 * ZENO_CLASSES];         /* pages with a spare block, by kind */
 static uint8_t zeno_class_of[ZENO_BIGGEST_SMALL / 16 + 1]; /* size / 16, rounded up, to its class */
 
 /* How much memory the program holds (the sizes of the blocks in use),
@@ -786,7 +791,7 @@ static void zeno_collect(void) {
      * the system. Then the lists of pages with room are made afresh. The
      * `reached` bits stay: they are what makes a block old. A guarded page
      * has only old blocks, and nothing to sweep. */
-    for (int k = 0; k < 3 * ZENO_CLASSES; k++) zeno_room[k] = NULL;
+    for (int k = 0; k < 4 * ZENO_CLASSES; k++) zeno_room[k] = NULL;
     zeno_page *page = zeno_pages;
     while (page != NULL) {
         zeno_page *next = page->next;
@@ -842,7 +847,7 @@ static void zeno_counted(size_t size) {
 /* A block bigger than any size class: a run of pages of its own. There
  * is always at least one byte to spare at its end (see zeno_mark). */
 static char *zeno_new_big(size_t size, int sort) {
-    bool plain = sort == ZENO_PLAIN;
+    bool plain = sort == ZENO_PLAIN || sort == ZENO_NUMBER_ROWS;
     size_t units = (ZENO_PAGE_HEAD + size + 1 + ZENO_PAGE - 1) / ZENO_PAGE;
     zeno_page *page = zeno_page_new(units);
     if (page == NULL) {
@@ -862,7 +867,7 @@ static char *zeno_new_big(size_t size, int sort) {
 }
 
 static char *zeno_new_block(size_t size, int sort) {
-    bool plain = sort == ZENO_PLAIN;
+    bool plain = sort == ZENO_PLAIN || sort == ZENO_NUMBER_ROWS;
 #ifdef ZENO_COLLECT_ALWAYS
     zeno_collect(); /* for testing the collector: as hard on it as can be */
 #else
@@ -898,7 +903,7 @@ static char *zeno_new_block(size_t size, int sort) {
         page->count = (uint32_t)((ZENO_PAGE - ZENO_PAGE_HEAD - 1) / page->size);
         page->kind = (uint8_t)kind;
         page->plain = plain;
-        page->rows = sort == ZENO_ROWS;
+        page->rows = sort == ZENO_ROWS || sort == ZENO_NUMBER_ROWS;
         zeno_page_has_room(page);
     }
     char *block;
@@ -936,6 +941,14 @@ static char *zeno_alloc_rows(size_t size) {
 /* Memory for text, or for one number. The collector need not look inside. */
 static char *zeno_alloc_text(size_t size) {
     return zeno_new_block(size, ZENO_PLAIN);
+}
+
+/* Memory for the items of a list of sized numbers or `bool`. Cleared, as
+ * the other rows are. */
+static char *zeno_alloc_number_rows(size_t size) {
+    char *rows = zeno_new_block(size, ZENO_NUMBER_ROWS);
+    memset(rows, 0, size);
+    return rows;
 }
 
 /* Give one block back at once, without waiting for the collector. This is
@@ -1514,17 +1527,32 @@ static char *zeno_alloc_rows(size_t size) {
 
 #endif /* ZENO_NO_COLLECTOR */
 
+#ifdef ZENO_NO_COLLECTOR
+/* With no collector nothing guards a page: the rows of numbers are rows. */
+static char *zeno_alloc_number_rows(size_t size) {
+    return zeno_alloc_rows(size);
+}
+#endif /* ZENO_NO_COLLECTOR */
+
 /* The items of a list, given room for `size` bytes, of which the first
- * `used` are kept. */
-static char *zeno_rows_grow(char *rows, size_t used, size_t size) {
+ * `used` are kept: rows of anything, or (`numbers`) of sized numbers. */
+static char *zeno_any_rows_grow(char *rows, size_t used, size_t size, bool numbers) {
 #ifdef ZENO_HEAP
     char *grown = zeno_rows_regrow(rows, size);
     if (grown != NULL) return grown;
 #endif /* ZENO_HEAP */
-    char *moved = zeno_alloc_rows(size);
+    char *moved = numbers ? zeno_alloc_number_rows(size) : zeno_alloc_rows(size);
     if (used > 0) memcpy(moved, rows, used);
     zeno_free(rows);
     return moved;
+}
+
+static char *zeno_rows_grow(char *rows, size_t used, size_t size) {
+    return zeno_any_rows_grow(rows, used, size, false);
+}
+
+static char *zeno_number_rows_grow(char *rows, size_t used, size_t size) {
+    return zeno_any_rows_grow(rows, used, size, true);
 }
 
 /* ------------------------------------------------------------------- Errors
@@ -4960,13 +4988,13 @@ static zeno_list *zeno_bytes_new(int64_t room) {
     zeno_list *list = (zeno_list *)zeno_alloc(sizeof(zeno_list));
     list->len = 0;
     list->room = room;
-    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows(zeno_room_bytes(room, 1)) : NULL;
+    list->items = room > 0 ? (zeno_slot *)zeno_alloc_number_rows(zeno_room_bytes(room, 1)) : NULL;
     return list;
 }
 
 ZENO_NOINLINE static void zeno_bytes_grow(zeno_list *list) {
     int64_t room = list->room < 8 ? 8 : list->room * 2;
-    list->items = (zeno_slot *)zeno_rows_grow((char *)list->items, (size_t)list->len, (size_t)room);
+    list->items = (zeno_slot *)zeno_number_rows_grow((char *)list->items, (size_t)list->len, (size_t)room);
     list->room = room;
 }
 
@@ -5492,13 +5520,13 @@ static zeno_list *zeno_small_new(int64_t room, size_t size) {
     zeno_list *list = (zeno_list *)zeno_alloc(sizeof(zeno_list));
     list->len = 0;
     list->room = room;
-    list->items = room > 0 ? (zeno_slot *)zeno_alloc_rows(zeno_room_bytes(room, size)) : NULL;
+    list->items = room > 0 ? (zeno_slot *)zeno_alloc_number_rows(zeno_room_bytes(room, size)) : NULL;
     return list;
 }
 
 ZENO_NOINLINE static void zeno_small_grow(zeno_list *list, size_t size) {
     int64_t room = list->room < 8 ? 8 : list->room * 2;
-    list->items = (zeno_slot *)zeno_rows_grow((char *)list->items, (size_t)list->len * size, (size_t)room * size);
+    list->items = (zeno_slot *)zeno_number_rows_grow((char *)list->items, (size_t)list->len * size, (size_t)room * size);
     list->room = room;
 }
 
@@ -9628,12 +9656,29 @@ static int64_t zeno_json_put_dict(char *out, zeno_dict *dict, int64_t (*value)(c
     return n + zeno_json_put(zeno_json_after(out, n), "}", 1);
 }
 
+/* An object met again while it is written: it holds itself (audit
+ * STDLIB-14). Noted, as a number JSON cannot write is, and reported once
+ * the bytes are counted. */
+static bool zeno_json_ringed;
+
 static void zeno_json_begin(void) {
     zeno_json_bad = false;
+    zeno_json_ringed = false;
+}
+
+/* Note that an object met again holds itself; nothing is written. */
+static int64_t zeno_json_ring(void) {
+    zeno_json_ringed = true;
+    return 0;
 }
 
 /* The text, once the bytes are counted: taken once, at its size. */
 static char *zeno_json_room(int64_t length, int line, int col) {
+    if (zeno_json_ringed) {
+        zeno_json_ringed = false;
+        zeno_json_bad = false;
+        zeno_fail("ValueError", "JSON has no way to write an object that holds itself", line, col);
+    }
     if (zeno_json_bad) {
         zeno_json_bad = false;
         zeno_fail("ValueError", zeno_join(2, "JSON has no way to write ", zeno_str_float(zeno_json_bad_number)), line, col);
@@ -9643,6 +9688,39 @@ static char *zeno_json_room(int64_t length, int line, int col) {
     return text;
 }
 #endif /* ZENO_JSON_WRITE */
+#ifdef ZENO_PATH
+/* The objects being shown, compared or written as JSON (`what` says
+ * which), from the first one in: an object that holds itself, through any
+ * number of others, is met again on the way. It is shown as `Name(...)`,
+ * two such are equal where the way back meets the same pair, and JSON
+ * reports it, in place of a show or a test that never ends (audit
+ * STDLIB-14). The first steps are kept, ZENO_WAY_ROOM of them: a ring
+ * longer than that is not seen. True when (a, b) is on the way; else it is
+ * put on, and zeno_path_out takes it off. */
+#ifndef ZENO_WAY_ROOM
+#define ZENO_WAY_ROOM 256
+#endif
+static struct { const void *a, *b; int what; } zeno_path[ZENO_WAY_ROOM];
+static int zeno_path_depth = 0;
+
+static bool zeno_path_in(int what, const void *a, const void *b) {
+    int kept = zeno_path_depth < ZENO_WAY_ROOM ? zeno_path_depth : ZENO_WAY_ROOM;
+    for (int i = 0; i < kept; i++) {
+        if (zeno_path[i].what == what && zeno_path[i].a == a && zeno_path[i].b == b) return true;
+    }
+    if (zeno_path_depth < ZENO_WAY_ROOM) {
+        zeno_path[zeno_path_depth].a = a;
+        zeno_path[zeno_path_depth].b = b;
+        zeno_path[zeno_path_depth].what = what;
+    }
+    zeno_path_depth++;
+    return false;
+}
+
+static void zeno_path_out(void) {
+    zeno_path_depth--;
+}
+#endif /* ZENO_PATH */
 
 /* ----------------------------------------------------- Functions as values
  *

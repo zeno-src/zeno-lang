@@ -1436,6 +1436,13 @@ impl Writer<'_> {
                     (Ty::Dyn, _) => return self.unknown(line, &format!("what `{name}` is given")),
                     (other, _) => return keep(line, format!("`{name}` of {}", described(other))),
                 };
+                // Python's `sum` of floats keeps the low bits each addition
+                // loses (Neumaier's sum, since 3.12): `sum([0.1, 0.2, 0.3])`
+                // is 0.6 (audit convert-py-c-20).
+                if name == "sum" && matches!(&ty, Ty::List(item) if **item == Ty::Float) {
+                    self.helper(Helper::FloatSum, line)?;
+                    return Ok(atom(format!("py_sum({})", parts.join(", ")), gives));
+                }
                 Ok(atom(format!("{name}({})", parts.join(", ")), gives))
             }
             "round" => {

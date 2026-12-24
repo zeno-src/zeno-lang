@@ -384,6 +384,10 @@ public class ZenoBridge {
             }
             return dicted;
         }
+        if (tag.equals("u")) {
+            // A u64 past 2^63, by its digits (audit TOOLS-14).
+            return new java.math.BigInteger((String) inside);
+        }
         if (inside.equals("nan")) {
             return Double.NaN;
         }

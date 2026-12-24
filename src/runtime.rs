@@ -431,18 +431,21 @@ mod z {
     /// checker writes `int..read` and `float..read` (113): what `int( )`
     /// and `float( )` give, or none where they raise ValueError, and none
     /// for a base other than 2, 10 or 16.
-    pub fn b_int__read(args: Vec<V>, _line: usize) -> R {
+    // Each first asks for what `zeno run` asks for (audit
+    // targets-compiled-7): a slip such as `int.read(data["age"])` where
+    // the JSON holds a number stops with its message, not a none.
+    pub fn b_int__read(args: Vec<V>, line: usize) -> R {
+        let V::Str(text) = &args[0] else { return wrong_type("int.read", "a str", &args[0], line) };
         let base = match args.get(1) {
             None => 10,
             Some(V::Int(base @ (2 | 10 | 16))) => *base as u32,
             Some(_) => return Ok(V::None),
         };
-        let V::Str(text) = &args[0] else { return Ok(V::None) };
         Ok(read_int(text, base).map_or(V::None, V::Int))
     }
 
-    pub fn b_float__read(args: Vec<V>, _line: usize) -> R {
-        let V::Str(text) = &args[0] else { return Ok(V::None) };
+    pub fn b_float__read(args: Vec<V>, line: usize) -> R {
+        let V::Str(text) = &args[0] else { return wrong_type("float.read", "a str", &args[0], line) };
         Ok(strip(text).parse().map_or(V::None, V::Float))
     }
 
@@ -695,8 +698,15 @@ mod z {
             V::Quantity(x, unit) if x.fract() == 0.0 && x.abs() < 1e15 => format!("{} {unit}", *x as i64),
             V::Quantity(x, unit) => format!("{} {unit}", float_text(*x)),
             V::Instance(o) => {
+                // An object met again on the way holds itself (audit STDLIB-14).
+                let key = Rc::as_ptr(o) as usize;
+                if SHOWING.with(|way| way.borrow().contains(&key)) {
+                    return format!("{}(...)", shown_name(&o.cls.name));
+                }
+                SHOWING.with(|way| way.borrow_mut().push(key));
                 let fields = o.fields.borrow();
                 let parts: Vec<String> = o.cls.fields.iter().zip(fields.iter()).map(|(n, v)| format!("{n}={}", repr(v))).collect();
+                SHOWING.with(|way| way.borrow_mut().pop());
                 format!("{}({})", shown_name(&o.cls.name), parts.join(", "))
             }
             V::Case(c) => {
@@ -971,8 +981,16 @@ mod z {
                 if !Rc::ptr_eq(&x.cls, &y.cls) {
                     return false;
                 }
+                // A pair met again on the way is equal (audit STDLIB-14).
+                let key = (Rc::as_ptr(x) as usize, Rc::as_ptr(y) as usize);
+                if COMPARING.with(|way| way.borrow().contains(&key)) {
+                    return true;
+                }
+                COMPARING.with(|way| way.borrow_mut().push(key));
                 let (p, q) = (x.fields.borrow(), y.fields.borrow());
-                p.iter().zip(q.iter()).all(|(a, b)| equal(a, b))
+                let same = p.iter().zip(q.iter()).all(|(a, b)| equal(a, b));
+                COMPARING.with(|way| way.borrow_mut().pop());
+                same
             }
             (V::Case(x), V::Case(y)) => {
                 Rc::ptr_eq(&x.def, &y.def)
@@ -2678,6 +2696,14 @@ mod z {
         b
     }
 
+    thread_local! {
+        // The objects being shown, compared or written as JSON, from the
+        // first one in (audit STDLIB-14).
+        static SHOWING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        static COMPARING: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+        static WRITING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
     fn json_write(v: &V, line: usize) -> Result<String, Exc> {
         Ok(match v {
             V::None => "null".into(),
@@ -2701,10 +2727,26 @@ mod z {
                 format!("{{{}}}", parts.join(","))
             }
             V::Instance(o) => {
+                let key = Rc::as_ptr(o) as usize;
+                if WRITING.with(|way| way.borrow().contains(&key)) {
+                    return raise_error("ValueError", "JSON has no way to write an object that holds itself", line);
+                }
+                WRITING.with(|way| way.borrow_mut().push(key));
                 let fields = o.fields.borrow();
                 let mut parts = Vec::new();
+                let mut wrong = None;
                 for (name, value) in o.cls.fields.iter().zip(fields.iter()) {
-                    parts.push(format!("{}:{}", json_text(name), json_write(value, line)?));
+                    match json_write(value, line) {
+                        Ok(text) => parts.push(format!("{}:{}", json_text(name), text)),
+                        Err(error) => {
+                            wrong = Some(error);
+                            break;
+                        }
+                    }
+                }
+                WRITING.with(|way| way.borrow_mut().pop());
+                if let Some(error) = wrong {
+                    return Err(error);
                 }
                 format!("{{{}}}", parts.join(","))
             }
@@ -3121,18 +3163,17 @@ mod z {
     }
 
     fn at(path: &str) -> At {
-        use std::io::Read;
         // A system may say something else of a path with nothing in it.
         if path.is_empty() {
             return At::Nothing;
         }
-        match std::fs::File::open(path) {
+        // Asked of the system, not read: a byte read to see would be
+        // taken from a pipe (audit STDLIB-16).
+        match std::fs::metadata(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => At::Nothing,
             Err(_) => At::Other,
-            Ok(mut file) => match file.read(&mut [0u8; 1]) {
-                Ok(_) => At::File,
-                Err(_) => At::Other,
-            },
+            Ok(found) if found.is_dir() => At::Other,
+            Ok(_) => At::File,
         }
     }
 

@@ -37,6 +37,15 @@ local Z = {}
 local ARGV = {...}
 
 local List, Dict, Quantity, Fn, Class, Instance, Enum, Case, Constructor = {}, {}, {}, {}, {}, {}, {}, {}, {}
+-- The objects being shown, compared or written as JSON, from the first
+-- one in (audit STDLIB-14).
+local showing, comparing, writing = {}, {}, {}
+local function on_the_way(way, a, b)
+  for i = 1, #way do
+    if way[i][1] == a and way[i][2] == b then return true end
+  end
+  return false
+end
 local F32 = {}
 local U64 = {}
 local ErrorType, Error, Module, Method, Bound = {}, {}, {}, {}, {}
@@ -397,8 +406,12 @@ function show(v)
   if mt == Bound then return "<function " .. v.fn.name .. ">" end
   if mt == Class then return "<class " .. v.name .. ">" end
   if mt == Instance then
+    -- An object met again on the way holds itself (audit STDLIB-14).
+    if on_the_way(showing, v, true) then return shown_name(v.cls.name) .. "(...)" end
+    showing[#showing + 1] = {v, true}
     local parts = {}
     for i, name in ipairs(v.cls.fields) do parts[i] = name .. "=" .. repr(v.fields[i]) end
+    showing[#showing] = nil
     return shown_name(v.cls.name) .. "(" .. concat(parts, ", ") .. ")"
   end
   if mt == Enum then return "<enum " .. v.name .. ">" end
@@ -519,10 +532,15 @@ local function eq(a, b)
   if mt == Instance or mt == Case then
     if mt == Instance and a.cls ~= b.cls then return false end
     if mt == Case and (a.def ~= b.def or a.index ~= b.index) then return false end
+    -- A pair met again on the way is equal (audit STDLIB-14).
+    if mt == Instance and on_the_way(comparing, a, b) then return true end
+    if mt == Instance then comparing[#comparing + 1] = {a, b} end
+    local same = true
     for i = 1, #a.fields do
-      if not eq(a.fields[i], b.fields[i]) then return false end
+      if not eq(a.fields[i], b.fields[i]) then same = false break end
     end
-    return true
+    if mt == Instance then comparing[#comparing] = nil end
+    return same
   end
   if mt == Error then return a.kind == b.kind and a.message == b.message end
   if mt == Constructor then return a.def == b.def and a.index == b.index end
@@ -2093,7 +2111,13 @@ local function json_write(v, line)
     return "{" .. concat(parts, ",") .. "}"
   end
   if mt == Instance then
+    if on_the_way(writing, v, true) then
+      writing = {}
+      raise_("ValueError", "JSON has no way to write an object that holds itself", line)
+    end
+    writing[#writing + 1] = {v, true}
     for i, name in ipairs(v.cls.fields) do parts[i] = json_quoted(name) .. ":" .. json_write(v.fields[i], line) end
+    writing[#writing] = nil
     return "{" .. concat(parts, ",") .. "}"
   end
   if mt == Quantity then
@@ -2115,9 +2139,14 @@ local function at_path(path)
     -- that is there and cannot be read, or a path that cannot be followed.
     return code == 2 and "nothing" or "other"
   end
-  local byte, problem = file:read(1)
   file:close()
-  if byte == nil and problem ~= nil then return "other" end
+  -- Not read: a byte read to see would be taken from a pipe (audit
+  -- STDLIB-16). A folder opens with a "/" after it, and a file does not.
+  local folder = io.open(path .. "/", "rb")
+  if folder then
+    folder:close()
+    return "other"
+  end
   return "file"
 end
 local function paths(name, args, count, line)
@@ -2278,7 +2307,9 @@ end
 -- writes `int..read` and `float..read` (113): what `int( )` and
 -- `float( )` give, or none where they raise ValueError, and none for a
 -- base other than 2, 10 or 16.
+-- Each first asks for what `zeno run` asks for (audit targets-compiled-7).
 function Z.b_int__read(args, line)
+  if type(args[1]) ~= "string" then wrong_type("int.read", "a str", args[1], line) end
   local base = args[2] or 10
   if base ~= 2 and base ~= 10 and base ~= 16 then return NONE end
   local n = read_int(args[1], base)
@@ -2286,6 +2317,7 @@ function Z.b_int__read(args, line)
   return n
 end
 function Z.b_float__read(args, line)
+  if type(args[1]) ~= "string" then wrong_type("float.read", "a str", args[1], line) end
   local x = parse_float(strip(args[1]))
   if x == nil then return NONE end
   return x
@@ -2313,20 +2345,24 @@ end
 -- through `string.pack`. A u64 keeps its 64 bits in an integer. Every NaN
 -- gives the one quiet NaN (120.3).
 function Z.b_f32__bits(args, line)
+  if not is(args[1], F32) then wrong_type("f32.bits", "an f32", args[1], line) end
   local x = args[1].v
   if x ~= x then return 0x7FC00000 end
   return (string.unpack("<I4", string.pack("<f", x)))
 end
 function Z.b_f32__from_bits(args, line)
+  if mtype(args[1]) ~= "integer" then wrong_type("f32.from_bits", "a u32", args[1], line) end
   return f32((string.unpack("<f", string.pack("<I4", args[1] & 0xFFFFFFFF))))
 end
 function Z.b_float__bits(args, line)
+  if not is_float(args[1]) then wrong_type("float.bits", "a float", args[1], line) end
   local x = args[1]
   if x ~= x then return u64(0x7FF8000000000000) end
   return u64((string.unpack("<i8", string.pack("<d", x))))
 end
 function Z.b_float__from_bits(args, line)
   local v = args[1]
+  if not is(v, U64) and mtype(v) ~= "integer" then wrong_type("float.from_bits", "a u64", v, line) end
   local n = is(v, U64) and v.v or v
   return (string.unpack("<d", string.pack("<i8", n)))
 end
@@ -2982,6 +3018,7 @@ function Z.b_json__fit(args, line)
 end
 function Z.b_json_write(args, line)
   arity("write", args, 1, 1, line)
+  writing = {}
   return json_write(args[1], line)
 end
 

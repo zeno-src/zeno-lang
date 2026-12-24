@@ -319,6 +319,9 @@ const Z = (function () {
   }
 
   // How `print`, `str()` and f-strings show a value.
+  // The objects being shown, compared or written as JSON, from the first
+  // one in (audit STDLIB-14).
+  const showing = [], comparing = [], writing = [];
   function show(v) {
     if (typeof v === "number" || typeof v === "bigint") return String(v);
     if (typeof v === "string") return v;
@@ -343,8 +346,15 @@ const Z = (function () {
     if (v instanceof Bound) return "<function " + v.fn.zname + ">";
     if (v instanceof Class) return "<class " + v.name + ">";
     if (v instanceof Instance) {
-      const parts = v.cls.fields.map((name, i) => name + "=" + repr(v.fields[i]));
-      return shownName(v.cls.name) + "(" + parts.join(", ") + ")";
+      // An object met again on the way holds itself (audit STDLIB-14).
+      if (showing.includes(v)) return shownName(v.cls.name) + "(...)";
+      showing.push(v);
+      try {
+        const parts = v.cls.fields.map((name, i) => name + "=" + repr(v.fields[i]));
+        return shownName(v.cls.name) + "(" + parts.join(", ") + ")";
+      } finally {
+        showing.pop();
+      }
     }
     if (v instanceof Enum) return "<enum " + v.name + ">";
     if (v instanceof Constructor) return "<case " + v.def.cases[v.index][0] + ">";
@@ -483,8 +493,15 @@ const Z = (function () {
     }
     if (a instanceof Instance && b instanceof Instance) {
       if (a.cls !== b.cls) return false;
-      for (let i = 0; i < a.fields.length; i++) if (!equal(a.fields[i], b.fields[i])) return false;
-      return true;
+      // A pair met again on the way is equal (audit STDLIB-14).
+      if (comparing.some((pair) => pair[0] === a && pair[1] === b)) return true;
+      comparing.push([a, b]);
+      try {
+        for (let i = 0; i < a.fields.length; i++) if (!equal(a.fields[i], b.fields[i])) return false;
+        return true;
+      } finally {
+        comparing.pop();
+      }
     }
     if (a instanceof Case && b instanceof Case) {
       if (a.def !== b.def || a.index !== b.index) return false;
@@ -1732,7 +1749,13 @@ const Z = (function () {
       return "{" + parts.join(",") + "}";
     }
     if (v instanceof Instance) {
-      return "{" + v.cls.fields.map((name, i) => jsonText(name) + ":" + jsonWrite(v.fields[i], line)).join(",") + "}";
+      if (writing.includes(v)) raise("ValueError", "JSON has no way to write an object that holds itself", line);
+      writing.push(v);
+      try {
+        return "{" + v.cls.fields.map((name, i) => jsonText(name) + ":" + jsonWrite(v.fields[i], line)).join(",") + "}";
+      } finally {
+        writing.pop();
+      }
     }
     if (v instanceof Quantity) raise("ValueError", "JSON has no units, and this is a quantity in " + v.unit + '. Write its number, and put the unit in the name: `["' + v.unit + '": ...]`', line);
     raise("ValueError", "JSON has objects, lists, text, numbers, bools and none, and this is " + typeName(v), line);
@@ -1742,9 +1765,10 @@ const Z = (function () {
 
   function at(path) {
     if (!inNode) return "nothing";
-    let fd;
-    try { fd = fs.openSync(path, "r"); } catch (e) { return e.code === "ENOENT" ? "nothing" : "other"; }
-    try { fs.readSync(fd, Buffer.alloc(1), 0, 1, null); return "file"; } catch (e) { return "other"; } finally { fs.closeSync(fd); }
+    // Asked of the system, not read (audit STDLIB-16).
+    let found;
+    try { found = fs.statSync(path); } catch (e) { return e.code === "ENOENT" ? "nothing" : "other"; }
+    return found.isDirectory() ? "other" : "file";
   }
   function paths(name, args, count, line) {
     arity(name, args, count, count, line);
@@ -1934,11 +1958,15 @@ const Z = (function () {
     // `float( )` give, or none where they raise ValueError, and none for a
     // base other than 2, 10 or 16.
     "int..read"(args, line) {
+      // Each first asks for what `zeno run` asks for (audit
+      // targets-compiled-7).
+      text("int.read", args[0], line);
       const base = args.length > 1 ? args[1] : 10;
       if (base != 2 && base != 10 && base != 16) return null;
       return readInt(args[0], Number(base), line);
     },
     "float..read"(args, line) {
+      text("float.read", args[0], line);
       const x = parseFloatText(strip(args[0]));
       return x === null ? null : float(x);
     },
@@ -1958,22 +1986,26 @@ const Z = (function () {
     // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it
     // in, through a DataView. Every NaN gives the one quiet NaN (120.3).
     "f32..bits"(args, line) {
+      if (!(args[0] instanceof F32)) wrongType("f32.bits", "an f32", args[0], line);
       const x = args[0].v;
       if (Number.isNaN(x)) return 2143289344;
       BITS.setFloat32(0, x);
       return BITS.getUint32(0);
     },
     "f32..from_bits"(args, line) {
+      if (!isInt(args[0])) wrongType("f32.from_bits", "a u32", args[0], line);
       BITS.setUint32(0, Number(args[0]));
       return f32(BITS.getFloat32(0));
     },
     "float..bits"(args, line) {
+      if (!(args[0] instanceof Float)) wrongType("float.bits", "a float", args[0], line);
       const x = args[0].v;
       if (Number.isNaN(x)) return new U64(0x7ff8000000000000n);
       BITS.setFloat64(0, x);
       return new U64(BITS.getBigUint64(0));
     },
     "float..from_bits"(args, line) {
+      if (!(args[0] instanceof U64) && !isInt(args[0])) wrongType("float.from_bits", "a u64", args[0], line);
       BITS.setBigUint64(0, BigInt.asUintN(64, unsigned(args[0])));
       return float(BITS.getFloat64(0));
     },

@@ -2208,6 +2208,9 @@ pub(super) enum Helper {
     /// A bound of `xs[a:b]` as Python reads it: from the end when below
     /// zero, and held to the list (audit convert-py-c-23, -24).
     PartBound,
+    /// `sum(xs)` of floats, as Python 3.12 works it out (audit
+    /// convert-py-c-20).
+    FloatSum,
 }
 
 impl Helper {
@@ -2222,6 +2225,7 @@ impl Helper {
             Helper::FloatFloorDiv => "py_floordiv",
             Helper::Fmod => "py_fmod",
             Helper::PartBound => "py_bound",
+            Helper::FloatSum => "py_sum",
         }
     }
 
@@ -2270,6 +2274,27 @@ impl Helper {
                 "    let out = parts.slice(0, most)",
                 "    out.append(parts.slice(most).join(by))",
                 "    return out",
+                "}",
+            ],
+            Helper::FloatSum => &[
+                "# convert: Python's `sum` of floats, which keeps the low bits each addition",
+                "# loses (Neumaier's sum, Python 3.12 and later).",
+                "function py_sum(items: list[float]) -> float {",
+                "    var total = 0.0",
+                "    var lost = 0.0",
+                "    for x in items {",
+                "        let t = total + x",
+                "        if abs(total) >= abs(x) {",
+                "            lost += (total - t) + x",
+                "        } else {",
+                "            lost += (x - t) + total",
+                "        }",
+                "        total = t",
+                "    }",
+                "    if lost != 0.0 and lost - lost == 0.0 {",
+                "        return total + lost",
+                "    }",
+                "    return total",
                 "}",
             ],
             Helper::PartBound => &[

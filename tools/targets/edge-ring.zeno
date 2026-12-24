@@ -1,0 +1,27 @@
+import json
+
+# Objects that point at each other: shown, compared and written as JSON,
+# each ends (audit STDLIB-14).
+class Node {
+    name: str
+    next: Node or none = none
+}
+
+let n = Node("a")
+n.next = n
+print(n)
+print(f"{n}")
+let p = Node("a")
+p.next = p
+let q = Node("a")
+q.next = Node("x")
+print(n == p, n == q, n != p)
+let both = [n, p]
+print(len(str(both)))
+let m = Node("b", Node("c"))
+print(m, json.write(m))
+try {
+    print(json.write(n))
+} except ValueError as e {
+    print("json:", e.message)
+}

@@ -3495,11 +3495,13 @@ fn from_json(json: &crate::json::Json) -> Value {
 fn json_write(_: &mut dyn Machine, args: Vec<Value>, span: Span) -> Result {
     arity("write", &args, 1, 1, span)?;
     let mut out = String::new();
-    to_json(&args[0], &mut out, span)?;
+    to_json(&args[0], &mut out, span, &mut Vec::new())?;
     Ok(Value::str(out))
 }
 
-fn to_json(value: &Value, out: &mut String, span: Span) -> Result<()> {
+/// `way`: the objects being written, from the first one in. One met again
+/// holds itself, and JSON has no way to write it (audit STDLIB-14).
+fn to_json(value: &Value, out: &mut String, span: Span, way: &mut Vec<usize>) -> Result<()> {
     match value {
         Value::None => out.push_str("null"),
         Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
@@ -3516,7 +3518,7 @@ fn to_json(value: &Value, out: &mut String, span: Span) -> Result<()> {
                 if nth > 0 {
                     out.push(',');
                 }
-                to_json(item, out, span)?;
+                to_json(item, out, span, way)?;
             }
             out.push(']');
         }
@@ -3532,7 +3534,7 @@ fn to_json(value: &Value, out: &mut String, span: Span) -> Result<()> {
                     other => crate::json::write_text(&other.to_string(), out),
                 }
                 out.push(':');
-                to_json(value, out, span)?;
+                to_json(value, out, span, way)?;
             }
             out.push('}');
         }
@@ -3541,6 +3543,11 @@ fn to_json(value: &Value, out: &mut String, span: Span) -> Result<()> {
         // values of several types go under one roof, which a dict does
         // not allow (18.2).
         Value::Instance(instance) => {
+            let key = Rc::as_ptr(instance) as *const () as usize;
+            if way.contains(&key) {
+                return raise("ValueError", "JSON has no way to write an object that holds itself".to_string(), span);
+            }
+            way.push(key);
             out.push('{');
             let fields = instance.fields.borrow();
             let mut written = 0;
@@ -3551,9 +3558,10 @@ fn to_json(value: &Value, out: &mut String, span: Span) -> Result<()> {
                 written += 1;
                 crate::json::write_text(&field.name, out);
                 out.push(':');
-                to_json(value, out, span)?;
+                to_json(value, out, span, way)?;
             }
             out.push('}');
+            way.pop();
         }
         Value::Quantity(_, unit) => {
             return raise(

@@ -165,6 +165,9 @@ local function back(value)
     local made = {}
     for _, pair in ipairs(inside) do made[back(pair[1])] = back(pair[2]) end
     return made
+  elseif tag == "u" then
+    -- A u64 past 2^63: Lua's whole numbers stop there (audit TOOLS-14).
+    told("OverflowError", inside .. " is a u64 past 2^63, and Lua's whole numbers stop at 9223372036854775807")
   else
     if inside == "nan" then return 0 / 0 end
     if inside == "inf" then return huge end

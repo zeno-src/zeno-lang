@@ -1,0 +1,4 @@
+import json
+let item = json.parse("{\"price\": 2.5}")
+let price = float.read(item["price"])
+print(price)

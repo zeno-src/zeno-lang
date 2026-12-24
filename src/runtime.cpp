@@ -558,6 +558,17 @@ string quoted(const string& s) {
 
 string repr(const V& v);
 
+// The objects being shown, compared or written as JSON, from the first one
+// in (audit STDLIB-14). Each is taken off the way again when the work on it
+// ends, by a raise too.
+static std::vector<const void*> zShowing, zWriting;
+static std::vector<std::pair<const void*, const void*>> zComparing;
+template <class T> struct OnTheWay {
+    std::vector<T>& way;
+    OnTheWay(std::vector<T>& way, T step) : way(way) { way.push_back(step); }
+    ~OnTheWay() { way.pop_back(); }
+};
+
 // How `print`, `str()` and f-strings show a value.
 string show(const V& v) {
     switch (v.t) {
@@ -596,6 +607,9 @@ string show(const V& v) {
     }
     case K::INSTANCE: {
         Instance& o = as<Instance>(v);
+        // An object met again on the way holds itself (audit STDLIB-14).
+        for (const void* seen : zShowing) if (seen == &o) return shownName(o.cls->name) + "(...)";
+        OnTheWay<const void*> step(zShowing, &o);
         std::vector<string> parts;
         for (size_t i = 0; i < o.cls->fields.size(); i++) parts.push_back(o.cls->fields[i] + "=" + repr(o.fields[i]));
         return shownName(o.cls->name) + "(" + join(parts, ", ") + ")";
@@ -750,6 +764,9 @@ bool equal(const V& a, const V& b) {
     case K::INSTANCE: {
         Instance &ia = as<Instance>(a), &ib = as<Instance>(b);
         if (ia.cls != ib.cls) return false;
+        // A pair met again on the way is equal (audit STDLIB-14).
+        for (const auto& pair : zComparing) if (pair.first == &ia && pair.second == &ib) return true;
+        OnTheWay<std::pair<const void*, const void*>> step(zComparing, {&ia, &ib});
         for (size_t i = 0; i < ia.fields.size(); i++)
             if (!equal(ia.fields[i], ib.fields[i])) return false;
         return true;
@@ -2383,6 +2400,8 @@ string jsonWrite(const V& v, int line) {
     }
     if (v.is(K::INSTANCE)) {
         Instance& o = as<Instance>(v);
+        for (const void* seen : zWriting) if (seen == &o) raiseError("ValueError", "JSON has no way to write an object that holds itself", line);
+        OnTheWay<const void*> step(zWriting, &o);
         std::vector<string> parts;
         for (size_t i = 0; i < o.cls->fields.size(); i++) parts.push_back(jsonText(o.cls->fields[i]) + ":" + jsonWrite(o.fields[i], line));
         return "{" + join(parts, ",") + "}";
@@ -2398,14 +2417,12 @@ string jsonWrite(const V& v, int line) {
 
 // "file", "nothing" or "other": what is at a path.
 string at(const string& path) {
-    FILE* f = fopen(path.c_str(), "rb");
-    // A path through a file (`notes.txt/x`) is not "nothing": something
-    // is in the way, as `zeno run` says.
-    if (!f) return errno == ENOENT ? "nothing" : "other";
-    fgetc(f);
-    bool bad = ferror(f);
-    fclose(f);
-    return bad ? "other" : "file";
+    // Asked of the system, not read: a byte read to see would be taken
+    // from a pipe (audit STDLIB-16). A path through a file (`notes.txt/x`)
+    // is not "nothing": something is in the way, as `zeno run` says.
+    struct stat found;
+    if (stat(path.c_str(), &found) != 0) return errno == ENOENT ? "nothing" : "other";
+    return S_ISDIR(found.st_mode) ? "other" : "file";
 }
 
 std::vector<string> paths(const string& name, const Args& args, size_t count, int line) {
@@ -2573,6 +2590,7 @@ V b_str__from_bytes(const Args& args, int line) {
 // made a float first, which is exact. Every NaN gives the one quiet NaN
 // (120.3).
 V b_f32__bits(const Args& args, int line) {
+    if (args[0].t != V::F32) wrongType("f32.bits", "an f32", args[0], line);
     float x = (float)args[0].f;
     if (x != x) return I(0x7FC00000);
     uint32_t n;
@@ -2581,6 +2599,7 @@ V b_f32__bits(const Args& args, int line) {
 }
 
 V b_f32__from_bits(const Args& args, int line) {
+    if (args[0].t != V::INT) wrongType("f32.from_bits", "a u32", args[0], line);
     uint32_t n = (uint32_t)args[0].i;
     float x;
     std::memcpy(&x, &n, sizeof x);
@@ -2588,6 +2607,7 @@ V b_f32__from_bits(const Args& args, int line) {
 }
 
 V b_float__bits(const Args& args, int line) {
+    if (args[0].t != V::FLOAT) wrongType("float.bits", "a float", args[0], line);
     double x = args[0].f;
     if (x != x) return U64V(UINT64_C(0x7FF8000000000000));
     uint64_t n;
@@ -2596,6 +2616,7 @@ V b_float__bits(const Args& args, int line) {
 }
 
 V b_float__from_bits(const Args& args, int line) {
+    if (args[0].t != V::U64 && args[0].t != V::INT) wrongType("float.from_bits", "a u64", args[0], line);
     uint64_t n = (uint64_t)args[0].i;
     double x;
     std::memcpy(&x, &n, sizeof x);
@@ -2690,7 +2711,7 @@ V b_int__base(const Args& args, int line) {
     if (base != 2 && base != 10 && base != 16) raiseError("ValueError", "the base of `int` is 2, 10 or 16, not " + num(base), line);
     if (base == 10) return b_int(Args{args[0]}, line);
     int64_t n;
-    if (readInt(str(args[0]), base, n)) return I(n);
+    if (readInt(text("int", args[0], line), base, n)) return I(n);
     raiseError("ValueError", "cannot turn " + quoted(str(args[0])) + " into an int in base " + num(base), line);
 }
 
@@ -2698,18 +2719,18 @@ V b_int__base(const Args& args, int line) {
 // writes `int..read` and `float..read` (113): what `int( )` and `float( )`
 // give, or none where they raise ValueError, and none for a base other
 // than 2, 10 or 16.
+// Each first asks for what `zeno run` asks for (audit targets-compiled-7).
 V b_int__read(const Args& args, int line) {
-    (void)line;
+    const string& given = text("int.read", args[0], line);
     int64_t base = args.size() > 1 ? args[1].i : 10;
     int64_t n;
-    if ((base == 2 || base == 10 || base == 16) && readInt(str(args[0]), base, n)) return I(n);
+    if ((base == 2 || base == 10 || base == 16) && readInt(given, base, n)) return I(n);
     return V();
 }
 
 V b_float__read(const Args& args, int line) {
-    (void)line;
     double x;
-    if (parseFloat(strip(str(args[0])), x)) return F(x);
+    if (parseFloat(strip(text("float.read", args[0], line)), x)) return F(x);
     return V();
 }
 

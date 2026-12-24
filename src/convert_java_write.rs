@@ -1117,7 +1117,7 @@ mod tests {
         // Decision 153: each kind as Zeno's, `|` as one `except` each.
         let done = converted("public class Main {\n    static long parse(String t) {\n        try {\n            return Long.parseLong(t);\n        } catch (NumberFormatException | ArithmeticException e) {\n            return 0;\n        }\n    }\n    public static void main(String[] args) {\n        System.out.println(parse(\"x\"));\n    }\n}\n");
         assert!(kept_lines(&done).is_empty(), "{}", done.zeno);
-        assert!(done.zeno.contains("    try {\n        return int(t)\n    } except ValueError {\n        return 0\n    } except ZeroDivisionError {\n        return 0\n    }\n"), "{}", done.zeno);
+        assert!(done.zeno.contains("    try {\n        return java_parse_int(t, 64)\n    } except ValueError {\n        return 0\n    } except ZeroDivisionError {\n        return 0\n    }\n"), "{}", done.zeno);
         // A `catch` that uses the exception caught is kept.
         let done = converted("public class Main {\n    static long parse(String t) {\n        try {\n            return Long.parseLong(t);\n        } catch (NumberFormatException e) {\n            System.out.println(e.getMessage());\n            return 0;\n        }\n    }\n    public static void main(String[] args) {\n        System.out.println(parse(\"x\"));\n    }\n}\n");
         assert!(!kept_lines(&done).is_empty(), "{}", done.zeno);

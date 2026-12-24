@@ -2545,6 +2545,9 @@ fn asks_more(ty: &Ty) -> bool {
 fn told_items(item: &Ty) -> bool {
     match item {
         Ty::Sized(_) | Ty::Float => true,
+        // `[Just(1), Nothing]` for a `list[Maybe[int]]`: a bare case of a
+        // generic enum takes its type from the place (audit CHECKER-8).
+        Ty::EnumValue(info) => info.origin.is_some(),
         Ty::List(inner) | Ty::Fixed(inner, _) => told_items(inner),
         Ty::Owned(inner) | Ty::Borrowed(inner) => told_items(inner),
         item => asks_more(item),
@@ -6127,6 +6130,21 @@ impl Checker {
                     self.generics.push(generic);
                 }
                 StmtKind::Class(decl) => {
+                    // An `except` names an error by its name, and a class
+                    // raised is caught by its name: a class named like an
+                    // error that comes with Zeno would catch that one too
+                    // (audit CHECKER-6).
+                    let short = crate::ast::shown_name(&decl.name);
+                    if crate::builtins::ERROR_TYPES.contains(&short) {
+                        self.error(
+                            format!(
+                                "`{short}` is the name of an error that comes with Zeno, and an `except {short}` \
+                                 would catch both. Give the {} another name",
+                                if decl.interface { "interface" } else { "class" }
+                            ),
+                            statement.span,
+                        );
+                    }
                     let info = class_info(decl, self.one_owner, env, above, statement.span, None, None, None);
                     // The `Resource` that comes with Zeno is written at no
                     // line of any file (`Program::with_resource`).
@@ -7874,7 +7892,10 @@ impl Checker {
                     ),
                     span,
                 )),
-                false => drop(self.types.resource_lets.insert((span.line, span.col))),
+                false => {
+                    self.types.resource_lets.insert((span.line, span.col));
+                    self.note_release(&ty, env, span);
+                }
             }
         } else if self.holds_resource(&ty) && !ty.is_look() {
             self.resource_inside(&format!("`{name}`"), span);
@@ -10267,6 +10288,22 @@ impl Checker {
         }
     }
 
+    /// A resource's `release` runs where its owner ends: a call the
+    /// function makes, though no line writes it. Noted as one, so that
+    /// what `release` changes is what the function changes (audit
+    /// memory-11).
+    fn note_release(&mut self, ty: &Ty, env: &Env, span: Span) {
+        if !self.one_owner {
+            return;
+        }
+        let Ty::Instance(class) = without_owner(ty) else { return };
+        let release = class.methods.borrow().get("release").cloned();
+        if let Some(release) = release {
+            let key = Callee::Function(Arc::as_ptr(&release.decl) as usize);
+            self.push_lent_call(key, BTreeMap::new(), Vec::new(), Vec::new(), Vec::new(), env, span);
+        }
+    }
+
     /// Does this type hold a resource anywhere inside, a look at one
     /// included?
     fn holds_resource(&self, ty: &Ty) -> bool {
@@ -11030,6 +11067,50 @@ impl Checker {
             }
         }
         self.push_lent_call(target, given, others, looked, walked, env, span);
+    }
+
+    /// The default of a parameter the call leaves out is worked out at the
+    /// call, after the arguments: each function it calls is a call made on
+    /// this line, while what the arguments look at is still looked at
+    /// (audit memory-12). Noted as if written there.
+    fn note_default_calls(&mut self, callee: &Ty, args: &[ast::Arg], env: &Env, span: Span) {
+        let (function, first) = match without_owner(callee) {
+            Ty::Function(function) if !function.decl.task => (function, 0),
+            Ty::BoundMethod(function) => (function, 1),
+            _ => return,
+        };
+        let plain = args.iter().filter(|arg| arg.name.is_none()).count();
+        let mut defaults = Vec::new();
+        for (index, param) in function.decl.params.iter().enumerate().skip(first) {
+            let given = index < first + plain || args.iter().any(|arg| arg.name.as_deref() == Some(param.name.as_str()));
+            if let (false, Some(default)) = (given, &param.default) {
+                defaults.push(default.clone());
+            }
+        }
+        if defaults.is_empty() {
+            return;
+        }
+        let mut called = Vec::new();
+        let mut block: Vec<ast::Stmt> = defaults.into_iter().map(|default| ast::Stmt { span, kind: ast::StmtKind::Expr((*default).clone()) }).collect();
+        ast::visit(&mut block, &mut |node| {
+            if let ast::Node::Expr(Expr { kind: ExprKind::Call { callee, .. }, .. }) = node {
+                if let ExprKind::Name(name) = &callee.kind {
+                    called.push(name.clone());
+                }
+            }
+        });
+        let (looked, walked) = (self.owned.looking.clone(), self.owned.walked.clone());
+        for name in called {
+            // A name in a default means what it means where the function
+            // is written.
+            let found = function.env.get(&name).or_else(|| env.get(&name));
+            if let Some(Ty::Function(called)) = found.map(|variable| without_owner(&variable.ty)) {
+                if !called.decl.name.is_empty() && !called.decl.task {
+                    let key = Callee::Function(Arc::as_ptr(&called.decl) as usize);
+                    self.push_lent_call(key, BTreeMap::new(), Vec::new(), looked.clone(), walked.clone(), env, span);
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -12198,7 +12279,10 @@ impl Checker {
     /// itself, given in the text by a made name: `lib.Step.lib.Path` would
     /// read as nothing (audit PARSER-2).
     fn case_maker(&mut self, maker: &str, case: &str) -> String {
-        if !case.contains('.') {
+        // A case of a generic enum is named alone: the generic is no value,
+        // and the case takes its type from what the copy returns (audit
+        // CHECKER-15).
+        if !case.contains('.') && !maker.is_empty() {
             return format!("{maker}.{case}");
         }
         let made = format!("zeno__k{}", self.types.copy_names.len());
@@ -12231,7 +12315,7 @@ impl Checker {
                     .map(|case| (case.name.clone(), case.fields.iter().map(|slot| slot.ty.clone()).collect()))
                     .collect();
                 self.types.copying_enums.push(info.name.clone());
-                let maker = info.origin.as_ref().map_or(info.name.clone(), |(generic, _)| generic.name.clone());
+                let maker = if info.origin.is_some() { String::new() } else { info.name.clone() };
                 let mut arms = String::new();
                 for (case, fields) in cases {
                     if fields.is_empty() {
@@ -13212,6 +13296,12 @@ impl Checker {
         let mistakes = self.errors.len();
         if named {
             self.within.push(Arc::as_ptr(decl) as usize);
+        }
+        // A parameter that takes a resource releases it at the end.
+        for slot in &params {
+            if self.is_resource(&slot.ty) {
+                self.note_release(&slot.ty, &scope, span);
+            }
         }
         let exits = self.statements(&decl.body, &scope);
         if named {
@@ -14509,6 +14599,7 @@ impl Checker {
                 }
                 if let Some((looked, walked)) = lent_looks {
                     self.note_lent_call(callee_expr, &callee, args, &arguments, looked, walked, env, span);
+                    self.note_default_calls(&callee, args, env, span);
                 }
                 if let Ty::Generic(generic) = &callee {
                     return self.call_generic(generic, arguments, &later, expr, wanted, span);
@@ -27577,6 +27668,63 @@ function total(xs: owned list[int]) -> int { return len(xs) }
         assert_eq!(one_owner(&(MATCHED.to_string() + "function chd() {\n    top.d.clear()\n}\nmatch (if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }) {\n    case none {\n    }\n    case b {\n        chd()\n        look2(b, 1)\n    }\n}\n")), vec!["`chd` changes what `top` owns (line 25), and the `match` on line 27 gave a name to a part of what `top` holds. Nothing can call `chd` until the `case` is over"]);
         assert_eq!(one_owner(&(MATCHED.to_string() + "function holdo(seen: Slot or none, hb: Box) {\n    hb.d.clear()\n    let xs = [Slot(1)]\n    let ys = [Slot(2)]\n    if seen is not none {\n        look2(seen, len(xs) + len(ys))\n    }\n}\nholdo(if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }, top)\n")), vec!["`holdo` changes what `top` owns (line 25), and another argument of this call looks into `top`. Work it out on a line of its own first"]);
         one_owner_ok(&(MATCHED.to_string() + "function holdo(seen: Slot or none, hb: Box) {\n    hb.d.clear()\n    if seen is not none {\n        look2(seen, 1)\n    }\n}\nholdo(if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }, w.box)\nmatch (if yes { top.d.get(\"a\") } else { other.d.get(\"a\") }) {\n    case none {\n        top.d.clear()\n    }\n    case b {\n        w.box.d.clear()\n        look2(b, 1)\n    }\n}\n"));
+    }
+
+    /// A call no line writes is still a call: the default of a parameter
+    /// the call leaves out (audit memory-12; the `release` of a resource,
+    /// memory-11, is in tests/command_line.rs, which has `Resource`).
+    #[test]
+    fn a_default_is_a_call_too() {
+        assert_eq!(
+            one_owner(r##"class Job {
+    name: str
+}
+
+let jobs: list[Job] = [Job(f"job{1}"), Job(f"job{2}")]
+
+function empty_it() -> int {
+    jobs.clear()
+    jobs.append(Job(f"other{9}"))
+    return 1
+}
+
+function show(job: Job, left: int = empty_it()) {
+    print(job.name, left)
+}
+
+show(jobs[0])
+"##),
+            vec!["`empty_it` changes what `jobs` owns (line 8), and this line has already looked at `jobs`. Call `empty_it` on a line of its own first"]
+        );
+        // With the argument given, the default is not worked out.
+        one_owner_ok(&r##"class Job {
+    name: str
+}
+
+let jobs: list[Job] = [Job(f"job{1}"), Job(f"job{2}")]
+
+function empty_it() -> int {
+    jobs.clear()
+    jobs.append(Job(f"other{9}"))
+    return 1
+}
+
+function show(job: Job, left: int = empty_it()) {
+    print(job.name, left)
+}
+
+show(jobs[0])
+"##.replace("show(jobs[0])", "show(jobs[0], 3)"));
+    }
+
+    /// A class named like an error that comes with Zeno would catch that
+    /// error too, so it is refused (audit CHECKER-6).
+    #[test]
+    fn a_class_cannot_take_the_name_of_an_error_of_zeno() {
+        assert_eq!(
+            errors("class ValueError {\n    text: str\n}\n\ntry {\n    print(int(\"a\"))\n} except ValueError as e {\n    print(e.text)\n}\n"),
+            vec!["`ValueError` is the name of an error that comes with Zeno, and an `except ValueError` would catch both. Give the class another name"]
+        );
     }
 
     #[test]

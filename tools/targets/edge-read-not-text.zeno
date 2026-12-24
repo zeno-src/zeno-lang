@@ -1,0 +1,4 @@
+import json
+let person = json.parse("{\"name\": \"Mira\", \"age\": 41}")
+let age = int.read(person["age"])
+if age is none { print("no age given") } else { print("age", age) }

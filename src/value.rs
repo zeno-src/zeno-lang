@@ -1169,6 +1169,33 @@ pub fn equal(a: &Value, b: &Value) -> bool {
     }
 }
 
+thread_local! {
+    /// The objects being shown, and the pairs being compared, from the
+    /// first one in: an object that holds itself, through any number of
+    /// others, is met again on the way. It is shown as `Name(...)`, and
+    /// two such are equal where the way back meets the same pair, in
+    /// place of a show or a test that never ends (audit STDLIB-14). Every
+    /// engine does the same.
+    static SHOWING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static COMPARING: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `then` with `key` on the way, or answer `met` when it is on it.
+fn on_the_way<K: PartialEq + Copy, T>(
+    way: &'static std::thread::LocalKey<RefCell<Vec<K>>>,
+    key: K,
+    met: impl FnOnce() -> T,
+    then: impl FnOnce() -> T,
+) -> T {
+    if way.with(|way| way.borrow().contains(&key)) {
+        return met();
+    }
+    way.with(|way| way.borrow_mut().push(key));
+    let answer = then();
+    way.with(|way| way.borrow_mut().pop());
+    answer
+}
+
 fn equal_other(a: &Value, b: &Value) -> bool {
     use Value::*;
     match (a, b) {
@@ -1226,8 +1253,11 @@ fn equal_other(a: &Value, b: &Value) -> bool {
             if !Rc::ptr_eq(&a.class, &b.class) {
                 return false;
             }
-            let (a, b) = (a.fields.borrow(), b.fields.borrow());
-            a.iter().zip(b.iter()).all(|(value, other)| equal(value, other))
+            let key = (Rc::as_ptr(a) as *const () as usize, Rc::as_ptr(b) as *const () as usize);
+            on_the_way(&COMPARING, key, || true, || {
+                let (a, b) = (a.fields.borrow(), b.fields.borrow());
+                a.iter().zip(b.iter()).all(|(value, other)| equal(value, other))
+            })
         }
         (Case(a), Case(b)) => {
             Rc::ptr_eq(&a.def, &b.def)
@@ -1301,18 +1331,23 @@ impl fmt::Display for Value {
             Value::BoundMethod(_, closure) => write!(f, "<function {}>", closure.decl.name),
             Value::Class(class) => write!(f, "<class {}>", class.name),
             Value::Instance(instance) => {
-                // Fields in the order the class lists them.
-                let fields = instance.fields.borrow();
-                let shown: Vec<String> = instance
-                    .class
-                    .fields
-                    .iter()
-                    .zip(fields.iter())
-                    .map(|(field, value)| format!("{}={}", field.name, value.repr()))
-                    .collect();
                 // A class of an imported file prints by the name its
                 // file gave it: `Point`, not `shapes.Point`.
-                write!(f, "{}({})", crate::ast::shown_name(&instance.class.name), shown.join(", "))
+                let name = crate::ast::shown_name(&instance.class.name);
+                let key = Rc::as_ptr(instance) as *const () as usize;
+                let shown = on_the_way(&SHOWING, key, || "...".to_string(), || {
+                    // Fields in the order the class lists them.
+                    let fields = instance.fields.borrow();
+                    let shown: Vec<String> = instance
+                        .class
+                        .fields
+                        .iter()
+                        .zip(fields.iter())
+                        .map(|(field, value)| format!("{}={}", field.name, value.repr()))
+                        .collect();
+                    shown.join(", ")
+                });
+                write!(f, "{name}({shown})")
             }
             Value::Enum(def) => write!(f, "<enum {}>", def.name),
             Value::CaseConstructor(def, index) => write!(f, "<case {}>", def.cases[*index].name),

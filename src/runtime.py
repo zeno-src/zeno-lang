@@ -207,6 +207,13 @@ class Class:
         self.name, self.fields, self.defaults, self.methods = name, fields, defaults, methods
 
 
+# The objects being shown, compared or written as JSON, from the first one
+# in (audit STDLIB-14).
+_showing = []
+_comparing = []
+_writing = []
+
+
 class Instance:
     __slots__ = ("cls", "fields")
 
@@ -508,7 +515,14 @@ def show(v):
             return str(int(x)) + " " + v.unit
         return show_float(x) + " " + v.unit
     if t is Instance:
-        parts = [name + "=" + repr_(v.fields[i]) for i, name in enumerate(v.cls.fields)]
+        # An object met again on the way holds itself (audit STDLIB-14).
+        if any(seen is v for seen in _showing):
+            return shown_name(v.cls.name) + "(...)"
+        _showing.append(v)
+        try:
+            parts = [name + "=" + repr_(v.fields[i]) for i, name in enumerate(v.cls.fields)]
+        finally:
+            _showing.pop()
         return shown_name(v.cls.name) + "(" + ", ".join(parts) + ")"
     if t is Case:
         name = shown_name(v.defn.cases[v.index][0])
@@ -686,7 +700,16 @@ def eq(a, b):
                 return False
         return True
     if ta is Instance and tb is Instance:
-        return a.cls is b.cls and all(eq(x, y) for x, y in zip(a.fields, b.fields))
+        if a.cls is not b.cls:
+            return False
+        # A pair met again on the way is equal (audit STDLIB-14).
+        if any(x is a and y is b for x, y in _comparing):
+            return True
+        _comparing.append((a, b))
+        try:
+            return all(eq(x, y) for x, y in zip(a.fields, b.fields))
+        finally:
+            _comparing.pop()
     if ta is Case and tb is Case:
         return a.defn is b.defn and a.index == b.index and all(eq(x, y) for x, y in zip(a.fields, b.fields))
     if ta is ZError and tb is ZError:
@@ -2033,7 +2056,13 @@ def _json_write(v, line):
     if t is dict:
         return "{" + ",".join(_json_text(show(k)) + ":" + _json_write(x, line) for k, x in v.items()) + "}"
     if t is Instance:
-        return "{" + ",".join(_json_text(name) + ":" + _json_write(v.fields[i], line) for i, name in enumerate(v.cls.fields)) + "}"
+        if any(seen is v for seen in _writing):
+            _raise("ValueError", "JSON has no way to write an object that holds itself", line)
+        _writing.append(v)
+        try:
+            return "{" + ",".join(_json_text(name) + ":" + _json_write(v.fields[i], line) for i, name in enumerate(v.cls.fields)) + "}"
+        finally:
+            _writing.pop()
     if t is Quantity:
         _raise("ValueError", "JSON has no units, and this is a quantity in " + v.unit + '. Write its number, and put the unit in the name: `["' + v.unit + '": ...]`', line)
     _raise("ValueError", "JSON has objects, lists, text, numbers, bools and none, and this is " + type_name(v), line)
@@ -2043,14 +2072,16 @@ def _json_write(v, line):
 
 
 def _at(path):
+    # Asked of the system, not read: a byte read to see would be taken from
+    # a pipe (audit STDLIB-16).
     try:
-        with open(path, "rb") as f:
-            f.read(1)
-        return "file"
+        found = _os.stat(path)
     except FileNotFoundError:
         return "nothing"
     except OSError:
         return "other"
+    import stat as _stat
+    return "other" if _stat.S_ISDIR(found.st_mode) else "file"
 
 
 def _paths(name, args, count, line):
@@ -2227,6 +2258,9 @@ def _b_int_read(args, line):
     # writes `int..read` (113): the int, or None where `int( )` raises a
     # ValueError, and for a base worked out that is not 2, 10 or 16.
     _arity("int.read", args, 1, 2, line)
+    # Each first asks for what `zeno run` asks for (audit targets-compiled-7).
+    if type(args[0]) is not str:
+        _wrong_type("int.read", "a str", args[0], line)
     base = args[1] if len(args) > 1 else 10
     if base not in (2, 10, 16):
         return None
@@ -2236,6 +2270,8 @@ def _b_int_read(args, line):
 def _b_float_read(args, line):
     # `float.read(text)`, which the checker writes `float..read` (113).
     _arity("float.read", args, 1, 1, line)
+    if type(args[0]) is not str:
+        _wrong_type("float.read", "a str", args[0], line)
     return _parse_float(_strip(args[0]))
 
 
@@ -2262,6 +2298,8 @@ def _b_str_from_bytes(args, line):
 def _b_f32_bits(args, line):
     """`f32.bits(x)` (120): the 32 bits IEEE 754 keeps an f32 in. Every NaN
     gives the one quiet NaN, as in every engine (120.3)."""
+    if type(args[0]) is not F32:
+        _wrong_type("f32.bits", "an f32", args[0], line)
     x = args[0].v
     if x != x:
         return 0x7FC00000
@@ -2270,11 +2308,15 @@ def _b_f32_bits(args, line):
 
 def _b_f32_from_bits(args, line):
     """`f32.from_bits(n)` (120): the f32 those 32 bits are."""
+    if type(args[0]) is not int:
+        _wrong_type("f32.from_bits", "a u32", args[0], line)
     return F32(_struct.unpack("<f", _struct.pack("<I", args[0] & 0xFFFFFFFF))[0])
 
 
 def _b_float_bits(args, line):
     """`float.bits(x)` (120): the 64 bits of a float, as a u64."""
+    if type(args[0]) is not float:
+        _wrong_type("float.bits", "a float", args[0], line)
     x = args[0]
     if x != x:
         return U64(0x7FF8000000000000)
@@ -2284,6 +2326,8 @@ def _b_float_bits(args, line):
 def _b_float_from_bits(args, line):
     """`float.from_bits(n)` (120): the float those 64 bits are."""
     v = args[0]
+    if type(v) is not U64 and type(v) is not int:
+        _wrong_type("float.from_bits", "a u64", v, line)
     n = v.v if type(v) is U64 else v
     return _struct.unpack("<d", _struct.pack("<Q", n & U64_MAX))[0]
 

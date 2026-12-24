@@ -348,6 +348,12 @@ func zReadInt(v string, base int64) (int64, bool) {
 // give, or none where they raise ValueError, and none for a base other
 // than 2, 10 or 16.
 func Zb_int__read(args []ZV, line int) ZV {
+	// Each first asks for what `zeno run` asks for (audit
+	// targets-compiled-7).
+	v, ok := args[0].(string)
+	if !ok {
+		zWrongType("int.read", "a str", args[0], line)
+	}
 	base := int64(10)
 	if len(args) > 1 {
 		base, _ = args[1].(int64)
@@ -355,7 +361,6 @@ func Zb_int__read(args []ZV, line int) ZV {
 	if base != 2 && base != 10 && base != 16 {
 		return nil
 	}
-	v, _ := args[0].(string)
 	if n, ok := zReadInt(v, base); ok {
 		return n
 	}
@@ -363,7 +368,10 @@ func Zb_int__read(args []ZV, line int) ZV {
 }
 
 func Zb_float__read(args []ZV, line int) ZV {
-	v, _ := args[0].(string)
+	v, ok := args[0].(string)
+	if !ok {
+		zWrongType("float.read", "a str", args[0], line)
+	}
 	if x, ok := zParseFloat(zStrip(v)); ok {
 		return x
 	}
@@ -397,7 +405,10 @@ func Zb_str__from_bytes(args []ZV, line int) ZV {
 // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in.
 // Every NaN gives the one quiet NaN (120.3).
 func Zb_f32__bits(args []ZV, line int) ZV {
-	x := args[0].(float32)
+	x, ok := args[0].(float32)
+	if !ok {
+		zWrongType("f32.bits", "an f32", args[0], line)
+	}
 	if x != x {
 		return int64(0x7FC00000)
 	}
@@ -405,11 +416,18 @@ func Zb_f32__bits(args []ZV, line int) ZV {
 }
 
 func Zb_f32__from_bits(args []ZV, line int) ZV {
-	return math.Float32frombits(uint32(args[0].(int64)))
+	n, ok := args[0].(int64)
+	if !ok {
+		zWrongType("f32.from_bits", "a u32", args[0], line)
+	}
+	return math.Float32frombits(uint32(n))
 }
 
 func Zb_float__bits(args []ZV, line int) ZV {
-	x := args[0].(float64)
+	x, ok := args[0].(float64)
+	if !ok {
+		zWrongType("float.bits", "a float", args[0], line)
+	}
 	if x != x {
 		return uint64(0x7FF8000000000000)
 	}
@@ -793,6 +811,14 @@ func Zshow(v ZV) string {
 		}
 		return ZshowFloat(x.v) + " " + x.unit
 	case *ZInstance:
+		// An object met again on the way holds itself (audit STDLIB-14).
+		for _, seen := range zShowing {
+			if seen == x {
+				return zShownName(x.cls.name) + "(...)"
+			}
+		}
+		zShowing = append(zShowing, x)
+		defer func() { zShowing = zShowing[:len(zShowing)-1] }()
 		parts := make([]string, len(x.cls.fields))
 		for i, name := range x.cls.fields {
 			parts[i] = name + "=" + zRepr(x.fields[i])
@@ -995,6 +1021,12 @@ func Zunit(v ZV, name string, line int) ZV {
 
 // ------------------------------------------------------------ Equality
 
+// The objects being shown, compared or written as JSON, from the first one
+// in (audit STDLIB-14).
+var zShowing []*ZInstance
+var zComparing [][2]*ZInstance
+var zWriting []*ZInstance
+
 func zEqual(a, b ZV) bool {
 	if zIsU64(a, b) {
 		x, ok1 := zUnsigned(a)
@@ -1070,6 +1102,14 @@ func zEqual(a, b ZV) bool {
 		if !ok || x.cls != y.cls {
 			return false
 		}
+		// A pair met again on the way is equal (audit STDLIB-14).
+		for _, pair := range zComparing {
+			if pair[0] == x && pair[1] == y {
+				return true
+			}
+		}
+		zComparing = append(zComparing, [2]*ZInstance{x, y})
+		defer func() { zComparing = zComparing[:len(zComparing)-1] }()
 		for i := range x.fields {
 			if !zEqual(x.fields[i], y.fields[i]) {
 				return false
@@ -3107,6 +3147,13 @@ func zJSONWrite(v ZV, line int) string {
 		}
 		return "{" + strings.Join(parts, ",") + "}"
 	case *ZInstance:
+		for _, seen := range zWriting {
+			if seen == x {
+				zRaise("ValueError", "JSON has no way to write an object that holds itself", line)
+			}
+		}
+		zWriting = append(zWriting, x)
+		defer func() { zWriting = zWriting[:len(zWriting)-1] }()
 		parts := make([]string, len(x.cls.fields))
 		for i, name := range x.cls.fields {
 			parts[i] = zJSONText(name) + ":" + zJSONWrite(x.fields[i], line)
@@ -3123,16 +3170,15 @@ func zJSONWrite(v ZV, line int) string {
 
 // "file", "nothing" or "other": what is at a path.
 func zAt(path string) string {
-	f, err := os.Open(path)
+	// Asked of the system, not read (audit STDLIB-16).
+	found, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "nothing"
 		}
 		return "other"
 	}
-	defer f.Close()
-	one := make([]byte, 1)
-	if _, err := f.Read(one); err != nil && err.Error() != "EOF" {
+	if found.IsDir() {
 		return "other"
 	}
 	return "file"

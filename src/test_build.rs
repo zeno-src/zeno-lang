@@ -952,6 +952,13 @@ test "a list of lists written out" {
                 "ZENO_FLOAT_BITS" => "test \"bits\" {\n    assert f32.bits(f32(1.0)) == 0x3f800000 and f32.from_bits(0x40200000) == 2.5\n    \
                                       assert float.bits(-0.0) == 0x8000000000000000 and float.from_bits(0x3fe0000000000000) == 0.5\n}\n".to_string(),
                 "ZENO_FLOAT_READ" => "test \"read\" {\n    assert float.read(\"2.5\") == 2.5 and float.read(\"\") is none\n}\n".to_string(),
+                // An object that may hold another is shown and compared
+                // with the way it has come noted (STDLIB-14). A ring cannot
+                // be made with one owner, so this is a chain.
+                "ZENO_PATH" => "class Node {\n    name: str\n    next: Node or none = none\n}\ntest \"a chain\" {\n    \
+                                let m = Node(\"b\", Node(\"c\"))\n    \
+                                assert str(m) == \"Node(name=\\\"b\\\", next=Node(name=\\\"c\\\", next=none))\"\n    \
+                                assert m == Node(\"b\", Node(\"c\")) and m != Node(\"b\")\n}\n".to_string(),
                 _ => panic!("no test here uses the piece `{piece}`: add one"),
             };
             same_every_way(&format!("piece-{piece}"), &test, EVERY_BUILD);

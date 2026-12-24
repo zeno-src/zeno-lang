@@ -115,6 +115,9 @@ def back(value)
     inside.map { |item| back(item) }
   when "d"
     inside.to_h { |key, item| [back(key), back(item)] }
+  when "u"
+    # A u64 past 2^63, by its digits (audit TOOLS-14).
+    Integer(inside, 10)
   else
     { "nan" => Float::NAN, "inf" => Float::INFINITY, "-inf" => -Float::INFINITY }.fetch(inside) { Float(inside) }
   end

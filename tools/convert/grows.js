@@ -1,4 +1,4 @@
-// kept: 2
+// kept: 3
 // for ... of over an array the loop makes longer is kept (156.19; audit convert-js-java-2).
 const q = [1];
 for (const n of q) {

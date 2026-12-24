@@ -224,6 +224,11 @@ class ZJson(s: String, val deepest: Int = 0) {
 }
 
 object Z {
+    // The objects being shown, compared or written as JSON, from the
+    // first one in (audit STDLIB-14).
+    val SHOWING = ArrayList<ZInstance>()
+    val COMPARING = ArrayList<Pair<ZInstance, ZInstance>>()
+    val WRITING = ArrayList<ZInstance>()
     const val LINES_A_FILE = 1000000
     const val MIN_INT = Long.MIN_VALUE
     const val NAN = Double.NaN
@@ -373,14 +378,17 @@ object Z {
     // writes `int..read` and `float..read` (113): what `int( )` and
     // `float( )` give, or none where they raise ValueError, and none for a
     // base other than 2, 10 or 16.
+    // Each first asks for what `zeno run` asks for (audit
+    // targets-compiled-7).
     fun b_int__read(args: Array<Any?>, line: Int): Any? {
+        val given = args[0] as? String ?: wrongType("int.read", "a str", args[0], line)
         val base = if (args.size > 1) (args[1] as? Long ?: 0L) else 10L
         if (base != 2L && base != 10L && base != 16L) return null
-        return readInt(args[0] as String, base)
+        return readInt(given, base)
     }
 
     fun b_float__read(args: Array<Any?>, line: Int): Any? {
-        return parseFloat(strip(args[0] as String))
+        return parseFloat(strip(args[0] as? String ?: wrongType("float.read", "a str", args[0], line)))
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -407,22 +415,22 @@ object Z {
     // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in.
     // Every NaN gives the one quiet NaN (120.3).
     fun b_f32__bits(args: Array<Any?>, line: Int): Any? {
-        val x = args[0] as Float
+        val x = args[0] as? Float ?: wrongType("f32.bits", "an f32", args[0], line)
         if (x.isNaN()) return 0x7FC00000L
         return x.toRawBits().toLong() and 0xFFFFFFFFL
     }
 
-    fun b_f32__from_bits(args: Array<Any?>, line: Int): Any? = Float.fromBits((args[0] as Long).toInt())
+    fun b_f32__from_bits(args: Array<Any?>, line: Int): Any? = Float.fromBits((args[0] as? Long ?: wrongType("f32.from_bits", "a u32", args[0], line)).toInt())
 
     fun b_float__bits(args: Array<Any?>, line: Int): Any? {
-        val x = args[0] as Double
+        val x = args[0] as? Double ?: wrongType("float.bits", "a float", args[0], line)
         if (x.isNaN()) return 0x7FF8000000000000UL
         return x.toRawBits().toULong()
     }
 
     fun b_float__from_bits(args: Array<Any?>, line: Int): Any? {
         val v = args[0]
-        val n = if (v is ULong) v.toLong() else v as Long
+        val n = if (v is ULong) v.toLong() else v as? Long ?: wrongType("float.from_bits", "a u64", v, line)
         return Double.fromBits(n)
     }
 
@@ -691,12 +699,19 @@ object Z {
             return showFloat(v.v) + " " + v.unit
         }
         if (v is ZInstance) {
-            val b = StringBuilder(shownName(v.cls.name)).append("(")
-            for (i in 0 until v.cls.fields.size) {
-                if (i > 0) b.append(", ")
-                b.append(v.cls.fields[i]).append("=").append(repr(v.fields[i]))
+            // An object met again on the way holds itself (audit STDLIB-14).
+            if (SHOWING.any { it === v }) return shownName(v.cls.name) + "(...)"
+            SHOWING.add(v)
+            try {
+                val b = StringBuilder(shownName(v.cls.name)).append("(")
+                for (i in 0 until v.cls.fields.size) {
+                    if (i > 0) b.append(", ")
+                    b.append(v.cls.fields[i]).append("=").append(repr(v.fields[i]))
+                }
+                return b.append(")").toString()
+            } finally {
+                SHOWING.removeAt(SHOWING.size - 1)
             }
-            return b.append(")").toString()
         }
         if (v is ZCase) {
             val name = shownName(v.def.cases[v.index])
@@ -865,8 +880,15 @@ object Z {
         }
         if (a is ZInstance && b is ZInstance) {
             if (a.cls !== b.cls) return false
-            for (i in 0 until a.fields.size) if (!equal(a.fields[i], b.fields[i])) return false
-            return true
+            // A pair met again on the way is equal (audit STDLIB-14).
+            if (COMPARING.any { it.first === a && it.second === b }) return true
+            COMPARING.add(Pair(a, b))
+            try {
+                for (i in 0 until a.fields.size) if (!equal(a.fields[i], b.fields[i])) return false
+                return true
+            } finally {
+                COMPARING.removeAt(COMPARING.size - 1)
+            }
         }
         if (a is ZCase && b is ZCase) {
             if (a.def !== b.def || a.index != b.index || a.fields.size != b.fields.size) return false
@@ -2093,9 +2115,15 @@ object Z {
             return "{" + parts.joinToString(",") + "}"
         }
         if (v is ZInstance) {
-            val parts = ArrayList<String>()
-            for (i in 0 until v.cls.fields.size) parts.add(jsonText(v.cls.fields[i]) + ":" + jsonWrite(v.fields[i], line))
-            return "{" + parts.joinToString(",") + "}"
+            if (WRITING.any { it === v }) raiseError("ValueError", "JSON has no way to write an object that holds itself", line)
+            WRITING.add(v)
+            try {
+                val parts = ArrayList<String>()
+                for (i in 0 until v.cls.fields.size) parts.add(jsonText(v.cls.fields[i]) + ":" + jsonWrite(v.fields[i], line))
+                return "{" + parts.joinToString(",") + "}"
+            } finally {
+                WRITING.removeAt(WRITING.size - 1)
+            }
         }
         if (v is ZQuantity) {
             raiseError("ValueError", "JSON has no units, and this is a quantity in " + v.unit + ". Write its number, and put the unit in the name: `[\"" + v.unit + "\": ...]`", line)
@@ -2109,16 +2137,12 @@ object Z {
     fun at(path: String): String {
         // Java takes a path with nothing in it for the folder it runs in.
         if (path.isEmpty()) return "nothing"
+        // Asked of the system, not read: a byte read to see would be taken
+        // from a pipe (audit STDLIB-16).
         try {
-            val stream = java.io.FileInputStream(path)
-            try {
-                stream.read()
-            } finally {
-                stream.close()
-            }
-            return "file"
-        } catch (e: java.io.FileNotFoundException) {
-            if (java.io.File(path).exists()) return "other"
+            val found = java.io.File(path)
+            if (found.isDirectory) return "other"
+            if (found.exists()) return "file"
             // A path through a file (`notes.txt/x`) is not "nothing":
             // something is in the way, as `zeno run` says.
             var up = java.io.File(path).parentFile
@@ -2127,7 +2151,7 @@ object Z {
                 up = up.parentFile
             }
             return "nothing"
-        } catch (e: java.io.IOException) {
+        } catch (e: Exception) {
             return "other"
         }
     }

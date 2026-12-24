@@ -1,0 +1,4 @@
+# `files.read` of the program's input keeps its first byte: what is at the
+# path is asked of the system, not read (audit STDLIB-16).
+import files
+print(files.read("/dev/stdin"))

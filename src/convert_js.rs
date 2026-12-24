@@ -34,6 +34,9 @@ pub enum T {
     Template(Vec<TPart>),
     /// A regular expression, which the converter does not read.
     Regex,
+    /// `5n`, a `BigInt`: Zeno has none, so the piece is kept (audit
+    /// convert-js-java-11, where the whole file was).
+    BigInt,
     /// `#name`, a private field of a class.
     Private(String),
     Punct(&'static str),
@@ -308,7 +311,8 @@ impl Lexer<'_> {
             break;
         }
         if self.peek(0) == 'n' {
-            return keep(line, "a `BigInt`, which Zeno does not have");
+            self.i += 1;
+            return Ok(T::BigInt);
         }
         if is_name_part(self.peek(0)) {
             return keep(line, "a number with letters after it");
@@ -483,7 +487,7 @@ fn regex_may_follow(toks: &[Tok]) -> bool {
     }
     match toks.last().map(|tok| &tok.kind) {
         None => true,
-        Some(T::Num(..)) | Some(T::Str(_)) | Some(T::Template(_)) | Some(T::Regex) | Some(T::Private(_)) => false,
+        Some(T::Num(..)) | Some(T::Str(_)) | Some(T::Template(_)) | Some(T::Regex) | Some(T::BigInt) | Some(T::Private(_)) => false,
         Some(T::Name(word)) => BEFORE_REGEX.contains(&word.as_str()),
         Some(T::Punct(punct)) => !matches!(*punct, ")" | "]" | "}" | "++" | "--"),
         Some(T::End) => true,
@@ -1503,9 +1507,11 @@ impl Parser {
                     let from = self.at;
                     self.at += 1;
                     self.mark(from);
-                    let class = self.class()?;
-                    let _ = class;
-                    S::Other("an abstract class".into())
+                    // A class like any other, with the word blanked and
+                    // its abstract members taken out (they are marked), so
+                    // that a class that extends it finds it (audit
+                    // convert-js-java-10).
+                    S::Class(Rc::new(self.class()?))
                 }
                 "interface" if matches!(self.ahead(1), T::Name(_)) => {
                     let from = self.at;
@@ -2341,6 +2347,10 @@ impl Parser {
                 self.at += 1;
                 E::Other("a regular expression".into(), Vec::new())
             }
+            T::BigInt => {
+                self.at += 1;
+                E::Other("a `BigInt`, which Zeno does not have".into(), Vec::new())
+            }
             T::Punct("(") => {
                 self.at += 1;
                 let value = self.expression()?;
@@ -2482,6 +2492,7 @@ pub fn describe(kind: &T) -> String {
         T::Str(_) => "a text".into(),
         T::Template(_) => "a template literal".into(),
         T::Regex => "a regular expression".into(),
+        T::BigInt => "a `BigInt`".into(),
         T::Private(name) => format!("`#{name}`"),
         T::Punct(punct) => format!("`{punct}`"),
         T::End => "the end of the file".into(),

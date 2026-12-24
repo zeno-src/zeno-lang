@@ -217,6 +217,11 @@ class ZTooDeep < Exception
 end
 
 module Z
+  # The objects being shown, compared or written as JSON, from the first
+  # one in (audit STDLIB-14).
+  SHOWING = []
+  COMPARING = []
+  WRITING = []
   # What a call gives a parameter it leaves out.
   MISSING = Object.new.freeze
   LINES_A_FILE = 1_000_000
@@ -528,7 +533,14 @@ module Z
       when ZBound then "<function " + v.fn.name + ">"
       when ZClass then "<class " + v.name + ">"
       when ZInstance
-        parts = v.cls.fields.each_with_index.map { |name, i| name + "=" + repr(v.fields[i]) }
+        # An object met again on the way holds itself (audit STDLIB-14).
+        return shown_name(v.cls.name) + "(...)" if SHOWING.any? { |seen| seen.equal?(v) }
+        SHOWING.push(v)
+        begin
+          parts = v.cls.fields.each_with_index.map { |name, i| name + "=" + repr(v.fields[i]) }
+        ensure
+          SHOWING.pop
+        end
         shown_name(v.cls.name) + "(" + parts.join(", ") + ")"
       when ZEnum then "<enum " + v.name + ">"
       when ZConstructor then "<case " + v.enum.cases[v.index][0] + ">"
@@ -690,7 +702,16 @@ module Z
         true
       when ZInstance
         return false unless b.is_a?(ZInstance)
-        a.equal?(b) || (a.cls.equal?(b.cls) && all_eq(a.fields, b.fields))
+        return true if a.equal?(b)
+        return false unless a.cls.equal?(b.cls)
+        # A pair met again on the way is equal (audit STDLIB-14).
+        return true if COMPARING.any? { |x, y| x.equal?(a) && y.equal?(b) }
+        COMPARING.push([a, b])
+        begin
+          all_eq(a.fields, b.fields)
+        ensure
+          COMPARING.pop
+        end
       when ZCase
         return false unless b.is_a?(ZCase)
         a.equal?(b) || (a.enum.equal?(b.enum) && a.index == b.index && all_eq(a.fields, b.fields))
@@ -2022,7 +2043,13 @@ module Z
       when Array then "[" + v.map { |item| json_write(item, line) }.join(",") + "]"
       when Hash then "{" + v.map { |k, value| json_quoted(k.to_s) + ":" + json_write(value, line) }.join(",") + "}"
       when ZInstance
-        parts = v.cls.fields.each_with_index.map { |name, i| json_quoted(name) + ":" + json_write(v.fields[i], line) }
+        raise_("ValueError", "JSON has no way to write an object that holds itself", line) if WRITING.any? { |seen| seen.equal?(v) }
+        WRITING.push(v)
+        begin
+          parts = v.cls.fields.each_with_index.map { |name, i| json_quoted(name) + ":" + json_write(v.fields[i], line) }
+        ensure
+          WRITING.pop
+        end
         "{" + parts.join(",") + "}"
       when ZQuantity
         raise_("ValueError", "JSON has no units, and this is a quantity in " + v.unit + '. Write its number, and put the unit in the name: `["' + v.unit + '": ...]`', line)
@@ -2037,24 +2064,15 @@ module Z
     def at_path(path)
       return "nothing" if path.empty?
       return "other" if path.include?("\0")
-      begin
-        file = File.open(path, "rb")
-      rescue SystemCallError
-        return "other" if File.exist?(path)
-        # Nothing by that name. If a name on the way to it is there and
-        # is not a folder, the path cannot be followed at all.
-        parent = File.dirname(path)
-        parent = File.dirname(parent) while parent != File.dirname(parent) && !File.exist?(parent)
-        return File.directory?(parent) ? "nothing" : "other"
-      end
-      begin
-        file.read(1)
-        "file"
-      rescue SystemCallError
-        "other"
-      ensure
-        file.close
-      end
+      # Asked of the system, not read: a byte read to see would be taken
+      # from a pipe (audit STDLIB-16).
+      return "other" if File.directory?(path)
+      return "file" if File.exist?(path)
+      # Nothing by that name. If a name on the way to it is there and
+      # is not a folder, the path cannot be followed at all.
+      parent = File.dirname(path)
+      parent = File.dirname(parent) while parent != File.dirname(parent) && !File.exist?(parent)
+      File.directory?(parent) ? "nothing" : "other"
     end
 
     def paths(name, args, count, line)
@@ -2221,13 +2239,17 @@ module Z
     # writes `int..read` and `float..read` (113): what `int( )` and
     # `float( )` give, or none where they raise ValueError, and none for a
     # base other than 2, 10 or 16.
+    # Each first asks for what `zeno run` asks for (audit
+    # targets-compiled-7).
     def b_int__read(args, line)
+      wrong_type("int.read", "a str", args[0], line) unless args[0].is_a?(String)
       base = args.length > 1 ? args[1] : 10
       return nil unless [2, 10, 16].include?(base)
       read_int(args[0], base)
     end
 
     def b_float__read(args, line)
+      wrong_type("float.read", "a str", args[0], line) unless args[0].is_a?(String)
       parse_float(strip(args[0]))
     end
 
@@ -2251,16 +2273,19 @@ module Z
     # `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in,
     # through `pack`. Every NaN gives the one quiet NaN (120.3).
     def b_f32__bits(args, line)
+      wrong_type("f32.bits", "an f32", args[0], line) unless args[0].is_a?(ZF32)
       x = args[0].v
       return 0x7FC00000 if x.nan?
       [x].pack("e").unpack1("V")
     end
 
     def b_f32__from_bits(args, line)
+      wrong_type("f32.from_bits", "a u32", args[0], line) unless args[0].is_a?(Integer)
       ZF32.new([args[0] & 0xFFFFFFFF].pack("V").unpack1("e"))
     end
 
     def b_float__bits(args, line)
+      wrong_type("float.bits", "a float", args[0], line) unless args[0].is_a?(Float)
       x = args[0]
       return ZU64.new(0x7FF8000000000000) if x.nan?
       ZU64.new([x].pack("E").unpack1("Q<"))
@@ -2268,6 +2293,7 @@ module Z
 
     def b_float__from_bits(args, line)
       v = args[0]
+      wrong_type("float.from_bits", "a u64", v, line) unless v.is_a?(ZU64) || v.is_a?(Integer)
       n = v.is_a?(ZU64) ? v.v : v
       [n & U64_MAX].pack("Q<").unpack1("E")
     end

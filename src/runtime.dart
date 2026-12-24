@@ -358,6 +358,11 @@ class ZJson {
 }
 
 class Z {
+  // The objects being shown, compared or written as JSON, from the first
+  // one in (audit STDLIB-14).
+  static final showing = <ZInstance>[];
+  static final comparing = <List<ZInstance>>[];
+  static final writing = <ZInstance>[];
   static const int LINES_A_FILE = 1000000;
   static const int MAX_INT = 9223372036854775807;
   static const int MIN_INT = -9223372036854775808;
@@ -499,14 +504,20 @@ class Z {
   // writes `int..read` and `float..read` (113): what `int( )` and
   // `float( )` give, or none where they raise ValueError, and none for a
   // base other than 2, 10 or 16.
+  // Each first asks for what `zeno run` asks for (audit
+  // targets-compiled-7).
   static Object? b_int__read(List<Object?> args, int line) {
+    final given = args[0];
+    if (given is! String) wrongType("int.read", "a str", given, line);
     final base = args.length > 1 ? (args[1] is int ? args[1] as int : 0) : 10;
     if (base != 2 && base != 10 && base != 16) return null;
-    return readInt(args[0] as String, base);
+    return readInt(given, base);
   }
 
   static Object? b_float__read(List<Object?> args, int line) {
-    return parseFloat(strip(args[0] as String));
+    final given = args[0];
+    if (given is! String) wrongType("float.read", "a str", given, line);
+    return parseFloat(strip(given));
   }
 
   // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -536,19 +547,25 @@ class Z {
   static final ByteData floatBytes = ByteData(8);
 
   static Object? b_f32__bits(List<Object?> args, int line) {
-    final x = (args[0] as ZF32).v;
+    final given = args[0];
+    if (given is! ZF32) wrongType("f32.bits", "an f32", given, line);
+    final x = given.v;
     if (x.isNaN) return 0x7FC00000;
     floatBytes.setFloat32(0, x);
     return floatBytes.getUint32(0);
   }
 
   static Object? b_f32__from_bits(List<Object?> args, int line) {
-    floatBytes.setUint32(0, (args[0] as int) & 0xFFFFFFFF);
+    final given = args[0];
+    if (given is! int) wrongType("f32.from_bits", "a u32", given, line);
+    floatBytes.setUint32(0, given & 0xFFFFFFFF);
     return ZF32(floatBytes.getFloat32(0));
   }
 
   static Object? b_float__bits(List<Object?> args, int line) {
-    final x = args[0] as double;
+    final given = args[0];
+    if (given is! double) wrongType("float.bits", "a float", given, line);
+    final x = given;
     if (x.isNaN) return ZU64(BigInt.from(0x7FF80000) << 32);
     floatBytes.setFloat64(0, x);
     return ZU64((BigInt.from(floatBytes.getUint32(0)) << 32) | BigInt.from(floatBytes.getUint32(4)));
@@ -556,6 +573,7 @@ class Z {
 
   static Object? b_float__from_bits(List<Object?> args, int line) {
     final v = args[0];
+    if (v is! ZU64 && v is! int) wrongType("float.from_bits", "a u64", v, line);
     final n = v is ZU64 ? v.v : BigInt.from(v as int) & U64_MAX;
     floatBytes.setUint32(0, (n >> 32).toInt());
     floatBytes.setUint32(4, (n & BigInt.from(0xFFFFFFFF)).toInt());
@@ -914,16 +932,23 @@ class Z {
       return showFloat(v.v) + " " + v.unit;
     }
     if (v is ZInstance) {
-      final b = StringBuffer(shownName(v.cls.name));
-      b.write("(");
-      for (var i = 0; i < v.cls.fields.length; i++) {
-        if (i > 0) b.write(", ");
-        b.write(v.cls.fields[i]);
-        b.write("=");
-        b.write(repr(v.fields[i]));
+      // An object met again on the way holds itself (audit STDLIB-14).
+      if (showing.any((seen) => identical(seen, v))) return shownName(v.cls.name) + "(...)";
+      showing.add(v);
+      try {
+        final b = StringBuffer(shownName(v.cls.name));
+        b.write("(");
+        for (var i = 0; i < v.cls.fields.length; i++) {
+          if (i > 0) b.write(", ");
+          b.write(v.cls.fields[i]);
+          b.write("=");
+          b.write(repr(v.fields[i]));
+        }
+        b.write(")");
+        return b.toString();
+      } finally {
+        showing.removeLast();
       }
-      b.write(")");
-      return b.toString();
     }
     if (v is ZCase) {
       final name = shownName(v.def.cases[v.index]);
@@ -1090,10 +1115,17 @@ class Z {
     }
     if (a is ZInstance && b is ZInstance) {
       if (!identical(a.cls, b.cls)) return false;
-      for (var i = 0; i < a.fields.length; i++) {
-        if (!equal(a.fields[i], b.fields[i])) return false;
+      // A pair met again on the way is equal (audit STDLIB-14).
+      if (comparing.any((pair) => identical(pair[0], a) && identical(pair[1], b))) return true;
+      comparing.add([a, b]);
+      try {
+        for (var i = 0; i < a.fields.length; i++) {
+          if (!equal(a.fields[i], b.fields[i])) return false;
+        }
+        return true;
+      } finally {
+        comparing.removeLast();
       }
-      return true;
     }
     if (a is ZCase && b is ZCase) {
       if (!identical(a.def, b.def) || a.index != b.index || a.fields.length != b.fields.length) return false;
@@ -2308,11 +2340,17 @@ class Z {
       return "{" + parts.join(",") + "}";
     }
     if (v is ZInstance) {
-      final parts = <String>[];
-      for (var i = 0; i < v.cls.fields.length; i++) {
-        parts.add(jsonText(v.cls.fields[i]) + ":" + jsonWrite(v.fields[i], line));
+      if (writing.any((seen) => identical(seen, v))) raiseError("ValueError", "JSON has no way to write an object that holds itself", line);
+      writing.add(v);
+      try {
+        final parts = <String>[];
+        for (var i = 0; i < v.cls.fields.length; i++) {
+          parts.add(jsonText(v.cls.fields[i]) + ":" + jsonWrite(v.fields[i], line));
+        }
+        return "{" + parts.join(",") + "}";
+      } finally {
+        writing.removeLast();
       }
-      return "{" + parts.join(",") + "}";
     }
     if (v is ZQuantity) {
       raiseError("ValueError", "JSON has no units, and this is a quantity in " + v.unit + ". Write its number, and put the unit in the name: `[\"" + v.unit + "\": ...]`", line);
@@ -2325,16 +2363,12 @@ class Z {
   // "file", "nothing" or "other": what is at a path.
   static String at(String path) {
     if (path.isEmpty) return "nothing";
-    try {
-      final file = File(path).openSync();
-      try {
-        file.readByteSync();
-      } finally {
-        file.closeSync();
-      }
-      return "file";
-    } on FileSystemException {
-      if (FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound) return "other";
+    // Asked of the system, not read: a byte read to see would be taken from
+    // a pipe (audit STDLIB-16).
+    {
+      final found = FileSystemEntity.typeSync(path);
+      if (found == FileSystemEntityType.directory) return "other";
+      if (found != FileSystemEntityType.notFound) return "file";
       // A path through a file (`notes.txt/x`) is not "nothing":
       // something is in the way, as `zeno run` says.
       var up = File(path).parent;

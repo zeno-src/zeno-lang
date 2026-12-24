@@ -266,6 +266,11 @@ impl Report {
         };
         if let Some(why) = &self.whole {
             out.push_str(&format!("  The whole file is kept as {language}, in one `inline {block}` block: {why}.\n"));
+            // What may stop the block is said here too (audit
+            // convert-js-java-11).
+            for warning in &self.warnings {
+                out.push_str(&format!("\n  {warning}\n"));
+            }
             return out;
         }
         let kept = self.kept.len();

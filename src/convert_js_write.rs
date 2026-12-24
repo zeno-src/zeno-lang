@@ -517,7 +517,7 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
         units.push(Unit { lead: piece.line, piece, kind, kept: None, label, mentions: mentioned, assigns, same_line });
     }
     if units.is_empty() {
-        return whole(source, ts, "the file has no statements".to_string());
+        return whole(&blanked(source, &spans, &values), ts, "the file has no statements".to_string());
     }
     let text = blanked(source, &spans, &values);
     let starts = line_starts(source);
@@ -734,8 +734,10 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
             if failed.is_empty() {
                 let (line, message) = &found[0];
                 let why = format!("what the converter wrote was not sound Zeno (line {line} of it: {message})");
+                // Kept whole with its types blanked, as each piece is
+                // (audit convert-js-java-11).
                 if units.iter().all(|unit| unit.kept.is_some() || matches!(unit.kind, Kind::Nothing)) {
-                    return whole(source, ts, why);
+                    return whole(&text, ts, why);
                 }
                 for unit in units.iter_mut() {
                     if unit.kept.is_none() {
@@ -1138,6 +1140,84 @@ fn nested_vars(stmt: &Stmt, names: &mut Vec<String>) {
     }
 }
 
+/// The lines of a statement put inside the function the block makes for
+/// it, a step further in than the block's own. A line that begins inside a
+/// template literal is part of a text: it gets the block's step alone, which
+/// the block takes off again, and keeps its spaces (audit
+/// convert-js-java-15).
+fn indented_inside(text: &str) -> Vec<String> {
+    let inside = lines_in_templates(text);
+    text.lines()
+        .enumerate()
+        .map(|(at, line)| match (inside.contains(&at), line.trim_end()) {
+            (true, _) => format!("    {line}"),
+            (false, "") => String::new(),
+            (false, line) => format!("        {line}"),
+        })
+        .collect()
+}
+
+/// The numbers of the lines of `text`, from 0, that begin inside a
+/// template literal: after a `` ` `` that is not yet closed, and not in a
+/// `${ }` inside it. Texts in quotes and comments are passed over.
+fn lines_in_templates(text: &str) -> HashSet<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut inside = HashSet::new();
+    // What is open: true for a template literal, false for a `${`.
+    let mut open: Vec<bool> = Vec::new();
+    let (mut at, mut line) = (0, 0);
+    while at < chars.len() {
+        let c = chars[at];
+        let in_text = open.last() == Some(&true);
+        match c {
+            '\n' => {
+                line += 1;
+                if in_text {
+                    inside.insert(line);
+                }
+            }
+            '\\' if in_text => at += 1,
+            '`' if in_text => {
+                open.pop();
+            }
+            '`' => open.push(true),
+            '$' if in_text && chars.get(at + 1) == Some(&'{') => {
+                open.push(false);
+                at += 1;
+            }
+            '{' if !in_text && !open.is_empty() => open.push(false),
+            '}' if !in_text && open.last() == Some(&false) => {
+                open.pop();
+            }
+            '"' | '\'' if !in_text => {
+                at += 1;
+                while at < chars.len() && chars[at] != c && chars[at] != '\n' {
+                    at += if chars[at] == '\\' { 2 } else { 1 };
+                }
+            }
+            '/' if !in_text && chars.get(at + 1) == Some(&'/') => {
+                while at < chars.len() && chars[at] != '\n' {
+                    at += 1;
+                }
+                continue;
+            }
+            '/' if !in_text && chars.get(at + 1) == Some(&'*') => {
+                at += 2;
+                while at + 1 < chars.len() && !(chars[at] == '*' && chars[at + 1] == '/') {
+                    if chars[at] == '\n' {
+                        line += 1;
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    inside
+}
+
 fn indented(text: &str) -> Vec<String> {
     text.lines().map(|line| line.trim_end()).map(|line| if line.is_empty() { String::new() } else { format!("    {line}") }).collect()
 }
@@ -1329,7 +1409,7 @@ fn assemble(
                     }
                     lines.push(format!("    exports.{} = () => {{", step_name(unit)));
                     let body = format!("({});", rest.trim());
-                    lines.extend(indented(&body).into_iter().map(|line| if line.is_empty() { line } else { format!("    {line}") }));
+                    lines.extend(indented_inside(&body));
                     lines.push("    };".to_string());
                 }
                 Kind::Statement | Kind::Unread { .. } => {
@@ -1378,7 +1458,7 @@ fn assemble(
                         let to = if with.is_empty() { to + source[to..].len() - source[to..].trim_start().len() } else { to };
                         source.replace_range(from..to, with);
                     }
-                    lines.extend(indented(&source).into_iter().map(|line| if line.is_empty() { line } else { format!("    {line}") }));
+                    lines.extend(indented_inside(&source));
                     lines.push("    };".to_string());
                 }
                 Kind::Nothing => {}

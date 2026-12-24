@@ -358,6 +358,9 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_json_value_at", "declare i64 @zeno_json_value_at(ptr, i64)"),
     ("zeno_json_null", "declare zeroext i1 @zeno_json_null(ptr, i64)"),
     ("zeno_json_begin", "declare void @zeno_json_begin()"),
+    ("zeno_json_ring", "declare i64 @zeno_json_ring()"),
+    ("zeno_path_in", "declare zeroext i1 @zeno_path_in(i32 signext, ptr, ptr)"),
+    ("zeno_path_out", "declare void @zeno_path_out()"),
     ("zeno_json_room", "declare ptr @zeno_json_room(i64, i32 signext, i32 signext)"),
     ("zeno_json_after", "declare ptr @zeno_json_after(ptr, i64)"),
     ("zeno_json_put", "declare i64 @zeno_json_put(ptr, ptr, i64)"),
@@ -8550,6 +8553,16 @@ impl Emitter<'_> {
                 }
                 Kind::Class(class) => {
                     let fields = emitter.classes[class].fields.clone();
+                    // An object met again holds itself (audit STDLIB-14).
+                    let ring = fields.iter().any(|(_, kind, _)| emit_c::may_hold_objects(kind));
+                    if ring {
+                        let met = emitter.call("i1", "zeno_path_in", "i32 2, ptr %v, ptr null");
+                        emitter.jump_if(&met, "met", "new");
+                        emitter.place("met");
+                        let none = emitter.call("i64", "zeno_json_ring", "");
+                        emitter.end(format!("ret i64 {none}"));
+                        emitter.place("new");
+                    }
                     let mut n = "0".to_string();
                     for (index, (field, kind, _)) in fields.iter().enumerate() {
                         let kind = emit_c::disowned(kind.clone());
@@ -8565,7 +8578,11 @@ impl Emitter<'_> {
                     }
                     let after = emitter.call("ptr", "zeno_json_after", format!("ptr %out, i64 {n}"));
                     let put = emitter.json_words(&after, if fields.is_empty() { "{}" } else { "}" });
-                    emitter.set(format!("add i64 {n}, {put}"))
+                    let n = emitter.set(format!("add i64 {n}, {put}"));
+                    if ring {
+                        emitter.run("zeno_path_out", String::new());
+                    }
+                    n
                 }
                 _ => return Err(cannot("`json.write` of this", span)),
             };
@@ -10254,7 +10271,19 @@ impl Emitter<'_> {
         let fields = self.classes[class].fields.clone();
         // A `Stack[int]` prints as `Stack(...)`, as `zeno run` prints it.
         let shown_as = crate::ast::shown_name(class);
+        // An object met again on the way holds itself: it is shown as
+        // `Name(...)` (audit STDLIB-14).
+        let ring = fields.iter().any(|(_, kind, _)| emit_c::may_hold_objects(kind));
         self.side(format!("define internal ptr {name}(ptr %self)"), |emitter| {
+            if ring {
+                let met = emitter.call("i1", "zeno_path_in", "i32 0, ptr %self, ptr null");
+                emitter.jump_if(&met, "met", "new");
+                emitter.place("met");
+                let text = emitter.string(&format!("{shown_as}(...)"));
+                let shown = emitter.join(&[text]);
+                emitter.end(format!("ret ptr {shown}"));
+                emitter.place("new");
+            }
             let mut pieces = Vec::new();
             for (index, (field, kind, _)) in fields.iter().enumerate() {
                 let label = if index == 0 { format!("{shown_as}({field}=") } else { format!(", {field}=") };
@@ -10267,6 +10296,9 @@ impl Emitter<'_> {
             }
             pieces.push(emitter.string(")"));
             let shown = emitter.join(&pieces);
+            if ring {
+                emitter.run("zeno_path_out", String::new());
+            }
             emitter.end(format!("ret ptr {shown}"));
             Ok(())
         })?;
@@ -10308,14 +10340,29 @@ impl Emitter<'_> {
             return Ok(name);
         }
         let fields = self.classes[class].fields.clone();
+        // A pair met again on the way is equal (audit STDLIB-14).
+        let ring = fields.iter().any(|(_, kind, _)| emit_c::may_hold_objects(kind));
         self.side(format!("define internal i1 {name}(ptr %a, ptr %b)"), |emitter| {
+            if ring {
+                let met = emitter.call("i1", "zeno_path_in", "i32 1, ptr %a, ptr %b");
+                emitter.jump_if(&met, "met", "new");
+                emitter.place("met");
+                emitter.end("ret i1 true");
+                emitter.place("new");
+            }
             for (index, (_, kind, _)) in fields.iter().enumerate() {
                 let a = emitter.load_field(class, "%a", index, span)?;
                 let b = emitter.load_field(class, "%b", index, span)?;
                 emitter.same_or_differ(kind, &a, &b, &format!("more{index}"), span)?;
             }
+            if ring {
+                emitter.run("zeno_path_out", String::new());
+            }
             emitter.end("ret i1 true");
             emitter.place("differ");
+            if ring {
+                emitter.run("zeno_path_out", String::new());
+            }
             emitter.end("ret i1 false");
             Ok(())
         })?;
@@ -11836,6 +11883,106 @@ pub(crate) mod tests {
     /// comprehension told that its items may be none (156.3, 156.2).
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // CHECKER-15: copy() of a generic enum that holds text.
+        same_as_interpreter("copy-of-a-generic-enum", r##"enum Maybe[T] {
+    Nothing
+    Just(value: T)
+}
+let xs: list[Maybe[str]] = [Just("a"), Nothing]
+print(xs.copy())
+class Holder {
+    m: Maybe[str]
+}
+let h = Holder(Just("x"))
+print(h.copy())
+"##);
+        // CHECKER-8: a bare case of a generic enum in a list written
+        // where the type is known takes its type from the place.
+        same_as_interpreter("generic-cases-in-lists", r##"enum Maybe[T] {
+    Nothing
+    Just(value: T)
+}
+function both() -> list[Maybe[int]] {
+    return [Just(1), Nothing]
+}
+print(both())
+var xs: list[Maybe[int]] = [Nothing]
+xs = [Nothing, Just(2)]
+print(xs)
+class Box {
+    items: list[Maybe[str]] = [Nothing]
+}
+print(Box())
+let d: dict[str, Maybe[int]] = ["a": Nothing]
+print(d)
+"##);
+        // STDLIB-14: objects that point at each other are shown as
+        // `Node(...)`, equal where the way back meets the same pair, and
+        // a ValueError for json.write.
+        // ENGINES-2: an inner function that declares a name again in a
+        // block of its own reads the outer one above and outside it.
+        same_as_interpreter("inner-name-declared-in-a-block", r##"let v = 1000
+function t() -> int {
+    let v = 4
+    function f() -> int {
+        let a = v
+        for i in range(1) {
+            let v = 7
+            print(v)
+        }
+        return a
+    }
+    return f()
+}
+print(t())
+function show(value: int) -> str {
+    let unit = "V"
+    function text(v: int) -> str {
+        var s = f"{v} {unit}"
+        if v < 100 {
+            let unit = "mV"
+            s = f"{v} {unit}"
+        }
+        var k = 0
+        while k < 1 {
+            let unit = "x"
+            k += 1
+        }
+        return s + " " + unit
+    }
+    return text(value)
+}
+print(show(12))
+print(show(500))
+"##);
+
+        same_as_interpreter("objects-in-a-ring", r##"import json
+
+class Node {
+    name: str
+    next: Node or none = none
+}
+
+let n = Node("a")
+n.next = n
+print("built")
+print(n)
+print(str(n))
+let m = Node("b", Node("c"))
+print(m)
+let p = Node("a")
+p.next = p
+print(n == p)
+let q = Node("a")
+q.next = Node("x")
+print(n == q)
+try {
+    print(json.write(n))
+} except ValueError as e {
+    print("json:", e.message)
+}
+print(json.write(m))
+"##);
         // memory-1 and SECOND-15: a new value waits for its place, or a dict
         // for its later values, and a failure on the way frees it.
         same_as_interpreter("store-whose-place-fails", r##"function at(i: int) -> int raises ValueError {

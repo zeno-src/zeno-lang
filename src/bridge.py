@@ -89,6 +89,9 @@ def back(value):
         return [back(item) for item in inside]
     if tag == "d":
         return {back(key): back(item) for key, item in inside}
+    if tag == "u":
+        # A u64 past 2^63, by its digits (audit TOOLS-14).
+        return int(inside)
     return float(inside)
 
 

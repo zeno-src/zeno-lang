@@ -19,6 +19,7 @@
 //! - A comparison is a bool in Zeno and a whole number in C. Used as a
 //!   number, it is not written.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::convert::{zeno_text, Note};
@@ -419,6 +420,9 @@ pub struct W<'a> {
     pub out: Vec<String>,
     depth: usize,
     scopes: Vec<HashMap<String, Local>>,
+    /// The names of Zeno of the variables declared so far (`local_name`):
+    /// Zeno's lines are not in blocks, so each is declared once.
+    made_names: RefCell<HashSet<String>>,
     ret: CTy,
     /// `main`, when every `return` in it gives 0: it is written without
     /// a value.
@@ -458,6 +462,7 @@ impl<'a> W<'a> {
             out: Vec::new(),
             depth: 0,
             scopes: vec![HashMap::new()],
+            made_names: RefCell::new(HashSet::new()),
             ret: CTy::Void,
             main_void: false,
             helpers: BTreeSet::new(),
@@ -520,6 +525,7 @@ impl<'a> W<'a> {
     }
 
     fn declare(&mut self, name: &str, local: Local) {
+        self.made_names.borrow_mut().insert(local.zeno.clone());
         self.scopes.last_mut().expect("a scope").insert(name.to_string(), local);
     }
 
@@ -1651,6 +1657,18 @@ impl<'a> W<'a> {
             true => format!("if {} {{ {first} }} else {second}", test.code),
             false => format!("if {} {{ {first} }} else {{ {second} }}", test.code),
         };
+        // C makes the two sides one type before the value is stored: an
+        // int below zero beside an unsigned of as many bits becomes a
+        // big unsigned number, which each side stored on its own would
+        // not (audit convert-py-c-4).
+        if let (Fit::Stored(_) | Fit::Returned(_), CTy::Int(a), CTy::Int(b)) = (&fit, &first.ty, &second.ty) {
+            let mixed = |signed: &IntTy, signed_value: &Val, unsigned: &IntTy| {
+                signed.signed && !unsigned.signed && !signed_value.nonneg && unsigned.bits >= signed.bits.max(32)
+            };
+            if mixed(a, &first, b) || mixed(b, &second, a) {
+                return keep(line, "`? :` of a signed and an unsigned number, which C makes one unsigned type");
+            }
+        }
         match fit {
             Fit::Stored(ty) => {
                 let first = self.store(first, &ty, line)?;
@@ -1809,7 +1827,13 @@ impl<'a> W<'a> {
                 None => return keep(line, "a `continue` outside a loop"),
             },
             S::Return(value) => self.return_statement(value.as_ref(), line)?,
-            S::Block(body) => self.statements(body)?,
+            // A block of its own is a scope of its own (audit convert-py-c-3).
+            S::Block(body) => {
+                self.scopes.push(HashMap::new());
+                let done = self.statements(body);
+                self.scopes.pop();
+                done?
+            }
             S::Empty => {}
         }
         Ok(())
@@ -1892,12 +1916,41 @@ impl<'a> W<'a> {
         Ok(())
     }
 
+    /// The name of Zeno for a variable declared here. One declared again
+    /// in an inner block of C, or in a `for` that is written as `while`,
+    /// while one of its name is in sight outside, is another variable: it
+    /// gets a name of its own, so that the outer one keeps its value (audit
+    /// convert-py-c-3). Zeno's lines here are not in blocks of their own.
+    fn local_name(&self, name: &str) -> String {
+        let zeno = self.world.zeno_name(name);
+        let here = self.scopes.last().is_some_and(|scope| scope.contains_key(name));
+        let outside = self.scopes[..self.scopes.len().saturating_sub(1)].iter().any(|scope| scope.contains_key(name));
+        // A name of Zeno a block already ended in C declared is still
+        // declared in Zeno's lines.
+        let declared = self.made_names.borrow().contains(&zeno);
+        if here || (!outside && !declared) {
+            return zeno;
+        }
+        let taken = |made: &str| {
+            self.world.used.contains(made)
+                || self.made_names.borrow().contains(made)
+                || self.scopes.iter().any(|scope| scope.values().any(|local| local.zeno == made))
+        };
+        let mut n = 2;
+        while taken(&format!("{zeno}_{n}")) {
+            n += 1;
+        }
+        let made = format!("{zeno}_{n}");
+        self.made_names.borrow_mut().insert(made.clone());
+        made
+    }
+
     fn declaration(&mut self, var: &Var) -> Kept<()> {
         let line = var.line;
         if var.stat {
             return keep(line, format!("`static {}`, a variable inside a function that keeps its value from one call to the next", var.name));
         }
-        let zeno = self.world.zeno_name(&var.name);
+        let zeno = self.local_name(&var.name);
         let changed = self.assigned.contains(&var.name);
         let word = if var.constant || !changed { "let" } else { "var" };
         match &var.ty {
@@ -1922,6 +1975,9 @@ impl<'a> W<'a> {
             CTy::Struct(name) => {
                 let code = match &var.init {
                     Some(Expr { kind: E::List(items), .. }) => self.construct(name, items, line)?,
+                    // Each side stored as a struct is: a copy of a place
+                    // (audit convert-py-c-5).
+                    Some(Expr { kind: E::Cond(test, yes, no), .. }) => self.choice(test, yes, no, Fit::Stored(var.ty.clone()), line)?.code,
                     Some(value) => {
                         let v = self.expr(value)?;
                         self.store(v, &var.ty, line)?
@@ -2533,6 +2589,16 @@ impl<'a> W<'a> {
             self.line("}");
             return Ok(());
         }
+        // What the first part declares is the loop's own (audit
+        // convert-py-c-3).
+        self.scopes.push(HashMap::new());
+        let done = self.while_loop(init, test, step, body, line);
+        self.scopes.pop();
+        done
+    }
+
+    /// A `for` that is not a count, as `while`.
+    fn while_loop(&mut self, init: Option<&Stmt>, test: Option<&Expr>, step: Option<&Expr>, body: &Stmt, line: usize) -> Kept<()> {
         if let Some(init) = init {
             match &init.kind {
                 S::Decl(vars) => {

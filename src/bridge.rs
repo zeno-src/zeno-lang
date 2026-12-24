@@ -131,7 +131,12 @@ fn write(lang: Lang, value: &Value, depth: usize, out: &mut String, span: Span) 
         // arrives as a float.
         Value::Float(x) => out.push_str(&format!("{x:?}")),
         Value::F32(x) => return write(lang, &Value::Float(f64::from(*x)), depth, out, span),
+        // A u64 past 2^63 goes as its digits, and each bridge makes the
+        // number it is, or an OverflowError where the language's whole
+        // numbers stop at 2^63 (audit TOOLS-14). To Node, one past 2^53
+        // goes as text too, as an int does, and arrives as a BigInt.
         Value::U64(n) if *n > i64::MAX as u64 => out.push_str(&format!("[\"u\",\"{n}\"]")),
+        Value::U64(n) if lang == Lang::Node && *n > (1 << 53) => out.push_str(&format!("[\"i\",\"{n}\"]")),
         Value::U64(n) => out.push_str(&n.to_string()),
         Value::Str(text) => write_text(text, out),
         Value::List(items) => {

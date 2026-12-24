@@ -171,6 +171,7 @@ pub const PIECES: &[(&str, &str)] = &[
     ("ZENO_SMALL_I32", "zeno_small_new_i32"),
     ("ZENO_SMALL_F32", "zeno_small_new_f32"),
     ("ZENO_SMALL_BOOL", "zeno_small_new_bool"),
+    ("ZENO_PATH", "zeno_path_in"),
 ];
 
 /// The pieces of the functions of lists of sized numbers (decision 113)
@@ -2387,6 +2388,20 @@ fn joined(a: &Kind, b: &Kind) -> Option<Kind> {
     }
 }
 
+/// Can a value of this kind lead to an object, so that an object may hold
+/// itself through it? Showing, comparing and writing as JSON look out for
+/// such a ring only where one can be (audit STDLIB-14).
+pub(crate) fn may_hold_objects(kind: &Kind) -> bool {
+    match kind {
+        Kind::Class(_) => true,
+        // A plain enum carries only plain values (decision 77.3).
+        Kind::Enum(_, plain) => !plain,
+        Kind::Optional(inner) | Kind::List(inner) | Kind::Table(inner) => may_hold_objects(inner),
+        Kind::Dict(key, value) => may_hold_objects(key) || may_hold_objects(value),
+        _ => false,
+    }
+}
+
 /// Can a value of this kind be, or contain, a pointer to memory that the
 /// collector looks after? Numbers and bools cannot.
 fn holds_pointer(kind: &Kind) -> bool {
@@ -3906,14 +3921,34 @@ impl Emitter<'_> {
             format!("static {c_name} *zeno_new_{name}({params})"),
             format!("    {c_name} *self = ({c_name} *)zeno_alloc(sizeof({c_name}));\n{fill}    return self;\n"),
         );
-        self.helper(
-            format!("static const char *zeno_show_{name}({c_name} *self)"),
-            format!("    return zeno_join({}, {});\n", shown.len(), shown.join(", ")),
-        );
-        self.helper(
-            format!("static bool zeno_same_{name}({c_name} *a, {c_name} *b)"),
-            format!("    return {};\n", tests.join(" && ")),
-        );
+        // An object met again on the way holds itself: it is shown as
+        // `Name(...)`, and a pair met again is equal (audit STDLIB-14).
+        // Only a class whose fields can lead back to an object needs it.
+        if decl.fields.is_empty() || kinds.iter().all(|kind| !may_hold_objects(kind)) {
+            self.helper(
+                format!("static const char *zeno_show_{name}({c_name} *self)"),
+                format!("    return zeno_join({}, {});\n", shown.len(), shown.join(", ")),
+            );
+            self.helper(
+                format!("static bool zeno_same_{name}({c_name} *a, {c_name} *b)"),
+                format!("    return {};\n", tests.join(" && ")),
+            );
+        } else {
+            self.uses_piece("ZENO_PATH");
+            self.helper(
+                format!("static const char *zeno_show_{name}({c_name} *self)"),
+                format!(
+                    "    if (zeno_path_in(0, self, NULL)) return zeno_join(1, {});\n    const char *shown = zeno_join({}, {});\n    zeno_path_out();\n    return shown;\n",
+                    c_string(&format!("{shown_as}(...)")),
+                    shown.len(),
+                    shown.join(", ")
+                ),
+            );
+            self.helper(
+                format!("static bool zeno_same_{name}({c_name} *a, {c_name} *b)"),
+                format!("    if (zeno_path_in(1, a, b)) return true;\n    bool same = {};\n    zeno_path_out();\n    return same;\n", tests.join(" && ")),
+            );
+        }
         let mut owned_fields = Vec::new();
         // With no collector every object is freed by a line of the
         // program, and has its own copies of the text in its fields.
@@ -9952,7 +9987,13 @@ impl Emitter<'_> {
             Kind::Dict(_, value) => format!("    return zeno_json_put_dict(out, v, {});\n", self.json_slot_writer(value, span)?),
             Kind::Class(class) => {
                 let fields = self.classes[class].fields.clone();
+                let ring = fields.iter().any(|(_, kind, _)| may_hold_objects(kind));
                 let mut body = String::from("    int64_t n = 0;\n");
+                if ring {
+                    // An object met again holds itself (audit STDLIB-14).
+                    self.uses_piece("ZENO_PATH");
+                    body += "    if (zeno_path_in(2, v, NULL)) return zeno_json_ring();\n";
+                }
                 for (index, (field, kind, _)) in fields.iter().enumerate() {
                     let words = format!("{}\"{field}\":", if index == 0 { "{" } else { "," });
                     let writer = self.json_writer(kind, span)?;
@@ -9960,7 +10001,11 @@ impl Emitter<'_> {
                     body += &format!("    n += {writer}(zeno_json_after(out, n), v->z_{field});\n");
                 }
                 let end = if fields.is_empty() { "{}" } else { "}" };
-                body += &format!("    return n + zeno_json_put(zeno_json_after(out, n), {}, {});\n", c_string(end), end.len());
+                body += &format!("    n += zeno_json_put(zeno_json_after(out, n), {}, {});\n", c_string(end), end.len());
+                if ring {
+                    body += "    zeno_path_out();\n";
+                }
+                body += "    return n;\n";
                 body
             }
             _ => return Err(cannot("`json.write` of this", span)),
@@ -12071,13 +12116,80 @@ pub fn free_names(decl: &Function) -> HashSet<String> {
             names_in_expr(default, true, &mut used);
         }
     }
-    for statement in &decl.body {
-        names_in_functions(statement, true, &mut used);
-    }
-    let mut own: HashSet<String> = decl.params.iter().map(|param| param.name.clone()).collect();
-    declared_in(&decl.body, &mut own);
+    let own: HashSet<String> = decl.params.iter().map(|param| param.name.clone()).collect();
+    // Block by block: a name used above its declaration, or outside the
+    // block that declares it, is the outer one (audit ENGINES-2).
+    free_in_block(&decl.body, &own, &mut used);
     used.retain(|name| !own.contains(name) && *name != decl.name);
     used
+}
+
+/// The names the statements use that are not declared before the use, in
+/// this block or one around it (`seen`). A block of `if`, `while` or
+/// `for` has its own names; a `Scoped` block is more of the same block
+/// (decision 59.1). Functions, classes and enums of a block are in sight
+/// in all of it. Any other statement counts as a whole, as before.
+fn free_in_block(statements: &[Stmt], seen: &HashSet<String>, free: &mut HashSet<String>) {
+    fn flat<'a>(statements: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
+        for statement in statements {
+            match &statement.kind {
+                StmtKind::Scoped { body, .. } => flat(body, out),
+                _ => out.push(statement),
+            }
+        }
+    }
+    let mut all = Vec::new();
+    flat(statements, &mut all);
+    let mut seen = seen.clone();
+    for statement in &all {
+        match &statement.kind {
+            StmtKind::Function(decl) => {
+                seen.insert(decl.name.clone());
+            }
+            StmtKind::Class(class) => {
+                seen.insert(class.name.clone());
+            }
+            StmtKind::Enum(decl) => {
+                seen.insert(decl.name.clone());
+            }
+            _ => {}
+        }
+    }
+    let expr = |value: &Expr, seen: &HashSet<String>, free: &mut HashSet<String>| {
+        let mut used = HashSet::new();
+        names_in_expr(value, true, &mut used);
+        let mut own = HashSet::new();
+        declared_in_expr(value, &mut own);
+        free.extend(used.into_iter().filter(|name| !own.contains(name) && !seen.contains(name)));
+    };
+    for statement in all {
+        match &statement.kind {
+            StmtKind::If { condition, then_block, else_block } => {
+                expr(condition, &seen, free);
+                free_in_block(then_block, &seen, free);
+                free_in_block(else_block.as_deref().unwrap_or_default(), &seen, free);
+            }
+            StmtKind::While { condition, body } => {
+                expr(condition, &seen, free);
+                free_in_block(body, &seen, free);
+            }
+            StmtKind::For { variable, second, iterable, body } => {
+                expr(iterable, &seen, free);
+                let mut inner = seen.clone();
+                inner.insert(variable.clone());
+                inner.extend(second.iter().cloned());
+                free_in_block(body, &inner, free);
+            }
+            _ => {
+                let mut used = HashSet::new();
+                names_in_functions(statement, true, &mut used);
+                let mut own = HashSet::new();
+                declared_in(std::slice::from_ref(statement), &mut own);
+                free.extend(used.into_iter().filter(|name| !own.contains(name) && !seen.contains(name)));
+                seen.extend(own);
+            }
+        }
+    }
 }
 
 /// Every name the statements declare, in blocks inside them too.
@@ -19108,6 +19220,139 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // CHECKER-15: copy() of a generic enum that holds text.
+        same_as_interpreter("copy-of-a-generic-enum", r##"enum Maybe[T] {
+    Nothing
+    Just(value: T)
+}
+let xs: list[Maybe[str]] = [Just("a"), Nothing]
+print(xs.copy())
+class Holder {
+    m: Maybe[str]
+}
+let h = Holder(Just("x"))
+print(h.copy())
+"##);
+        // CHECKER-8: a bare case of a generic enum in a list written
+        // where the type is known takes its type from the place.
+        same_as_interpreter("generic-cases-in-lists", r##"enum Maybe[T] {
+    Nothing
+    Just(value: T)
+}
+function both() -> list[Maybe[int]] {
+    return [Just(1), Nothing]
+}
+print(both())
+var xs: list[Maybe[int]] = [Nothing]
+xs = [Nothing, Just(2)]
+print(xs)
+class Box {
+    items: list[Maybe[str]] = [Nothing]
+}
+print(Box())
+let d: dict[str, Maybe[int]] = ["a": Nothing]
+print(d)
+"##);
+        // STDLIB-14: objects that point at each other are shown as
+        // `Node(...)`, equal where the way back meets the same pair, and
+        // a ValueError for json.write.
+        // ENGINES-2: an inner function that declares a name again in a
+        // block of its own reads the outer one above and outside it.
+        same_as_interpreter("inner-name-declared-in-a-block", r##"let v = 1000
+function t() -> int {
+    let v = 4
+    function f() -> int {
+        let a = v
+        for i in range(1) {
+            let v = 7
+            print(v)
+        }
+        return a
+    }
+    return f()
+}
+print(t())
+function show(value: int) -> str {
+    let unit = "V"
+    function text(v: int) -> str {
+        var s = f"{v} {unit}"
+        if v < 100 {
+            let unit = "mV"
+            s = f"{v} {unit}"
+        }
+        var k = 0
+        while k < 1 {
+            let unit = "x"
+            k += 1
+        }
+        return s + " " + unit
+    }
+    return text(value)
+}
+print(show(12))
+print(show(500))
+"##);
+        no_collector_as_interpreter("inner-name-declared-in-a-block", r##"let v = 1000
+function t() -> int {
+    let v = 4
+    function f() -> int {
+        let a = v
+        for i in range(1) {
+            let v = 7
+            print(v)
+        }
+        return a
+    }
+    return f()
+}
+print(t())
+function show(value: int) -> str {
+    let unit = "V"
+    function text(v: int) -> str {
+        var s = f"{v} {unit}"
+        if v < 100 {
+            let unit = "mV"
+            s = f"{v} {unit}"
+        }
+        var k = 0
+        while k < 1 {
+            let unit = "x"
+            k += 1
+        }
+        return s + " " + unit
+    }
+    return text(value)
+}
+print(show(12))
+print(show(500))
+"##);
+        same_as_interpreter("objects-in-a-ring", r##"import json
+
+class Node {
+    name: str
+    next: Node or none = none
+}
+
+let n = Node("a")
+n.next = n
+print("built")
+print(n)
+print(str(n))
+let m = Node("b", Node("c"))
+print(m)
+let p = Node("a")
+p.next = p
+print(n == p)
+let q = Node("a")
+q.next = Node("x")
+print(n == q)
+try {
+    print(json.write(n))
+} except ValueError as e {
+    print("json:", e.message)
+}
+print(json.write(m))
+"##);
         // memory-14: with no collector a task function takes an object
         // out of a list at the top of the file, as docs/tasks.md shows.
         no_collector_as_interpreter("task-takes-from-list", r##"import tasks
@@ -25479,13 +25724,15 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // is read to its end, whatever size the system tells, and the room
         // of a new list is worked out in 64 bits (audit STDLIB-15 and
         // boards-6, decisions 157): 1,301 bytes more; with no collector 1,511,
-        // with the count of `allocate` checked (memory-7).
+        // with the count of `allocate` checked (memory-7). The rows of
+        // lists of sized numbers on pages of their own, which nothing
+        // guards (memory-9): 1,011 bytes more, 528 with no collector.
         let fnv = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
         for (build, grows, length, hash) in [
-            (Build::Ordinary, false, 175_142, 0x6011_b1c9_e278_4cec_u64),
-            (Build::Firmware, false, 172_617, 0x472f_53e0_9d4c_6be1),
-            (Build::NoCollector, false, 160_510, 0x80aa_2cfb_3819_b432),
-            (Build::NoCollector, true, 166_176, 0x2037_fbad_2e7c_c050),
+            (Build::Ordinary, false, 176_153, 0x551a_ef5a_c863_3b13_u64),
+            (Build::Firmware, false, 173_628, 0x3910_3b05_265a_5d4a),
+            (Build::NoCollector, false, 161_038, 0x7860_b11e_4aaa_ed75),
+            (Build::NoCollector, true, 166_704, 0x4f06_8fca_2bf7_cf05),
         ] {
             let runtime = with_board_parts(&with_pieces(&crate::emit_llvm::runtime_for(build, grows), &[]), &[]);
             assert_eq!((runtime.len(), fnv(&runtime)), (length, hash), "{build:?}, growing: {grows}");

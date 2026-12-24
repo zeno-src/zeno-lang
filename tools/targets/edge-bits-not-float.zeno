@@ -1,0 +1,4 @@
+import json
+let d = json.parse("[5, 2.5]")
+print(float.bits(d[1]))
+print(float.bits(d[0]))

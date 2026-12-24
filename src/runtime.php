@@ -79,6 +79,11 @@ final class ZFatal extends Exception { public $text; public $at; function __cons
 final class ZNotJson extends Exception {}
 
 final class Z {
+    // The objects being shown, compared or written as JSON, from the
+    // first one in (audit STDLIB-14).
+    static array $showing = [];
+    static array $comparing = [];
+    static array $writing = [];
     public static $MISSING;
     const LINES_A_FILE = 1000000;
 
@@ -272,12 +277,16 @@ final class Z {
     // writes `int..read` and `float..read` (113): what `int( )` and
     // `float( )` give, or none where they raise ValueError, and none for a
     // base other than 2, 10 or 16.
+    // Each first asks for what `zeno run` asks for (audit
+    // targets-compiled-7).
     static function b_int__read(array $args, int $line) {
+        if (!is_string($args[0])) self::wrongType("int.read", "a str", $args[0], $line);
         $base = count($args) > 1 ? $args[1] : 10;
         if ($base !== 2 && $base !== 10 && $base !== 16) return null;
         return self::readInt($args[0], $base);
     }
     static function b_float__read(array $args, int $line) {
+        if (!is_string($args[0])) self::wrongType("float.read", "a str", $args[0], $line);
         return self::parseFloatText(self::strip($args[0]));
     }
     // `str.from_bytes(bytes)`: the text those bytes are in UTF-8, or none
@@ -299,20 +308,24 @@ final class Z {
     // through `pack`. A u64 keeps its 64 bits in an int. Every NaN gives the
     // one quiet NaN (120.3).
     static function b_f32__bits(array $args, int $line) {
+        if (!($args[0] instanceof ZF32)) self::wrongType("f32.bits", "an f32", $args[0], $line);
         $x = $args[0]->v;
         if (is_nan($x)) return 0x7FC00000;
         return unpack("V", pack("g", $x))[1];
     }
     static function b_f32__from_bits(array $args, int $line) {
+        if (!is_int($args[0])) self::wrongType("f32.from_bits", "a u32", $args[0], $line);
         return new ZF32(unpack("g", pack("V", $args[0] & 0xFFFFFFFF))[1]);
     }
     static function b_float__bits(array $args, int $line) {
+        if (!is_float($args[0])) self::wrongType("float.bits", "a float", $args[0], $line);
         $x = $args[0];
         if (is_nan($x)) return new ZU64(0x7FF8000000000000);
         return new ZU64(unpack("P", pack("e", $x))[1]);
     }
     static function b_float__from_bits(array $args, int $line) {
         $v = $args[0];
+        if (!($v instanceof ZU64) && !is_int($v)) self::wrongType("float.from_bits", "a u64", $v, $line);
         $n = $v instanceof ZU64 ? $v->v : $v;
         return unpack("e", pack("P", $n))[1];
     }
@@ -593,8 +606,15 @@ final class Z {
         if ($v instanceof ZBound) return "<function " . $v->fn->name . ">";
         if ($v instanceof ZClass) return "<class " . $v->name . ">";
         if ($v instanceof ZInstance) {
-            $parts = [];
-            foreach ($v->cls->fields as $i => $name) $parts[] = $name . "=" . self::repr($v->fields[$i]);
+            // An object met again on the way holds itself (audit STDLIB-14).
+            if (in_array($v, self::$showing, true)) return self::shownName($v->cls->name) . "(...)";
+            self::$showing[] = $v;
+            try {
+                $parts = [];
+                foreach ($v->cls->fields as $i => $name) $parts[] = $name . "=" . self::repr($v->fields[$i]);
+            } finally {
+                array_pop(self::$showing);
+            }
             return self::shownName($v->cls->name) . "(" . implode(", ", $parts) . ")";
         }
         if ($v instanceof ZEnum) return "<enum " . $v->name . ">";
@@ -740,8 +760,15 @@ final class Z {
         }
         if ($a instanceof ZInstance && $b instanceof ZInstance) {
             if ($a->cls !== $b->cls) return false;
-            foreach ($a->fields as $i => $item) if (!self::eq($item, $b->fields[$i])) return false;
-            return true;
+            // A pair met again on the way is equal (audit STDLIB-14).
+            foreach (self::$comparing as $pair) if ($pair[0] === $a && $pair[1] === $b) return true;
+            self::$comparing[] = [$a, $b];
+            try {
+                foreach ($a->fields as $i => $item) if (!self::eq($item, $b->fields[$i])) return false;
+                return true;
+            } finally {
+                array_pop(self::$comparing);
+            }
         }
         if ($a instanceof ZCase && $b instanceof ZCase) {
             if ($a->def !== $b->def || $a->index !== $b->index) return false;
@@ -1882,8 +1909,14 @@ final class Z {
             return "{" . implode(",", $parts) . "}";
         }
         if ($v instanceof ZInstance) {
-            $parts = [];
-            foreach ($v->cls->fields as $i => $name) $parts[] = self::jsonText($name) . ":" . self::jsonWrite($v->fields[$i], $line);
+            if (in_array($v, self::$writing, true)) self::raise_("ValueError", "JSON has no way to write an object that holds itself", $line);
+            self::$writing[] = $v;
+            try {
+                $parts = [];
+                foreach ($v->cls->fields as $i => $name) $parts[] = self::jsonText($name) . ":" . self::jsonWrite($v->fields[$i], $line);
+            } finally {
+                array_pop(self::$writing);
+            }
             return "{" . implode(",", $parts) . "}";
         }
         if ($v instanceof ZQuantity) self::raise_("ValueError", "JSON has no units, and this is a quantity in " . $v->unit . '. Write its number, and put the unit in the name: `["' . $v->unit . '": ...]`', $line);
@@ -1898,17 +1931,16 @@ final class Z {
         if ($path === "") return "nothing";
         if (strpos($path, "\0") !== false) return "other";
         clearstatcache();
-        $file = @fopen($path, "rb");
-        if ($file === false) {
-            if (@file_exists($path)) return "other";
+        // Asked of the system, not read: a byte read to see would be taken
+        // from a pipe (audit STDLIB-16).
+        if (@is_dir($path)) return "other";
+        if (@file_exists($path)) return "file";
+        {
             // Nothing by that name. If a name on the way to it is there
             // and is not a folder, the path cannot be followed at all.
             for ($parent = dirname($path); $parent !== dirname($parent) && !@file_exists($parent); $parent = dirname($parent));
             return @is_dir($parent) ? "nothing" : "other";
         }
-        $byte = @fread($file, 1);
-        fclose($file);
-        return $byte === false ? "other" : "file";
     }
     static function paths(string $name, array $args, int $count, int $line): array {
         self::arity($name, $args, $count, $count, $line);
@@ -2126,12 +2158,23 @@ final class Z {
     static function b_time_wall(array $args, int $line) { self::arity("wall", $args, 0, 0, $line); return time(); }
     static function b_time_now(array $args, int $line) { self::arity("now", $args, 0, 0, $line); return new ZQuantity((hrtime(true) - self::$started) / 1e6, "ms"); }
 
+    // The path PHP opens for one of the program's own streams: PHP follows
+    // /dev/stdin to a name under /proc that cannot be opened (audit
+    // STDLIB-16, where the input of a program is read).
+    static function opened(string $path): string {
+        if ($path === "/dev/stdin") return "php://stdin";
+        if ($path === "/dev/stdout") return "php://stdout";
+        if ($path === "/dev/stderr") return "php://stderr";
+        if (preg_match('#^/(?:dev/fd|proc/self/fd)/(\d+)$#', $path, $m) === 1) return "php://fd/" . $m[1];
+        return $path;
+    }
+
     static function b_files_read(array $args, int $line) {
         [$path] = self::paths("read", $args, 1, $line);
         $where = self::at($path);
         if ($where === "nothing") self::fileError("there is no file `" . $path . "`", $line);
         if ($where === "other") self::fileError("cannot read `" . $path . "`", $line);
-        $s = @file_get_contents($path);
+        $s = @file_get_contents(self::opened($path));
         if ($s === false) self::fileError("cannot read `" . $path . "`", $line);
         if (preg_match('//u', $s) !== 1 || strpos($s, "\0") !== false) self::fileError("`" . $path . "` does not hold text", $line);
         return $s;
@@ -2151,7 +2194,7 @@ final class Z {
         $where = self::at($path);
         if ($where === "nothing") self::fileError("there is no file `" . $path . "`", $line);
         if ($where === "other") self::fileError("cannot read `" . $path . "`", $line);
-        $s = @file_get_contents($path);
+        $s = @file_get_contents(self::opened($path));
         if ($s === false) self::fileError("cannot read `" . $path . "`", $line);
         return new ZList($s === "" ? [] : array_values(unpack("C*", $s)));
     }
@@ -2228,10 +2271,10 @@ final class Z {
             $where = self::at($path);
             if ($where === "nothing") self::fileError("there is no file `" . $path . "`", $line);
             if ($where === "other") self::fileError("cannot read `" . $path . "`", $line);
-            try { $file = @fopen($path, "rb"); } catch (ValueError $e) { $file = false; }
+            try { $file = @fopen(self::opened($path), "rb"); } catch (ValueError $e) { $file = false; }
             if ($file === false) self::fileError("cannot read `" . $path . "`", $line);
         } else {
-            try { $file = @fopen($path, $how === 2 ? "ab" : "wb"); } catch (ValueError $e) { $file = false; }
+            try { $file = @fopen(self::opened($path), $how === 2 ? "ab" : "wb"); } catch (ValueError $e) { $file = false; }
             if ($file === false || is_dir($path)) self::fileError("cannot write `" . $path . "`", $line);
         }
         $place = array_search(null, self::$open_files, true);

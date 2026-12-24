@@ -244,6 +244,9 @@ function zeno_back($value)
                 $made[zeno_back($pair[0])] = zeno_back($pair[1]);
             }
             return $made;
+        case 'u':
+            // A u64 past 2^63: PHP's whole numbers stop there (audit TOOLS-14).
+            throw new ZenoTold('OverflowError', $inside . " is a u64 past 2^63, and PHP's whole numbers stop at 9223372036854775807");
         default:
             return ['nan' => NAN, 'inf' => INF, '-inf' => -INF][$inside];
     }

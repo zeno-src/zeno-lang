@@ -94,6 +94,12 @@ static class Z
         }
     }
 
+    // The objects being shown, compared or written as JSON, from the first
+    // one in (audit STDLIB-14).
+    static readonly System.Collections.Generic.List<Instance> SHOWING = new();
+    static readonly System.Collections.Generic.List<(Instance, Instance)> COMPARING = new();
+    static readonly System.Collections.Generic.List<Instance> WRITING = new();
+
     public sealed class Instance
     {
         public readonly ZClass cls;
@@ -347,16 +353,20 @@ static class Z
     // writes `int..read` and `float..read` (113): what `int( )` and
     // `float( )` give, or none where they raise ValueError, and none for a
     // base other than 2, 10 or 16.
+    // Each first asks for what `zeno run` asks for (audit
+    // targets-compiled-7).
     public static object b_int__read(object[] args, int line)
     {
+        if (args[0] is not string text) throw wrongType("int.read", "a str", args[0], line);
         long b = args.Length > 1 ? (args[1] is long given ? given : 0) : 10;
         if (b != 2 && b != 10 && b != 16) return null;
-        return readInt((string)args[0], b);
+        return readInt(text, b);
     }
 
     public static object b_float__read(object[] args, int line)
     {
-        return parseFloat(strip((string)args[0]));
+        if (args[0] is not string given) throw wrongType("float.read", "a str", args[0], line);
+        return parseFloat(strip(given));
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -384,25 +394,27 @@ static class Z
     // Every NaN gives the one quiet NaN (120.3).
     public static object b_f32__bits(object[] args, int line)
     {
-        float x = (float)args[0];
+        if (args[0] is not float x) throw wrongType("f32.bits", "an f32", args[0], line);
         if (float.IsNaN(x)) return 0x7FC00000L;
         return (long)unchecked((uint)System.BitConverter.SingleToInt32Bits(x));
     }
 
     public static object b_f32__from_bits(object[] args, int line)
     {
-        return System.BitConverter.Int32BitsToSingle(unchecked((int)(long)args[0]));
+        if (args[0] is not long n) throw wrongType("f32.from_bits", "a u32", args[0], line);
+        return System.BitConverter.Int32BitsToSingle(unchecked((int)n));
     }
 
     public static object b_float__bits(object[] args, int line)
     {
-        double x = (double)args[0];
+        if (args[0] is not double x) throw wrongType("float.bits", "a float", args[0], line);
         if (double.IsNaN(x)) return 0x7FF8000000000000UL;
         return unchecked((ulong)System.BitConverter.DoubleToInt64Bits(x));
     }
 
     public static object b_float__from_bits(object[] args, int line)
     {
+        if (args[0] is not ulong && args[0] is not long) throw wrongType("float.from_bits", "a u64", args[0], line);
         long n = args[0] is ulong u ? unchecked((long)u) : (long)args[0];
         return System.BitConverter.Int64BitsToDouble(n);
     }
@@ -733,9 +745,19 @@ static class Z
                 return showFloat(q.v) + " " + q.unit;
             case Instance o:
                 {
-                    var parts = new System.Collections.Generic.List<string>();
-                    for (int i = 0; i < o.cls.fields.Length; i++) parts.Add(o.cls.fields[i] + "=" + repr(o.fields[i]));
-                    return shownName(o.cls.name) + "(" + string.Join(", ", parts) + ")";
+                    // An object met again on the way holds itself (audit STDLIB-14).
+                    foreach (var seen in SHOWING) if (ReferenceEquals(seen, o)) return shownName(o.cls.name) + "(...)";
+                    SHOWING.Add(o);
+                    try
+                    {
+                        var parts = new System.Collections.Generic.List<string>();
+                        for (int i = 0; i < o.cls.fields.Length; i++) parts.Add(o.cls.fields[i] + "=" + repr(o.fields[i]));
+                        return shownName(o.cls.name) + "(" + string.Join(", ", parts) + ")";
+                    }
+                    finally
+                    {
+                        SHOWING.RemoveAt(SHOWING.Count - 1);
+                    }
                 }
             case Case c:
                 {
@@ -916,8 +938,18 @@ static class Z
         if (a is Instance ia && b is Instance ib)
         {
             if (ia.cls != ib.cls) return false;
-            for (int i = 0; i < ia.fields.Length; i++) if (!equal(ia.fields[i], ib.fields[i])) return false;
-            return true;
+            // A pair met again on the way is equal (audit STDLIB-14).
+            foreach (var pair in COMPARING) if (ReferenceEquals(pair.Item1, ia) && ReferenceEquals(pair.Item2, ib)) return true;
+            COMPARING.Add((ia, ib));
+            try
+            {
+                for (int i = 0; i < ia.fields.Length; i++) if (!equal(ia.fields[i], ib.fields[i])) return false;
+                return true;
+            }
+            finally
+            {
+                COMPARING.RemoveAt(COMPARING.Count - 1);
+            }
         }
         if (a is Case ca && b is Case cb)
         {
@@ -2386,9 +2418,18 @@ static class Z
                 }
             case Instance o:
                 {
-                    var parts = new System.Collections.Generic.List<string>();
-                    for (int i = 0; i < o.cls.fields.Length; i++) parts.Add(jsonText(o.cls.fields[i]) + ":" + jsonWrite(o.fields[i], line));
-                    return "{" + string.Join(",", parts) + "}";
+                    foreach (var seen in WRITING) if (ReferenceEquals(seen, o)) throw raiseError("ValueError", "JSON has no way to write an object that holds itself", line);
+                    WRITING.Add(o);
+                    try
+                    {
+                        var parts = new System.Collections.Generic.List<string>();
+                        for (int i = 0; i < o.cls.fields.Length; i++) parts.Add(jsonText(o.cls.fields[i]) + ":" + jsonWrite(o.fields[i], line));
+                        return "{" + string.Join(",", parts) + "}";
+                    }
+                    finally
+                    {
+                        WRITING.RemoveAt(WRITING.Count - 1);
+                    }
                 }
             case Quantity q:
                 throw raiseError("ValueError", "JSON has no units, and this is a quantity in " + q.unit + ". Write its number, and put the unit in the name: `[\"" + q.unit + "\": ...]`", line);
@@ -2403,14 +2444,14 @@ static class Z
     {
         // .NET refuses a path with nothing in it before it looks.
         if (path.Length == 0) return "nothing";
+        // Asked of the system, not read: a byte read to see would be taken
+        // from a pipe (audit STDLIB-16).
         try
         {
-            using var f = System.IO.File.OpenRead(path);
-            f.ReadByte();
-            return "file";
+            if (System.IO.Directory.Exists(path)) return "other";
+            if (System.IO.File.Exists(path)) return "file";
+            return throughFile(path) ? "other" : "nothing";
         }
-        catch (System.IO.FileNotFoundException) { return "nothing"; }
-        catch (System.IO.DirectoryNotFoundException) { return throughFile(path) ? "other" : "nothing"; }
         catch (System.Exception) { return "other"; }
     }
 

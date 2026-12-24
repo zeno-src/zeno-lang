@@ -115,6 +115,8 @@ function back(value) {
         return made;
     }
     if (tag === "i") return BigInt(inside);
+    // A u64 past 2^63, by its digits (audit TOOLS-14).
+    if (tag === "u") return BigInt(inside);
     if (inside === "nan") return NaN;
     if (inside === "inf") return Infinity;
     if (inside === "-inf") return -Infinity;

@@ -89,6 +89,12 @@ final class Z {
         }
     }
 
+    // The objects being shown, compared or written as JSON, from the first
+    // one in (audit STDLIB-14).
+    static final java.util.ArrayList<Object> SHOWING = new java.util.ArrayList<>();
+    static final java.util.ArrayList<Object[]> COMPARING = new java.util.ArrayList<>();
+    static final java.util.ArrayList<Object> WRITING = new java.util.ArrayList<>();
+
     static final class Instance {
         final ZClass cls;
         final Object[] fields;
@@ -346,14 +352,18 @@ final class Z {
     // writes `int..read` and `float..read` (113): what `int( )` and
     // `float( )` give, or none where they raise ValueError, and none for a
     // base other than 2, 10 or 16.
+    // Each first asks for what `zeno run` asks for (audit
+    // targets-compiled-7).
     static Object b_int__read(Object[] args, int line) {
+        if (!(args[0] instanceof String text)) throw wrongType("int.read", "a str", args[0], line);
         long base = args.length > 1 ? (args[1] instanceof Long given ? given : 0) : 10;
         if (base != 2 && base != 10 && base != 16) return null;
-        return readInt((String) args[0], base);
+        return readInt(text, base);
     }
 
     static Object b_float__read(Object[] args, int line) {
-        return parseFloat(strip((String) args[0]));
+        if (!(args[0] instanceof String given)) throw wrongType("float.read", "a str", args[0], line);
+        return parseFloat(strip(given));
     }
 
     // `u64.wrap(n)`: the 64 bits of an int read with no sign (42.6).
@@ -382,23 +392,25 @@ final class Z {
     // `float.from_bits(n)` (120): a number as the bits IEEE 754 keeps it in.
     // Every NaN gives the one quiet NaN (120.3).
     static Object b_f32__bits(Object[] args, int line) {
-        float x = (Float) args[0];
+        if (!(args[0] instanceof Float x)) throw wrongType("f32.bits", "an f32", args[0], line);
         if (Float.isNaN(x)) return 0x7FC00000L;
         return Integer.toUnsignedLong(Float.floatToRawIntBits(x));
     }
 
     static Object b_f32__from_bits(Object[] args, int line) {
-        return Float.intBitsToFloat((int) (long) (Long) args[0]);
+        if (!(args[0] instanceof Long n)) throw wrongType("f32.from_bits", "a u32", args[0], line);
+        return Float.intBitsToFloat((int) (long) n);
     }
 
     static Object b_float__bits(Object[] args, int line) {
-        double x = (Double) args[0];
+        if (!(args[0] instanceof Double x)) throw wrongType("float.bits", "a float", args[0], line);
         if (Double.isNaN(x)) return new U64(0x7FF8000000000000L);
         return new U64(Double.doubleToRawLongBits(x));
     }
 
     static Object b_float__from_bits(Object[] args, int line) {
         Object v = args[0];
+        if (!(v instanceof U64) && !(v instanceof Long)) throw wrongType("float.from_bits", "a u64", v, line);
         long n = v instanceof U64 u ? u.v() : (Long) v;
         return Double.longBitsToDouble(n);
     }
@@ -622,12 +634,19 @@ final class Z {
             return showFloat(q.v) + " " + q.unit;
         }
         if (v instanceof Instance o) {
-            StringBuilder b = new StringBuilder(shownName(o.cls.name)).append("(");
-            for (int i = 0; i < o.cls.fields.length; i++) {
-                if (i > 0) b.append(", ");
-                b.append(o.cls.fields[i]).append("=").append(repr(o.fields[i]));
+            // An object met again on the way holds itself (audit STDLIB-14).
+            for (Object seen : SHOWING) if (seen == o) return shownName(o.cls.name) + "(...)";
+            SHOWING.add(o);
+            try {
+                StringBuilder b = new StringBuilder(shownName(o.cls.name)).append("(");
+                for (int i = 0; i < o.cls.fields.length; i++) {
+                    if (i > 0) b.append(", ");
+                    b.append(o.cls.fields[i]).append("=").append(repr(o.fields[i]));
+                }
+                return b.append(")").toString();
+            } finally {
+                SHOWING.remove(SHOWING.size() - 1);
             }
-            return b.append(")").toString();
         }
         if (v instanceof Case c) {
             String name = shownName(c.def.cases[c.index]);
@@ -795,8 +814,15 @@ final class Z {
         }
         if (a instanceof Instance x && b instanceof Instance y) {
             if (x.cls != y.cls) return false;
-            for (int i = 0; i < x.fields.length; i++) if (!equal(x.fields[i], y.fields[i])) return false;
-            return true;
+            // A pair met again on the way is equal (audit STDLIB-14).
+            for (Object[] pair : COMPARING) if (pair[0] == x && pair[1] == y) return true;
+            COMPARING.add(new Object[] {x, y});
+            try {
+                for (int i = 0; i < x.fields.length; i++) if (!equal(x.fields[i], y.fields[i])) return false;
+                return true;
+            } finally {
+                COMPARING.remove(COMPARING.size() - 1);
+            }
         }
         if (a instanceof Case x && b instanceof Case y) {
             if (x.def != y.def || x.index != y.index || x.fields.length != y.fields.length) return false;
@@ -2097,9 +2123,15 @@ final class Z {
             return "{" + String.join(",", parts) + "}";
         }
         if (v instanceof Instance o) {
-            var parts = new java.util.ArrayList<String>();
-            for (int i = 0; i < o.cls.fields.length; i++) parts.add(jsonText(o.cls.fields[i]) + ":" + jsonWrite(o.fields[i], line));
-            return "{" + String.join(",", parts) + "}";
+            for (Object seen : WRITING) if (seen == o) throw raiseError("ValueError", "JSON has no way to write an object that holds itself", line);
+            WRITING.add(o);
+            try {
+                var parts = new java.util.ArrayList<String>();
+                for (int i = 0; i < o.cls.fields.length; i++) parts.add(jsonText(o.cls.fields[i]) + ":" + jsonWrite(o.fields[i], line));
+                return "{" + String.join(",", parts) + "}";
+            } finally {
+                WRITING.remove(WRITING.size() - 1);
+            }
         }
         if (v instanceof Quantity q) {
             throw raiseError("ValueError", "JSON has no units, and this is a quantity in " + q.unit + ". Write its number, and put the unit in the name: `[\"" + q.unit + "\": ...]`", line);
@@ -2113,18 +2145,19 @@ final class Z {
     static String at(String path) {
         // Java takes a path with nothing in it for the folder it runs in.
         if (path.isEmpty()) return "nothing";
-        try (var in = new java.io.FileInputStream(path)) {
-            in.read();
-            return "file";
-        } catch (java.io.FileNotFoundException e) {
-            if (java.nio.file.Files.exists(java.nio.file.Path.of(path))) return "other";
+        // Asked of the system, not read: a byte read to see would be taken
+        // from a pipe (audit STDLIB-16).
+        try {
+            var p = java.nio.file.Path.of(path);
+            if (java.nio.file.Files.isDirectory(p)) return "other";
+            if (java.nio.file.Files.exists(p)) return "file";
             // A path through a file (`notes.txt/x`) is not "nothing":
             // something is in the way, as `zeno run` says.
             for (var up = new java.io.File(path).getParentFile(); up != null; up = up.getParentFile()) {
                 if (up.exists()) return up.isDirectory() ? "nothing" : "other";
             }
             return "nothing";
-        } catch (java.io.IOException e) {
+        } catch (RuntimeException e) {
             return "other";
         }
     }

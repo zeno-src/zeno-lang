@@ -72,6 +72,10 @@ pub fn settled(ty: &Ty) -> Ty {
     }
 }
 
+/// The methods of JavaScript's texts and arrays that a Zeno text or list
+/// has too, with another meaning.
+const SAME_NAMED: &[&str] = &["replace", "split", "slice", "join", "sort", "reverse", "pop", "find", "filter", "map", "reduce", "keys", "values", "insert", "remove", "clear", "count", "lines", "lower", "upper", "strip"];
+
 fn has_unknown(ty: &Ty) -> bool {
     match ty {
         Ty::Unknown => true,
@@ -304,6 +308,13 @@ pub enum Helper {
     Repeat,
     PadStart,
     PadEnd,
+    /// `xs[i] = v`, which adds an item at the end (audit convert-js-java-9).
+    PutAt,
+    /// `text.charAt(i)`, which is "" past either end.
+    CharAt,
+    /// `parseInt(text)`, which reads the digits at the front (audit
+    /// convert-js-java-16).
+    ParseInt,
 }
 
 impl Helper {
@@ -319,6 +330,9 @@ impl Helper {
             Helper::Repeat => "repeat",
             Helper::PadStart => "pad_start",
             Helper::PadEnd => "pad_end",
+            Helper::PutAt => "put_at",
+            Helper::CharAt => "char_at",
+            Helper::ParseInt => "parse_int",
         }
     }
 
@@ -410,6 +424,45 @@ impl Helper {
                 "        pad += fill",
                 "    }",
                 "    return pad.slice(0, width - len(text)) + text",
+                "}",
+            ],
+            Helper::PutAt => &[
+                "# `xs[i] = v` as JavaScript does it: the place just past the end adds an item.",
+                "function put_at[T](items: list[T], at: int, value: T) {",
+                "    if at == len(items) {",
+                "        items.append(value)",
+                "    } else {",
+                "        items[at] = value",
+                "    }",
+                "}",
+            ],
+            Helper::ParseInt => &[
+                "# `parseInt` as JavaScript reads a text: spaces, a sign, then the digits at the",
+                "# front, and the rest left. No digit there is `int`'s ValueError, where",
+                "# JavaScript gives NaN.",
+                "function parse_int(text: str) -> int {",
+                "    let trimmed = text.strip()",
+                "    var end = 0",
+                "    if end < len(trimmed) and (trimmed[end] == \"-\" or trimmed[end] == \"+\") {",
+                "        end += 1",
+                "    }",
+                "    let first = end",
+                "    while end < len(trimmed) and trimmed[end] >= \"0\" and trimmed[end] <= \"9\" {",
+                "        end += 1",
+                "    }",
+                "    if end == first {",
+                "        return int(text)",
+                "    }",
+                "    return int(trimmed.slice(0, end))",
+                "}",
+            ],
+            Helper::CharAt => &[
+                "# `charAt`: the letter at a place, or \"\" past either end.",
+                "function char_at(text: str, at: int) -> str {",
+                "    if at < 0 or at >= len(text) {",
+                "        return \"\"",
+                "    }",
+                "    return text[at]",
                 "}",
             ],
             Helper::PadEnd => &[
@@ -1396,6 +1449,9 @@ impl<'a> W<'a> {
                 Ok(val(format!("{}.{field}", on.at(ATOM)), ty, ATOM))
             }
             (Ty::Error, "message") => Ok(val(format!("{}.message", on.at(ATOM)), Ty::Str, ATOM)),
+            // A text or an array from the kept code comes over as Zeno's
+            // own, which has no `.length` (audit convert-js-java-5).
+            (Ty::Foreign, "length") => keep(line, "`.length` of a value of the JavaScript that is kept, which may come to Zeno as a text or a list"),
             (Ty::Foreign, _) => Ok(val(format!("{}.{name}", on.at(ATOM)), Ty::Foreign, ATOM)),
             (Ty::Unknown, _) => later(line, "a value whose type is not known yet"),
             (other, _) => keep(line, format!("`.{name}` of {}", described(other))),
@@ -1574,7 +1630,10 @@ impl<'a> W<'a> {
                 }
                 let value = self.expr(&args[0])?;
                 match value.ty {
-                    Ty::Str => Ok(val(format!("int({})", value.code), Ty::Int, ATOM)),
+                    Ty::Str => {
+                        let name = self.helper(Helper::ParseInt);
+                        Ok(val(format!("{name}({})", value.code), Ty::Int, ATOM))
+                    }
                     Ty::Unknown => later(line, "a value whose type is not known yet"),
                     other => keep(line, format!("`parseInt` of {}", described(&other))),
                 }
@@ -1617,6 +1676,13 @@ impl<'a> W<'a> {
                 let prefix = format!("{}(", self.world.zeno_name(method));
                 called.code = format!("{}.{method}({}", on.at(ATOM), &called.code[prefix.len()..]);
                 Ok(called)
+            }
+            // Zeno's text or list has a method of this name that does
+            // otherwise than JavaScript's (`replace` changes every match),
+            // so the call stays with the kept code (audit
+            // convert-js-java-5).
+            Ty::Foreign if SAME_NAMED.contains(&method) => {
+                keep(line, format!("`.{method}()` of a value of the JavaScript that is kept: if it comes to Zeno as a text or a list, Zeno's own `{method}` would run"))
             }
             Ty::Foreign => {
                 let values = self.args(args, line)?;
@@ -1823,7 +1889,10 @@ impl<'a> W<'a> {
                 };
                 text(format!("{name}({}, {}, {fill})", on.code, codes[0]))
             }
-            ("charAt", [Ty::Int]) => text(format!("{on_code}[{}]", codes[0])),
+            ("charAt", [Ty::Int]) => {
+                let name = self.helper(Helper::CharAt);
+                text(format!("{name}({}, {})", on.code, codes[0]))
+            }
             ("charCodeAt", [Ty::Int]) => Ok(val(format!("{on_code}[{}].code()", codes[0]), Ty::Int, ATOM)),
             ("toString", []) => Ok(on),
             ("slice", _) | ("substring", _) => {
@@ -2568,6 +2637,24 @@ impl<'a> W<'a> {
                 }
             }
             let _ = index;
+        }
+        // `xs[i] = v` of an array: a place just past the end adds an item,
+        // as in JavaScript (audit convert-js-java-9).
+        if let (E::Index(object, index), "=") = (&target.kind, op) {
+            let on = self.expr(object)?;
+            if let Ty::List(item) = on.ty.clone() {
+                let at = self.expr(index)?;
+                if at.ty == Ty::Int && !(at.literal && !at.nonneg) && *item != Ty::Unknown {
+                    let v = self.expr_to(value, &item)?;
+                    if v.ty == Ty::Foreign {
+                        return keep(line, "a value of the JavaScript that is kept, put in a variable of Zeno");
+                    }
+                    let code = self.store(v, &item, line)?;
+                    let name = self.helper(Helper::PutAt);
+                    self.line(format!("{name}({}, {}, {code})", on.code, at.code));
+                    return Ok(());
+                }
+            }
         }
         let key = self.place_key(target);
         let place = self.place(target, line)?;

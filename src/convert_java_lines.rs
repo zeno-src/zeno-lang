@@ -68,6 +68,9 @@ pub enum Helper {
     SortObjects,
     /// `split` of a text by a separator that is no pattern (154.1).
     Split,
+    /// `Integer.parseInt`, `Long.parseLong`: digits only, held to the type
+    /// (audit convert-js-java-16).
+    ParseInt,
 }
 
 impl Helper {
@@ -83,6 +86,31 @@ impl Helper {
 
     pub fn lines(self) -> Vec<&'static str> {
         match self {
+            Helper::ParseInt => vec![
+                "# Java's `Integer.parseInt` and `Long.parseLong`: a sign and digits only, and",
+                "# within an int (32 bits) or a long (64). Anything else is a ValueError, as",
+                "# Java's NumberFormatException.",
+                "function java_parse_int(text: str, bits: int) -> int {",
+                "    var at = 0",
+                "    if len(text) > 0 and (text[0] == \"-\" or text[0] == \"+\") {",
+                "        at = 1",
+                "    }",
+                "    if at == len(text) {",
+                "        return int(\"not a number: \" + text)",
+                "    }",
+                "    while at < len(text) {",
+                "        if text[at] < \"0\" or text[at] > \"9\" {",
+                "            return int(\"not a number: \" + text)",
+                "        }",
+                "        at += 1",
+                "    }",
+                "    let n = int(text)",
+                "    if bits == 32 and (n < -2147483648 or n > 2147483647) {",
+                "        return int(\"out of range for an int: \" + text)",
+                "    }",
+                "    return n",
+                "}",
+            ],
             Helper::Divide => vec![
                 "# Java's `/` of two whole numbers takes the quotient toward zero, where Zeno's",
                 "# `//` takes it down: -7 / 2 is -3 in Java, and -7 // 2 is -4.",
@@ -1414,7 +1442,9 @@ impl<'a> W<'a> {
                 if v.ty != JTy::Str {
                     return keep(line, format!("`{owner}.{name}` of a value that is not a text"));
                 }
-                Ok(Val::new(format!("int({})", v.code), ATOM, if owner == "Long" { JTy::Long } else { JTy::Int }))
+                self.helper(Helper::ParseInt);
+                let bits = if owner == "Long" { 64 } else { 32 };
+                Ok(Val::new(format!("java_parse_int({}, {bits})", v.code), ATOM, if owner == "Long" { JTy::Long } else { JTy::Int }))
             })(),
             ("Integer" | "Long" | "String" | "Double" | "Boolean" | "Character", "toString" | "valueOf") if owner == "String" || name == "toString" => (|| {
                 let [arg] = args else { return keep(line, format!("`{owner}.{name}` with other than one value")) };

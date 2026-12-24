@@ -170,6 +170,85 @@ fn renamed_in_c(line: &str) -> String {
     out
 }
 
+/// Every function of a file kept whole but `main` marked `static`: only
+/// `main` is called from Zeno, and a function that only the block calls
+/// may take or give a struct, which Zeno itself could not hand C (audit
+/// convert-py-c-10). Texts, characters and comments are passed over.
+fn only_main_shown(source: &str) -> String {
+    let chars: Vec<char> = source.chars().collect();
+    let mut starts = Vec::new();
+    let (mut at, mut depth, mut item) = (0, 0usize, 0usize);
+    let mut line_start = true;
+    while at < chars.len() {
+        let c = chars[at];
+        if line_start && depth == 0 && c == '#' {
+            // A line of the preprocessor, with its continued lines.
+            while at < chars.len() && !(chars[at] == '\n' && chars[at - 1] != '\\') {
+                at += 1;
+            }
+            item = at;
+            continue;
+        }
+        if !c.is_whitespace() {
+            line_start = false;
+        }
+        match c {
+            '\n' => line_start = true,
+            '"' | '\'' => {
+                at += 1;
+                while at < chars.len() && chars[at] != c {
+                    at += if chars[at] == '\\' { 2 } else { 1 };
+                }
+            }
+            '/' if chars.get(at + 1) == Some(&'/') => {
+                while at < chars.len() && chars[at] != '\n' {
+                    at += 1;
+                }
+                continue;
+            }
+            '/' if chars.get(at + 1) == Some(&'*') => {
+                at += 2;
+                while at + 1 < chars.len() && !(chars[at] == '*' && chars[at + 1] == '/') {
+                    at += 1;
+                }
+                at += 1;
+            }
+            '{' => {
+                if depth == 0 {
+                    let head: String = chars[item..at].iter().collect();
+                    let before = head.trim_end();
+                    let name = before.find('(').map(|open| {
+                        before[..open].trim_end().rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("").to_string()
+                    });
+                    let words: Vec<&str> = before.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+                    if before.ends_with(')') && name.as_deref().is_some_and(|name| !name.is_empty() && name != "main") && !words.contains(&"static") {
+                        let first = (item..at).find(|&k| !chars[k].is_whitespace()).unwrap_or(item);
+                        starts.push(first);
+                    }
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    item = at + 1;
+                }
+            }
+            ';' if depth == 0 => item = at + 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    let mut out = String::with_capacity(source.len() + 8 * starts.len());
+    for (k, c) in chars.iter().enumerate() {
+        if starts.contains(&k) {
+            out.push_str("static ");
+        }
+        out.push(*c);
+    }
+    out
+}
+
 fn whole(source: &str, file: &str, why: String) -> Converted {
     let mut lines = vec!["import c".to_string()];
     let arguments = whole_takes_arguments(source);
@@ -180,6 +259,8 @@ fn whole(source: &str, file: &str, why: String) -> Converted {
     lines.push(String::new());
     let block = "c_part";
     lines.push(format!("let {block} = inline c {{"));
+    // With a `main`, it is all that Zeno calls.
+    let source = &if has_main { only_main_shown(source) } else { source.to_string() };
     for line in source.lines() {
         lines.push(if line.trim().is_empty() { String::new() } else { format!("    {line}") });
     }

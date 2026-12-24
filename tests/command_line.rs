@@ -681,3 +681,102 @@ fn a_pipe_is_read_whole_and_a_huge_allocate_stops() {
     let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
     assert!(!done.status.success() && said.contains("the memory pool is full"), "{said}");
 }
+
+/// A C function that reads into a list[u8] with a system call, after a
+/// collection: the rows of a list of sized numbers are on plain pages,
+/// which nothing guards, so `read` can write there (audit memory-9).
+#[test]
+#[cfg(target_os = "linux")]
+fn a_system_call_writes_into_a_list_of_bytes_after_a_collection() {
+    let dir = folder("rows-of-bytes", &[
+        ("main.zeno", "import c\n\nlet lib = c.library(\"fill.c\", [\"int fill(uint8_t *bytes, int count);\"])\n\nlet buffer: list[u8] = [u8(7) for i in range(60000)]\nvar junk = 0\nfor i in range(300000) {\n    let t = [i, i]\n    junk += len(t)\n}\nprint(junk, lib.fill(buffer, 60000), buffer[0], buffer[59999])\n"),
+        ("fill.c", "#include <fcntl.h>\n#include <unistd.h>\n#include <stdint.h>\nint fill(uint8_t *bytes, int count) {\n    int fd = open(\"/dev/zero\", O_RDONLY);\n    int got = (int)read(fd, bytes, (size_t)count);\n    close(fd);\n    return got;\n}\n"),
+    ]);
+    for how in [&["build", "main.zeno"][..], &["build", "--minimal", "main.zeno"][..]] {
+        let (built, said) = zeno(&dir, how);
+        assert!(built, "{said}");
+        let done = Command::new(dir.join("main")).output().expect("the program runs");
+        assert_eq!(String::from_utf8_lossy(&done.stdout), "600000 60000 0 0\n", "{how:?}");
+    }
+}
+
+/// With no collector, the `release` of a resource is a call of the function
+/// whose block owns it: one that empties a list a loop is walking is
+/// refused, as the same change written there is (audit memory-11).
+#[test]
+fn a_release_that_changes_what_a_loop_walks_is_refused() {
+    let dir = folder("release-is-a-call", &[("main.zeno", r##"class Job {
+    name: str
+}
+
+let jobs: list[Job] = [Job(f"job{1}"), Job(f"job{2}")]
+
+owned class Shift is Resource {
+    who: str
+
+    function release(self) {
+        jobs.clear()
+        jobs.append(Job(f"other{9}"))
+        jobs.append(Job(f"other{8}"))
+    }
+}
+
+function work() -> int {
+    let shift = Shift("ann")
+    return 1
+}
+
+for job in jobs {
+    print(job.name, work())
+    print(job.name)
+}
+"##)]);
+    let (ok, said) = zeno(&dir, &["check", "--no-collector", "main.zeno"]);
+    assert!(!ok && said.contains("`work` changes what `jobs` owns (line 11, through `release` on line 18)"), "{said}");
+    let (ok, said) = zeno(&dir, &["check", "main.zeno"]);
+    assert!(ok, "{said}");
+}
+
+/// Is this program on the machine? A test of another language's bridge
+/// runs only where that language is.
+fn here(program: &str, args: &[&str]) -> bool {
+    Command::new(program).args(args).output().is_ok_and(|done| done.status.success())
+}
+
+/// A u64 past 2^63 arrives as the number it is where the language has
+/// one, and an OverflowError where its whole numbers stop at 2^63; one
+/// past 2^53 arrives in Node as a BigInt (audit TOOLS-14).
+#[test]
+fn a_u64_past_2_to_the_63_crosses_to_another_language() {
+    let id = "let id: u64 = 12345678901234567890\n";
+    let cases: [(&str, &[&str], String, &str); 5] = [
+        ("python3", &["-c", "pass"], format!("import python\n{id}print(python.module(\"builtins\").str(id))\n"), "12345678901234567890\n"),
+        (
+            "node",
+            &["-e", "0"],
+            format!("import node\n{id}let mid: u64 = 9007199254740993\nprint(node.global(\"String\")(id), node.global(\"String\")(mid))\n"),
+            "12345678901234567890 9007199254740993\n",
+        ),
+        ("ruby", &["-e", "0"], format!("import ruby\n{id}print(ruby.constant(\"Integer\").sqrt(id))\n"), "3513641828\n"),
+        (
+            "lua",
+            &["-e", "os.exit(0)"],
+            format!("import lua\n{id}try {{\n    print(lua.global(\"tostring\")(id))\n}} except OverflowError {{\n    print(\"OverflowError\")\n}}\n"),
+            "OverflowError\n",
+        ),
+        (
+            "php",
+            &["-r", "exit(0);"],
+            format!("import php\n{id}try {{\n    print(php.callable(\"strval\")(id))\n}} except OverflowError {{\n    print(\"OverflowError\")\n}}\n"),
+            "OverflowError\n",
+        ),
+    ];
+    for (program, probe, source, printed) in cases {
+        if !here(program, probe) {
+            continue;
+        }
+        let dir = folder(&format!("u64-to-{program}"), &[("main.zeno", source.as_str())]);
+        let done = Command::new(ZENO).args(["run", "main.zeno"]).current_dir(&dir).output().expect("zeno runs");
+        assert_eq!(String::from_utf8_lossy(&done.stdout), printed, "{program}: {}", String::from_utf8_lossy(&done.stderr));
+    }
+}

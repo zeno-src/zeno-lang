@@ -166,6 +166,9 @@ namespace Zeno
                     var made = new Dictionary<object, object>();
                     foreach (JsonElement pair in inside.EnumerateArray()) made[Back(pair[0])] = Back(pair[1]);
                     return made;
+                case "u":
+                    // A u64 past 2^63, by its digits (audit TOOLS-14).
+                    return ulong.Parse(inside.GetString(), System.Globalization.CultureInfo.InvariantCulture);
                 default:
                     string word = inside.GetString();
                     return word == "nan" ? double.NaN : word == "inf" ? double.PositiveInfinity : double.NegativeInfinity;
