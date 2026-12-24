@@ -1658,6 +1658,14 @@ print(f\"{x} and {p.x}\")
             .collect()
     }
 
+    /// Asking what can stand at a field's name of a packed class, as it is
+    /// typed, gives an answer and does not stop the server (audit TOOLS-5).
+    #[test]
+    fn completion_in_a_packed_class_answers() {
+        let mut server = Server::default();
+        let _ = complete(&mut server, "m.zeno", "packed class Frame high first {\n    kind: u8\n    len|: u16\n}\n");
+    }
+
     fn names(items: &[(String, usize, String)]) -> Vec<&str> {
         items.iter().map(|(name, ..)| name.as_str()).collect()
     }

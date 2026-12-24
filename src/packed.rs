@@ -657,6 +657,12 @@ pub fn made(layout: &Layout, span: Span, set_bytes: bool, wanted: At) -> Made {
 
 /// The made text, read with each place moved onto the class's line.
 fn read(text: &str, span: Span) -> Vec<Stmt> {
+    // The language server writes a name no file can hold where the cursor
+    // is, and that name cannot be read back: nothing is made for it (audit
+    // TOOLS-5).
+    if text.contains(crate::modules::HERE) {
+        return Vec::new();
+    }
     let mut tokens = crate::lexer::lex(text).unwrap_or_else(|errors| panic!("the made text of a packed class reads: {}\n{text}", errors[0].message));
     for token in &mut tokens {
         token.span = Span { line: span.line, col: PAST_ANY_LINE + token.span.line * 1000 + token.span.col };
