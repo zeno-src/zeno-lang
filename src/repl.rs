@@ -1080,7 +1080,13 @@ print(\"still\")
                 || path.ends_with("loop/main.zeno")
                 || path.ends_with("drive/main.zeno")
                 || path.ends_with("rms/main.zeno")
-                || path.ends_with("image/main.zeno");
+                || path.ends_with("image/main.zeno")
+                // A watchdog counts the computer's time between feeds, and a
+                // slow computer typing the lines in one by one can starve it
+                // (seen on Windows): the program's time is not what is tested.
+                || std::fs::read_dir(path.parent().unwrap()).into_iter().flatten().flatten().any(|entry| {
+                    std::fs::read_to_string(entry.path()).is_ok_and(|text| entry.path().extension().is_some_and(|ext| ext == "zeno") && text.contains("watchdog"))
+                });
             let Some(entries) = entries_of(&source) else { continue };
             if reads {
                 continue;
