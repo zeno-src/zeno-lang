@@ -33169,3 +33169,72 @@ that names the function. A `_Generic` picks the test for the C type the
 call gives, so a signed type costs nothing; `uint64_t` and `unsigned long
 long` named as such are still a `u64` (44.10). `--minimal` keeps no test,
 as it keeps none for the numbers given to C.
+
+## 157. The audit's high faults (0.95.0)
+
+The faults the audit of 0.92.0 found that give a wrong answer or stop a
+program only in some uses. Each is mended where it was, with a test of
+its program, as chapter 156 did for the critical ones.
+
+### 157.1 What a value runs before it is `none`, and where it is widened
+
+A choice whose values are all `none` (the end of an `else if` chain)
+still works out its test and any call in it (memory-8, memory-5,
+CHECKER-16): a choice inside another takes that choice's type, so a
+compiler has a type to give it, and C writes a `none` that has calls
+as a statement first. An f32 put in a list, a dict or a value chosen by
+`if` or `match` where a float is wanted is widened there as it is for a
+variable (SECOND-3, SECOND-4), and a list written out for a
+`list[float]` is told its items. A list written beside `+`, or after
+`+=`, of a list of sized numbers takes the other side's items when its
+numbers fit them (REALISTIC-2): `frame += [0x03]` of a `list[u8]` is
+right, and `ys + [100000]` of a `list[i16]` is still a list of int, as
+[`sized-ints.md`](sized-ints.md) says.
+
+### 157.2 Memory with no collector
+
+A new value that owns something waits, held, while its place is found,
+and a dict written out holds each value until it is made, so a failure
+on the way frees them (memory-1, SECOND-15). In C, a `none` goes into a
+field of an item (memory-4).
+
+### 157.3 The runtime
+
+A built program reads a file to its end, whatever size the system tells
+(STDLIB-15): files of `/proc` say 0 and those of `/sys` 4096. The room
+of a new list is worked out in 64 bits, so on a chip of 32 bits a count
+past 2^32 fills the pool and is not a short list that its length runs
+past (boards-6). Both change the runtime that a program with no piece
+gets, which the test of decision 56.19 now counts. C writes a float too
+big for a double as `INFINITY` (STDLIB-5). In a page, `time.wall` gives
+`none`, so `date.now()` is `none` there and does not stop the page
+(TOOLS-21).
+
+### 157.4 Tools, modules and bridges
+
+`zeno repl` reads its lines through the store `input()` reads, so an
+`input()` in an entry takes the next line (TOOLS-2). The bound of a type
+parameter is renamed with its module, and a copy of a module's enum
+names its cases by their full names (PARSER-1, PARSER-2). The Ruby
+bridge is a module of its own, so a helper that writes `get` or `has`
+at its top leaves it as it is (TOOLS-15). The language server makes
+nothing in a packed class for the name it writes at the cursor
+(TOOLS-5). A `size_t` from C above an int is an OverflowError (156.25).
+
+### 157.5 The compilers and the targets
+
+A function written inside a case or an except block is found by a C
+build (ENGINES-11). In `--minimal`, an index that calls a function is
+worked out before the list's items are named (ENGINES-1). In every
+target a `match` with a test after a pattern copies the variable it
+matches, so a test that changes it leaves the later cases reading it as
+it was (targets-script-1). ENGINES-10 was mended with ENGINES-12 and
+SECOND-13 (156.6): the arguments of an inner function are the written
+ones.
+
+### 157.6 The examples
+
+`examples/net` gives none for a packet whose header would run into the
+frame's padding (boards-1). In `examples/fat` an add that fails gives
+back the clusters it took and leaves the file as it was, and an add
+finds its place by the file's size (boards-2).

@@ -25442,13 +25442,16 @@ print(grid, [none] in grid, [none, none] not in grid, [] in grid, [none] in word
         // the two messages of a full pool and a full text room are those of
         // 0.33.0, which name the flag (94.3): 42 bytes more. Since 0.39.0
         // the old `zeno_list_repeat` and `zeno_bytes_repeat` are gone,
-        // replaced by pieces (100.7): 783 bytes fewer.
+        // replaced by pieces (100.7): 783 bytes fewer. Since 0.95.0 a file
+        // is read to its end, whatever size the system tells, and the room
+        // of a new list is worked out in 64 bits (audit STDLIB-15 and
+        // boards-6, decisions 157): 1,301 bytes more (1,297 with no collector).
         let fnv = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
         for (build, grows, length, hash) in [
-            (Build::Ordinary, false, 173_841, 0x7399_0a4d_879f_82ea_u64),
-            (Build::Firmware, false, 171_316, 0x7249_4371_55f9_aa91),
-            (Build::NoCollector, false, 158_999, 0x769f_4db5_b0ba_0aa4),
-            (Build::NoCollector, true, 164_665, 0x0973_d101_3608_4dc4),
+            (Build::Ordinary, false, 175_142, 0x6011_b1c9_e278_4cec_u64),
+            (Build::Firmware, false, 172_617, 0x472f_53e0_9d4c_6be1),
+            (Build::NoCollector, false, 160_296, 0xca93_1d0b_d2cf_5f44),
+            (Build::NoCollector, true, 165_962, 0x805a_0059_f7a9_ff32),
         ] {
             let runtime = with_board_parts(&with_pieces(&crate::emit_llvm::runtime_for(build, grows), &[]), &[]);
             assert_eq!((runtime.len(), fnv(&runtime)), (length, hash), "{build:?}, growing: {grows}");
