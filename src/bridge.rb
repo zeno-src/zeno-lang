@@ -17,6 +17,13 @@ require "json"
 require "socket"
 require "rbconfig"
 
+# Everything here is in a module of its own: a library the program
+# requires may define `get` or `has` at the top, which would take the
+# place of a method of the same name written at the top here (audit
+# TOOLS-15).
+module ZenoBridge
+module_function
+
 KEPT = {}
 $count = 0
 
@@ -292,8 +299,10 @@ def main
   end
 end
 
+end
+
 begin
-  main
+  ZenoBridge.main
 rescue Interrupt, SystemCallError, IOError
   # Ctrl-C, or Zeno is gone: there is nobody to answer.
 end

@@ -591,3 +591,19 @@ fn bounds_and_copies_of_a_modules_types() {
     assert!(ran, "{said}");
     assert_eq!(said.replace('\r', ""), "1\nPath([1])\nStop\n1\n");
 }
+
+/// A Ruby helper that writes `has` or `get` at its top leaves the bridge's
+/// own as they are (audit TOOLS-15).
+#[test]
+fn a_ruby_helper_keeps_the_bridge_as_it_is() {
+    if !Command::new("ruby").args(["-e", "exit 0"]).output().is_ok_and(|done| done.status.success()) {
+        eprintln!("left out: this machine has no ruby");
+        return;
+    }
+    let helper = "def has(thing, item)\n  thing != item\nend\ndef get(name)\n  1\nend\n";
+    let main = "import ruby\nlet words = ruby.constant(\"Array\").new(2, \"a\")\nprint(\"a\" in words, \"z\" in words)\nruby.require(\"helper\")\nprint(\"a\" in words, \"z\" in words, ruby.constant(\"Math\").PI > 3.0)\n";
+    let dir = folder("ruby-helper", &[("helper.rb", helper), ("main.zeno", main)]);
+    let (ran, said) = zeno(&dir, &["run", "main.zeno"]);
+    assert!(ran, "{said}");
+    assert_eq!(said.replace('\r', ""), "true false\ntrue false true\n");
+}
