@@ -1004,6 +1004,10 @@ fn emit_whole(program: &Program, types: &Types, file: &str, build: Build, option
     Ok(c)
 }
 
+/// The most items a list written out gives one call of the runtime; a
+/// longer one is copied from an array written in place.
+const LONG_CALL: usize = 200;
+
 /// The line that stands where an `inline c` block begins, and the one
 /// where it ends, until the file is whole.
 fn block_mark(number: usize, ends: bool) -> String {
@@ -7456,7 +7460,17 @@ impl Emitter<'_> {
                 }
                 let parts: Vec<&Val> = vals.iter().collect();
                 let made = list_fn(&item, "of");
-                let mut val = Val::from(format!("{made}({})", slots.join(", ")), Kind::List(Box::new(item)), &parts);
+                // Hundreds of items given to one call fill the stack of
+                // values of a small C compiler (tcc: "memory full"); an
+                // array written in place is copied instead, item by item
+                // as C reads an initializer.
+                let code = if made == "zeno_list_of" && vals.len() > LONG_CALL {
+                    self.uses_piece("ZENO_LIST_FROM");
+                    format!("zeno_list_from((zeno_slot[]){{{}}}, {})", slots[1..].join(", "), vals.len())
+                } else {
+                    format!("{made}({})", slots.join(", "))
+                };
+                let mut val = Val::from(code, Kind::List(Box::new(item)), &parts);
                 val.made = true;
                 Ok(val)
             }
