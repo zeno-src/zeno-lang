@@ -3732,7 +3732,7 @@ impl Emitter<'_> {
                 // Text of the whole file stays only if no function the body
                 // calls can give it a new value (audit SECOND-9).
                 let built_in = |name: &str| self.lookup(name).is_none() && !self.functions.contains_key(name);
-                let of_the_file = |name: &str| self.scopes.iter().rposition(|scope| scope.contains_key(name)) == Some(0);
+                let of_the_file = |name: &str| self.lookup(name).is_some_and(|variable| variable.open);
                 self.text_stays = matches!(&iterable.kind, ExprKind::Name(name)
                     if !crate::ast::mentions(body, name) && (!of_the_file(name) || crate::ast::leaves_alone(body, name, &built_in)));
                 let count = self.open_loop(variable, second.as_deref(), iterable, Some(begin));

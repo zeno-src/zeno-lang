@@ -4908,7 +4908,10 @@ impl Emitter<'_> {
                 // calls can give it a new value (audit SECOND-9).
                 let built_in = |name: &str| self.lookup_depth(name).is_none() && !self.functions.contains_key(name);
                 self.text_stays = matches!(&iterable.kind, ExprKind::Name(name)
-                    if !crate::ast::mentions(body, name) && (self.lookup_depth(name) != Some(0) || crate::ast::leaves_alone(body, name, &built_in)));
+                    if !crate::ast::mentions(body, name)
+                        && (self.lookup_depth(name) != Some(0)
+                            || self.scopes[0].get(name).is_some_and(|variable| !variable.mutable)
+                            || crate::ast::leaves_alone(body, name, &built_in)));
                 let walked = self.open_loop(variable, second.as_deref(), iterable);
                 self.in_place = false;
                 self.text_stays = false;
