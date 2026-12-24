@@ -7010,8 +7010,13 @@ static int64_t zeno_ticker_wait(int64_t ticker) {
          * does, which is more than the whole period of a fine ticker:
          * examples/loop took 0.6 ms a pass of 0.1 ms there, and ran past
          * the 20 s of tools/minimal.py. The last millisecond is waited
-         * out by asking the clock. */
+         * out by asking the clock. A board of its own may move its clock
+         * only when it sleeps, so it sleeps all that is left. */
+#ifdef ZENO_BOARD
+        zeno_sleep(left / 1000.0);
+#else
         if (left > 1.0) zeno_sleep((left - 1.0) / 1000.0);
+#endif /* ZENO_BOARD */
     }
 #endif /* ZENO_BOARD_MICROS */
     return zeno_ticker_ticks(ticker);
