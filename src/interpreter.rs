@@ -1458,21 +1458,24 @@ impl Interpreter {
         let scope = Scope::child(&scope_of(&closure.home));
         let names: Vec<&str> = decl.params.iter().map(|p| p.name.as_str()).collect();
         let slots = ops::bind(name, &names, positional, named, span)?;
-        for (param, slot) in decl.params.iter().zip(slots) {
-            let value = match (slot, &param.default) {
-                (Some(value), _) => value,
-                // Defaults are worked out fresh on every call.
-                (None, Some(default)) => self.eval(default, &scope)?,
-                (None, None) => {
-                    return fatal(format!("`{name}` needs a value for `{}`", param.name), span)
-                }
-            };
-            self.declare(&scope, &param.name, value, false, span)?;
-        }
-
-        self.tick(span)?;
+        // The call is counted before its defaults are worked out: a default
+        // that calls the function again is a call inside it, and was not
+        // counted until the stack ran out (audit targets-script-10).
         self.depth += 1;
-        let result = self.run_statements(&decl.body, &scope);
+        let run = || -> Result<(), Control> {
+            for (param, slot) in decl.params.iter().zip(slots) {
+                let value = match (slot, &param.default) {
+                    (Some(value), _) => value,
+                    // Defaults are worked out fresh on every call.
+                    (None, Some(default)) => self.eval(default, &scope)?,
+                    (None, None) => return fatal(format!("`{name}` needs a value for `{}`", param.name), span),
+                };
+                self.declare(&scope, &param.name, value, false, span)?;
+            }
+            self.tick(span)?;
+            self.run_statements(&decl.body, &scope)
+        };
+        let result = run();
         self.depth -= 1;
 
         match result {

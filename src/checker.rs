@@ -13350,8 +13350,24 @@ impl Checker {
         // never by whoever asked for the signature first (audit
         // CHECKER-2): the calls add it (`note_default_calls`).
         self.raised.push(Vec::new());
-        for (param, slot) in decl.params.iter().zip(&params) {
+        for (index, (param, slot)) in decl.params.iter().zip(&params).enumerate() {
             if let Some(default) = &param.default {
+                // `function down(n: int = down())`: the default calls the
+                // function again and leaves `n` out, so each call needs
+                // another first. It never ends, and a build wrote the
+                // call into itself until the compiler's stack ran out
+                // (audit targets-script-10).
+                if named && calls_leaving_out(default, &decl.name, index, &param.name) {
+                    self.error(
+                        format!(
+                            "the default of `{}` calls `{}` again without giving `{}`, so working it out \
+                             would never end. Give it at that call, or take another default",
+                            param.name, decl.name, param.name
+                        ),
+                        default.span,
+                    );
+                    continue;
+                }
                 // A resource made by a default would be made at each call
                 // that leaves it out, where no `let` owns it (59.2).
                 if self.is_resource(&slot.ty.clone().looked_at()) && matches!(default.kind, ExprKind::Call { .. }) {
@@ -27890,6 +27906,16 @@ show(jobs[0])
     /// A class named like an error that comes with Zeno would catch that
     /// error too, so it is refused (audit CHECKER-6).
     #[test]
+    fn a_default_that_calls_its_own_function_without_it_is_refused() {
+        let said = errors("function down(n: int = down()) -> int {\n    return n\n}\nprint(down())\n");
+        assert!(said.iter().any(|e| e.contains("calls `down` again without giving `n`")), "{said:?}");
+        let said = errors("class C {\n    v: int\n    function depth(self, n: int = self.depth()) -> int {\n        return n\n    }\n}\nprint(C(1).depth())\n");
+        assert!(said.iter().any(|e| e.contains("calls `depth` again without giving `n`")), "{said:?}");
+        // Given at that call, it ends.
+        assert!(errors("function down(n: int = 0, m: int = down(1, 2)) -> int {\n    return n\n}\nprint(down())\n").is_empty());
+    }
+
+    #[test]
     fn what_a_default_raises_is_raised_by_the_call_that_leaves_it_out() {
         // Audit CHECKER-2: it was charged to whoever asked for the
         // signature first.
@@ -29048,4 +29074,29 @@ fn numbers_fit(written: &Expr, list: &Ty) -> bool {
         ExprKind::Unary { op: UnaryOp::Neg, operand } => matches!(&operand.kind, ExprKind::Int(n) if i64::try_from(*n).is_ok_and(|n| width.holds(-n))),
         _ => true,
     })
+}
+
+/// Whether `expr` calls the function `name` and gives it no value for
+/// its parameter `param`, at `index`: a default that would need itself.
+fn calls_leaving_out(expr: &Expr, name: &str, index: usize, param: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            // `down()`, or `self.depth()` in a method of that name.
+            let own = match &callee.kind {
+                ExprKind::Name(called) => called == name,
+                ExprKind::Field { object, name: called, .. } => called == name && matches!(&object.kind, ExprKind::Name(me) if me == "self"),
+                _ => false,
+            };
+            let given = args.iter().filter(|arg| arg.name.is_none()).count() > index
+                || args.iter().any(|arg| arg.name.as_deref() == Some(param));
+            (own && !given) || calls_leaving_out(callee, name, index, param) || args.iter().any(|arg| calls_leaving_out(&arg.value, name, index, param))
+        }
+        ExprKind::Binary { left, right, .. } => calls_leaving_out(left, name, index, param) || calls_leaving_out(right, name, index, param),
+        ExprKind::Unary { operand, .. } => calls_leaving_out(operand, name, index, param),
+        ExprKind::Field { object, .. } => calls_leaving_out(object, name, index, param),
+        ExprKind::Choice { test, yes, no } => {
+            calls_leaving_out(test, name, index, param) || calls_leaving_out(yes, name, index, param) || calls_leaving_out(no, name, index, param)
+        }
+        _ => false,
+    }
 }

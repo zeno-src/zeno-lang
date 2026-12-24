@@ -1128,6 +1128,10 @@ impl Compiler {
         self.functions.push(Function::new(Kind::Function, name, Some(decl.clone()), params, shared));
         self.open();
 
+        // The call is counted before its defaults are worked out: a default
+        // that calls the function again is a call inside it (audit
+        // targets-script-10).
+        self.emit(Op::Enter, span);
         // The caller has put a value in the slot of every parameter it
         // gave. First the ones it left out are settled, in order, so that
         // a default can use the parameters before it.
@@ -1148,7 +1152,6 @@ impl Compiler {
             }
             self.parameter(&param.name, slot, span);
         }
-        self.emit(Op::Enter, span);
 
         self.statements(&decl.body);
         // Falling off the end without a `return` gives none.
