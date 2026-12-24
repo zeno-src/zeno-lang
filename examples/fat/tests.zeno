@@ -187,3 +187,22 @@ test "an entry read from the middle of its sector" {
         assert len(fat.files_of(volume)) == 20
     }
 }
+
+test "an add to a file whose chain is broken writes nothing and says so" {
+    let volume = fat.mount(formatted())
+    assert volume is not none
+    if volume is not none {
+        let log = fat.make(volume, "log.csv")
+        assert log is not none
+        if log is not none {
+            assert fat.add(volume, log, [65] * 600)
+            # A power cut left the file's second cluster marked free.
+            assert fat.set_after(volume, log.cluster + 1, 0)
+            assert not fat.add(volume, log, "one more line\n".bytes())
+            assert log.size == 600
+            # A chain that points at itself ends too.
+            assert fat.set_after(volume, log.cluster, log.cluster)
+            assert not fat.add(volume, log, "one more line\n".bytes())
+        }
+    }
+}

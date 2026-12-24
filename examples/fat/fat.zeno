@@ -281,12 +281,23 @@ function add(volume: Volume, file: File, bytes: list[u8]) -> bool {
     # there is not the file's.
     var cluster = file.cluster
     if cluster != 0 and file.size > 0 {
+        var seen = [cluster]
         for step in range((file.size - 1) // cluster_bytes) {
             let next = after(volume, cluster)
-            if next is none or next >= last {
+            # A next that is free, reserved, past the volume or met before
+            # is a broken table: writing there would write into the folder,
+            # or over the file itself.
+            if next is none or next < 2 or next >= last or next >= volume.clusters + 2 or next in seen {
                 return false
             }
             cluster = next
+            seen.append(next)
+        }
+        # The cluster of the last byte is in a chain: marked free, or
+        # pointing back into the file, the table is broken (a power cut).
+        let own = after(volume, cluster)
+        if own is none or own < 2 or own in seen {
+            return false
         }
     }
     if file.size == 0 {

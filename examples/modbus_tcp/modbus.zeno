@@ -60,10 +60,15 @@ function answered(request: list[u8]) -> list[u8] {
     if head is none {
         return []
     }
-    if len(request) < 12 {
-        return refusal(head, int(request[7]), 3)
-    }
+    # A function this server does not have is refused as such, whatever
+    # its length (Modbus code 1), before its length is looked at.
     let function_code = int(request[7])
+    if function_code != 3 and function_code != 6 {
+        return refusal(head, function_code, 1)
+    }
+    if len(request) < 12 {
+        return refusal(head, function_code, 3)
+    }
     let first = int(request[8]) << 8 | int(request[9])
     let second = int(request[10]) << 8 | int(request[11])
     if function_code == 3 {
@@ -82,6 +87,12 @@ function answered(request: list[u8]) -> list[u8] {
         return out
     }
     if function_code == 6 {
+        # A write of one register is 6 bytes after the header's length
+        # field: one with bytes too many is refused, so the answer, the
+        # request itself, never says a length it does not have.
+        if int(head.length) != 6 {
+            return refusal(head, function_code, 3)
+        }
         if first >= len(registers) {
             return refusal(head, function_code, 2)
         }

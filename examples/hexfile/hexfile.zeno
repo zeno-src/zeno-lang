@@ -16,6 +16,9 @@ const LOWER_F: u8 = 0x66
 const DATA: u8 = 0x00
 const END_OF_FILE: u8 = 0x01
 const SEGMENT: u8 = 0x02
+# Where a program for an 8086 starts, as CS and IP: arm-none-eabi-objcopy
+# writes it for every program at address 0 too.
+const START_SEGMENT: u8 = 0x03
 const LINEAR: u8 = 0x04
 const START: u8 = 0x05
 
@@ -131,6 +134,12 @@ function took(memory: Image, record: list[u8]) -> Fault or none {
             }
             let value = int(record[4]) * 256 + int(record[5])
             memory.upper = if kind == SEGMENT { value * 16 } else { value * 65536 }
+        }
+        case START_SEGMENT {
+            if count != 4 {
+                return Fault.BadLength(int(kind))
+            }
+            memory.start = (int(record[4]) * 256 + int(record[5])) * 16 + int(record[6]) * 256 + int(record[7])
         }
         case START {
             if count != 4 {

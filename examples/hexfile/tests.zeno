@@ -62,3 +62,9 @@ test "what is wrong is said" {
         assert hexfile.said(fault) == each[1]
     }
 }
+
+test "a start of type 03, as objcopy writes it, is taken" {
+    let flash = hexfile.image(0, 256)
+    assert hexfile.read(flash, ":0400000300000040B9") is none
+    assert flash.start == 0x40
+}

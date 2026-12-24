@@ -132,6 +132,15 @@ task function receive() {
             again += 1
             reply = ACK
         } else {
+            # What is left of a broken block may still be coming: it is let
+            # come and dropped with the answer, so that none of its bytes is
+            # taken for a block of its own (audit boards-10).
+            var heard = len(come)
+            wait 10 ms
+            while len(come) != heard {
+                heard = len(come)
+                wait 10 ms
+            }
             tries += 1
             again += 1
             if tries >= 10 {
