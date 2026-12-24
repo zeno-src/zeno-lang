@@ -25684,6 +25684,11 @@ try {
                 format!("`zeno build` cannot compile `str` used this way{yet}"),
             ),
             (
+                "A class, an enum case that carries values, or a function with a default, used as a value",
+                "class Point {\n    x: int\n}\nprint([1, 2].map(Point))\n",
+                format!("`zeno build` cannot compile `Point` used this way{yet}"),
+            ),
+            (
                 "A method that comes with Zeno used as a value",
                 "var xs = [1]\nlet f = xs.append\nf(2)\nprint(xs)\n",
                 format!("`zeno build` cannot compile a method that comes with Zeno used as a value, `.append`,{yet}"),
