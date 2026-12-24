@@ -23618,7 +23618,7 @@ Serial ports, registers and tickers get nothing from the bench
 
 ## 79. A value at the top of the file, changed whole
 
-Part I, [`plan-settings.md`](plan-settings.md) ("Part I", and "Ruled,
+Part I, `plan-settings.md` ("Part I", and "Ruled,
 2026-12-09 13:45Z"), from the builder's answers in `answers-part-i.md`.
 Version 0.19.0. Found by writing a program: a settings console for a
 power supply, whose settings are a packed class kept at the top of the
@@ -23738,7 +23738,7 @@ collector.
 
 ## 80. Bytes that outlast a reset
 
-Part J, [`plan-settings.md`](plan-settings.md) ("Part J", and "Ruled,
+Part J, `plan-settings.md` ("Part J", and "Ruled,
 2026-12-09 13:45Z"), from the builder's answers in `answers-part-i.md`.
 Version 0.20.0. Found by the same program as chapter 79: the settings
 console of a power supply could change its settings and could not keep
@@ -23847,7 +23847,7 @@ functions (the C compiler's error still says it).
 
 ## 81. The I2C bus
 
-Part K, [`plan-i2c.md`](plan-i2c.md) ("Ruled, 2026-12-09 19:40Z"),
+Part K, `plan-i2c.md` ("Ruled, 2026-12-09 19:40Z"),
 from the builder's answers in `answers-part-k.md`. Version 0.21.0.
 Found by a thermometer written on the LM3S6965's raw registers: a
 TMP105 is the first part on most boards after the UART, and reaching
@@ -23987,7 +23987,7 @@ a slave.
 
 ## 82. The SPI bus
 
-Part L, [`plan-spi.md`](plan-spi.md) ("Ruled, 2026-12-09 22:20Z"),
+Part L, `plan-spi.md` ("Ruled, 2026-12-09 22:20Z"),
 from the builder's answers in `answers-part-l.md`. Version 0.22.0.
 Found by an SD card reader written on the LM3S6965's raw registers:
 after I2C, SPI is the bus of a board's cards, displays and flash
@@ -24129,7 +24129,7 @@ device answering as a slave.
 
 ## 83. Tables: a list written into the program
 
-Part M, [`plan-tables.md`](plan-tables.md) ("Ruled, 2026-12-10
+Part M, `plan-tables.md` ("Ruled, 2026-12-10
 00:10Z"), from the builder's answers in `answers-part-m.md`. Version
 0.23.0. Found by a driver for the LM3S6965's display: a font written
 out as a `list[u8]` cost about 13 bytes of flash a byte and went
@@ -24327,7 +24327,7 @@ C's `static const` arrays as tables.
 
 ## 84. The logger: bytes in a call, a bus that keeps its way, text as bytes
 
-Part N, [`plan-logger.md`](plan-logger.md) ("Ruled, 2026-12-10
+Part N, `plan-logger.md` ("Ruled, 2026-12-10
 08:30Z"), from the builder's answers in `answers-part-n.md`. Version
 0.24.0. Found by a temperature logger on the LM3S6965: a TMP105 and a
 DS1338 on I2C, an SD card and the display on SSI0, each from its own
@@ -24446,7 +24446,7 @@ is tried again. No driver and no board file changed.
 
 ## 85. Bytes copied into place
 
-Part O, [`plan-fat.md`](plan-fat.md) ("Ruled, 2026-12-10 11:55Z"),
+Part O, `plan-fat.md` ("Ruled, 2026-12-10 11:55Z"),
 from the builder's answers in `answers-part-o.md`. Version 0.25.0.
 Found by a FAT16 driver for the SD card, over an interface `Disk`:
 the one thing in its way, met five times, was bytes that go into a list
@@ -24585,7 +24585,7 @@ memory (a 4 MB image does not fit a test's pool), 0 blocks left.
 
 ## 86. The other end of a serial port
 
-Part P, [`plan-master.md`](plan-master.md) ("Ruled, 2026-12-10 15:20Z"),
+Part P, `plan-master.md` ("Ruled, 2026-12-10 15:20Z"),
 from the builder's answers in `answers-part-p.md`. Version 0.26.0.
 Found by a Modbus RTU master on the lm3s board: a task that asks a
 meter over UART1 and waits for its answer. It ran right the first time
@@ -24744,7 +24744,7 @@ is.
 
 ## 87. A board that keeps the bytes that come, and starts again
 
-Part Q, [`plan-update.md`](plan-update.md) ("Ruled, 2026-12-10 17:50Z"),
+Part Q, `plan-update.md` ("Ruled, 2026-12-10 17:50Z"),
 from the builder's answers in `answers-part-q.md`. Version 0.27.0.
 Found by an update of the program received over a serial port: an
 XMODEM receiver with CRC on UART1 that keeps the image in a 24C256 on
@@ -24905,7 +24905,7 @@ QEMUs.
 
 ## 88. The watchdog
 
-Part R, [`plan-watchdog.md`](plan-watchdog.md) ("Ruled, 2026-12-10 20:10Z"),
+Part R, `plan-watchdog.md` ("Ruled, 2026-12-10 20:10Z"),
 from the builder's answers in `answers-part-r.md`. Version 0.28.0.
 Found by a pump's controller that must not hang: the work runs every
 10 ms and says that it ran, and a guard feeds the watchdog every
@@ -25094,7 +25094,7 @@ whole of `cargo test` passes with a `cc` that adds
 
 ## 89. The panel: the LM3S6965 board counts a pin's edges
 
-Part S, [`plan-panel.md`](plan-panel.md) ("Ruled, 2026-12-11 00:45Z"),
+Part S, `plan-panel.md` ("Ruled, 2026-12-11 00:45Z"),
 from the builder's answers in `answers-part-s.md`. Version 0.29.0. No
 word of the language changes. Found by the front panel of a supply on
 the LM3S6965 evaluation board: three settings on the display (U, I,
@@ -25322,7 +25322,7 @@ say so, and name the file to rename.
 
 ## 91. A knob: the board follows an encoder's two pins
 
-Part T, [`plan-knob.md`](plan-knob.md) ("Ruled, 2026-12-11 04:20Z"),
+Part T, `plan-knob.md` ("Ruled, 2026-12-11 04:20Z"),
 from the builder's answers in `answers-part-t.md`. Version 0.30.0.
 Found by the panel of chapter 89 with a knob in place of its left and
 right buttons: a rotary encoder on two pins, A and B. Turned right, A
@@ -25501,7 +25501,7 @@ lines each); a position kept by the board; the speed of a shaft;
 
 ## 92. A board on a network: frames as packed classes, and what was in the way
 
-Part U, [`plan-frames.md`](plan-frames.md) ("Ruled, 2026-12-11 07:35Z"),
+Part U, `plan-frames.md` ("Ruled, 2026-12-11 07:35Z"),
 from the builder's answers in `answers-part-u.md`. Version 0.31.0.
 Found by a program written on 0.30.0 that answers ARP, ping and UDP on
 the LM3S6965 board's Ethernet, each frame a packed class high first.
@@ -25669,7 +25669,7 @@ old mistake: 0.30.0's compiler makes it too.
 
 ## 93. Bytes that come in a stream: Modbus over TCP on the board
 
-Part V, [`plan-stream.md`](plan-stream.md) ("Ruled, 2026-12-11 12:05Z"),
+Part V, `plan-stream.md` ("Ruled, 2026-12-11 12:05Z"),
 from the builder's answers in `answers-part-v.md`. Version 0.32.0.
 Found by a program written on 0.31.0: Modbus over TCP on port 502, a
 TCP written in Zeno on the board of `examples/net`, called by the
@@ -25784,7 +25784,7 @@ callers, the caller's side.
 
 ## 94. A board that asks for its address and calls a server
 
-Part W, [`plan-calls.md`](plan-calls.md) ("Ruled", 2026-12-11), from the
+Part W, `plan-calls.md` ("Ruled", 2026-12-11), from the
 builder's answers in `answers-part-w.md`. Version 0.33.0. Found by two
 programs written on 0.32.0 on the board of `examples/net`: a DHCP
 client, behind QEMU's own DHCP server, and the caller's side of TCP
@@ -25914,7 +25914,7 @@ most 301 bytes.
 
 ## 95. A beat a board can hold
 
-Part X, [`plan-beat.md`](plan-beat.md) ("Ruled", 2026-12-12), from the
+Part X, `plan-beat.md` ("Ruled", 2026-12-12), from the
 builder's answers in `answers-part-x.md`. Version 0.34.0. Found by a
 converter's control loop written on 0.33.0 that runs 10,000 times a
 second on `boards/lm3s6965evb`, measured by the board's own clock under
@@ -26136,7 +26136,7 @@ either board at shifts 0, 3, 7 and at QEMU's own pace.
 
 ## 96. The board runs from its crystal
 
-Part Y, [`plan-crystal.md`](plan-crystal.md) ("Ruled", 2026-12-12),
+Part Y, `plan-crystal.md` ("Ruled", 2026-12-12),
 from the builder's answers in `answers-part-y.md`. Version 0.35.0.
 Found by the modulator of a three-phase inverter written on 0.34.0 in
 whole numbers: nothing of the language was in the way, and its values
@@ -26272,7 +26272,7 @@ build by its duties only (`targets.KEEPS_A_BEAT`).
 
 ## 97. JSON in every build, read into a class
 
-Part Z, [`plan-json.md`](plan-json.md) ("Ruled", 2026-12-12), from the
+Part Z, `plan-json.md` ("Ruled", 2026-12-12), from the
 builder's answers in `answers-part-z.md`. Version 0.36.0. Found by a
 board that serves its readings as JSON over HTTP, written on 0.35.0:
 TCP, the requests and the answers were there, but a build had no
@@ -26506,7 +26506,7 @@ name of `tools/release-check.sh`, `vm.rs` and `repl.rs`.
 
 ## 98. A table from a file, and an answer of more than one segment
 
-Part AA, [`plan-file.md`](plan-file.md) ("Ruled", 2026-12-12), from the
+Part AA, `plan-file.md` ("Ruled", 2026-12-12), from the
 builder's answers in `answers-part-aa.md`. Version 0.37.0. Found by a
 board that serves its own HTML page, written on 0.36.0: the page had to
 be turned into numbers by a script of its own (`const page:
@@ -26708,7 +26708,7 @@ its own: the checker kept one `extend` it was looking at, and checking
 
 ## 99. What a program reads of its own memory, and the stack's room
 
-Part AB, [`plan-full.md`](plan-full.md) ("Ruled", 2026-12-13, and the
+Part AB, `plan-full.md` ("Ruled", 2026-12-13, and the
 second ruling for the LM3S6965's guard), from the builder's answers in
 `answers-part-ab.md`. Version 0.38.0. Found by AA's page: how full its
 pool was could be read only through QEMU's monitor, from outside, and
@@ -27007,7 +27007,7 @@ compiler's and startup.c is the board's, and runs first.
 
 ## 100. Bytes at the machine's speed
 
-Part AC, [`plan-bytes.md`](plan-bytes.md) ("Ruled", 2026-12-13), from
+Part AC, `plan-bytes.md` ("Ruled", 2026-12-13), from
 the builder's answers in `answers-part-ac.md`. Version 0.39.0. No word
 of the language changes: what each built-in does is what it did, and
 only how C and LLVM IR do it. Found by AA's page: on the LM3S6965 at
@@ -27178,7 +27178,7 @@ bytes shorter.
 
 ## 101. A page sent from its table, and one answer kept at a time
 
-Part AD, [`plan-sent.md`](plan-sent.md) ("Ruled", 2026-12-13), from
+Part AD, `plan-sent.md` ("Ruled", 2026-12-13), from
 the builder's answers in `answers-part-ad.md`. Version 0.40.0. No word
 of the language changes, and nothing in the compiler: the examples'
 TCP (`examples/net/serve.zeno`), `examples/page` and
