@@ -1611,6 +1611,11 @@ impl<'a> Renamer<'a> {
                 }
                 // `class Lines[T] is Source[T]`: the `T` after `is` is the class's.
                 self.scopes.push(class.type_params.iter().map(|param| param.name.clone()).collect());
+                for param in &mut class.type_params {
+                    if let Some(bound) = &mut param.bound {
+                        self.ty(bound, span);
+                    }
+                }
                 for interface in &mut class.is {
                     self.ty(interface, span);
                 }
@@ -1628,6 +1633,11 @@ impl<'a> Renamer<'a> {
                 }
                 // `T` of `enum Maybe[T]` is no name of the file (58.1).
                 self.scopes.push(decl.type_params.iter().map(|param| param.name.clone()).collect());
+                for param in &mut decl.type_params {
+                    if let Some(bound) = &mut param.bound {
+                        self.ty(bound, span);
+                    }
+                }
                 for case in &mut decl.variants {
                     if renamed {
                         case.name = full(&case.name);
@@ -1720,6 +1730,12 @@ impl<'a> Renamer<'a> {
     /// A function's types, then its body with the parameters declared.
     fn function(&mut self, function: &mut Function, span: Span) {
         self.scopes.push(function.type_params.iter().map(|param| param.name.clone()).collect());
+        // `[S is Shape]`: the bound is a type of the file (audit PARSER-1).
+        for param in &mut function.type_params {
+            if let Some(bound) = &mut param.bound {
+                self.ty(bound, span);
+            }
+        }
         for param in &mut function.params {
             if let Some(ty) = &mut param.ty {
                 self.ty(ty, span);

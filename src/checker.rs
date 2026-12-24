@@ -12172,6 +12172,19 @@ impl Checker {
     /// needs written; `holding` is the classes whose copy is being
     /// written, outermost first, with the field each is in. Else why it
     /// cannot be.
+    /// What makes a case in a copy: `Maybe.Some` by its enum, or, for a
+    /// case of a module, whose own name is full (`lib.Path`), that name
+    /// itself, given in the text by a made name: `lib.Step.lib.Path` would
+    /// read as nothing (audit PARSER-2).
+    fn case_maker(&mut self, maker: &str, case: &str) -> String {
+        if !case.contains('.') {
+            return format!("{maker}.{case}");
+        }
+        let made = format!("zeno__k{}", self.types.copy_names.len());
+        self.types.copy_names.insert(made.clone(), case.to_string());
+        made
+    }
+
     fn copy_of(&mut self, ty: &Ty, file: usize, holding: &mut Vec<(Rc<ClassInfo>, String)>) -> Result<Copied, String> {
         let ty = without_owner(&ty.clone().looked_at());
         Ok(match &ty {
@@ -12201,7 +12214,8 @@ impl Checker {
                 let mut arms = String::new();
                 for (case, fields) in cases {
                     if fields.is_empty() {
-                        arms.push_str(&format!("        case {case} {{\n            return {maker}.{case}\n        }}\n"));
+                        let made = self.case_maker(&maker, &case);
+                        arms.push_str(&format!("        case {case} {{\n            return {made}\n        }}\n"));
                         continue;
                     }
                     let mut given = Vec::new();
@@ -12223,8 +12237,9 @@ impl Checker {
                     }
                     let names: Vec<String> = (0..fields.len()).map(|k| format!("v{k}")).collect();
                     arms.push_str(&format!(
-                        "        case {case}({}) {{\n            return {maker}.{case}({})\n        }}\n",
+                        "        case {case}({}) {{\n            return {}({})\n        }}\n",
                         names.join(", "),
+                        self.case_maker(&maker, &case),
                         given.join(", ")
                     ));
                 }

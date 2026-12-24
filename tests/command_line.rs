@@ -579,3 +579,15 @@ fn input_in_the_repl_takes_the_next_line() {
     assert!(done.status.success(), "{said}");
     assert_eq!(said, "Name: \"Ada\"\n3\n");
 }
+
+/// A bound like `[S is Shape]` and a `copy()` of an enum with fields work
+/// when they come from a module (audit PARSER-1, PARSER-2).
+#[test]
+fn bounds_and_copies_of_a_modules_types() {
+    let lib = "interface Shape {\n    function area(self) -> int\n}\nclass Dot is Shape {\n    function area(self) -> int { return 1 }\n}\nfunction total[S is Shape](shapes: list[S]) -> int { return shapes[0].area() }\nenum Step {\n    Path(points: list[int])\n    Stop\n}\nclass Box[T is Shape] {\n    item: T\n}\n";
+    let main = "import lib\nprint(lib.total([lib.Dot()]))\nlet p: lib.Step = lib.Step.Path([1])\nprint(p.copy())\nlet s: lib.Step = lib.Step.Stop\nprint(s.copy())\nlet b = lib.Box(lib.Dot())\nprint(b.item.area())\n";
+    let dir = folder("module-types", &[("lib.zeno", lib), ("main.zeno", main)]);
+    let (ran, said) = zeno(&dir, &["run", "main.zeno"]);
+    assert!(ran, "{said}");
+    assert_eq!(said.replace('\r', ""), "1\nPath([1])\nStop\n1\n");
+}
