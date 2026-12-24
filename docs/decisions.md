@@ -33298,3 +33298,94 @@ method that a Zeno text or list has too, called on a value of kept
 JavaScript, stays JavaScript, since such a value may come over as
 Zeno's own text, whose `replace` changes every match (convert-js-java-5).
 The rest are in the commit cd7dc4f.
+
+## 158. The audit's medium and low faults (0.96.0)
+
+The faults of the audit of 0.92.0 that are medium or low, and four the
+proved core found. Most are mended where they were, with a test of
+their program; what is kept as it was says why.
+
+### 158.1 Numbers that every engine gives alike
+
+`float %` is worked out by `fmod` when the divisor is infinite or the
+quotient is 2^49 or more, and by the old sum below that (ENGINES-9).
+**Why not `fmod` always.** Below 2^49 the old sum gives the answer every
+engine has given since 0.3, with the sign of the divisor, and the tests
+hold it there; above it the sum loses the low bits of the quotient,
+which `fmod` keeps. An f32 shown is the shortest text that reads back
+to it, and of two such, the nearer, then the even one (STDLIB-10), as
+C's printf and Rust do. **Why the even one.** It is the rule the other
+engines follow, so a program prints the same in all of them.
+
+### 158.2 Java needs JDK 16
+
+The Java page said JDK 11; the runtime uses records and `instanceof`
+patterns, which came in JDK 16 (targets-compiled-4). The page now says
+16, since that is what runs it.
+
+### 158.3 What a build refuses rather than writes wrong
+
+Python takes 20 loops, `try`s and `with`s inside one another in one
+function and 100 steps of indentation; a program past either is
+refused at build, with the line (targets-script-8). Cases with a test
+after their pattern stand in a row, each saying it was taken, so a
+`match` of any length is not nested. **Why refuse and not split the
+function.** A part moved into a function of its own would need the
+variables around it, which Python's scopes give only with `nonlocal`;
+the refusal is honest, and the fix is one the writer can make.
+
+### 158.4 Output that is lost is a failure
+
+A program whose output could not all be written, to a full disk or a
+closed pipe, ends with 1 and a line, or 141 for the pipe, as a shell
+reports a program a closed pipe ended (TOOLS-27, TOOLS-16). **Why.** A
+script or a CI step took the run as good, and a `zeno test` that
+failed passed.
+
+### 158.5 Where a message is shown
+
+A message is shown at the field or parameter whose type is wrong
+(docs-2), and one about a call the compiler made, such as an operator
+of a class, where it was written (CHECKER-12, memory-13, PARSER-11).
+`Span::written` turns a made column back for a message; `Span::shown`
+keeps it, since the checker and the compilers tell made code by it.
+The words of other languages (`i++`, `=` in a test, `//`, `{"a": 1}`,
+`extends`, `string`, `sqrt`) get the Zeno way in the same message
+(docs-messages).
+
+### 158.6 The checker's scopes
+
+An inner block may declare a name that a test narrowed outside it: the
+view the test put there gives way to the declaration (CORE-2). The
+`else` of an `if` is checked with what was known before its first
+branch changed it, and what either branch forgot is forgotten after
+the `if` (CORE-3).
+
+### 158.7 A computer's sleep
+
+A ticker's wait sleeps all but its last millisecond and asks the clock
+for the rest, on a computer. **Why.** macOS ends a sleep about 0.6 ms
+late, more than the whole period of a 100 µs ticker, and
+`examples/loop` ran past the 20 s of the check. A board of its own
+sleeps all that is left, since its clock may move only in sleep.
+
+### 158.8 Left as they are
+
+- **CHECKER-1** needs the checker to hand the compilers a second look
+  at a call, which they do not take yet. **PARSER-4**, the columns of
+  the parts of an f-string, needs room below the made columns that a
+  change of them would take from every engine.
+- **STDLIB-9**, a JSON name written twice, the second time as null,
+  keeps the first value: each of the fourteen readers drops a null
+  member before names are compared, and the change goes in all of them
+  at once.
+- **boards-7**: lent bytes are kept as a pointer to a slot, which
+  clang's sanitizer calls misaligned. No answer is wrong; the type of
+  the field changes with the next change to lists.
+- **targets-script-9**: a fault of `and` on a JSON value says "a
+  condition must be true or false" in the targets, where `zeno run`
+  names `and`; the targets would need the operator's name at each test.
+- The released Linux `zeno` carries musl's maths, so its last digit of
+  `sin` or `log10` can differ from a program it builds (regress-1,
+  6.28 and 12.3); a C build may work out a call on a written number
+  while it compiles (STDLIB-3).
