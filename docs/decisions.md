@@ -33238,3 +33238,49 @@ ones.
 frame's padding (boards-1). In `examples/fat` an add that fails gives
 back the clusters it took and leaves the file as it was, and an add
 finds its place by the file's size (boards-2).
+
+### 157.7 The last of the high faults
+
+Every target runtime begins `int.read`, `float.read` and the bits
+functions with the type test `zeno run` has, with its message, since a
+JSON number given to them crashed C++ and was a silent `none` in Go and
+Rust (targets-compiled-7). Each asks the system what is at a path and
+reads nothing to see, as the interpreter does since STDLIB-16: a byte
+read to look is taken from a pipe. Lua has no way to ask, so it opens
+the path with `/` after it, which only a folder takes. PHP follows
+`/dev/stdin` to a name under `/proc` it cannot open, so `/dev/stdin`,
+`/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open as PHP's own streams.
+
+The rows of a list of bytes or sized numbers come from plain pages,
+which a collection never makes read-only, since a system call that
+writes there cannot be caught by the fault handler and fails with
+EFAULT (memory-9). The checker notes the release at the end of a
+resource's block, and the calls in the defaults a call leaves out, as
+calls of the function that holds them, so with no collector what they
+change is judged as a written call is (memory-11, memory-12). The
+defaults of a class's fields are not noted: the fields take a copy, and
+no program was found that goes wrong.
+
+`print`, `str`, `==` and `json.write` keep the objects on their way: an
+object met again is shown as `Name(...)`, a pair met again is equal, and
+`json.write` raises a ValueError, since JSON has no way to write a ring
+(STDLIB-14). Equal on the way back is what the comparison found so far;
+a ring is equal to another of the same shape.
+
+A class may not take the name of an error of Zeno: an `except` of that
+name would catch both kinds (CHECKER-6). A bridge reads a u64 past 2^63
+by the tag `u`, and Node takes every whole number past 2^53 as a BigInt
+(TOOLS-14); Lua and PHP raise an OverflowError, since their ints stop at
+2^63 - 1.
+
+The free names of an inner function are worked out block by block: a
+name used above its declaration, or outside the block of `if`, `while`
+or `for` that declares it, is the outer one (ENGINES-2). Other
+statements count as a whole, as before, so the change can only find
+more names to capture.
+
+The converters keep what they cannot make the same: a `.length` or a
+method that a Zeno text or list has too, called on a value of kept
+JavaScript, stays JavaScript, since such a value may come over as
+Zeno's own text, whose `replace` changes every match (convert-js-java-5).
+The rest are in the commit cd7dc4f.
