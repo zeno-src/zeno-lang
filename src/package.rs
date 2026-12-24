@@ -29,6 +29,7 @@
 //! See docs/using-packages.md for a walk through both, and
 //! docs/registry.md for the registry.
 
+use crate::value::quoted;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -295,8 +296,15 @@ pub struct Pinned {
 ///
 /// The second is for `needs crc at "v2.0.1"`: the address is something
 /// the registry said, so it stands with what was found.
+#[cfg(test)]
 pub fn parse_lock(source: &str) -> Vec<Pinned> {
-    let Ok(tokens) = lexer::lex_words(source, 0) else { return Vec::new() };
+    read_lock(source).unwrap_or_default()
+}
+
+/// The packages a zeno.lock pins, or `None` when its text cannot be read
+/// at all, which `zeno fetch` says rather than moving every package on.
+pub fn read_lock(source: &str) -> Option<Vec<Pinned>> {
+    let tokens = lexer::lex_words(source, 0).ok()?;
     let text = |token: &Token| match &token.kind {
         TokenKind::Str { value, .. } => Some(value.clone()),
         _ => None,
@@ -318,7 +326,7 @@ pub fn parse_lock(source: &str) -> Vec<Pinned> {
             pinned.push(Pinned { name: name.clone(), url, at, commit, registry });
         }
     }
-    pinned
+    Some(pinned)
 }
 
 /// A `zeno.lock`, as text.
@@ -331,8 +339,11 @@ pub fn write_lock(pinned: &[Pinned]) -> String {
     for package in pinned {
         let Pinned { name, url, at, commit, .. } = package;
         text += &match package.registry {
-            false => format!("{name} from \"{url}\" at \"{at}\" commit \"{commit}\"\n"),
-            true => format!("{name} at \"{at}\" from \"{url}\" commit \"{commit}\"\n"),
+            // Quoted as Zeno quotes a text: a `\\` in a folder's path once
+            // made the whole file unreadable, and every package moved on
+            // (audit TOOLS-25).
+            false => format!("{name} from {} at {} commit {}\n", quoted(url), quoted(at), quoted(commit)),
+            true => format!("{name} at {} from {} commit {}\n", quoted(at), quoted(url), quoted(commit)),
         };
     }
     text
@@ -487,7 +498,12 @@ pub fn fetch_with(root: &Path, update: bool, cache: Option<&Path>) -> Result<Vec
     })?;
     let lock = match update {
         true => Vec::new(),
-        false => fs::read_to_string(root.join(LOCK)).map(|text| parse_lock(&text)).unwrap_or_default(),
+        false => match fs::read_to_string(root.join(LOCK)) {
+            Ok(text) => read_lock(&text).ok_or_else(|| {
+                format!("`{LOCK}` cannot be read: a text in it is not written as Zeno writes one. `zeno fetch --update` writes it afresh")
+            })?,
+            Err(_) => Vec::new(),
+        },
     };
     // Where a name with no address is looked up: the registry the
     // program names, or Zeno's own. It is asked at most once, and only
@@ -822,6 +838,10 @@ pub(crate) mod tests {
         ));
         assert_eq!(parse_lock(&text), pinned);
         assert_eq!(parse_lock("nonsense here\n"), []);
+        // A folder's path with `\` in it reads back as it was (audit TOOLS-25).
+        let odd = vec![Pinned { name: "units".into(), url: "C:\\dev\\units".into(), at: "main".into(), commit: "5a5a5a5".into(), registry: false }];
+        assert_eq!(parse_lock(&write_lock(&odd)), odd);
+        assert!(read_lock("units from \"C:\\q\" at \"main\" commit \"1\"\n").is_none());
         assert_eq!(parse_lock("wave at \"v2.0.1\" at \"x\" commit \"5a5a5a5\"\nwave from \"x\" at \"v2.0.1\" pinned \"5a5a5a5\"\n"), []);
     }
 

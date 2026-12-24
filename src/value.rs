@@ -883,10 +883,24 @@ pub fn print_line(text: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::io::Write;
-        if writeln!(std::io::stdout(), "{text}").is_err() {
-            std::process::exit(0);
+        if let Err(error) = writeln!(std::io::stdout(), "{text}") {
+            output_lost(error);
         }
     }
+}
+
+/// What was printed could not be written. A reader that went away, as
+/// `| head` does, ends the program as the system ends one (status 141);
+/// any other loss, a full disk, ends it with a message and status 1. It
+/// ended with 0 before, and a script took the lost run as good (audit
+/// TOOLS-27).
+#[cfg(not(target_arch = "wasm32"))]
+fn output_lost(error: std::io::Error) -> ! {
+    if error.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(141);
+    }
+    eprintln!("error: what the program printed could not be written: {error}");
+    std::process::exit(1);
 }
 
 /// Print text and stay on the line, for the question `input` asks. The
@@ -899,8 +913,8 @@ pub fn print_text(text: &str) {
     {
         use std::io::Write;
         let mut out = std::io::stdout();
-        if write!(out, "{text}").and_then(|_| out.flush()).is_err() {
-            std::process::exit(0);
+        if let Err(error) = write!(out, "{text}").and_then(|_| out.flush()) {
+            output_lost(error);
         }
     }
 }
@@ -915,8 +929,8 @@ pub fn print_bytes(bytes: &[u8]) {
     {
         use std::io::Write;
         let mut out = std::io::stdout();
-        if out.write_all(bytes).and_then(|_| out.flush()).is_err() {
-            std::process::exit(0);
+        if let Err(error) = out.write_all(bytes).and_then(|_| out.flush()) {
+            output_lost(error);
         }
     }
 }
