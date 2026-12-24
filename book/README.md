@@ -1,7 +1,7 @@
 # The Zeno Book
 
-The whole of Zeno 0.33, from a first line to the inside of the
-compiler: 43 chapters in five parts, and seven appendices.
+The whole of Zeno, from a first line to the inside of the compiler:
+45 chapters in five parts, and seven appendices.
 
 - `chapters/` holds the source, one LaTeX file for each chapter or
   appendix. `zeno-book.tex` puts them together, and `zeno-book.sty`

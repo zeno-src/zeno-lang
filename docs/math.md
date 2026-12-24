@@ -312,7 +312,6 @@ prints `inf`.
 - `more_of_math_is_checked` (checker.rs) has each message.
 - `an_angle_converts_when_asked_and_never_by_itself` (units.rs).
 
-There are 377 tests in all.
 
 ## What it does not do
 

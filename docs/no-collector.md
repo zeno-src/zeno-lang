@@ -358,7 +358,7 @@ room to the same height, and the tests require it.
 ## How it is tested
 
 Every test program for this build (`no_collector_as_interpreter` in
-`emit_c.rs`) is checked four ways:
+`emit_c.rs`) is checked five ways:
 
 1. It prints exactly what `zeno run` prints.
 2. Its memory report ends with **0 blocks left at the end**. With no

@@ -42,6 +42,16 @@ if [ "$installs" != "$version" ]; then
     exit 1
 fi
 
+# The pages a new reader copies download names from name this version
+# (audit docs-9).
+for page in README.md docs/install.md book/chapters/01-getting-zeno.tex; do
+    old=$(grep -oE 'zeno[-_](lang-bin-)?[0-9]+\.[0-9]+\.[0-9]+' "$page" | grep -v "$version" | head -1 || true)
+    if [ -n "$old" ]; then
+        echo "$page names \`$old\`, and Cargo.toml says $version"
+        exit 1
+    fi
+done
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
