@@ -593,6 +593,10 @@ pub struct W<'a> {
     temps: usize,
     /// The names given a new value in the function being written.
     pub assigned: HashSet<String>,
+    /// The arrays of the function being written that no other name can
+    /// hold: made with `[...]` at the top of its body and used only through
+    /// `.` or `[ ]` (`changes_any_length`).
+    pub fresh: HashSet<String>,
     /// The name an object in braces is to be called by, for its class.
     hint: Option<String>,
     /// What the piece waits for, where writing it on teaches more: an
@@ -620,6 +624,7 @@ impl<'a> W<'a> {
             quote: '"',
             temps: 0,
             assigned: HashSet::new(),
+            fresh: HashSet::new(),
             hint: None,
             pending: None,
         }
@@ -3283,8 +3288,12 @@ impl<'a> W<'a> {
             }
             E::Member(object, field) if field == "length" => match &object.kind {
                 E::Name(name) => {
+                    // Another name may hold the same array (`const b = a`,
+                    // or two parameters given one array), so the length is
+                    // fixed only where the loop changes the length of no
+                    // array at all (audit convert-js-java-14).
                     !assigned.contains(name)
-                        && !changes_list(body, name)
+                        && !changes_any_length(body, &self.fresh, name)
                         && match self.find(name) {
                             Place::Local(_) => !passes(body, name) || !aliased,
                             Place::Global(global) => self.world.globals.get(&global).is_some_and(|info| !info.changed) && !self.world.list_changed.contains(name) && !aliased,
@@ -3394,6 +3403,7 @@ impl<'a> W<'a> {
         self.func = key.to_string();
         self.class = method_of.map(|class| class.to_string());
         self.assigned = HashSet::new();
+        self.fresh = fresh_arrays(body);
         for stmt in body {
             assigned_stmt(stmt, &mut self.assigned);
         }
@@ -3767,6 +3777,65 @@ fn calls_functions(body: &[Stmt], world: &World) -> bool {
 
 /// Whether the statements change the array of this name: `push`, `pop`
 /// and the rest.
+/// Whether the statements change the length of `name`, or of an array
+/// that may be the same one: any but the `fresh` ones.
+fn changes_any_length(body: &[Stmt], fresh: &HashSet<String>, name: &str) -> bool {
+    let mut found = false;
+    let may_be_it = |object: &Expr| match &object.kind {
+        E::Name(other) => other == name || !fresh.contains(other),
+        _ => true,
+    };
+    each_expr(body, &mut |e| {
+        if let E::Call(callee, _) = &e.kind {
+            if let E::Member(object, method) = &callee.kind {
+                if matches!(method.as_str(), "push" | "pop" | "shift" | "unshift" | "splice") && may_be_it(object) {
+                    found = true;
+                }
+            }
+        }
+        if let E::Assign(_, target, _) = &e.kind {
+            if matches!(&target.kind, E::Member(object, field) if field == "length" && may_be_it(object)) {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+/// The arrays made with `[...]` at the top of a function's body that are
+/// used only through `.` or `[ ]`, so that no other name holds them.
+fn fresh_arrays(body: &[Stmt]) -> HashSet<String> {
+    let mut made = HashSet::new();
+    for stmt in body {
+        if let S::Var(_, decls) = &stmt.kind {
+            for decl in decls {
+                if let (Pattern::Name(name), Some(Expr { kind: E::Array(_), .. })) = (&decl.target, &decl.init) {
+                    made.insert(name.clone());
+                }
+            }
+        }
+    }
+    let mut uses: HashMap<String, (usize, usize)> = HashMap::new();
+    each_expr(body, &mut |e| match &e.kind {
+        E::Name(name) => uses.entry(name.clone()).or_default().0 += 1,
+        E::Member(object, _) | E::Index(object, _) => {
+            if let E::Name(name) = &object.kind {
+                uses.entry(name.clone()).or_default().1 += 1;
+            }
+        }
+        _ => {}
+    });
+    // `return out` at the end of the body gives the array away only
+    // once the loops are over.
+    for stmt in body {
+        if let S::Return(Some(Expr { kind: E::Name(name), .. })) = &stmt.kind {
+            uses.entry(name.clone()).or_default().1 += 1;
+        }
+    }
+    made.retain(|name| uses.get(name).is_none_or(|(all, through)| all == through));
+    made
+}
+
 pub fn changes_list(body: &[Stmt], name: &str) -> bool {
     let mut found = false;
     each_expr(body, &mut |e| {

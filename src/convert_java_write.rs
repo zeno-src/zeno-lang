@@ -769,6 +769,14 @@ fn assemble(units: &[Unit], written: &[Option<Written>], world: &World, lexed: &
         let mut done_lines: HashSet<usize> = HashSet::new();
         let mut any = false;
         let mut names_main = false;
+        // Where each line starts in the file, in characters, as a token's
+        // `start` counts them.
+        let mut line_starts = Vec::with_capacity(source_lines.len());
+        let mut at = 0;
+        for line in source_lines {
+            line_starts.push(at);
+            at += line.chars().count() + 1;
+        }
         for unit in units {
             let kept = unit.kept.is_some();
             let copy = match &unit.item {
@@ -792,7 +800,33 @@ fn assemble(units: &[Unit], written: &[Option<Written>], world: &World, lexed: &
                 if !done_lines.insert(number) {
                     continue;
                 }
-                let raw = source_lines[number - 1];
+                let mut raw = source_lines[number - 1].to_string();
+                // A member that shares a line with the class around it, as
+                // in `public class Main { static int half(...) {`, is cut at
+                // its own columns, so the class's words stay out of the
+                // block (audit convert-new-2).
+                if unit.member {
+                    let column = |at: usize| at.saturating_sub(line_starts[number - 1]);
+                    if number == unit.piece.end_line {
+                        if let Some(tok) = lexed.toks.get(unit.piece.to.wrapping_sub(1)) {
+                            let end = column(tok.end);
+                            let rest: String = raw.chars().skip(end).collect();
+                            if !rest.trim().is_empty() {
+                                raw = raw.chars().take(end).collect();
+                            }
+                        }
+                    }
+                    if number == unit.piece.line {
+                        if let Some(tok) = lexed.toks.get(unit.piece.from) {
+                            let start = column(tok.start);
+                            let before: String = raw.chars().take(start).collect();
+                            if !before.trim().is_empty() {
+                                raw = format!("{indent}{}", raw.chars().skip(start).collect::<String>());
+                            }
+                        }
+                    }
+                }
+                let raw = raw.as_str();
                 let mut line = raw.strip_prefix(indent.as_str()).unwrap_or(raw.trim_start()).to_string();
                 if unit.member && first && number >= unit.piece.line {
                     // A member Zeno calls cannot be the block's own.

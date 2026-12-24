@@ -361,6 +361,29 @@ fn declared_inside(stmts: &[Stmt], out: &mut HashSet<String>, top: bool) {
     }
 }
 
+/// The names a function declares for all of its body: its parameters,
+/// and the variables and functions at the top of its body.
+fn top_of_func(func: &Func) -> HashSet<String> {
+    let mut names = Vec::new();
+    for param in &func.params {
+        pattern_names(&param.pattern, &mut names);
+    }
+    if let Body::Block(body) = &func.body {
+        for stmt in body {
+            match &stmt.kind {
+                S::Var(_, decls) => {
+                    for decl in decls {
+                        pattern_names(&decl.target, &mut names);
+                    }
+                }
+                S::Function(inner) => names.extend(inner.name.iter().cloned()),
+                _ => {}
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
 fn declared_in_func(func: &Func, out: &mut HashSet<String>) {
     let mut names = Vec::new();
     for param in &func.params {
@@ -491,7 +514,27 @@ pub fn convert(source: &str, file: &str, ts: bool) -> Converted {
         if let Ok(stmt) = &piece.stmt {
             let mut inside = HashSet::new();
             declared_inside(std::slice::from_ref(stmt), &mut inside, true);
-            for name in inside {
+            // In a function or a class, only the names its functions
+            // declare at their own top are theirs throughout. One that a
+            // block inside declares is the file's variable elsewhere in the
+            // function: `mode = "on"` beside a loop with `let mode` changes
+            // the file's `mode` (audit convert-js-java-29).
+            let own = match &stmt.kind {
+                S::Function(func) => Some(top_of_func(func)),
+                S::Class(class) => Some(
+                    class
+                        .members
+                        .iter()
+                        .filter_map(|member| match member {
+                            Member::Method { func, .. } | Member::Constructor(func) => Some(top_of_func(func)),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect(),
+                ),
+                _ => None,
+            };
+            for name in own.unwrap_or(inside) {
                 mentioned.remove(&name);
             }
         }
