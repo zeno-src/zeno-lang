@@ -889,6 +889,7 @@ impl Lowerer {
                 // From the last arm back: each `else` holds the arms after it.
                 let mut otherwise =
                     Block { decls: Vec::new(), stmts: vec![Stmt::NoMatch { value: self.read(subject_var), line: at }] };
+                let mut flat = Vec::new();
                 for arm in arms.iter().rev() {
                     let mut test = Cond::True;
                     let then = self.in_block(|this, stmts| {
@@ -904,7 +905,13 @@ impl Lowerer {
                             Ok(())
                         })
                     })?;
-                    otherwise = self.case(test, then, otherwise, arm.guard.is_some().then_some(taken).flatten());
+                    match taken {
+                        Some(_) => flat.push((test, then)),
+                        None => otherwise = self.case(test, then, otherwise),
+                    }
+                }
+                if let Some(taken) = taken {
+                    otherwise = self.flat_cases(flat, taken, otherwise);
                 }
                 out.push(Stmt::Block(otherwise));
             }
@@ -1258,7 +1265,13 @@ impl Lowerer {
         stmts: &mut Vec<Stmt>,
         rest: impl FnOnce(&mut Self, &mut Vec<Stmt>) -> Result<()>,
     ) -> Result<()> {
-        let (Some(guard), Some(taken)) = (guard, taken) else {
+        let Some(taken) = taken else {
+            return rest(self, stmts);
+        };
+        // In a `match` with tests, a case without one says it was taken
+        // too, since the cases stand in a row (`flat_cases`).
+        let Some(guard) = guard else {
+            stmts.push(self.set(taken, Expr::Bool(true)));
             return rest(self, stmts);
         };
         let test = self.cond(guard, stmts)?;
@@ -1268,21 +1281,33 @@ impl Lowerer {
         Ok(())
     }
 
-    /// One case in front of the cases after it (`otherwise`). A case with
-    /// a test is followed by the others when it was not taken.
-    fn case(&mut self, test: Cond, then: Block, otherwise: Block, taken: Option<VarId>) -> Block {
-        match (test, taken) {
+    /// The cases of a `match` with tests, in a row rather than each inside
+    /// the one before: `if not taken { if pattern { ... } }` for each, then
+    /// `otherwise` (no case matched) if none was taken. Each case says
+    /// itself that it was taken. Nested, a hundred cases went past
+    /// Python's 20 blocks and 100 indents, and Lua's stack (audit
+    /// targets-script-8). `cases` comes last case first.
+    fn flat_cases(&mut self, cases: Vec<(Cond, Block)>, taken: VarId, otherwise: Block) -> Block {
+        let mut stmts = Vec::new();
+        for (test, then) in cases.into_iter().rev() {
+            let not_taken = Cond::Not(Box::new(Cond::Truth(self.read(taken), 0)));
+            let inner = match test {
+                Cond::True => then,
+                test => Block { decls: Vec::new(), stmts: vec![Stmt::If { condition: test, then, otherwise: None }] },
+            };
+            stmts.push(Stmt::If { condition: not_taken, then: inner, otherwise: None });
+        }
+        let not_taken = Cond::Not(Box::new(Cond::Truth(self.read(taken), 0)));
+        stmts.push(Stmt::If { condition: not_taken, then: otherwise, otherwise: None });
+        Block { decls: Vec::new(), stmts }
+    }
+
+    /// One case in front of the cases after it (`otherwise`).
+    fn case(&mut self, test: Cond, then: Block, otherwise: Block) -> Block {
+        match test {
             // A pattern that always matches: the arms after it are never reached.
-            (Cond::True, None) => then,
-            (test, None) => Block { decls: Vec::new(), stmts: vec![Stmt::If { condition: test, then, otherwise: Some(otherwise) }] },
-            (test, Some(taken)) => {
-                let not_taken = Cond::Not(Box::new(Cond::Truth(self.read(taken), 0)));
-                let first = match test {
-                    Cond::True => Stmt::Block(then),
-                    test => Stmt::If { condition: test, then, otherwise: None },
-                };
-                Block { decls: Vec::new(), stmts: vec![first, Stmt::If { condition: not_taken, then: otherwise, otherwise: None }] }
-            }
+            Cond::True => then,
+            test => Block { decls: Vec::new(), stmts: vec![Stmt::If { condition: test, then, otherwise: Some(otherwise) }] },
         }
     }
 
@@ -1624,6 +1649,7 @@ impl Lowerer {
                 let taken = self.taken(arms.iter().any(|arm| arm.guard.is_some()), out);
                 let mut otherwise =
                     Block { decls: Vec::new(), stmts: vec![Stmt::NoMatch { value: self.read(subject_var), line: at }] };
+                let mut flat = Vec::new();
                 for arm in arms.iter().rev() {
                     let mut test = Cond::True;
                     let then = self.in_block(|this, stmts| {
@@ -1639,7 +1665,13 @@ impl Lowerer {
                             Ok(())
                         })
                     })?;
-                    otherwise = self.case(test, then, otherwise, arm.guard.is_some().then_some(taken).flatten());
+                    match taken {
+                        Some(_) => flat.push((test, then)),
+                        None => otherwise = self.case(test, then, otherwise),
+                    }
+                }
+                if let Some(taken) = taken {
+                    otherwise = self.flat_cases(flat, taken, otherwise);
                 }
                 out.push(Stmt::Block(otherwise));
                 self.read(result)

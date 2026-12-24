@@ -446,3 +446,45 @@ fn float(x: f64) -> String {
         lower::float_literal(x)
     }
 }
+
+/// Why Python would refuse the program written for it, if it would:
+/// it takes 20 loops, `try`s and `with`s inside one another in one
+/// function, and 100 steps of indentation. A program past either is
+/// refused at build with a Zeno line, rather than written and refused
+/// by Python when it runs (audit targets-script-8).
+pub fn too_deep(text: &str) -> Option<String> {
+    const BLOCKS: usize = 20;
+    const INDENTS: usize = 99;
+    // What is open at each indentation: a block Python counts, or a
+    // function, which starts its count again.
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let code = line.trim_start_matches(' ');
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let at = (line.len() - code.len()) / 4;
+        if at >= INDENTS {
+            return Some(format!(
+                "the Python written for it goes {at} steps in at line {}, and Python takes {INDENTS}. Put some of the inner part in a function of its own",
+                number + 1
+            ));
+        }
+        while open.last().is_some_and(|(open_at, _)| *open_at >= at) {
+            open.pop();
+        }
+        let word = code.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+        let counted = matches!(word, "for" | "while" | "try" | "with" | "except" | "finally");
+        if counted || matches!(word, "def" | "class" | "lambda") && code.ends_with(':') {
+            open.push((at, counted));
+        }
+        let blocks = open.iter().rev().take_while(|(_, counted)| *counted).count();
+        if blocks > BLOCKS {
+            return Some(format!(
+                "the Python written for it has {blocks} loops, `try`s and `with`s inside one another at line {}, and Python takes {BLOCKS} in one function. Put some of the inner part in a function of its own",
+                number + 1
+            ));
+        }
+    }
+    None
+}

@@ -1848,6 +1848,10 @@ fn build_target(path: &str, target: &str, output: Option<&str>) -> Option<()> {
         "wasm" => return build_wasm(&emit_rust::emit(&tree, source), name, &file, how),
         _ => emit_js::emit(&tree, source),
     };
+    if let Some(why) = (target == "py").then(|| emit_py::too_deep(&text)).flatten() {
+        eprintln!("zeno: {path} cannot be built for Python: {why}.");
+        return None;
+    }
     if refuse_theirs(&[&file]) {
         return None;
     }
