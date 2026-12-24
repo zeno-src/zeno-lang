@@ -1439,6 +1439,41 @@ fn built_names(path: &str, output: Option<&str>, extension: &str) -> (String, St
     }
 }
 
+/// Why the file a build would write cannot be written, said before
+/// anything is built. With no `-o`, the name made from the program's own
+/// may be a folder beside it: the C compiler then failed and the message
+/// blamed Zeno (audit TOOLS-9). And a Java file named after a class of
+/// Java's own, or after one of the short names its runtime uses, does
+/// not start on Java 22 and later, which look in the file's folder for
+/// a class of each name they meet (audit targets-new-1).
+fn made_name_refused(path: &str, output: Option<&str>, target: Option<&str>, web: bool) -> Option<String> {
+    let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or("program");
+    if output.is_none() && !web {
+        let made = match target.and_then(|target| TARGETS.iter().find(|(name, _, _)| *name == target)) {
+            Some((_, extension, _)) => format!("{stem}.{extension}"),
+            None => emit_c::program_file(stem),
+        };
+        if Path::new(&made).is_dir() {
+            return Some(format!(
+                "zeno: the build would write `{made}`, and that is a folder here. Name the file to build with `-o`, e.g. `-o {stem}-app`"
+            ));
+        }
+    }
+    if target == Some("java") {
+        let written = output.map_or(stem.to_string(), |output| {
+            Path::new(output).file_stem().and_then(|stem| stem.to_str()).unwrap_or(output).to_string()
+        });
+        const TAKEN: [&str; 10] = ["java", "Character", "Double", "Float", "Integer", "Long", "Math", "String", "System", "Thread"];
+        if TAKEN.contains(&written.as_str()) {
+            return Some(format!(
+                "zeno: a Java file named `{written}.java` does not start: Java takes `{written}` for a name of its own. \
+                 Name it another way with `-o`, e.g. `-o {written}_app.java`"
+            ));
+        }
+    }
+    None
+}
+
 /// Why `-o` cannot name this, said before anything is built: a folder
 /// that is not there (none is made), the program's own file, a folder
 /// itself, or for `--target` and `--web` a name that does not end as
@@ -2559,6 +2594,10 @@ fn command() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             if let Some(why) = output.as_deref().and_then(|output| output_refused(path, output, target.as_deref(), web)) {
+                eprintln!("{why}");
+                return ExitCode::FAILURE;
+            }
+            if let Some(why) = made_name_refused(path, output.as_deref(), target.as_deref(), web) {
                 eprintln!("{why}");
                 return ExitCode::FAILURE;
             }

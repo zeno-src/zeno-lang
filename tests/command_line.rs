@@ -780,3 +780,18 @@ fn a_u64_past_2_to_the_63_crosses_to_another_language() {
         assert_eq!(String::from_utf8_lossy(&done.stdout), printed, "{program}: {}", String::from_utf8_lossy(&done.stderr));
     }
 }
+
+/// A build whose made-up name is a folder beside it, and a Java file
+/// named after a class of Java's own, are refused before anything is
+/// built (audit TOOLS-9, targets-new-1).
+#[test]
+fn a_name_the_build_cannot_write_is_refused_first() {
+    let dir = folder("made-name", &[("filters.zeno", "print(1)\n"), ("String.zeno", "print(1)\n")]);
+    std::fs::create_dir_all(dir.join("filters")).expect("the folder can be made");
+    let (ok, said) = zeno(&dir, &["build", "filters.zeno"]);
+    assert!(!ok && said.contains("the build would write `filters`, and that is a folder here"), "{said}");
+    let (ok, said) = zeno(&dir, &["build", "--target", "java", "String.zeno"]);
+    assert!(!ok && said.contains("a Java file named `String.java` does not start"), "{said}");
+    let (ok, said) = zeno(&dir, &["build", "--target", "java", "-o", "strings.java", "String.zeno"]);
+    assert!(ok, "{said}");
+}

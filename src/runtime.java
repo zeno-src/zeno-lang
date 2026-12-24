@@ -186,8 +186,8 @@ final class Z {
     static boolean isNumber(Object v) { return v instanceof Long || v instanceof Double || v instanceof Float || v instanceof U64; }
 
     static double number(Object v) {
-        if (v instanceof Long l) return (double) (long) l;
-        if (v instanceof U64 u) return u64Float(u.v());
+        if (v instanceof Long zl) return (double) (long) zl;
+        if (v instanceof U64 zu) return u64Float(zu.v());
         if (v instanceof Float f) return (double) (float) f;
         return (Double) v;
     }
@@ -198,7 +198,7 @@ final class Z {
     // An f32, or an int as a float and then the nearest f32 (41.2); null for anything else.
     static Double single(Object v) {
         if (v instanceof Float f) return (double) (float) f;
-        if (v instanceof Long l) return fround((double) (long) l);
+        if (v instanceof Long zl) return fround((double) (long) zl);
         return null;
     }
 
@@ -229,8 +229,8 @@ final class Z {
 
     // A u64, or an int of 0 or more, as its bits; null for anything else.
     static Long unsigned(Object v) {
-        if (v instanceof U64 u) return u.v();
-        if (v instanceof Long l && l >= 0) return l;
+        if (v instanceof U64 zu) return zu.v();
+        if (v instanceof Long zl && zl >= 0) return zl;
         return null;
     }
 
@@ -240,9 +240,9 @@ final class Z {
     static double u64Float(long x) { return x >= 0 ? (double) x : (double) ((x >>> 1) | (x & 1)) * 2.0; }
 
     static int u64ShiftCount(Object n, int line) {
-        if (n instanceof U64 u) {
-            if (Long.compareUnsigned(u.v(), 64) >= 0) throw raiseError("ValueError", "cannot shift by " + Long.toUnsignedString(u.v()) + ". A u64 has 64 bits, so a shift is 0 to 63", line);
-            return (int) u.v();
+        if (n instanceof U64 zu) {
+            if (Long.compareUnsigned(zu.v(), 64) >= 0) throw raiseError("ValueError", "cannot shift by " + Long.toUnsignedString(zu.v()) + ". A u64 has 64 bits, so a shift is 0 to 63", line);
+            return (int) zu.v();
         }
         long c = (Long) n;
         if (c < 0 || c >= 64) throw raiseError("ValueError", "cannot shift by " + c + ". A u64 has 64 bits, so a shift is 0 to 63", line);
@@ -251,11 +251,11 @@ final class Z {
 
     // `a op b` where one side is a u64 (decision 42).
     static Object u64Op(String op, Object a, Object b, int line) {
-        if ((op.equals("<<") || op.equals(">>")) && a instanceof U64 u && (b instanceof Long || b instanceof U64)) {
+        if ((op.equals("<<") || op.equals(">>")) && a instanceof U64 zu && (b instanceof Long || b instanceof U64)) {
             int n = u64ShiftCount(b, line);
-            if (op.equals(">>")) return new U64(u.v() >>> n);
-            long r = u.v() << n;
-            if (r >>> n != u.v()) throw raiseError("OverflowError", U64_TOO_BIG, line);
+            if (op.equals(">>")) return new U64(zu.v() >>> n);
+            long r = zu.v() << n;
+            if (r >>> n != zu.v()) throw raiseError("OverflowError", U64_TOO_BIG, line);
             return new U64(r);
         }
         // A shift of an int by a u64 is no u64 sum: it stops, as in `zeno run`
@@ -414,7 +414,7 @@ final class Z {
     static Object b_float__from_bits(Object[] args, int line) {
         Object v = args[0];
         if (!(v instanceof U64) && !(v instanceof Long)) throw wrongType("float.from_bits", "a u64", v, line);
-        long n = v instanceof U64 u ? u.v() : (Long) v;
+        long n = v instanceof U64 zu ? zu.v() : (Long) v;
         return Double.longBitsToDouble(n);
     }
 
@@ -465,7 +465,7 @@ final class Z {
         if (v instanceof String) return "a str";
         if (v instanceof Boolean) return "a bool";
         if (v == null) return "none";
-        if (v instanceof Quantity q) return "a quantity in " + q.unit;
+        if (v instanceof Quantity zq) return "a quantity in " + zq.unit;
         if (v instanceof ZList) return "a list";
         if (v instanceof ZDict) return "a dict";
         if (v instanceof Func || v instanceof Method || v instanceof Bound) return "a function";
@@ -605,17 +605,17 @@ final class Z {
     // How `print`, `str()` and f-strings show a value.
     static String show(Object v) {
         if (v instanceof String s) return s;
-        if (v instanceof Long l) return Long.toString(l);
+        if (v instanceof Long zl) return Long.toString(zl);
         if (v instanceof Double d) return showFloat(d);
         if (v instanceof Float f) return showFloat(f32Shown(f));
-        if (v instanceof U64 u) return Long.toUnsignedString(u.v());
+        if (v instanceof U64 zu) return Long.toUnsignedString(zu.v());
         if (v instanceof Boolean b) return b ? "true" : "false";
         if (v == null) return "none";
-        if (v instanceof ZList l) {
+        if (v instanceof ZList zl) {
             StringBuilder b = new StringBuilder("[");
-            for (int i = 0; i < l.items.size(); i++) {
+            for (int i = 0; i < zl.items.size(); i++) {
                 if (i > 0) b.append(", ");
-                b.append(repr(l.items.get(i)));
+                b.append(repr(zl.items.get(i)));
             }
             return b.append("]").toString();
         }
@@ -630,11 +630,11 @@ final class Z {
             }
             return b.append("]").toString();
         }
-        if (v instanceof Quantity q) {
-            if (!Double.isNaN(q.v) && !Double.isInfinite(q.v) && q.v == Math.floor(q.v) && Math.abs(q.v) < 1e15) {
-                return (long) q.v + " " + q.unit;
+        if (v instanceof Quantity zq) {
+            if (!Double.isNaN(zq.v) && !Double.isInfinite(zq.v) && zq.v == Math.floor(zq.v) && Math.abs(zq.v) < 1e15) {
+                return (long) zq.v + " " + zq.unit;
             }
-            return showFloat(q.v) + " " + q.unit;
+            return showFloat(zq.v) + " " + zq.unit;
         }
         if (v instanceof Instance o) {
             // An object met again on the way holds itself (audit STDLIB-14).
@@ -762,11 +762,11 @@ final class Z {
 
     // `a op b` for two quantities, or a number over a quantity.
     static Object made(String op, Object a, Quantity b, int line) {
-        String left = a instanceof Quantity qa ? UNITS.get(qa.unit).kind() : "";
+        String left = a instanceof Quantity zqa ? UNITS.get(zqa.unit).kind() : "";
         String right = UNITS.get(b.unit).kind();
         String kind = MADE.get(op + " " + left + " " + right);
         if (kind == null || (left.isEmpty() && !isNumber(a))) throw mismatch(op, a, b, line);
-        double x = a instanceof Quantity qa ? apply(convert(qa.unit, PLAIN.get(left)), qa.v) : number(a);
+        double x = a instanceof Quantity zqa ? apply(convert(zqa.unit, PLAIN.get(left)), zqa.v) : number(a);
         if (op.equals("/") && b.v == 0) throw byZero(line);
         double y = apply(convert(b.unit, PLAIN.get(right)), b.v);
         double r = op.equals("*") ? x * y : x / y;
@@ -800,8 +800,8 @@ final class Z {
         if (a instanceof Boolean x && b instanceof Boolean y) return x.equals(y);
         if (a == null || b == null) return a == b;
         if (a instanceof Quantity x && b instanceof Quantity y) {
-            String u = common(x.unit, y.unit);
-            return u != null && apply(convert(x.unit, u), x.v) == apply(convert(y.unit, u), y.v);
+            String zu = common(x.unit, y.unit);
+            return zu != null && apply(convert(x.unit, zu), x.v) == apply(convert(y.unit, zu), y.v);
         }
         if (a instanceof ZList x && b instanceof ZList y) {
             if (x.items.size() != y.items.size()) return false;
@@ -871,9 +871,9 @@ final class Z {
             return new ZList(items);
         }
         if (a instanceof Quantity x && b instanceof Quantity y) {
-            String u = common(x.unit, y.unit);
-            if (u == null) throw mismatch("+", a, b, line);
-            return new Quantity(apply(convert(x.unit, u), x.v) + apply(convert(y.unit, u), y.v), u);
+            String zu = common(x.unit, y.unit);
+            if (zu == null) throw mismatch("+", a, b, line);
+            return new Quantity(apply(convert(x.unit, zu), x.v) + apply(convert(y.unit, zu), y.v), zu);
         }
         if (!isNumber(a) || !isNumber(b)) throw mismatch("+", a, b, line);
         return number(a) + number(b);
@@ -888,9 +888,9 @@ final class Z {
             return r;
         }
         if (a instanceof Quantity x && b instanceof Quantity y) {
-            String u = common(x.unit, y.unit);
-            if (u == null) throw mismatch("-", a, b, line);
-            return new Quantity(apply(convert(x.unit, u), x.v) - apply(convert(y.unit, u), y.v), u);
+            String zu = common(x.unit, y.unit);
+            if (zu == null) throw mismatch("-", a, b, line);
+            return new Quantity(apply(convert(x.unit, zu), x.v) - apply(convert(y.unit, zu), y.v), zu);
         }
         if (!isNumber(a) || !isNumber(b)) throw mismatch("-", a, b, line);
         return number(a) - number(b);
@@ -906,12 +906,12 @@ final class Z {
             return new ZList(items);
         }
         if (a instanceof Long x && b instanceof Long y) return mulInt(x, y, line);
-        if (a instanceof Quantity && b instanceof Quantity qb) return made("*", a, qb, line);
+        if (a instanceof Quantity && b instanceof Quantity zqb) return made("*", a, zqb, line);
         if (a instanceof Quantity || b instanceof Quantity) {
-            Quantity q = a instanceof Quantity qa ? qa : (Quantity) b;
+            Quantity zq = a instanceof Quantity zqa ? zqa : (Quantity) b;
             Object other = a instanceof Quantity ? b : a;
             if (!isNumber(other)) throw mismatch("*", a, b, line);
-            return new Quantity(q.v * number(other), q.unit);
+            return new Quantity(zq.v * number(other), zq.unit);
         }
         if (!isNumber(a) || !isNumber(b)) throw mismatch("*", a, b, line);
         return number(a) * number(b);
@@ -920,19 +920,19 @@ final class Z {
     static Object div(Object a, Object b, int line) {
         if (isU64(a, b)) return u64Op("/", a, b, line);
         if (isF32(a, b)) return f32Op("/", a, b, line);
-        if (a instanceof Quantity q) {
+        if (a instanceof Quantity zq) {
             if (b instanceof Quantity y && y.v == 0) throw byZero(line);
             if (b instanceof Double y && y == 0) throw byZero(line);
             if (b instanceof Long y && y == 0) throw byZero(line);
             if (b instanceof Quantity y) {
-                String u = common(q.unit, y.unit);
-                if (u == null) return made("/", a, y, line);
-                return apply(convert(q.unit, u), q.v) / apply(convert(y.unit, u), y.v);
+                String zu = common(zq.unit, y.unit);
+                if (zu == null) return made("/", a, y, line);
+                return apply(convert(zq.unit, zu), zq.v) / apply(convert(y.unit, zu), y.v);
             }
             if (!isNumber(b)) throw mismatch("/", a, b, line);
-            return new Quantity(q.v / number(b), q.unit);
+            return new Quantity(zq.v / number(b), zq.unit);
         }
-        if (b instanceof Quantity qb) return made("/", a, qb, line);
+        if (b instanceof Quantity zqb) return made("/", a, zqb, line);
         if (!isNumber(a) || !isNumber(b)) throw mismatch("/", a, b, line);
         if (number(b) == 0) throw byZero(line);
         return number(a) / number(b);
@@ -961,16 +961,16 @@ final class Z {
         if (!isNumber(a) || !isNumber(b)) throw mismatch("%", a, b, line);
         double x = number(a), y = number(b);
         if (y == 0) throw byZero(line);
-        double q = x / y;
+        double zq = x / y;
         // Past 2**49 the quotient has no fraction left, so there, and for an
         // endless right side, Java's exact `%` is used (audit ENGINES-9).
-        if (Double.isInfinite(y) || Math.abs(q) >= 562949953421312.0) {
+        if (Double.isInfinite(y) || Math.abs(zq) >= 562949953421312.0) {
             double r = x % y;
             if (r != 0 && (r < 0) != (y < 0)) r += y;
             return r;
         }
-        if (Double.isNaN(q) || Double.isInfinite(q)) return x - y * q;
-        return x - y * Math.floor(q);
+        if (Double.isNaN(zq) || Double.isInfinite(zq)) return x - y * zq;
+        return x - y * Math.floor(zq);
     }
 
     static Object pow(Object a, Object b, int line) {
@@ -1004,8 +1004,8 @@ final class Z {
     }
 
     static long whole(String op, Object v, Object a, Object b, int line) {
-        if (!(v instanceof Long l)) throw bitsMismatch(op, a, b, line);
-        return l;
+        if (!(v instanceof Long zl)) throw bitsMismatch(op, a, b, line);
+        return zl;
     }
 
     static Object bitand(Object a, Object b, int line) { if (isU64(a, b)) return u64Op("&", a, b, line); return whole("&", a, a, b, line) & whole("&", b, a, b, line); }
@@ -1042,12 +1042,12 @@ final class Z {
         if (v instanceof Double x) return -x;
         if (v instanceof Float x) return -x;
         if (v instanceof U64) throw fatal("`-` does not work on a u64, which is never below 0. Make it an int first with `int( )`", line);
-        if (v instanceof Quantity q) return new Quantity(-q.v, q.unit);
+        if (v instanceof Quantity zq) return new Quantity(-zq.v, zq.unit);
         throw fatal("`-` does not work on " + typeName(v), line);
     }
 
     static Object bitnot(Object v, int line) {
-        if (v instanceof U64 u) return new U64(~u.v());
+        if (v instanceof U64 zu) return new U64(~zu.v());
         if (!(v instanceof Long x)) throw fatal("`~` works on the bits of a whole number, and this is " + typeName(v), line);
         return ~x;
     }
@@ -1077,11 +1077,11 @@ final class Z {
             return i < x.length() ? 1 : j < y.length() ? -1 : 0;
         }
         double x, y;
-        if (a instanceof Quantity qa && b instanceof Quantity qb) {
-            String u = common(qa.unit, qb.unit);
-            if (u == null) throw mismatch(op, a, b, line);
-            x = apply(convert(qa.unit, u), qa.v);
-            y = apply(convert(qb.unit, u), qb.v);
+        if (a instanceof Quantity zqa && b instanceof Quantity zqb) {
+            String zu = common(zqa.unit, zqb.unit);
+            if (zu == null) throw mismatch(op, a, b, line);
+            x = apply(convert(zqa.unit, zu), zqa.v);
+            y = apply(convert(zqb.unit, zu), zqb.v);
         } else {
             if (!isNumber(a) || !isNumber(b)) throw mismatch(op, a, b, line);
             x = number(a);
@@ -1102,8 +1102,8 @@ final class Z {
     static boolean ge(Object a, Object b, int line) { int o = order(">=", a, b, line); return o == 1 || o == 0; }
 
     static boolean contains(String op, Object item, Object container, int line) {
-        if (container instanceof ZList l) {
-            for (Object other : l.items) if (equal(item, other)) return true;
+        if (container instanceof ZList zl) {
+            for (Object other : zl.items) if (equal(item, other)) return true;
             return false;
         }
         if (container instanceof ZDict d) {
@@ -1137,7 +1137,7 @@ final class Z {
     }
 
     static Object index(Object obj, Object i, int line) {
-        if (obj instanceof ZList l) return l.items.get(position(i, l.items.size(), "list", line));
+        if (obj instanceof ZList zl) return zl.items.get(position(i, zl.items.size(), "list", line));
         if (obj instanceof String s) {
             int at = position(i, textLength(s), "str", line);
             return sub(s, at, at + 1);
@@ -1152,7 +1152,7 @@ final class Z {
     }
 
     static void set_index(Object obj, Object i, Object value, int line) {
-        if (obj instanceof ZList l) { l.items.set(position(i, l.items.size(), "list", line), value); return; }
+        if (obj instanceof ZList zl) { zl.items.set(position(i, zl.items.size(), "list", line), value); return; }
         if (obj instanceof ZDict d) { d.map.put(key(i, line), value); return; }
         throw fatal("cannot set an item of " + typeName(obj), line);
     }
@@ -1164,7 +1164,7 @@ final class Z {
     }
 
     static java.util.ArrayList<Object> items(Object v, int line) {
-        if (v instanceof ZList l) return new java.util.ArrayList<>(l.items);
+        if (v instanceof ZList zl) return new java.util.ArrayList<>(zl.items);
         if (v instanceof ZDict d) return new java.util.ArrayList<>(d.map.keySet());
         if (v instanceof String s) return chars(s);
         throw fatal("cannot loop over " + typeName(v), line);
@@ -1274,10 +1274,10 @@ final class Z {
             throw fatal("enum `" + e.name + "` has no case `" + name + "`", line);
         }
         if (obj instanceof Module m) return builtin(m.name + "." + name, line);
-        if (obj instanceof Quantity q && UNITS.containsKey(name)) {
-            double[] s = convert(q.unit, name);
-            if (s == null) throw fatal("a quantity in " + q.unit + " cannot be turned into " + name + ". They measure different things", line);
-            return new Quantity(apply(s, q.v), name);
+        if (obj instanceof Quantity zq && UNITS.containsKey(name)) {
+            double[] s = convert(zq.unit, name);
+            if (s == null) throw fatal("a quantity in " + zq.unit + " cannot be turned into " + name + ". They measure different things", line);
+            return new Quantity(apply(s, zq.v), name);
         }
         if (obj instanceof ZError e && name.equals("message")) return e.message;
         if (obj instanceof ZError e && name.equals("kind")) return e.kind;
@@ -1507,19 +1507,19 @@ final class Z {
         WIDTHS.put("i32", new Width(-2147483648L, 2147483647L, 32, true));
     }
 
-    static double amount(Object v) { return v instanceof Quantity q ? q.v : number(v); }
+    static double amount(Object v) { return v instanceof Quantity zq ? zq.v : number(v); }
 
     static java.util.List<Object> numbers(String name, Object[] args, int line, String[] unitOut) {
-        java.util.List<Object> values = args.length == 1 && args[0] instanceof ZList l ? l.items : java.util.Arrays.asList(args);
+        java.util.List<Object> values = args.length == 1 && args[0] instanceof ZList zl ? zl.items : java.util.Arrays.asList(args);
         String unit = null;
         for (int place = 0; place < values.size(); place++) {
             Object item = values.get(place);
-            if (item instanceof Quantity q) {
-                if (unit != null && !unit.equals(q.unit)) {
-                    throw fatal("`" + name + "` needs quantities in one unit, but these are in " + unit + " and in " + q.unit + ". Turn one into the other first, as in `x." + unit + "`", line);
+            if (item instanceof Quantity zq) {
+                if (unit != null && !unit.equals(zq.unit)) {
+                    throw fatal("`" + name + "` needs quantities in one unit, but these are in " + unit + " and in " + zq.unit + ". Turn one into the other first, as in `x." + unit + "`", line);
                 }
                 if (unit == null && place > 0) throw fatal("`" + name + "` needs all plain numbers or all quantities, but these are both", line);
-                unit = q.unit;
+                unit = zq.unit;
             } else if (!isNumber(item)) {
                 throw wrongType(name, "numbers", item, line);
             } else if (unit != null) {
@@ -1593,22 +1593,22 @@ final class Z {
         }
     }
 
-    static void sortList(ZList l, int line) {
-        var s = new java.util.ArrayList<Object>(l.items);
+    static void sortList(ZList zl, int line) {
+        var s = new java.util.ArrayList<Object>(zl.items);
         heapsort(s.size(), (i, j) -> lt(s.get(i), s.get(j), line), (i, j) -> java.util.Collections.swap(s, i, j));
-        l.items = s;
+        zl.items = s;
     }
 
-    static void sortBy(ZList l, Object function, int line) {
+    static void sortBy(ZList zl, Object function, int line) {
         var keys = new java.util.ArrayList<Object>();
-        for (Object item : new java.util.ArrayList<>(l.items)) {
+        for (Object item : new java.util.ArrayList<>(zl.items)) {
             Object k = call(function, new Object[] {item}, line);
             if (!(k instanceof Long) && !(k instanceof Double) && !(k instanceof Float) && !(k instanceof U64) && !(k instanceof String)) {
                 throw fatal("the function given to `sort` must return a number or text to order by, but it returned " + typeName(k), line);
             }
             keys.add(k);
         }
-        var s = new java.util.ArrayList<Object>(l.items);
+        var s = new java.util.ArrayList<Object>(zl.items);
         if (s.size() != keys.size()) throw raiseError("ValueError", "the function given to `sort` changed how many items the list has", line);
         int[] places = new int[s.size()];
         for (int i = 0; i < places.length; i++) places[i] = i;
@@ -1623,7 +1623,7 @@ final class Z {
             places[i] = places[j];
             places[j] = t;
         });
-        l.items = s;
+        zl.items = s;
     }
 
     static int[] slice(Object[] args, int length, String what, int line) {
@@ -1782,25 +1782,25 @@ final class Z {
                     throw fatal("a dict has no method `" + name + "`", line);
             }
         }
-        if (receiver instanceof ZList l) {
+        if (receiver instanceof ZList zl) {
             switch (name) {
                 case "append":
                     arity(name, args, 1, 1, line);
-                    l.items.add(args[0]);
+                    zl.items.add(args[0]);
                     return null;
                 case "pop": {
                     arity(name, args, 0, 1, line);
-                    if (args.length > 0) return l.items.remove(position(args[0], l.items.size(), "list", line));
-                    if (l.items.isEmpty()) throw raiseError("IndexError", "cannot pop from an empty list", line);
-                    return l.items.remove(l.items.size() - 1);
+                    if (args.length > 0) return zl.items.remove(position(args[0], zl.items.size(), "list", line));
+                    if (zl.items.isEmpty()) throw raiseError("IndexError", "cannot pop from an empty list", line);
+                    return zl.items.remove(zl.items.size() - 1);
                 }
                 case "insert": {
                     arity(name, args, 2, 2, line);
                     long at = wholeArg(name, args[0], line);
-                    if (at < 0 || at > l.items.size()) {
-                        throw raiseError("IndexError", "cannot insert at " + at + " in a list of length " + l.items.size(), line);
+                    if (at < 0 || at > zl.items.size()) {
+                        throw raiseError("IndexError", "cannot insert at " + at + " in a list of length " + zl.items.size(), line);
                     }
-                    l.items.add((int) at, args[1]);
+                    zl.items.add((int) at, args[1]);
                     return null;
                 }
                 case "put": {
@@ -1808,49 +1808,49 @@ final class Z {
                     arity(name, args, 2, 2, line);
                     long at = wholeArg(name, args[0], line);
                     java.util.ArrayList<Object> ys = new java.util.ArrayList<>(((ZList) args[1]).items);
-                    if (at < 0 || at > l.items.size() || ys.size() > l.items.size() - at) {
-                        throw raiseError("IndexError", "put " + at + " to " + (at > Long.MAX_VALUE - ys.size() ? Long.MAX_VALUE : at + ys.size()) + " is out of range for a list of length " + l.items.size(), line);
+                    if (at < 0 || at > zl.items.size() || ys.size() > zl.items.size() - at) {
+                        throw raiseError("IndexError", "put " + at + " to " + (at > Long.MAX_VALUE - ys.size() ? Long.MAX_VALUE : at + ys.size()) + " is out of range for a list of length " + zl.items.size(), line);
                     }
-                    for (int i = 0; i < ys.size(); i++) l.items.set((int) at + i, ys.get(i));
+                    for (int i = 0; i < ys.size(); i++) zl.items.set((int) at + i, ys.get(i));
                     return null;
                 }
                 case "reverse":
                     arity(name, args, 0, 0, line);
-                    java.util.Collections.reverse(l.items);
+                    java.util.Collections.reverse(zl.items);
                     return null;
                 case "swap": {
                     arity(name, args, 2, 2, line);
-                    int a = position(args[0], l.items.size(), "list", line);
-                    int b = position(args[1], l.items.size(), "list", line);
-                    java.util.Collections.swap(l.items, a, b);
+                    int a = position(args[0], zl.items.size(), "list", line);
+                    int b = position(args[1], zl.items.size(), "list", line);
+                    java.util.Collections.swap(zl.items, a, b);
                     return null;
                 }
                 case "clear":
                     arity(name, args, 0, 0, line);
-                    l.items.clear();
+                    zl.items.clear();
                     return null;
                 case "sort":
                     if (args.length == 1) {
-                        sortBy(l, args[0], line);
+                        sortBy(zl, args[0], line);
                         return null;
                     }
                     arity(name, args, 0, 1, line);
-                    sortList(l, line);
+                    sortList(zl, line);
                     return null;
                 case "find": {
                     arity(name, args, 1, 1, line);
-                    for (int at = 0; at < l.items.size(); at++) if (equal(l.items.get(at), args[0])) return (long) at;
+                    for (int at = 0; at < zl.items.size(); at++) if (equal(zl.items.get(at), args[0])) return (long) at;
                     return null;
                 }
                 case "slice": {
                     arity(name, args, 1, 2, line);
-                    int[] r = slice(args, l.items.size(), "list", line);
-                    return new ZList(new java.util.ArrayList<>(l.items.subList(r[0], r[1])));
+                    int[] r = slice(args, zl.items.size(), "list", line);
+                    return new ZList(new java.util.ArrayList<>(zl.items.subList(r[0], r[1])));
                 }
                 case "cut": {
                     arity(name, args, 1, 2, line);
-                    int[] r = ends("cut", args, l.items.size(), "list", line);
-                    java.util.List<Object> run = l.items.subList(r[0], r[1]);
+                    int[] r = ends("cut", args, zl.items.size(), "list", line);
+                    java.util.List<Object> run = zl.items.subList(r[0], r[1]);
                     ZList taken = new ZList(new java.util.ArrayList<>(run));
                     run.clear();
                     return taken;
@@ -1859,7 +1859,7 @@ final class Z {
                     arity(name, args, 1, 1, line);
                     String sep = text(name, args[0], line);
                     var parts = new java.util.ArrayList<String>();
-                    for (Object item : l.items) {
+                    for (Object item : zl.items) {
                         if (!(item instanceof String p)) {
                             throw fatal("`join` puts text together, and this list holds " + typeName(item) + ". Make each item text first, with `str( )`", line);
                         }
@@ -1870,13 +1870,13 @@ final class Z {
                 case "map": {
                     arity(name, args, 1, 1, line);
                     var out = new java.util.ArrayList<Object>();
-                    for (Object item : new java.util.ArrayList<>(l.items)) out.add(call(args[0], new Object[] {item}, line));
+                    for (Object item : new java.util.ArrayList<>(zl.items)) out.add(call(args[0], new Object[] {item}, line));
                     return new ZList(out);
                 }
                 case "filter": {
                     arity(name, args, 1, 1, line);
                     var kept = new java.util.ArrayList<Object>();
-                    for (Object item : new java.util.ArrayList<>(l.items)) {
+                    for (Object item : new java.util.ArrayList<>(zl.items)) {
                         Object keep = call(args[0], new Object[] {item}, line);
                         if (!(keep instanceof Boolean b)) {
                             throw fatal("the function given to `filter` must return true or false, but it returned " + typeName(keep), line);
@@ -1888,7 +1888,7 @@ final class Z {
                 case "reduce": {
                     arity(name, args, 2, 2, line);
                     Object total = args[1];
-                    for (Object item : new java.util.ArrayList<>(l.items)) total = call(args[0], new Object[] {total, item}, line);
+                    for (Object item : new java.util.ArrayList<>(zl.items)) total = call(args[0], new Object[] {total, item}, line);
                     return total;
                 }
                 default:
@@ -1915,10 +1915,10 @@ final class Z {
         String kind = m.group(6);
         int places = precision == null ? 6 : precision;
         String body;
-        if (("f".equals(kind) || (kind == null && precision != null)) && v instanceof Quantity q) {
-            body = fixed(q.v, places) + " " + q.unit;
-        } else if (("e".equals(kind) || "E".equals(kind)) && v instanceof Quantity q) {
-            body = exponent(q.v, places, kind) + " " + q.unit;
+        if (("f".equals(kind) || (kind == null && precision != null)) && v instanceof Quantity zq) {
+            body = fixed(zq.v, places) + " " + zq.unit;
+        } else if (("e".equals(kind) || "E".equals(kind)) && v instanceof Quantity zq) {
+            body = exponent(zq.v, places, kind) + " " + zq.unit;
         } else if ("e".equals(kind) || "E".equals(kind)) {
             if (!isNumber(v)) throw wrongType(spec, "a number", v, line);
             body = exponent(number(v), places, kind);
@@ -1927,8 +1927,8 @@ final class Z {
             body = fixed(number(v), places);
         } else if ((kind == null && precision == null) || ("d".equals(kind) && precision == null && (v instanceof Long || v instanceof U64))) {
             body = show(v);
-        } else if (("x".equals(kind) || "X".equals(kind) || "b".equals(kind)) && precision == null && v instanceof U64 u) {
-            body = "b".equals(kind) ? Long.toBinaryString(u.v()) : Long.toHexString(u.v());
+        } else if (("x".equals(kind) || "X".equals(kind) || "b".equals(kind)) && precision == null && v instanceof U64 zu) {
+            body = "b".equals(kind) ? Long.toBinaryString(zu.v()) : Long.toHexString(zu.v());
             if ("X".equals(kind)) body = body.toUpperCase();
         } else if (("x".equals(kind) || "X".equals(kind) || "b".equals(kind)) && precision == null && v instanceof Long n) {
             String digits = Long.toUnsignedString(n < 0 ? -n : n, "b".equals(kind) ? 2 : 16);
@@ -2132,9 +2132,9 @@ final class Z {
             return show(f);
         }
         if (v instanceof String s) return jsonText(s);
-        if (v instanceof ZList l) {
+        if (v instanceof ZList zl) {
             var parts = new java.util.ArrayList<String>();
-            for (Object item : l.items) parts.add(jsonWrite(item, line));
+            for (Object item : zl.items) parts.add(jsonWrite(item, line));
             return "[" + String.join(",", parts) + "]";
         }
         if (v instanceof ZDict d) {
@@ -2153,8 +2153,8 @@ final class Z {
                 WRITING.remove(WRITING.size() - 1);
             }
         }
-        if (v instanceof Quantity q) {
-            throw raiseError("ValueError", "JSON has no units, and this is a quantity in " + q.unit + ". Write its number, and put the unit in the name: `[\"" + q.unit + "\": ...]`", line);
+        if (v instanceof Quantity zq) {
+            throw raiseError("ValueError", "JSON has no units, and this is a quantity in " + zq.unit + ". Write its number, and put the unit in the name: `[\"" + zq.unit + "\": ...]`", line);
         }
         throw raiseError("ValueError", "JSON has objects, lists, text, numbers, bools and none, and this is " + typeName(v), line);
     }
@@ -2265,7 +2265,7 @@ final class Z {
         arity("len", args, 1, 1, line);
         Object v = args[0];
         if (v instanceof String s) return (long) textLength(s);
-        if (v instanceof ZList l) return (long) l.items.size();
+        if (v instanceof ZList zl) return (long) zl.items.size();
         if (v instanceof ZDict d) return (long) d.map.size();
         throw wrongType("len", "a str, a list or a dict", v, line);
     }
@@ -2301,9 +2301,9 @@ final class Z {
         arity("int", args, 1, 1, line);
         Object v = args[0];
         if (v instanceof Long) return v;
-        if (v instanceof U64 u) {
-            if (u.v() < 0) throw raiseError("OverflowError", Long.toUnsignedString(u.v()) + " does not fit in an int (-9223372036854775808 to 9223372036854775807)", line);
-            return u.v();
+        if (v instanceof U64 zu) {
+            if (zu.v() < 0) throw raiseError("OverflowError", Long.toUnsignedString(zu.v()) + " does not fit in an int (-9223372036854775808 to 9223372036854775807)", line);
+            return zu.v();
         }
         if (v instanceof Double || v instanceof Float) {
             double x = number(v);
@@ -2324,7 +2324,7 @@ final class Z {
         if (v instanceof Long n) return (double) n;
         if (v instanceof Double) return v;
         if (v instanceof Float f) return (double) (float) f;
-        if (v instanceof U64 u) return u64Float(u.v());
+        if (v instanceof U64 zu) return u64Float(zu.v());
         if (v instanceof String s) {
             Double x = parseFloat(strip(s));
             if (x == null) throw raiseError("ValueError", "cannot turn " + quoted(s) + " into a float", line);
@@ -2363,7 +2363,7 @@ final class Z {
         if (v instanceof Double x) return Math.abs(x);
         if (v instanceof Float x) return Math.abs(x);
         if (v instanceof U64) return v;
-        if (v instanceof Quantity q) return new Quantity(Math.abs(q.v), q.unit);
+        if (v instanceof Quantity zq) return new Quantity(Math.abs(zq.v), zq.unit);
         throw wrongType("abs", "a number", v, line);
     }
 
@@ -2424,10 +2424,10 @@ final class Z {
 
     static double angle(String name, Object[] args, int line) {
         arity(name, args, 1, 1, line);
-        if (args[0] instanceof Quantity q) {
-            double[] s = convert(q.unit, "rad");
-            if (s == null) throw fatal("`" + name + "` needs a number or an angle, such as `30 deg`, not a quantity in " + q.unit, line);
-            return apply(s, q.v);
+        if (args[0] instanceof Quantity zq) {
+            double[] s = convert(zq.unit, "rad");
+            if (s == null) throw fatal("`" + name + "` needs a number or an angle, such as `30 deg`, not a quantity in " + zq.unit, line);
+            return apply(s, zq.v);
         }
         if (!isNumber(args[0])) throw wrongType(name, "a number or an angle, such as `30 deg`", args[0], line);
         return number(args[0]);
@@ -2505,8 +2505,8 @@ final class Z {
     static Object b_math_finite(Object[] args, int line) { return Double.isFinite(oneNumber("finite", args, line)); }
     static Object b_math_isqrt(Object[] args, int line) {
         arity("isqrt", args, 1, 1, line);
-        if (!(args[0] instanceof Long l)) throw wrongType("isqrt", "an int", args[0], line);
-        long n = l;
+        if (!(args[0] instanceof Long zl)) throw wrongType("isqrt", "an int", args[0], line);
+        long n = zl;
         if (n < 0) throw raiseError("ValueError", "cannot take the whole square root of " + n, line);
         long left = n, root = 0, bit = 1L << 62;
         while (bit > n) bit >>= 2;
@@ -2534,10 +2534,10 @@ final class Z {
 
     static Object b_time_sleep(Object[] args, int line) {
         arity("sleep", args, 1, 1, line);
-        if (!(args[0] instanceof Quantity q)) throw wrongType("sleep", "a time with a unit, such as `500 ms`", args[0], line);
-        double[] s = convert(q.unit, "s");
-        if (s == null) throw fatal("`sleep` needs a time, such as `500 ms`, not a quantity in " + q.unit, line);
-        double seconds = apply(s, q.v);
+        if (!(args[0] instanceof Quantity zq)) throw wrongType("sleep", "a time with a unit, such as `500 ms`", args[0], line);
+        double[] s = convert(zq.unit, "s");
+        if (s == null) throw fatal("`sleep` needs a time, such as `500 ms`, not a quantity in " + zq.unit, line);
+        double seconds = apply(s, zq.v);
         if (seconds > 0) {
             flush();
             try {
@@ -3039,12 +3039,12 @@ final class Z {
                     return out;
                 }
                 default -> {
-                    if (!(v instanceof ZList l)) throw wrong(what, s, v);
-                    if (s.w.equals("fixed") && l.items.size() != s.n) {
-                        throw raiseError("ValueError", what + " should be a list of " + s.n + ", and the JSON has a list of " + l.items.size(), line);
+                    if (!(v instanceof ZList zl)) throw wrong(what, s, v);
+                    if (s.w.equals("fixed") && zl.items.size() != s.n) {
+                        throw raiseError("ValueError", what + " should be a list of " + s.n + ", and the JSON has a list of " + zl.items.size(), line);
                     }
                     var items = new java.util.ArrayList<Object>();
-                    for (Object item : l.items) items.add(fit(s.inner, item, "an item of `" + field + "` of " + name, field, name));
+                    for (Object item : zl.items) items.add(fit(s.inner, item, "an item of `" + field + "` of " + name, field, name));
                     return new ZList(items);
                 }
             }

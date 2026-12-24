@@ -561,7 +561,9 @@ target keep, and a program in `tools/targets/` that holds them to it:
   that are not UTF-8; `range` at the last int; `math.floor` of what is
   not a number; `-0.0`; `\u` in JSON; a path with nothing in it
   (24.24).
-- **Names.** Any file name builds (`my prog.zeno`, `2048.zeno`,
+- **Names.** Any file name builds but the few that Java takes for
+  its own (`String.zeno`, `java.zeno`, `Math.zeno` and the like are
+  refused for `--target java` with a line that says to use `-o`) (`my prog.zeno`, `2048.zeno`,
   `speed_test.zeno`, `struct.zeno`); a name in capitals is safe from
   the macros of C; `args` and `delegate` are safe in Java and C#
   (24.25). `end`, `local`, `rescue`, `it`, `fun`, `val` and `List`

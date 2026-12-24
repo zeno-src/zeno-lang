@@ -7986,23 +7986,50 @@ static zeno_list *zeno_lines(const char *text) {
 
 /* `text.replace(old, new)`: every `old` in `text` becomes `new`. */
 static const char *zeno_replace(const char *text, const char *old, const char *new_text) {
+    /* The places are counted first and the text made once at its length:
+     * joining after each place copied all made so far, and 80,000
+     * places took seconds (audit regress-2). */
     size_t step = strlen(old);
-    const char *out = "";
-    const char *start = text;
+    size_t put = strlen(new_text);
+    size_t length = strlen(text);
+    size_t places = 0;
     if (step == 0) {
         /* An empty `old` is found between every two characters. */
         for (const char *p = text; *p != '\0'; p++) {
-            if (((unsigned char)*p & 0xC0) != 0x80) out = zeno_join(2, out, new_text);
-            out = zeno_join(2, out, zeno_copy(p, 1));
+            if (((unsigned char)*p & 0xC0) != 0x80) places++;
         }
-        return zeno_join(2, out, new_text);
+        places++;
+    } else {
+        for (const char *p = strstr(text, old); p != NULL; p = strstr(p + step, old)) places++;
     }
-    for (;;) {
-        const char *found = strstr(start, old);
-        if (found == NULL) return zeno_join(2, out, start);
-        out = zeno_join(3, out, zeno_copy(start, (size_t)(found - start)), new_text);
-        start = found + step;
+    size_t total = length - places * step + places * put;
+    char *out = zeno_alloc_text(total + 1);
+    char *at = out;
+    if (step == 0) {
+        for (const char *p = text; *p != '\0'; p++) {
+            if (((unsigned char)*p & 0xC0) != 0x80) {
+                memcpy(at, new_text, put);
+                at += put;
+            }
+            *at++ = *p;
+        }
+        memcpy(at, new_text, put);
+        at += put;
+    } else {
+        const char *start = text;
+        for (const char *found = strstr(start, old); found != NULL; found = strstr(start, old)) {
+            memcpy(at, start, (size_t)(found - start));
+            at += found - start;
+            memcpy(at, new_text, put);
+            at += put;
+            start = found + step;
+        }
+        size_t rest = strlen(start);
+        memcpy(at, start, rest);
+        at += rest;
     }
+    *at = '\0';
+    return out;
 }
 
 /* `text.find(part)`: where `part` first begins in `text`, counted in
