@@ -5280,7 +5280,7 @@ impl Emitter<'_> {
                 let c_name = self.declare(name, holds);
                 self.line(format!("{c_type}{c_name} = {value};"));
             }
-            let result = handler.body.iter().try_for_each(|statement| self.stmt(statement));
+            let result = self.statements(&handler.body);
             if result.is_ok() {
                 self.end_of_block(&handler.body);
             }
@@ -5806,7 +5806,7 @@ impl Emitter<'_> {
                     }
                 }
             }
-            let result = handler.body.iter().try_for_each(|statement| self.stmt(statement));
+            let result = self.statements(&handler.body);
             if result.is_ok() {
                 self.end_of_block(&handler.body);
             }
@@ -6286,6 +6286,10 @@ impl Emitter<'_> {
     /// `list[index] = val`, once both are worked out.
     #[allow(clippy::too_many_arguments)]
     fn index_assign(&mut self, target: &Expr, val: Val, object: Val, index: Val, needs_owner: bool, at: Span, span: Span) -> Result<(), Error> {
+        // `list->items[f()]` does not say whether `items` is read before
+        // `f` makes the list grow: the index is worked out first (audit
+        // ENGINES-1).
+        let index = if self.minimal && index.calls { self.temp(index, span)? } else { index };
         // Through a pointer: the item is stored at its own size,
         // and nothing is checked. That is what `unsafe` is for.
         if let Kind::Pointer(pointee) = &object.kind {
@@ -6439,7 +6443,7 @@ impl Emitter<'_> {
                     if let Some(release) = &release {
                         self.line(release.clone());
                     }
-                    let body = arm.body.iter().try_for_each(|statement| self.stmt(statement));
+                    let body = self.statements(&arm.body);
                     if body.is_ok() {
                         self.end_of_block(&arm.body);
                     }
@@ -6460,7 +6464,7 @@ impl Emitter<'_> {
                     if let Some(release) = &release {
                         self.line(release.clone());
                     }
-                    let result = arm.body.iter().try_for_each(|statement| self.stmt(statement));
+                    let result = self.statements(&arm.body);
                     if result.is_ok() {
                         self.end_of_block(&arm.body);
                     }
@@ -7314,6 +7318,8 @@ impl Emitter<'_> {
                     return Err(cannot("`[ ]` on anything but a list, a dict or a str", span));
                 };
                 let checked = !self.minimal && !(self.index_at(expr) && !self.trap);
+                // As in `index_assign` (ENGINES-1).
+                let index = if self.minimal && index.calls { self.temp(index.clone(), span)? } else { index.clone() };
                 let slot = match self.minimal {
                     true => self.slot_at(&list.code, &index.code, item, span),
                     false => format!("({})", self.slot_at(&list.code, &index.code, item, span)),
@@ -19102,6 +19108,64 @@ print(size(maybe), size(none), describe(find(9)), describe(find(10)))
     /// collector, and with one.
     #[test]
     fn the_audits_critical_programs_run_as_the_interpreter_does() {
+        // ENGINES-11: a function written inside a case or an except block.
+        no_collector_as_interpreter("function-in-case-and-except", r##"function scale(a: int) -> int { return a * 1000 }
+function t(k: int) {
+    match k {
+        case 3 {
+            function scale(a: int) -> int { return a + 1 }
+            print(scale(k))
+        }
+        case _ { }
+    }
+    try { raise ValueError("x") } except ValueError {
+        function scale(a: int) -> int { return a + 2 }
+        print(scale(k))
+    }
+}
+t(3)
+"##);
+        same_as_interpreter("function-in-case-and-except-collector", r##"function scale(a: int) -> int { return a * 1000 }
+function t(k: int) {
+    match k {
+        case 3 {
+            function scale(a: int) -> int { return a + 1 }
+            print(scale(k))
+        }
+        case _ { }
+    }
+    try { raise ValueError("x") } except ValueError {
+        function scale(a: int) -> int { return a + 2 }
+        print(scale(k))
+    }
+}
+t(3)
+"##);
+        // ENGINES-1: `xs[f()]` where f makes the list grow, in --minimal.
+        {
+            let source = r##"let names = ["a"]
+function add(name: str) -> int {
+    names.append(name)
+    return len(names) - 1
+}
+names[add("b")] = "B"
+names[add("c")] = "C"
+print(names)
+print(names[add("d")])
+var bytes: list[u8] = [1]
+function more() -> int {
+    for i in range(100) { bytes.append(u8(i)) }
+    return 1
+}
+bytes[more()] = 77
+print(bytes[1], len(bytes))
+"##;
+            let c = compile_minimal(source, Build::Ordinary, false);
+            if let Some((printed, errors, finished)) = build_and_run("index-that-grows-the-list-minimal", &c, &["-O2"]) {
+                assert!(finished, "{errors}");
+                assert_eq!(printed, interpreted(source));
+            }
+        }
         // REALISTIC-2: a list written beside `+` of a list of sized numbers
         // takes the other side's items.
         same_as_interpreter("written-list-beside-plus", r##"var frame: list[u8] = [0x02, 0x41]
