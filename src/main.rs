@@ -2049,12 +2049,39 @@ fn report(files: &[modules::File], error: &error::Error) {
     eprint!("{}", shown(files, error));
 }
 
+/// Line `line` (from 1) of a source, by where each line starts, worked
+/// out once for each source: thousands of messages each looked for their
+/// line from the top, which grew with the square of the size (audit
+/// PARSER-13).
+fn source_line(source: &str, line: usize) -> &str {
+    thread_local! {
+        static STARTS: std::cell::RefCell<(usize, usize, Vec<usize>)> = const { std::cell::RefCell::new((0, 0, Vec::new())) };
+    }
+    let key = (source.as_ptr() as usize, source.len());
+    let range = STARTS.with(|starts| {
+        let mut starts = starts.borrow_mut();
+        if (starts.0, starts.1) != key {
+            let mut found = vec![0];
+            found.extend(source.match_indices('\n').map(|(at, _)| at + 1));
+            *starts = (key.0, key.1, found);
+        }
+        let found = &starts.2;
+        let start = *found.get(line.checked_sub(1)?)?;
+        let end = found.get(line).map_or(source.len(), |next| next - 1);
+        Some((start, end))
+    });
+    match range {
+        Some((start, end)) if start <= end => source[start..end].strip_suffix('\r').unwrap_or(&source[start..end]),
+        _ => "",
+    }
+}
+
 /// An error as it is shown: what is wrong, where, and the line itself
 /// with a mark under the place.
 pub(crate) fn shown(files: &[modules::File], error: &error::Error) -> String {
     let file = &files[error.span.file().min(files.len() - 1)];
     let (path, line, col) = (&file.path, error.span.line_in_file(), error.span.col);
-    let text = file.source.lines().nth(line.saturating_sub(1)).unwrap_or("");
+    let text = source_line(&file.source, line);
     let gutter = line.to_string().len();
     // Copy tabs from the source line into the padding so the caret lines up.
     let pad: String = text
