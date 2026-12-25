@@ -254,8 +254,7 @@ Since 0.80 `2.0 * v` calls `v.multiply(2.0)` and `1.5 + v` calls
 [`decisions.md`](decisions.md)): a number times a thing, or plus it, is
 the same either way round. The number is written out, a name or a field,
 so that it is still worked out before the object; a call there is
-refused, saying to keep it in a `let` first. `-`, `/` and the rest keep
-the object on the left, since `1.0 - v` is not `v - 1.0`.
+refused, saying to keep it in a `let` first.
 
 ```zeno
 class Vector is Multipliable {
@@ -271,6 +270,31 @@ let v = Vector(x=1.0, y=-2.0)
 print((2.0 * v).y)             # -4.0
 ```
 
+## A number on the left of `-` and `/`
+
+`1.0 - v` is not `v - 1.0`, so since 0.97 the class says what a number
+on the left gives, with a method of its own beside the `-` or `/` it
+says it has (chapter 159): `1.0 - v` calls `v.subtracted_from(1.0)` and
+`8.0 / v` calls `v.divided_into(8.0)`. A class without the method keeps
+the object on the left, and the message names the method to write. The
+number is plain, as above.
+
+```zeno
+class Level is Subtractable {
+    db: float
+
+    function subtract(self, other: Level) -> Level {
+        return Level(db=self.db - other.db)
+    }
+
+    function subtracted_from(self, number: float) -> Level {
+        return Level(db=number - self.db)
+    }
+}
+
+print((100.0 - Level(db=20.0)).db)    # 80.0
+```
+
 ## A heap of objects
 
 `order.heap()` holds the objects of a class that is `Ordered`, smallest
@@ -284,6 +308,5 @@ which one owner may do.
 
 ## Not yet
 
-- An object on the right of `-`, `/` and the rest, which would need a
-  method of its own.
+- An object on the right of `%`, `**` and the bit operators.
 - A heap of objects with no collector.

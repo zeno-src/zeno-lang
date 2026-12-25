@@ -33396,3 +33396,43 @@ sleeps all that is left, since its clock may move only in sleep.
   gives each program 300 seconds, not 120, so that a slower machine
   does not call it wrong. Splitting a long top level into functions is
   for a later version.
+
+## 159. A number on the left of an object's `-` or `/`
+
+0.80 took `2.0 * v` and `1.5 + v` (141) and left `-` and `/`, where the
+order matters: `1.0 - v` is not `v - 1.0`. A formula writes them with
+the number first as often: `1.0 - ratio`, `100.0 - level`, `1.0 / gain`.
+[`operators.md`](operators.md) has the walkthrough.
+
+### 159.1 A method of its own for the number on the left
+
+`k - v` is `v.subtracted_from(k)` and `k / v` is `v.divided_into(k)`,
+where the class says it is `Subtractable` or `Divisible` and has that
+method, which takes the number. The checker notes the call the other way
+round, as for 141, and every engine and build writes it from there.
+
+| | What `1.0 - v` is | Verdict |
+|---|---|---|
+| A | `v.subtracted_from(1.0)`, a second method the class writes when it wants it | **Chosen.** Opt-in: a class without it is refused as before, and the message names the method. The names read as English: `v` subtracted from 1.0, `v` divided into 8.0 |
+| B | `v.negate().add(1.0)`, `v.invert().multiply(8.0)` | Takes `-v` and `1/v` to exist and to round as the class wants; no class of a program can be held to that |
+| C | Python's `__rsub__` | Names nobody reads at once; Zeno's operators are called by their words (124) |
+| D | A new name to say beside `Subtractable` | One more word for a class to say, where the method already says it |
+
+The number is written out, a name, a field, or one of these with `-` in
+front, as for 141, so that it is still worked out before the object; a
+call there is refused, saying to keep it in a `let` first. A number of
+a type the method does not take (an int where it takes a float) is
+refused by name. `%`, `**` and the bit operators keep the object on the
+left: no program asked for them.
+
+### 159.2 How it was tried
+
+`tools/targets/edge-class-number-left-turned.zeno` (a const, a written
+number, a negative one, a field, an int class, both operators, and a
+difference of differences) in `zeno run`, `--vm`, C, LLVM, with no
+collector, `--minimal`, `--strict`, and in 14 languages with
+WebAssembly; the page target was not run, as no browser could be
+installed. Checker tests hold what is taken and the words of each
+refusal.
+
+Left: `zeno convert` of Python's `__rsub__` and `__rtruediv__`.
