@@ -27,7 +27,7 @@ jobs:
     name: ${{ inputs.machine }}
     runs-on: ${{ inputs.machine }}
     # A step that never ends must not run for six hours.
-    timeout-minutes: 40
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -166,3 +166,11 @@ jobs:
             grep -A 12 'panicked at' tests.txt | cut -c1-700 | head -n 240 || true
           fi
           exit $status
+
+      - name: Tests still running when the job stopped
+        if: cancelled() || failure()
+        run: |
+          # A test that hangs shows here: cargo names each one that has
+          # run for more than a minute.
+          grep -E 'running for over|^test result' tests.txt | head -n 40 || true
+          tail -n 20 tests.txt || true
