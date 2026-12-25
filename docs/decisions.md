@@ -33389,3 +33389,10 @@ sleeps all that is left, since its clock may move only in sleep.
   `sin` or `log10` can differ from a program it builds (regress-1,
   6.28 and 12.3); a C build may work out a call on a written number
   while it compiles (STDLIB-3).
+- g++ takes about a minute at `-O2` on the C++ of
+  `tools/targets/edge-big-tables.zeno`: the 400 rows, 4,000 texts and
+  520 cases all stand in one function, and its optimiser takes longer
+  the longer that function is. The program is right; tools/targets.py
+  gives each program 300 seconds, not 120, so that a slower machine
+  does not call it wrong. Splitting a long top level into functions is
+  for a later version.

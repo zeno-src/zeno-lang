@@ -181,7 +181,7 @@ def programs(scratch):
     return found
 
 
-def run(command, cwd, stdin=b"", timeout=120):
+def run(command, cwd, stdin=b"", timeout=300):
     if isinstance(stdin, str):
         stdin = stdin.encode()
     try:

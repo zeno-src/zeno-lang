@@ -1545,9 +1545,23 @@ module Z
       text = lower.sub(/\A(-?)\./, '\10.').sub(/\.(?=e|\z)/, ".0")
       # `to_f` and `Float` read only some sixty digits; a longer text is
       # read whole as a fraction, which rounds once (audit STDLIB-12).
-      return text.to_f if text.count("0-9") <= 17
-      x = Rational(text).to_f
-      x == 0 && text.start_with?("-") ? -0.0 : x
+      return text.to_f if text.sub(/e.*/, "").count("0-9") <= 17
+      x = nearest_float(Rational(text))
+      text.start_with?("-") ? -x : x
+    end
+
+    # The float nearest a fraction, ties to even. `Rational#to_f` is not
+    # that at the ends of the range: it gave inf just below the largest
+    # float and 0.0 for the smallest.
+    def nearest_float(r)
+      r = r.abs
+      return 0.0 if r.zero?
+      n, d = r.numerator, r.denominator
+      top = n.bit_length - d.bit_length
+      top -= 1 if (top >= 0 ? n < (d << top) : (n << -top) < d)
+      e = [top - 52, -1074].max
+      scaled = e >= 0 ? Rational(n, d << e) : Rational(n << -e, d)
+      Math.ldexp(scaled.round(half: :even), e)
     end
 
     # Heapsort, step for step as builtins.rs and runtime.c do it, so that
