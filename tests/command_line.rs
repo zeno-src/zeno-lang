@@ -471,8 +471,9 @@ fn a_build_never_writes_over_a_file_of_the_users() {
     let (ran, said) = zeno(&dir, &["build", "--target", "py", "stats.zeno"]);
     assert!(!ran && said.contains("was not written by a build"), "{said}");
     assert_eq!(fs::read_to_string(dir.join("stats.py")).unwrap(), "print(3)\n");
+    // On Windows the program is `tool.exe`, beside the file, not over it.
     let (ran, said) = zeno(&dir, &["build", "tool"]);
-    assert!(!ran && said.contains("which is the file it builds"), "{said}");
+    assert!(if cfg!(windows) { ran } else { !ran && said.contains("which is the file it builds") }, "{said}");
     assert_eq!(fs::read_to_string(dir.join("tool")).unwrap(), "print(4)\n");
     // What a build wrote, it writes again.
     fs::remove_file(dir.join("stats.py")).unwrap();
