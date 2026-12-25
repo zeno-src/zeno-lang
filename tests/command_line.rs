@@ -459,13 +459,15 @@ fn install_sh_installs_the_version_of_cargo_toml() {
 /// TOOLS-10, TOOLS-1).
 #[test]
 fn a_build_never_writes_over_a_file_of_the_users() {
-    let dir = folder("theirs", &[("prog.c", "int main(void) { return 0; }\n"), ("prog.zeno", "print(1)\n"), ("stats.zeno", "print(2)\n"), ("stats", "text\n"), ("stats.py", "print(3)\n"), ("tool", "print(4)\n")]);
+    // The program a build makes is `stats.exe` on Windows, `stats` elsewhere.
+    let stats = format!("stats{}", std::env::consts::EXE_SUFFIX);
+    let dir = folder("theirs", &[("prog.c", "int main(void) { return 0; }\n"), ("prog.zeno", "print(1)\n"), ("stats.zeno", "print(2)\n"), (stats.as_str(), "text\n"), ("stats.py", "print(3)\n"), ("tool", "print(4)\n")]);
     let (ran, said) = zeno(&dir, &["build", "prog.zeno"]);
     assert!(!ran && said.contains("was not written by a build"), "{said}");
     assert_eq!(fs::read_to_string(dir.join("prog.c")).unwrap(), "int main(void) { return 0; }\n");
     let (ran, said) = zeno(&dir, &["build", "stats.zeno"]);
     assert!(!ran && said.contains("is not a program"), "{said}");
-    assert_eq!(fs::read_to_string(dir.join("stats")).unwrap(), "text\n");
+    assert_eq!(fs::read_to_string(dir.join(&stats)).unwrap(), "text\n");
     let (ran, said) = zeno(&dir, &["build", "--target", "py", "stats.zeno"]);
     assert!(!ran && said.contains("was not written by a build"), "{said}");
     assert_eq!(fs::read_to_string(dir.join("stats.py")).unwrap(), "print(3)\n");
@@ -787,9 +789,10 @@ fn a_u64_past_2_to_the_63_crosses_to_another_language() {
 #[test]
 fn a_name_the_build_cannot_write_is_refused_first() {
     let dir = folder("made-name", &[("filters.zeno", "print(1)\n"), ("String.zeno", "print(1)\n")]);
-    std::fs::create_dir_all(dir.join("filters")).expect("the folder can be made");
+    let filters = format!("filters{}", std::env::consts::EXE_SUFFIX);
+    std::fs::create_dir_all(dir.join(&filters)).expect("the folder can be made");
     let (ok, said) = zeno(&dir, &["build", "filters.zeno"]);
-    assert!(!ok && said.contains("the build would write `filters`, and that is a folder here"), "{said}");
+    assert!(!ok && said.contains(&format!("the build would write `{filters}`, and that is a folder here")), "{said}");
     let (ok, said) = zeno(&dir, &["build", "--target", "java", "String.zeno"]);
     assert!(!ok && said.contains("a Java file named `String.java` does not start"), "{said}");
     let (ok, said) = zeno(&dir, &["build", "--target", "java", "-o", "strings.java", "String.zeno"]);
