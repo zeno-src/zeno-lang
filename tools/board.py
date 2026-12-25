@@ -3119,6 +3119,11 @@ def try_program(kind, program, scratch, boards):
         # lists; `zeno build` refuses what only `zeno run` can do.
         return everywhere("left out")
     status, out, errors = targets.run([str(here)], program.folder, program.stdin, timeout=LONGEST)
+    if "the memory pool is full" in out + errors:
+        # Its pool on the computer is the board's whole RAM, and it ran
+        # out there: tools/targets/edge-big-tables, whose 4,000 texts are
+        # for the code size of other languages (158.8).
+        return everywhere("too big")
     if status < -1:
         return everywhere(f"the system stopped the build for the computer (signal {-status}), after it printed\n{out[-1000:]}")
     return {board: on_one_board(kind, program, folder, board, status, out, errors) for board in boards}
