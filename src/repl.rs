@@ -1117,7 +1117,13 @@ print(\"still\")
                 Ok(()) => got == ran.output && status == ran.status,
                 // Stopped by an error: what was printed before it, and
                 // the error. (The REPL goes on after it; a file does not.)
-                Err(error) => got.starts_with(&format!("{}error: {}\n", ran.output, error.message)),
+                // The folder a `FileError` names is the one other tests,
+                // running beside this one, may have set as the program's
+                // last: it is left out of both.
+                Err(error) => {
+                    let unplaced = |text: &str| text.split(", from the folder `").next().unwrap_or(text).to_string();
+                    unplaced(&got).starts_with(&unplaced(&format!("{}error: {}\n", ran.output, error.message)))
+                }
             };
             tried += 1;
             // Rule C: a line that calls a function written further down
