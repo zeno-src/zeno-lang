@@ -1083,10 +1083,19 @@ pub(super) const OPERATOR_METHODS: [(&str, &str, &str); 14] = [
     ("__lt__", "before", "Ordered"),
 ];
 
+/// The methods Python calls for a number on the left of an object's `-`
+/// or `/`, and Zeno's for them (159.3), with what the class says.
+pub(super) const TURNED_METHODS: [(&str, &str, &str); 2] =
+    [("__rsub__", "subtracted_from", "Subtractable"), ("__rtruediv__", "divided_into", "Divisible")];
+
 /// The name a method of Python is written with in Zeno: its own, or for
-/// an operator's, the name `OPERATOR_METHODS` gives.
+/// an operator's, the name `OPERATOR_METHODS` or `TURNED_METHODS` gives.
 pub(super) fn zeno_method(name: &str) -> &str {
-    OPERATOR_METHODS.iter().find(|(python, _, _)| *python == name).map_or(name, |(_, zeno, _)| zeno)
+    OPERATOR_METHODS
+        .iter()
+        .chain(TURNED_METHODS.iter())
+        .find(|(python, _, _)| *python == name)
+        .map_or(name, |(_, zeno, _)| zeno)
 }
 
 /// An empty list or dict, or one of fixed values: what a field may have
@@ -1129,6 +1138,18 @@ fn shape_of<'a>(stmt: &'a Stmt, is_dataclass: &dyn Fn(&Expr) -> bool) -> Kept<Sh
                 }
                 if def.name == "__init__" && !shape.data {
                     shape.fields = fields_of(def, name, part.line)?;
+                } else if let Some((_, zeno, said)) = TURNED_METHODS.iter().find(|(python, _, _)| *python == def.name) {
+                    // `__rsub__` is the `subtracted_from` of a class that
+                    // is `Subtractable` (159.3).
+                    if def.params.len() != 2 || def.params.iter().any(|param| param.default.is_some()) {
+                        return keep(part.line, format!("`{}` of `{name}` does not take what Zeno's `{zeno}` takes", def.name));
+                    }
+                    if !shape.says.contains(said) {
+                        shape.says.push(said);
+                    }
+                    shape.methods.insert(def.name.clone(), def);
+                    shape.order.push(def.name.clone());
+                    shape.lines.insert(def.name.clone(), part.line);
                 } else if let Some((_, zeno, said)) = OPERATOR_METHODS.iter().find(|(python, _, _)| *python == def.name) {
                     // `__add__` is the `add` of a class that is `Addable`
                     // (126.1).
@@ -1136,7 +1157,9 @@ fn shape_of<'a>(stmt: &'a Stmt, is_dataclass: &dyn Fn(&Expr) -> bool) -> Kept<Sh
                     if def.params.len() != wanted || def.params.iter().any(|param| param.default.is_some()) {
                         return keep(part.line, format!("`{}` of `{name}` does not take what Zeno's `{zeno}` takes", def.name));
                     }
-                    shape.says.push(said);
+                    if !shape.says.contains(said) {
+                        shape.says.push(said);
+                    }
                     shape.methods.insert(def.name.clone(), def);
                     shape.order.push(def.name.clone());
                     shape.lines.insert(def.name.clone(), part.line);
@@ -1157,6 +1180,16 @@ fn shape_of<'a>(stmt: &'a Stmt, is_dataclass: &dyn Fn(&Expr) -> bool) -> Kept<Sh
         let taken = shape.methods.contains_key(zeno) || (said == "Ordered" && shape.methods.contains_key("compare"));
         if shape.methods.contains_key(python) && taken {
             return keep(stmt.line, format!("`{name}` has a method of its own called `{zeno}` or `compare`, which its `{python}` would be written as in Zeno"));
+        }
+    }
+    // `__rsub__` stands beside a `__sub__`, as Zeno's `subtracted_from`
+    // beside the `subtract` of a class that is `Subtractable` (159.3).
+    for ((turned, zeno, _), base) in TURNED_METHODS.iter().zip(["__sub__", "__truediv__"]) {
+        if shape.methods.contains_key(*turned) && !shape.methods.contains_key(base) {
+            return keep(stmt.line, format!("`{name}` has `{turned}` and no `{base}`: Zeno's `{zeno}` stands beside the operator's own method"));
+        }
+        if shape.methods.contains_key(*turned) && shape.methods.contains_key(*zeno) {
+            return keep(stmt.line, format!("`{name}` has a method of its own called `{zeno}`, which its `{turned}` would be written as in Zeno"));
         }
     }
     Ok(shape)
@@ -2956,6 +2989,16 @@ mod tests {
         assert!(done.zeno.contains("    function compare(self, other: V) -> int {"), "{}", done.zeno);
         assert!(done.zeno.contains("let b = -(a + V(2))"), "{}", done.zeno);
         assert!(done.zeno.contains("sorted_objects([a, b])"), "{}", done.zeno);
+        // `__rsub__` beside a `__sub__` is Zeno's `subtracted_from`; alone,
+        // or with a number worked out on its left, it keeps (159.3).
+        let level = "class L:\n    def __init__(self, x):\n        self.x = x\n\n    def __sub__(self, other):\n        return L(self.x - other.x)\n\n    def __rsub__(self, n):\n        return L(n - self.x)\n\n\n";
+        let done = converted(&format!("{level}k = 1.0\nprint((k - L(2.0)).x, (L(3.0) - L(2.0)).x)\n"));
+        assert!(done.report.kept.is_empty(), "{:?}", done.report.kept);
+        assert!(done.zeno.contains("    function subtracted_from(self, n: float) -> L {"), "{}", done.zeno);
+        let done = converted(&format!("{level}print((abs(-1.0) - L(2.0)).x, (L(3.0) - L(2.0)).x)\n"));
+        assert!(done.report.kept.iter().any(|kept| kept.why.contains("worked out")), "{:?}", done.report.kept);
+        let alone = "class L:\n    def __init__(self, x):\n        self.x = x\n\n    def __rsub__(self, n):\n        return L(n - self.x)\n\n\nprint(L(1).x)\n";
+        assert!(converted(alone).report.kept.iter().any(|kept| kept.why.contains("no `__sub__`")));
         // What Zeno's operators do not do keeps the class.
         for (method, why) in [
             ("def __radd__(self, other):\n        return self", "calls by itself"),

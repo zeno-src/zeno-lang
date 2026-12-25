@@ -987,6 +987,27 @@ impl Writer<'_> {
                 return Ok(Val { text, ty: self.settled(ret), prec: level });
             }
         }
+        // `1.0 - v` of an object whose class has `__rsub__`: Zeno's
+        // `subtracted_from`, when the number is written out, a name or a
+        // field, as Zeno asks (159.3).
+        if let (Ty::Object(class), true) = (&right.ty, is_number(&left.ty)) {
+            let python = match op {
+                "-" => Some("__rsub__"),
+                "/" => Some("__rtruediv__"),
+                _ => None,
+            };
+            if let Some(python) = python.filter(|python| self.has_method(class, python)) {
+                let plain = left.text.strip_prefix('-').unwrap_or(&left.text);
+                if plain.is_empty() || !plain.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+                    return keep(line, format!("`{op}` with a number on its left that is worked out, which Zeno takes only written out, a name or a field"));
+                }
+                let key = format!("{class}.{python}");
+                self.given(&key, 1, 0, &left.ty);
+                let ret = self.env.known.functions.get(&key).map_or(Ty::Unset, |sig| sig.ret.ty.clone());
+                let text = format!("{} {op} {}", left.at(level), right.at(level + 1));
+                return Ok(Val { text, ty: self.settled(ret), prec: level });
+            }
+        }
         let both_numbers = is_number(&left.ty) && is_number(&right.ty);
         let both_ints = left.ty == Ty::Int && right.ty == Ty::Int;
         let ty = match op {

@@ -33435,4 +33435,16 @@ WebAssembly; the page target was not run, as no browser could be
 installed. Checker tests hold what is taken and the words of each
 refusal.
 
-Left: `zeno convert` of Python's `__rsub__` and `__rtruediv__`.
+### 159.3 `zeno convert` writes `__rsub__` and `__rtruediv__` (0.98)
+
+Python calls `v.__rsub__(1.0)` for `1.0 - v`, which is what Zeno's
+`subtracted_from` is, so the converter writes `__rsub__` as
+`subtracted_from` and `__rtruediv__` as `divided_into`, and leaves
+`1.0 - v` as it is. It takes them only beside `__sub__` and
+`__truediv__`, since Zeno's method stands beside the operator's own,
+and only with a number on the left that is written out, a name or a
+field, as Zeno asks; any other keeps the line, saying so. `__radd__`
+and `__rmul__` are kept as before: Zeno's `add` and `multiply` already
+take a number on their left (141), and a Python class that has both
+`__mul__` of an object and `__rmul__` of a number has two methods where
+Zeno's class has one. `tools/convert/turned.py` is the program.
