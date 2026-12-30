@@ -131,6 +131,34 @@ error: this block was expected to raise KeyError, and it raised ValueError: a ri
   = note: that error was raised on line 57
 ```
 
+## Lines each test starts with: `before each test`
+
+Since 0.99 a file can say once what each of its tests starts with
+(decisions 160):
+
+```zeno
+before each test {
+    var ring = Ring(items=[], size=2)
+    ring.push(1)
+}
+
+test "one pushed is there" {
+    assert ring.items == [1]
+}
+
+test "the oldest goes first" {
+    ring.push(2)
+    ring.push(3)
+    assert ring.items == [2, 3]
+}
+```
+
+Each test starts with those lines, as if they were written at its top,
+so each has a ring of its own and what one test does to it no other
+test sees. It stands at the top of a file, once, and `zeno run` and
+`zeno build` leave it out with the tests. It works the same under
+`zeno test --build`.
+
 ## What `zeno test` runs
 
 ```sh
@@ -324,7 +352,7 @@ with the imports it has in the real program.
 ## What is left out
 
 - `assert` in a function outside a test.
-- Lines to run before and after each test.
+- Lines to run after each test, even one that failed.
 - Running tests side by side.
 - An `assert` in a function written in a test, under `--build`.
 - Reading the totals back from a board: the board prints them.

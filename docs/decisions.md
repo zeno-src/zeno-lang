@@ -6887,7 +6887,8 @@ write than the code they test, and fewer would be written.
 - `assert` in a function outside a test. A helper gives back a
   `bool` and the test asserts it.
 - Lines to run before and after each test. A function that builds
-  what the tests need does that today.
+  what the tests need does that today. *(Before each test since 0.99:
+  160.)*
 - Choosing tests by name on the command line, and running them side
   by side.
 - Running the tests of a compiled program, on a board or in the VM.
@@ -33448,3 +33449,37 @@ and `__rmul__` are kept as before: Zeno's `add` and `multiply` already
 take a number on their left (141), and a Python class that has both
 `__mul__` of an object and `__rmul__` of a number has two methods where
 Zeno's class has one. `tools/convert/turned.py` is the program.
+
+## 160. `before each test`
+
+Tests of one file often start with the same lines: a ring made and an
+item pushed, a parser given a text. 10.21 left that to a function that
+builds what the tests need, and each test still calls it and names what
+it gives. [`testing.md`](testing.md) has the walkthrough.
+
+### 160.1 Lines each test starts with
+
+`before each test { ... }`, at the top of a file and once in it, holds
+lines that each test of the file starts with, as if they were written
+at its top. A name it declares is the test's own, so each test has a
+fresh one and what one test changes no other sees.
+
+| | How it is done | Verdict |
+|---|---|---|
+| A | The parser puts the lines at the top of each test's body | **Chosen.** Every engine and `zeno test --build` run it with nothing new to learn; a mistake in the lines is said once, at them |
+| B | A function called before each test, as JUnit's `@BeforeEach` | What it makes has to be put somewhere the test can see: fields of a class, or variables of the file that each test shares |
+| C | A `test` that names a fixture, as pytest's parameters | A second way to declare a name, and a call the reader does not see |
+
+The three words cannot stand in a row in a program today, so `before`
+and `each` stay names everywhere else, and no program changes. Inside
+a block it is refused, saying to move it to the top; a second one is
+refused, saying to put it all in the first.
+
+Left: lines that run after each test, even one that failed, which a
+parser cannot place where a failure stops the test.
+
+### 160.2 How it was tried
+
+`examples/ring` was not changed; parser tests hold the lines put in
+each test, the refusals and the names `before` and `each` used as
+names; `zeno test` and `zeno test --build` run a file with it.
