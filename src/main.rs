@@ -170,6 +170,9 @@ fn usage() {
     println!("  zeno registry index <folder>");
     println!("                            write that registry's `index.json` afresh,");
     println!("                            after a change made by hand");
+    println!("  zeno run|check|test|build <file.blood>");
+    println!("                            the same for a file of Blood, by Blood's own");
+    println!("                            compiler (docs/blood.md)");
     println!("  zeno --version            print the version");
     println!("  zeno --help               print this message");
     println!();

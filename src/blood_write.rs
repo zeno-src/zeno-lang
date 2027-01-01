@@ -58,6 +58,7 @@ pub enum Form {
 }
 
 pub const U8: Ty = Ty::Int(false, 8);
+#[cfg(test)]
 pub const U64: Ty = Ty::Int(false, 64);
 pub const I64: Ty = Ty::Int(true, 64);
 
@@ -1497,3 +1498,76 @@ pub const PROGRAM: &str = "zeno_program";
 /// waits again. Only one of the two ever runs. A function of Zeno that
 /// Blood called may call Blood again, so the calls are kept in a pile.
 pub const THREADS: &str = include_str!("blood_threads.c");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(name: &str, ty: Ty) -> Param {
+        Param { name: name.to_string(), mode: Mode::Read, ty }
+    }
+
+    fn a_function(full: &str, params: Vec<Param>, gives: Ty) -> Function {
+        Function { full: full.to_string(), constant: false, params, gives, result: None, needs: vec![], fails: vec![], provides: vec![] }
+    }
+
+    fn written(functions: &[Function], decls: &[(&str, Decl)], given: &[Given]) -> Written {
+        let decls = decls.iter().map(|(name, decl)| (name.to_string(), decl.clone())).collect();
+        write(&Ask { id: "1f", words: ["o.c", "l"], functions, decls: &decls, spaces: &["a".to_string()], given })
+    }
+
+    fn zeno(written: &Written) -> String {
+        written.zeno.iter().map(|line| format!("{}\n", line.text)).collect()
+    }
+
+    /// Plain numbers go as C has them, with no message.
+    #[test]
+    fn numbers_go_as_they_are() {
+        let list = Ty::List(Form::Slice, Box::new(Ty::F64));
+        let it = written(&[a_function("a.scaled", vec![read("xs", list.clone()), read("by", Ty::F64)], list)], &[], &[]);
+        assert!(it.outer.contains("int64_t zb_1f_0(const double *p0, size_t n0, double p1)"), "{}", it.outer);
+        assert!(it.bridge.contains("pub fn call_0(a0: [f64], a1: f64) -> i64"), "{}", it.bridge);
+        let zeno = zeno(&it);
+        assert!(zeno.contains("function scaled(xs: list[float], by: float) -> list[float] {"), "{zeno}");
+        assert!(!zeno.contains("zeno_out"), "{zeno}");
+    }
+
+    /// Each of the made modules is a file of Zeno that parses, whatever
+    /// the names of Blood are.
+    #[test]
+    fn what_is_written_is_zeno() {
+        let point = Decl::Struct(vec![("class".to_string(), I64), ("next".to_string(), Ty::Option(Box::new(Ty::Boxed(Box::new(Ty::Named("a.Point".to_string()))))))]);
+        let shape = Decl::Enum(vec![
+            Variant { name: "Dot".to_string(), fields: Fields::None },
+            Variant { name: "At".to_string(), fields: Fields::Places(vec![Ty::Named("a.Point".to_string())]) },
+            Variant { name: "Point".to_string(), fields: Fields::Names(vec![("x".to_string(), Ty::Str)]) },
+        ]);
+        let mut total = a_function("a.Point.total", vec![read("p", Ty::Named("a.Point".to_string()))], U64);
+        total.fails = vec!["a.Shape".to_string(), "b.Error".to_string()];
+        let mut moved = a_function("a.function", vec![read("in", Ty::Named("a.Shape".to_string()))], Ty::Tuple(vec![Ty::Str, Ty::F32]));
+        moved.params[0].mode = Mode::Move;
+        let given = Given { name: "ask".to_string(), params: vec![("n".to_string(), I64)], gives: Ty::Str, raises: true };
+        let mut asks = a_function("a.asks", vec![], Ty::Unit);
+        asks.needs = vec![APP.to_string()];
+        let decls = [("a.Point", point), ("a.Shape", shape), ("b.Error", Decl::Struct(vec![]))];
+        let it = written(&[total, moved, asks], &decls, &[given]);
+        let text = zeno(&it);
+        crate::lexer::lex_in(&text, 0).map_err(|errors| errors[0].message.clone()).and_then(|tokens| crate::parser::parse(tokens).map_err(|error| error.message)).unwrap_or_else(|why| panic!("{why}\n{text}"));
+        // A method of its class, a word of Zeno, an error's own name, and a
+        // case that is called what a class is.
+        for part in ["    function total(self) -> u64 raises ShapeFailed, BError {", "function function_(in_: Shape) -> (str, f32) {", "class BError {", "    Shape_Point(x: str)", "    class_: int"] {
+            assert!(text.contains(part), "`{part}` is not in\n{text}");
+        }
+        assert!(it.app.is_some_and(|app| app.contains("fn ask(n: i64) -> str fails { Error }")));
+    }
+
+    #[test]
+    fn a_line_knows_what_it_is_for() {
+        let mut stops = a_function("a.stops", vec![], Ty::Unit);
+        stops.fails = vec!["a.Bad".to_string()];
+        let it = written(&[stops], &[("a.Bad", Decl::Struct(vec![]))], &[]);
+        let raising: Vec<&Line> = it.zeno.iter().filter(|line| line.raises).collect();
+        assert_eq!(raising.len(), 2);
+        assert!(raising.iter().all(|line| line.of == "a.stops" && line.text.trim_start().starts_with("raise ")));
+    }
+}

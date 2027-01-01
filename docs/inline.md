@@ -32,7 +32,7 @@ What is between the first line and the last `}` is C, and is not read
 as Zeno. `bits` is a library of C, as [`c.library`](c.md) gives one,
 and `ones` is a function of it.
 
-There are four kinds of block:
+There are five kinds of block:
 
 | Written | Holds | Gives |
 |---|---|---|
@@ -40,6 +40,7 @@ There are four kinds of block:
 | `inline python { }` | Python | A module of Python: what the block defines |
 | `inline node { }` | JavaScript | What the block puts in `exports` |
 | `inline java { }` | Java | A class of Java: the methods, fields and classes the block writes |
+| `inline blood { }` | Blood | A module, whose functions and types the checker knows ([`blood.md`](blood.md)) |
 
 Nothing changes for a program that has no block. A block is asked for
 twice: by the word `inline`, and by the `import` of its language at
@@ -73,6 +74,8 @@ What the `import` of the language needs, and nothing more:
 - `inline python`: Python 3, as for [`import python`](python.md).
 - `inline node`: Node, as for [`import node`](node.md).
 - `inline java`: a JDK, as for [`import java`](java.md), with its compiler.
+- `inline blood`: Blood's compiler and a C compiler, as for
+  [`import blood`](blood.md).
 
 ## Writing a block
 
@@ -84,7 +87,7 @@ let name = inline c {
 
 - **A block is the whole value of a `let`.** What it has is then used
   through that name. It may be at the top of a file, in a function, or
-  in a test.
+  in a test. (A block of Blood is a module, so it is at the top.)
 - **The first line ends with the `{`.** `inline`, the language, `{`,
   and the end of the line.
 - **Everything inside is further in than the line that opens the

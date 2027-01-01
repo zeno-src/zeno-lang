@@ -33483,3 +33483,161 @@ parser cannot place where a failure stops the test.
 `examples/ring` was not changed; parser tests hold the lines put in
 each test, the refusals and the names `before` and `each` used as
 names; `zeno test` and `zeno test --build` run a file with it.
+
+## 170. Blood in Zeno
+
+It was asked for on 2027-01-01 that Blood (blood-lang.org) work in Zeno,
+"like blood as subset of zeno": code of Blood used as it is, in a
+program of Zeno. [`blood.md`](blood.md) has the walkthrough.
+
+### 170.1 Blood's own compiler, and no second reader
+
+| | How it is done | Verdict |
+|---|---|---|
+| A | Blood's compiler behind Zeno: it reads each file of Blood, and Zeno writes the bridge | **Chosen.** Every file that is right for Blood is right here, with its meaning unchanged |
+| B | Zeno's parser takes Blood's grammar too, as C++ takes C's | Cannot be: of 42 files of Blood, Zeno's parser took none, and seven kinds of line are right in both and mean two things (`7 / 2`, `"$name"`, `'a'`, `-5 % 3`, a second `let`, a `u8` that overflows, `//`) |
+| C | A second front end in Zeno, for Blood alone | A compiler of 800,000 lines written again, for a language that changes each week. What it got wrong would be wrong in silence |
+| D | `zeno convert` for Blood | One way, once: the file of Blood and its copy part. It can still be built beside A |
+
+Chapter 61.1 refused a superset of other languages for the reason in B,
+and gave a block in its place. A is that block, and more: here the
+types are known.
+
+### 170.2 One version of Blood
+
+Blood is at 0.0.30, and a release may change any part of it. Zeno asks
+its compiler for declarations as text and writes Blood for it to
+compile, so it speaks to the one version it was tried with, and says so
+when it finds another. `ZENO_BLOOD`, the path and `~/.blood` are looked
+at in that order; another version is asked to start the one wanted
+(`BLOOD_TOOLCHAIN`), which it does without the network when it is
+installed. To take a newer one, change `VERSION` in `src/blood.rs` and
+run `tools/blood.py`.
+
+### 170.3 `zeno run app.blood`
+
+The command is Blood's own, and on Linux and macOS it takes the place
+of `zeno`, so its output, exit code and signals are Blood's. `check`,
+`test` and `build` want a package where Blood does; a file in none is
+given one that asks for nothing, as `blood run` takes such a file, so
+the verdict is Blood's too. `package.blood` named is the whole package,
+since a folder already means its `.zeno` files. `zeno test` with no
+name does not look for `.blood` files: a program that passes its tests
+today must not fail for want of a compiler. Options of Zeno's own
+(`--vm`, `--owned`) are refused with a file of Blood, as 74.1 has it.
+
+### 170.4 `import blood` asks for it
+
+`import scores` reads `scores.blood` only in a file that says `import
+blood`, and only if there is no `scores.zeno`. Without the line, the
+message names the file and the line to write. So no program changes its
+meaning because of a file beside it, and a reader sees at the top that
+another language is in use, as with `import c`. `blood` is a module
+that came later (68.8): a program with a `blood.zeno` still has its own.
+
+In `scores.zeno` itself, `import scores` is `scores.blood`, since no
+file can import itself.
+
+### 170.5 A module of Zeno is written
+
+What a file of Blood declares becomes a module of Zeno, as text, which
+is joined as any file is (`modules.rs`).
+
+| | How it is done | Verdict |
+|---|---|---|
+| A | A written module, with classes, enums and functions | **Chosen.** The checker, the interpreter, the VM, C, `match`, `except` and the editor need nothing new |
+| B | A new kind of value in every engine, as Python's `Foreign` is | Types known only as the program runs, when Blood knows them all before; and work in each engine |
+
+Its lines are given the places of the lines of Blood they are for, so
+that an error is shown in the `.blood` file, or in the block.
+
+A struct is a class and a function named under it (`Entry.line`) is a
+method. `T or none` is an `Option`, so an `Option` of one is refused.
+Where two enums of a file share a case, the case has its enum's name in
+front, because one file of Zeno has each case once. An enum that is an
+error is raised inside a class (`BadFailed`, with `reason`), because
+Zeno raises objects.
+
+### 170.6 Across as numbers, or as bytes
+
+A function of numbers, and lists of them, is called with those, as C
+has them. Any other value is written as bytes and read on the other
+side.
+
+| | How it is done | Verdict |
+|---|---|---|
+| A | Bytes, by one rule on both sides | **Chosen.** Neither side needs to know how the other keeps a text or a struct, which both may change. It copies, which a call of another language mostly does |
+| B | Structs shared in memory | Blood promises a layout only for `@repr(C)`, and its texts have owners that C does not know |
+| C | JSON | A `u64`, a NaN and bytes do not survive it, and it is slower |
+
+Blood builds the library when the program first needs it: one to load
+for `zeno run`, and one to link for `zeno build`. `zeno check` builds
+nothing, and asks Blood only to check.
+
+The module uses the `c` module under a name no program can write
+(`zeno..c`), because a program may have a variable called `c`.
+
+### 170.7 The bridge is a file of the user's package
+
+Blood lets some of what a package declares be used only inside it: an
+`@export`, what is not `pub`, its `main`. So the bridge is written into
+a copy of the package, in Zeno's cache, as one more file, with the C it
+needs added to the manifest. The user's folder is not written in. The
+copy's workspace has only the packages this one is built with: one that
+depends on it has rules of its own about what it may do.
+
+What is not `pub` in a package is left out of the module. In a file by
+itself, and in a block, everything but `priv` is there.
+
+### 170.8 Blood calls Zeno through a service
+
+Blood asks for the outside world by name (`needs { std.sys.Fs }`), and
+a test can give it another. So the functions of the program are a
+service too, `zeno.App`, with the ones that the Blood names and the
+types Zeno knows.
+
+| | How it is done | Verdict |
+|---|---|---|
+| A | A service, and the call of Blood run on a thread that waits while Zeno answers | **Chosen.** Blood stays as Blood writes it, and can be tested without Zeno by a layer of its own. No engine changes: to Zeno each step is a call that ends |
+| B | A function given as an argument, called back from C | Each engine, and the process that `zeno run` keeps C in, would need a way to be called from C in the middle of a call |
+
+Only one of the two ever runs, so nothing is shared. It costs a thread
+for each such call, about a tenth of a millisecond.
+
+An error of Zeno that passes through Blood comes out as the same
+error, and is caught by its class. One that the function did not say it
+raises stops Blood, and is raised again in Zeno, because Blood would
+have to write it in `fails` to be given it.
+
+### 170.9 When Blood stops
+
+A division by zero, or a place past the end, stops a program of Blood.
+A library of Blood notes it, ends the call and can be called again. So
+Zeno raises an `Error`, with what it was and the line. It may come of
+any call, as an overflow may come of any sum, so a function need not
+say `raises` for it, in `strict` or a build. The module written for a
+file, and `library/blood.zeno`, are the only files the checker lets do
+this.
+
+### 170.10 Where it is refused
+
+With no collector, for firmware, and with `memory owned`: a library of
+Blood has threads and a heap of its own. Blood can build for a chip by
+itself, and `import c` takes what it builds. `--llvm`: the C it would
+link against is written for the C backend (`cannot` today for `import
+c` too). `--target` and `--web`: the program is run by another language
+or a browser, which has no library of this computer.
+
+### 170.11 How it was tried
+
+`tools/blood.py` runs each program of `tools/blood` in `zeno run`,
+`--vm` and `zeno build`, holds the words of each refusal, compares
+`zeno` with `blood` on every example that comes with Blood, and runs the
+tests of its two C examples and its three everyday programs (an ETL, a
+to-do server and a webhook hub, on its packages for HTTP, SQL and CSV).
+`.github/workflows/blood.yml` does so on Linux, macOS and Windows.
+
+Left: a struct that only Blood may make (a cursor, an open file) as a
+handle that Zeno can hold; a function of Zeno given as an argument; a
+class of Zeno given to `zeno.App`; `--llvm`; and `zeno convert` for
+Blood.

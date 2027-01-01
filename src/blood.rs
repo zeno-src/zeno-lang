@@ -1871,11 +1871,12 @@ pub fn library(word: &str, whole: bool) -> Result<Vec<String>, String> {
     let (kind, file) = match (whole, cfg!(windows), cfg!(target_os = "macos")) {
         (true, ..) => ("staticlib", "libblood.a".to_string()),
         (_, true, _) => ("cdylib", format!("{DLL}{id}.dll")),
-        (_, _, true) => ("cdylib", "libblood.dylib".to_string()),
-        _ => ("cdylib", "libblood.so".to_string()),
+        (_, _, true) => ("cdylib", format!("libblood-{id}.dylib")),
+        _ => ("cdylib", format!("libblood-{id}.so")),
     };
-    // A library knows its own name on macOS and Windows, so it is built
-    // under the name it keeps, and a mark says when it is whole.
+    // A library knows its own name, and a program finds it by that: two
+    // of one name are one to macOS. So each has its own, is built under
+    // the name it keeps, and a mark says when it is whole.
     let built = folder.join(&file);
     let whole_mark = folder.join(format!("{file}.whole"));
     if !whole_mark.is_file() {
@@ -1898,4 +1899,111 @@ pub fn library(word: &str, whole: bool) -> Result<Vec<String>, String> {
         }
     }
     Ok(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blood_write::{blood_type, U64};
+
+    #[test]
+    fn a_first_line_is_read() {
+        let read = function("shop.total", "pub fn shop.total(move lines: Vec<Line>, mut seen: Map<str, u64>, rate: f64 = 1.5) -> (u64, str) needs { std.sys.Fs, Prices } fails { Bad }")
+            .expect("it is a function");
+        assert_eq!(read.full, "shop.total");
+        assert_eq!(read.params.iter().map(|param| (param.name.as_str(), param.mode, blood_type(&param.ty))).collect::<Vec<_>>(), [
+            ("lines", Mode::Move, "Vec<Line>".to_string()),
+            ("seen", Mode::Mut, "Map<str, u64>".to_string()),
+            ("rate", Mode::Read, "f64".to_string()),
+        ]);
+        assert_eq!(read.gives, Ty::Tuple(vec![U64, Ty::Str]));
+        assert_eq!((read.needs.len(), &read.fails[..]), (2, &["Bad".to_string()][..]));
+        let read = function("a.f", "pub fn a.f(o: Option<[u8]>) -> Result<(), E>").expect("it is a function");
+        assert_eq!((read.gives, read.result), (Ty::Unit, Some("E".to_string())));
+    }
+
+    #[test]
+    fn what_cannot_be_called_says_why() {
+        let why = |line: &str| function("a.f", line).expect_err("it cannot be called");
+        assert!(why("pub fn a.f<T>(x: T)").starts_with("it is generic"));
+        assert_eq!(why("pub fn a.f(x: u64 -> u64)"), "its `x` is a function, which does not go across");
+        assert_eq!(why("pub fn a.f(x: [u8; 4])"), "its `x` is an array of a fixed length, which does not go across");
+        assert_eq!(why("pub fn a.f() -> fn(u64) -> u64"), "it gives a function, which does not go across");
+        assert_eq!(why("pub fn a.f(x: Cell<u64>)"), "its `x` is `Cell<...>`, a generic type, which does not go across");
+    }
+
+    #[test]
+    fn a_declaration_is_read() {
+        let text = "namespace csv;\n/// A, b { c\n@derive(Eq, Copy)\npub struct Options {\n    pub delimiter: u8 = ','\n    pub quote: u8 = '\\''\n    last: Option<str>\n}";
+        assert_eq!(
+            declaration(text),
+            Ok(Decl::Struct(vec![
+                ("delimiter".to_string(), blood_write::U8),
+                ("quote".to_string(), blood_write::U8),
+                ("last".to_string(), Ty::Option(Box::new(Ty::Str))),
+            ]))
+        );
+        let Ok(Decl::Enum(variants)) = declaration("namespace a;\npub enum Bad { Empty, Code { n: i64 }, Pair(u64, str) }") else {
+            panic!("it is an enum");
+        };
+        assert_eq!(variants.iter().map(|variant| variant.types().len()).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(declaration("pub type Percent = u64 where self <= 100"), Ok(Decl::Refined(U64, true)));
+        assert_eq!(declaration("pub type Id = u64"), Ok(Decl::Refined(U64, false)));
+        assert!(declaration("pub struct Cursor { priv at: u64 }").is_err_and(|why| why.contains("private field")));
+        assert!(declaration("pub linear struct Handle { n: u64 }").is_err_and(|why| why.contains("linear")));
+    }
+
+    #[test]
+    fn the_program_of_a_file_is_found() {
+        assert_eq!(entry("/// x\nnamespace shop\n\nfn helper() {}\npub fn main() needs { std.sys.Stdio } {}\n"), Some("shop.main".to_string()));
+        assert_eq!(entry("namespace a\n// fn main()\nnamespace b\nfn main() {}\nnamespace c\n"), Some("b.main".to_string()));
+        assert_eq!(entry("namespace a\nfn mainly() {}\n"), None);
+    }
+
+    #[test]
+    fn what_blood_says_is_said_plainly() {
+        assert_eq!(
+            message_of("[check] rejected type_mismatch: expected `u64`, found `str` (a.f) at src/a.blood:3:5 (expr 2)\n  --> src/a.blood:3:5\n  hint: write a number"),
+            "type_mismatch: expected `u64`, found `str` (a.f). write a number"
+        );
+        assert_eq!(message_of("[load] rejected unbound_name: c (words.blood) at words.blood:4:39"), "unbound_name: c");
+    }
+
+    #[test]
+    fn the_bridge_is_put_in_a_manifest() {
+        let plain = with_bridge("Package {\n    name: \"a\"\n    caps: []\n    deps: [Dep { name: \"b\", allow_ffi: true }]\n}\n");
+        assert!(plain.contains("ffi: Ffi {\n        symbols: [\"*\"]") && !plain.contains("caps") && plain.contains("allow_ffi: true"), "{plain}");
+        let own = with_bridge("Package {\n    name: \"a\"\n    ffi: Ffi { symbols: [\"a_*\"], common: Link { c_sources: [\"a.c\"] } }\n}\n");
+        assert!(own.contains("symbols: [\"*\", \"a_*\"]") && own.contains("c_sources: [\"zeno_glue.c\", \"a.c\"]"), "{own}");
+        let bare = with_bridge("Package {\n    name: \"a\"\n    ffi: Ffi { symbols: [\"a_*\"] }\n}\n");
+        assert!(bare.contains("common: Link { c_sources: [\"zeno_glue.c\"] }"), "{bare}");
+    }
+
+    #[test]
+    fn a_workspace_keeps_what_the_package_is_built_with() {
+        let file = |path: &str, text: &str| (PathBuf::from(path), text.as_bytes().to_vec());
+        let files = [
+            file("app/package.blood", "Package { name: \"app\", deps: [Dep { name: \"csv\" }] }"),
+            file("pkg/csv/package.blood", "Package { name: \"csv\", deps: [Dep { name: \"text\" }] }"),
+            file("pkg/text/package.blood", "Package { name: \"text\" }"),
+            file("other/package.blood", "Package { name: \"other\", deps: [Dep { name: \"csv\" }] }"),
+        ];
+        let text = only_members("Workspace { members: [\"app\", \"pkg/*\", \"other\"] }\n", Path::new("pkg/csv"), &files);
+        assert!(text.contains("members: [\"pkg/csv\", \"pkg/text\"]") && !text.contains("other") && !text.contains("app"), "{text}");
+    }
+
+    #[test]
+    fn a_command_line_that_names_no_file_of_blood_is_zeno_s() {
+        let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        assert!(asked(&words("run a.zeno"), &words("b.blood")).is_none());
+        assert!(asked(&words("test"), &[]).is_none());
+        assert!(asked(&words("format a.blood"), &[]).is_some_and(|said| said.is_err_and(|why| why.contains("Zeno does not"))));
+        assert!(asked(&words("run --vm a.blood"), &[]).is_some_and(|said| said.is_err_and(|why| why.starts_with("`--vm` says how Zeno"))));
+        assert!(asked(&words("test a.blood b.zeno"), &[]).is_some_and(|said| said.is_err_and(|why| why.contains("two commands"))));
+    }
+
+    #[test]
+    fn the_functions_blood_calls_are_found() {
+        assert_eq!(called("pub fn f() needs { zeno.App } { zeno.App.one(1) + zeno.App.two() // zeno.App.three\n zeno.App.one(2) }"), ["one", "two"]);
+    }
 }

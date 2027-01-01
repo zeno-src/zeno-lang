@@ -2759,7 +2759,7 @@ mod tests {
         assert_eq!(
             error("import shapes\nimport drivers.uart\nimport shapes\n"),
             "there is no module `shapes`. `import shapes` reads the file `shapes.zeno`, and there is no such file. \
-             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date`, `sets`, `keep` and `journal`"
+             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date`, `sets`, `keep`, `journal` and `blood`"
         );
         assert_eq!(load("import shapes\nimport shapes\nfrom shapes import x\n").program.unwrap_err().len(), 1);
         assert_eq!(
@@ -2772,7 +2772,7 @@ mod tests {
             "`import shapes` goes at the top of the file, not inside a function or a block. \
              Only a module that comes with Zeno, such as `math`, can be imported in here"
         );
-        assert_eq!(error("import maths\n"), "there is no module `maths`. `import maths` reads the file `maths.zeno`, and there is no such file. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date`, `sets`, `keep` and `journal`");
+        assert_eq!(error("import maths\n"), "there is no module `maths`. `import maths` reads the file `maths.zeno`, and there is no such file. So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date`, `sets`, `keep`, `journal` and `blood`");
         assert_eq!(
             error("import test\n"),
             "`test.zeno` is the file the program starts in, and no file imports that one. \
@@ -3009,7 +3009,7 @@ mod tests {
         assert_eq!(
             needs("import filters\nimport control\n", "==> control.zeno\nlet x = 1\n==> lib/filters.zeno\nimport control\n"),
             "there is no module `control`. `import control` reads the file `lib/control.zeno`, and there is no such file. \
-             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date`, `sets`, `keep` and `journal`"
+             So far Zeno has `math`, `time`, `board`, `files`, `program`, `json`, `web`, `python`, `node`, `java`, `random`, `ruby`, `php`, `lua`, `csharp`, `c`, `tasks`, `bench`, `order`, `memory`, `hash`, `date`, `sets`, `keep`, `journal` and `blood`"
         );
         // A file is one module, and a module is one file.
         assert_eq!(
@@ -3062,6 +3062,24 @@ mod tests {
         // A build has no tests in it.
         let built = program.without_tests();
         assert!(built.statements.iter().all(|statement| !matches!(statement.kind, crate::ast::StmtKind::Test { .. })));
+    }
+
+    #[test]
+    fn a_file_of_blood_is_asked_for() {
+        let program = "import scores\nprint(scores.best(1))\n==> scores.blood\nnamespace scores\n";
+        assert_eq!(
+            error(program),
+            "there is no module `scores` of Zeno, and there is a file of Blood, `scores.blood`. Write `import blood` above this line, and \
+             `import scores` reads that file"
+        );
+        // A file of Zeno wins, and a program of its own `blood` still has it.
+        load("import blood\nimport scores\nprint(scores.best(1))\n==> scores.blood\nnamespace scores\n==> scores.zeno\nfunction best(n: int) -> int { return n }\n")
+            .program
+            .expect("a file of Zeno");
+        load("import blood\nprint(blood.red)\n==> blood.zeno\nlet red = 1\n").program.expect("its own `blood`");
+        // A block calls functions of its file, which must be there.
+        let block = "import blood\nlet w = inline blood {\n    fn f() -> i64 needs { zeno.App } { zeno.App.g() }\n}\n";
+        assert_eq!(error(block), "this Blood calls `zeno.App.g`, and the file that imports it has no function `g` at its top");
     }
 
     #[test]
