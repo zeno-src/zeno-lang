@@ -1,7 +1,7 @@
 # Written by tools/package.sh when a version is released.
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: ZenoLang.Zeno
-PackageVersion: 0.97.0
+PackageVersion: 0.98.0
 InstallerType: inno
 Scope: user
 ProductCode: '{BFA50675-706F-4C99-A355-0C786FDB36B9}_is1'
@@ -18,13 +18,13 @@ Commands:
   - zeno
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/zeno-src/zeno-lang/releases/download/v0.97.0/zeno-0.97.0-windows-setup.exe
-    InstallerSha256: 9CBB4114C8BD8275C3BD866DCA6548B778D07B0F1656AD7B382B72AE0DB5B893
+    InstallerUrl: https://github.com/zeno-src/zeno-lang/releases/download/v0.98.0/zeno-0.98.0-windows-setup.exe
+    InstallerSha256: 065ABFB5A66E3840DDAC3705AF26E5C2326FFF24899192F0E7AFC1AE1EB27210
   - Architecture: x86
-    InstallerUrl: https://github.com/zeno-src/zeno-lang/releases/download/v0.97.0/zeno-0.97.0-windows-setup.exe
-    InstallerSha256: 9CBB4114C8BD8275C3BD866DCA6548B778D07B0F1656AD7B382B72AE0DB5B893
+    InstallerUrl: https://github.com/zeno-src/zeno-lang/releases/download/v0.98.0/zeno-0.98.0-windows-setup.exe
+    InstallerSha256: 065ABFB5A66E3840DDAC3705AF26E5C2326FFF24899192F0E7AFC1AE1EB27210
   - Architecture: arm64
-    InstallerUrl: https://github.com/zeno-src/zeno-lang/releases/download/v0.97.0/zeno-0.97.0-windows-setup.exe
-    InstallerSha256: 9CBB4114C8BD8275C3BD866DCA6548B778D07B0F1656AD7B382B72AE0DB5B893
+    InstallerUrl: https://github.com/zeno-src/zeno-lang/releases/download/v0.98.0/zeno-0.98.0-windows-setup.exe
+    InstallerSha256: 065ABFB5A66E3840DDAC3705AF26E5C2326FFF24899192F0E7AFC1AE1EB27210
 ManifestType: installer
 ManifestVersion: 1.28.0
