@@ -33640,4 +33640,5 @@ to-do server and a webhook hub, on its packages for HTTP, SQL and CSV).
 Left: a struct that only Blood may make (a cursor, an open file) as a
 handle that Zeno can hold; a function of Zeno given as an argument; a
 class of Zeno given to `zeno.App`; `--llvm`; and `zeno convert` for
-Blood.
+Blood. In an editor a block is checked by Blood again each time it
+changes, which takes as long as `blood check` does.

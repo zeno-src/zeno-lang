@@ -126,7 +126,7 @@ pub const PARTS: &[Part] = &[
         module: "blood",
         path: "library/blood.zeno",
         source: include_str!("../library/blood.zeno"),
-        names: &["Reader", "count", "entries", "filled", "stopped", "same", "write_int", "write_u64", "write_float", "write_bool", "write_text", "write_bytes", "write_error", "read_int", "read_u64", "read_float", "read_bool", "read_text", "read_bytes"],
+        names: &["Reader", "count", "entries", "filled", "stopped", "same", "write_int", "write_u64", "write_float", "write_bool", "write_text", "write_bytes", "write_error", "read_int", "read_u64", "read_float", "read_bool", "read_bytes", "read_text"],
         built_in_too: false,
     },
 ];
