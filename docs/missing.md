@@ -185,7 +185,7 @@ there is no block of C++ or of Rust (decision 66.1).
 | ~~**A debugger.**~~ **Done** for 0.10.0: `zeno build --debug` marks each statement of the C with its line of Zeno, and gdb steps through the `.zeno` file, on a computer and on the emulated board ([`debugging.md`](debugging.md)). Left: debug information through LLVM, and a value shown as Zeno writes it | All seven | |
 | ~~**A REPL.**~~ **Done** for 0.10.0: `zeno repl` checks each entry with those before it and runs only the new lines ([`repl.md`](repl.md)). Left: editing the line, stopping an entry without ending the REPL, a REPL in the playground | Python, JavaScript, Java | |
 | **Tests of a compiled program**, a message on `assert`, something run before each test (10.21) | Rust, Go | The first two are done (`zeno test --build`, 13.1). Before each test: **done** in 0.99 (160, [`testing.md`](testing.md)). Left: lines that run after each test |
-| **How much of a program its tests ran, and timing a function** | Go, Rust | Later |
+| **How much of a program its tests ran, and timing a function** | Go, Rust | How much: **done** in 0.100 (161, `zeno test --cover`). Left: timing a function, and `--cover` under `--build` |
 | **In the editor: rename, every use of a name, going to a field** (9.11, 17.4): **done** for 0.10.0, with completion ([`lsp.md`](lsp.md), 67.11 to 67.24). Left: renaming a module with its file, and a type parameter | All | Done |
 | **The VS Code extension is a folder to copy**, and not in the Marketplace | | Needs an account, like the stores in [`stores.md`](stores.md) |
 | **Pages made from the comments of a program** | Rust, Go, Java, Python | Later, when packages exist that need them |

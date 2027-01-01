@@ -33483,3 +33483,35 @@ parser cannot place where a failure stops the test.
 `examples/ring` was not changed; parser tests hold the lines put in
 each test, the refusals and the names `before` and `each` used as
 names; `zeno test` and `zeno test --build` run a file with it.
+
+## 161. `zeno test --cover`
+
+A test that passes says what it checked, not what it left out. Go's
+`go test -cover` and Rust's coverage tools say which lines the tests
+never reached, which is where a test is missing.
+[`testing.md`](testing.md) has the walkthrough.
+
+### 161.1 Lines with a statement, in the interpreter
+
+`zeno test --cover` notes the line of each statement of the tested file
+that runs, and says under the tests how many of the file's lines with a
+statement on them ran, and lists the rest, a run of lines as its first
+and last.
+
+| | What is counted | Verdict |
+|---|---|---|
+| A | A line where a statement starts, outside the tests, in the interpreter | **Chosen.** One note a statement, in one place; off, it is one load of a flag a statement |
+| B | Each branch of an `if` and each case of a `match` | More to say, and a branch with no statement of its own is rare in Zeno, whose `if` always has braces |
+| C | The compiled program, under `--build` | Each backend would write its own marks; the interpreter runs the same program and is where tests are written first |
+
+The line of a `function`, `class` or `enum` and an `import` are not
+counted: they run whenever the file does, and would make every file
+look better tested than it is. The top of the file, which runs before
+the tests, counts, as it does in Go.
+
+Left: `--cover` under `--build`, and timing a function.
+
+### 161.2 How it was tried
+
+A command-line test holds the words for a file with a branch not taken,
+and that a run without `--cover` says nothing of lines.

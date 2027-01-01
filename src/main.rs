@@ -127,6 +127,7 @@ fn usage() {
     println!("  zeno test [file|folder]   run the tests written in a file: each");
     println!("                            `test \"name\" {{ ... }}`. A folder stands for");
     println!("                            the files in it, and no name for this folder");
+    println!("                            (--cover: which lines of each file they ran)");
     println!("  zeno format <file.zeno>   lay the file out the way Zeno lays programs");
     println!("                            out. Several files can be named, and a");
     println!("                            folder stands for the files in it");
@@ -459,7 +460,12 @@ struct Tally {
 /// the command line, and not found in a folder: then a file with no
 /// test in it is worth a line. `None` if the tests could not be run: a
 /// mistake in the program, or an error before its tests.
+#[cfg(test)]
 fn test(path: &str, strict: bool, asked: bool, only: Option<&str>) -> Option<Tally> {
+    test_covered(path, strict, asked, only, false)
+}
+
+fn test_covered(path: &str, strict: bool, asked: bool, only: Option<&str>, cover: bool) -> Option<Tally> {
     let source = read(path)?;
     // The file alone says whether it has tests. One with none is not run.
     let tokens = lex(path, &source)?;
@@ -494,7 +500,12 @@ fn test(path: &str, strict: bool, asked: bool, only: Option<&str>) -> Option<Tal
     }
     value::print_line(path);
     bridge::program_at(path);
+    if cover {
+        interpreter::take_covered();
+        interpreter::COVERING.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let (_, tested) = interpreter::run_tests(&program, false, value::Outside::started_with(Vec::new()).with_page(own_page(path)), only);
+    let ran = if cover { Some(interpreter::take_covered()) } else { None };
     let tested = match tested {
         Ok(tested) => tested,
         Err(error) => {
@@ -511,7 +522,51 @@ fn test(path: &str, strict: bool, asked: bool, only: Option<&str>) -> Option<Tal
             value::print_text(&shown(&files, failure));
         }
     }
+    if let Some(ran) = ran {
+        value::print_line("");
+        value::print_line(&coverage(path, &program, &ran));
+    }
     Some(Tally { tests: tested.len(), failed: tested.iter().filter(|test| test.failure.is_some()).count() })
+}
+
+/// What `zeno test --cover` says of a file (161.1): how many of its lines
+/// with a statement on them ran, and which did not. A declaration of a
+/// function, class or enum, an import and the tests themselves are not
+/// counted: each runs whenever its file does.
+fn coverage(path: &str, program: &ast::Program, ran: &std::collections::BTreeSet<usize>) -> String {
+    use ast::StmtKind as K;
+    let outside_tests: Vec<ast::Stmt> =
+        program.statements.iter().filter(|statement| !matches!(statement.kind, K::Test { .. })).cloned().collect();
+    let lines: std::collections::BTreeSet<usize> = ast::every_statement(&outside_tests)
+        .into_iter()
+        .filter(|statement| statement.span.file() == 0)
+        .filter(|statement| {
+            !matches!(
+                statement.kind,
+                K::Function(_) | K::Class(_) | K::Enum(_) | K::Test { .. } | K::Scoped { .. } | K::Import { .. }
+            )
+        })
+        .map(|statement| statement.span.line_in_file())
+        .collect();
+    let missed: Vec<usize> = lines.iter().copied().filter(|line| !ran.contains(line)).collect();
+    let run = lines.len() - missed.len();
+    let percent = if lines.is_empty() { 100 } else { run * 100 / lines.len() };
+    let mut said = format!("{path}: the tests ran {run} of its {} lines ({percent}%)", lines.len());
+    if !missed.is_empty() {
+        // 12, 15-18: each run of lines in a row as its first and last.
+        let mut parts: Vec<String> = Vec::new();
+        let mut at = 0;
+        while at < missed.len() {
+            let mut end = at;
+            while end + 1 < missed.len() && missed[end + 1] == missed[end] + 1 {
+                end += 1;
+            }
+            parts.push(if end == at { missed[at].to_string() } else { format!("{}-{}", missed[at], missed[end]) });
+            at = end + 1;
+        }
+        said.push_str(&format!(". Not run: line{} {}", if missed.len() == 1 { "" } else { "s" }, parts.join(", ")));
+    }
+    said
 }
 
 /// How `zeno test --build` builds each file: what the command line said
@@ -2493,6 +2548,14 @@ fn command() -> ExitCode {
             // `zeno test --build`: each file is compiled with its tests,
             // as `zeno build` would compile it, and the program run
             // (decision 60.2).
+            // `zeno test --cover`: which lines of each file its tests ran (161.1).
+            let cover = match named.iter().position(|arg| arg == "--cover") {
+                Some(at) => {
+                    named.remove(at);
+                    true
+                }
+                None => false,
+            };
             let build_tests = match named.iter().position(|arg| arg == "--build") {
                 Some(at) => {
                     named.remove(at);
@@ -2526,7 +2589,7 @@ fn command() -> ExitCode {
             for path in &files {
                 let tally = match &build_tests {
                     Some(how) => test_built(path, asked(path), only.as_deref(), how, built(path)),
-                    None => test(path, strict, asked(path), only.as_deref()),
+                    None => test_covered(path, strict, asked(path), only.as_deref(), cover),
                 };
                 match tally {
                     Some(tally) => {

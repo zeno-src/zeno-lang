@@ -243,6 +243,27 @@ pub struct Tested {
 /// and the others are passed over.
 /// Each test says `ok` or `FAILED` on a line as it ends. `Err` if the
 /// program itself stopped before its tests could run.
+/// `zeno test --cover` (161.1): while it is on, each statement of the
+/// tested file that runs notes its line. Off, it costs one load a
+/// statement.
+pub static COVERING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COVERED: std::sync::Mutex<Option<std::collections::BTreeSet<usize>>> = std::sync::Mutex::new(None);
+
+fn covered(span: Span) {
+    if span.file() == 0 {
+        if let Ok(mut lines) = COVERED.lock() {
+            lines.get_or_insert_with(Default::default).insert(span.line_in_file());
+        }
+    }
+}
+
+/// The lines of the tested file that ran since the last call, and no more
+/// noting (161.1).
+pub fn take_covered() -> std::collections::BTreeSet<usize> {
+    COVERING.store(false, std::sync::atomic::Ordering::Relaxed);
+    COVERED.lock().ok().and_then(|mut lines| lines.take()).unwrap_or_default()
+}
+
 pub fn run_tests(program: &Program, capture: bool, outside: Outside, only: Option<&str>) -> (String, Result<Vec<Tested>, Error>) {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -797,6 +818,9 @@ impl Interpreter {
 
     fn exec(&mut self, statement: &Stmt, env: &Env) -> Result<(), Control> {
         let span = statement.span;
+        if COVERING.load(std::sync::atomic::Ordering::Relaxed) {
+            covered(span);
+        }
 
         match &statement.kind {
             StmtKind::Let { mutable, name, value, .. } => {

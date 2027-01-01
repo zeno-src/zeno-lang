@@ -159,6 +159,21 @@ test sees. It stands at the top of a file, once, and `zeno run` and
 `zeno build` leave it out with the tests. It works the same under
 `zeno test --build`.
 
+## Which lines the tests ran: `zeno test --cover`
+
+Since 0.100 `zeno test --cover` says, under each file's tests, how many
+of its lines the tests ran and which they did not (decisions 161):
+
+```
+sign.zeno: the tests ran 2 of its 5 lines (40%). Not run: lines 4-5, 7
+```
+
+A line counts when a statement starts on it, outside the tests. The
+line of a `function`, a `class` or an `enum`, and an `import`, are not
+counted, since each runs whenever the file does; the lines inside a
+function are. What the top of the file runs before the tests counts
+too. It works under `zeno test`, not yet under `--build`.
+
 ## What `zeno test` runs
 
 ```sh

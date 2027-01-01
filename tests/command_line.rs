@@ -799,3 +799,15 @@ fn a_name_the_build_cannot_write_is_refused_first() {
     let (ok, said) = zeno(&dir, &["build", "--target", "java", "-o", "strings.java", "String.zeno"]);
     assert!(ok, "{said}");
 }
+
+/// `zeno test --cover` says how many lines of a file its tests ran, and
+/// which did not (decision 161.1).
+#[test]
+fn a_test_run_can_say_which_lines_it_ran() {
+    let source = "function sign(n: int) -> str {\n    if n > 0 {\n        return \"plus\"\n    } else if n < 0 {\n        return \"minus\"\n    }\n    return \"zero\"\n}\n\ntest \"plus\" {\n    assert sign(3) == \"plus\"\n}\n";
+    let dir = folder("cover", &[("sign.zeno", source)]);
+    let (ran, said) = zeno(&dir, &["test", "--cover", "sign.zeno"]);
+    assert!(ran && said.contains("sign.zeno: the tests ran 2 of its 5 lines (40%). Not run: lines 4-5, 7"), "{said}");
+    let (ran, said) = zeno(&dir, &["test", "sign.zeno"]);
+    assert!(ran && !said.contains("lines"), "{said}");
+}
