@@ -243,6 +243,24 @@ pub struct Tested {
 /// and the others are passed over.
 /// Each test says `ok` or `FAILED` on a line as it ends. `Err` if the
 /// program itself stopped before its tests could run.
+/// `zeno test --time` (162.1): each test says how long it took.
+pub static TIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A time as a test's line shows it: µs below a millisecond, ms below a
+/// second, s above, with three figures.
+fn took(time: std::time::Duration) -> String {
+    let micros = time.as_secs_f64() * 1e6;
+    let (value, unit) = if micros < 1000.0 {
+        (micros, "µs")
+    } else if micros < 1e6 {
+        (micros / 1000.0, "ms")
+    } else {
+        (micros / 1e6, "s")
+    };
+    let places = if value < 10.0 { 2 } else if value < 100.0 { 1 } else { 0 };
+    format!("{value:.places$} {unit}")
+}
+
 /// `zeno test --cover` (161.1): while it is on, each statement of the
 /// tested file that runs notes its line. Off, it costs one load a
 /// statement.
@@ -1386,9 +1404,15 @@ impl Interpreter {
         for (name, body) in tests {
             // A test that stopped half way may have left calls open.
             self.depth = 0;
+            let timing = TIMING.load(std::sync::atomic::Ordering::Relaxed);
+            let started = timing.then(std::time::Instant::now);
             let failure = self.exec_block(&body, &env).map_err(ops::escaped).err();
             let word = if failure.is_some() { "FAILED" } else { "ok    " };
-            self.write_line(&format!("  {word}  {name}"));
+            match started {
+                // `zeno test --time` (162.1): how long the test took.
+                Some(started) => self.write_line(&format!("  {word}  {name}  ({})", took(started.elapsed()))),
+                None => self.write_line(&format!("  {word}  {name}")),
+            }
             tested.push(Tested { name, failure });
         }
         if let Some(top) = self.top.as_mut() {

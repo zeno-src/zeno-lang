@@ -127,7 +127,8 @@ fn usage() {
     println!("  zeno test [file|folder]   run the tests written in a file: each");
     println!("                            `test \"name\" {{ ... }}`. A folder stands for");
     println!("                            the files in it, and no name for this folder");
-    println!("                            (--cover: which lines of each file they ran)");
+    println!("                            (--cover: which lines of each file they ran;");
+    println!("                            --time: how long each test took)");
     println!("  zeno format <file.zeno>   lay the file out the way Zeno lays programs");
     println!("                            out. Several files can be named, and a");
     println!("                            folder stands for the files in it");
@@ -2556,9 +2557,23 @@ fn command() -> ExitCode {
                 }
                 None => false,
             };
+            // `zeno test --time`: how long each test took (162.1).
+            let time = match named.iter().position(|arg| arg == "--time") {
+                Some(at) => {
+                    named.remove(at);
+                    interpreter::TIMING.store(true, std::sync::atomic::Ordering::Relaxed);
+                    true
+                }
+                None => false,
+            };
             let build_tests = match named.iter().position(|arg| arg == "--build") {
                 Some(at) => {
                     named.remove(at);
+                    if cover || time {
+                        eprintln!("zeno: `--cover` and `--time` are for `zeno test` as it runs the file; a built program does not");
+                        eprintln!("      count its lines or time its tests yet. Leave out `--build`");
+                        return ExitCode::FAILURE;
+                    }
                     if fast || minimal || web || target.is_some() {
                         eprintln!("zeno: `zeno test --build` tests the program as `zeno build` builds it, and takes `--firmware`,");
                         eprintln!("      `--no-collector`, `--llvm`, `--release` and `--board`. `--fast` and `--minimal` leave out");

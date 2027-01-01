@@ -33515,3 +33515,30 @@ Left: `--cover` under `--build`, and timing a function.
 
 A command-line test holds the words for a file with a branch not taken,
 and that a run without `--cover` says nothing of lines.
+
+## 162. `zeno test --time`
+
+A test that grows slow is worth seeing before it makes the whole run
+slow. Go's `go test -v` and Rust's test runner show each test's time.
+[`testing.md`](testing.md) has the walkthrough.
+
+### 162.1 Each test's own time, on its line
+
+`zeno test --time` measures each test from its first line to its last
+and puts the time at the end of its line, with three figures in µs, ms
+or s.
+
+| | What is shown | Verdict |
+|---|---|---|
+| A | Each test's time on its own line | **Chosen.** The slow one stands out where its name is; nothing new to read |
+| B | A table of the slowest tests under the total | A second list of names already on the screen |
+| C | A benchmark: a function run many times, and the time a run | Another kind of block, and counts that need a stable machine; left for later |
+
+`--cover` (161) and `--time` are refused beside `--build`, whose
+program neither counts lines nor times its tests yet: before this,
+`--build --cover` said nothing of lines and nothing of why.
+
+### 162.2 How it was tried
+
+A command-line test holds the time at the end of a test's line, and the
+refusal beside `--build`.

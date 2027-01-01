@@ -811,3 +811,15 @@ fn a_test_run_can_say_which_lines_it_ran() {
     let (ran, said) = zeno(&dir, &["test", "sign.zeno"]);
     assert!(ran && !said.contains("lines"), "{said}");
 }
+
+/// `zeno test --time` puts how long each test took on its line, and
+/// `--cover` and `--time` are refused beside `--build` (decision 162.1).
+#[test]
+fn a_test_run_can_say_how_long_each_test_took() {
+    let dir = folder("timed", &[("one.zeno", "test \"one\" {\n    assert 1 + 1 == 2\n}\n")]);
+    let (ran, said) = zeno(&dir, &["test", "--time", "one.zeno"]);
+    let line = said.lines().find(|line| line.contains("ok      one")).unwrap_or_default().to_string();
+    assert!(ran && line.ends_with(')') && (line.contains(" µs)") || line.contains(" ms)") || line.contains(" s)")), "{said}");
+    let (ran, said) = zeno(&dir, &["test", "--build", "--time", "one.zeno"]);
+    assert!(!ran && said.contains("Leave out `--build`"), "{said}");
+}

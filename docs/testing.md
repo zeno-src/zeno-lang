@@ -172,7 +172,22 @@ A line counts when a statement starts on it, outside the tests. The
 line of a `function`, a `class` or an `enum`, and an `import`, are not
 counted, since each runs whenever the file does; the lines inside a
 function are. What the top of the file runs before the tests counts
-too. It works under `zeno test`, not yet under `--build`.
+too. It works under `zeno test`; beside `--build` it is refused.
+
+## How long each test took: `zeno test --time`
+
+Since 0.101 `zeno test --time` puts how long each test took at the end
+of its line, in µs, ms or s (decisions 162):
+
+```
+  ok      one pushed is there  (38.9 µs)
+  ok      the oldest goes first  (27.4 µs)
+```
+
+The time is the test's own, from its first line to its last; what the
+top of the file runs before the tests is not in it. `--cover` and
+`--time` are for `zeno test` as it runs the file, and are refused
+beside `--build`.
 
 ## What `zeno test` runs
 

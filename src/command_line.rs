@@ -69,7 +69,7 @@ const COMMANDS: &[(&str, Takes)] = &[
             files: Files::One,
         },
     ),
-    ("test", Takes { alone: &["--strict", "--build", "--cover"], valued: &["--only"], files: Files::Many }),
+    ("test", Takes { alone: &["--strict", "--build", "--cover", "--time"], valued: &["--only"], files: Files::Many }),
     ("format", Takes { alone: &["--check"], valued: &[], files: Files::Many }),
     ("lsp", Takes { alone: &["--stdio"], valued: &[], files: Files::None }),
     ("playground", Takes { alone: &[], valued: &[], files: Files::None }),
