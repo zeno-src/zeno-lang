@@ -13,6 +13,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 mod ast;
+mod blood;
+mod blood_write;
 mod board;
 mod board_build;
 mod bridge;
@@ -1787,7 +1789,7 @@ fn build_target(path: &str, target: &str, output: Option<&str>) -> Option<()> {
         report(&files, &error);
         return None;
     }
-    if let Some(error) = library::refused_for_a_target(&program) {
+    if let Some(error) = library::refused_for_a_target(&program).or_else(|| blood::refused(&program, blood::NO_TARGET)) {
         report(&files, &error);
         return None;
     }
@@ -1949,7 +1951,7 @@ fn build_web(path: &str, output: Option<&str>) -> Option<()> {
     // Checked as `zeno run` checks, since the page runs it as `zeno run`
     // does.
     let (files, program) = load(path)?;
-    if let Some(error) = library::refused_on_a_page(&program) {
+    if let Some(error) = library::refused_on_a_page(&program).or_else(|| blood::refused(&program, blood::NO_PAGE)) {
         report(&files, &error);
         return None;
     }
@@ -2241,6 +2243,16 @@ fn command() -> ExitCode {
     if let Some(why) = command_line::refused(&args) {
         eprintln!("{why}");
         return ExitCode::FAILURE;
+    }
+    // A file of Blood is run, checked, tested and built by Blood's own
+    // compiler (docs/blood.md, decision 170.3).
+    match blood::asked(&args, &arguments) {
+        Some(Ok(code)) => return ExitCode::from(code),
+        Some(Err(why)) => {
+            eprintln!("zeno: {why}");
+            return ExitCode::FAILURE;
+        }
+        None => {}
     }
     // The options with a value are taken first, so that a word that
     // starts with `-` after one is not taken from its place.

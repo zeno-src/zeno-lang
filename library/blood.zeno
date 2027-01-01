@@ -1,0 +1,163 @@
+# The module `blood`: how a value goes between Zeno and Blood.
+#
+# `import blood` lets a program use files of Blood (`import top3` reads
+# `top3.blood`) and blocks of it (`inline blood { }`). For each, Zeno
+# writes a module of its own, whose functions call the ones of Blood
+# (src/blood.rs, docs/blood.md, decisions chapter 170). What is not a
+# plain number goes across as bytes, and these functions write and read
+# them. A program has no need to call one.
+#
+# Every number is eight bytes, the lowest first. A text is how many bytes
+# it has, then the bytes. Blood's side is written by `src/blood.rs` and
+# does the same.
+strict
+
+# Bytes that Blood gave, and how far they have been read.
+class Reader {
+    bytes: list[u8]
+    at: int
+}
+
+# How many items. A module Zeno writes for a file of Blood may have a
+# `len` of its own, and uses this one.
+function count[T](items: list[T]) -> int {
+    return len(items)
+}
+
+# How many entries a dict has.
+function entries[K, V](items: dict[K, V]) -> int {
+    return len(items)
+}
+
+# A list of `n` of one item, for Blood to write over.
+function filled[T](item: T, n: int) -> list[T] {
+    let items: list[T] = []
+    var left = n
+    while left > 0 {
+        items.append(item)
+        left = left - 1
+    }
+    return items
+}
+
+# What an error says when Blood stopped, as it does for a sum that is too
+# big or a place that is not in a list. Blood itself says
+# `trap: division_by_zero in shop:cart.each at cart.blood:17`.
+function stopped(why: str or none) -> str {
+    if why is none {
+        return "Blood stopped"
+    }
+    let words = why.split(" ")
+    if len(words) < 6 or words[0] != "trap:" {
+        return "Blood stopped: " + why
+    }
+    let place = words[len(words) - 1].split(":")
+    let what = words[1].replace("_", " ")
+    if len(place) != 2 {
+        return "Blood stopped: " + what
+    }
+    if place[0].ends_with("zeno_bridge.blood") {
+        return "Blood stopped: a value it was given is not one that its type allows"
+    }
+    if place[0].ends_with("block_.blood") {
+        return "Blood stopped: " + what + ", at line " + place[1]
+    }
+    return "Blood stopped: " + what + ", at line " + place[1] + " of " + place[0]
+}
+
+# Is this the error that was given to Blood with these words?
+function same(held: Error, kind: str, message: str) -> bool {
+    return held.kind == kind and held.message == message
+}
+
+function write_int(out: list[u8], n: int) {
+    var rest = n
+    for _ in range(8) {
+        out.append(u8.wrap(rest))
+        rest = rest >> 8
+    }
+}
+
+function write_u64(out: list[u8], n: u64) {
+    var rest = n
+    for _ in range(8) {
+        out.append(u8.wrap(int(rest & 255)))
+        rest = rest >> 8
+    }
+}
+
+function write_float(out: list[u8], x: float) {
+    write_u64(out, float.bits(x))
+}
+
+function write_bool(out: list[u8], yes: bool) {
+    if yes {
+        out.append(1)
+    } else {
+        out.append(0)
+    }
+}
+
+function write_text(out: list[u8], text: str) {
+    let bytes = text.bytes()
+    write_int(out, len(bytes))
+    out.extend(bytes)
+}
+
+function write_bytes(out: list[u8], bytes: list[u8]) {
+    write_int(out, len(bytes))
+    out.extend(bytes)
+}
+
+function write_error(out: list[u8], error: Error) {
+    write_text(out, error.kind)
+    write_text(out, error.message)
+}
+
+function read_int(from_blood: Reader) -> int {
+    let at = from_blood.at
+    let bytes = from_blood.bytes
+    from_blood.at = at + 8
+    var n = 0
+    for i in range(7) {
+        n = n | (bytes[at + i] << (8 * i))
+    }
+    let top = int(bytes[at + 7])
+    if top < 128 {
+        return n | (top << 56)
+    }
+    return n + (top - 256) * 72057594037927936
+}
+
+function read_u64(from_blood: Reader) -> u64 {
+    return u64.wrap(read_int(from_blood))
+}
+
+function read_float(from_blood: Reader) -> float {
+    return float.from_bits(read_u64(from_blood))
+}
+
+function read_bool(from_blood: Reader) -> bool {
+    let at = from_blood.at
+    from_blood.at = at + 1
+    return from_blood.bytes[at] == 1
+}
+
+function read_bytes(from_blood: Reader) -> list[u8] {
+    let size = read_int(from_blood)
+    let at = from_blood.at
+    from_blood.at = at + size
+    return from_blood.bytes.slice(at, at + size)
+}
+
+# Zeno's text holds no zero byte, and Blood's may hold one.
+function read_text(from_blood: Reader) -> str {
+    let size = read_int(from_blood)
+    let at = from_blood.at
+    from_blood.at = at + size
+    let text = str.from_bytes(from_blood.bytes.slice(at, at + size))
+    if text is none {
+        raise ValueError("Blood gave a text with a zero byte in it, which a text of Zeno cannot hold. Give it as a `Vec<u8>`")
+    }
+    return text
+}

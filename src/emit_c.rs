@@ -5161,7 +5161,7 @@ impl Emitter<'_> {
                 if module == "web" {
                     return Err(for_a_page(span));
                 }
-                if !matches!(module.as_str(), "math" | "time" | "board" | "files" | "program" | "c" | "json") {
+                if !matches!(module.as_str(), "math" | "time" | "board" | "files" | "program" | "c" | crate::blood::C | "json") {
                     return Err(cannot(format!("the module `{module}`"), span));
                 }
                 for name in names {
@@ -8997,7 +8997,7 @@ impl Emitter<'_> {
                         // `c.library("m", "double cbrt(double x);")`: known
                         // while building, and nothing while the program
                         // runs (decision 44.10).
-                        if (owner.as_str(), name.as_str()) == ("c", "library") {
+                        if matches!((owner.as_str(), name.as_str()), ("c" | crate::blood::C, "library")) {
                             return match self.types.c_libraries.iter().find(|library| library.span == span) {
                                 Some(library) => Ok(Val::plain("0", Kind::CLibrary(library.number))),
                                 None => Err(Error::new(

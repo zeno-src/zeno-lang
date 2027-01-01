@@ -1336,6 +1336,13 @@ impl Drop for PatternsMade {
 
 /// `check_with_types`, by the rules given.
 pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
+    // Blood's library has a collector's world around it: threads, a heap
+    // of its own, a system to ask (decision 170.10).
+    if rules.one_owner || rules.firmware {
+        if let Some(error) = crate::blood::refused(program, crate::blood::NO_FIRMWARE) {
+            return (vec![error], Types::default());
+        }
+    }
     let strict = rules.strict;
     // A file that begins with the line `strict` asks for every type in
     // that file to be known. `--strict` and `zeno build` ask it of all
@@ -1349,6 +1356,8 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
     // only reads (83.6).
     let library_files: HashSet<usize> =
         program.modules.iter().enumerate().filter(|(_, file)| file.path.starts_with("library/")).map(|(place, _)| place + 1).collect();
+    let blood_files: HashSet<usize> =
+        program.modules.iter().enumerate().filter(|(_, file)| file.blood.is_some() || file.path == "library/blood.zeno").map(|(place, _)| place + 1).collect();
     let set_bytes_called = calls_set_bytes(program);
     let packed_at = calls_at(program);
     let bench_has = |name: &str| program.statements.iter().any(|statement| matches!(&statement.kind, StmtKind::Function(function) if function.name == name));
@@ -1385,6 +1394,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.memory_part = memory_part;
         checker.date_part = date_part;
         checker.library_files = library_files.clone();
+        checker.blood_files = blood_files.clone();
         checker.written_in_full = program.written_in_full.clone();
         checker.rewritten = program.rewritten;
         checker.bench_bus = bench_bus;
@@ -1444,6 +1454,7 @@ pub fn check_by(program: &Program, rules: Rules) -> (Vec<Error>, Types) {
         checker.memory_part = memory_part;
         checker.date_part = date_part;
         checker.library_files = library_files.clone();
+        checker.blood_files = blood_files.clone();
         checker.written_in_full = program.written_in_full.clone();
         checker.rewritten = program.rewritten;
         checker.bench_bus = bench_bus;
@@ -3633,6 +3644,7 @@ const MODULE_MEMBERS: &[(&str, &str, Ty)] = &[
     ("csharp", "assembly", Ty::Builtin("csharp.assembly")),
     ("csharp", "copy", Ty::Builtin("python.copy")),
     ("c", "library", Ty::Builtin("c.library")),
+    (crate::blood::C, "library", Ty::Builtin("c.library")),
     ("json", "parse", Ty::Builtin("json.parse")),
     ("json", "write", Ty::Builtin("json.write")),
     ("web", "element", Ty::Builtin("web.element")),
@@ -3869,6 +3881,9 @@ struct Checker {
     date_part: Option<usize>,
     /// The files of the library's parts, by the number a span gives.
     library_files: HashSet<usize>,
+    /// The files written for Blood, and the part of the library they use:
+    /// an error raised there is Blood having stopped (decision 170.9).
+    blood_files: HashSet<usize>,
     /// The parameters of a function that may mark one `read_only[u8]`
     /// are being read (83.6).
     marking: bool,
@@ -4197,6 +4212,7 @@ impl Checker {
             memory_part: None,
             date_part: None,
             library_files: HashSet::new(),
+            blood_files: HashSet::new(),
             marking: false,
             written_lists: HashSet::new(),
             bench_bus: false,
@@ -4637,6 +4653,11 @@ impl Checker {
     }
 
     fn can_raise(&mut self, kind: &str, span: Span) {
+        // Blood stopping is like a sum that is too big: any call may, so
+        // no function has to say it (decision 170.9).
+        if self.blood_files.contains(&span.file()) && crate::builtins::ERROR_TYPES.contains(&kind) {
+            return;
+        }
         self.raised.last_mut().expect("there is always a top-level list").push((kind.to_string(), span));
     }
 
@@ -7855,6 +7876,7 @@ impl Checker {
                     "lua" => "lua",
                     "csharp" => "csharp",
                     "c" => "c",
+                    crate::blood::C => crate::blood::C,
                     _ => {
                         self.error(
                             format!("there is no module `{path}`. {}", crate::builtins::MODULES),
@@ -24251,7 +24273,7 @@ try {
             "an `inline python` block needs `import python` at the top of the file. The import is what asks for the other language, and a file with no such line uses none"
         );
         // A language that has no block is told what it has.
-        assert!(error("import c\nlet a = inline asm {\n    nop\n}\n").starts_with("there is no `inline asm`. A block is `inline c`, `inline python`, `inline node` or `inline java`. Assembly is written inside an `inline c` block"));
+        assert!(error("import c\nlet a = inline asm {\n    nop\n}\n").starts_with("there is no `inline asm`. A block is `inline c`, `inline python`, `inline node`, `inline java` or `inline blood`. Assembly is written inside an `inline c` block"));
         assert!(error("import c\nlet a = inline cpp {\n    int x;\n}\n").contains("C++ has no block"));
         assert!(error("import node\nlet a = inline js {\n    exports.x = 1\n}\n").ends_with("JavaScript is `inline node`"));
         // A block with nothing in it for Zeno says so.

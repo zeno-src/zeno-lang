@@ -2138,6 +2138,9 @@ pub fn emit_with(
     memory: bool,
     options: emit_c::Options,
 ) -> Result<String, Error> {
+    if let Some(error) = crate::blood::refused(program, crate::blood::NO_LLVM) {
+        return Err(error);
+    }
     emit_all(program, types, file, build, memory, options, None).map_err(|error| crate::json_fit::at_the_call(program, error))
 }
 

@@ -122,6 +122,13 @@ pub const PARTS: &[Part] = &[
         names: &["room", "Journal", "open"],
         built_in_too: false,
     },
+    Part {
+        module: "blood",
+        path: "library/blood.zeno",
+        source: include_str!("../library/blood.zeno"),
+        names: &["Reader", "count", "entries", "filled", "stopped", "same", "write_int", "write_u64", "write_float", "write_bool", "write_text", "write_bytes", "write_error", "read_int", "read_u64", "read_float", "read_bool", "read_text", "read_bytes"],
+        built_in_too: false,
+    },
 ];
 
 /// The part of `module` that is written in Zeno, if it has one.

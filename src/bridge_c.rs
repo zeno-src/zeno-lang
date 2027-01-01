@@ -1097,6 +1097,15 @@ fn parts(words: &[String], home: &Path, span: Span) -> Result<Vec<Part>> {
             out.push(Part::Flag(word.to_string()));
             continue;
         }
+        // A library that Blood's compiler builds, now that it is needed
+        // (decision 170.6): one that is loaded.
+        if crate::blood::is_library(word) {
+            match crate::blood::library(word, false) {
+                Ok(files) => out.extend(files.into_iter().map(|file| Part::File(PathBuf::from(file)))),
+                Err(why) => return raise("Error", why, span),
+            }
+            continue;
+        }
         let lower = word.to_ascii_lowercase();
         let is_file = word.contains('/')
             || word.contains('\\')
@@ -1130,6 +1139,11 @@ pub(crate) fn build_args(libraries: &[std::rc::Rc<Library>], home: &Path) -> std
             }
             if word.starts_with('-') {
                 args.push(word.to_string());
+                continue;
+            }
+            // And for a program that is built, one it has inside.
+            if crate::blood::is_library(word) {
+                args.extend(crate::blood::library(word, true)?);
                 continue;
             }
             let lower = word.to_ascii_lowercase();

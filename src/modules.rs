@@ -156,6 +156,7 @@ fn load_with(
         missing: HashSet::new(),
         wanted: Vec::new(),
         parts: HashMap::new(),
+        bloods: HashMap::new(),
         imported: Vec::new(),
         errors: Vec::new(),
     };
@@ -216,6 +217,9 @@ struct Loader<'a> {
     /// The numbers of the files that are such parts, and for each the
     /// first line that asked for it (`ModuleFile::asked`).
     parts: HashMap<usize, Span>,
+    /// The modules that were written for a file, or a block, of Blood
+    /// (`blood.rs`), by their numbers, with the line that imports each.
+    bloods: HashMap<usize, Span>,
     /// See `Loaded::imported`.
     imported: Vec<(Span, String)>,
     errors: Vec<Error>,
@@ -295,6 +299,14 @@ impl Loader<'_> {
                 return;
             }
         }
+
+        // `import blood` is what asks for Blood (decision 170.4): with it
+        // a module may be a `.blood` file, and a `let` at the top of the
+        // file may be a block of Blood, which is a module too.
+        let with_blood = program.statements.iter().any(|statement| {
+            matches!(&statement.kind, StmtKind::Import { module, .. } if module.len() == 1 && module[0] == "blood")
+        }) && !self.own_module(package, "blood");
+        let blocks = if with_blood { blocks_of_blood(&mut program) } else { Vec::new() };
 
         // The imports of files are the leading lines of the file. An
         // imported file runs before the file that imports it, wherever
@@ -397,6 +409,24 @@ impl Loader<'_> {
             }
             let Some(source) = (self.read)(&found.path) else {
                 self.missing.insert(found.module.clone());
+                let blood = format!("{}.blood", found.path.strip_suffix(".zeno").unwrap_or(&found.path));
+                if let Some(text) = (self.read)(&blood) {
+                    if with_blood {
+                        self.missing.remove(&found.module);
+                        self.paths.insert(found.path.clone(), found.module.clone());
+                        self.blood(&found.module, found.package, &program, &module, span, &blood, &text, None);
+                    } else {
+                        self.errors.push(Error::new(
+                            format!(
+                                "there is no module `{0}` of Zeno, and there is a file of Blood, `{blood}`. \
+                                 Write `import blood` above this line, and `import {0}` reads that file",
+                                import.module
+                            ),
+                            span,
+                        ));
+                    }
+                    continue;
+                }
                 self.errors.push(Error::new(self.not_found(package, &import.module, &found), span));
                 continue;
             };
@@ -409,11 +439,97 @@ impl Loader<'_> {
             self.file(found.module, found.package, found.path, source);
         }
         self.loading.pop();
+        for (name, text, span, at) in blocks {
+            let global = if module.is_empty() { name.clone() } else { format!("{module}.{name}") };
+            if self.numbers.contains_key(&global) {
+                self.errors.push(Error::new(
+                    format!("`{name}` is a block of Blood here and a module of this program too. Give the block another name"),
+                    at,
+                ));
+                continue;
+            }
+            self.blood(&global, package, &program, &module, span, &path, &text, Some(at.line % LINES_A_FILE));
+            imports.push(Import { module: name, global, names: Vec::new(), span });
+        }
 
         // Everything this file imports is in `order` by now, so this
         // file comes after all of it.
         self.order.push(number);
         self.units[number] = Some(Unit { module, program, imports });
+    }
+
+    /// Read a file of Blood, or a block of it written in the file at
+    /// `path`: `blood.rs` gives the module of Zeno it is to the program,
+    /// which is then a file like any other. `by` is the file that
+    /// imports it, `importer` that file's module, and `span` the line.
+    #[allow(clippy::too_many_arguments)]
+    fn blood(&mut self, module: &str, package: usize, by: &Program, importer: &str, span: Span, path: &str, text: &str, block: Option<usize>) {
+        // The functions of this file that Blood calls (stage 3 of the
+        // plan: `zeno.App.scale(...)`).
+        let mut given = Vec::new();
+        for name in crate::blood::called(text) {
+            let function = by.statements.iter().find_map(|statement| match &statement.kind {
+                StmtKind::Function(function) if function.name == name => Some(function),
+                _ => None,
+            });
+            match function.map(|function| crate::blood::given(function)) {
+                Some(Ok(function)) => given.push(function),
+                Some(Err(why)) => self.errors.push(Error::new(why, function.map_or(span, |function| function.span))),
+                None => self.errors.push(Error::new(
+                    format!("this Blood calls `zeno.App.{name}`, and the file that imports it has no function `{name}` at its top"),
+                    span,
+                )),
+            }
+        }
+        if !self.errors.is_empty() {
+            return;
+        }
+        if self.files.len() >= MOST_FILES {
+            return self.errors.push(Error::new(format!("a program can have {MOST_FILES} files, and this would be one more"), span));
+        }
+        let number = self.files.len();
+        // A mistake in a block is at a line of the file it is in.
+        let (file, source) = match block {
+            Some(_) => (span.file(), self.files[span.file()].source.clone()),
+            None => (number, text.to_string()),
+        };
+        self.files.push(File { path: path.to_string(), source });
+        self.units.push(None);
+        crate::inline::file_is(number, path);
+        let made = match crate::blood::module(module, &crate::blood::Source { path, text, block }, &given) {
+            Ok(made) => made,
+            Err(problems) => {
+                return self.errors.extend(problems.into_iter().map(|problem| {
+                    let at = match problem.line {
+                        0 => span,
+                        line => Span { line: file * LINES_A_FILE + line, col: problem.col },
+                    };
+                    Error::new(problem.message, at)
+                }));
+            }
+        };
+        let parsed = made.tokens(number).and_then(|tokens| parser::parse(tokens).map_err(|error| vec![error]));
+        let mut program = match parsed {
+            Ok(program) => program,
+            Err(errors) => return self.errors.extend(errors),
+        };
+        crate::blood::own_c(&mut program);
+        let mut imports = Vec::new();
+        for statement in &program.statements {
+            let StmtKind::Import { module: named, names, .. } = &statement.kind else { continue };
+            let named = named.join(".");
+            let import = Import { module: named.clone(), global: named.clone(), names: names.clone(), span: statement.span };
+            if named == crate::blood_write::PROGRAM {
+                imports.push(Import { global: importer.to_string(), ..import });
+            } else if library::part(&named).is_some() {
+                self.wanted.push((number, import));
+            }
+        }
+        self.numbers.insert(module.to_string(), number);
+        self.bloods.insert(number, span);
+        self.order.push(number);
+        self.units[number] = Some(Unit { module: module.to_string(), program, imports });
+        let _ = package;
     }
 
     /// `const page: table[u8] from "page.html"` at the top of the file
@@ -858,6 +974,7 @@ impl Loader<'_> {
                 strict: unit.as_ref().is_some_and(|unit| unit.program.strict),
                 memory: unit.as_ref().and_then(|unit| unit.program.memory),
                 asked: self.parts.get(&number).copied(),
+                blood: self.bloods.get(&number).copied(),
             })
             .collect();
         // The `Resource` that comes with Zeno, for a program that uses it
@@ -1169,6 +1286,23 @@ fn tidy(path: &Path) -> PathBuf {
     tidy
 }
 
+/// The blocks of Blood that are the value of a `let` at the top of the
+/// file, taken out of the program: the name of the `let`, the block, and
+/// where the `let` and the block are.
+fn blocks_of_blood(program: &mut Program) -> Vec<(String, String, Span, Span)> {
+    let mut found = Vec::new();
+    program.statements.retain_mut(|statement| {
+        let StmtKind::Let { mutable: false, name, ty: None, value } = &mut statement.kind else { return true };
+        let ExprKind::Inline { language, text } = &mut value.kind else { return true };
+        if language != "blood" {
+            return true;
+        }
+        found.push((std::mem::take(name), std::mem::take(text), statement.span, value.span));
+        false
+    });
+    found
+}
+
 /// The error for files that import each other. `circle` begins and ends
 /// with the same module: `a`, `b`, `a`.
 fn in_a_circle(circle: &[&str]) -> String {
@@ -1234,6 +1368,9 @@ pub(crate) fn listed(names: &[String]) -> String {
 /// The error for a name that a module does not declare, or declares
 /// and keeps to itself.
 fn no_such_name(module: &str, name: &str, names: &[String], hidden: &[String]) -> String {
+    if let Some(why) = crate::blood::why_not(module, name) {
+        return format!("Zeno cannot use `{name}` of `{module}`: {why}");
+    }
     if hidden.iter().any(|kept| kept == name) {
         return format!(
             "`{name}` is private in the module `{module}`: only its own file can use it. \
@@ -1300,6 +1437,9 @@ struct Renamer<'a> {
     members: Option<Vec<String>>,
     /// What has been named since this was last taken away.
     names: Names,
+    /// For a module written for Blood that calls the program: the module
+    /// that `zeno_program` stands for (`blood_write::PROGRAM`).
+    program: Option<String>,
     errors: Vec<Error>,
 }
 
@@ -1353,6 +1493,7 @@ impl<'a> Renamer<'a> {
             is_part: false,
             members: None,
             names: Names::default(),
+            program: None,
             errors: Vec::new(),
         }
     }
@@ -1365,6 +1506,12 @@ impl<'a> Renamer<'a> {
     fn imports(&mut self, imports: &[Import]) {
         for import in imports {
             let (module, global) = (&import.module, &import.global);
+            // A module written for Blood calls functions of the file that
+            // imports it, which may be the program's first.
+            if module == crate::blood_write::PROGRAM {
+                self.program = Some(global.clone());
+                continue;
+            }
             let Some(names) = self.declared.get(global) else { continue };
             if import.names.is_empty() {
                 // A file can import `a` and `a.b`: a package's module of
@@ -1925,6 +2072,13 @@ impl<'a> Renamer<'a> {
         // `shapes.area`: the parser read a field of a variable `shapes`.
         // It is the name `area` of the module `shapes`.
         if let ExprKind::Field { object, name, .. } = &expr.kind {
+            if let (Some(program), ExprKind::Name(of)) = (&self.program, &object.kind) {
+                if of == crate::blood_write::PROGRAM {
+                    let full = if program.is_empty() { name.clone() } else { format!("{program}.{name}") };
+                    expr.kind = ExprKind::Name(full);
+                    return;
+                }
+            }
             if let Some(module) = self.module_named(object) {
                 if self.starts.contains(&format!("{module}.{name}")) {
                     // Still the name of a module: seen to just below.

@@ -1435,6 +1435,9 @@ pub struct ModuleFile {
     /// first line that imports its module, for a message about the whole
     /// part, such as that a page cannot have `tasks` (decision 68.12).
     pub asked: Option<Span>,
+    /// For a module written for a file of Blood, or a block of it
+    /// (`blood.rs`): the line that imports it.
+    pub blood: Option<Span>,
 }
 
 /// The name a class, an enum or a case is printed by.
