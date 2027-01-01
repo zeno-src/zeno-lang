@@ -1,0 +1,52 @@
+/// Scores added up by name.
+namespace scores
+
+/// A name, and what it scored in all.
+pub struct Entry { name: str, total: i64 }
+
+pub fn Entry.line(e: Entry) -> str { "${e.name} ${e.total}" }
+
+/// The sum for each name, from lines of `name,score`. Empty lines are passed over.
+pub fn totals(text: str) -> Map<str, i64> fails { std.Malformed, std.Overflow, std.NotFound } {
+    let sums: Map<str, i64> = Map.new()
+    for line in text.lines() {
+        let line = line.trim()
+        if !line.is_empty() {
+            let parts = line.split_once(",")?
+            let score = std.num.parse_i64(parts.after.trim())?
+            let name = parts.before.trim()
+            let sum = sums.lookup(name) ?? 0
+            sums.insert(name, sum + score)
+        }
+    }
+    sums
+}
+
+/// The highest first, and by name where two are the same.
+pub fn ranked(sums: Map<str, i64>) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    sums.for_each { name, total => entries.push(Entry { name: name.clone(), total }) }
+    entries.sort_by { a, b =>
+        match b.total.cmp(a.total) {
+            .Equal => a.name.cmp(b.name),
+            other => other,
+        }
+    }
+    entries
+}
+
+pub fn best(text: str, n: u64) -> str fails { std.Malformed, std.Overflow, std.NotFound } {
+    let entries = ranked(totals(text)?)
+    let out = ""
+    for i in 0..std.num.min(entries.len(), n) { out.push("${entries[i].line()}\n") }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = best("ann,5\nbob,3\nann,4\ncy,10\n", 2) catch { _ => "" }
+    std.sys.Stdio.write_out(text)?
+}
+
+test "scores are added up" {
+    assert best("ann,5\nbob,3\nann,4\n", 1)? == "ann 9\n"
+}

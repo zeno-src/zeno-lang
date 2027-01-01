@@ -1,0 +1,6 @@
+error: there is no module `mistake` of Zeno, and there is a file of Blood, `mistake.blood`. Write `import blood` above this line, and `import mistake` reads that file
+ --> asked.zeno:1:1
+  |
+1 | import mistake
+  | ^
+

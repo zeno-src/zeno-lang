@@ -1,0 +1,7 @@
+a 3
+b 2
+c 1
+Word(text="x", count=2) 2 0.25
+Blood stopped: division by zero, at line 17
+
+exit 0

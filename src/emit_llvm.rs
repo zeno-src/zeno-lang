@@ -2150,6 +2150,9 @@ fn emit_all(
     options: emit_c::Options,
     tests: Option<&TestBuild>,
 ) -> Result<String, Error> {
+    if let Some(error) = crate::blood::refused(program, crate::blood::NO_LLVM) {
+        return Err(error);
+    }
     let (firmware, collector) = (build != Build::Ordinary, build != Build::NoCollector);
     let mut emitter = Emitter {
         release: options.release || options.fast,

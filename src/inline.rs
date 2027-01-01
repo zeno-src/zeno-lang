@@ -53,9 +53,16 @@ pub fn unknown(language: &str) -> String {
         "rust" | "go" | "csharp" | "ruby" | "php" | "lua" => {
             " The libraries of this language are used through its `import`, or through `import c`"
         }
+        // A block of Blood is a module, which `modules.rs` has read and
+        // taken out of the program where it may be one.
+        "blood" => {
+            return "an `inline blood` block is a module, so it is the value of a `let` with no type, at the top of a file that says \
+                    `import blood`, as in `let words = inline blood {`"
+                .to_string();
+        }
         _ => "",
     };
-    format!("there is no `inline {language}`. A block is `inline c`, `inline python`, `inline node` or `inline java`.{why}")
+    format!("there is no `inline {language}`. A block is `inline c`, `inline python`, `inline node`, `inline java` or `inline blood`.{why}")
 }
 
 /// The files of the program that was last read, by their numbers

@@ -13,6 +13,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 mod ast;
+mod blood;
+mod blood_write;
 mod board;
 mod board_build;
 mod bridge;
@@ -170,6 +172,9 @@ fn usage() {
     println!("  zeno registry index <folder>");
     println!("                            write that registry's `index.json` afresh,");
     println!("                            after a change made by hand");
+    println!("  zeno run|check|test|build <file.blood>");
+    println!("                            the same for a file of Blood, by Blood's own");
+    println!("                            compiler (docs/blood.md)");
     println!("  zeno --version            print the version");
     println!("  zeno --help               print this message");
     println!();
@@ -699,6 +704,10 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
     // (decision 67.6).
     let kept = options.debug.then(|| PathBuf::from("."));
     let out = kept.as_deref().unwrap_or(&folder);
+    if let Err(err) = blood::put_beside(&declared, out) {
+        eprintln!("zeno: cannot put the library of Blood in `{}`: {err}", out.display());
+        return None;
+    }
     let ran = build_and_run_tests(path, &folder, out, &name, &files, &program, &types, kind, options, &built, how, &declared);
     let _ = fs::remove_dir_all(&folder);
     let marks = ran?;
@@ -1138,6 +1147,11 @@ fn build(
         command.args(defines);
         match command.args(optimise(options)).args(["-o", &program_file, &c_file]).args(&declared).args(emit_c::LIBRARIES).status() {
             Ok(status) if status.success() => {
+                let folder = Path::new(&program_file).parent().unwrap_or(Path::new(""));
+                if let Err(err) = blood::put_beside(&declared, folder) {
+                    eprintln!("zeno: cannot put the library of Blood beside `{program_file}`: {err}");
+                    return None;
+                }
                 println!("Built {name}. Run it with {}", how_to_run(name));
                 return Some(());
             }
@@ -1843,7 +1857,7 @@ fn build_target(path: &str, target: &str, output: Option<&str>) -> Option<()> {
         report(&files, &error);
         return None;
     }
-    if let Some(error) = library::refused_for_a_target(&program) {
+    if let Some(error) = library::refused_for_a_target(&program).or_else(|| blood::refused(&program, blood::NO_TARGET)) {
         report(&files, &error);
         return None;
     }
@@ -2005,7 +2019,7 @@ fn build_web(path: &str, output: Option<&str>) -> Option<()> {
     // Checked as `zeno run` checks, since the page runs it as `zeno run`
     // does.
     let (files, program) = load(path)?;
-    if let Some(error) = library::refused_on_a_page(&program) {
+    if let Some(error) = library::refused_on_a_page(&program).or_else(|| blood::refused(&program, blood::NO_PAGE)) {
         report(&files, &error);
         return None;
     }
@@ -2297,6 +2311,16 @@ fn command() -> ExitCode {
     if let Some(why) = command_line::refused(&args) {
         eprintln!("{why}");
         return ExitCode::FAILURE;
+    }
+    // A file of Blood is run, checked, tested and built by Blood's own
+    // compiler (docs/blood.md, decision 170.3).
+    match blood::asked(&args, &arguments) {
+        Some(Ok(code)) => return ExitCode::from(code),
+        Some(Err(why)) => {
+            eprintln!("zeno: {why}");
+            return ExitCode::FAILURE;
+        }
+        None => {}
     }
     // The options with a value are taken first, so that a word that
     // starts with `-` after one is not taken from its place.

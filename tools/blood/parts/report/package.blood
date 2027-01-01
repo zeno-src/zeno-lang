@@ -1,0 +1,5 @@
+Package {
+    name: "report"
+    src: "src"
+    deps: [Dep { name: "stats", allow_ffi: true }]
+}

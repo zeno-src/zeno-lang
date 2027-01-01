@@ -1,0 +1,7 @@
+error: an `inline blood` block is a module, so it is the value of a `let` with no type, at the top of a file that says `import blood`, as in `let words = inline blood {`
+ --> place.zeno:4:17
+  |
+4 |     let words = inline blood {
+  |                 ^
+
+1 error found.

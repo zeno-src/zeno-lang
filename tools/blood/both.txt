@@ -1,0 +1,14 @@
+3.3000000000000003
+["a-3", "b-3"]
+wrong bad
+value worse is no name
+empty
+x! caught Wrong: Wrong(name="bad") caught ValueError: worse is no name
+5
+seen [1, 2]
+3
+zero division by zero
+Blood stopped: division by zero, at line 24
+2
+
+exit 0

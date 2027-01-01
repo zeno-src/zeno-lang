@@ -90,6 +90,11 @@ a block ([`convert.md`](convert.md), chapter 62;
 five for now: a converter keeps what it cannot write in a block, and
 there is no block of C++ or of Rust (decision 66.1).
 
+Blood was asked for on 2027-01-01, as "a subset of Zeno", and is built:
+a `.blood` file runs, a program imports one, a block of it stands in a
+`.zeno` file, and it calls the functions of that file ([`blood.md`](blood.md),
+chapter 170). What is left is at the end of the chapter.
+
 ## 1. On a board
 
 | Missing | What the others have | Recommendation |

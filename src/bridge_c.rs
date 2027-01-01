@@ -973,7 +973,7 @@ fn cache() -> PathBuf {
 }
 
 /// A folder for one build, with a name no other run has.
-fn making(base: &Path, name: &str) -> PathBuf {
+pub(crate) fn making(base: &Path, name: &str) -> PathBuf {
     use std::hash::{BuildHasher, Hasher};
     let word = std::collections::hash_map::RandomState::new().build_hasher().finish();
     base.join(format!("{name}.{}.{word:016x}", std::process::id()))
@@ -1097,6 +1097,15 @@ fn parts(words: &[String], home: &Path, span: Span) -> Result<Vec<Part>> {
             out.push(Part::Flag(word.to_string()));
             continue;
         }
+        // A library that Blood's compiler builds, now that it is needed
+        // (decision 170.6): one that is loaded.
+        if crate::blood::is_library(word) {
+            match crate::blood::library(word, false) {
+                Ok(files) => out.extend(files.into_iter().map(|file| Part::File(PathBuf::from(file)))),
+                Err(why) => return raise("Error", why, span),
+            }
+            continue;
+        }
         let lower = word.to_ascii_lowercase();
         let is_file = word.contains('/')
             || word.contains('\\')
@@ -1130,6 +1139,11 @@ pub(crate) fn build_args(libraries: &[std::rc::Rc<Library>], home: &Path) -> std
             }
             if word.starts_with('-') {
                 args.push(word.to_string());
+                continue;
+            }
+            // And for a program that is built, one it has inside.
+            if crate::blood::is_library(word) {
+                args.extend(crate::blood::library(word, true)?);
                 continue;
             }
             let lower = word.to_ascii_lowercase();
@@ -1299,6 +1313,9 @@ fn built(words_given: &[String], lines: &[String], functions: &[Declared], block
                 continue;
             }
             Some(Ok(())) => {
+                if let Err(why) = crate::blood::put_beside(&args, &folder) {
+                    return raise("FileError", format!("cannot write in `{}`: {why}", folder.display()), span);
+                }
                 let path = settle(&folder, &built, file);
                 return crate::bridge::c_library(&path.to_string_lossy(), label, span);
             }

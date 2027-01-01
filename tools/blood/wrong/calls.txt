@@ -1,0 +1,18 @@
+error: `x` of `untyped` has no type. Blood calls `untyped`, so give it one, as in `x: int`
+ --> calls.zeno:7:1
+  |
+7 | function untyped(x) { return x }
+  | ^
+
+error: this Blood calls `zeno.App.missing`, and the file that imports it has no function `missing` at its top
+ --> calls.zeno:3:1
+  |
+3 | let some = inline blood {
+  | ^
+
+error: `p` of `odd` is of a type that Blood is not given. Numbers, `bool`, `str`, and lists, dicts and `or none` of those are
+ --> calls.zeno:8:1
+  |
+8 | function odd(p: Point) -> int { return p.x }
+  | ^
+

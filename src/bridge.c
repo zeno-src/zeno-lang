@@ -484,7 +484,9 @@ static int fail(const char *kind, const char *format, ...) {
 
 static void *open_library(const char *path) {
 #ifdef _WIN32
-    return (void *)LoadLibraryA(path);
+    /* A library this one was linked with may be beside it. */
+    HMODULE library = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    return (void *)(library ? library : LoadLibraryA(path));
 #else
     return dlopen(path, RTLD_NOW | RTLD_LOCAL);
 #endif

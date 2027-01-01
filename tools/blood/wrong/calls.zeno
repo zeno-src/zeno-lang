@@ -1,0 +1,8 @@
+import blood
+
+let some = inline blood {
+    pub fn one() -> i64 needs { zeno.App } { zeno.App.untyped(1) + zeno.App.missing() + zeno.App.odd(1) }
+}
+class Point { x: int }
+function untyped(x) { return x }
+function odd(p: Point) -> int { return p.x }

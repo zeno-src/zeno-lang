@@ -1,0 +1,27 @@
+# A file of Blood, used from Zeno: a dict, objects of a struct, and the
+# errors a function of Blood fails with.
+import blood
+import scores
+
+print(scores.best("ann,5\nbob,3\nann,4\ncy,10\ndee,1\n", 3))
+let sums = scores.totals("ann,5\nbob,3\nann,4\n")
+print(sums)
+for entry in scores.ranked(sums) {
+    print(entry.name, entry.total, entry.line())
+}
+print(scores.ranked(["x": 1, "y": 7])[0])
+
+try {
+    scores.best("ann,five\n", 1)
+} except scores.Malformed as e {
+    print("not a number, at", e.at)
+}
+try {
+    scores.best("ann\n", 1)
+} except scores.NotFound as e {
+    print("no comma")
+}
+
+test "the best of two" {
+    assert scores.best("a,1\nb,2\n", 1) == "b 2\n"
+}

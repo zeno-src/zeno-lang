@@ -1,0 +1,28 @@
+42 blood
+7.0 2.5 200 -5 true x 1.5
+[-9223372036854775808, -1, 0, 9223372036854775807] 18446744073709551614 0
+[2.0, 5.0] [] 4
+6 [104, 195, 169]
+[[1, 2], [], [3]] 2
+2.5 none none
+["a": 2, "b": 1] 7 [2, 4]
+[7, 0, 1, 2] [0, 2] [7, 0, 1, 2]
+Counter(n=7, tags=["new"]) 7
+25 Node(Node(Leaf, 1, Leaf), 2, Leaf) 6
+9
+0 failed with Empty
+1 failed with Code(-7)
+2 failed with Pair(3, "three")
+3 an error: three is not allowed
+4 Blood stopped: division by zero, at line 90 of kinds.blood
+5 12
+6 6
+no result: zero
+before
+from Blood
+after
+NotFound no/such/file
+3 6 3
+Blood stopped: a value it was given is not one that its type allows
+error: uncaught Error: Blood stopped: division by zero, at line 90 of kinds.blood
+exit 1
