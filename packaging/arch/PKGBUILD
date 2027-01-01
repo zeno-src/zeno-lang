@@ -5,7 +5,7 @@
 #
 # Maintainer: Partha <123355647+partham20@users.noreply.github.com>
 pkgname=zeno-lang-bin
-pkgver=0.100.0
+pkgver=0.101.0
 pkgrel=1
 pkgdesc="The Zeno programming language: checks, runs, tests, formats and compiles Zeno programs"
 url="https://zeno-lang.org"
@@ -18,16 +18,16 @@ optdepends=('gcc: for `zeno build`'
 # The program is already built, and is not to be changed.
 options=('!strip' '!debug')
 arch=('x86_64' 'aarch64' 'armv7h' 'armv6h' 'i686')
-source_x86_64=("https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-linux-x86_64.tar.gz")
-sha256sums_x86_64=('adffa334cea2a980c8682858141adc315231155f903ade96029efc2933334194')
-source_aarch64=("https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-linux-arm64.tar.gz")
-sha256sums_aarch64=('de73bc79fc3eca2f5496e190d3643054502ab37c8e3fb99614c4ef3f91703906')
-source_armv7h=("https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-linux-armv7.tar.gz")
-sha256sums_armv7h=('0f62cc88f5e682c27314aff9b7f11b9dec48f8b0812f7684bdfce33916cbc494')
-source_armv6h=("https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-linux-armv6.tar.gz")
-sha256sums_armv6h=('8587fb9833026e37436990320b8648c09169238d76b0f68680c05248ed798111')
-source_i686=("https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-linux-x86.tar.gz")
-sha256sums_i686=('256207493b5da8bf34a9787905f11cd0e2246e3b8d8beb01ebf206fc4f1974f6')
+source_x86_64=("https://github.com/zeno-src/zeno-lang/releases/download/v0.101.0/zeno-0.101.0-linux-x86_64.tar.gz")
+sha256sums_x86_64=('b0a8966ae3a4abf44589abf017b12a5b8bec77030708d3eb446d2c6b7afdd172')
+source_aarch64=("https://github.com/zeno-src/zeno-lang/releases/download/v0.101.0/zeno-0.101.0-linux-arm64.tar.gz")
+sha256sums_aarch64=('48fd4ef398e88807b0e8148115c059672ffd2f0d5254122f48353420d0c99653')
+source_armv7h=("https://github.com/zeno-src/zeno-lang/releases/download/v0.101.0/zeno-0.101.0-linux-armv7.tar.gz")
+sha256sums_armv7h=('b823196796c37d0c92aefb6dc3deab486989837d379148c0b14cbca0005c647b')
+source_armv6h=("https://github.com/zeno-src/zeno-lang/releases/download/v0.101.0/zeno-0.101.0-linux-armv6.tar.gz")
+sha256sums_armv6h=('e19200a84622bc0a2b0a2614671f53b84550550b6152dff4ecad9a1464d4b0d9')
+source_i686=("https://github.com/zeno-src/zeno-lang/releases/download/v0.101.0/zeno-0.101.0-linux-x86.tar.gz")
+sha256sums_i686=('bee1fa85ed0662373625b613c582724d091b4f5ef429bd184b925d962d9c331e')
 
 package() {
     # The folder that the archive unpacked into, whichever processor it
