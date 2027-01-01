@@ -6,28 +6,28 @@
 class Zeno < Formula
   desc "Small, readable, statically typed language for firmware"
   homepage "https://zeno-lang.org"
-  version "0.99.0"
+  version "0.100.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/zeno-src/zeno-lang/releases/download/v0.99.0/zeno-0.99.0-macos-arm64.tar.gz"
-      sha256 "979c7e015f78da602e7cf403089ba23d3e8619f06148ed931a5322bcdb4dd791"
+      url "https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-macos-arm64.tar.gz"
+      sha256 "63a5358b88f959076242216f0e187a7f53ef5d9143663d00b31364dcdc618f81"
     end
     on_intel do
-      url "https://github.com/zeno-src/zeno-lang/releases/download/v0.99.0/zeno-0.99.0-macos-x86_64.tar.gz"
-      sha256 "66849f89b7a0848c3fb832f2b84052f10e8c6606867bad6410a2598688f2df50"
+      url "https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-macos-x86_64.tar.gz"
+      sha256 "181b6fae1a5a7ae8c4e319a6ff222899ff9cc261ea9e56a5ca025442925d369d"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/zeno-src/zeno-lang/releases/download/v0.99.0/zeno-0.99.0-linux-arm64.tar.gz"
-      sha256 "29aa20fa55b740c6b9b52f62073bd65f39d73554e9516404ea57bac479d24297"
+      url "https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-linux-arm64.tar.gz"
+      sha256 "de73bc79fc3eca2f5496e190d3643054502ab37c8e3fb99614c4ef3f91703906"
     end
     on_intel do
-      url "https://github.com/zeno-src/zeno-lang/releases/download/v0.99.0/zeno-0.99.0-linux-x86_64.tar.gz"
-      sha256 "7eda58558ade3aa9d82584350a91abc196bbb71b0a03fc687dd3af1d853df660"
+      url "https://github.com/zeno-src/zeno-lang/releases/download/v0.100.0/zeno-0.100.0-linux-x86_64.tar.gz"
+      sha256 "adffa334cea2a980c8682858141adc315231155f903ade96029efc2933334194"
     end
   end
 
