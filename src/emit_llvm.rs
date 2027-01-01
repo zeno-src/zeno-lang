@@ -2138,9 +2138,6 @@ pub fn emit_with(
     memory: bool,
     options: emit_c::Options,
 ) -> Result<String, Error> {
-    if let Some(error) = crate::blood::refused(program, crate::blood::NO_LLVM) {
-        return Err(error);
-    }
     emit_all(program, types, file, build, memory, options, None).map_err(|error| crate::json_fit::at_the_call(program, error))
 }
 
@@ -2153,6 +2150,9 @@ fn emit_all(
     options: emit_c::Options,
     tests: Option<&TestBuild>,
 ) -> Result<String, Error> {
+    if let Some(error) = crate::blood::refused(program, crate::blood::NO_LLVM) {
+        return Err(error);
+    }
     let (firmware, collector) = (build != Build::Ordinary, build != Build::NoCollector);
     let mut emitter = Emitter {
         release: options.release || options.fast,

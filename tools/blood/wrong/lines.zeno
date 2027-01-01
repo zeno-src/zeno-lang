@@ -1,0 +1,8 @@
+import blood
+
+let words = inline blood {
+    fn ratio(a: u64, b: u64) -> u64 { a / c }
+
+    fn text() -> str { 3 }
+}
+print(words.ratio(1, 2))

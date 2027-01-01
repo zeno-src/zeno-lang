@@ -1,0 +1,51 @@
+# Blood written in a file of Zeno, whose functions it calls: an error of
+# either reaches the other.
+import blood
+
+let shop = inline blood {
+    pub struct Empty { }
+    pub fn total(prices: [f64]) -> f64 needs { zeno.App } {
+        let sum = 0.0
+        for p in prices { sum += zeno.App.taxed(p) }
+        sum
+    }
+    pub fn labels(names: Vec<str>) -> Vec<str> needs { zeno.App } fails { zeno.Error, Empty } {
+        if names.is_empty() { fail Empty {} }
+        let out: Vec<str> = []
+        for n in names { out.push(zeno.App.label(n, .Some(3))?) }
+        out
+    }
+    pub fn safe(name: str) -> str needs { zeno.App } {
+        zeno.App.label(name, .None) catch { zeno.Error { kind, message } => "caught $kind: $message" }
+    }
+    pub fn deep(n: i64) -> i64 needs { zeno.App } { if n == 0 { 0 } else { zeno.App.again(n - 1) + 1 } }
+    pub fn untold(n: i64) -> i64 needs { zeno.App } { zeno.App.risky(n) }
+    pub fn stats(xs: [i64]) needs { zeno.App } { zeno.App.seen(xs) }
+    pub fn plain(a: i64, b: i64) -> i64 { a / b }
+}
+
+class Wrong { name: str }
+
+function taxed(price: float) -> float { return price * 1.1 }
+function label(name: str, n: int or none) -> str raises Wrong, ValueError {
+    if name == "bad" { raise Wrong(name) }
+    if name == "worse" { raise ValueError("worse is no name") }
+    if n is none { return name + "!" }
+    return f"{name}-{n}"
+}
+function again(n: int) -> int { return shop.deep(n) }
+function risky(n: int) -> int { return 10 // n }
+function seen(xs: list[int]) { print("seen", xs) }
+
+print(shop.total([1.0, 2.0]))
+print(shop.labels(["a", "b"]))
+try { shop.labels(["a", "bad"]) } except Wrong as e { print("wrong", e.name) } except Error as e { print("other", e) }
+try { shop.labels(["a", "worse"]) } except ValueError as e { print("value", e.message) } except Error as e { print("other", e) }
+try { shop.labels([]) } except shop.Empty as e { print("empty") } except Error as e { print("other", e) }
+print(shop.safe("x"), shop.safe("bad"), shop.safe("worse"))
+print(shop.deep(5))
+shop.stats([1, 2])
+print(shop.plain(7, 2))
+try { shop.untold(0) } except ZeroDivisionError as e { print("zero", e.message) }
+try { shop.plain(1, 0) } except Error as e { print(e.message) }
+print(shop.untold(5))

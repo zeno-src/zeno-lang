@@ -973,7 +973,7 @@ fn cache() -> PathBuf {
 }
 
 /// A folder for one build, with a name no other run has.
-fn making(base: &Path, name: &str) -> PathBuf {
+pub(crate) fn making(base: &Path, name: &str) -> PathBuf {
     use std::hash::{BuildHasher, Hasher};
     let word = std::collections::hash_map::RandomState::new().build_hasher().finish();
     base.join(format!("{name}.{}.{word:016x}", std::process::id()))
@@ -1313,6 +1313,9 @@ fn built(words_given: &[String], lines: &[String], functions: &[Declared], block
                 continue;
             }
             Some(Ok(())) => {
+                if let Err(why) = crate::blood::put_beside(&args, &folder) {
+                    return raise("FileError", format!("cannot write in `{}`: {why}", folder.display()), span);
+                }
                 let path = settle(&folder, &built, file);
                 return crate::bridge::c_library(&path.to_string_lossy(), label, span);
             }

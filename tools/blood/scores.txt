@@ -1,0 +1,12 @@
+cy 10
+ann 9
+bob 3
+
+["ann": 9, "bob": 3]
+ann 9 ann 9
+bob 3 bob 3
+Entry(name="y", total=7)
+not a number, at 0
+no comma
+
+exit 0

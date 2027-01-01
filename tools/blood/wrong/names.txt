@@ -1,0 +1,54 @@
+error: Zeno cannot use `pick` of `some`: it is generic, and what is built is built for types that are known. A function of Blood that calls it with its types can be used
+  --> names.zeno:17:1
+   |
+17 | some.pick(3)
+   | ^
+
+error: Zeno cannot use `bump` of `some`: it changes its `n`, and a number, a text or an enum of Zeno is not changed in place. A function of Blood that gives the new value can be used
+  --> names.zeno:18:1
+   |
+18 | some.bump(3)
+   | ^
+
+error: Zeno cannot use `each` of `some`: its `f` is a function, which does not go across
+  --> names.zeno:19:1
+   |
+19 | some.each([1], function(x: u64) -> u64 { return x })
+   | ^
+
+error: Zeno cannot use `twice` of `some`: its `x` is an `Option` of an `Option`, and Zeno has one `none`
+  --> names.zeno:20:1
+   |
+20 | some.twice(none)
+   | ^
+
+error: Zeno cannot use `pairs` of `some`: its `x` is two values together. A struct can be used
+  --> names.zeno:21:1
+   |
+21 | some.pairs([])
+   | ^
+
+error: Zeno cannot use `when` of `some`: it needs `some.Clock2`, and nothing says which layer that is. Give the service a `default`, as in `service S default S.Live {`
+  --> names.zeno:22:1
+   |
+22 | some.when()
+   | ^
+
+error: Zeno cannot use `close` of `some`: its `h` is `some.Handle`, `linear`: Blood counts its uses, and Zeno does not
+  --> names.zeno:23:1
+   |
+23 | some.close(1)
+   | ^
+
+error: module `some` has no `own`. It has `fine`
+  --> names.zeno:24:1
+   |
+24 | some.own()
+   | ^
+
+error: module `some` has no `nothing`. It has `fine`
+  --> names.zeno:25:1
+   |
+25 | some.nothing()
+   | ^
+

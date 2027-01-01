@@ -645,6 +645,10 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
     // (decision 67.6).
     let kept = options.debug.then(|| PathBuf::from("."));
     let out = kept.as_deref().unwrap_or(&folder);
+    if let Err(err) = blood::put_beside(&declared, out) {
+        eprintln!("zeno: cannot put the library of Blood in `{}`: {err}", out.display());
+        return None;
+    }
     let ran = build_and_run_tests(path, &folder, out, &name, &files, &program, &types, kind, options, &built, how, &declared);
     let _ = fs::remove_dir_all(&folder);
     let marks = ran?;
@@ -1084,6 +1088,11 @@ fn build(
         command.args(defines);
         match command.args(optimise(options)).args(["-o", &program_file, &c_file]).args(&declared).args(emit_c::LIBRARIES).status() {
             Ok(status) if status.success() => {
+                let folder = Path::new(&program_file).parent().unwrap_or(Path::new(""));
+                if let Err(err) = blood::put_beside(&declared, folder) {
+                    eprintln!("zeno: cannot put the library of Blood beside `{program_file}`: {err}");
+                    return None;
+                }
                 println!("Built {name}. Run it with {}", how_to_run(name));
                 return Some(());
             }

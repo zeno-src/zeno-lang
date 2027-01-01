@@ -1,0 +1,21 @@
+/// The mean is worked out in C.
+namespace stats
+
+extern service C { fn mean(x: [f64]) -> f64 = "stats_mean" }
+
+pub struct Limit { least: f64 }
+
+pub fn mean(x: [f64]) -> f64 needs { C } { C.mean(x) }
+
+/// How many are above `limit`.
+pub fn above(x: [f64], limit: Limit) -> u64 {
+    let n = 0u64
+    for one in x { if one > limit.least { n += 1 } }
+    n
+}
+
+fn inside() -> u64 { 1 }
+
+/// For a program of C.
+@export("stats_above")
+pub fn above_four(x: [f64]) -> u64 { above(x, Limit { least: 4.0 }) }

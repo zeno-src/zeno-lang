@@ -1,0 +1,88 @@
+# Holds Zeno to what docs/blood.md says of Blood, on Linux, macOS and
+# Windows: tools/blood.py runs the programs in tools/blood, Blood's own
+# examples through `zeno` and through `blood`, and the tests of Blood's
+# C examples and its three everyday programs through `zeno test`.
+#
+# Blood is the version src/blood.rs names, from its releases, and held to
+# the checksum written here.
+#
+# On a push that changes that part of Zeno, and by hand from the Actions
+# page ("Run workflow").
+
+name: blood
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "src/blood*"
+      - "src/bridge_c.rs"
+      - "src/bridge.c"
+      - "src/modules.rs"
+      - "library/blood.zeno"
+      - "tools/blood.py"
+      - "tools/blood/**"
+      - ".github/workflows/blood.yml"
+
+permissions:
+  contents: read
+
+env:
+  BLOOD: 0.0.30
+
+jobs:
+  blood:
+    name: ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - machine: ubuntu-latest
+            file: linux-x86_64.tar.gz
+            sum: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+          - machine: macos-latest
+            file: macos-arm64.tar.gz
+            sum: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
+          - machine: windows-latest
+            file: windows-x86_64.zip
+            sum: cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Blood
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood"
+          cd "$RUNNER_TEMP/blood"
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-${{ matrix.file }}"
+          echo "${{ matrix.sum }}  blood-$BLOOD-${{ matrix.file }}" > sum.txt
+          if command -v sha256sum > /dev/null; then sha256sum --check sum.txt; else shasum -a 256 --check sum.txt; fi
+          case "${{ matrix.file }}" in
+            *.zip) 7z x -y "blood-$BLOOD-${{ matrix.file }}" > /dev/null ;;
+            *) tar -xzf "blood-$BLOOD-${{ matrix.file }}" ;;
+          esac
+          found=$(find "$PWD" -type f \( -name blood -o -name blood.exe \) | head -1)
+          "$found" --version
+          if command -v cygpath > /dev/null; then found=$(cygpath -m "$found"); fi
+          echo "ZENO_BLOOD=$found" >> "$GITHUB_ENV"
+          git clone --quiet --depth 1 --branch "v$BLOOD" https://github.com/anomalyco/blood.git source
+
+      - name: Build
+        run: cargo build --release
+
+      - name: The tests of this part
+        run: cargo test --release blood
+
+      - name: Programs, and Blood's examples
+        run: python3 tools/blood.py --source "$RUNNER_TEMP/blood/source"
+
+      - name: Blood's everyday programs
+        run: python3 tools/blood.py --source "$RUNNER_TEMP/blood/source" --apps --only everyday

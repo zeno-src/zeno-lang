@@ -382,7 +382,15 @@ impl Loader<'_> {
             if self.missing.contains(&found.module) {
                 continue;
             }
+            let blood = format!("{}.blood", found.path.strip_suffix(".zeno").unwrap_or(&found.path));
             match self.paths.get(&found.path) {
+                // `import shop` in `shop.zeno`, beside a `shop.blood`: no
+                // file imports itself, so it is the other.
+                Some(first) if first.is_empty() && with_blood && number == 0 && (self.read)(&blood).is_some() => {
+                    let text = (self.read)(&blood).unwrap_or_default();
+                    self.blood(&found.module, &program, &module, span, &blood, &text, None);
+                    continue;
+                }
                 Some(first) if first.is_empty() => {
                     self.errors.push(Error::new(
                         format!(
@@ -409,12 +417,11 @@ impl Loader<'_> {
             }
             let Some(source) = (self.read)(&found.path) else {
                 self.missing.insert(found.module.clone());
-                let blood = format!("{}.blood", found.path.strip_suffix(".zeno").unwrap_or(&found.path));
                 if let Some(text) = (self.read)(&blood) {
                     if with_blood {
                         self.missing.remove(&found.module);
                         self.paths.insert(found.path.clone(), found.module.clone());
-                        self.blood(&found.module, found.package, &program, &module, span, &blood, &text, None);
+                        self.blood(&found.module, &program, &module, span, &blood, &text, None);
                     } else {
                         self.errors.push(Error::new(
                             format!(
@@ -448,7 +455,7 @@ impl Loader<'_> {
                 ));
                 continue;
             }
-            self.blood(&global, package, &program, &module, span, &path, &text, Some(at.line % LINES_A_FILE));
+            self.blood(&global, &program, &module, span, &path, &text, Some(at.line % LINES_A_FILE));
             imports.push(Import { module: name, global, names: Vec::new(), span });
         }
 
@@ -463,7 +470,7 @@ impl Loader<'_> {
     /// which is then a file like any other. `by` is the file that
     /// imports it, `importer` that file's module, and `span` the line.
     #[allow(clippy::too_many_arguments)]
-    fn blood(&mut self, module: &str, package: usize, by: &Program, importer: &str, span: Span, path: &str, text: &str, block: Option<usize>) {
+    fn blood(&mut self, module: &str, by: &Program, importer: &str, span: Span, path: &str, text: &str, block: Option<usize>) {
         // The functions of this file that Blood calls (stage 3 of the
         // plan: `zeno.App.scale(...)`).
         let mut given = Vec::new();
@@ -529,7 +536,6 @@ impl Loader<'_> {
         self.bloods.insert(number, span);
         self.order.push(number);
         self.units[number] = Some(Unit { module: module.to_string(), program, imports });
-        let _ = package;
     }
 
     /// `const page: table[u8] from "page.html"` at the top of the file

@@ -210,6 +210,8 @@ struct Asks<'a> {
     /// `--only`, of a `test`.
     only: Option<&'a str>,
     release: bool,
+    /// Nothing is done after it.
+    last: bool,
 }
 
 /// Whether `path` names a file of Blood.
@@ -255,7 +257,7 @@ pub fn asked(words: &[String], arguments: &[String]) -> Option<Result<u8, String
     // Every file is tried, so that one run says everything.
     let mut code = 0;
     for path in &files {
-        let asks = Asks { command, path, arguments, output: output.map(String::as_str), only: only.map(String::as_str), release };
+        let asks = Asks { command, path, arguments, output: output.map(String::as_str), only: only.map(String::as_str), release, last: files.len() == 1 };
         match self::command(&asks) {
             Ok(0) => {}
             Ok(ended) => code = ended,
@@ -274,10 +276,17 @@ fn command(asks: &Asks) -> Result<u8, String> {
     let blood = compiler()?;
     let package = package_of(Path::new(asks.path));
     let code = |mut command: Command| -> Result<u8, String> {
+        // The program takes this one's place where it can, so that what
+        // stops `zeno` stops it.
+        #[cfg(unix)]
+        if asks.last {
+            use std::os::unix::process::CommandExt;
+            let why = command.exec();
+            return Err(format!("`{}` could not be started: {why}", command.get_program().to_string_lossy()));
+        }
         let status = command.status().map_err(|err| format!("`{}` could not be started: {err}", command.get_program().to_string_lossy()))?;
         Ok(ended(status))
     };
-    let no_main = || format!("`{}` has no `fn main`, which is where a program of Blood starts", asks.path);
 
     if asks.command == "run" && package.is_none() {
         // Blood runs one file by itself, in the folder this is run in.
@@ -288,6 +297,15 @@ fn command(asks: &Asks) -> Result<u8, String> {
         }
         return code(command);
     }
+    // `zeno test shop/package.blood` is the whole package: every file of
+    // it, and the program its manifest names.
+    let whole = Path::new(asks.path).file_name().is_some_and(|name| name == "package.blood");
+    let entry = || match whole {
+        true => field_of(&source, "entry").ok_or_else(|| {
+            format!("`{}` names no `entry`, which is where a program of Blood starts. It is a package for others to use", asks.path)
+        }),
+        false => entry(&source).ok_or_else(|| format!("`{}` has no `fn main`, which is where a program of Blood starts", asks.path)),
+    };
     // The other commands want a package. A file in none is put in one of
     // its own, which asks for nothing, as `blood run` takes such a file.
     let (folder, file) = match &package {
@@ -309,6 +327,15 @@ fn command(asks: &Asks) -> Result<u8, String> {
     let mut command = blood.command();
     command.current_dir(&folder);
     match asks.command {
+        "check" | "test" if whole => {
+            // With no folder named, Blood takes every package of the
+            // workspace.
+            command.arg(asks.command).arg(".");
+            match asks.only {
+                Some(only) => command.arg("-k").arg(only),
+                None => &mut command,
+            }
+        }
         "check" => command.arg("check").arg(&file),
         "test" => {
             command.arg("test").arg(&file);
@@ -318,7 +345,7 @@ fn command(asks: &Asks) -> Result<u8, String> {
             }
         }
         "build" => {
-            let entry = entry(&source).ok_or_else(no_main)?;
+            let entry = entry()?;
             let here = std::env::current_dir().map_err(|err| err.to_string())?;
             let stem = Path::new(asks.path).file_stem().map_or("main".to_string(), |stem| stem.to_string_lossy().into_owned());
             let mut output = here.join(asks.output.unwrap_or(&stem));
@@ -335,7 +362,7 @@ fn command(asks: &Asks) -> Result<u8, String> {
             // A program of a package is built, and run from here: run by
             // Blood it would start in the package's folder, and not find
             // the files its arguments name.
-            let entry = entry(&source).ok_or_else(no_main)?;
+            let entry = entry()?;
             let kept = cache().join(format!("blood-program-{:016x}", number_of(&[folder.to_string_lossy().as_bytes(), entry.as_bytes()])));
             std::fs::create_dir_all(&kept).map_err(|err| format!("cannot write in `{}`: {err}", kept.display()))?;
             let program = kept.join(if cfg!(windows) { "program.exe" } else { "program" });
@@ -393,6 +420,15 @@ fn words(text: &str) -> Vec<String> {
             at += 1;
             while at < chars.len() && chars[at] != '"' {
                 at += if chars[at] == '\\' { 2 } else { 1 };
+            }
+            at += 1;
+            out.push(chars[start..at.min(chars.len())].iter().collect());
+        } else if c == '\'' && (chars.get(at + 1) == Some(&'\\') || chars.get(at + 2) == Some(&'\'')) {
+            // `','`: one letter, which may be a mark.
+            let start = at;
+            at += if chars[at + 1] == '\\' { 3 } else { 2 };
+            while at < chars.len() && chars[at] != '\'' {
+                at += 1;
             }
             at += 1;
             out.push(chars[start..at.min(chars.len())].iter().collect());
@@ -585,7 +621,7 @@ fn function(full: &str, line: &str) -> Result<Function, String> {
     r.want("fn")?;
     r.next();
     if r.peek() == "<" {
-        return Err("it is generic, and a library is built for types that are known. A function of Blood that calls it with its types can be used".to_string());
+        return Err("it is generic, and what is built is built for types that are known. A function of Blood that calls it with its types can be used".to_string());
     }
     r.want("(")?;
     let mut params = Vec::new();
@@ -922,14 +958,14 @@ fn of_zeno(ty: &ast::Type, form: Form) -> Result<Ty, String> {
 
 /// Where the bridge of one module is made.
 struct Place {
-    /// The folder Blood's compiler is run in.
+    /// The folder of the package, where Blood's compiler is run.
     root: PathBuf,
-    /// The folder of the bridge's own package.
+    /// The folder its files of Blood are in.
     bridge: PathBuf,
     /// The user's file, from `root`.
     file: String,
-    /// The package the file is in, when it is not the bridge's own.
-    package: Option<String>,
+    /// It is a package of the user's, and not one made for the file.
+    package: bool,
 }
 
 /// The module of Zeno for a file of Blood, as `module` in the program.
@@ -961,10 +997,14 @@ pub fn module(module: &str, source: &Source, given: &[Given]) -> Result<Module, 
         parts.push(bytes.clone());
     }
     let id = format!("{:016x}", number_of(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>()));
-    let folder = cache().join(format!("blood-{id}"));
-    if let Some(made) = kept(&folder, module) {
+    // It is made in a folder of this run's own, and then given its name,
+    // so that two runs at once do not write over each other.
+    let last = cache().join(format!("blood-{id}"));
+    if let Some(made) = kept(&last, module) {
         return Ok(made);
     }
+    let making = Making(crate::bridge_c::making(&cache(), &format!("blood-{id}")));
+    let folder = making.0.clone();
     let unwritten = |err: std::io::Error| Problem::whole(format!("cannot write in `{}`: {err}", folder.display()));
 
     // The file by itself is checked first, so that what is said is about
@@ -990,7 +1030,7 @@ pub fn module(module: &str, source: &Source, given: &[Given]) -> Result<Module, 
     let spaces: Vec<String> = namespaces(&text).into_iter().map(|(name, _)| name).collect();
     let (mut functions, mut left) = declared(&blood, &place).map_err(Problem::whole)?;
     let decls = known(&blood, &place, &spaces, &mut functions, &mut left, &asked).map_err(Problem::whole)?;
-    let words = [folder.join("outer.c").to_string_lossy().into_owned(), folder.join(format!("{id}{LIBRARY}")).to_string_lossy().into_owned()];
+    let words = [last.join("outer.c").to_string_lossy().into_owned(), last.join(format!("{id}{LIBRARY}")).to_string_lossy().into_owned()];
     // A function that Blood will not have called from C after all is left
     // out, with what Blood says, and the others are written again.
     for _ in 0..8 {
@@ -999,16 +1039,19 @@ pub fn module(module: &str, source: &Source, given: &[Given]) -> Result<Module, 
         let written = blood_write::write(&ask);
         let put = |name: &str, text: &str| std::fs::write(place.bridge.join(name), text).map_err(unwritten);
         put("zeno_bridge.blood", &written.bridge)?;
-        put("glue.c", &written.glue)?;
+        std::fs::write(place.root.join("zeno_glue.c"), &written.glue).map_err(unwritten)?;
         if let Some(app) = &written.app {
             put("zeno.blood", app)?;
         }
         std::fs::write(folder.join("outer.c"), &written.outer).map_err(unwritten)?;
-        let said = diagnostics(&blood, &place, None).map_err(Problem::whole)?;
+        let said = diagnostics(&blood, &place, true).map_err(Problem::whole)?;
         if said.is_empty() {
             let made = finished(&written.zeno, &text);
+            std::fs::write(folder.join("for.txt"), format!("{module}\n{}\n", whole_path(source.path))).map_err(unwritten)?;
             keep(&folder, &made, &left).map_err(unwritten)?;
-            return kept(&folder, module).ok_or_else(|| Problem::whole(format!("what was written in `{}` cannot be read", folder.display())));
+            let _ = std::fs::rename(&folder, &last);
+            forget_older(&last);
+            return kept(&last, module).ok_or_else(|| Problem::whole(format!("what was written in `{}` cannot be read", last.display())));
         }
         let mut refused: BTreeMap<usize, String> = BTreeMap::new();
         for line in &said {
@@ -1032,6 +1075,31 @@ pub fn module(module: &str, source: &Source, given: &[Given]) -> Result<Module, 
         });
     }
     Err(Problem::whole("Blood takes none of the ways in which Zeno can call this file"))
+}
+
+fn whole_path(path: &str) -> String {
+    Path::new(path).canonicalize().map_or(path.to_string(), |path| path.to_string_lossy().into_owned())
+}
+
+/// A folder that is taken away again, unless it was given its name.
+struct Making(PathBuf);
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Take away what was made for this same file before it was changed.
+fn forget_older(made: &Path) {
+    let Ok(whose) = std::fs::read(made.join("for.txt")) else { return };
+    let Ok(others) = std::fs::read_dir(cache()) else { return };
+    for other in others.flatten().map(|entry| entry.path()) {
+        let ours = other.file_name().is_some_and(|name| name.to_string_lossy().starts_with("blood-"));
+        if ours && other != made && std::fs::read(other.join("for.txt")).is_ok_and(|other| other == whose) {
+            let _ = std::fs::remove_dir_all(other);
+        }
+    }
 }
 
 /// The user's file as Blood is given it. A block has its own lines at the
@@ -1082,16 +1150,50 @@ fn files_under(root: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     Ok(found)
 }
 
-/// The manifest of the bridge's package. `of` is the package it is a
-/// bridge to, and where that is.
-fn manifest(of: Option<(&str, &str)>) -> String {
-    let needs = of.map_or(String::new(), |(name, path)| format!("    deps: [Dep {{ name: \"{name}\", source: .Path {{ path: \"{path}\" }} }}]\n"));
-    format!("Package {{\n    name: \"zeno_bridge\"\n{needs}    ffi: Ffi {{\n        symbols: [\"*\"]\n        common: Link {{ c_sources: [\"glue.c\"] }}\n    }}\n}}\n")
+/// The manifest of a package that has only the user's file in it.
+const MANIFEST: &str = "Package {\n    name: \"zeno_bridge\"\n    ffi: Ffi {\n        symbols: [\"*\"]\n        common: Link { c_sources: [\"zeno_glue.c\"] }\n    }\n}\n";
+
+/// The manifest of the user's package with the bridge in it: the C of the
+/// bridge among its own, any function of C allowed, and no limit on what
+/// the package may ask of the system, because the program of Zeno that
+/// calls it is what allows that.
+fn with_bridge(manifest: &str) -> String {
+    let (mut text, _) = without_fields(manifest, &["caps"]);
+    // Where a word is, and not the end of another: `ffi:` in `allow_ffi:`.
+    let find = |text: &str, word: &str| -> Option<usize> {
+        text.match_indices(word).map(|(at, _)| at).find(|at| !text[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    };
+    let insert = |text: &mut String, after: &str, open: char, what: &str| -> bool {
+        let Some(at) = find(text, after).and_then(|at| text[at..].find(open).map(|open| at + open + 1)) else { return false };
+        text.insert_str(at, what);
+        true
+    };
+    if find(&text, "ffi:").is_none() {
+        insert(&mut text, "Package", '{', "\n    ffi: Ffi {\n        symbols: [\"*\"]\n        common: Link { c_sources: [\"zeno_glue.c\"] }\n    }");
+        return text;
+    }
+    if !insert(&mut text, "symbols:", '[', "\"*\", ") {
+        insert(&mut text, "ffi:", '{', " symbols: [\"*\"]\n");
+    }
+    let common = text.find("common:").is_some();
+    let sources = text.find("common:").is_some_and(|at| text[at..].split_once('}').is_some_and(|(link, _)| link.contains("c_sources:")));
+    match (common, sources) {
+        (true, true) => {
+            let at = text.find("common:").unwrap_or(0);
+            let mut rest = text.split_off(at);
+            insert(&mut rest, "c_sources:", '[', "\"zeno_glue.c\", ");
+            text.push_str(&rest);
+        }
+        (true, false) => drop(insert(&mut text, "common:", '{', " c_sources: [\"zeno_glue.c\"] ")),
+        _ => drop(insert(&mut text, "ffi:", '{', "\n        common: Link { c_sources: [\"zeno_glue.c\"] }\n")),
+    }
+    text
 }
 
-/// Write the folder Blood's compiler is run in: the user's file in the
-/// bridge's own package, or a copy of the workspace it is in with the
-/// bridge's package beside the others.
+/// Write the folder Blood's compiler is run in: the user's file in a
+/// package of its own, or a copy of the workspace it is in. Either way
+/// the bridge is one more file of the user's package, because some of
+/// what a package declares only it can use (decision 170.7).
 fn lay_out(
     folder: &Path,
     stem: &str,
@@ -1101,68 +1203,100 @@ fn lay_out(
     path: &str,
 ) -> std::io::Result<Place> {
     std::fs::create_dir_all(folder)?;
-    // What a run that was stopped left is not part of the user's file.
-    for left in ["zeno_bridge.blood", "zeno.blood", "tree/zeno_bridge/zeno_bridge.blood", "tree/zeno_bridge/zeno.blood"] {
-        if folder.join(left).is_file() {
-            std::fs::remove_file(folder.join(left))?;
-        }
-    }
     let Some((package, workspace)) = package else {
+        // What a run that was stopped left is not part of the user's file.
+        for left in BRIDGE {
+            if folder.join(left).is_file() {
+                std::fs::remove_file(folder.join(left))?;
+            }
+        }
         // Blood has a use of its own for these names.
         let taken = ["package", "workspace", "zeno", "zeno_bridge"].contains(&stem);
         let file = format!("{stem}{}.blood", if taken { "_" } else { "" });
-        std::fs::write(folder.join("package.blood"), manifest(None))?;
-        std::fs::write(folder.join("glue.c"), "")?;
+        std::fs::write(folder.join("package.blood"), MANIFEST)?;
+        std::fs::write(folder.join("zeno_glue.c"), "")?;
         std::fs::write(folder.join(&file), text)?;
-        return Ok(Place { root: folder.to_path_buf(), bridge: folder.to_path_buf(), file, package: None });
+        return Ok(Place { root: folder.to_path_buf(), bridge: folder.to_path_buf(), file, package: false });
     };
-    let root = folder.join("tree");
+    let tree = folder.join("tree");
     for (file, bytes) in files {
-        let to = root.join(file);
+        let to = tree.join(file);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(to, bytes)?;
     }
-    let within = package.strip_prefix(workspace).unwrap_or(Path::new("")).to_path_buf();
-    let written = std::fs::read_to_string(package.join("package.blood"))?;
-    let name = field_of(&written, "name").unwrap_or_else(|| "package".to_string());
-    let slashed = |path: &Path| path.to_string_lossy().replace('\\', "/");
-    let here = if within.as_os_str().is_empty() { ".".to_string() } else { slashed(&within) };
-    let list = root.join("workspace.blood");
-    let members = match std::fs::read_to_string(&list) {
-        Ok(text) => with_member(&text),
-        Err(_) => {
-            // What a package by itself allows is, in a workspace, for the
-            // workspace to say.
-            let (kept, moved) = without_fields(&written, &["grants", "toolchain"]);
-            std::fs::write(root.join("package.blood"), kept)?;
-            format!("Workspace {{\n    members: [\".\", \"zeno_bridge\"]\n{moved}}}\n")
-        }
+    let root = tree.join(package.strip_prefix(workspace).unwrap_or(Path::new("")));
+    let manifest = std::fs::read_to_string(package.join("package.blood"))?;
+    std::fs::write(root.join("package.blood"), with_bridge(&manifest))?;
+    std::fs::write(root.join("zeno_glue.c"), "")?;
+    let list = workspace.join("workspace.blood");
+    if list.is_file() {
+        let within = package.strip_prefix(workspace).unwrap_or(Path::new(""));
+        std::fs::write(tree.join("workspace.blood"), only_members(&std::fs::read_to_string(list)?, within, files))?;
+    }
+    let bridge = match field_of(&manifest, "src") {
+        Some(source) => root.join(source),
+        None => root.clone(),
     };
-    std::fs::write(list, members)?;
-    let bridge = root.join("zeno_bridge");
-    std::fs::create_dir_all(&bridge)?;
-    let back = if here == "." { "..".to_string() } else { format!("../{here}") };
-    std::fs::write(bridge.join("package.blood"), manifest(Some((&name, &back))))?;
-    std::fs::write(bridge.join("glue.c"), "")?;
+    for left in BRIDGE {
+        if bridge.join(left).is_file() {
+            std::fs::remove_file(bridge.join(left))?;
+        }
+    }
+    std::fs::write(folder.join("root.txt"), root.strip_prefix(folder).unwrap_or(&root).to_string_lossy().as_bytes())?;
     let whole = Path::new(path).canonicalize().map(crate::bridge_c::plain)?;
-    let file = slashed(whole.strip_prefix(workspace).unwrap_or(&whole));
-    Ok(Place { root, bridge, file, package: Some(name) })
+    let file = whole.strip_prefix(package).unwrap_or(&whole).to_string_lossy().replace('\\', "/");
+    Ok(Place { root, bridge, file, package: true })
 }
+
+/// A `workspace.blood` with only the package in `within` and the ones it
+/// is built with as members. What uses that package is left out: it has
+/// its own say in what a package it depends on may do.
+fn only_members(list: &str, within: &Path, files: &[(PathBuf, Vec<u8>)]) -> String {
+    // Each package: its name, its folder, and the packages it names.
+    let mut packages: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
+    for (path, bytes) in files.iter().filter(|(path, _)| path.file_name().is_some_and(|name| name == "package.blood")) {
+        let words: Vec<String> = words(&String::from_utf8_lossy(bytes)).into_iter().filter(|word| word != "\n").collect();
+        let mut names = words.windows(3).filter(|three| three[0] == "name" && three[1] == ":").map(|three| three[2].trim_matches('"').to_string());
+        let Some(name) = names.next() else { continue };
+        packages.push((name, path.parent().unwrap_or(Path::new("")).to_path_buf(), names.collect()));
+    }
+    let mut members: Vec<&PathBuf> = Vec::new();
+    let mut next: Vec<&(String, PathBuf, Vec<String>)> = packages.iter().filter(|(name, folder, _)| folder == within || name == "std").collect();
+    while let Some((_, folder, names)) = next.pop() {
+        if !members.contains(&folder) {
+            members.push(folder);
+            next.extend(packages.iter().filter(|(name, ..)| names.contains(name)));
+        }
+    }
+    let members: Vec<String> = members
+        .iter()
+        .map(|folder| match folder.as_os_str().is_empty() {
+            true => "\".\"".to_string(),
+            false => format!("\"{}\"", folder.to_string_lossy().replace('\\', "/")),
+        })
+        .collect();
+    let (mut text, _) = without_fields(list, &["members"]);
+    // One written on one line with the rest has no field of its own line.
+    if let Some(at) = text.find("members") {
+        let end = text[at..].find(']').map_or(text.len(), |end| at + end + 1);
+        text.replace_range(at..end, "");
+    }
+    match text.find('{') {
+        Some(at) => text.insert_str(at + 1, &format!("\n    members: [{}]\n", members.join(", "))),
+        None => text = format!("Workspace {{ members: [{}] }}\n", members.join(", ")),
+    }
+    text
+}
+
+/// The files of Blood that are written beside the user's.
+const BRIDGE: [&str; 2] = ["zeno_bridge.blood", "zeno.blood"];
 
 /// The text of a field of a manifest: `name: "shop"`.
 fn field_of(manifest: &str, field: &str) -> Option<String> {
     let mut words = words(manifest).into_iter().skip_while(|word| word != field).skip(1).filter(|word| word != ":" && word != "\n");
     words.next().map(|word| word.trim_matches('"').to_string())
-}
-
-/// A `workspace.blood` with the bridge's package among its members.
-fn with_member(text: &str) -> String {
-    match text.find("members").and_then(|at| text[at..].find('[').map(|open| at + open + 1)) {
-        Some(at) => format!("{}\"zeno_bridge\", {}", &text[..at], &text[at..]),
-        None => text.to_string(),
-    }
 }
 
 /// A manifest without some of its fields, and those fields.
@@ -1192,13 +1326,9 @@ fn without_fields(text: &str, names: &[&str]) -> (String, String) {
 }
 
 /// What Blood's compiler says is wrong in `place`, or in one file of it.
-fn diagnostics(blood: &Compiler, place: &Place, file: Option<&str>) -> Result<Vec<String>, String> {
-    let mut words = vec!["--json", "check"];
-    if let Some(file) = file {
-        words.push(file);
-    } else if place.package.is_some() {
-        words.push("zeno_bridge/zeno_bridge.blood");
-    }
+fn diagnostics(blood: &Compiler, place: &Place, bridge: bool) -> Result<Vec<String>, String> {
+    let bridged = place.bridge.join(BRIDGE[0]).strip_prefix(&place.root).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+    let words = ["--json", "check", if bridge { &bridged } else { &place.file }];
     let (done, said, wrong) = blood.ask(&place.root, &words)?;
     let Some(answer) = said.lines().rev().find_map(|line| Json::parse(line).filter(|json| json.get("ok").is_some())) else {
         return match done {
@@ -1211,7 +1341,10 @@ fn diagnostics(blood: &Compiler, place: &Place, file: Option<&str>) -> Result<Ve
     }
     let lines: Vec<String> = answer.get("diagnostics").and_then(Json::as_list).unwrap_or_default().iter().filter_map(Json::as_str).map(str::to_string).collect();
     match lines.is_empty() {
-        true => Err(format!("Blood could not check this file. It said: {}", wrong.trim())),
+        true => Err(format!(
+            "Blood could not check this file. It said: {}",
+            answer.get("message").and_then(Json::as_str).unwrap_or_else(|| wrong.trim())
+        )),
         false => Ok(lines),
     }
 }
@@ -1240,8 +1373,7 @@ fn message_of(said: &str) -> String {
 
 /// Check the user's file, and say what is wrong with it where it is.
 fn checked(blood: &Compiler, place: &Place, source: &Source) -> Result<(), Vec<Problem>> {
-    let file = place.package.is_some().then_some(place.file.as_str());
-    let said = diagnostics(blood, place, file).map_err(Problem::whole)?;
+    let said = diagnostics(blood, place, false).map_err(Problem::whole)?;
     if said.is_empty() {
         return Ok(());
     }
@@ -1278,9 +1410,11 @@ fn declared(blood: &Compiler, place: &Place) -> Result<(Vec<Function>, BTreeMap<
     for sig in answer.get("sigs").and_then(Json::as_list).unwrap_or_default() {
         let text = |name: &str| sig.get(name).and_then(Json::as_str).unwrap_or_default();
         let (name, kind, line) = (text("name"), text("kind"), text("sig"));
-        if text("visibility") == "priv" || (place.package.is_some() && !line.trim_start().starts_with("pub")) {
-            if kind == "fn" && place.package.is_some() {
-                left.insert(name.to_string(), "it is not `pub`, so only its own package can use it".to_string());
+        // What a package does not say is `pub` is its own business. A file
+        // in no package has nobody else to say it to.
+        if text("visibility") == "priv" || (place.package && !line.trim_start().starts_with("pub")) {
+            if kind == "fn" {
+                left.insert(name.to_string(), "it is not `pub`".to_string());
             }
             continue;
         }
@@ -1597,8 +1731,8 @@ fn provides(known: &mut Known, needs: &[String]) -> Result<Vec<String>, String> 
                     }
                     (false, None) => {
                         return Err(format!(
-                            "it needs `{need}`, and nothing says which layer that is. Call it in a function of Blood \
-                             that says `provide {{ ... }}`, or give the service a `default`"
+                            "it needs `{need}`, and nothing says which layer that is. Give the service a `default`, \
+                             as in `service S default S.Live {{`"
                         ));
                     }
                 }
@@ -1695,7 +1829,7 @@ fn kept(folder: &Path, module: &str) -> Option<Module> {
             // `tour.Line.add` is looked for as `add`, `Line_add` and so on.
             let parts: Vec<&str> = full.split('.').collect();
             for from in 0..parts.len() {
-                all.entry((module.to_string(), parts[from..].join("_"))).or_insert_with(|| format!("`{full}` is in the file of Blood, and {why}"));
+                all.entry((module.to_string(), parts[from..].join("_"))).or_insert_with(|| why.to_string());
             }
         }
     }
@@ -1703,6 +1837,21 @@ fn kept(folder: &Path, module: &str) -> Option<Module> {
 }
 
 // --------------------------------------------------------------- The library
+
+/// How the name of a library of Blood begins on Windows.
+const DLL: &str = "zeno-blood-";
+
+/// On Windows a program finds a library it is linked with beside itself:
+/// put those of Blood among `args` in `folder`.
+pub fn put_beside(args: &[String], folder: &Path) -> std::io::Result<()> {
+    for path in args.iter().map(Path::new) {
+        let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { continue };
+        if name.starts_with(DLL) && name.ends_with(".dll") {
+            std::fs::copy(path, folder.join(&*name))?;
+        }
+    }
+    Ok(())
+}
 
 /// Is this word of `c.library` a library that Blood builds?
 pub fn is_library(word: &str) -> bool {
@@ -1720,24 +1869,26 @@ pub fn library(word: &str, whole: bool) -> Result<Vec<String>, String> {
     // On Windows a library of Blood is a file of its own in both.
     let whole = whole && !cfg!(windows);
     let (kind, file) = match (whole, cfg!(windows), cfg!(target_os = "macos")) {
-        (true, ..) => ("staticlib", "libblood.a"),
-        (_, true, _) => ("cdylib", "blood.dll"),
-        (_, _, true) => ("cdylib", "libblood.dylib"),
-        _ => ("cdylib", "libblood.so"),
+        (true, ..) => ("staticlib", "libblood.a".to_string()),
+        (_, true, _) => ("cdylib", format!("{DLL}{id}.dll")),
+        (_, _, true) => ("cdylib", "libblood.dylib".to_string()),
+        _ => ("cdylib", "libblood.so".to_string()),
     };
-    let built = folder.join(file);
-    if !built.is_file() {
-        let root = if folder.join("tree").is_dir() { folder.join("tree") } else { folder.to_path_buf() };
-        let new = folder.join(format!("new-{}-{file}", std::process::id()));
+    // A library knows its own name on macOS and Windows, so it is built
+    // under the name it keeps, and a mark says when it is whole.
+    let built = folder.join(&file);
+    let whole_mark = folder.join(format!("{file}.whole"));
+    if !whole_mark.is_file() {
+        let root = std::fs::read_to_string(folder.join("root.txt")).map_or(folder.to_path_buf(), |root| folder.join(root));
         let header = folder.join("blood.h");
         let (done, said, wrong) = blood.ask(
             &root,
-            &["build", "zeno_bridge", "--emit", kind, "--emit-header", &header.to_string_lossy(), "--rt-prefix", &format!("zr_{id}"), "-o", &new.to_string_lossy()],
+            &["build", "zeno_bridge", "--emit", kind, "--emit-header", &header.to_string_lossy(), "--rt-prefix", &format!("zr_{id}"), "-o", &built.to_string_lossy()],
         )?;
         if !done {
             return Err(format!("Blood could not build the library of this file. It said:\n{}{}", said.trim(), wrong.trim()));
         }
-        std::fs::rename(&new, &built).map_err(|err| format!("cannot write `{}`: {err}", built.display()))?;
+        std::fs::write(&whole_mark, "").map_err(|err| format!("cannot write `{}`: {err}", whole_mark.display()))?;
     }
     let mut args = vec![built.to_string_lossy().into_owned()];
     if whole {

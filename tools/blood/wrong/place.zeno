@@ -1,0 +1,7 @@
+import blood
+
+function inside() {
+    let words = inline blood {
+        pub fn one() -> u64 { 1 }
+    }
+}

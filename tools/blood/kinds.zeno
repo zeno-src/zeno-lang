@@ -1,0 +1,68 @@
+# Each kind of value, both ways.
+import blood
+import kinds
+
+print(kinds.LIMIT, kinds.NAME)
+print(kinds.area(2.0, 3.5), kinds.half32(5.0), kinds.mixed(200, -5, true, "x", 1.5))
+print(kinds.edges(), kinds.top(1), kinds.top(18446744073709551615))
+print(kinds.scaled([1.0, 2.5], 2.0), kinds.scaled([], 2.0), kinds.sum32([1, -2, 5]))
+print(kinds.size("héllo"), kinds.bytes_of("hé"))
+let rows, there = kinds.nested([[1, 2], [], [3]], [1, none, 3])
+print(rows, there)
+print(kinds.either("x", 2.5), kinds.either(none, 2.5), kinds.either("x", none))
+
+let words: dict[str, u64] = ["a": 1]
+kinds.tally(words, "a")
+kinds.tally(words, "b")
+print(words, kinds.numbered([3: "x", 4: "y"]), kinds.doubled([1, 2]))
+
+let numbers: list[u64] = [7]
+kinds.fill(numbers, 3)
+print(numbers, kinds.evens(numbers), numbers)
+
+let c = kinds.Counter_fresh()
+c.add(5)
+c.add(2)
+c.tag("new")
+print(c, c.total())
+
+print(kinds.half(51), kinds.grow(2), kinds.sum(kinds.grow(3)))
+print(kinds.sum(kinds.Tree.Node(kinds.Tree.Leaf, 9, kinds.Tree.Leaf)))
+
+function fussy(n: u64) -> str {
+    try {
+        return f"{kinds.fussy(n)}"
+    } except kinds.BadFailed as e {
+        return f"failed with {e.reason}"
+    } except kinds.KindsError as e {
+        return "an error: " + e.why
+    } except Error as e {
+        return e.message
+    }
+}
+for n in range(7) {
+    print(n, fussy(u64(n)))
+}
+try {
+    print(kinds.result(4), kinds.result(0))
+} except kinds.KindsError as e {
+    print("no result:", e.why)
+}
+
+print("before")
+kinds.hello()
+print("after")
+kinds.note("nothing listens")
+try {
+    kinds.read("no/such/file")
+} except kinds.IoError as e {
+    print(e.kind, e.path)
+}
+print(kinds.len("abc"), kinds.range(3, 9), kinds.function_(1, 2))
+
+try {
+    kinds.half(101)
+} except Error as e {
+    print(e.message)
+}
+print(kinds.fussy(4))

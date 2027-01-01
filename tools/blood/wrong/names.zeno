@@ -1,0 +1,25 @@
+import blood
+
+let some = inline blood {
+    service Clock2 { fn now() -> u64 }
+    pub linear struct Handle { n: u64 }
+    pub fn pick<T>(move a: T) -> T { a }
+    pub fn bump(mut n: u64) { n += 1 }
+    pub fn each(xs: [u64], f: u64 -> u64) -> u64 { f(xs[0]) }
+    pub fn twice(x: Option<Option<u64>>) -> u64 { 1 }
+    pub fn pairs(x: Vec<(u64, u64)>) -> u64 { x.len() }
+    pub fn when() -> u64 needs { Clock2 } { Clock2.now() }
+    pub fn close(move h: Handle) { let Handle { n: _ } = move h }
+    priv fn own() -> u64 { 1 }
+    pub fn fine() -> u64 { own() }
+}
+print(some.fine())
+some.pick(3)
+some.bump(3)
+some.each([1], function(x: u64) -> u64 { return x })
+some.twice(none)
+some.pairs([])
+some.when()
+some.close(1)
+some.own()
+some.nothing()

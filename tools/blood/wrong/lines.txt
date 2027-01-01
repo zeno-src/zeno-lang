@@ -1,0 +1,6 @@
+error: Blood: unbound_name: c
+ --> lines.zeno:4:39
+  |
+4 |     fn ratio(a: u64, b: u64) -> u64 { a / c }
+  |                                       ^
+

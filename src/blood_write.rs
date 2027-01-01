@@ -457,6 +457,10 @@ impl Writer<'_> {
 
     /// The line of Zeno that writes `value` at the end of `zeno_out`.
     fn zeno_write(&mut self, ty: &Ty, value: &str) -> String {
+        // A box is Blood's: each side writes what is in it.
+        if let Ty::Boxed(inner) = ty {
+            return self.zeno_write(inner, value);
+        }
         let name = match self.base(ty) {
             Ty::Bool => "blood.write_bool",
             Ty::Int(false, 64) => "blood.write_u64",
@@ -474,6 +478,9 @@ impl Writer<'_> {
 
     /// The value of Zeno read from `zeno_in`.
     fn zeno_read(&mut self, ty: &Ty) -> String {
+        if let Ty::Boxed(inner) = ty {
+            return self.zeno_read(inner);
+        }
         match self.base(ty) {
             Ty::Bool => "blood.read_bool(zeno_in)".to_string(),
             Ty::Int(false, 64) => "blood.read_u64(zeno_in)".to_string(),
@@ -1375,7 +1382,7 @@ impl Writer<'_> {
         let id = self.ask.id;
         let mut text = format!(
             "// What a program of Zeno calls in this file of Blood. Made by Zeno (docs/blood.md).\nnamespace zeno_bridge\n\n\
-             /// Keeps an answer until it is fetched (`glue.c`).\nextern service Kept {{\n    fn answer(b: [u8]) = \"zg_{id}_answer\"\n    \
+             /// Keeps an answer until it is fetched (`zeno_glue.c`).\nextern service Kept {{\n    fn answer(b: [u8]) = \"zg_{id}_answer\"\n    \
              fn take(mut b: [u8]) = \"zg_{id}_take\"\n"
         );
         for item in &self.lists {

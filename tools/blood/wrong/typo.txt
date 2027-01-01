@@ -1,0 +1,6 @@
+error: Blood: syntax_error: expected right operand after `+`
+ --> mistake.blood:3:35
+  |
+3 | pub fn twice(x: u64) -> u64 { x + }
+  |                                   ^
+
