@@ -8832,6 +8832,19 @@ impl Checker {
         found
     }
 
+    /// `subtracted_from` or `divided_into` of a class that says it has `-`
+    /// or `/`: what a number on the left of it gives (159.1).
+    fn turned_operator_of(&self, ty: &Ty, said: &str, turned: &str) -> Option<Rc<FunctionInfo>> {
+        let Ty::Instance(info) = bare_object(ty) else {
+            return None;
+        };
+        if !info.operators.borrow().contains(&said) {
+            return None;
+        }
+        let found = info.methods.borrow().get(turned).cloned();
+        found
+    }
+
     /// The type of a call of an operator's method: what it returns, or for
     /// `compare` a `bool`. `None` if the method is not written as the
     /// operator calls it (which is said).
@@ -8911,12 +8924,52 @@ impl Checker {
                 return Some(ty);
             }
         }
+        // `1.0 - v` and `1.0 / v`: the order matters, so the class says
+        // what a number on the left gives with a method of its own,
+        // `subtracted_from(self, number)` or `divided_into(self, number)`,
+        // beside the `-` or `/` it says it has (159.1). The same plain
+        // left as above, for the same reason.
+        if !object(left) && object(right) && number && matches!(op, BinaryOp::Sub | BinaryOp::Div) && self.left_plain {
+            let turned = if op == BinaryOp::Sub { "subtracted_from" } else { "divided_into" };
+            let takes = self.turned_operator_of(right, said, turned).filter(|found| {
+                let signature = self.signature(found);
+                signature.params.len() == 2 && fits(&left.clone().looked_at(), &signature.params[1].ty.clone().looked_at())
+            });
+            if let Some(found) = takes {
+                let ty = self.operator_call(&found, Some((left, left_at)), op.text(), span)?;
+                self.note_operator((spot3(right_at), spot3(left_at)), turned);
+                return Some(ty);
+            }
+        }
         if !object(left) {
             let takes_number = self.operator_of(right, said).is_some_and(|found| {
                 let signature = self.signature(&found);
                 signature.params.len() == 2 && fits(&left.clone().looked_at(), &signature.params[1].ty.clone().looked_at())
             });
-            if object(right) && number && matches!(op, BinaryOp::Add | BinaryOp::Mul) && takes_number {
+            let turned = match op {
+                BinaryOp::Sub => Some("subtracted_from"),
+                BinaryOp::Div => Some("divided_into"),
+                _ => None,
+            };
+            let turned_method = turned.and_then(|turned| self.turned_operator_of(right, said, turned));
+            if let (Some(found), true, true) = (&turned_method, number, self.left_plain) {
+                // Written out, a name or a field, of a type the method does not take.
+                let signature = self.signature(found);
+                if signature.params.len() == 2 {
+                    return Some(self.error(
+                        format!(
+                            "`{}` with a number on its left calls `{}`, which takes {}, and this is {}",
+                            op.text(),
+                            found.decl.name,
+                            signature.params[1].ty,
+                            left.clone().looked_at()
+                        ),
+                        left_at,
+                    ));
+                }
+            }
+            let takes_turned = turned_method.is_some();
+            if object(right) && number && (matches!(op, BinaryOp::Add | BinaryOp::Mul) && takes_number || takes_turned) {
                 return Some(self.error(
                     format!(
                         "`{}` takes a number on the left of an object when the number is written out, a name or a field, \
@@ -8927,6 +8980,17 @@ impl Checker {
                 ));
             }
             if object(right) && !matches!(left, Ty::Invalid) && self.operator_of(right, said).is_some() {
+                if let (Some(turned), true) = (turned, number) {
+                    let class = class_name(right);
+                    return Some(self.error(
+                        format!(
+                            "`{}` calls a method of the object on its left, and here the object is on the right. Write it first, \
+                             or say what a number on the left gives: `function {turned}(self, number: float) -> {class}` in `{class}`",
+                            op.text()
+                        ),
+                        span,
+                    ));
+                }
                 return Some(self.error(
                     format!("`{}` calls a method of the object on its left, and here the object is on the right. Write it first", op.text()),
                     span,
@@ -24864,6 +24928,22 @@ try {
                    function two() -> float {\n    return 2.0\n}\nprint((two() * V(x=1.0)).x)"),
             "`*` takes a number on the left of an object when the number is written out, a name or a field, which is still \
              worked out first. Keep this one in a `let` first, or write the object first"
+        );
+        // A number on the left of `-` and `/`: the class says what it
+        // gives with `subtracted_from` and `divided_into` (159.1).
+        let turned = "class V is Subtractable, Divisible {\n    x: float\n    function subtract(self, other: V) -> V {\n        return V(x=self.x - other.x)\n    }\n\
+                      function subtracted_from(self, number: float) -> V {\n        return V(x=number - self.x)\n    }\n\
+                      function divide(self, k: float) -> V {\n        return V(x=self.x / k)\n    }\n\
+                      function divided_into(self, number: float) -> V {\n        return V(x=number / self.x)\n    }\n}\nlet v = V(4.0)\n";
+        ok(&format!("{turned}let k = 1.0\nprint((1.0 - v).x, (k - v).x, (8.0 / v).x, (-2.0 - v).x)"));
+        assert_eq!(
+            error(&format!("{turned}print((1 - v).x)")),
+            "`-` with a number on its left calls `subtracted_from`, which takes float, and this is int"
+        );
+        assert_eq!(
+            error("class W is Subtractable {\n    x: float\n    function subtract(self, other: W) -> W {\n        return W(x=self.x - other.x)\n    }\n}\nprint((1.0 - W(2.0)).x)"),
+            "`-` calls a method of the object on its left, and here the object is on the right. Write it first, or say what a \
+             number on the left gives: `function subtracted_from(self, number: float) -> W` in `W`"
         );
         // A bit operator in a generic given two sized types (136.2).
         ok("function mix[T](a: T, b: T) -> T {\n    return a ^ b\n}\nlet wide: u64 = 5\nprint(mix(u8(15), u8(255)), mix(u16(1), u16(3)), mix(wide, 1))");

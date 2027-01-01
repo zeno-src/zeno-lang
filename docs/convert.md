@@ -178,6 +178,7 @@ named `kept`, or `python_part`.
 | `class` whose `__init__` only puts its parameters and fixed values into fields, and its methods | `class` with fields and methods |
 | `@dataclass` | `class`; a field with a default is still given a value by `Point(1, 2)` |
 | `__add__`, `__sub__`, `__mul__`, `__truediv__`, `__mod__`, `__and__`, `__or__`, `__xor__`, `__pow__`, `__lshift__`, `__rshift__`, `__invert__`, `__neg__` | `add`, `subtract`, `multiply`, `divide`, `remainder`, `bit_and`, `bit_or`, `bit_xor`, `power`, `shift_left`, `shift_right`, `invert`, `negate`, and `class Vector is Addable, ...` ([`operators.md`](operators.md)); `a + b` stays `a + b` |
+| `__rsub__`, `__rtruediv__`, beside `__sub__` and `__truediv__` | `subtracted_from`, `divided_into`, which Zeno calls for `1.0 - v` and `8.0 / v` ([`operators.md`](operators.md)); a number on the left that is worked out, not written out, a name or a field, keeps the line |
 | `__lt__` | `before`, and a `compare` that asks it both ways, in a class that is `Ordered`; `sorted` of such objects is `sorted_objects`, written in the file. A class with `__le__`, `__gt__`, `__ge__` or `__eq__` too is kept |
 | `True`, `False`, `None` | `true`, `false`, `none` |
 | `if x:` | The question asked out: `x != 0`, `x != ""`, `len(x) > 0`, `x is not none` |

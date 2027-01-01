@@ -76,9 +76,32 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
         parser.skip_newlines();
     }
 
+    // `before each test { ... }`: lines that each test of the file
+    // starts with, as if written at its top (decision 160.1).
+    let mut before: Option<Block> = None;
     while !parser.check(TokenKind::Eof) {
+        if parser.before_each_test() {
+            let span = parser.span();
+            for _ in 0..3 {
+                parser.advance(); // before each test
+            }
+            let block = parser.block()?;
+            if before.is_some() {
+                return Err(Error::new("a file has one `before each test`. Put all that each test starts with in the first", span));
+            }
+            before = Some(block);
+            parser.end_of_statement()?;
+            continue;
+        }
         statements.push(parser.statement()?);
         parser.end_of_statement()?;
+    }
+    if let Some(before) = before {
+        for statement in &mut statements {
+            if let StmtKind::Test { body, .. } = &mut statement.kind {
+                body.splice(0..0, before.iter().cloned());
+            }
+        }
     }
     // In a file that says `memory owned`, every class is an owned class,
     // as if each were written `owned class`.
@@ -373,6 +396,11 @@ impl Parser {
             // a statement with text after it, which could be nothing
             // else. Everywhere else it is a name (decision 10.16).
             TokenKind::Ident(word) if word == "test" && matches!(self.peek_at(1), TokenKind::Str { .. }) => self.test()?,
+            // `before each test` stands at the top of a file (160.1); at
+            // the top, `parse` takes it before it comes here.
+            TokenKind::Ident(_) if self.before_each_test() => {
+                return self.error("`before each test` stands at the top of a file, and this one is inside a block. Move it out of the `{ }`");
+            }
             TokenKind::Ident(word)
                 if word == "test"
                     && (*self.peek_at(1) == TokenKind::LBrace
@@ -907,6 +935,13 @@ impl Parser {
     }
 
     /// `test "a new ring is empty" { ... }`
+    /// `before each test {`: three words no program could have written
+    /// in a row before, so nothing that builds today changes (160.1).
+    fn before_each_test(&self) -> bool {
+        let word = |at: usize, wanted: &str| matches!(self.peek_at(at), TokenKind::Ident(word) if word == wanted);
+        word(0, "before") && word(1, "each") && word(2, "test") && *self.peek_at(3) == TokenKind::LBrace
+    }
+
     fn test(&mut self) -> Result<StmtKind, Error> {
         let span = self.span();
         self.advance(); // test
@@ -2738,6 +2773,20 @@ mod tests {
             ),
             "test \"a new ring is empty\"\n    let r = ring(4)\n    assert (r.size() == 0)\n    \
              assert raises ValueError\n        ring(0)\n"
+        );
+        // `before each test`: its lines start each test (160.1).
+        assert_eq!(
+            tree("before each test {\n    let r = 1\n}\ntest \"a\" {\n    assert r == 1\n}\ntest \"b\" {\n    assert true\n}"),
+            "test \"a\"\n    let r = 1\n    assert (r == 1)\ntest \"b\"\n    let r = 1\n    assert true\n"
+        );
+        assert_eq!(tree("let before = 1\nlet each = 2\nprint(before + each)"), "let before = 1\nlet each = 2\nprint((before + each))\n");
+        assert_eq!(
+            error("if true {\n    before each test {\n    }\n}"),
+            "`before each test` stands at the top of a file, and this one is inside a block. Move it out of the `{ }`"
+        );
+        assert_eq!(
+            error("before each test {\n}\nbefore each test {\n}"),
+            "a file has one `before each test`. Put all that each test starts with in the first"
         );
         // `test` is a word of the language only at the start of a test.
         // Anywhere else it is a name like any other.

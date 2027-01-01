@@ -1,0 +1,54 @@
+# A number on the left of an object whose class has `-` or `/`: the class
+# says what it gives with `subtracted_from` and `divided_into`, since the
+# order matters (chapter 159).
+
+class Level is Subtractable, Divisible {
+    db: float
+
+    function subtract(self, other: Level) -> Level {
+        return Level(db=self.db - other.db)
+    }
+
+    function subtracted_from(self, number: float) -> Level {
+        return Level(db=number - self.db)
+    }
+
+    function divide(self, k: float) -> Level {
+        return Level(db=self.db / k)
+    }
+
+    function divided_into(self, number: float) -> Level {
+        return Level(db=number / self.db)
+    }
+}
+
+class Count is Subtractable {
+    n: int
+
+    function subtract(self, other: Count) -> Count {
+        return Count(n=self.n - other.n)
+    }
+
+    function subtracted_from(self, number: int) -> Count {
+        return Count(n=number - self.n)
+    }
+}
+
+class Mixer {
+    gain: float
+}
+
+const FULL = 100.0
+let quiet = Level(db=20.0)
+let mixer = Mixer(gain=6.0)
+let ceiling = 120
+
+print((FULL - quiet).db, (1.5 - quiet).db, (-10.0 - quiet).db)
+print((FULL / quiet).db, (mixer.gain / quiet).db, (1.0 / Level(db=4.0)).db)
+print((quiet - Level(db=5.0)).db, (quiet / 2.0).db)
+print((ceiling - Count(n=7)).n, (0 - Count(n=3)).n)
+
+# A difference of differences: each number on the left, read first.
+let first = FULL - quiet
+let second = 50.0 - first
+print(second.db, (1.0 - (2.0 - quiet)).db)
