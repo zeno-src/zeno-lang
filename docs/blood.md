@@ -4,7 +4,7 @@
 own. Zeno takes its code as it is: a `.blood` file runs with
 `zeno run`, a Zeno program imports one as it imports a file of Zeno, a
 block of Blood can stand in a `.zeno` file, and Blood can call the
-functions of the program it is in.
+functions of the program it is in. It came in 0.102.
 
 ```zeno
 import blood
