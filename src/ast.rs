@@ -1501,7 +1501,10 @@ pub enum StmtKind {
 
     /// `test "a new ring is empty" { ... }`, at the top of a file. Run
     /// by `zeno test`, and left out of a build. See docs/testing.md.
-    Test { name: String, body: Block },
+    /// `after` counts the lines at the end of `body` that came from the
+    /// file's `after each test`: they run even when the test fails
+    /// before them (decision 163.1).
+    Test { name: String, body: Block, after: usize },
     /// `assert total == 6`: what must be so, in a test. With
     /// `assert total == 6, "the total"`, the text that a failure prints
     /// above what was false; it is worked out only when the `assert`

@@ -122,7 +122,7 @@ fn stmt(statement: &Stmt, depth: usize, out: &mut String) {
             line(&format!("released at the end: {name}"), depth, out);
             block(body, depth + 1, out);
         }
-        StmtKind::Test { name, body } => {
+        StmtKind::Test { name, body, .. } => {
             line(&format!("test {name:?}"), depth, out);
             block(body, depth + 1, out);
         }

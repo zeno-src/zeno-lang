@@ -296,13 +296,13 @@ pub fn run_tests(program: &Program, capture: bool, outside: Outside, only: Optio
                 // resource it holds, which is released after them (59.1).
                 let mut tests = Vec::new();
                 for statement in crate::ast::flat(&program.statements) {
-                    let StmtKind::Test { name, body } = &statement.kind else {
+                    let StmtKind::Test { name, body, after } = &statement.kind else {
                         continue;
                     };
                     // `zeno test --only "empty"`: the tests with that in
                     // their name, and no others.
                     if statement.span.file() == 0 && !only.is_some_and(|text| !name.contains(text)) {
-                        tests.push((name.clone(), body.clone()));
+                        tests.push((name.clone(), body.clone(), *after));
                     }
                 }
                 interpreter.top = Some(Box::new(Top { env: env.clone(), tests, tested: None }));
@@ -572,7 +572,9 @@ pub struct Interpreter {
 /// they came to once they have run.
 struct Top {
     env: Env,
-    tests: Vec<(String, Vec<Stmt>)>,
+    /// Each test: its name, its lines, and how many of them at the end
+    /// came from `after each test` (163.1).
+    tests: Vec<(String, Vec<Stmt>, usize)>,
     tested: Option<Vec<Tested>>,
 }
 
@@ -1401,12 +1403,21 @@ impl Interpreter {
         let Some(top) = self.top.as_mut() else { return };
         let (env, tests) = (top.env.clone(), std::mem::take(&mut top.tests));
         let mut tested = Vec::new();
-        for (name, body) in tests {
+        for (name, body, after) in tests {
             // A test that stopped half way may have left calls open.
             self.depth = 0;
             let timing = TIMING.load(std::sync::atomic::Ordering::Relaxed);
             let started = timing.then(std::time::Instant::now);
-            let failure = self.exec_block(&body, &env).map_err(ops::escaped).err();
+            // The lines of `after each test` run in the test's own scope,
+            // and run even when the test failed before them, so what
+            // they tidy is tidied for the next test (163.1). The test's
+            // own failure is the one reported.
+            let scope = Scope::child(&env);
+            let (own, ending) = body.split_at(body.len() - after);
+            let failed = self.run_statements(own, &scope).map_err(ops::escaped).err();
+            self.depth = 0;
+            let tidied = if ending.is_empty() { None } else { self.run_statements(ending, &scope).map_err(ops::escaped).err() };
+            let failure = failed.or(tidied);
             let word = if failure.is_some() { "FAILED" } else { "ok    " };
             match started {
                 // `zeno test --time` (162.1): how long the test took.

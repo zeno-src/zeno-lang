@@ -77,9 +77,25 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
     }
 
     // `before each test { ... }`: lines that each test of the file
-    // starts with, as if written at its top (decision 160.1).
+    // starts with, as if written at its top (decision 160.1). `after
+    // each test { ... }`: lines that each test ends with, and that run
+    // even when the test fails before them (decision 163.1).
     let mut before: Option<Block> = None;
+    let mut after: Option<Block> = None;
     while !parser.check(TokenKind::Eof) {
+        if parser.each_test("after") {
+            let span = parser.span();
+            for _ in 0..3 {
+                parser.advance(); // after each test
+            }
+            let block = parser.block()?;
+            if after.is_some() {
+                return Err(Error::new("a file has one `after each test`. Put all that each test ends with in the first", span));
+            }
+            after = Some(block);
+            parser.end_of_statement()?;
+            continue;
+        }
         if parser.before_each_test() {
             let span = parser.span();
             for _ in 0..3 {
@@ -100,6 +116,14 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Error> {
         for statement in &mut statements {
             if let StmtKind::Test { body, .. } = &mut statement.kind {
                 body.splice(0..0, before.iter().cloned());
+            }
+        }
+    }
+    if let Some(ending) = after {
+        for statement in &mut statements {
+            if let StmtKind::Test { body, after, .. } = &mut statement.kind {
+                body.extend(ending.iter().cloned());
+                *after = ending.len();
             }
         }
     }
@@ -400,6 +424,9 @@ impl Parser {
             // the top, `parse` takes it before it comes here.
             TokenKind::Ident(_) if self.before_each_test() => {
                 return self.error("`before each test` stands at the top of a file, and this one is inside a block. Move it out of the `{ }`");
+            }
+            TokenKind::Ident(_) if self.each_test("after") => {
+                return self.error("`after each test` stands at the top of a file, and this one is inside a block. Move it out of the `{ }`");
             }
             TokenKind::Ident(word)
                 if word == "test"
@@ -938,8 +965,14 @@ impl Parser {
     /// `before each test {`: three words no program could have written
     /// in a row before, so nothing that builds today changes (160.1).
     fn before_each_test(&self) -> bool {
+        self.each_test("before")
+    }
+
+    /// `before each test {` or `after each test {`, with `first` the
+    /// first of the three words (160.1, 163.1).
+    fn each_test(&self, first: &str) -> bool {
         let word = |at: usize, wanted: &str| matches!(self.peek_at(at), TokenKind::Ident(word) if word == wanted);
-        word(0, "before") && word(1, "each") && word(2, "test") && *self.peek_at(3) == TokenKind::LBrace
+        word(0, first) && word(1, "each") && word(2, "test") && *self.peek_at(3) == TokenKind::LBrace
     }
 
     fn test(&mut self) -> Result<StmtKind, Error> {
@@ -980,7 +1013,7 @@ impl Parser {
         self.in_test = true;
         let body = self.block();
         self.in_test = false;
-        Ok(StmtKind::Test { name, body: body? })
+        Ok(StmtKind::Test { name, body: body?, after: 0 })
     }
 
     /// `assert total == 6`, or `assert raises ValueError { ... }`
@@ -2787,6 +2820,20 @@ mod tests {
         assert_eq!(
             error("before each test {\n}\nbefore each test {\n}"),
             "a file has one `before each test`. Put all that each test starts with in the first"
+        );
+        // `after each test`: its lines end each test (163.1).
+        assert_eq!(
+            tree("after each test {\n    print(1)\n}\ntest \"a\" {\n    assert true\n}"),
+            "test \"a\"\n    assert true\n    print(1)\n"
+        );
+        assert_eq!(tree("let after = 1\nprint(after)"), "let after = 1\nprint(after)\n");
+        assert_eq!(
+            error("if true {\n    after each test {\n    }\n}"),
+            "`after each test` stands at the top of a file, and this one is inside a block. Move it out of the `{ }`"
+        );
+        assert_eq!(
+            error("after each test {\n}\nafter each test {\n}"),
+            "a file has one `after each test`. Put all that each test ends with in the first"
         );
         // `test` is a word of the language only at the start of a test.
         // Anywhere else it is a name like any other.

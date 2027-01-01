@@ -823,3 +823,18 @@ fn a_test_run_can_say_how_long_each_test_took() {
     let (ran, said) = zeno(&dir, &["test", "--build", "--time", "one.zeno"]);
     assert!(!ran && said.contains("Leave out `--build`"), "{said}");
 }
+
+#[test]
+fn after_each_test_runs_even_when_the_test_failed() {
+    // The first test fails before its end; `after each test` still
+    // empties the list, so the second test finds it empty (163.1).
+    let source = "let seen = []\n\
+                  after each test {\n    seen.clear()\n}\n\
+                  test \"fails half way\" {\n    seen.append(1)\n    assert false\n}\n\
+                  test \"starts clean\" {\n    assert len(seen) == 0\n    seen.append(2)\n}\n";
+    let dir = folder("tidied", &[("one.zeno", source)]);
+    let (ran, said) = zeno(&dir, &["test", "one.zeno"]);
+    assert!(!ran && said.contains("FAILED  fails half way") && said.contains("ok      starts clean"), "{said}");
+    let (ran, said) = zeno(&dir, &["test", "--build", "one.zeno"]);
+    assert!(!ran && said.contains("Leave out `--build`"), "{said}");
+}

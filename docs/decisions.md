@@ -33542,6 +33542,43 @@ program neither counts lines nor times its tests yet: before this,
 
 A command-line test holds the time at the end of a test's line, and the
 refusal beside `--build`.
+## 163. `after each test`
+
+A test that opens something, or changes what the file holds, leaves it
+for the next test unless something tidies it. `before each test` (160)
+can only start each test afresh; a file, a list at the top of the file
+or a server started by a test need tidying at the end. JUnit's
+`@AfterEach`, pytest's fixtures after `yield` and Go's `t.Cleanup` do
+this. [`testing.md`](testing.md) has the walkthrough.
+
+### 163.1 Lines at the end of each test, run even after a failure
+
+| | When and where the lines run | Verdict |
+|---|---|---|
+| A | At the end of each test, in its own scope, and also when the test failed before them | **Chosen.** They see what `before each test` made, and a failing test cannot leave its mess for the next, which is what tidying is for |
+| B | Spliced at the end of each test, as `before each test` is spliced at the top | A failed `assert` stops the test before them, so one failure makes the tests after it fail too, for a reason that is not theirs |
+| C | In the file's scope, after each test, in a function of their own | They could not see the test's own names, so what `before each test` opened could not be closed |
+
+The words are `after each test {`, three names no program could have
+written in a row before, at the top of a file and once, as for `before
+each test`. When the test and its ending both fail, the test's failure
+is the one reported: it is the one that says what went wrong.
+
+### 163.2 Refused under `zeno test --build` for now
+
+| | Under `--build` | Verdict |
+|---|---|---|
+| A | Refused, with "Leave out `--build`" | **Chosen.** A built test leaves at a failed `assert` at once (60.2); the lines would not run after a failure, as they do in `zeno test` |
+| B | The lines run only when the test passes | The same file would tidy in one runner and not the other |
+| C | Each compiler runs them on every way out of a test | Right, and the way to go; it is work in the C and LLVM backends both, left for later |
+
+### 163.3 How it was tried
+
+Parser tests hold the lines at the end of a test, the refusal inside a
+block and the refusal of a second one. A command-line test runs a file
+whose first test fails half way and whose second finds the list
+emptied, and holds the refusal beside `--build`.
+
 ## 170. Blood in Zeno
 
 It was asked for on 2027-01-01 that Blood (blood-lang.org) work in Zeno,

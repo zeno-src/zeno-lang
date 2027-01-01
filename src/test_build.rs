@@ -64,12 +64,22 @@ pub fn with_tests(mut program: Program, only: Option<&str>) -> Result<(Program, 
     let mut kept = Vec::new();
     for statement in std::mem::take(&mut program.statements) {
         let span = statement.span;
-        let StmtKind::Test { name, body } = statement.kind else {
+        let StmtKind::Test { name, body, after } = statement.kind else {
             kept.push(statement);
             continue;
         };
         if span.file() != 0 || only.is_some_and(|text| !name.contains(text)) {
             continue;
+        }
+        // A failed `assert` leaves a built test at once, so the lines of
+        // `after each test` would not run after it, as `zeno test` runs
+        // them (163.2).
+        if after > 0 {
+            return Err(Error::new(
+                "under `zeno test --build` a file has no `after each test` yet: a test that fails would skip it. \
+                 Leave out `--build`",
+                body[body.len() - after].span,
+            ));
         }
         if let Some(at) = assert_in_a_function(&body) {
             return Err(Error::new(

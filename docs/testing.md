@@ -159,6 +159,35 @@ test sees. It stands at the top of a file, once, and `zeno run` and
 `zeno build` leave it out with the tests. It works the same under
 `zeno test --build`.
 
+## Lines each test ends with: `after each test`
+
+Since 0.103 a file can also say once what each of its tests ends with
+(decisions 163):
+
+```zeno
+let seen = []
+
+after each test {
+    seen.clear()
+}
+
+test "one is seen" {
+    seen.append(1)
+    assert len(seen) == 1
+}
+
+test "nothing is seen yet" {
+    assert len(seen) == 0
+}
+```
+
+Each test ends with those lines, in its own scope, so they can use what
+`before each test` made. They run even when the test failed before
+them, so what one test left behind is tidied before the next one
+starts; the test's own failure is the one reported. It stands at the
+top of a file, once. Under `zeno test --build` it is refused for now:
+a built test that fails leaves at once, and would skip those lines.
+
 ## Which lines the tests ran: `zeno test --cover`
 
 Since 0.100 `zeno test --cover` says, under each file's tests, how many
