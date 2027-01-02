@@ -558,6 +558,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("zeno_tests_begin", "declare void @zeno_tests_begin()"),
     ("zeno_test_begin", "declare void @zeno_test_begin(ptr)"),
     ("zeno_test_end", "declare void @zeno_test_end()"),
+    ("zeno_test_cover", "declare void @zeno_test_cover(i32)"),
     ("zeno_tests_end", "declare i32 @zeno_tests_end()"),
     ("zeno_end", "declare i32 @zeno_end(i32)"),
     ("zeno_test_uncaught", "declare void @zeno_test_uncaught()"),
@@ -3519,6 +3520,10 @@ impl Emitter<'_> {
     }
 
     fn statement(&mut self, statement: &Stmt) -> Result<(), Error> {
+        // `zeno test --build --cover` (165.1): the line, as it runs.
+        if let Some(line) = self.covered_line(statement) {
+            self.run("zeno_test_cover", format!("i32 {line}"));
+        }
         // The statements that work out one value and are done. In a build
         // with no collector, text they build is given back as they end.
         // (The others give it back at a point of their own choosing.)
@@ -5877,6 +5882,14 @@ impl Emitter<'_> {
     //
     // Only in a program built by `zeno test --build`, as in `emit_c`. Each
     // test is a function by now, that may raise any error.
+
+    /// The line a statement notes as it runs, under `zeno test --build
+    /// --cover` (165.1): a statement of the first file that does
+    /// something, in code that can still be reached.
+    fn covered_line(&self, statement: &Stmt) -> Option<usize> {
+        self.tests.as_ref()?.cover?;
+        (statement.span.file() == 0 && !self.code.ended && crate::test_build::counted(statement)).then(|| statement.span.line_in_file())
+    }
 
     /// After the program's own statements: each test in turn, with what
     /// it raises caught and reported, and a line for each as it ends.

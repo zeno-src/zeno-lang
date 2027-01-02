@@ -4837,6 +4837,13 @@ impl Emitter<'_> {
 
     /// `stmt`, but for its mark.
     fn statement_and_after(&mut self, statement: &Stmt) -> Result<(), Error> {
+        // `zeno test --build --cover` (165.1): the line, as it runs.
+        if self.tests.as_ref().is_some_and(|tests| tests.cover.is_some())
+            && statement.span.file() == 0
+            && crate::test_build::counted(statement)
+        {
+            self.line(format!("zeno_test_cover({});", statement.span.line_in_file()));
+        }
         // The statements that work out one value and are done. In a build
         // with no collector, text they build is given back as they end.
         // (The others give it back at a point of their own choosing.)
@@ -6672,8 +6679,14 @@ impl Emitter<'_> {
             return Ok(());
         };
         // The parser stores `else if` as an else block holding one `if`.
-        if let [Stmt { kind: StmtKind::If { condition, then_block, else_block }, .. }] = block.as_slice() {
+        if let [inner @ Stmt { kind: StmtKind::If { condition, then_block, else_block }, .. }] = block.as_slice() {
             let mark = self.lines.len();
+            // `zeno test --build --cover` (165.1): the line of the `else
+            // if`, noted as its condition is worked out, as any other
+            // statement's is.
+            if self.tests.as_ref().is_some_and(|tests| tests.cover.is_some()) && inner.span.file() == 0 {
+                self.line(format!("zeno_test_cover({});", inner.span.line_in_file()));
+            }
             let condition = self.condition(condition)?;
             let before = self.lines.split_off(mark);
             if before.is_empty() {

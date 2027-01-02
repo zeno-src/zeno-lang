@@ -43,6 +43,9 @@ pub struct TestBuild {
     /// Built for a board: the program has no file of marks to write
     /// (see `RUNTIME`), and it runs by itself.
     pub board: bool,
+    /// `zeno test --build --cover` (165.1): the number of lines of the
+    /// first file, when each statement of it notes its line as it runs.
+    pub cover: Option<usize>,
 }
 
 /// The name of the function the test at this place in the file becomes.
@@ -107,6 +110,16 @@ pub fn with_tests(mut program: Program, only: Option<&str>) -> Result<(Program, 
     kept.extend(functions);
     program.statements = kept;
     Ok((program, tests))
+}
+
+/// Whether `zeno test --cover` counts the line of this statement (161.1,
+/// 165.1): one that does something as it runs. A declaration runs
+/// whenever its file does, and a test is what runs the lines.
+pub fn counted(statement: &Stmt) -> bool {
+    !matches!(
+        statement.kind,
+        StmtKind::Function(_) | StmtKind::Class(_) | StmtKind::Enum(_) | StmtKind::Test { .. } | StmtKind::Scoped { .. } | StmtKind::Import { .. }
+    )
 }
 
 /// Where the first `assert` is that stands in a function written in
@@ -174,6 +187,9 @@ impl TestBuild {
         }
         c += "};\n";
         c += &format!("static const int zeno_test_files = {};\n", self.sources.len());
+        if let Some(lines) = self.cover {
+            c += &format!("#define ZENO_TEST_COVER {lines}\n");
+        }
         let drop = if collector { "" } else { "    zeno_error_drop(zeno_raised);\n" };
         let runtime = RUNTIME.replace("    ZENO_TEST_DROP_RAISED\n", drop);
         match self.board {
@@ -228,6 +244,28 @@ static bool zeno_test_timing = false;
 static double zeno_test_started = 0.0;
 
 #endif /* ZENO_TEST_MARKS */
+
+#ifdef ZENO_TEST_COVER
+/* `zeno test --build --cover` (165.1): a byte for each line of the first
+ * file, set as a statement on it runs, and written to the file named in
+ * `ZENO_TEST_COVER`, a line number to a line, when the program ends. */
+static unsigned char zeno_test_covered[ZENO_TEST_COVER + 1];
+
+void zeno_test_cover(int32_t line) {
+    if (line >= 0 && line <= ZENO_TEST_COVER) zeno_test_covered[line] = 1;
+}
+
+static void zeno_test_write_cover(void) {
+    const char *path = getenv("ZENO_TEST_COVER");
+    if (path == NULL || *path == '\0') return;
+    FILE *out = fopen(path, "wb");
+    if (out == NULL) return;
+    for (int line = 0; line <= ZENO_TEST_COVER; line++) {
+        if (zeno_test_covered[line]) fprintf(out, "%d\n", line);
+    }
+    fclose(out);
+}
+#endif /* ZENO_TEST_COVER */
 
 /* Where the report being written began, and whether it still fits. */
 static size_t zeno_test_began = 0;
@@ -430,6 +468,9 @@ static void zeno_tests_stopped(void) {
 static void zeno_tests_begin(void) {
     zeno_tests_over = false;
     atexit(zeno_tests_stopped);
+#ifdef ZENO_TEST_COVER
+    atexit(zeno_test_write_cover);
+#endif /* ZENO_TEST_COVER */
 #ifdef ZENO_TEST_MARKS
     const char *marks = getenv("ZENO_TEST_MARKS");
     if (marks != NULL && *marks != '\0') zeno_test_marks = fopen(marks, "wb");
@@ -552,7 +593,7 @@ mod tests {
         let (program, tests) = with_tests(program, None).expect("the tests are made functions");
         let (program, errors, types) = checker::checked(program, build.rules());
         assert!(errors.is_empty(), "the build's checker refused the program: {:?}", errors[0].message);
-        let built = TestBuild { tests, sources: vec![source.to_string()], board: false };
+        let built = TestBuild { tests, sources: vec![source.to_string()], board: false, cover: None };
         let dir = std::env::temp_dir().join(format!("zeno-test-build-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temporary folder");
         let binary = dir.join(emit_c::program_file("tests"));

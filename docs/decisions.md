@@ -33609,6 +33609,36 @@ A command-line test holds the time at the end of a test's line under
 `--cover` beside `--build`. It was also run by hand with `--llvm`,
 `--firmware` and `--no-collector --release`.
 
+## 165. `zeno test --build --cover`
+
+`zeno test --cover` (161) counted the lines the tests ran only as the
+interpreter ran them, and was refused beside `--build`. What is left
+out of a built program, or compiled another way, is what a count of its
+own lines shows. [`testing.md`](testing.md) has the walkthrough.
+
+### 165.1 Each statement notes its line as the built program runs it
+
+| | How the lines are counted | Verdict |
+|---|---|---|
+| A | Built with `--cover`, each statement of the tested file starts with a call that sets a byte for its line; the program writes the lines that ran to the file named in `ZENO_TEST_COVER` as it ends, and `zeno` counts them as `zeno test --cover` does | **Chosen.** The same lines as the interpreter's on every example with tests, in C and LLVM, and a build without `--cover` has none of it |
+| B | The C compiler's own coverage (`gcc --coverage`, `llvm-cov`) | Counts lines of C, not of Zeno; differs between compilers and is not there on every computer |
+| C | A count kept by the runtime for every build | A cost in every program for a thing asked for only in tests |
+
+The lines counted are the checked program's, as for `zeno test`, with
+the functions the tests became (60.2) left out. An `else if`, which C
+writes on its `else`, notes its line before its condition, as the
+interpreter does. The program writes its lines when it ends, also when
+it stops in a test. A program built for a board has no file to write
+them to, so `--cover` beside `--board` is refused, as `--time` is (164).
+
+### 165.2 How it was tried
+
+A command-line test counts the lines of a file with an `else if` under
+`--build` and `--build --llvm`, and holds the same count as `zeno test
+--cover`. By hand, every example in the repository with tests that can
+be built (40 files) was counted all three ways, and the counts were the
+same.
+
 ## 170. Blood in Zeno
 
 It was asked for on 2027-01-01 that Blood (blood-lang.org) work in Zeno,

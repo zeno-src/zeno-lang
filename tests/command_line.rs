@@ -810,6 +810,16 @@ fn a_test_run_can_say_which_lines_it_ran() {
     assert!(ran && said.contains("sign.zeno: the tests ran 2 of its 5 lines (40%). Not run: lines 4-5, 7"), "{said}");
     let (ran, said) = zeno(&dir, &["test", "sign.zeno"]);
     assert!(ran && !said.contains("lines"), "{said}");
+    // The built program notes the same lines, with C and with LLVM
+    // (165.1); the `else if` too, which C writes on the `else`.
+    for how in [&["test", "--build", "--cover", "sign.zeno"][..], &["test", "--build", "--llvm", "--cover", "sign.zeno"]] {
+        let (ran, said) = zeno(&dir, how);
+        if said.contains("no compiler found") || said.contains("no clang found") || said.contains("no C compiler found") {
+            eprintln!("no compiler for {how:?} here: left out");
+            continue;
+        }
+        assert!(ran && said.contains("sign.zeno: the tests ran 2 of its 5 lines (40%). Not run: lines 4-5, 7"), "{how:?}: {said}");
+    }
 }
 
 /// `zeno test --time` puts how long each test took on its line, and
@@ -826,8 +836,8 @@ fn a_test_run_can_say_how_long_each_test_took() {
     assert!(ran && line.ends_with(')') && (line.contains(" µs)") || line.contains(" ms)") || line.contains(" s)")), "{said}");
     let (ran, said) = zeno(&dir, &["test", "--build", "one.zeno"]);
     assert!(ran && said.contains("ok      one\n"), "{said}");
-    let (ran, said) = zeno(&dir, &["test", "--build", "--cover", "one.zeno"]);
-    assert!(!ran && said.contains("Leave out `--build`"), "{said}");
+    let (ran, said) = zeno(&dir, &["test", "--build", "--board", "nowhere", "--time", "one.zeno"]);
+    assert!(!ran && said.contains("Leave out `--board`"), "{said}");
 }
 
 #[test]

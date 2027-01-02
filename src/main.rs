@@ -546,12 +546,7 @@ fn coverage(path: &str, program: &ast::Program, ran: &std::collections::BTreeSet
     let lines: std::collections::BTreeSet<usize> = ast::every_statement(&outside_tests)
         .into_iter()
         .filter(|statement| statement.span.file() == 0)
-        .filter(|statement| {
-            !matches!(
-                statement.kind,
-                K::Function(_) | K::Class(_) | K::Enum(_) | K::Test { .. } | K::Scoped { .. } | K::Import { .. }
-            )
-        })
+        .filter(|statement| test_build::counted(statement))
         .map(|statement| statement.span.line_in_file())
         .collect();
     let missed: Vec<usize> = lines.iter().copied().filter(|line| !ran.contains(line)).collect();
@@ -579,6 +574,8 @@ fn coverage(path: &str, program: &ast::Program, ran: &std::collections::BTreeSet
 /// beside `--build` (decision 60.2).
 struct TestsBuilt {
     llvm: bool,
+    /// `--cover` (165.1): each line of the tested file notes itself as it runs.
+    cover: bool,
     board: Option<String>,
     memory_report: bool,
     defines: Vec<String>,
@@ -631,6 +628,16 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         eprintln!("{} error{s} found. No test of {path} was run.", errors.len());
         return None;
     }
+    // The lines `--cover` counts are those of the checked program, as
+    // for `zeno test`, with the functions its tests became left out
+    // (165.1).
+    let written = how.cover.then(|| {
+        let mut written = program.clone();
+        written.statements.retain(|statement| {
+            !matches!(&statement.kind, ast::StmtKind::Function(function) if tests.iter().any(|(name, _)| *name == function.name))
+        });
+        written
+    });
     let board = match &how.board {
         Some(folder) => Some((folder.as_str(), read_board(folder)?)),
         None => None,
@@ -644,6 +651,7 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         tests: tests.clone(),
         sources: files.iter().map(|file| file.source.clone()).collect(),
         board: board.is_some(),
+        cover: how.cover.then(|| files.first().map_or(0, |file| file.source.lines().count() + 1)),
     };
     let options = emit_c::Options {
         board_prints: board.is_some(),
@@ -709,8 +717,18 @@ fn test_built(path: &str, asked: bool, only: Option<&str>, how: &TestsBuilt, bui
         return None;
     }
     let ran = build_and_run_tests(path, &folder, out, &name, &files, &program, &types, kind, options, &built, how, &declared);
+    // `--cover` (165.1): the lines the program wrote that it ran.
+    let covered: Option<std::collections::BTreeSet<usize>> = how.cover.then(|| {
+        fs::read_to_string(folder.join("covered")).unwrap_or_default().lines().filter_map(|line| line.trim().parse().ok()).collect()
+    });
     let _ = fs::remove_dir_all(&folder);
     let marks = ran?;
+    if let (Some(written), Some(covered)) = (&written, &covered) {
+        if marks.starts_with('s') {
+            value::print_line("");
+            value::print_line(&coverage(path, written, covered));
+        }
+    }
     if kept.is_some() {
         println!("Kept {name} and {name}.c for a debugger: gdb {}", how_to_run(&name));
     }
@@ -846,6 +864,10 @@ fn build_and_run_tests(
     let _ = std::io::stdout().flush();
     let mut program = Command::new(&program_file);
     program.env("ZENO_TEST_MARKS", &marks);
+    // `zeno test --build --cover` (165.1).
+    if how.cover {
+        program.env("ZENO_TEST_COVER", folder.join("covered"));
+    }
     // `zeno test --build --time` (164.1).
     if interpreter::TIMING.load(std::sync::atomic::Ordering::Relaxed) {
         program.env("ZENO_TEST_TIME", "1");
@@ -2599,16 +2621,14 @@ fn command() -> ExitCode {
             let build_tests = match named.iter().position(|arg| arg == "--build") {
                 Some(at) => {
                     named.remove(at);
-                    if cover {
-                        eprintln!("zeno: `--cover` is for `zeno test` as it runs the file; a built program does not count its");
-                        eprintln!("      lines yet. Leave out `--build`");
-                        return ExitCode::FAILURE;
-                    }
                     // `--build --time` (164.1): the program times each
                     // test on the computer's clock; a board's is its own.
-                    if time && board.is_some() {
-                        eprintln!("zeno: `--time` times each test on this computer's clock, and a program built for a board");
-                        eprintln!("      runs on the board's. Leave out `--board`, or `--time`");
+                    // `--build --cover` (165.1): the program writes the
+                    // lines it ran to a file, and a board has no files.
+                    if (time || cover) && board.is_some() {
+                        let which = if time { "--time" } else { "--cover" };
+                        eprintln!("zeno: `--time` and `--cover` are for a program that runs on this computer, and one built for");
+                        eprintln!("      a board runs on the board. Leave out `--board`, or `{which}`");
                         return ExitCode::FAILURE;
                     }
                     if fast || minimal || web || target.is_some() {
@@ -2617,7 +2637,7 @@ fn command() -> ExitCode {
                         eprintln!("      the checks a test may be written to meet, and `--web` and `--target` build no program");
                         return ExitCode::FAILURE;
                     }
-                    Some(TestsBuilt { llvm, board: board.clone(), memory_report, defines: sizes.defines() })
+                    Some(TestsBuilt { llvm, cover, board: board.clone(), memory_report, defines: sizes.defines() })
                 }
                 None => None,
             };
