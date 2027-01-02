@@ -844,7 +844,13 @@ fn build_and_run_tests(
     let marks = folder.join("marks");
     use std::io::Write;
     let _ = std::io::stdout().flush();
-    if let Err(err) = Command::new(&program_file).env("ZENO_TEST_MARKS", &marks).status() {
+    let mut program = Command::new(&program_file);
+    program.env("ZENO_TEST_MARKS", &marks);
+    // `zeno test --build --time` (164.1).
+    if interpreter::TIMING.load(std::sync::atomic::Ordering::Relaxed) {
+        program.env("ZENO_TEST_TIME", "1");
+    }
+    if let Err(err) = program.status() {
         eprintln!("zeno: cannot run the tests of `{path}`: {err}");
         return None;
     }
@@ -2593,9 +2599,16 @@ fn command() -> ExitCode {
             let build_tests = match named.iter().position(|arg| arg == "--build") {
                 Some(at) => {
                     named.remove(at);
-                    if cover || time {
-                        eprintln!("zeno: `--cover` and `--time` are for `zeno test` as it runs the file; a built program does not");
-                        eprintln!("      count its lines or time its tests yet. Leave out `--build`");
+                    if cover {
+                        eprintln!("zeno: `--cover` is for `zeno test` as it runs the file; a built program does not count its");
+                        eprintln!("      lines yet. Leave out `--build`");
+                        return ExitCode::FAILURE;
+                    }
+                    // `--build --time` (164.1): the program times each
+                    // test on the computer's clock; a board's is its own.
+                    if time && board.is_some() {
+                        eprintln!("zeno: `--time` times each test on this computer's clock, and a program built for a board");
+                        eprintln!("      runs on the board's. Leave out `--board`, or `--time`");
                         return ExitCode::FAILURE;
                     }
                     if fast || minimal || web || target.is_some() {

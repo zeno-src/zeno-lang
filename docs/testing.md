@@ -214,9 +214,12 @@ of its line, in µs, ms or s (decisions 162):
 ```
 
 The time is the test's own, from its first line to its last; what the
-top of the file runs before the tests is not in it. `--cover` and
-`--time` are for `zeno test` as it runs the file, and are refused
-beside `--build`.
+top of the file runs before the tests is not in it. Since 0.104 it
+works under `zeno test --build` too: the built program times each test
+on the computer's clock, in the C and the LLVM builds alike (decisions
+164). A program built for a board runs on the board's clock, so
+`--time` is refused beside `--board`. `--cover` is for `zeno test` as
+it runs the file, and is refused beside `--build`.
 
 ## What `zeno test` runs
 

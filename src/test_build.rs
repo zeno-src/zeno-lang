@@ -220,6 +220,13 @@ static void zeno_test_mark(char mark) {
     fputc(mark, zeno_test_marks);
     fflush(zeno_test_marks);
 }
+
+/* `zeno test --build --time` (164.1): `ZENO_TEST_TIME` is set, and each
+ * test's line ends with how long it took, as `zeno test --time` writes
+ * it: three figures, in \xc2\xb5s, ms or s. */
+static bool zeno_test_timing = false;
+static double zeno_test_started = 0.0;
+
 #endif /* ZENO_TEST_MARKS */
 
 /* Where the report being written began, and whether it still fits. */
@@ -426,13 +433,36 @@ static void zeno_tests_begin(void) {
 #ifdef ZENO_TEST_MARKS
     const char *marks = getenv("ZENO_TEST_MARKS");
     if (marks != NULL && *marks != '\0') zeno_test_marks = fopen(marks, "wb");
+    const char *timing = getenv("ZENO_TEST_TIME");
+    zeno_test_timing = timing != NULL && *timing != '\0';
     zeno_test_mark('s');
 #endif /* ZENO_TEST_MARKS */
 }
 
+#ifdef ZENO_TEST_MARKS
+static void zeno_test_out_took(double milliseconds) {
+    double value = milliseconds * 1000.0;
+    const char *unit = "\xc2\xb5s";
+    if (value >= 1e6) {
+        value /= 1e6;
+        unit = "s";
+    } else if (value >= 1000.0) {
+        value /= 1000.0;
+        unit = "ms";
+    }
+    int places = value < 10.0 ? 2 : value < 100.0 ? 1 : 0;
+    char text[48];
+    snprintf(text, sizeof text, "  (%.*f %s)", places, value, unit);
+    zeno_test_out(text);
+}
+#endif /* ZENO_TEST_MARKS */
+
 static void zeno_test_begin(const char *name) {
     zeno_test_running = name;
     zeno_test_failing = false;
+#ifdef ZENO_TEST_MARKS
+    if (zeno_test_timing) zeno_test_started = zeno_now();
+#endif /* ZENO_TEST_MARKS */
 }
 
 /* The test is over: say how it went, as `zeno test` does. */
@@ -441,6 +471,9 @@ static void zeno_test_end(void) {
     if (zeno_test_failing) zeno_tests_failed++;
     zeno_test_out(zeno_test_failing ? "  FAILED  " : "  ok      ");
     zeno_test_out(zeno_test_running);
+#ifdef ZENO_TEST_MARKS
+    if (zeno_test_timing) zeno_test_out_took(zeno_now() - zeno_test_started);
+#endif /* ZENO_TEST_MARKS */
     zeno_test_out("\n");
 #ifdef ZENO_TEST_MARKS
     zeno_test_mark(zeno_test_failing ? 'f' : 'p');

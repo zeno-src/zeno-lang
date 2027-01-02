@@ -33579,6 +33579,36 @@ block and the refusal of a second one. A command-line test runs a file
 whose first test fails half way and whose second finds the list
 emptied, and holds the refusal beside `--build`.
 
+## 164. `zeno test --build --time`
+
+`zeno test --time` (162) timed each test only as the interpreter ran
+it, and was refused beside `--build`. A built program is the one that
+ships, and its times are the ones worth knowing: they can be far from
+the interpreter's. [`testing.md`](testing.md) has the walkthrough.
+
+### 164.1 The built program times its own tests
+
+| | How the times are taken | Verdict |
+|---|---|---|
+| A | The runtime of a test build reads the clock as each test begins and ends, and writes the time on the test's line, when `ZENO_TEST_TIME` is set | **Chosen.** One place, the runtime the C and the LLVM builds share, so both get it; a program run by itself, or with `--time` left out, writes what it wrote before |
+| B | The compiler writes the clock calls around each test | The same times, written twice, once in each backend |
+| C | `zeno` times the whole program from outside | One time for all the tests, and the program's own top counted in it |
+
+The time is written as `zeno test --time` writes it: three figures, in
+µs, ms or s. The clock is `now()`'s, which on a computer is the
+system's steady clock. A program built for a board runs on the board,
+whose clock is its own (simulated under QEMU), so `--time` beside
+`--board` is refused, with "Leave out `--board`, or `--time`".
+`--cover` beside `--build` is still refused: counting lines in a built
+program is work in both compilers, left for a version of its own.
+
+### 164.2 How it was tried
+
+A command-line test holds the time at the end of a test's line under
+`--build`, the line as it was without `--time`, and the refusal of
+`--cover` beside `--build`. It was also run by hand with `--llvm`,
+`--firmware` and `--no-collector --release`.
+
 ## 170. Blood in Zeno
 
 It was asked for on 2027-01-01 that Blood (blood-lang.org) work in Zeno,
