@@ -42,6 +42,24 @@ REPL: Ctrl-D, or Ctrl-Z and Enter on Windows. So does `program.exit(n)`,
 with that number. There is no word that ends it and no commands of its
 own: a name such as `exit` is a program's to declare.
 
+Since 0.106, Ctrl-C while an entry runs stops that entry, at its next
+round of a loop or its next call, and the REPL goes on (decisions 166):
+
+```
+> var n = 0
+> while true {
+.     n += 1
+. }
+.
+^Cerror: stopped: Ctrl-C was pressed while this ran. The REPL goes on
+ --> repl:1:1
+> n > 0
+true
+```
+
+What the entry did before it was stopped is kept, as for an entry that
+stops with an error. At the prompt, Ctrl-C ends the REPL, as before.
+
 ## The one rule where it differs from a file
 
 **A name declared again takes the place of the old one for every entry
@@ -210,8 +228,6 @@ block (`interpreter::on_big_stack`).
 
 - Editing the line, and going back to the lines before it.
 - A module read again after its file changed.
-- Stopping an entry that never ends without ending the REPL: Ctrl-C ends
-  it today.
 - A REPL in the playground.
 
 ## Things to try

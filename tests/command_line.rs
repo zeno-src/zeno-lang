@@ -854,3 +854,25 @@ fn after_each_test_runs_even_when_the_test_failed() {
     let (ran, said) = zeno(&dir, &["test", "--build", "one.zeno"]);
     assert!(!ran && said.contains("Leave out `--build`"), "{said}");
 }
+
+/// Ctrl-C while an entry of `zeno repl` runs stops the entry, and the
+/// REPL goes on with what the entry had done (decision 166.1).
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_an_entry_and_the_repl_goes_on() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut repl = Command::new(ZENO).arg("repl").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("zeno runs");
+    let mut input = repl.stdin.take().expect("its input");
+    input.write_all(b"var n = 0\nwhile true {\n    n += 1\n}\n\n").expect("typed");
+    input.flush().expect("sent");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let sent = Command::new("kill").args(["-INT", &repl.id().to_string()]).status().expect("kill runs");
+    assert!(sent.success());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    input.write_all(b"print(n > 0)\n").expect("typed after");
+    drop(input);
+    let done = repl.wait_with_output().expect("the REPL ends");
+    let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    assert!(done.status.success() && said.contains("stopped: Ctrl-C was pressed while this ran") && said.contains("true"), "{said}");
+}

@@ -81,7 +81,12 @@ pub fn command(args: &[String]) -> ExitCode {
             let Some(line) = crate::value::typed_line() else { break };
             let line = String::from_utf8_lossy(&line).into_owned();
             let line = line.strip_suffix('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).unwrap_or(&line).to_string();
-            if let Some(status) = repl.line(&line) {
+            // Ctrl-C while the entry runs stops the entry, not the REPL
+            // (166.1); at the prompt it ends the REPL, as before.
+            let listening = crate::interrupt::listen();
+            let ended = repl.line(&line);
+            drop(listening);
+            if let Some(status) = ended {
                 return status;
             }
         }
@@ -89,6 +94,8 @@ pub fn command(args: &[String]) -> ExitCode {
         if prompts {
             println!();
         }
+        // An entry left open runs now, and Ctrl-C stops it too (166.1).
+        let _listening = crate::interrupt::listen();
         repl.finish()
     });
     let _ = std::io::stdout().flush();

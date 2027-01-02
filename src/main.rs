@@ -79,6 +79,8 @@ mod registry;
 // A page has no prompt: the REPL needs a thread and a terminal.
 #[cfg(not(target_arch = "wasm32"))]
 mod repl;
+#[cfg(not(target_arch = "wasm32"))]
+mod interrupt;
 mod steps;
 mod test_build;
 mod token;

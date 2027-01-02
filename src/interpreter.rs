@@ -681,8 +681,11 @@ impl Interpreter {
                 );
             }
         }
+        // Ctrl-C while an entry of `zeno repl` runs (166.1).
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = span;
+        if crate::interrupt::pressed() {
+            return fatal("stopped: Ctrl-C was pressed while this ran. The REPL goes on", span);
+        }
         Ok(())
     }
 

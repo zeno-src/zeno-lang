@@ -33639,6 +33639,37 @@ A command-line test counts the lines of a file with an `else if` under
 be built (40 files) was counted all three ways, and the counts were the
 same.
 
+## 166. Ctrl-C stops a REPL entry, not the REPL
+
+An entry of `zeno repl` that never ends, such as a loop left without
+its `break`, could be stopped only by ending the REPL, and with it
+every entry typed before. Python's REPL and Node's stop the running
+line and go on. [`repl.md`](repl.md) has the walkthrough. (Chosen in
+place of an enum case as a dict key, which the plan struck: A2 of
+[`plan-after-tasks.md`](plan-after-tasks.md), a third kind of key in
+sixteen runtimes for what a list indexed by `int(case)` does.)
+
+### 166.1 Ctrl-C while an entry runs stops it at its next round or call
+
+| | What Ctrl-C does | Verdict |
+|---|---|---|
+| A | While an entry runs, Ctrl-C sets a flag, and the interpreter stops the entry as an error at its next round of a loop or call; at the prompt Ctrl-C ends the REPL as before | **Chosen.** The place it stopped is shown as any error's is; the check is one load where the interpreter already looks each round (`tick`), and `zeno run` is as it was |
+| B | Ctrl-C also clears the line at the prompt, as Python's does | That needs the terminal read a key at a time, which is line editing, still left for later; ending the REPL at the prompt is what it did |
+| C | The entry runs on a thread that Ctrl-C ends | A thread cannot be ended from outside in Rust without leaving what it holds broken, and the entries share one interpreter |
+
+The handler is the system's own: `signal` in the C library on Linux,
+macOS and the BSDs, `SetConsoleCtrlHandler` in kernel32 on Windows,
+both linked into every Rust program, so Zeno keeps its rule of no
+crates. It is there only while an entry runs, so at the prompt Ctrl-C
+ends the REPL as it did. A `sleep` or an `input()` that is waiting is
+not cut short: the entry stops at the round after it.
+
+### 166.2 How it was tried
+
+A command-line test on Linux and macOS starts `zeno repl`, types a loop
+that never ends, sends it SIGINT, and holds that the REPL said where it
+stopped and went on with the next entry, which sees what the loop did.
+
 ## 170. Blood in Zeno
 
 It was asked for on 2027-01-01 that Blood (blood-lang.org) work in Zeno,
